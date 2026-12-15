@@ -25,7 +25,10 @@ export function createBackgroundWorkApi<Info>(ipc: Pick<IpcRenderer, "invoke">) 
   return {
     /** Unified background-work listing for the panel: shells + sub-agents + jobs. */
     listBackgroundWork: (sessionId: string, opts?: { scope?: "session" | "all" }) =>
-      ipc.invoke("backgroundWork:list", sessionId, opts) as Promise<{ items: Info[] }>,
+      ipc.invoke("backgroundWork:list", sessionId, opts) as Promise<{
+        items: Info[];
+        shellDeliveries?: import("../shared/review").ShellDeliverySummary[];
+      }>,
     cancelBackgroundJob: (sessionId: string, jobId: string, expectedStartedAt: number) =>
       ipc.invoke("backgroundWork:cancelJob", sessionId, jobId, expectedStartedAt) as Promise<{
         cancelled: boolean;

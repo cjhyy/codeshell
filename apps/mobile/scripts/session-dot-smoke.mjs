@@ -1,3 +1,4 @@
+import { identity, workRead } from "./work-fixture.mjs";
 import { pairAsGuest } from "./guest-pairing.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -9,7 +10,7 @@ assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
 const browser = await chromium.launch({ executablePath: process.env.CODESHELL_TEST_CHROMIUM });
 try {
   const page = await browser.newPage({
-    viewport: { width: 390, height: 844 },
+    viewport: { width: process.env.MOBILE_COMPOSER_WIDTH === "320" ? 320 : 390, height: 844 },
     isMobile: true,
     hasTouch: true,
     locale: "zh-CN",
@@ -62,9 +63,10 @@ try {
     if (path.pathname === "/api/v1/panels") return route.fulfill({ json: { panels: [] } });
     return route.continue();
   });
-  await page.routeWebSocket("**/ws", (ws) =>
+  await page.routeWebSocket("ws://" + url.host + "/ws", (ws) =>
     ws.onMessage((data) => {
       const e = JSON.parse(data);
+      if (workRead(ws, e, { legacy: true })) return;
       const reply = (type, fields = {}) =>
         ws.send(
           JSON.stringify({ type, requestId: e.requestId, sessionId: e.sessionId, ...fields }),
@@ -72,8 +74,10 @@ try {
       if (e.type.startsWith("ccRoom.") || e.type === "room.list") cliRequests.push(e);
       switch (e.type) {
         case "pair.complete":
-          reply("pair.ok", { device: { id: "paired-phone", name: "Phone" } });
-          reply("auth.ok", { capabilities: {} });
+          reply("pair.ok", { device: identity.device });
+          break;
+        case "auth.device":
+          reply("auth.ok", { ...identity, capabilities: {} });
           break;
         case "room.projects":
           reply("room.projects.ok", { projects: [{ name: "测试项目", path: "/repo" }] });
@@ -124,9 +128,9 @@ try {
   await pairAsGuest(page, url);
   await text("最近项目").waitFor();
   const projectThreads = page.getByRole("button", { name: "测试项目的最近会话", exact: true });
-  await page.getByRole("button", { name: "讨论方案", exact: true }).waitFor();
+  await page.getByRole("button", { name: /^讨论方案/ }).waitFor();
   await projectThreads.click();
-  assert.equal(await page.getByRole("button", { name: "讨论方案", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: /^讨论方案/ }).count(), 0);
   await projectThreads.click();
   await page.getByRole("button", { name: "在测试项目中新建会话" }).click();
   await page.getByRole("button", { name: "新建 Codex 会话" }).waitFor();
@@ -150,12 +154,18 @@ try {
     await page.getByRole("tab", { name: "项目", exact: true }).click();
     // The drawer expands the current project inline.
     const folder = page.getByRole("button", { name: "测试项目", exact: true });
-    if (!(await page.getByRole("button", { name: "讨论方案", exact: true }).isVisible()))
-      await folder.click();
-    await page.getByRole("button", { name: "讨论方案", exact: true }).waitFor();
+    if (!(await page.getByRole("button", { name: /^讨论方案/ }).isVisible())) await folder.click();
+    await page.getByRole("button", { name: /^讨论方案/ }).waitFor();
     if (title === "讨论方案") await close();
   }
-  assert.deepEqual(cliRequests, []);
+  // The shared read-only browser now requests a catalog on connect and on
+  // entering /repo. Neither Dot nor the drawer may open or subscribe to a CLI.
+  const catalog = { type: "room.list", includePendingApprovals: true };
+  assert.deepEqual(cliRequests, [catalog, catalog]);
+  assert.deepEqual(
+    cliRequests.filter((e) => e.type.startsWith("ccRoom.")),
+    [],
+  );
   // External CLI history is reached from the session drawer, not Mimi.
   await page.getByRole("button", { name: "会话与项目", exact: true }).click();
   await page.getByRole("tab", { name: "时间", exact: true }).click();
@@ -165,6 +175,10 @@ try {
   const back = page.getByLabel("返回会话列表");
   await back.waitFor();
   await page.getByText("外部历史已恢复", { exact: true }).last().waitFor();
+  // No native control is advertised by this independent external room.
+  assert.equal(await page.getByRole("button", { name: "子代理", exact: true }).count(), 0);
+  assert.equal(await page.getByLabel("引导子代理").count(), 0);
+  assert.equal(await page.getByText("停止子代理", { exact: true }).count(), 0);
   // Dot is bound to native sessions; a CLI room does not offer it.
   assert.equal(await dot.count(), 0);
   await back.click();

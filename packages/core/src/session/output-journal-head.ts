@@ -7,17 +7,20 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
-  readSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import {
   capturePersistentFileIdentity,
   isValidPersistentFileIdentity,
   matchesPersistentFileIdentity,
   type PersistentFileIdentity,
 } from "./persistent-file-identity.js";
-import { stampOutputDescriptor as stamp } from "./output-journal-file-stamp.js";
+import {
+  stampOutputDescriptor as stamp,
+  stampOutputFileStats,
+} from "./output-journal-file-stamp.js";
 
 export interface PublishedOutputHead {
   version: 1;
@@ -97,7 +100,7 @@ function encoded(head: PublishedOutputHead): Buffer {
   data.copy(block);
   return block;
 }
-function write(fd: number, data: Buffer): void {
+function write(fd: number, data: Buffer): string {
   let offset = 0;
   try {
     while (offset < data.length) {
@@ -105,7 +108,9 @@ function write(fd: number, data: Buffer): void {
       if (!count) throw new Error("Output watermark write made no progress");
       offset += count;
     }
+    const written = stamp(fd);
     fsyncSync(fd);
+    return written;
   } catch (cause) {
     if (offset > 0) {
       // Never fall back to an older valid slot after a torn head write: that
@@ -143,12 +148,8 @@ export function readPublishedOutputHead(
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = stamp(fd);
       const data = Buffer.alloc(BYTES);
-      let offset = 0;
-      while (offset < data.length) {
-        const count = readSync(fd, data, offset, data.length - offset, offset);
-        if (!count) throw new Error("Output watermark changed while reading");
-        offset += count;
-      }
+      if (readDescriptorInto(fd, data, 0) !== data.length)
+        throw new Error("Output watermark changed while reading");
       if (stamp(fd) !== before) continue;
       const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
       const head = value?.head as PublishedOutputHead;
@@ -162,6 +163,7 @@ export function readPublishedOutputHead(
         head.offset < pin.offset ||
         (head.sequence === pin.sequence && head.hash !== pin.hash) ||
         value.sha256 !== hash(JSON.stringify(head)) ||
+        opened.size !== BYTES ||
         named.isSymbolicLink() ||
         named.dev !== opened.dev ||
         named.ino !== opened.ino
@@ -216,10 +218,14 @@ export function updatePublishedOutputHead(
   directory: string,
   pin: OutputHeadPin,
   head: PublishedOutputHead,
-): void {
+): string {
   const fd = open(directory, constants.O_RDWR, pin);
   try {
-    write(fd, encoded(head));
+    const written = write(fd, encoded(head));
+    const named = lstatSync(join(directory, outputJournalHeadName(pin)), { bigint: true });
+    if (!named.isFile() || named.size !== BigInt(BYTES) || stampOutputFileStats(named) !== written)
+      throw new Error("Output watermark changed during publication");
+    return written;
   } finally {
     closeSync(fd);
   }

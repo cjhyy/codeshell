@@ -1,3 +1,4 @@
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import {
   closeSync,
   constants,
@@ -5,7 +6,6 @@ import {
   lstatSync,
   openSync,
   opendirSync,
-  readSync,
   realpathSync,
   type BigIntStats,
 } from "node:fs";
@@ -117,12 +117,7 @@ export class ProfileExportReader {
       const opened = fstatSync(fd, { bigint: true });
       if (!sameFile(expected, opened)) throw new Error("source changed while opening");
       const buffer = Buffer.alloc(Number(opened.size) + 1);
-      let offset = 0;
-      while (offset < buffer.length) {
-        const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
-        if (!count) break;
-        offset += count;
-      }
+      const offset = readDescriptorInto(fd, buffer, 0);
       const after = this.chain(root, path);
       if (
         offset !== Number(opened.size) ||

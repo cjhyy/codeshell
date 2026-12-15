@@ -23,3 +23,22 @@ export function composerBottomPadding(bottomInset: number, keyboardVisible: bool
   const minimum = 8;
   return keyboardVisible ? minimum : Math.max(bottomInset, minimum);
 }
+
+/** Place the last menu row just above the anchor. Taller menus scroll within that space. */
+export function menuPosition(
+  x: number,
+  y: number,
+  windowWidth: number,
+  windowHeight: number,
+  insets: { left: number; right: number; top: number },
+) {
+  const margin = 10;
+  const top = insets.top + margin;
+  const width = Math.min(232, windowWidth - insets.left - insets.right - 2 * margin);
+  return {
+    width,
+    left: Math.max(insets.left + margin, Math.min(x, windowWidth - insets.right - margin - width)),
+    bottom: Math.max(margin, windowHeight - y + 8),
+    maxHeight: Math.max(0, y - 8 - top),
+  };
+}

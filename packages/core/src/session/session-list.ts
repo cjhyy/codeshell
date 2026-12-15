@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { skipUnadmittedPreview } from "./run-input-admission.js";
 import type { SessionState } from "../types.js";
 import { splitAttachmentReferences } from "./attachment-references.js";
 import { isContextEvent } from "./context-messages.js";
@@ -272,16 +273,18 @@ function readLastUserMessage(transcriptFile: string): string | undefined {
   try {
     let position = fileSize;
     const tail = new TailLines();
-    const buf = Buffer.alloc(TAIL_CHUNK_SIZE);
+    const admitted = new Set<string>();
+    const buf = Buffer.alloc(TAIL_CHUNK_SIZE + 1);
 
     const minimumPosition = Math.max(0, fileSize - MAX_PREVIEW_SCAN_BYTES);
     while (position > minimumPosition) {
       const readLen = Math.min(TAIL_CHUNK_SIZE, position - minimumPosition);
       position -= readLen;
-      const got = readSync(fd, buf, 0, readLen, position);
+      const probe = position === minimumPosition && position > 0 ? 1 : 0;
+      const got = readSync(fd, buf, 0, readLen + probe, position - probe);
       if (got <= 0) break;
-      for (const line of tail.push(buf.toString("utf8", 0, got), position)) {
-        const preview = parseUserPreview(line);
+      for (const line of tail.push(buf.subarray(0, got), position)) {
+        const preview = parseUserPreview(line, admitted);
         if (preview !== undefined) return preview;
       }
     }
@@ -298,17 +301,33 @@ function readLastUserMessage(transcriptFile: string): string | undefined {
 }
 
 /**
- * Splits backward-read chunks into complete lines, newest first. `leftover`
- * holds the partial start of a line whose beginning lives in the older chunk
- * not read yet; once the chunk starts at offset 0 its first line is complete.
+ * Decode only complete lines. A 64 KiB cut can split a UTF-8 character.
+ * At the scan limit the caller includes one preceding byte solely to prove
+ * a line boundary. The first fragment at a nonzero position is never yielded.
  */
 class TailLines {
-  private leftover = "";
-  *push(chunk: string, position: number): Generator<string> {
-    const lines = (chunk + this.leftover).split("\n");
-    const start = position === 0 ? 0 : 1;
-    if (position > 0) this.leftover = lines[0] ?? "";
-    for (let i = lines.length - 1; i >= start; i--) yield lines[i]!;
+  private readonly fragments: Buffer[] = [];
+
+  *push(chunk: Buffer, position: number): Generator<string> {
+    let end = chunk.length;
+    while (end > 0) {
+      const newline = chunk.lastIndexOf(0x0a, end - 1);
+      const part = chunk.subarray(newline + 1, end);
+      if (newline < 0 && position > 0) {
+        // The caller reuses its read buffer.
+        this.fragments.push(Buffer.from(part));
+        return;
+      }
+      if (this.fragments.length) {
+        this.fragments.push(part);
+        const bytes = Buffer.concat(this.fragments.reverse());
+        this.fragments.length = 0;
+        yield bytes.toString("utf8");
+      } else if (part.length) {
+        yield part.toString("utf8");
+      }
+      end = newline;
+    }
   }
 }
 
@@ -347,16 +366,18 @@ export async function readTranscriptLastMessage(
     const stat = await handle.stat();
     if (!stat.isFile()) return undefined;
     const tail = new TailLines();
-    const buf = Buffer.alloc(TAIL_CHUNK_SIZE);
+    const admitted = new Set<string>();
+    const buf = Buffer.alloc(TAIL_CHUNK_SIZE + 1);
     const minimumPosition = Math.max(0, stat.size - maxScanBytes);
     let position = stat.size;
     while (position > minimumPosition) {
       const readLen = Math.min(TAIL_CHUNK_SIZE, position - minimumPosition);
       position -= readLen;
-      const { bytesRead } = await handle.read(buf, 0, readLen, position);
+      const probe = position === minimumPosition && position > 0 ? 1 : 0;
+      const { bytesRead } = await handle.read(buf, 0, readLen + probe, position - probe);
       if (bytesRead <= 0) break;
-      for (const line of tail.push(buf.toString("utf8", 0, bytesRead), position)) {
-        const message = parseLastMessage(line, maxChars, opts.userText);
+      for (const line of tail.push(buf.subarray(0, bytesRead), position)) {
+        const message = parseLastMessage(line, maxChars, opts.userText, admitted);
         if (message) return message;
       }
     }
@@ -372,8 +393,9 @@ function parseLastMessage(
   line: string,
   maxChars: number,
   userText: ((data: Record<string, unknown>) => string) | undefined,
+  admitted: Set<string>,
 ): TranscriptLastMessage | undefined {
-  if (!line.includes('"message"')) return undefined;
+  if (!line.includes('"message"') && !line.includes('"run_input_admitted"')) return undefined;
   let event: {
     type?: string;
     data?: { role?: unknown; content?: unknown; injected?: unknown; displayText?: unknown };
@@ -383,6 +405,7 @@ function parseLastMessage(
   } catch {
     return undefined;
   }
+  if (skipUnadmittedPreview(event, admitted)) return undefined;
   const data = event?.data;
   if (event?.type !== "message" || !data || isContextEvent(event)) return undefined;
   if (data.role !== "user" && data.role !== "assistant") return undefined;
@@ -423,7 +446,7 @@ function parseLastMessage(
  * non-empty user message, otherwise undefined. Pulled out so the
  * tail loop above stays focused on IO mechanics.
  */
-function parseUserPreview(line: string | undefined): string | undefined {
+function parseUserPreview(line: string | undefined, admitted: Set<string>): string | undefined {
   if (!line) return undefined;
   let event: {
     type?: string;
@@ -434,7 +457,7 @@ function parseUserPreview(line: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
-  if (event.type !== "message") return undefined;
+  if (skipUnadmittedPreview(event, admitted) || event?.type !== "message") return undefined;
   if (event.data?.role !== "user") return undefined;
   if (event.data.injected === true) return undefined;
   // The host's user-facing text wins over model-only framing in the content.

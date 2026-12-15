@@ -13,6 +13,9 @@ type SendFn = (
 interface ChatProps {
   sendBucket?: string;
   onSend: SendFn;
+  activeModelKey?: string | null;
+  sessionModelError?: string;
+  onModelPickerOpenChange?: (open: boolean) => void;
 }
 
 let chatProps: ChatProps | null = null;
@@ -326,5 +329,136 @@ describe("App send draft overrides", () => {
       model: "draft-model",
     });
     expect(typeof runCalls[0]!.opts.sessionId).toBe("string");
+  });
+  describe("a bound digital-human Session's effort", () => {
+    const sessionId = "continued";
+    const highWriter = {
+      name: "writer",
+      label: "Writer",
+      active: true,
+      runtime: { id: "native", model: "writer-model", effort: "high" },
+    };
+
+    async function renderBound(
+      row: Record<string, unknown>,
+      listProfiles: (() => Promise<unknown[]>) | undefined,
+    ): Promise<void> {
+      const summary = {
+        id: sessionId,
+        engineSessionId: sessionId,
+        title: "Bound",
+        createdAt: 1,
+        updatedAt: 1,
+        ...row,
+      };
+      localStorageMock.setItem("codeshell.activeRepoId", "repoA");
+      localStorageMock.setItem(
+        "codeshell.view",
+        JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
+      );
+      localStorageMock.setItem(
+        "codeshell.sessionIndex.repoA",
+        JSON.stringify({ activeSessionId: sessionId, sessions: [summary] }),
+      );
+      const bridge = window.codeshell as unknown as Record<string, unknown>;
+      bridge.getModelCatalog = async () => [
+        { id: "fixture-provider", displayName: "Fixture", modelPresets: [] },
+      ];
+      bridge.getConfigurationSettings = async () => ({
+        defaults: { text: "project-default" },
+        modelConnections: ["project-default", "writer-model"].map((id) => ({
+          id,
+          catalogId: "fixture-provider",
+          tag: "text",
+          model: id,
+        })),
+      });
+      bridge.getSessionWorkspaceAuthority = async () => ({
+        sessionId,
+        projectId: "repoA",
+        mainRoot: "/tmp/repo-a",
+        workspace: { root: "/tmp/repo-a", kind: "main" },
+        mainRootId: "root-a",
+        rootStatus: "ok",
+      });
+      bridge.listDiskSessions = async () => ({
+        sessions: [{ ...summary, provider: "openai", modelConnectionId: "writer-model" }],
+        nextCursor: null,
+      });
+      if (listProfiles) bridge.listProfiles = listProfiles;
+      await renderApp();
+      // Past the navigation debounce that gates secondary reads.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 245));
+        await flushMicrotasks();
+      });
+      expect(chatProps!.sendBucket).toBe(bucketKey("repoA", sessionId));
+    }
+
+    async function sendNow(text: string): Promise<unknown> {
+      let sent: unknown;
+      await act(async () => {
+        sent = await chatProps!.onSend(text);
+        await flushMicrotasks();
+      });
+      return sent;
+    }
+
+    test("waits for the list with the draft kept, then sends the same model with its effort", async () => {
+      let accept!: (value: unknown[]) => void;
+      const list = new Promise<unknown[]>((resolve) => (accept = resolve));
+      await renderBound({ modelSource: "profile" }, () => list);
+      expect(chatProps!.activeModelKey).toBe("writer-model");
+      expect(chatProps!.sessionModelError).toBeTruthy();
+      expect(await sendNow("too early")).toBe(false);
+      expect(runCalls).toHaveLength(0);
+      await act(async () => {
+        accept([highWriter]);
+        await flushMicrotasks();
+      });
+      expect(chatProps!.sessionModelError).toBeUndefined();
+      await sendNow("after load");
+      expect(runCalls.map(({ text, opts }) => [text, opts.model, opts.effort])).toEqual([
+        ["after load", "writer-model", "high"],
+      ]);
+    });
+
+    test("a failed read sends nothing; reopening the model picker recovers the effort", async () => {
+      let calls = 0;
+      await renderBound({ modelSource: "profile" }, async () => {
+        if (++calls === 1) throw new Error("simulated failure");
+        return [highWriter];
+      });
+      expect(chatProps!.sessionModelError).toBeTruthy();
+      expect(await sendNow("after failure")).toBe(false);
+      expect(runCalls).toHaveLength(0);
+      await act(async () => {
+        chatProps!.onModelPickerOpenChange!(true);
+        await flushMicrotasks();
+      });
+      expect(calls).toBe(2);
+      await sendNow("after retry");
+      expect(runCalls.map(({ text, opts }) => [text, opts.model, opts.effort])).toEqual([
+        ["after retry", "writer-model", "high"],
+      ]);
+    });
+
+    for (const [label, row, listProfiles] of [
+      [
+        "a manually chosen source",
+        { modelSource: "session" },
+        () => new Promise<unknown[]>(() => {}),
+      ],
+      ["a legacy row without a source", {}, () => new Promise<unknown[]>(() => {})],
+      ["a host without the profile list", { modelSource: "profile" }, undefined],
+    ] as const) {
+      test(`${label} sends at once without a profile effort`, async () => {
+        await renderBound(row, listProfiles);
+        await sendNow("now");
+        expect(runCalls.map(({ opts }) => [opts.model, opts.effort])).toEqual([
+          ["writer-model", undefined],
+        ]);
+      });
+    }
   });
 });

@@ -172,11 +172,7 @@ export function buildPetWidgetActivity(
       case "interrupted":
       case "failed": {
         const key = `long-task:${task.id}:${task.revision}`;
-        // A live approval/AskUser for this Session must stay actionable even
-        // when the long-task journal is newer and stands in for it.
-        const dismissible =
-          (task.status === "interrupted" || task.status === "failed") &&
-          !pendingBySession.has(task.sessionId);
+        const dismissible = task.status === "interrupted" || task.status === "failed";
         if (dismissible && seen.has(key)) return false;
         items.push({
           key,
@@ -224,17 +220,17 @@ export function buildPetWidgetActivity(
       longTask?.status === "failed" ||
       longTask?.status === "cancelled";
     const staleBackgroundWait = session.completionKind === "background_wait";
-    // The durable task journal is authoritative once it is at least as new as
-    // both the Session projection and its pending-decision projection. This
+    // Only the pending projection can retire a decision and its navigation
+    // route. Otherwise the newer task journal takes precedence. This
     // prevents a missed/late Session delta from leaving a completed task stuck
     // on the widget as “执行中 / 等待后台结果”. A normal Session metadata
     // flush can land a few milliseconds after task closure, so that exact
     // background-wait state is also treated as stale even when its timestamp is
     // slightly newer.
     if (
+      !pending &&
       longTask &&
-      (longTask.updatedAt >= Math.max(session.lastActivityAt, pending?.createdAt ?? 0) ||
-        (terminalLongTask && staleBackgroundWait))
+      (longTask.updatedAt >= session.lastActivityAt || (terminalLongTask && staleBackgroundWait))
     ) {
       represented.add(session.agentSessionId);
       appendLongTask(longTask, session);
@@ -286,7 +282,7 @@ export function buildPetWidgetActivity(
   // A durable long task can outlive catalog hydration or Session archival.
   // Keep it visible even when the current projection has no matching row.
   for (const task of latestLongTaskBySession.values()) {
-    if (projectedSessionIds.has(task.sessionId)) continue;
+    if (projectedSessionIds.has(task.sessionId) || pendingBySession.has(task.sessionId)) continue;
     if (appendLongTask(task)) represented.add(task.sessionId);
   }
 

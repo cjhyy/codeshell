@@ -1,3 +1,4 @@
+import { identity, workRead } from "./work-fixture.mjs";
 // Run against the exported phone app with a paired fixture Host.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -11,7 +12,7 @@ assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
 const browser = await chromium.launch({ executablePath: process.env.CODESHELL_TEST_CHROMIUM });
 try {
   const page = await browser.newPage({
-    viewport: { width: 390, height: 844 },
+    viewport: { width: process.env.MOBILE_COMPOSER_WIDTH === "320" ? 320 : 390, height: 844 },
     locale: "zh-CN",
     isMobile: true,
     hasTouch: true,
@@ -58,6 +59,9 @@ try {
   const proj = { id: "code", name: "codeshell", path: "/work/code" };
   let room,
     legacy = false;
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
+  );
   await page.route("**/api/v1/desktop/session", (r) => r.fulfill({ json: { ok: true } }));
   await page.route("**/api/v1/mobile-workbench/external-sessions?**", (r) => {
     if (legacy) return r.fulfill({ status: 404, json: { error: "未找到此能力" } });
@@ -83,16 +87,19 @@ try {
       },
     });
   });
-  await page.routeWebSocket("**/ws", (ws) =>
+  await page.routeWebSocket("ws://" + url.host + "/ws", (ws) =>
     ws.onMessage((raw) => {
       const e = JSON.parse(raw);
+      if (workRead(ws, e, { legacy: true })) return;
       const reply = (type, fields = {}) =>
         ws.send(
           JSON.stringify({ type, requestId: e.requestId, sessionId: e.sessionId, ...fields }),
         );
       if (e.type === "pair.complete") {
-        reply("pair.ok", { device: { id: "phone", name: "Phone" } });
-        reply("auth.ok", { capabilities: { roomCreate: 1 } });
+        reply("pair.ok", { device: identity.device });
+      }
+      if (e.type === "auth.device") {
+        reply("auth.ok", { ...identity, capabilities: { roomCreate: 1 } });
       }
       if (e.type === "room.projects")
         reply("room.projects.ok", {
@@ -183,14 +190,26 @@ try {
   }
   await button("新建 Codex 会话").click();
   await filter("读书笔记").click();
-  await filter("工作区读写").click();
+  if (process.env.DRAWER_SCREENSHOTS)
+    await page.screenshot({
+      animations: "disabled",
+      path: join(process.env.DRAWER_SCREENSHOTS, "phone-codex-location.png"),
+    });
+  assert.equal(await page.getByText("Studio Mac · 读书笔记", { exact: true }).count(), 1);
+  await filter("codeshell").click();
+  await page.getByText("Studio Mac · codeshell", { exact: true }).waitFor();
+  await filter("读书笔记").click();
+  await page.getByText("Studio Mac · 读书笔记", { exact: true }).waitFor();
+  // roomCreate only declares creation, not an allowed set of privilege overrides.
+  assert.equal(await filter("工作区读写").count(), 0);
+  assert.equal(await filter("完全访问").count(), 0);
   await button("在电脑上启动").click();
   await page.getByRole("alert").filter({ hasText: "测试启动失败" }).last().waitFor();
   await button("在电脑上启动").click();
   await page.getByLabel("消息输入框").waitFor();
   await page.getByLabel("返回会话列表").click();
   await button("新建会话").waitFor();
-  assert.deepEqual(creations, Array(2).fill(["codex", "/books", "acceptEdits"]));
+  assert.deepEqual(creations, Array(2).fill(["codex", "/books", "default"]));
   await tab("时间").waitFor();
   await button("想法草稿").waitFor();
   // The newest message shows under the title, without a "项目#" prefix.
@@ -212,7 +231,7 @@ try {
   await button("在电脑上启动").tap();
   await page.getByLabel("消息输入框").waitFor();
   await page.getByLabel("返回会话列表").click();
-  assert.deepEqual(creations.at(-1), ["claude-code", proj.path, undefined]);
+  assert.deepEqual(creations.at(-1), ["claude-code", proj.path, "default"]);
   await button("codeshell").last().click();
   await button(nativeNames[4]).waitFor();
   if (process.env.DRAWER_SCREENSHOTS)
@@ -229,6 +248,15 @@ try {
   await button("codeshell").last().click();
   await tab("时间").click();
   // CodeShell's own sessions stay CodeShell's whichever CLI runs them.
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const name of ["全部", "CodeShell", "Claude Code", "Codex"]) {
+    const bounds = await filter(name).boundingBox();
+    assert.ok(
+      bounds && bounds.x >= 0 && bounds.x + bounds.width <= 320 && bounds.height >= 44,
+      name,
+    );
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await filter("CodeShell").click();
   await button(nativeNames[0]).waitFor();
   await button(nativeNames[1]).waitFor();

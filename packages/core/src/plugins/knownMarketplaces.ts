@@ -1,6 +1,6 @@
 /** Read/write ~/.code-shell/plugins/known_marketplaces.json. */
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { KnownMarketplaces, KnownMarketplace } from "./types.js";
@@ -102,26 +102,12 @@ function parseKnownMarketplaces(raw: string | undefined): KnownMarketplaces {
 
 export function readKnownMarketplaces(): KnownMarketplaces {
   const path = knownMarketplacesPath();
-  let descriptor: number | undefined;
   try {
-    const metadata = lstatSync(path);
-    if (
-      metadata.isSymbolicLink() ||
-      !metadata.isFile() ||
-      metadata.size > MAX_MARKETPLACE_FILE_BYTES
-    ) {
-      return Object.create(null) as KnownMarketplaces;
-    }
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_MARKETPLACE_FILE_BYTES) {
-      return Object.create(null) as KnownMarketplaces;
-    }
-    return parseKnownMarketplaces(readFileSync(descriptor, "utf8"));
+    return parseKnownMarketplaces(
+      readBoundedRegularFile(path, MAX_MARKETPLACE_FILE_BYTES).toString("utf8"),
+    );
   } catch {
     return Object.create(null) as KnownMarketplaces;
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 

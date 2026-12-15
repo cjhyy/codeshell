@@ -1,7 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { readBoundedFile } from "../bounded-file-read.js";
+import {
+  assertStaged,
+  discardStaged,
+  stagedIdentity,
+  type StagedIdentity,
+} from "../staged-file.js";
 import type { MediaScope } from "./types.js";
 
 export const MAX_MEDIA_JSON_BYTES = 4 * 1024 * 1024;
@@ -82,7 +89,9 @@ export async function readMediaJson(file: string): Promise<unknown> {
     const info = await handle.stat();
     if (!info.isFile() || info.size > MAX_MEDIA_JSON_BYTES)
       throw new Error("Invalid media metadata file");
-    return JSON.parse(await handle.readFile("utf8"));
+    const bytes = await readBoundedFile(handle, MAX_MEDIA_JSON_BYTES);
+    if (!bytes) throw new Error("Invalid media metadata file");
+    return JSON.parse(bytes.toString("utf8"));
   } finally {
     await handle.close();
   }
@@ -91,14 +100,19 @@ export async function readMediaJson(file: string): Promise<unknown> {
 export async function writeMediaJson(file: string, value: unknown): Promise<void> {
   const serialized = `${JSON.stringify(cloneMediaJson(value))}\n`;
   const temporary = `${file}.${randomUUID()}.tmp`;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  // Only a temporary file this call created exclusively may be removed below.
+  let handle: Awaited<ReturnType<typeof open>> | undefined = await open(temporary, "wx", 0o600);
+  let identity: StagedIdentity | undefined;
+  let published = false;
   try {
-    handle = await open(temporary, "wx", 0o600);
+    identity = stagedIdentity(await handle.stat());
     await handle.writeFile(serialized);
     await handle.sync();
     await handle.close();
     handle = undefined;
+    await assertStaged(temporary, identity);
     await rename(temporary, file);
+    published = true;
     // Sync the rename on platforms that permit directory file descriptors.
     const directory = await open(dirname(file), "r").catch(() => null);
     if (directory) {
@@ -107,6 +121,6 @@ export async function writeMediaJson(file: string, value: unknown): Promise<void
     }
   } finally {
     await handle?.close().catch(() => {});
-    await rm(temporary, { force: true }).catch(() => {});
+    if (!published) await discardStaged(temporary, identity);
   }
 }

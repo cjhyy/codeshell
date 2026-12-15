@@ -18,7 +18,25 @@ import {
 export function runOptions(params: RunParams, readGoal: () => GoalConfig | undefined) {
   if (params.goalContinuation !== undefined)
     assertGoalContinuation(params.goalContinuation, readGoal(), params.goal, params.disableGoal);
+  const base = params.mobileGoalBase;
+  if (
+    base !== undefined &&
+    (!params.sessionId ||
+      !params.clientMessageId ||
+      !params.sessionInputToken ||
+      typeof params.goal !== "string" ||
+      !params.goal.trim() ||
+      params.disableGoal ||
+      (base !== null &&
+        (!base ||
+          typeof base.goalId !== "string" ||
+          !base.goalId ||
+          !Number.isSafeInteger(base.revision) ||
+          base.revision < 1)))
+  )
+    throw Error("Invalid mobile Goal input");
   return {
+    ...(base !== undefined && { mobileGoalBase: base && { ...base } }),
     goal:
       typeof params.goal === "string" || (params.goal != null && typeof params.goal === "object")
         ? params.goal
@@ -27,6 +45,7 @@ export function runOptions(params: RunParams, readGoal: () => GoalConfig | undef
     goalContinuation: params.goalContinuation,
     modelTraceSource: params.modelTraceSource,
     configuredModel: params.configuredModel,
+    ...(params.turnModel && { turnModel: { ...params.turnModel } }),
   };
 }
 

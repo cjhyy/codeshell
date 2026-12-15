@@ -8,6 +8,10 @@ import { nativeRuntimePolicy } from "../external-runtime-computer-use.js";
 import { createExternalMainToolDispatch } from "../external-runtime-interactive-tools.js";
 import type { ExternalRuntimeModuleOptions } from "../external-runtime-module.js";
 import { notifyRunInterrupted, notifyRunStopRequested } from "../run-stop-signals.js";
+import {
+  askWithCurrentPanelDeclaration,
+  type PanelToolDeclarationLookup,
+} from "../external-runtime-panel-approval.js";
 
 export type ExternalRuntimeNativeServices = Pick<
   import("../external-runtime-service-deps.js").ExternalRuntimeServiceDeps,
@@ -33,6 +37,7 @@ export function bindHostedExternalRuntime(
   service: ExternalRuntimeNativeServices,
   browserAvailable: (sessionId: string) => boolean,
   goalRead: (sessionId: string) => void,
+  panelDeclaration?: PanelToolDeclarationLookup,
 ): NonNullable<ExternalRuntimeModuleOptions["hosted"]> {
   return (epoch, mirror, approvals, disconnected) => {
     const lifetime = new AbortController();
@@ -114,7 +119,21 @@ export function bindHostedExternalRuntime(
             browserAvailable: () => browserAvailable(sessionId),
             services: {
               ...service,
-              requestApproval: (...args) => runtimeApprovals.request(...args),
+              // A Panel tool the owning window no longer declares cannot run;
+              // refuse it before the user is asked rather than after.
+              requestApproval: askWithCurrentPanelDeclaration(
+                (...args: Parameters<typeof runtimeApprovals.request>) =>
+                  runtimeApprovals.request(...args),
+                panelDeclaration,
+                () => {
+                  try {
+                    assertCurrent();
+                    return true;
+                  } catch {
+                    return false;
+                  }
+                },
+              ),
               cancelApprovals: (id) => approvals.cancelSession(id),
             },
             nativePolicy: {

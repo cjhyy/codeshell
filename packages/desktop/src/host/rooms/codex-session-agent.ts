@@ -86,6 +86,10 @@ export class CodexSessionRoomAgent implements RoomAgent {
     return this.running;
   }
 
+  hasConnectedThread(thread: string): boolean {
+    return this.session?.runtimeSessionId === thread && !this.closing;
+  }
+
   isBusy(): boolean {
     return !!this.active;
   }

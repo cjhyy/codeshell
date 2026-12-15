@@ -149,7 +149,9 @@ addCommonOptions(
     }
     await runCommand({
       task: resolvedTask,
-      ...resolveOpts(opts),
+      // Commander keeps options before "run" on the root command. An explicit
+      // subcommand value wins, otherwise preserve the model default if both are absent.
+      ...resolveOpts({ ...opts, effort: opts.effort ?? program.opts().effort }),
       // Commander maps --no-wait-background-agents to waitBackgroundAgents=false.
       waitBackgroundAgents: opts.waitBackgroundAgents as boolean | undefined,
       backgroundWaitMs: opts.backgroundWaitMs as number | undefined,

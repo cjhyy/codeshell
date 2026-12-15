@@ -17,7 +17,13 @@ import {
   type DesktopHostIdentity,
 } from "../../shared/desktop-host-protocol.js";
 import { roomWorkbenchKey } from "../../shared/workbench-rooms.js";
-type Upload = { device: string; callers: Set<string>; retainedUntil: number; claim?: string };
+type Upload = {
+  roomInput?: Parameters<MobileUploadService["begin"]>[2];
+  device: string;
+  callers: Set<string>;
+  retainedUntil: number;
+  claim?: string;
+};
 type Effects = {
   workbenchDocument(identity: DesktopHostIdentity): AbortSignal;
   remote: Pick<
@@ -37,6 +43,7 @@ type Effects = {
   publish(event: RoomRuntimeEvent): void;
 };
 const allowedReplies = new Set([
+  "composer.result",
   "ccRoom.approvalRequest",
   "ccRoom.inspectedApproval",
   "ccRoom.listSessions.ok",
@@ -48,6 +55,7 @@ const allowedReplies = new Set([
   "queue.error",
   "queue.state",
   "room.accepted",
+  "room.checked",
   "room.error",
   "room.history.ok",
   "room.itemDetail.ok",
@@ -73,10 +81,7 @@ export class NativeRooms {
   async connected() {
     const peer = this.peer();
     // The catalog initializes retention and lets connected phones drop stale run flags.
-    const rooms = await peer.call<RoomPublic[]>(
-      "rooms/catalog",
-      {},
-    );
+    const rooms = await peer.call<RoomPublic[]>("rooms/catalog", {});
     if (this.peer() !== peer) return;
     this.presence();
     this.deps.publish({ type: "room.list.ok", rooms });
@@ -117,6 +122,21 @@ export class NativeRooms {
     private readonly deps: Effects,
     private readonly ready?: (signal: AbortSignal) => Promise<void>,
   ) {}
+  async attachment(
+    deviceId: string,
+    input: import("@cjhyy/code-shell-core/session-v2").MobileRoomAttachmentParams,
+    signal: AbortSignal,
+  ) {
+    await this.ready?.(signal);
+    const allowed = () => !signal.aborted && this.deps.remote.isTrustedDevice(deviceId);
+    if (!allowed()) return { status: "denied" as const };
+    const peer = this.peer();
+    const result = await peer.call<
+      import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead
+    >("rooms/attachment", input, signal);
+    if (!allowed() || this.peer() !== peer) return { status: "denied" as const };
+    return result;
+  }
   async root() {
     const signal = AbortSignal.timeout(15000);
     await this.ready?.(signal);
@@ -174,22 +194,39 @@ export class NativeRooms {
     this.authorize(deviceId, viewerId);
     const flow = randomUUID();
     const keys: string[] = [];
-    if (event.type === "room.send") {
-      this.sweepTickets();
-      for (const item of event.attachments ?? [])
-        if (item.transport === "upload") {
-          const key = JSON.stringify([deviceId, item.uploadId]);
-          const ticket = this.tickets.get(key) ?? {
-            device: deviceId,
-            callers: new Set<string>(),
-            retainedUntil: 0,
-          };
-          ticket.callers.add(flow);
-          this.tickets.set(key, ticket);
-          keys.push(key);
-        }
-    }
     try {
+      if (event.type === "room.send") {
+        this.sweepTickets();
+        const roomInput = event.clientMessageId
+          ? {
+              roomId: event.roomId,
+              inputId: event.clientMessageId,
+              sessionId: event.expectedSessionId,
+            }
+          : undefined;
+        for (const item of event.attachments ?? [])
+          if (item.transport === "upload") {
+            const key = JSON.stringify([deviceId, item.uploadId]);
+            const ticket = this.tickets.get(key) ?? {
+              device: deviceId,
+              roomInput,
+              callers: new Set<string>(),
+              retainedUntil: 0,
+            };
+            if (JSON.stringify(ticket.roomInput) !== JSON.stringify(roomInput)) {
+              this.deps.remote.sendToViewer(viewerId, {
+                type: "room.error",
+                roomId: event.roomId,
+                clientMessageId: event.clientMessageId,
+                message: "附件已绑定其他输入，未发送。",
+              });
+              return;
+            }
+            ticket.callers.add(flow);
+            this.tickets.set(key, ticket);
+            keys.push(key);
+          }
+      }
       const value = await this.peer().call("rooms/phone", event, active);
       active.throwIfAborted();
       return value;
@@ -313,17 +350,17 @@ export class NativeRooms {
       }
       this.authorize(device);
       if (action === "discard") {
-        await this.deps.uploads.discard(device, id);
+        await this.deps.uploads.discard(device, id, ticket.roomInput);
         this.tickets.delete(key);
         return;
       }
       if (action === "retain" && ticket.callers.size) {
-        this.deps.uploads.retain(device, id);
+        this.deps.uploads.retain(device, id, undefined, ticket.roomInput);
         ticket.retainedUntil = Date.now() + 12 * 60 * 60 * 1000;
         return;
       }
       if (action === "claim" && (ticket.callers.size || ticket.retainedUntil > Date.now())) {
-        const claim = this.deps.uploads.claim(device, id);
+        const claim = this.deps.uploads.claim(device, id, undefined, ticket.roomInput);
         ticket.claim = claim.claimId;
         return claim;
       }

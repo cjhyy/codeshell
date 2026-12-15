@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,6 +20,7 @@ import {
   listInstalledPanelApps,
   listProjectPanelApps,
   projectPanelAppPackagePins,
+  resolvePanelAppBindingProjectPath,
   SettingsManager,
   previewLocalPanelApp,
   previewInstalledPanelAppUpdate,
@@ -29,7 +31,9 @@ import { PanelBackgroundService } from "./background-services.js";
 
 function git(cwd: string, ...args: string[]) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });
-  if (result.status !== 0) throw new Error(result.stderr || "git failed");
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw new Error(result.stderr || `git ${args[0]} failed (${result.signal ?? result.status})`);
   return result.stdout.trim();
 }
 
@@ -37,8 +41,7 @@ describe("shared Web panel management with the real Core installer", () => {
   let root: string;
   let cwd: string;
   let repo: string;
-  let previousHome: string | undefined;
-  let previousFetch: typeof fetch;
+  let restoreFixture: (() => void) | undefined;
   let commit: string;
   let fetches: string[];
   const owner = { ownerId: "owner-a", authorize: () => true };
@@ -82,11 +85,18 @@ describe("shared Web panel management with the real Core installer", () => {
     return value;
   }
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "cs-web-panel-management-"));
-    previousHome = process.env.HOME;
-    process.env.HOME = join(root, "home");
+  function initializeFixture() {
     cwd = join(root, "workspace %20");
+    if (resolvePanelAppBindingProjectPath(cwd) !== cwd)
+      throw new Error("Panel fixture would bind to an enclosing repository");
+
+    // The installer uses HOME, while settings and test sessions honor explicit roots.
+    const home = join(root, "home");
+    const state = join(home, ".code-shell");
+    mkdirSync(state, { recursive: true });
+    process.env.HOME = home;
+    process.env.CODE_SHELL_HOME = state;
+    process.env.CODE_SHELL_TEST_HOME = state;
     repo = join(root, "repository");
     mkdirSync(cwd, { recursive: true });
     mkdirSync(repo, { recursive: true });
@@ -94,7 +104,6 @@ describe("shared Web panel management with the real Core installer", () => {
     git(repo, "config", "user.email", "panel-test@codeshell.local");
     git(repo, "config", "user.name", "Panel test");
     writePanel();
-    previousFetch = globalThis.fetch;
     fetches = [];
     globalThis.fetch = Object.assign(
       async (url: string | URL | Request) => {
@@ -115,17 +124,45 @@ describe("shared Web panel management with the real Core installer", () => {
           },
         });
       },
-      { preconnect: previousFetch.preconnect },
+      { preconnect: globalThis.fetch.preconnect },
     ) as typeof fetch;
+  }
+
+  function cleanupFixture() {
+    const restore = restoreFixture;
+    restoreFixture = undefined;
+    try {
+      for (const instance of services.splice(0)) instance.close();
+    } finally {
+      restore?.();
+    }
+  }
+
+  beforeEach(() => {
+    const previousFetch = globalThis.fetch;
+    const previous = {
+      HOME: process.env.HOME,
+      CODE_SHELL_HOME: process.env.CODE_SHELL_HOME,
+      CODE_SHELL_TEST_HOME: process.env.CODE_SHELL_TEST_HOME,
+    };
+    root = mkdtempSync(join(realpathSync(tmpdir()), "cs-web-panel-management-"));
+    restoreFixture = () => {
+      globalThis.fetch = previousFetch;
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
+    };
+    try {
+      initializeFixture();
+    } catch (error) {
+      cleanupFixture();
+      throw error;
+    }
   });
 
-  afterEach(() => {
-    for (const instance of services.splice(0)) instance.close();
-    globalThis.fetch = previousFetch;
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    rmSync(root, { recursive: true, force: true });
-  });
+  afterEach(cleanupFixture);
 
   test.each([true, false])(
     "runtime revisions follow live binding, disable and compatibility (project packages %s)",
@@ -153,6 +190,10 @@ describe("shared Web panel management with the real Core installer", () => {
       settings.mutateSettingsForScope("user", cwd, (raw) => {
         raw.disabledPanelApps = [installed.id];
       });
+      const userSettings = join(root, "home", ".code-shell", "settings.json");
+      expect(JSON.parse(readFileSync(userSettings, "utf8")).disabledPanelApps).toEqual([
+        installed.id,
+      ]);
       const disabled = (await peer.snapshot(installed.id)).panels[0]!;
       expect(await runtime()).toMatchObject({ enabled: false, revision: disabled.revision });
       settings.mutateSettingsForScope("user", cwd, (raw) => {
@@ -221,7 +262,7 @@ describe("shared Web panel management with the real Core installer", () => {
         // The archive fixture rejects every origin other than codeload, including api.github.com.
         return archiveFetch(url, init);
       },
-      { preconnect: previousFetch.preconnect },
+      { preconnect: archiveFetch.preconnect },
     ) as typeof fetch;
     return () => refLookups;
   }

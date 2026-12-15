@@ -332,3 +332,46 @@ describe("legacy Mimi delegation replay", () => {
     expect(fixture.launches).toEqual(["original"]);
   });
 });
+
+test("a historical launch receipt cannot be claimed by a different explicit target", async () => {
+  const fixture = new PetDispatchService({
+    metadata: { ensure: async () => ({ petSessionId: "manager" }) },
+    aggregator: {
+      getSnapshot: () => snapshot,
+      resolveNavigation: async () => ({ status: "not-found" }),
+    },
+    worker: {
+      requestWorker: async () => ({
+        ok: true,
+        result: {
+          replayed: true,
+          petWorkDelegation: {
+            objective: "work",
+            workspaceId: workspaceIdForPath("/repo"),
+            executionTarget: { kind: "runtime", id: "codex" },
+          },
+        },
+      }),
+    },
+    hostCwd: "/none",
+    longTasks: {
+      context: () => ({}),
+      get: async (id) => ({
+        ...createPetLongTask({
+          id,
+          originClientMessageId: "same",
+          objective: "work",
+          workspacePath: "/repo",
+          sessionId: "work",
+          at: 1,
+        }),
+        startedAt: 2,
+      }),
+    },
+  });
+  const result = await fixture.dispatch({ type: "chat", message: "go", clientMessageId: "same" });
+  expect(result).toMatchObject({
+    ok: true,
+    delegationError: expect.stringContaining("original launch receipt"),
+  });
+});

@@ -15,6 +15,11 @@ import { join } from "node:path";
 import { readCatalogArchive } from "./session-catalog-archive";
 import { SessionCatalogStore } from "./session-catalog-store";
 import type { SessionSummary } from "../shared/session-catalog";
+import {
+  FIXED_UUID,
+  swapStagedFileAfterWrite,
+  withFixedUuid,
+} from "../../../../tests/helpers/staged-file-faults.js";
 
 const directories: string[] = [];
 function fixture() {
@@ -376,4 +381,60 @@ test("restores sidebar archive state from disk across projects and preserves dra
   expect(restored.indices.one?.activeSessionId).toBeNull();
   expect(restored.indices.removed?.sessions).toEqual([]);
   expect((await restarted.reconcileArchives(["engine"], read)).revision).toBe(restored.revision);
+});
+
+describe("legacy backup staged writes", () => {
+  const legacy = { investment: { sessions: [row("session.1")], activeSessionId: "session.1" } };
+  function names(file: string) {
+    const backup = join(join(file, ".."), `session-catalog.legacy-${FIXED_UUID}.json`);
+    return { backup, staged: `${backup}.${FIXED_UUID}.tmp` };
+  }
+
+  test("an occupied temporary name fails the import without deleting it", async () => {
+    const { file, store } = fixture();
+    await store.apply({ projectKey: "investment", upserts: [{ id: "a", values: row("a") }] });
+    const before = readFileSync(file, "utf8");
+    const { staged } = names(file);
+    writeFileSync(staged, "foreign");
+    await expect(withFixedUuid(() => store.importLegacy(legacy))).rejects.toThrow(/EEXIST|exists/);
+    expect(readFileSync(staged, "utf8")).toBe("foreign");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  test("a backup staged file replaced before publication is not published", async () => {
+    const { file, store } = fixture();
+    await store.apply({ projectKey: "investment", upserts: [{ id: "a", values: row("a") }] });
+    const before = readFileSync(file, "utf8");
+    const { backup, staged } = names(file);
+    const outcome = await withFixedUuid(() =>
+      swapStagedFileAfterWrite(
+        (path) => path === staged,
+        "foreign",
+        () => store.importLegacy(legacy),
+      ),
+    );
+    expect(outcome.swapped).toBe(true);
+    expect(String(outcome.error)).toMatch(/staged file was replaced/);
+    expect(existsSync(backup)).toBe(false);
+    expect(readFileSync(staged, "utf8")).toBe("foreign");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  test("the published backup leaves a reused temporary name alone", async () => {
+    const { file, store } = fixture();
+    await store.apply({ projectKey: "investment", upserts: [{ id: "a", values: row("a") }] });
+    const { backup, staged } = names(file);
+    const original = fs.renameSync;
+    const reuse = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      original(from, to);
+      if (String(from) === staged) writeFileSync(staged, "later");
+    });
+    try {
+      await withFixedUuid(() => store.importLegacy(legacy));
+    } finally {
+      reuse.mockRestore();
+    }
+    expect(JSON.parse(readFileSync(backup, "utf8")).indices.investment).toBeDefined();
+    expect(readFileSync(staged, "utf8")).toBe("later");
+  });
 });

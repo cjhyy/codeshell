@@ -1,7 +1,8 @@
+import { identity, workRead } from "./work-fixture.mjs";
 // Exercise the guest, project selection and permission flows against the exported mobile app.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { choosePairingImage } from "./guest-pairing.mjs";
+import { choosePairingImage, guestResponse } from "./guest-pairing.mjs";
 const requireDesktop = createRequire(
   new URL("../../../packages/desktop/package.json", import.meta.url),
 );
@@ -24,10 +25,7 @@ try {
   const host = "http://127.0.0.1:9201";
   await page.route("**/*", (route) => {
     const u = new URL(route.request().url());
-    if (u.origin === "https://codeshell.site")
-      return route.fulfill({
-        json: { authenticated: false, cloudTarget: null, registrationAllowed: true },
-      });
+    if (u.origin === "https://codeshell.site") return guestResponse(route);
     if (u.origin === host) return route.fulfill({ status: 200, body: "ok" });
     if (u.origin === url.origin) return route.continue();
     return route.abort();
@@ -61,14 +59,22 @@ try {
   const project = { id: "notes-project", path: "/notes", name: "写作笔记" };
   const creations = [];
   let connections = 0;
-  await page.routeWebSocket("**/ws", (ws) => {
+  await page.routeWebSocket("ws://" + url.host + "/ws", (ws) => {
     connections++;
     const send = (e) => ws.send(JSON.stringify(e));
     ws.onMessage((raw) => {
       const e = JSON.parse(raw);
-      if (e.type === "pair.complete")
-        send({ type: "pair.ok", device: { id: "phone", name: "Phone" } });
-      if (["pair.complete", "auth.device"].includes(e.type)) send({ type: "auth.ok" });
+      const creation = creations.find((_, index) => e.params?.sessionId === "new-" + (index + 1));
+      if (
+        workRead(ws, e, {
+          fresh: !!creation,
+          projectId: creation?.projectId === null ? "session-v2:unassigned" : project.id,
+          cwd: project.path,
+        })
+      )
+        return;
+      if (e.type === "pair.complete") send({ type: "pair.ok", device: identity.device });
+      if (e.type === "auth.device") send({ type: "auth.ok", ...identity });
       if (e.type === "session.list")
         send({ type: "session.list.ok", requestId: e.requestId, nextCursor: null, sessions });
       if (e.type === "room.projects") send({ type: "room.projects.ok", projects: [project] });
@@ -86,6 +92,7 @@ try {
           clientRequestId: e.clientRequestId,
           sessionId: "new-" + creations.length,
           projectId: e.projectId,
+          ...(e.projectId && { rootId: "notes-root" }),
           cwd: e.projectId ? project.path : null,
         });
         send({ type: "permission.mode", sessionId: "new-" + creations.length, mode });
@@ -97,10 +104,20 @@ try {
   await button("注册新账号").click();
   await text("注册 CodeShell 账号").waitFor();
   await page.evaluate((origin) => {
-    localStorage.setItem("app.lastHost", origin);
-    localStorage.setItem("app.recentDirectComputers", JSON.stringify([{ origin, name: "旧电脑" }]));
+    globalThis.localStorage.setItem("app.lastHost", origin);
+    globalThis.localStorage.setItem(
+      "app.recentDirectComputers",
+      JSON.stringify([{ origin, name: "旧电脑" }]),
+    );
   }, host);
   await page.reload();
+  await text("账号登录").waitFor();
+  // The loaded icon font must not add a glyph to this button's accessible name.
+  await page.waitForFunction(() =>
+    [...globalThis.document.fonts].some(
+      (font) => font.family.toLowerCase().includes("feather") && font.status === "loaded",
+    ),
+  );
   await button("跳过登录，扫码直连").click();
   assert.equal(await button("云端工作区").count(), 0);
   await choosePairingImage(page, "https://example.test/__relay/claim/native#" + "B".repeat(43));
@@ -123,8 +140,8 @@ try {
   await button("删除地址").click();
   await page.waitForFunction(
     () =>
-      localStorage.getItem("app.lastHost") === null &&
-      localStorage.getItem("app.recentDirectComputers") === "[]",
+      globalThis.localStorage.getItem("app.lastHost") === null &&
+      globalThis.localStorage.getItem("app.recentDirectComputers") === "[]",
   );
   await choosePairingImage(page, url.origin + "/mobile?pairing=" + "A".repeat(43));
   await text("工作台").waitFor();
@@ -165,6 +182,15 @@ try {
   await text("项目 · 写作笔记").waitFor();
   assert.equal(creations[1].projectId, project.id);
   assert.equal(creations[1].inheritDesktopPermission, true);
+  await button("会话与项目").click();
+  await button("新建会话").click();
+  await button("选择新会话项目").click();
+  await page.getByRole("radio", { name: /写作笔记/ }).click();
+  await button("新建 CodeShell 会话").click();
+  await page.getByLabel("消息输入框").waitFor();
+  assert.equal(creations.length, 3);
+  assert.equal(creations[2].projectId, project.id);
+  assert.equal(creations[2].inheritDesktopPermission, true);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: login and registration, guest QR restriction, scanner image import and QR decoding, swipe removal, unassigned sessions, creation scope and default permissions.",

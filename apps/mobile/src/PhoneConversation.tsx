@@ -1,10 +1,25 @@
 import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft } from "./message-draft";
 import { usePhoneLanguage } from "./phone-language";
-import { ChatItemView, transcriptRows, transcriptKey, type TranscriptRow } from "./ChatItemView";
+import {
+  ChatItemView,
+  TranscriptError,
+  writerConflict,
+  transcriptRows,
+  transcriptKey,
+  type TranscriptRow,
+} from "./ChatItemView";
 import { RoomDetailContext } from "./RoomToolDetail";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
@@ -41,10 +56,16 @@ export function PhoneConversation({
   );
   const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
   const kind = roomId ? "room" : "session";
+  const latest = app.chat.items.at(-1);
+  const writerDiagnostic =
+    app.checkRoomWriter &&
+    latest?.kind === "system_error" &&
+    writerConflict.test(latest.detail ?? latest.text);
   const loadingHistory = roomId ? app.loading.roomHistory || !room : app.loading.sessionHistory;
   const writable = !roomId || (!!room && !room.observing && !app.ccModeRequest);
   const online = app.status === "online";
-  const canSend = online && writable && !loadingHistory;
+  const blocked = app.roomWriter?.writer === "occupied";
+  const canSend = online && writable && !loadingHistory && (!blocked || composer.deliveryUncertain);
   const approvals = app.approvals.filter((approval) =>
     roomId
       ? approval.roomId === roomId
@@ -65,6 +86,20 @@ export function PhoneConversation({
     sending,
   ]);
 
+  useEffect(() => {
+    if (online && roomId && !loadingHistory && !running)
+      void composer.verify(app.checkDelivery, "room", roomId, refreshDraft);
+  }, [
+    composer,
+    composer.deliveryUncertain,
+    online,
+    roomId,
+    loadingHistory,
+    running,
+    app.checkDelivery,
+    refreshDraft,
+  ]);
+
   // Newest first: offset zero of the inverted list is the live tail, so the
   // first rendered batch is the latest messages instead of the oldest ones.
   const scroll = useInvertedChatScroll();
@@ -73,10 +108,20 @@ export function PhoneConversation({
       ? "terminalThenTakeOver"
       : "terminal"
     : undefined;
+  const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
+  const onViewableItemsChanged = useRef(
+    ({ viewableItems }: { viewableItems: { item: TranscriptRow }[] }) => {
+      const keys = viewableItems.map(({ item }) => transcriptKey(item));
+      setVisible((old) =>
+        old.size === keys.length && keys.every((key) => old.has(key)) ? old : new Set(keys),
+      );
+    },
+  ).current;
   const renderItem = useCallback(
     ({ item }: { item: TranscriptRow }) => (
       <ChatItemView
         item={item}
+        visible={visible.has(transcriptKey(item))}
         previews={
           item.kind === "user" && item.clientMessageId
             ? composer.sentPreviews.get(item.clientMessageId)
@@ -86,7 +131,7 @@ export function PhoneConversation({
         observedQuestionHint={observedQuestionHint}
       />
     ),
-    [observedQuestionHint, app.loadHistoryDetail, composer],
+    [observedQuestionHint, app.loadHistoryDetail, composer, visible],
   );
 
   // Room tool cards read their stored bodies through this room's scope only.
@@ -114,7 +159,12 @@ export function PhoneConversation({
           🎯 {app.chat.goal}
         </Text>
       ) : null}
-      {room?.observing && <ObserveOnlyRoom app={app} />}
+      {room && (room.observing || app.roomWriter || writerDiagnostic) && (
+        <RoomWriterStatus
+          key={JSON.stringify([room.id, room.sessionId, room.observing])}
+          app={app}
+        />
+      )}
       {loadingHistory ? (
         <View style={[ui.row, styles.loading]}>
           <ActivityIndicator color={colors.muted} />
@@ -132,6 +182,7 @@ export function PhoneConversation({
           contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end", paddingVertical: 8 }}
           keyExtractor={transcriptKey}
           renderItem={renderItem}
+          onViewableItemsChanged={onViewableItemsChanged}
           keyboardShouldPersistTaps="handled"
           onScroll={scroll.onScroll}
           scrollEventThrottle={64}
@@ -149,50 +200,64 @@ export function PhoneConversation({
           onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
         />
       )}
-      {approvals.map((approval) => (
-        <ApprovalCard
-          key={approval.requestId}
-          approval={approval}
-          online={app.status === "online"}
-          keepWaiting={app.keepWaitingApproval}
-          rememberScope={rememberScope}
-          respond={(id, decision, options) => {
-            if (approval.roomId) {
-              app.respondCcApproval?.(
-                approval.roomId,
-                id,
-                decision === "approve"
-                  ? { behavior: "allow", ...(options?.answer ? { answer: options.answer } : {}) }
-                  : { behavior: "deny", message: t("userDenied") },
-              );
-            } else app.respondApproval(id, decision, options);
-          }}
-          respondQuestions={
-            approval.roomId
-              ? (answers) => {
-                  app.respondCcApproval?.(approval.roomId!, approval.requestId, {
-                    behavior: "allow",
-                    answers,
-                  });
-                }
-              : undefined
-          }
-        />
-      ))}
+      {approvals.length > 0 && (
+        <ScrollView style={{ maxHeight: "42%", flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+          {approvals.map((approval) => (
+            <ApprovalCard
+              key={approval.requestId}
+              approval={approval}
+              online={app.status === "online"}
+              keepWaiting={app.keepWaitingApproval}
+              rememberScope={rememberScope}
+              respond={(id, decision, options) => {
+                if (approval.roomId) {
+                  app.respondCcApproval?.(
+                    approval.roomId,
+                    id,
+                    decision === "approve"
+                      ? {
+                          behavior: "allow",
+                          ...(options?.answer ? { answer: options.answer } : {}),
+                        }
+                      : { behavior: "deny", message: t("userDenied") },
+                  );
+                } else app.respondApproval(id, decision, options);
+              }}
+              respondQuestions={
+                approval.roomId
+                  ? (answers) => {
+                      app.respondCcApproval?.(approval.roomId!, approval.requestId, {
+                        behavior: "allow",
+                        answers,
+                      });
+                    }
+                  : undefined
+              }
+            />
+          ))}
+        </ScrollView>
+      )}
       {roomId && <RoomTurnQueue app={app} roomId={roomId} />}
       {!roomId && <SessionTurnQueue app={app} sessionId={sessionId} />}
-      {rememberScope &&
-        (room
-          ? app.setCcRoomPermissionMode || app.ccRoomModelSelection
-          : app.setPermissionMode) && (
-          <SessionChatControls
-            app={app}
-            sessionId={sessionId}
-            composer={composer}
-            onChange={refreshDraft}
-          />
-        )}
       <PhoneComposer
+        commands={
+          app.composerCatalog?.commands && composer.model?.kind !== "external"
+            ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
+            : undefined
+        }
+        target={room ? { id: room.id, kind: room.kind } : undefined}
+        controls={
+          rememberScope &&
+          room && (
+            <SessionChatControls
+              approval={app.composerApproval}
+              app={app}
+              sessionId={sessionId}
+              composer={composer}
+              onChange={refreshDraft}
+            />
+          )
+        }
         draft={composer}
         online={canSend}
         editable={writable}
@@ -218,18 +283,56 @@ export function PhoneConversation({
   );
 }
 
-function ObserveOnlyRoom({ app }: { app: PhoneApp }) {
+function RoomWriterStatus({ app }: { app: PhoneApp }) {
   const { t } = usePhoneLanguage();
   const [confirm, setConfirm] = useState(false);
   const pending = !!app.ccModeRequest?.takeOver;
-  const disabled = app.status !== "online" || pending;
+  const [checking, setChecking] = useState(false);
+  const status = app.roomWriter;
+  const occupied = status?.writer === "occupied";
+  const busy = status?.writer === "busy";
+  const observing = app.activeRoom?.observing;
+  const disabled = app.status !== "online" || pending || checking || occupied || busy;
   return (
     <View style={styles.observer}>
-      <Text style={ui.text}>{t("observingExternal")}</Text>
-      {app.takeOverCcRoom &&
+      {observing && <Text style={ui.text}>{t("observingExternal")}</Text>}
+      {occupied ? (
+        <TranscriptError
+          text={t(observing ? "writerOccupied" : "writerRefusal")}
+          detail={status?.diagnostic}
+        />
+      ) : (
+        status && (
+          <Text accessibilityLiveRegion="polite" style={ui.muted}>
+            {t(busy ? "writerBusy" : status.writer === "clear" ? "writerClear" : "writerUnknown")}
+          </Text>
+        )
+      )}
+      {app.checkRoomWriter && (
+        <Pressable
+          accessibilityRole="button"
+          style={ui.ghostButton}
+          disabled={app.status !== "online" || pending || checking}
+          onPress={async () => {
+            setConfirm(false);
+            setChecking(true);
+            try {
+              await app.checkRoomWriter?.();
+            } finally {
+              setChecking(false);
+            }
+          }}
+        >
+          <Text style={ui.ghostText}>{t(checking ? "checkingWriter" : "checkWriter")}</Text>
+        </Pressable>
+      )}
+      {observing &&
+        app.takeOverCcRoom &&
         (confirm ? (
           <>
-            <Text style={ui.muted}>{t("takeoverDetails")}</Text>
+            <Text style={ui.muted}>
+              {t(app.activeRoom?.kind === "codex" ? "takeoverCodex" : "takeoverDetails")}
+            </Text>
             <View style={styles.observerActions}>
               <Pressable
                 accessibilityRole="button"

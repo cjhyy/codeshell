@@ -21,6 +21,10 @@ import {
   setAutomationScheduler,
 } from "../../main/automation-service.js";
 import { desktopAutomationAuthorityDeps } from "../../main/automation-authority.js";
+import { runNativePluginAutomation } from "../../main/native-plugin-automations.js";
+import { nativePluginHostCapabilityGranted } from "@cjhyy/code-shell-core";
+import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
+import { readUserFeatureFlags } from "../../main/capability-modules-env.js";
 import { createAutomationFromPluginTemplate } from "../../main/plugin-automation-service.js";
 import { createDesktopPanelAutomationHost } from "../../main/panel-automation-host.js";
 import { isPetRuleScheduleJob } from "../../main/pet/pet-rule-schedule.js";
@@ -32,9 +36,11 @@ export function attachCronStorage(
   port: import("node:worker_threads").MessagePort,
   file = defaultCronStorePath(),
 ) {
-  const grants = new AsyncLocalStorage<Int32Array>();
+  const grants = new AsyncLocalStorage<{ permit: Int32Array; beforeCommit?: () => void }>();
   const check = () => {
-    const p = grants.getStore();
+    const grant = grants.getStore();
+    grant?.beforeCommit?.();
+    const p = grant?.permit;
     if (p && Atomics.compareExchange(p, 0, 0, 1) === -1)
       throw Error("Automation change was withdrawn");
   };
@@ -92,21 +98,13 @@ export function attachCronStorage(
       const id = receipts.claim(job, triggerId);
       active.set(job.id, id);
       void peer.call("started", job.id).catch(() => {});
-      const { createdAt, resumeSessionId, projectId, rootId, cwd } = job;
+      const stopIfCurrent = scheduler.definitionStop(job);
       const result = await peer.call<CronRunResult>("execute", job, signal);
       if (result.stop && !signal.aborted) {
-        // A stop from an older occurrence may arrive after the task was rebound.
-        scheduler.disableWithReason(
-          job.id,
-          result.stop.reason,
-          (current) =>
-            current.createdAt === createdAt &&
-            current.resumeSessionId === resumeSessionId &&
-            current.projectId === projectId &&
-            current.rootId === rootId &&
-            current.cwd === cwd,
-        );
-        return { stoppedReason: result.stop.reason };
+        // A stop from an older occurrence may arrive after the task was rebound,
+        // retargeted or narrowed; it then ends only this run, never the new definition.
+        if (stopIfCurrent(result.stop.reason)) return { stoppedReason: result.stop.reason };
+        throw new Error(`本轮按已被修改的旧定义结束：${result.stop.reason}`);
       }
     });
     scheduler.setJobEventListener((event) => {
@@ -151,6 +149,45 @@ export function attachCronStorage(
         return cancelAutomationRun(cmd.input);
       case "reload":
         return reloadAutomations();
+      case "nativePlugin": {
+        const { sessionId, operation, requestId, grantId, installKey, digest, expiresAtMs } =
+          cmd.input;
+        const authority = deps();
+        const grant = grants.getStore();
+        if (!grant) throw Error("CANCELLED");
+        const { permit } = grant;
+        const assertCurrent = () => {
+          if (stopped || Atomics.load(permit, 0) === -1) throw Error("CANCELLED");
+          if (Date.now() >= expiresAtMs) throw Error("TIMEOUT");
+          if (
+            !isFeatureEnabled(readUserFeatureFlags(process.cwd()), "native_plugins") ||
+            !nativePluginHostCapabilityGranted(installKey, digest, "automations")
+          )
+            throw Error("PERMISSION_DENIED");
+        };
+        // The store lock can outlast approval or the worker deadline. Check
+        // again under that lock and never lend the check to a later timer.
+        grant.beforeCommit = assertCurrent;
+        try {
+          return await runNativePluginAutomation(
+            sessionId,
+            operation,
+            assertCurrent,
+            {
+              ...authority,
+              resolveSessionAuthority: async (id) => {
+                const session = await authority.resolveSessionAuthority(id);
+                // Check the originating worker after the durable Session lookup.
+                if (!(await peer.call<boolean>("authorize", grantId))) throw Error("CANCELLED");
+                return session;
+              },
+            },
+            requestId,
+          );
+        } finally {
+          delete grant.beforeCommit;
+        }
+      }
       case "template": {
         const { installKey, templateId, expectedRevision, workspace } = cmd.input;
         return createAutomationFromPluginTemplate(
@@ -168,7 +205,7 @@ export function attachCronStorage(
             ...scope,
             isAuthorized: () => peer.call<boolean>("authorize", grantId),
             assertAuthorized: () => {
-              const permit = grants.getStore();
+              const permit = grants.getStore()?.permit;
               if (!permit || Atomics.load(permit, 0) === -1)
                 throw Error("Panel authorization expired");
               // runNow has no definition commit. The scheduler starts it in the same turn.
@@ -209,7 +246,7 @@ export function attachCronStorage(
       if (method === "stop") return stop();
       if (method !== "command") throw Error("Unknown automation storage request");
       const { cmd, permit } = params as { cmd: CronCommand; permit: Int32Array };
-      return grants.run(permit, () => command(cmd));
+      return grants.run({ permit }, () => command(cmd));
     },
     () => {
       void stop();

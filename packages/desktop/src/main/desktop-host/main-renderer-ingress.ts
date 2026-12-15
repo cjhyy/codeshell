@@ -19,7 +19,7 @@ import {
   quickChatRunRequest,
   quickChatRunSessionId,
 } from "../agent-bridge-fallback.js";
-import { dispatchWorkbenchGoalControl } from "../goal-control-admission.js";
+import { dispatchWorkbenchGoalControl, revokePendingGoalResume } from "../goal-control-admission.js";
 import { assertOutputHistoryWriteAvailable } from "../session-output-history-lease.js";
 import { observeRunStopFrame } from "../run-stop-signals.js";
 import {
@@ -137,6 +137,7 @@ export async function handleRendererCommand(
     }
   }
   observeRunStopFrame(parsed);
+  revokePendingGoalResume(deps.goalControlOwner, parsed);
   cancelBrowserActionsForStoppedRun(parsed);
   beginBrowserRunForStartedRun(parsed);
   observeComputerUseRunControl(parsed);

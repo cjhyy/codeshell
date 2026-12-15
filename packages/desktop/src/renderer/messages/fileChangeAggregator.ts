@@ -1,3 +1,4 @@
+import type { TurnReviewCapture } from "../../shared/turn-diff-source";
 import type { TurnDiffSnapshot } from "@cjhyy/code-shell-core";
 import type { FileEditEntry, Message, SessionFileDiff, ToolMessage } from "../types";
 import {
@@ -5,6 +6,11 @@ import {
   syntheticSnippetDiff,
   type FileEditOperation,
 } from "../diff/composeFileEdits";
+
+/** Card-only metadata. A recorded cwd describes the capture, never a Git grant. */
+export interface TurnReviewPatch extends SessionFileDiff {
+  capture?: TurnReviewCapture;
+}
 
 const EDIT_TOOLS = new Set(["edit", "multiedit", "applypatch", "apply_patch"]);
 const WRITE_TOOLS = new Set(["write", "filewrite"]);
@@ -47,8 +53,13 @@ interface ExternalFileChange {
   origin: NonNullable<FileEditEntry["origin"]>;
 }
 
-function normalizeFilePath(path: string): string {
-  const slash = path.replace(/\\/g, "/");
+function isPosixPath(path: string): boolean {
+  return path.startsWith("/") && !path.startsWith("//");
+}
+
+function normalizeFilePath(path: string, posix = isPosixPath(path)): string {
+  // A backslash in a POSIX filename is literal, including in a tool's relative path.
+  const slash = posix ? path : path.replace(/\\/g, "/");
   const drive = slash
     .match(/^[A-Za-z]:\//)?.[0]
     ?.slice(0, 2)
@@ -75,7 +86,10 @@ function isAbsoluteFilePath(path: string): boolean {
 }
 
 function resolveFilePath(cwd: string, path: string): string {
-  const normalized = normalizeFilePath(path);
+  const normalized = normalizeFilePath(
+    path,
+    isPosixPath(path) || (isPosixPath(cwd) && !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)),
+  );
   if (isAbsoluteFilePath(normalized)) return normalized;
   return normalizeFilePath(`${normalizeFilePath(cwd)}/${normalized}`);
 }
@@ -245,7 +259,7 @@ export function aggregateFileChanges(messages: Message[]): FileEditEntry[] | nul
 
 export function aggregateFileChangeSummary(
   messages: Message[],
-): { files: FileEditEntry[]; sessionDiffs: SessionFileDiff[]; unresolvedPaths?: string[] } | null {
+): { files: FileEditEntry[]; sessionDiffs: TurnReviewPatch[]; unresolvedPaths?: string[] } | null {
   // Find the last REAL user turn. Engine-injected user messages (step-gap
   // steering / goal wakeup continuation, marked injected) are transparent: a
   // goal-driven task spans many engine.run boundaries — each inserts an injected
@@ -455,7 +469,7 @@ export function aggregateFileChangeSummary(
     byPath.get(external.identity)!.origin = external.origin;
   }
 
-  const sessionDiffs: SessionFileDiff[] = [];
+  const sessionDiffs: TurnReviewPatch[] = [];
   for (const [identity, source] of operationsByPath) {
     const entry = byPath.get(identity)!;
     // Agent tools are backfilled into the agent's earlier message card. Card
@@ -495,6 +509,12 @@ export function aggregateFileChangeSummary(
         path: identity,
         toolCallId: `turn-diff:${snapshot.turnId}:${identity}`,
         diff: file.diff,
+        capture: {
+          cwd: snapshot.cwd,
+          complete: snapshot.complete,
+          capturedAt: snapshot.capturedAt,
+          captureSource: snapshot.captureSource,
+        },
       });
     }
   }

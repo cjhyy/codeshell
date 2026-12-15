@@ -175,6 +175,7 @@ test("Desktop authorization/dispatch/events survive closing all guests and selec
     windowSourceListeners: new Map(),
     pendingAgentToolCalls: new Map(),
     modelTraces: { cancelOwner() {}, closeAll() {} },
+    confirmations: { cancelGuest() {} },
     processService: { revokeGuest() {} },
     agentTaskService: { cancelApp() {} },
     getResourceService: () => noService,

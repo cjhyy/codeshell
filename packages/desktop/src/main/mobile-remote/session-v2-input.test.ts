@@ -57,7 +57,7 @@ function fixture(prior: SessionInputReceipt = { ...key, status: "missing" }, exp
       return { token: "durable-reservation" };
     },
     async dispatch(command, token, captured) {
-      expect(command).toMatchObject({ ...viewer, key, input: { text: "original" } });
+      expect(command).toMatchObject({ ...viewer, key, input: expected.input });
       expect("type" in command || "type" in command.input).toBe(false);
       expect([token, captured]).toEqual(["durable-reservation", authority]);
       calls.push("dispatch");
@@ -323,4 +323,54 @@ test("a fresh input waits for transcript evidence by reading its original receip
   };
   expect(await h.submit()).toEqual({ result: { receipt: h.accepted } });
   expect(h.calls).toEqual(["lookup", "capture", "reserve", "dispatch", "lookup", "lookup", "release"]);
+});
+
+test("a selected command is part of the reserved intent and its replay only reads the receipt", async () => {
+  const command = { name: "/check", revision: "a".repeat(64) };
+  const input = { text: "/check now", command };
+  const h = fixture(undefined, { ...intent, input });
+
+  expect(await h.submit()).toEqual({ result: { receipt: h.accepted } });
+  expect(await h.submit()).toEqual({ result: { receipt: h.accepted } });
+  expect(h.calls.filter((c) => c === "dispatch")).toHaveLength(1);
+  for (const invalid of [
+    { text: "/checkmate" },
+    { command: { ...command, revision: "bad" } },
+    { text: "/check x\0" },
+    { modelKey: "codex/model" },
+  ])
+    expect(await h.submit({ ...intent, input: { ...input, ...invalid } })).toMatchObject({
+      error: { code: -32602 },
+    });
+});
+
+test("turn effort participates in the V2 reservation, with no mixed selectors or unscoped override", async () => {
+  const turnModel = { id: "text", effort: "high", revision: "a".repeat(64) };
+  const input = { text: "task", turnModel };
+  const h = fixture(undefined, { ...intent, input });
+  expect(await h.submit()).toEqual({ result: { receipt: h.accepted } });
+  expect(await h.submit()).toEqual({ result: { receipt: h.accepted } });
+  expect(h.calls.filter((c) => c === "dispatch")).toHaveLength(1);
+  expect(encodeSessionInputIntent({ ...intent, input })).not.toEqual(
+    encodeSessionInputIntent({
+      ...intent,
+      input: { ...input, turnModel: { ...turnModel, effort: "low" } },
+    }),
+  );
+  for (const invalid of [
+    { nativeConnectionId: "text" },
+    { modelKey: "codex/gpt" },
+    { effort: "low" },
+    ...[
+      { revision: "" },
+      { effort: "turbo" },
+      { effort: 123 },
+      { persist: true },
+      { id: " " },
+      { id: "a\nb" },
+    ].map((p) => ({ turnModel: { ...turnModel, ...p } })),
+  ])
+    expect(await h.submit({ ...intent, input: { ...input, ...invalid } })).toMatchObject({
+      error: { code: -32602 },
+    });
 });

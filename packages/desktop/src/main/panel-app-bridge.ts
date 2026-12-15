@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from "electron";
+import { PanelConfirmations, registerPanelConfirmationIpc } from "./panel-confirmations.js";
 import {
   type InstalledPanelApp,
   resolvePanelAppBindingProjectPath,
@@ -165,6 +166,13 @@ import {
 export type { PanelAppBridgeOptions, PanelAppWindowSource } from "./panel-app-bridge-types.js";
 
 export class PanelAppBridge {
+  private panelConfirmations?: PanelConfirmations;
+  /** Native Panel confirmations: unique ids bound to their owner window, settled once. */
+  get confirmations(): PanelConfirmations {
+    return (this.panelConfirmations ??= new PanelConfirmations({
+      windowFromId: (id) => BrowserWindow.fromId(id),
+    }));
+  }
   private readonly guests = new Map<number, GuestBinding>();
   private readonly windowSourceListeners = new Map<
     number,
@@ -351,6 +359,9 @@ export class PanelAppBridge {
       this.handleAgentToolResponse(event.sender, response);
     });
     ipcMain.handle("panel-app:get-context", (event) => this.contextFor(event.sender));
+    registerPanelConfirmationIpc(ipcMain, this.confirmations, (sender) =>
+      this.options.isTrustedHost(sender),
+    );
     ipcMain.handle("panel-app:call", (event, method: string, params?: unknown) =>
       this.call(event.sender, method, params).catch(panelBridgeFailure),
     );
@@ -464,6 +475,7 @@ export class PanelAppBridge {
 
   revokeGuest(guestId: number): void {
     this.modelTraces.cancelOwner(`guest:${guestId}`);
+    this.confirmations.cancelGuest(guestId);
     this.guests.get(guestId)?.bindController?.abort();
     for (const [controller, transfer] of this.resourceTransfers)
       if (transfer.guestId === guestId) controller.abort();
@@ -857,8 +869,10 @@ export class PanelAppBridge {
     binding.sensitiveSessionId ??= sessionId;
     binding.bucket = input.bucket;
     binding.tabId = input.tabId;
-    if (binding.cwd && (binding.cwd !== cwd || binding.context.sessionId !== sessionId))
+    if (binding.cwd && (binding.cwd !== cwd || binding.context.sessionId !== sessionId)) {
       this.modelTraces.cancelOwner(`guest:${binding.guest.id}`);
+      this.confirmations.cancelGuest(binding.guest.id);
+    }
     binding.cwd = cwd;
     binding.lastBindInput = { ...input };
     binding.execution = {
@@ -1334,19 +1348,32 @@ export class PanelAppBridge {
     if (!(await this.savedLoginAutoUse(scope.projectPath, account.id))) {
       const owner = BrowserWindow.fromId(binding.ownerWindowId);
       if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
-      const decision = await dialog.showMessageBox(owner, {
-        type: "question",
-        buttons: ["Use saved login", "Cancel"],
-        defaultId: 1,
-        cancelId: 1,
-        title: binding.resource.descriptor.title,
-        message: background
-          ? `Use “${account.label}” for this background task?`
-          : `Use “${account.label}” with ${entry}?`,
-        detail: `Site: ${new URL(selection.url).hostname}\nTool: ${entry}\nProject: ${binding.projectPath}\nThe selected login will be passed privately to the program. ${background ? "The task may continue after this Panel closes." : "Closing this Panel or revoking access stops use of the temporary file."}`,
-        noLink: true,
-      });
-      if (decision.response !== 0)
+      const approved = await this.confirmations.ask(
+        {
+          ownerWindowId: binding.ownerWindowId,
+          guestId: binding.guest.id,
+          kind: "saved-login",
+          appTitle: binding.resource.descriptor.title,
+          sessionId: binding.context?.sessionId || undefined,
+        },
+        async (signal) =>
+          (
+            await dialog.showMessageBox(owner, {
+              type: "question",
+              buttons: ["Use saved login", "Cancel"],
+              defaultId: 1,
+              cancelId: 1,
+              title: binding.resource.descriptor.title,
+              message: background
+                ? `Use “${account.label}” for this background task?`
+                : `Use “${account.label}” with ${entry}?`,
+              detail: `Site: ${new URL(selection.url).hostname}\nTool: ${entry}\nProject: ${binding.projectPath}\nThe selected login will be passed privately to the program. ${background ? "The task may continue after this Panel closes." : "Closing this Panel or revoking access stops use of the temporary file."}`,
+              noLink: true,
+              signal,
+            })
+          ).response === 0,
+      );
+      if (!approved)
         throw new PanelBridgeError("PERMISSION_DENIED", "Saved login use was cancelled");
     }
     if (
@@ -1874,6 +1901,7 @@ export class PanelAppBridge {
   private internals(): PanelAppBridgeInternals {
     return {
       options: this.options,
+      confirmations: this.confirmations,
       guests: this.guests,
       processService: this.processService,
       isResourceTransfersStopping: () => this.resourceTransfersStopping,

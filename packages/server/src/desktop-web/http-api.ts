@@ -2,6 +2,7 @@ import {
   createSessionAttachmentHttp,
   sessionAttachmentPath,
   type SessionAttachmentLoader,
+  type RoomAttachmentLoader,
   type SessionAttachmentThumbnail,
 } from "./session-attachment.js";
 import { describeEnvironment, environmentIdentity } from "../environment-identity.js";
@@ -60,6 +61,7 @@ export interface DesktopWebApiOptions {
   };
   devices: TrustedDeviceStore;
   sessionAttachment?: SessionAttachmentLoader;
+  roomAttachment?: RoomAttachmentLoader;
   sessionAttachmentThumbnail?: SessionAttachmentThumbnail;
   /** Desktop's existing title store directory: codeShellHome()/desktop. */
   dataDir: string;
@@ -270,6 +272,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
   const sessionAttachment = createSessionAttachmentHttp(
     options.sessionAttachment,
     options.sessionAttachmentThumbnail,
+    options.roomAttachment,
   );
   const identities = new WeakMap<IncomingMessage, RequestIdentity>();
   const workspaces = new Map<string, ReturnType<typeof createServices>>();

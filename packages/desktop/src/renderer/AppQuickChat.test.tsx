@@ -48,7 +48,12 @@ interface QuickChatPanelProps {
   onStop: () => void;
   onRetry: () => void;
   onUseBlank: () => void;
-  onAskUserAnswer?: (requestId: string, answer: string) => void;
+  onAskUserAnswer?: (
+    requestId: string,
+    answer: string,
+    skip?: boolean,
+    origin?: { bucket?: string; engineSessionId?: string },
+  ) => void | Promise<void>;
   pendingApproval?: ApprovalRequestEnvelope | null;
   onApprovalDecide?: (decision: "approve" | "deny", reason?: string) => void;
 }
@@ -73,7 +78,12 @@ interface ChatProps {
     text: string,
     opts?: { bucket?: string; suppressGoal?: boolean },
   ) => Promise<void> | void;
-  onAskUserAnswer?: (requestId: string, answer: string) => void;
+  onAskUserAnswer?: (
+    requestId: string,
+    answer: string,
+    skip?: boolean,
+    origin?: { bucket?: string; engineSessionId?: string },
+  ) => void | Promise<void>;
   pendingApproval?: ApprovalRequestEnvelope | null;
   onApprovalDecide?: (decision: "approve" | "deny", reason?: string) => void;
 }
@@ -341,6 +351,10 @@ let claimQuickChatSessionCalls: string[] = [];
 let activeQuickChatClaims = new Map<string, string>();
 let cancelCalls: Array<string | undefined> = [];
 let approveCalls: unknown[][] = [];
+let badgeCounts: number[] = [];
+let waitingTakeovers: unknown[] = [];
+let waitingPanels: unknown[] = [];
+let takeoversChanged: (() => void) | null = null;
 let forkSessionCalls: Array<Record<string, unknown>> = [];
 let getSessionTranscriptCalls: string[] = [];
 let runCalls: Array<{ prompt: string; opts: Record<string, unknown> }> = [];
@@ -656,7 +670,20 @@ function installCodeshellStub(
     updateConfigurationSettings: async () => undefined,
     getModelCatalog: async () => modelCatalog,
     resolveModelMeta: async () => [],
-    setBadgeCount: async () => undefined,
+    setBadgeCount: async (count: number) => {
+      badgeCounts.push(count);
+    },
+    pendingNotices: {
+      browserTakeovers: async () => waitingTakeovers,
+      panelConfirmations: async () => waitingPanels,
+      revealPanelConfirmation: async () => true,
+      onChanged: (listener: () => void) => {
+        takeoversChanged = listener;
+        return () => {
+          if (takeoversChanged === listener) takeoversChanged = null;
+        };
+      },
+    },
     notify: async () => undefined,
     compactSession: async () => undefined,
   };
@@ -835,6 +862,10 @@ afterEach(async () => {
   activeQuickChatClaims = new Map();
   cancelCalls = [];
   approveCalls = [];
+  badgeCounts = [];
+  waitingTakeovers = [];
+  waitingPanels = [];
+  takeoversChanged = null;
   forkSessionCalls = [];
   getSessionTranscriptCalls = [];
   runCalls = [];
@@ -923,6 +954,35 @@ describe("App quick-chat integration", () => {
     expect(panelUnmountCounts.get(ownerBucket) ?? 0).toBe(0);
     expect(panelMountCounts.get(ownerBucket)).toBe(1);
     expect(panelAreaProps.get(ownerBucket)?.tabs).toEqual([{ id: "browser-a", kind: "browser" }]);
+  });
+
+  test("forwards a failed workspace lookup and retry to the visible desktop header", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [] });
+    expect(topBarProps?.sessionId).toBe("engine-a");
+    expect(topBarProps?.projectPath).toBe("/tmp/repo-a");
+    const original = window.codeshell.getSessionWorkspaceAuthority;
+    const calls: string[] = [];
+    window.codeshell.getSessionWorkspaceAuthority = async (id) => {
+      calls.push(id);
+      if (calls.length === 1) throw new Error("authority offline");
+      return original(id);
+    };
+    await act(async () => {
+      emitStream("engine-a", { type: "session_started", sessionId: "engine-a" });
+      await flushMicrotasks();
+    });
+    expect(topBarProps?.projectPath).toBeNull();
+    expect(topBarProps?.workspaceAuthority).toMatchObject({
+      rootStatus: "unavailable",
+      configurationAvailable: false,
+      workspaceRoot: null,
+    });
+    expect(topBarProps?.onWorkspaceProfileChange).toBeUndefined();
+    await act(async () => {
+      await topBarProps!.workspaceAuthority.retryWorkspaceAuthority();
+    });
+    expect(calls).toEqual(["engine-a", "engine-a"]);
+    expect(topBarProps?.projectPath).toBe("/tmp/repo-a");
   });
 
   test("new draft chats use the explicit external default and composer changes remain session-local", async () => {
@@ -2152,6 +2212,212 @@ describe("App quick-chat integration", () => {
       expect.objectContaining({ requestId, answer: "late answer" }),
     );
     expect(mirrors).toEqual([]);
+  });
+
+  test("two sessions' questions with one request id are each answered in their own session", async () => {
+    await mountApp({
+      withNormalSession: true,
+      withSecondSession: true,
+      sidebarCollapsed: false,
+      panelTabs: [],
+    });
+    const requestId = "shared-question";
+    await act(async () => {
+      emitApproval(approvalEnvelope("engine-a", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    const answerA = chatProps!.onAskUserAnswer!;
+    await act(async () => {
+      await answerA(requestId, "for A", undefined, {
+        bucket: chatProps!.sendBucket,
+        engineSessionId: "engine-a",
+      });
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      await sidebarProps!.onSelectSession("repoA", "session-b");
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(chatProps!.sendBucket).toBe("repoA::session-b");
+    expect(chatProps!.messages).toContainEqual(
+      expect.objectContaining({ kind: "ask_user", requestId, engineSessionId: "engine-b" }),
+    );
+    expect(
+      chatProps!.messages.find((message) => message.kind === "ask_user")?.answer,
+    ).toBeUndefined();
+    await act(async () => {
+      await chatProps!.onAskUserAnswer!(requestId, "for B", undefined, {
+        bucket: chatProps!.sendBucket,
+        engineSessionId: "engine-b",
+      });
+      await flushMicrotasks();
+    });
+    expect(
+      approveCalls.map((args) => {
+        const submission = args[0] as { sessionId?: string; requestId: string; answer?: string };
+        return [submission.sessionId, submission.requestId, submission.answer];
+      }),
+    ).toEqual([
+      ["engine-a", requestId, "for A"],
+      ["engine-b", requestId, "for B"],
+    ]);
+    expect(chatProps!.messages).toContainEqual(
+      expect.objectContaining({ requestId, answer: "for B" }),
+    );
+    // Session A's next question in the same run stays open beside its answered one.
+    await act(async () => {
+      emitApproval(approvalEnvelope("engine-a", "next-question", "__ask_user__"));
+      await sidebarProps!.onSelectSession("repoA", "session-a");
+      await flushMicrotasks();
+    });
+    await flushApp();
+    const asked = chatProps!.messages.filter((message) => message.kind === "ask_user");
+    expect(asked.map((message) => [message.requestId, message.answer])).toEqual([
+      [requestId, "for A"],
+      ["next-question", undefined],
+    ]);
+  });
+
+  test("an answer that does not say whose question it is is refused when two sessions share the id", async () => {
+    await mountApp({ withNormalSession: true, withSecondSession: true, panelTabs: [] });
+    const requestId = "ambiguous-question";
+    await act(async () => {
+      emitApproval(approvalEnvelope("engine-a", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    let failure: unknown;
+    await act(async () => {
+      await Promise.resolve(chatProps!.onAskUserAnswer!(requestId, "who?")).catch((error) => {
+        failure = error;
+      });
+      await flushMicrotasks();
+    });
+    expect(failure).toBeInstanceOf(Error);
+    expect(approveCalls).toEqual([]);
+  });
+
+  test("a card from another bucket cannot answer the same id in the current session", async () => {
+    await mountApp({ withNormalSession: true, withSecondSession: true, panelTabs: [] });
+    const requestId = "only-in-b";
+    await act(async () => {
+      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    let failure: unknown;
+    await act(async () => {
+      await Promise.resolve(
+        chatProps!.onAskUserAnswer!(requestId, "wrong place", undefined, {
+          bucket: "repoA::session-a",
+          engineSessionId: "engine-a",
+        }),
+      ).catch((error) => {
+        failure = error;
+      });
+      await flushMicrotasks();
+    });
+    expect(failure).toBeInstanceOf(Error);
+    expect(approveCalls).toEqual([]);
+  });
+
+  test("the Dock badge counts each approval and each live question once, across sessions", async () => {
+    await mountApp({
+      withNormalSession: true,
+      withSecondSession: true,
+      sidebarCollapsed: false,
+      panelTabs: [],
+    });
+    const requestId = "shared-question";
+    await act(async () => {
+      emitApproval(approvalEnvelope("engine-a", "tool", "Bash"));
+      emitApproval(approvalEnvelope("engine-a", "tool", "Bash"));
+      emitApproval(approvalEnvelope("engine-a", requestId, "__ask_user__"));
+      emitApproval(approvalEnvelope("engine-b", requestId, "__ask_user__"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(badgeCounts.at(-1)).toBe(3);
+    await act(async () => {
+      await chatProps!.onAskUserAnswer!(requestId, "for A", undefined, {
+        bucket: chatProps!.sendBucket,
+        engineSessionId: "engine-a",
+      });
+      await flushMicrotasks();
+    });
+    await flushApp();
+    // Session B's question with the same id still waits; only A's left.
+    expect(badgeCounts.at(-1)).toBe(2);
+  });
+
+  test("the Dock badge counts a waiting handoff and Panel confirmation, and drops them when Main says they ended", async () => {
+    waitingTakeovers = [
+      { sessionId: "engine-a", id: "11111111-1111-4111-8111-111111111111", reason: "login" },
+    ];
+    waitingPanels = [
+      { id: "11111111-1111-4111-8111-111111111111", kind: "open-link", appTitle: "Docs" },
+    ];
+    await mountApp({ withNormalSession: true, panelTabs: [] });
+    await act(async () => {
+      emitApproval(approvalEnvelope("engine-a", "tool", "Bash"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    // The same id as a handoff and as a Panel confirmation is two requests.
+    expect(badgeCounts.at(-1)).toBe(3);
+    waitingTakeovers = [];
+    waitingPanels = [];
+    await act(async () => {
+      takeoversChanged?.();
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(badgeCounts.at(-1)).toBe(1);
+  });
+
+  test("the Dock badge drops a request at its deadline without another event", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [] });
+    await act(async () => {
+      emitApproval({ ...approvalEnvelope("engine-a", "soon", "Bash"), expiresAt: Date.now() + 40 });
+      emitApproval(approvalEnvelope("engine-a", "kept", "Bash"));
+      emitApproval({
+        ...approvalEnvelope("engine-a", "ask-soon", "__ask_user__"),
+        expiresAt: Date.now() + 40,
+      });
+      await flushMicrotasks();
+    });
+    await flushApp();
+    expect(badgeCounts.at(-1)).toBe(3);
+    await flushApp(100);
+    expect(badgeCounts.at(-1)).toBe(1);
+  });
+
+  test("the sidebar marks the session an approval was routed to, not the one shown now", async () => {
+    await mountApp({
+      withNormalSession: true,
+      withSecondSession: true,
+      sidebarCollapsed: false,
+      panelTabs: [],
+    });
+    await act(async () => {
+      // An unlisted session's request is shown where it arrived: session A.
+      emitApproval(approvalEnvelope("engine-unlisted", "routed"));
+      await flushMicrotasks();
+    });
+    await flushApp();
+    await act(async () => {
+      await sidebarProps!.onSelectSession("repoA", "session-b");
+      await flushMicrotasks();
+    });
+    await flushApp();
+    const statuses = (sidebarProps as unknown as { sessionStatuses: Record<string, string> })
+      .sessionStatuses;
+    expect(statuses["repoA::session-a"]).toBe("asking");
+    expect(statuses["repoA::session-b"]).not.toBe("asking");
   });
 
   test("hydrates a persisted paused goal before rendering the top-bar projection", async () => {

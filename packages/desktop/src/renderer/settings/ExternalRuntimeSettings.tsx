@@ -63,8 +63,12 @@ export function ExternalRuntimeSettings() {
       title: t(
         action === "approve" ? "runtimeSettings.confirmApprove" : "runtimeSettings.confirmRevoke",
       ),
-      message: `${row.label} (${row.id}) · ${row.source}\n${row.protocol} · ${row.command}\nSHA-256 ${row.digest}\n\n${t(action === "approve" ? "runtimeSettings.risk" : "runtimeSettings.revokeNote")}`,
-      confirmLabel: t(`runtimeSettings.${action}`),
+      message: `${row.label} (${row.id}) · ${row.source}\n${row.protocol} · ${row.command}\nSHA-256 ${row.digest}\n\n${t(action === "approve" ? "runtimeSettings.risk" : "runtimeSettings.revokeNote")}${action === "approve" && row.structuredQuestions ? `\n\n${t("runtimeSettings.questionsScope")}` : ""}`,
+      confirmLabel: t(
+        action === "approve" && row.state === "approved"
+          ? "runtimeSettings.approveQuestions"
+          : `runtimeSettings.${action}`,
+      ),
       destructive: action === "revoke",
     });
     if (approved && requestId.current === current) await run(action, row.token);
@@ -107,6 +111,18 @@ export function ExternalRuntimeSettings() {
                 <p className="text-sm text-muted-foreground">
                   {t(`runtimeSettings.${row.availability}`)}
                 </p>
+                {row.isolation && (
+                  <p className="text-sm text-muted-foreground">
+                    {t("runtimeSettings.isolationLabel")}:{" "}
+                    {t(`runtimeSettings.isolation-${row.isolation}`)}
+                  </p>
+                )}
+                {row.structuredQuestions && (
+                  <p className="text-sm text-muted-foreground">
+                    {t("runtimeSettings.questionsLabel")}:{" "}
+                    {t(`runtimeSettings.questions-${row.structuredQuestions}`)}
+                  </p>
+                )}
                 {row.check && (
                   <p className="text-sm" role="status">
                     {t(`runtimeSettings.${row.check}`)}
@@ -166,16 +182,25 @@ export function ExternalRuntimeSettings() {
                     </dd>
                   </dl>
                   <p className="mt-2">{t("runtimeSettings.capabilityNote")}</p>
+                  {row.isolation && <p className="mt-1">{t("runtimeSettings.acpScope")}</p>}
+                  {row.structuredQuestions && (
+                    <p className="mt-1">{t("runtimeSettings.questionsScope")}</p>
+                  )}
                   <p className="mt-1">{t("runtimeSettings.risk")}</p>
                 </details>
                 <div className="flex flex-wrap gap-2">
-                  {row.state !== "approved" && (
+                  {(row.state !== "approved" ||
+                    row.structuredQuestions === "approval-required") && (
                     <Button
                       size="sm"
                       disabled={busy}
                       onClick={() => void confirmAction("approve", row)}
                     >
-                      {t("runtimeSettings.approve")}
+                      {t(
+                        row.state === "approved"
+                          ? "runtimeSettings.approveQuestions"
+                          : "runtimeSettings.approve",
+                      )}
                     </Button>
                   )}
                   {row.state === "approved" && (

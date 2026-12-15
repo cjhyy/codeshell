@@ -33,7 +33,13 @@ import {
   applyGoalSet,
   applyGoalUpdated,
 } from "./messages-reducer/goalEvents";
-import { freshId, validTimestamp, withTurnUsage } from "./messages-reducer/helpers";
+import {
+  freshId,
+  sealToolWithoutResult,
+  streamRunStart,
+  validTimestamp,
+  withTurnUsage,
+} from "./messages-reducer/helpers";
 import {
   applyToolExecutionSettled,
   applyToolResult,
@@ -225,12 +231,14 @@ export function applyStreamEvent(
   }
   const previous = runs[key];
   const ownerId = previous?.userMessageId ?? owner.id;
-  const start = state.messages.findIndex((message) => message.id === ownerId);
-  if (start < 0) return state;
+  const anchorIndex = state.messages.findIndex((message) => message.id === ownerId);
+  if (anchorIndex < 0) return state;
+  const firstUserMessageId = previous?.firstUserMessageId ?? ownerId;
+  const start = streamRunStart(state.messages, anchorIndex, firstUserMessageId);
   const endOffset = state.messages
-    .slice(start + 1)
+    .slice(anchorIndex + 1)
     .findIndex((message) => message.kind === "user" && !message.injected && !message.pending);
-  const end = endOffset < 0 ? state.messages.length : start + 1 + endOffset;
+  const end = endOffset < 0 ? state.messages.length : anchorIndex + 1 + endOffset;
   const historical = end < state.messages.length;
   const sameAnchorOlderRun =
     !historical &&
@@ -271,26 +279,108 @@ export function applyStreamEvent(
       singleTurnCacheReadTokens: 0,
       singleTurnCacheCreationTokens: 0,
     };
-  const stoppedAssistantId = previous?.stopped ? previous.streamingAssistantId : undefined;
-  const stoppedAssistant = stoppedAssistantId
-    ? scoped.messages.find(
-        (message) => message.kind === "assistant" && message.id === stoppedAssistantId,
+  // The terminal and a local Stop both close the display. Preserve the
+  // request slot privately for delivery of already-produced output. A legacy
+  // unscoped start after completion can still begin a different turn.
+  const sealed = previous?.completed ? !!event.runId : previous?.stopped === true;
+  let sealedAssistantId = previous?.streamingAssistantId;
+  let next: MessagesReducerState;
+  if (
+    sealed &&
+    (event.type === "stream_request_start" ||
+      event.type === "assistant_message" ||
+      event.type === "text_delta" ||
+      event.type === "tool_use_start" ||
+      event.type === "thinking_delta")
+  ) {
+    const anchor = historical ? anchorIndex - start : anchorIndex;
+    let messages = scoped.messages.slice();
+    const footer = messages.findIndex(
+      (message, i) =>
+        i > anchor &&
+        (message.kind === "turn_end" ||
+          message.kind === "turn_usage" ||
+          message.kind === "files_changed"),
+    );
+    const stop = footer < 0 ? messages.length : footer;
+    // As in the live fold, reasoning has its own row inside a request.
+    // Text still targets the request slot across reasoning, never across
+    // the next tool or visible answer.
+    let segment = stop - 1;
+    while (segment > anchor) {
+      const row = messages[segment]!;
+      const kind = row.kind;
+      if (
+        kind === "assistant" ||
+        kind === "tool" ||
+        // An answer kept inside the run is not the anchor, but it is still
+        // a visible boundary for late output.
+        (row.kind === "user" && row.answersGoal === true) ||
+        (kind === "thinking" && event.type !== "text_delta")
       )
-    : undefined;
-  // Stop seals the displayed segment immediately. Already-produced deltas can
-  // still arrive before its durable terminal; retain them on that exact run's
-  // sealed segment, without reopening a spinner or moving text past Stop.
-  let next =
-    event.type === "text_delta" && stoppedAssistant
-      ? {
-          ...scoped,
-          messages: scoped.messages.map((message) =>
-            message === stoppedAssistant && message.kind === "assistant"
-              ? { ...message, text: message.text + event.text }
-              : message,
-          ),
-        }
-      : applyStreamEventToTurn(scoped, event, now);
+        break;
+      segment--;
+    }
+    const last = messages[segment];
+    if (event.type === "stream_request_start") {
+      // A native step may already be in transit. Remember its identity for
+      // deltas and the canonical final, without opening another live row.
+      sealedAssistantId = event.messageId ?? freshId("assistant");
+    } else if (event.type === "assistant_message") {
+      const id = event.messageId ?? sealedAssistantId;
+      if (!id) return state;
+      const existing = state.messages.findIndex((m) => m.kind === "assistant" && m.id === id);
+      if (existing >= 0 && (existing <= anchorIndex || existing >= end)) return state;
+      const finalized = applyAssistantMessage(scoped, { ...event, messageId: id }, now);
+      if (finalized.messages.length === messages.length) {
+        messages = finalized.messages;
+      } else {
+        // Final-only output also occurs after a fallback removed its slot.
+        messages.splice(stop, 0, finalized.messages.at(-1)!);
+      }
+    } else if (event.type === "tool_use_start") {
+      const started = applyToolUseStart(scoped, event, now);
+      if (started === scoped) return state;
+      const tool = started.messages.at(-1);
+      if (tool?.kind !== "tool") return state;
+      messages.splice(
+        stop,
+        0,
+        sealToolWithoutResult(
+          tool,
+          eventTime ?? tool.startedAt,
+          previous?.stopped ? "cancelled" : "failed",
+        ),
+      );
+    } else if (event.type === "thinking_delta") {
+      if (last?.kind === "thinking") {
+        messages[segment] = { ...last, text: last.text + event.text };
+      } else {
+        messages.splice(stop, 0, {
+          kind: "thinking",
+          id: freshId("thinking"),
+          text: event.text,
+          done: true,
+        });
+      }
+    } else if (last?.kind === "assistant" && last.id === sealedAssistantId) {
+      messages[segment] = { ...last, text: last.text + event.text };
+    } else {
+      if (!sealedAssistantId || state.messages.some((m) => m.id === sealedAssistantId))
+        sealedAssistantId = freshId("assistant");
+      messages.splice(stop, 0, {
+        kind: "assistant",
+        id: sealedAssistantId,
+        text: event.text,
+        done: true,
+        createdAt: eventTime,
+        doneAt: eventTime,
+      });
+    }
+    next = { ...scoped, messages };
+  } else {
+    next = applyStreamEventToTurn(scoped, event, now);
+  }
   if (event.type === "usage_update" && (previous?.completed || previous?.stopped)) {
     next = { ...next, messages: withTurnUsage(next.messages, next) };
   }
@@ -298,9 +388,10 @@ export function applyStreamEvent(
     runId: event.runId ?? previous?.runId,
     clientMessageId: event.clientMessageId ?? previous?.clientMessageId,
     userMessageId: ownerId,
+    firstUserMessageId,
     streamingAssistantId:
-      previous?.stopped && event.type !== "turn_complete"
-        ? previous.streamingAssistantId
+      sealed || event.type === "turn_complete"
+        ? (sealedAssistantId ?? null)
         : next.streamingAssistantId,
     streamingThinkingId: next.streamingThinkingId,
     promptTokens: next.promptTokens,
@@ -363,7 +454,15 @@ export function isCurrentStreamRunEvent(
   )
     return false;
   if (event.clientMessageId && latestUser?.kind === "user" && latestUser.clientMessageId) {
-    return event.clientMessageId === latestUser.clientMessageId;
+    // An in-run answer owns the latest bubble, while the provider still
+    // reports the original request identity on its terminal and usage.
+    return (
+      event.clientMessageId === latestUser.clientMessageId ||
+      (!!event.runId &&
+        active?.runId === event.runId &&
+        active.clientMessageId === event.clientMessageId &&
+        active.userMessageId === latestUser.id)
+    );
   }
   const run = event.runId
     ? Object.values(runs).find((candidate) => candidate.runId === event.runId)
@@ -463,10 +562,21 @@ function applyStreamEventToTurn(
  * Answer one pending question. With `skip`, decline it without an answer;
  * `answer` is then only the local record label (e.g. 已跳过).
  */
+/**
+ * Whose question a card answers. Another session may reuse the request id, so
+ * a card says which session asked (`engineSessionId`, when it was stamped)
+ * and the surface rendering it adds the bucket it shows.
+ */
+export interface AskUserAnswerOrigin {
+  bucket?: string;
+  engineSessionId?: string;
+}
+
 export type AskUserAnswerHandler = (
   requestId: string,
   answer: string,
   skip?: boolean,
+  origin?: AskUserAnswerOrigin,
 ) => void | Promise<void>;
 
 export type ApprovalState = ApprovalRequestEnvelope | null;

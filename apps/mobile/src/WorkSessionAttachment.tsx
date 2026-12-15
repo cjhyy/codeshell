@@ -1,63 +1,141 @@
+import { usePhoneLanguage } from "./phone-language";
+import { phoneText, type PhoneMessageKey } from "./phone-messages";
 import { randomUUID } from "expo-crypto";
 import { File, Paths } from "expo-file-system";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal, Platform, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
-import type { SessionAttachmentParams, SessionOutputPage } from "@cjhyy/code-shell-core/session-v2";
+import type {
+  MobileActivity,
+  MobileRoomAttachmentParams,
+  SessionAttachmentParams,
+  SessionOutputPage,
+} from "@cjhyy/code-shell-core/session-v2";
 import { ChatImage, useChatWorkbenchApi } from "./ChatImage";
 import { imageDataUri } from "./chat-image-source";
 import { colors, ui } from "./theme";
 
 type Attachment = NonNullable<SessionOutputPage["items"][number]["attachments"]>[number];
 
+type Ref = SessionAttachmentParams | MobileRoomAttachmentParams;
+type Media = NonNullable<MobileActivity["media"]>[number];
+
 export function WorkSessionAttachment({
   attachment,
   item,
   visible,
+  media,
 }: {
   attachment: Attachment;
   item: Omit<SessionAttachmentParams, "attachmentId">;
   visible: boolean;
+  media?: Media;
 }) {
-  const api = useChatWorkbenchApi();
-  const { attachmentId, name, mime } = attachment;
-  const { hostId, projectId, sessionId, itemId, after } = item;
-  const load = useCallback(
-    (signal: AbortSignal, variant?: "thumbnail") => {
-      if (!api) throw new Error("会话附件连接不可用。");
-      return api.readSessionAttachment(
-        { hostId, projectId, sessionId, itemId, after, attachmentId },
-        signal,
-        variant,
-      );
-    },
-    [api, hostId, projectId, sessionId, itemId, after, attachmentId],
+  return (
+    <HistoryAttachment
+      name={attachment.name}
+      mime={attachment.mime}
+      reference={{ ...item, attachmentId: attachment.attachmentId }}
+      visible={visible}
+      media={media}
+    />
   );
+}
+
+export function HistoryAttachment({
+  reference,
+  ...props
+}: {
+  name: string;
+  mime: string;
+  reference: Ref;
+  visible: boolean;
+  media?: Pick<Media, "preview" | "width" | "height">;
+}) {
+  // Revoke the previous modal and thumbnail synchronously when any coordinate changes.
+  const key = JSON.stringify(reference);
+  return <BoundAttachment key={key} serialized={key} {...props} />;
+}
+
+function BoundAttachment({
+  name,
+  mime,
+  serialized,
+  visible,
+  media,
+}: {
+  name: string;
+  mime: string;
+  serialized: string;
+  visible: boolean;
+  media?: Pick<Media, "preview" | "width" | "height">;
+}) {
+  const { t } = usePhoneLanguage();
+  const api = useChatWorkbenchApi();
+  const load = useCallback(
+    async (signal: AbortSignal, variant?: "thumbnail") => {
+      if (!api) throw new Error(phoneText("attachmentOffline"));
+      return api.readSessionAttachment(JSON.parse(serialized) as Ref, signal, variant);
+    },
+    [api, serialized],
+  );
+  const [preview, setPreview] = useState<{
+    source: typeof load;
+    uri?: string;
+    error?: string;
+    notice?: PhoneMessageKey;
+  }>();
+  const cached = preview?.source === load ? preview : undefined;
   const fullImage = useCallback(
     async (signal: AbortSignal) => {
-      const payload = await load(signal);
-      return imageDataUri(payload.bytes, payload.mime);
+      try {
+        const payload = await load(signal);
+        return imageDataUri(payload.bytes, payload.mime);
+      } catch (error) {
+        if (!signal.aborted) setPreview({ source: load, notice: "originalUnavailable" });
+        throw error;
+      }
     },
     [load],
   );
-
   const isImage = /^image\/(png|jpeg|gif|webp)$/.test(mime);
-  const [preview, setPreview] = useState<{ source: typeof load; uri: string }>();
-  const thumbnail = preview?.source === load ? preview.uri : undefined;
+  const originalOnly = media?.preview === "original";
+  useEffect(
+    () => api?.onAccessLost(() => setPreview({ source: load, notice: "checkReadAccessAgain" })),
+    [api, load],
+  );
   useEffect(() => {
-    if (!visible || !isImage || !api || thumbnail) return;
+    if (!visible || !isImage || !api || cached || originalOnly) return;
     const controller = new AbortController();
     void load(controller.signal, "thumbnail")
       .then((payload) => {
         if (!controller.signal.aborted)
           setPreview({ source: load, uri: imageDataUri(payload.bytes, payload.mime) });
       })
-      .catch(() => undefined);
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          setPreview({
+            source: load,
+            ...(error instanceof Error
+              ? { error: error.message }
+              : { notice: "previewUnavailable" as const }),
+          });
+      });
     return () => controller.abort();
-  }, [api, isImage, load, thumbnail, visible]);
+  }, [api, isImage, load, cached, visible, originalOnly]);
 
-  if (isImage) return <ChatImage name={name} preview={thumbnail} fullImage={fullImage} />;
+  if (isImage)
+    return (
+      <View style={{ maxWidth: 160, gap: 3 }}>
+        <ChatImage name={name} preview={cached?.uri} fullImage={fullImage} />
+        {cached?.notice || cached?.error || originalOnly ? (
+          <Text style={ui.muted}>
+            {cached?.notice ? t(cached.notice) : cached?.error || t("tapForOriginal")}
+          </Text>
+        ) : null}
+      </View>
+    );
   return <WorkSessionFile name={name} mime={mime} load={load} />;
 }
 
@@ -70,11 +148,14 @@ function WorkSessionFile({
   mime: string;
   load(signal: AbortSignal): Promise<{ bytes: ArrayBuffer; mime: string }>;
 }) {
+  const { t } = usePhoneLanguage();
   const insets = useSafeAreaInsets();
   const pending = useRef<AbortController | undefined>(undefined);
   const [pdf, setPdf] = useState<File>();
+  const api = useChatWorkbenchApi();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => api?.onAccessLost(() => setPdf(undefined)), [api]);
   useEffect(() => () => pending.current?.abort(), [load]);
   useEffect(
     () => () => {
@@ -90,7 +171,7 @@ function WorkSessionFile({
   const open = async () => {
     if (pending.current || pdf) return;
     if (Platform.OS !== "web" && !(Platform.OS === "ios" && mime === "application/pdf")) {
-      setError("此设备暂不支持打开这种附件。");
+      setError(t("attachmentTypeUnsupported"));
       return;
     }
     const controller = new AbortController();
@@ -113,7 +194,7 @@ function WorkSessionFile({
           setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
       } else {
-        if (original.mime !== "application/pdf") throw new Error("附件格式已变化。");
+        if (original.mime !== "application/pdf") throw new Error(t("attachmentFormatChanged"));
         const file = new File(Paths.cache, "codeshell-attachment-" + randomUUID() + ".pdf");
         try {
           file.write(new Uint8Array(original.bytes));
@@ -125,7 +206,7 @@ function WorkSessionFile({
       }
     } catch (error) {
       if (!controller.signal.aborted)
-        setError(error instanceof Error ? error.message : "未能读取附件，请重试。");
+        setError(error instanceof Error ? error.message : t("attachmentLoadFailed"));
     } finally {
       pending.current = undefined;
       if (!controller.signal.aborted) setLoading(false);
@@ -135,12 +216,12 @@ function WorkSessionFile({
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={"打开附件 · " + name}
+        accessibilityLabel={t("openAttachment") + " " + name}
         disabled={loading}
         style={ui.ghostButton}
         onPress={() => void open()}
       >
-        <Text style={ui.ghostText}>{loading ? "正在读取…" : name}</Text>
+        <Text style={ui.ghostText}>{loading ? t("readingContent") : name}</Text>
       </Pressable>
       {!!error && (
         <Text style={ui.muted} accessibilityRole="alert">
@@ -155,7 +236,9 @@ function WorkSessionFile({
               style={ui.ghostButton}
               onPress={() => setPdf(undefined)}
             >
-              <Text style={ui.ghostText}>关闭 · {name}</Text>
+              <Text style={ui.ghostText}>
+                {t("closePrefix")} {name}
+              </Text>
             </Pressable>
             <WebView
               source={{ uri: pdf.uri }}
@@ -166,7 +249,7 @@ function WorkSessionFile({
               onShouldStartLoadWithRequest={({ url }) => url === pdf.uri || url === "about:blank"}
               onError={() => {
                 setPdf(undefined);
-                setError("此设备无法预览该 PDF。");
+                setError(t("pdfUnsupported"));
               }}
             />
           </View>

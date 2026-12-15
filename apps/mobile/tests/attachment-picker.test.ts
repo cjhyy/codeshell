@@ -1,3 +1,4 @@
+import "./react-native-fixture";
 import { afterEach, expect, mock, test } from "bun:test";
 import { MobileMessageDraft } from "../src/message-draft";
 import {
@@ -43,7 +44,6 @@ class FixtureFile {
     cache.delete(this.uri);
   }
 }
-mock.module("react-native", () => ({ Platform: { OS: "ios" } }));
 mock.module("expo-file-system", () => ({ File: FixtureFile, Paths: { cache: "cache" } }));
 mock.module("expo-crypto", () => ({ randomUUID: () => "fixture-id" }));
 mock.module("expo-document-picker", () => ({

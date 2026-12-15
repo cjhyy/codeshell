@@ -1,6 +1,7 @@
 /** Bounded segmented storage retaining the original journal cursor domain. */
 import { createHash, randomUUID } from "node:crypto";
 import {
+  accessSync,
   closeSync,
   constants,
   fstatSync,
@@ -14,6 +15,7 @@ import {
   type Stats,
 } from "node:fs";
 import { join } from "node:path";
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import {
   capturePersistentFileIdentity,
   isValidPersistentFileIdentity,
@@ -86,11 +88,13 @@ function open(path: string, flags: number): number {
     flags | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
     0o600,
   );
-  if (!fstatSync(fd).isFile()) {
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("Output segment is not a regular file");
+    return fd;
+  } catch (error) {
     closeSync(fd);
-    throw new Error("Output segment is not a regular file");
+    throw error;
   }
-  return fd;
 }
 function write(fd: number, data: Buffer, position = 0): void {
   let offset = 0;
@@ -139,13 +143,11 @@ function readManifest(fd: number, identity: string, pin: OutputStoragePin): Mani
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = stamp(fd);
     const block = Buffer.alloc(MANIFEST_BYTES);
-    let offset = 0;
-    while (offset < block.length) {
-      const count = readSync(fd, block, offset, block.length - offset, offset);
-      if (!count) throw new Error("Output storage manifest changed");
-      offset += count;
-    }
+    if (readDescriptorInto(fd, block, 0) !== block.length)
+      throw new Error("Output storage manifest changed");
     if (before !== stamp(fd)) continue;
+    if (fstatSync(fd).size !== MANIFEST_BYTES)
+      throw new Error("Output storage manifest changed size");
     const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(block));
     const manifest = value?.manifest as Manifest;
     if (
@@ -175,9 +177,90 @@ interface Region {
   base: number;
 }
 
-/** Anchor fd remains caller-owned. Every segment descriptor belongs to this view. */
+/**
+ * A single writer may issue many synchronous batches before yielding. Reopening
+ * the growing payload for every batch can dominate both writes and fsync.
+ * Retain only descriptors we just wrote successfully, never proofs or locks.
+ * Other writers and readers always open their own files. A microtask drains
+ * the retained set before the next event-loop turn.
+ */
+const MAX_BURST_FILES = 32;
+let retainedFiles = 0;
+export class OutputAppendFiles {
+  private readonly files = new Map<string, number>();
+
+  borrow(path: string, writable: boolean): number | undefined {
+    const fd = this.files.get(path);
+    if (fd === undefined) return;
+    // A descriptor can survive unlink, chmod or replacement. Check the name
+    // under the new state lease, including access for this particular use.
+    const named = lstatSync(path, { bigint: true });
+    const opened = fstatSync(fd, { bigint: true });
+    if (!named.isFile() || named.dev !== opened.dev || named.ino !== opened.ino)
+      throw new Error("Output journal file was replaced during append");
+    accessSync(path, constants.R_OK | (writable ? constants.W_OK : 0));
+    return fd;
+  }
+
+  retain(path: string, fd: number): void {
+    // Windows sharing rules can prevent other processes from moving files.
+    // access(2) uses real IDs, whereas open(2) uses effective IDs.
+    if (
+      process.platform === "win32" ||
+      process.getuid?.() !== process.geteuid?.() ||
+      process.getgid?.() !== process.getegid?.() ||
+      retainedFiles >= MAX_BURST_FILES ||
+      this.files.has(path)
+    )
+      return;
+    if (!this.files.size) queueMicrotask(() => this.clear());
+    this.files.set(path, fd);
+    retainedFiles++;
+  }
+
+  release(path: string, fd: number): void {
+    if (this.files.get(path) !== fd) closeSync(fd);
+  }
+
+  forget(path: string): void {
+    const fd = this.files.get(path);
+    if (fd === undefined) return;
+    this.files.delete(path);
+    retainedFiles--;
+    closeSync(fd);
+  }
+
+  clear(): void {
+    for (const path of this.files.keys()) {
+      try {
+        this.forget(path);
+      } catch {
+        // Publication already completed both fsyncs. A deferred close cannot
+        // undo it or be retried safely on a potentially reassigned fd.
+        process.emitWarning("Could not close a retained output journal descriptor");
+      }
+    }
+  }
+}
+
+/** A late close error must not strand other descriptors or the state lease. */
+export function releaseOutputResources(...actions: Array<() => void>): void {
+  const errors: unknown[] = [];
+  for (const release of actions) {
+    try {
+      release();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, "Output journal cleanup failed");
+}
+
+/** The caller owns the anchor. A view closes only the segments it opened itself. */
 export class SegmentedOutputFile {
   private readonly manifestFd: number;
+  private closed = false;
   private readonly regions: Region[] = [];
   readonly manifest: Manifest;
   readonly floor: OutputPosition;
@@ -189,6 +272,7 @@ export class SegmentedOutputFile {
     private readonly headerEnd: number,
     readonly pin: OutputStoragePin,
     identity: string,
+    private readonly burst?: OutputAppendFiles,
   ) {
     if (
       pin.version !== 1 ||
@@ -253,15 +337,17 @@ export class SegmentedOutputFile {
         )
           throw new Error("Output segment chain is damaged");
         const path = join(directory, segment.name);
-        const fd = open(path, constants.O_RDONLY);
-        const stat = fstatSync(fd);
-        this.regions.push({
+        const fd = this.burst?.borrow(path, false) ?? open(path, constants.O_RDONLY);
+        const region = {
           fd,
           name: path,
           start: segment.start.offset,
-          end: segment.start.offset + stat.size,
+          end: segment.start.offset,
           base: segment.start.offset,
-        });
+        };
+        this.regions.push(region);
+        const stat = fstatSync(fd);
+        region.end += stat.size;
         if (
           !matchesFile(path, segment, stat) ||
           stat.size > MAX_SEGMENT_BYTES ||
@@ -310,12 +396,24 @@ export class SegmentedOutputFile {
       position - region.base,
     );
   }
-  stamp(): string {
+  stamp(retained?: Map<string, string>): string {
     return [
       stamp(this.anchorFd),
       stamp(this.manifestFd),
-      ...this.regions.map((item) => stamp(item.fd)),
+      ...this.regions.map(({ name, fd }) => {
+        const value = stamp(fd);
+        retained?.set(name, value);
+        return value;
+      }),
     ].join("|");
+  }
+  assertRetained(prior: ReadonlyMap<string, string>): void {
+    // Only the last segment can receive new records. Removed regions (including
+    // a retired anchor) no longer contribute to the retained prefix.
+    for (const region of this.regions.slice(0, -1)) {
+      if (prior.get(region.name) !== stamp(region.fd))
+        throw new Error("Retained output changed during append");
+    }
   }
   currentSize(): number {
     const last = this.regions.at(-1)!;
@@ -338,21 +436,46 @@ export class SegmentedOutputFile {
         throw new Error("Output storage file was replaced during recovery");
     }
   }
-  /** Last segment is always active and is opened separately under state.lock. */
+  /** Resolve the active writable descriptor under state.lock. */
   active(): { fd: number; start: OutputPosition } {
     const segment = this.manifest.segments.at(-1)!;
-    const fd = open(join(this.directory, segment.name), constants.O_RDWR);
-    const at = fstatSync(fd);
-    if (!matchesFile(join(this.directory, segment.name), segment, at)) {
-      closeSync(fd);
-      throw new Error("Active output segment was replaced");
+    const path = join(this.directory, segment.name);
+    const fd = this.burst?.borrow(path, true) ?? open(path, constants.O_RDWR);
+    try {
+      if (!matchesFile(path, segment, fstatSync(fd)))
+        throw new Error("Active output segment was replaced");
+      return { fd, start: segment.start };
+    } catch (error) {
+      this.release(path, fd);
+      throw error;
     }
-    return { fd, start: segment.start };
+  }
+  private release(path: string, fd: number): void {
+    if (this.burst) this.burst.release(path, fd);
+    else closeSync(fd);
+  }
+  retire(path: string): void {
+    const index = this.regions.findIndex((region) => region.name === path);
+    if (index >= 0) {
+      const [region] = this.regions.splice(index, 1);
+      this.release(path, region!.fd);
+      this.burst?.forget(path);
+    }
   }
   close(): void {
-    for (const region of this.regions) if (region.fd !== this.anchorFd) closeSync(region.fd);
-    this.regions.length = 0;
-    closeSync(this.manifestFd);
+    // Rotation and its caller can both unwind after close throws. The fd
+    // numbers may already have been reassigned by a subsequent open.
+    if (this.closed) return;
+    this.closed = true;
+    const segments = this.regions.splice(0).filter((region) => region.fd !== this.anchorFd);
+    releaseOutputResources(
+      ...segments.map(
+        ({ name, fd }) =>
+          () =>
+            this.release(name, fd),
+      ),
+      () => closeSync(this.manifestFd),
+    );
   }
 }
 
@@ -464,8 +587,10 @@ export function admitPersistentOutputStorage(
     view.assertNamed();
     return next;
   } finally {
-    view?.close();
-    closeSync(anchor);
+    releaseOutputResources(
+      () => view?.close(),
+      () => closeSync(anchor),
+    );
   }
 }
 /** Whole-event rotation. Durable floor precedes deletion; original anchor inode survives. */
@@ -523,6 +648,7 @@ export function rotateOutputStorage(
       if (at.isSymbolicLink() || !matchesFile(path, segment, at))
         throw new Error("Retired output segment was replaced");
       unlinkSync(path);
+      view.retire(path);
     }
     directorySync(directory);
     return true;

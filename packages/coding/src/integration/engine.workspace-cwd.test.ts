@@ -1,5 +1,13 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -26,7 +34,10 @@ import { createOffBackend, defaultSandboxConfig } from "@cjhyy/code-shell-core/i
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 const provider = "fake-workspace-cwd";
 
-const scenarios = new Map<string, { calls: number; responses: LLMResponse[] }>();
+const scenarios = new Map<
+  string,
+  { calls: number; responses: LLMResponse[]; beforeReply?: (options: CreateMessageOptions) => void }
+>();
 
 class FakeWorkspaceCwdClient extends LLMClientBase {
   protected initClient(): void {}
@@ -54,7 +65,7 @@ class FakeWorkspaceCwdClient extends LLMClientBase {
     for (const message of options.messages) {
       if (!Array.isArray(message.content)) continue;
       for (const block of message.content) {
-        if (block.type !== "tool_result" || !block.tool_use_id.startsWith("load-workspace-tools-"))
+        if (block.type !== "tool_result" || !block.tool_use_id?.startsWith("load-workspace-tools-"))
           continue;
         expect(block.is_error).not.toBe(true);
         expect(typeof block.content).toBe("string");
@@ -86,6 +97,7 @@ class FakeWorkspaceCwdClient extends LLMClientBase {
         stopReason: "tool_use",
       };
     }
+    scenario.beforeReply?.(options);
     scenario.calls++;
     return response;
   }
@@ -211,7 +223,7 @@ describe("Engine workspace cwd resolution", () => {
           if (event.type === "agent_start") agentId = event.agentId;
           if (event.type === "agent_end") {
             deliveryId = event.delivery?.id;
-            agentText = event.text;
+            agentText = event.text ?? "";
           }
         },
       });
@@ -251,6 +263,37 @@ describe("Engine workspace cwd resolution", () => {
       });
       await restarted.run("Follow up on the same work", { sessionId: "parent-isolate" });
       expect(readFileSync(join(worktree.root, "f.txt"), "utf8")).toBe("childfollowup");
+      const manager = restarted.getSessionManager();
+      const deliveries = manager.readSessionState(agentId!)!.subAgentDeliveries;
+      expect(deliveries).toHaveLength(2);
+      for (const mutation of ["branch", "missing"]) {
+        if (mutation === "branch") git(worktree.root, ["switch", "-qc", "other"]);
+        else renameSync(worktree.root, join(testRoot, "saved"));
+        scenarios.set(model, {
+          calls: 0,
+          responses: [
+            toolUse([
+              {
+                id: "retry-" + mutation,
+                toolName: "AgentSendInput",
+                args: { agent_id: agentId, prompt: "Retry" },
+              },
+            ]),
+            stop(),
+          ],
+        });
+        const results: string[] = [];
+        await restarted.run("Retry on the child", {
+          sessionId: "parent-isolate",
+          onStream(event) {
+            if (event.type === "tool_result") results.push(JSON.stringify(event));
+          },
+        });
+        expect(results.join(" ")).toContain("worktree is unavailable");
+        expect(manager.readSessionState(agentId!)!.subAgentDeliveries).toEqual(deliveries);
+        expect(manager.getSessionWorkspace(agentId!)?.root).toBe(worktree.root);
+      }
+      expect(readFileSync(join(testRoot, "saved", "f.txt"), "utf8")).toBe("childfollowup");
       expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("x\n");
     } finally {
       await parent.dispose();
@@ -258,6 +301,82 @@ describe("Engine workspace cwd resolution", () => {
       scenarios.delete(model);
     }
   });
+
+  for (const outcome of ["failure", "abort"]) {
+    test(
+      "native child retains edits without delivery on " + outcome,
+      async () => {
+        const model = uniqueModel("interrupted-child");
+        const engine = new Engine({
+          modules: [createCodingModule()],
+          llm: { provider, model, apiKey: "test" } as never,
+          cwd: repo,
+          sessionStorageDir: sessions,
+          headless: true,
+          permissionMode: "bypassPermissions",
+          preset: "terminal-coding",
+          sandbox: defaultSandboxConfig("off"),
+        });
+        const controller = new AbortController();
+        let child: string | undefined;
+        let interrupted = false;
+        const delivered: string[] = [];
+        scenarios.set(model, {
+          calls: 0,
+          responses: [
+            toolUse([
+              {
+                id: "create",
+                toolName: "Agent",
+                args: { description: "edit", prompt: "Edit", isolation: "worktree" },
+              },
+            ]),
+            toolUse([
+              { id: "write", toolName: "Bash", args: { command: "printf retained > f.txt" } },
+            ]),
+            stop(),
+            stop(),
+          ],
+          beforeReply(options) {
+            if (
+              !options.messages.some(
+                (m) =>
+                  Array.isArray(m.content) &&
+                  m.content.some((b) => b.type === "tool_result" && b.tool_use_id === "write"),
+              )
+            )
+              return;
+            interrupted = true;
+            if (outcome === "abort") controller.abort();
+            else throw new Error("fixture model unavailable");
+          },
+        });
+        try {
+          await engine.run("Run a child", {
+            sessionId: "parent-" + outcome,
+            signal: controller.signal,
+            onStream(event) {
+              if (event.type === "agent_start") child = event.agentId;
+              if (event.type === "agent_end" && event.delivery) delivered.push(event.delivery.id);
+            },
+          });
+          expect(interrupted).toBe(true);
+          expect(child).toBeDefined();
+          const manager = engine.getSessionManager();
+          const workspace = manager.getSessionWorkspace(child!)!;
+          expect(workspace.kind).toBe("worktree");
+          expect(readFileSync(join(workspace.root, "f.txt"), "utf8")).toBe("retained");
+          expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("x\n");
+          expect(delivered).toEqual([]);
+          expect(manager.readSessionState(child!)!.subAgentDeliveries ?? []).toEqual([]);
+        } finally {
+          scenarios.delete(model);
+          await engine.dispose();
+        }
+      },
+      30000,
+    );
+  }
 
   test.skipIf(process.platform !== "darwin")(
     "a sandboxed worktree Agent commits on its own branch and delivers the commit",
@@ -305,7 +424,7 @@ describe("Engine workspace cwd resolution", () => {
             if (event.type === "agent_start") agentId = event.agentId;
             if (event.type === "agent_end") {
               deliveryId = event.delivery?.id;
-              agentText = event.text;
+              agentText = event.text ?? "";
             }
           },
         });

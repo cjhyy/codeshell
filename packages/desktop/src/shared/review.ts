@@ -42,24 +42,54 @@ export function reviewAvailabilityFromStatus(result: ReviewGitStatusResult): Rev
   return result.errors.length ? "error" : "unavailable";
 }
 
+export const DELIVERY_PAGE_SIZE = 64;
+
+export interface ReviewDeliveryPage {
+  offset: number;
+  /** Allow inspection of neighboring files when an aggregate patch exceeds the byte budget. */
+  single?: true;
+  filter: "all" | "only" | "exclude";
+  /** Literal substring of deleted paths. Never interpreted as a Git pathspec. */
+  path: string;
+}
+
+export type ShellDeliverySelector = { workRef: string; startedAt: number };
+export type ShellDeliverySummary = ShellDeliverySelector & { shellId: string };
+
+export type ReviewDeliveryRequest =
+  | ({ kind: "shell-delivery"; page?: ReviewDeliveryPage } & ShellDeliverySelector)
+  | { kind: "delivery"; childSessionId: string; deliveryId: string; page?: ReviewDeliveryPage }
+  | { kind: "drive-delivery"; jobId: string; startedAt: number; page?: ReviewDeliveryPage };
+
 export type ReviewGitDiffRequest =
   | { kind: "working"; mode: "unstaged" | "staged" | "all" }
   | { kind: "branch" }
   | { kind: "committed"; rootId?: string; commitHash?: string }
-  | { kind: "delivery"; childSessionId: string; deliveryId: string }
-  | { kind: "drive-delivery"; jobId: string; startedAt: number };
+  | ReviewDeliveryRequest;
 
 export interface ReviewDeliveryDetails {
+  /** Primary Session checkout, which can differ from the authorized repository used for reading. */
+  sessionRoot?: string;
   worktree: string;
   branch: string;
   baseRef: string;
   headRef: string;
   hasUncommittedChanges: boolean;
   totalFiles: number;
+  page?: { offset: number; shown: number; matches: number; deletions: number };
+  pageError?: string;
+}
+
+export interface ReviewGitTarget {
+  branch: string | null;
+  /** Full object ids or EMPTY, INDEX and WORKTREE for non-commit endpoints. */
+  baseRef: string;
+  headRef: string;
 }
 
 export interface ReviewGitDiffRepository extends ReviewRepositoryIdentity {
   diff: string;
+  target?: ReviewGitTarget;
   delivery?: ReviewDeliveryDetails;
 }
 

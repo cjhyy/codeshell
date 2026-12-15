@@ -6,6 +6,7 @@
  */
 
 import type { StreamEvent, TurnDiffSnapshot } from "@cjhyy/code-shell-core";
+import { readTurnSource } from "../../shared/turn-diff-source";
 import { translate } from "../i18n/translate";
 import { aggregateFileChangeSummary } from "../messages/fileChangeAggregator";
 import type {
@@ -66,6 +67,10 @@ export function applyTurnDiff(
   const previous = scoped.find((message) => message.kind === "files_changed");
   const snapshot: TurnDiffSnapshot = {
     turnId: event.turnId,
+    captureSource: readTurnSource(event.captureSource, event.cwd, [
+      ...event.trackedPaths,
+      ...event.files.map((file) => file.path),
+    ]),
     cwd: event.cwd,
     files: event.files,
     trackedPaths: event.trackedPaths,

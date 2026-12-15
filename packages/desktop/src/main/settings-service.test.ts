@@ -4,6 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readSettings, writeSettings, resolveSettingsPath } from "./settings-service.js";
+import {
+  readFileSync as readFileSyncText,
+  symlinkSync as symlinkPath,
+  writeFileSync as writeFileSyncText,
+} from "node:fs";
+import {
+  ALL_SAFE,
+  probeStagedWriter,
+  stagedPath,
+  withFixedUuid,
+} from "../../../../tests/helpers/staged-file-faults.js";
 
 /**
  * Regression (review-2026-06-17):
@@ -282,5 +293,37 @@ describe("null-valued patch keys never reach disk", () => {
     await writeSettings("project", { panelAppBindings: null }, cwd);
     const after = (await readSettings("project", cwd)) as Record<string, any>;
     expect("panelAppBindings" in after).toBe(false);
+  });
+});
+
+describe("settings staged writes", () => {
+  it("never deletes, follows, overwrites or publishes a temporary file it did not write", async () => {
+    const root = await mkdtemp(join(tmpdir(), "cs-settings-staged-"));
+    try {
+      const file = resolveSettingsPath("project", root);
+      // The project scope writes inside the synthetic root, never above it.
+      expect(file.startsWith(`${root}/`)).toBe(true);
+      await writeSettings("project", { n: 0 }, root);
+      let n = 0;
+      const report = await probeStagedWriter({
+        staged: stagedPath(file),
+        target: file,
+        write: () => writeSettings("project", { n: ++n }, root),
+        read: () => readFileSyncText(file, "utf8"),
+      });
+      expect(report).toEqual(ALL_SAFE);
+
+      if (process.platform !== "win32") {
+        const outside = join(root, "outside.txt");
+        writeFileSyncText(outside, "outside");
+        symlinkPath(outside, stagedPath(file));
+        await withFixedUuid(() => writeSettings("project", { n: ++n }, root)).catch(
+          () => undefined,
+        );
+        expect(readFileSyncText(outside, "utf8")).toBe("outside");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

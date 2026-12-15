@@ -42,10 +42,23 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-const flush = async () => {
-  // Several async hops (workspace, staging, worker acknowledgement) per submit.
-  for (let index = 0; index < 20; index++) await new Promise((resolve) => setTimeout(resolve, 0));
-};
+// pump() starts dispatch synchronously but the public submit() only reports
+// admission. Join the exact dispatch promises the queue is awaiting, including
+// any successor started by a room event. No sleeps or extra pump attempts.
+function trackDispatches() {
+  const pending = new Set<Promise<unknown>>();
+  return {
+    track<T>(work: Promise<T>) {
+      pending.add(work);
+      const done = () => pending.delete(work);
+      void work.then(done, done);
+      return work;
+    },
+    async settle() {
+      while (pending.size) await Promise.all(pending);
+    },
+  };
+}
 
 /** Authenticated sockets: viewerId -> deviceId, with per-viewer Session selection. */
 function fakeRemote() {
@@ -140,6 +153,7 @@ function fakeWorker(onCancel?: (sessionId: string) => void) {
 
 function nativeHarness() {
   const sockets = fakeRemote();
+  const dispatches = trackDispatches();
   const stamps = new Map<string, string>([["session-1", "stamp-1"]]);
   const observed: AuthenticatedMobileClientEvent[] = [];
   /** Run inside awaited steps of a dispatch (authority lookup, handler workspace). */
@@ -205,25 +219,27 @@ function nativeHarness() {
         : undefined,
     room: () => undefined,
     submit: (dispatch) =>
-      runQueuedDispatch(dispatch, {
-        ctx,
-        isTrustedDevice: (deviceId) => sockets.trusted.has(deviceId),
-        sessionAuthority: async (sessionId) => {
-          // A slow project/Session authority lookup.
-          await hooks.duringAuthority?.();
-          const stamp = stamps.get(sessionId);
-          if (!stamp) throw new Error("Session command authority changed");
-          return {
-            stamp,
-            assertCurrent: () => {
-              if (stamps.get(sessionId) !== stamp)
-                throw new Error("Session command authority changed");
-            },
-          };
-        },
-        roomMode: () => undefined,
-        handle: handleClientEvent,
-      }),
+      dispatches.track(
+        runQueuedDispatch(dispatch, {
+          ctx,
+          isTrustedDevice: (deviceId) => sockets.trusted.has(deviceId),
+          sessionAuthority: async (sessionId) => {
+            // A slow project/Session authority lookup.
+            await hooks.duringAuthority?.();
+            const stamp = stamps.get(sessionId);
+            if (!stamp) throw new Error("Session command authority changed");
+            return {
+              stamp,
+              assertCurrent: () => {
+                if (stamps.get(sessionId) !== stamp)
+                  throw new Error("Session command authority changed");
+              },
+            };
+          },
+          roomMode: () => undefined,
+          handle: handleClientEvent,
+        }),
+      ),
     intervalMs: 0,
     settleMs: 0,
   });
@@ -237,10 +253,19 @@ function nativeHarness() {
     host.before(event);
     await handleClientEvent(ctx, event);
     host.after(event);
-    await flush();
   };
   const selects = () => observed.filter((event) => event.type === "session.select");
-  return { sockets, worker, host, deliver, stamps, selects, pausedAtCancel, hooks };
+  return {
+    settle: dispatches.settle,
+    sockets,
+    worker,
+    host,
+    deliver,
+    stamps,
+    selects,
+    pausedAtCancel,
+    hooks,
+  };
 }
 
 const chat = (
@@ -275,7 +300,7 @@ describe("Host turn queue over the real native submit path", () => {
 
     h.worker.finish("session-1");
     await h.host.queue.pumpAll();
-    await flush();
+    await h.settle();
     expect(h.worker.runs.map((run) => run.task)).toEqual(["first"]);
     // The queued configuration snapshot is what runs.
     expect(h.worker.runs[0]).toMatchObject({
@@ -287,7 +312,7 @@ describe("Host turn queue over the real native submit path", () => {
     expect(h.worker.runs).toHaveLength(1);
     h.worker.finish("session-1");
     await h.host.queue.pumpAll();
-    await flush();
+    await h.settle();
     expect(h.worker.runs.map((run) => run.task)).toEqual(["first", "second"]);
     expect(h.host.queue.has(sessionTarget)).toBe(false);
   });
@@ -296,7 +321,7 @@ describe("Host turn queue over the real native submit path", () => {
     const h = nativeHarness();
     h.sockets.connect("phone-tab", "phone", "session-1");
     await h.deliver(chat("now"));
-    await flush();
+    await h.settle();
     expect(h.worker.runs.map((run) => run.task)).toEqual(["now"]);
     expect(h.sockets.of("chat.queued")).toEqual([]);
     expect(h.sockets.of("chat.accepted").map((item) => item.event)).toMatchObject([
@@ -316,7 +341,7 @@ describe("Host turn queue over the real native submit path", () => {
     const selectsBefore = h.selects().length;
     h.worker.finish("session-1");
     await h.host.queue.pumpAll();
-    await flush();
+    await h.settle();
     expect(h.worker.runs.map((run) => run.task)).toEqual(["later"]);
     expect(h.worker.runs[0]).toMatchObject({ sessionId: "session-1", clientMessageId: "cm-later" });
     // No tab was re-selected onto the original Session (no navigation takeover).
@@ -335,7 +360,7 @@ describe("Host turn queue over the real native submit path", () => {
     // The user switches conversations while the queued turn is being submitted.
     h.sockets.select("phone-tab", "session-2");
     await dispatching;
-    await flush();
+    await h.settle();
     expect(h.worker.runs.map((run) => run.task)).toEqual(["queued"]);
     expect(h.selects()).toEqual([]);
   });
@@ -350,7 +375,7 @@ describe("Host turn queue over the real native submit path", () => {
       else h.stamps.set("session-1", "stamp-after-project-change");
       h.worker.finish("session-1");
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.worker.runs).toEqual([]);
       const state = h.host.queue.snapshot(sessionTarget);
       expect(state.paused).toBe("failed");
@@ -405,7 +430,7 @@ describe("Host turn queue over the real native submit path", () => {
       };
       h.worker.finish("session-1");
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.worker.runs).toEqual([]);
       const state = h.host.queue.snapshot(sessionTarget);
       if (!item.stopped) {
@@ -420,7 +445,7 @@ describe("Host turn queue over the real native submit path", () => {
         ["queued", undefined],
       ]);
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.worker.runs).toEqual([]);
       await h.deliver({
         type: "queue.resume",
@@ -428,11 +453,11 @@ describe("Host turn queue over the real native submit path", () => {
         viewerId: "phone-tab",
         deviceId: "phone",
       });
-      await flush();
+      await h.settle();
       expect(h.worker.runs.map((run) => run.task)).toEqual(["fenced"]);
       h.worker.finish("session-1");
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.worker.runs).toHaveLength(1);
     }
   });
@@ -455,7 +480,7 @@ describe("Host turn queue over the real native submit path", () => {
       if (source === "phone") expect(h.pausedAtCancel).toEqual(["stopped"]);
       h.worker.finish("session-1");
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.worker.runs).toEqual([]);
       expect(h.host.queue.snapshot(sessionTarget).paused).toBe("stopped");
       expect(h.host.queue.snapshot(sessionTarget).entries).toHaveLength(1);
@@ -465,7 +490,7 @@ describe("Host turn queue over the real native submit path", () => {
         viewerId: "phone-tab",
         deviceId: "phone",
       });
-      await flush();
+      await h.settle();
       expect(h.worker.runs.map((run) => run.task)).toEqual(["keep"]);
     }
   });
@@ -542,12 +567,12 @@ describe("Host turn queue over the real native submit path", () => {
     expect(h.host.queue.snapshot(sessionTarget).entries).toHaveLength(1);
     h.worker.finish("session-1");
     await h.host.queue.pumpAll();
-    await flush();
+    await h.settle();
     expect(h.worker.runs.map((run) => run.task)).toEqual(["survives"]);
     h.worker.finish("session-1");
     await h.deliver(chat("survives", { viewerId: "phone-tab-2" }));
     await h.host.queue.pumpAll();
-    await flush();
+    await h.settle();
     expect(h.worker.runs).toHaveLength(1);
     expect(h.sockets.of("chat.accepted").at(-1)).toMatchObject({
       to: "viewer:phone-tab-2",
@@ -567,7 +592,7 @@ describe("Host turn queue over the real native submit path", () => {
     h.host.releaseViewer("phone-tab");
     h.worker.finish("session-1");
     await h.host.queue.pumpAll();
-    await flush();
+    await h.settle();
     // The tablet's own turn is not held back by the offline phone.
     expect(h.worker.runs.map((run) => run.task)).toEqual(["tablet"]);
     expect(h.host.queue.snapshot(sessionTarget).entries[0]?.status).toBe("waiting");
@@ -575,7 +600,7 @@ describe("Host turn queue over the real native submit path", () => {
     h.sockets.connect("phone-tab-2", "phone", "session-1");
     h.host.observeViewer("phone-tab-2", "phone");
     await h.host.queue.pumpAll();
-    await flush();
+    await h.settle();
     // Back online, its invalid runtime choice is rejected by the original path.
     const state = h.host.queue.snapshot(sessionTarget);
     expect(h.worker.runs).toHaveLength(1);
@@ -707,7 +732,9 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
   const root = tempDir("turn-queue-rooms-");
   const cwd = tempDir("turn-queue-cwd-");
   const sockets = fakeRemote();
+  const dispatches = trackDispatches();
   const agents: CliAgent[] = [];
+  const hooks: { beforeDispatch?: () => Promise<void> } = {};
   const hostRef: { current?: MobileTurnQueueHost } = {};
   const manager = new RoomManager({
     rootDir: root,
@@ -760,15 +787,20 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
           : undefined;
       },
       submit: (dispatch) =>
-        runQueuedDispatch(dispatch, {
-          ctx,
-          isTrustedDevice: (deviceId) => sockets.trusted.has(deviceId),
-          sessionAuthority: async () => {
-            throw new Error("rooms have no Session authority");
-          },
-          roomMode: (roomId) => manager.effectiveMode(roomId),
-          handle: handleClientEvent,
-        }),
+        dispatches.track(
+          (async () => {
+            await hooks.beforeDispatch?.();
+            return runQueuedDispatch(dispatch, {
+              ctx,
+              isTrustedDevice: (deviceId) => sockets.trusted.has(deviceId),
+              sessionAuthority: async () => {
+                throw new Error("rooms have no Session authority");
+              },
+              roomMode: (roomId) => manager.effectiveMode(roomId),
+              handle: handleClientEvent,
+            });
+          })(),
+        ),
       intervalMs: 0,
       settleMs: 0,
     });
@@ -797,8 +829,7 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
       await handleClientEvent(ctx, event);
       host.after(event);
     }
-    // Let an immediately started submission reach the CLI.
-    await flush();
+    await dispatches.settle();
   };
   type RoomSend = Extract<AuthenticatedMobileClientEvent, { type: "room.send" }>;
   const send = (text: string, extra: Partial<RoomSend> = {}): RoomSend => ({
@@ -821,6 +852,8 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
   return {
     sockets,
     agents,
+    settle: dispatches.settle,
+    hooks,
     manager,
     room,
     cwd,
@@ -844,13 +877,13 @@ test("background wait preserves the queued room input until the real turn bounda
   expect(before.entries).toHaveLength(1);
   h.host.observeRoomMessage(h.room.id, { from: "system", type: "status", text: "waiting" });
   await h.host.queue.pumpAll();
-  await flush();
+  await h.settle();
   expect(h.host.queue.snapshot(h.target)).toEqual(before);
   expect(h.sockets.of("room.error")).toHaveLength(0);
   expect(h.agents[0]!.sent).toEqual(["first"]);
   h.agents[0]!.finish();
   await h.host.queue.pumpAll();
-  await flush();
+  await h.settle();
   expect(h.agents[0]!.sent).toEqual(["first", "next"]);
   expect(h.host.queue.snapshot(h.target).paused).toBeUndefined();
 });
@@ -868,11 +901,11 @@ for (const kind of ["claude-code", "codex"] as const) {
       expect(h.agents[0]?.sent).toEqual(["one"]);
       h.agents[0]!.finish();
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.agents[0]?.sent).toEqual(["one", "two"]);
       h.agents[0]!.finish();
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.agents[0]?.sent).toEqual(["one", "two", "three"]);
       expect(h.agents[0]?.violations).toBe(0);
       expect(h.userLines()).toEqual(["one", "two", "three"]);
@@ -889,13 +922,13 @@ for (const kind of ["claude-code", "codex"] as const) {
       await h.deliver(h.send("once"));
       expect(h.agents[0]?.sent).toEqual(["once"]);
       h.agents[0]!.finish();
-      await flush();
+      await h.settle();
       // Main restarted: the queue no longer remembers the turn, the room does.
       h.restartQueue();
       const before = h.sockets.sent.length;
       await h.deliver(h.send("once"));
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.agents[0]?.sent).toEqual(["once"]);
       expect(h.userLines()).toEqual(["once"]);
       expect(
@@ -907,7 +940,7 @@ for (const kind of ["claude-code", "codex"] as const) {
       // The same intent id with other content is refused, not mistaken for it.
       await h.deliver(h.send("changed", { clientMessageId: "cm-once" }));
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.agents[0]?.sent).toEqual(["once"]);
       expect(h.sockets.of("room.error").at(-1)?.event).toMatchObject({
         clientMessageId: "cm-once",
@@ -925,18 +958,18 @@ for (const kind of ["claude-code", "codex"] as const) {
         error: "transient stderr",
       });
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(agent.sent).toEqual(["running"]);
       agent.turnEnd();
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       if (kind === "codex") {
         // Codex parsed turn_end, but its turn child is still alive.
         expect(agent.sent).toEqual(["running"]);
         expect(agent.violations).toBe(0);
         agent.childExit();
         await h.host.queue.pumpAll();
-        await flush();
+        await h.settle();
       }
       expect(agent.sent).toEqual(["running", "next"]);
       expect(h.host.queue.snapshot(h.target).paused).toBeUndefined();
@@ -959,17 +992,17 @@ for (const kind of ["claude-code", "codex"] as const) {
         input: { command: "ls" },
       });
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(agent.sent).not.toContain("queued");
       h.manager.respondApproval(h.room.id, "req-1", { behavior: "deny", message: "no" });
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       if (kind === "claude-code") {
         // One accepted input still has no result.
         expect(agent.sent).not.toContain("queued");
         agent.finish();
         await h.host.queue.pumpAll();
-        await flush();
+        await h.settle();
       }
       expect(agent.sent.at(-1)).toBe("queued");
       expect(agent.violations).toBe(0);
@@ -986,7 +1019,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         throw new Error("disk full");
       };
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       internal.append = original;
       const state = h.host.queue.snapshot(h.target);
       expect(h.agents[0]?.sent).toEqual(["busy", "once"]);
@@ -1005,7 +1038,7 @@ for (const kind of ["claude-code", "codex"] as const) {
       await h.deliver(h.send("once"));
       h.agents[0]!.finish();
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.agents[0]?.sent).toEqual(["busy", "once"]);
       expect(h.sockets.of("queue.error").length).toBeGreaterThanOrEqual(2);
 
@@ -1070,9 +1103,11 @@ for (const kind of ["claude-code", "codex"] as const) {
         });
         expect(h.sockets.of("room.error")).toEqual([]);
         expect(
-          h.sockets.of("room.accepted").filter(
-            ({ event }) => "clientMessageId" in event && event.clientMessageId === "cm-picture",
-          ),
+          h.sockets
+            .of("room.accepted")
+            .filter(
+              ({ event }) => "clientMessageId" in event && event.clientMessageId === "cm-picture",
+            ),
         ).toHaveLength(2);
 
         h.restartQueue();
@@ -1144,7 +1179,7 @@ for (const kind of ["claude-code", "codex"] as const) {
           start,
         );
         await h.host.queue.pumpAll();
-        await flush();
+        await h.settle();
         // Zero input and zero (re)start: only the original process ever ran.
         expect(h.agents).toHaveLength(1);
         expect(h.agents[0]?.sent).toEqual(["running"]);
@@ -1181,7 +1216,7 @@ for (const kind of ["claude-code", "codex"] as const) {
       await h.deliver(h.send("after crash"));
       h.agents[0]!.crash();
       await h.host.queue.pumpAll();
-      await flush();
+      await h.settle();
       expect(h.agents).toHaveLength(2);
       expect(h.agents[1]?.sent).toEqual(["after crash"]);
     });
@@ -1200,7 +1235,7 @@ for (const kind of ["claude-code", "codex"] as const) {
           });
         else h.manager.close(h.room.id);
         await h.host.queue.pumpAll();
-        await flush();
+        await h.settle();
         expect(h.host.queue.snapshot(h.target).paused).toBe("stopped");
         expect(h.agents.flatMap((agent) => agent.sent)).toEqual(["running"]);
         await h.deliver({
@@ -1209,7 +1244,7 @@ for (const kind of ["claude-code", "codex"] as const) {
           viewerId: "phone-tab",
           deviceId: "phone",
         });
-        await flush();
+        await h.settle();
         expect(h.agents.at(-1)?.sent).toEqual(["held"]);
       }
     });
@@ -1219,7 +1254,7 @@ for (const kind of ["claude-code", "codex"] as const) {
       await h.deliver(h.send("running"));
       await h.deliver(h.send("pending"));
       h.manager.close(h.room.id);
-      await flush();
+      await h.settle();
       expect(h.host.queue.snapshot(h.target).entries[0]?.permissionMode).toBe("default");
       for (const mode of ["bypassPermissions", "acceptEdits"] as const)
         await expect(
@@ -1237,7 +1272,7 @@ for (const kind of ["claude-code", "codex"] as const) {
         viewerId: "phone-tab",
         deviceId: "phone",
       });
-      await flush();
+      await h.settle();
       expect(h.agents.flatMap((agent) => agent.sent)).toEqual(runs);
       expect(h.host.queue.snapshot(h.target).entries.map((entry) => entry.status)).toEqual([
         "failed",
@@ -1434,7 +1469,7 @@ test("a queued turn cannot use a replacement thread after waiting", async () => 
   h.manager.setRoomSessionId(h.room.id, "replacement");
   h.agents[0]!.finish();
   await h.host.queue.pumpAll();
-  await flush();
+  await h.settle();
   expect(h.host.queue.snapshot(h.target).entries.map((entry) => entry.status)).toEqual(["failed"]);
   expect(h.userLines()).toEqual(["running"]);
 });
@@ -1446,7 +1481,7 @@ test("a queued turn can follow a new room's first binding", async () => {
   h.manager.setRoomSessionId(h.room.id, "first-binding");
   h.agents[0]!.finish();
   await h.host.queue.pumpAll();
-  await flush();
+  await h.settle();
   expect(h.userLines()).toEqual(["running", "after"]);
 });
 
@@ -1471,7 +1506,19 @@ test("an accepted room turn with an unknown terminal pauses successors without c
   expect(h.sockets.of("room.accepted")).toHaveLength(2);
   expect(h.userLines()).toEqual(["accepted"]);
   await h.deliver({
-    type: "queue.resume", target: h.target, viewerId: "phone-tab", deviceId: "phone",
+    type: "queue.resume",
+    target: h.target,
+    viewerId: "phone-tab",
+    deviceId: "phone",
   });
   expect(h.userLines()).toEqual(["accepted", "next"]);
+});
+
+test("room delivery includes completion of a slow initial dispatch", async () => {
+  const h = roomHarness("claude-code");
+  h.hooks.beforeDispatch = () => new Promise<void>((resolve) => setTimeout(resolve, 150));
+  await h.deliver(h.send("slow"));
+  expect(h.host.queue.entries(h.target)).toHaveLength(0);
+  expect(h.agents[0]?.sent).toEqual(["slow"]);
+  expect(h.sockets.of("room.accepted")).toHaveLength(1);
 });

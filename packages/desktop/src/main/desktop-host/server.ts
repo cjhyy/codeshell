@@ -8,6 +8,7 @@ import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
 import {
   DESKTOP_HOST_REQUEST_LIMIT_MESSAGE,
   DesktopHostErrors,
+  type DesktopHostDelivery,
   isRpcRequest,
   type DesktopHostIdentity,
   type RpcRequest,
@@ -50,6 +51,23 @@ const MAX_PENDING_REQUESTS = 128;
 export const MAX_UNACKED_STREAM_FRAMES = 4096;
 const PRESSURE_LOG_INTERVAL_MS = 5_000;
 
+/** Present on agent commands; `sent` flips once an effect may have started. */
+type CommandDelivery = { sent: boolean };
+
+function deliveryError(
+  delivery: CommandDelivery,
+  code: number,
+  message: string,
+): { code: number; message: string; data: { delivery: DesktopHostDelivery } } {
+  return delivery.sent
+    ? {
+        code,
+        message: `${message}; the command was sent and its result is unknown`,
+        data: { delivery: "unknown" },
+      }
+    : { code, message: `${message}; the command was not sent`, data: { delivery: "not_sent" } };
+}
+
 interface PendingRequest {
   method: string;
   startedAt: number;
@@ -61,7 +79,10 @@ interface Connection {
   initialized: boolean;
   sessionV2Sessions?: Set<string>;
   commits: Map<Int32Array, { guard?: HostRequestContext; abort?: () => void }>;
-  pending: Map<RpcRequest["id"], PendingRequest & { guard: HostRequestContext }>;
+  pending: Map<
+    RpcRequest["id"],
+    PendingRequest & { guard: HostRequestContext; delivery?: CommandDelivery }
+  >;
   compatibilityReads: Set<PendingRequest>;
   nextPressureLogAt: number;
   /** Present when the window acknowledges output frames. */
@@ -150,8 +171,14 @@ function sendError(
   id: string | number | null,
   code: number,
   message: string,
+  delivery?: CommandDelivery,
 ): void {
-  port.postMessage({ jsonrpc: "2.0", id, error: { code, message } });
+  const error = delivery ? deliveryError(delivery, code, message) : { code, message };
+  port.postMessage({ jsonrpc: "2.0", id, error });
+}
+
+function sendRevoked(port: HostPort, id: RpcRequest["id"], delivery?: CommandDelivery): void {
+  sendError(port, id, DesktopHostErrors.revoked, "Desktop Host authority was revoked", delivery);
 }
 
 type MobileUserEvent = Extract<StreamEvent, { type: "session_user_message" }>;
@@ -511,14 +538,8 @@ export class DesktopHostServer {
     }
     connection.commits.clear();
     try {
-      for (const id of connection.pending.keys()) {
-        sendError(
-          connection.port,
-          id,
-          DesktopHostErrors.revoked,
-          "Desktop Host authority was revoked",
-        );
-      }
+      for (const [id, { delivery }] of connection.pending)
+        sendRevoked(connection.port, id, delivery);
     } catch {
       // The peer may already have closed this port.
     } finally {
@@ -540,19 +561,14 @@ export class DesktopHostServer {
           abort?.();
         }
       }
-      for (const [id, { guard }] of connection.pending) {
+      for (const [id, { guard, delivery }] of connection.pending) {
         try {
           guard.assertCurrent();
         } catch {
           connection.pending.delete(id);
           guard.release?.();
           try {
-            sendError(
-              connection.port,
-              id,
-              DesktopHostErrors.revoked,
-              "Desktop Host authority was revoked",
-            );
+            sendRevoked(connection.port, id, delivery);
           } catch {
             this.detach(connection);
           }
@@ -647,6 +663,10 @@ export class DesktopHostServer {
       return;
     }
     let guard: HostRequestContext | undefined;
+    // Only the agent commands report where a failure happened. Session v2
+    // input has its own durable receipt and keeps its replies unchanged.
+    const delivery: CommandDelivery | undefined =
+      handler.admission === true && isDesktopAgentMethod(method) ? { sent: false } : undefined;
     try {
       const sessionId = handler.sessionId?.(params) ?? handler.optionalSessionId?.(params);
       if (
@@ -662,8 +682,17 @@ export class DesktopHostServer {
               handler.admission === true ? "admission" : handler.admission || handler.historyRead,
             )
           : authority.capture(sessionId);
-      pending.set(id, { guard, method, startedAt: performance.now() });
-      const result = await handler.run(guard, params);
+      pending.set(id, { guard, method, startedAt: performance.now(), delivery });
+      const context: HostRequestContext = delivery
+        ? Object.create(guard, {
+            markSent: {
+              value: () => {
+                delivery.sent = true;
+              },
+            },
+          })
+        : guard;
+      const result = await handler.run(context, params);
       guard.assertCurrent();
       if (sessionInitialize) connection.sessionV2Sessions ??= new Set();
       const seen = connection.sessionV2Sessions;
@@ -678,12 +707,12 @@ export class DesktopHostServer {
       // this id for a new request while the old handler finished its awaits.
       if (guard && pending.get(id)?.guard !== guard) return;
       if (error instanceof HostRevokedError)
-        sendError(port, id, DesktopHostErrors.revoked, error.message);
+        sendError(port, id, DesktopHostErrors.revoked, error.message, delivery);
       else if (error instanceof WorkerCommandError)
         port.postMessage({ jsonrpc: "2.0", id, error: error.rpcError });
       else if (error instanceof InvalidParams)
         sendError(port, id, -32602, error.message || "Invalid params");
-      else sendError(port, id, -32603, "Desktop Host request failed");
+      else sendError(port, id, -32603, "Desktop Host request failed", delivery);
     } finally {
       guard?.release?.();
       if (guard && pending.get(id)?.guard === guard) pending.delete(id);

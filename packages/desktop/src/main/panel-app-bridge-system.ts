@@ -37,17 +37,30 @@ export async function panelOpenExternal(
   }
   const owner = BrowserWindow.fromId(binding.ownerWindowId);
   if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
-  const decision = await dialog.showMessageBox(owner, {
-    type: "question",
-    buttons: ["Open", "Cancel"],
-    defaultId: 1,
-    cancelId: 1,
-    title: binding.resource.descriptor.title,
-    message: "Open this link in your system browser?",
-    detail: url.toString(),
-    noLink: true,
-  });
-  if (decision.response !== 0) return false;
+  const approved = await bridge.confirmations.ask(
+    {
+      ownerWindowId: binding.ownerWindowId,
+      guestId: binding.guest.id,
+      kind: "open-link",
+      appTitle: binding.resource.descriptor.title,
+      sessionId: binding.context?.sessionId || undefined,
+    },
+    async (signal) =>
+      (
+        await dialog.showMessageBox(owner, {
+          type: "question",
+          buttons: ["Open", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          title: binding.resource.descriptor.title,
+          message: "Open this link in your system browser?",
+          detail: url.toString(),
+          noLink: true,
+          signal,
+        })
+      ).response === 0,
+  );
+  if (!approved) return false;
   await shell.openExternal(url.toString());
   return true;
 }

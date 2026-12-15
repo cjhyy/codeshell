@@ -7,6 +7,7 @@ import {
   readMimiChatPage,
   receiveMimiChatChange,
   receiveMimiChatPage,
+  receiveLatestMimiChat,
   type MimiChatLine,
 } from "../src/mimi-chat";
 
@@ -52,7 +53,7 @@ test("another Mimi Session's page or lines start over instead of mixing two chat
   expect(read.view.hasMore).toBe(true);
 });
 
-test("a malformed row is left out of the page; a kind this build does not know shows as text", () => {
+test("malformed rows are omitted and unknown rows retain their cursor without becoming speech", () => {
   const page = readMimiChatPage({
     petSessionId: "pet-1",
     hasMore: true,
@@ -68,9 +69,13 @@ test("a malformed row is left out of the page; a kind this build does not know s
     ["ok", "text"],
     ["future", "text"],
   ]);
+  expect(page?.entries[1]?.hidden).toBe(true);
   expect(page?.hasMore).toBe(true);
   expect(readMimiChatPage({ entries: [] })).toBeUndefined();
   expect(readMimiChatPage(null)).toBeUndefined();
+  expect(
+    readMimiChatPage({ petSessionId: "pet", entries: [{ id: "unreadable" }], hasMore: false }),
+  ).toBeUndefined();
 });
 
 test("a change keeps its good lines and is ignored when it is not one", () => {
@@ -86,4 +91,87 @@ test("a change keeps its good lines and is ignored when it is not one", () => {
 
 test("a failed read is retried sooner first, then at most every 30 seconds", () => {
   expect([1, 2, 3, 4, 9].map(mimiChatRetryDelay)).toEqual([2_000, 5_000, 15_000, 30_000, 30_000]);
+});
+
+test("unchanged latest pages reuse rows and only a confirmed empty latest page clears them", () => {
+  const page = { petSessionId: "pet", entries: [entry(1, "seen")], hasMore: false };
+  const current = receiveLatestMimiChat(EMPTY_MIMI_CHAT_STATE, page, false);
+  expect(receiveLatestMimiChat(current, { ...page, entries: [entry(1, "seen")] }, false)).toBe(
+    current,
+  );
+  const empty = { ...page, entries: [] };
+  expect(receiveMimiChatPage(current, empty).view.entries.size).toBe(1);
+  expect(receiveLatestMimiChat(current, empty, false).view.entries.size).toBe(0);
+});
+test("a late empty page cannot remove a push or replace a newer Mimi session", () => {
+  const current = receiveMimiChatChange(EMPTY_MIMI_CHAT_STATE, {
+    petSessionId: "now",
+    lines: [add(1, "new")],
+  });
+  const empty = { petSessionId: "now", entries: [], hasMore: false };
+  expect(receiveLatestMimiChat(current, empty, true).view.entries.has("new")).toBe(true);
+  expect(
+    receiveLatestMimiChat(
+      current,
+      { ...empty, petSessionId: "old", entries: [entry(1, "old")] },
+      true,
+    ),
+  ).toBe(current);
+});
+
+test("a concurrent push cannot hide missed progress behind the pre-reconnect paging cursor", () => {
+  const petSessionId = "pet";
+  const first = receiveLatestMimiChat(
+    EMPTY_MIMI_CHAT_STATE,
+    {
+      petSessionId,
+      entries: [entry(1, "owner")],
+      hasMore: false,
+    },
+    false,
+  );
+  const pushed = receiveMimiChatChange(first, {
+    petSessionId,
+    lines: [add(5, "next")],
+  });
+  const latest = receiveLatestMimiChat(
+    pushed,
+    {
+      petSessionId,
+      entries: [entry(4, "final")],
+      hasMore: true,
+    },
+    true,
+  );
+  expect(latest.view.hasMore).toBe(true);
+  expect(latest.view.oldestSeq).toBe(4);
+  const older = receiveMimiChatPage(latest, {
+    petSessionId,
+    entries: [entry(1, "owner"), entry(2, "progress"), entry(3, "progress2")],
+    hasMore: false,
+  });
+  expect(mimiChatRows(older.view).map((row) => row.id)).toEqual([
+    "owner",
+    "progress",
+    "progress2",
+    "final",
+    "next",
+  ]);
+  expect(older.view.hasMore).toBe(false);
+});
+
+test("an empty page cannot offer a cursor, and an exhausted current cursor retires only its own footer", () => {
+  const petSessionId = "pet";
+  const empty = { petSessionId, entries: [], hasMore: false };
+  expect(readMimiChatPage({ ...empty, hasMore: true })).toBeUndefined();
+  const view = receiveLatestMimiChat(
+    EMPTY_MIMI_CHAT_STATE,
+    { petSessionId, entries: [entry(4, "final")], hasMore: true },
+    false,
+  );
+  expect(receiveMimiChatPage(view, empty, 3)).toBe(view);
+  expect(receiveMimiChatPage(view, { ...empty, petSessionId: "other" }, 4)).toBe(view);
+  const exhausted = receiveMimiChatPage(view, empty, 4);
+  expect(exhausted.view.hasMore).toBe(false);
+  expect(exhausted.view.entries).toBe(view.view.entries);
 });

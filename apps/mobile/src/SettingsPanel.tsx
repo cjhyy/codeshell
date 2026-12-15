@@ -1,3 +1,5 @@
+import { ReadStatus } from "./ReadStatus";
+import { SettingsLoading } from "./SettingsLoading";
 import Feather from "@expo/vector-icons/Feather";
 import { useState } from "react";
 import {
@@ -70,11 +72,9 @@ function Line({
       style={({ pressed }) => [styles.line, pressed && { backgroundColor: colors.panelAlt }]}
     >
       {icon ? <Feather name={icon} size={17} color={danger ? colors.err : colors.muted} /> : null}
-      <Text style={[ui.text, { flex: 1 }, danger && { color: colors.err }]} numberOfLines={1}>
-        {title}
-      </Text>
+      <Text style={[ui.text, { flex: 1 }, danger && { color: colors.err }]}>{title}</Text>
       {value ? (
-        <Text style={[ui.muted, styles.value]} numberOfLines={1} selectable>
+        <Text style={[ui.muted, styles.value]} numberOfLines={2} selectable>
           {value}
         </Text>
       ) : null}
@@ -100,6 +100,7 @@ function ToggleRow({
   onChange: (enabled: boolean) => void;
   onOpen?: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const label = (
     <>
       <Text style={ui.text}>{name}</Text>
@@ -115,18 +116,18 @@ function ToggleRow({
       {onOpen ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={"查看说明 " + name}
+          accessibilityLabel={t("viewInstructions") + " " + name}
           onPress={onOpen}
           style={styles.itemBody}
         >
           {label}
-          <Text style={styles.link}>查看说明 ›</Text>
+          <Text style={styles.link}>{t("instructionsLink")}</Text>
         </Pressable>
       ) : (
         <View style={styles.itemBody}>{label}</View>
       )}
       <Switch
-        accessibilityLabel={"启用 " + name}
+        accessibilityLabel={t("enable") + " " + name}
         value={enabled}
         disabled={disabled}
         onValueChange={onChange}
@@ -170,7 +171,7 @@ export function SettingsPanel({
   onMimiSettings: () => void;
   onLogout: () => void;
 }) {
-  const { t } = usePhoneLanguage();
+  const { t, language } = usePhoneLanguage();
   const online = app.status === "online";
   const global = target.kind === "global";
   const cwd = target.kind === "project" ? target.cwd : undefined;
@@ -190,19 +191,20 @@ export function SettingsPanel({
   const [expanded, setExpanded] = useState<string | null>(null);
   const [skillName, setSkillName] = useState<string | null>(null);
   const value = config.value;
+  const locked = config.saving || !config.verified;
   const defaultMode = value?.defaults.permissionMode;
   const onDefaultMode = (mode: NonNullable<typeof defaultMode>) =>
     void config.write({ resource: "permissions", mode });
   const workspace = value?.workspace.path ?? cwd;
-  const choices = modelOptions(value);
+  const choices = modelOptions(value, [], "", t);
   const describe = (id?: string) =>
-    choices.find((o) => o.value === id)?.label ?? (id ? id + "（已不存在）" : "未设置");
+    choices.find((o) => o.value === id)?.label ?? (id ? id + t("removed") : t("notSet"));
   function defaultModels(field: "text" | "auxText") {
     return (
       <ModelChoices
         options={choices}
         value={value?.defaults[field]}
-        disabled={config.saving}
+        disabled={locked}
         onSelect={(o) =>
           void config.write({ resource: "defaults", [field]: o.value }).then((ok) => {
             if (ok) setPicking(null);
@@ -219,10 +221,10 @@ export function SettingsPanel({
         <View style={styles.tiles}>
           {(
             [
-              { id: "workspace", title: "项目设置", icon: "folder", tint: "#a4d5bc" },
-              { id: "computer", title: "电脑设置", icon: "monitor", tint: "#a4c7e3" },
-              { id: "phone", title: "手机设置", icon: "smartphone", tint: "#d7bf98" },
-              { id: "account", title: "账号设置", icon: "user", tint: "#c2b5dc" },
+              { id: "workspace", title: t("projectSettings"), icon: "folder", tint: "#a4d5bc" },
+              { id: "computer", title: t("computerSettings"), icon: "monitor", tint: "#a4c7e3" },
+              { id: "phone", title: t("phoneSettings"), icon: "smartphone", tint: "#d7bf98" },
+              { id: "account", title: t("accountSettings"), icon: "user", tint: "#c2b5dc" },
             ] as const
           ).map((entry) => (
             <Pressable
@@ -261,15 +263,23 @@ export function SettingsPanel({
         onSignedOut={onAccountLogout}
         computer={
           <>
-            <Section title="当前电脑">
-              <Line icon="monitor" title={deviceName} value={online ? "已连接" : "未连接"} />
-              <Line icon="link" title="连接方式" value={relay ? "账号中继" : "扫码 / 直连"} />
-              <Line icon="globe" title="地址" value={new URL(origin).host} />
+            <Section title={t("currentComputer")}>
+              <Line
+                icon="monitor"
+                title={deviceName}
+                value={online ? t("connected") : t("offlineBadge")}
+              />
+              <Line
+                icon="link"
+                title={t("connectionType")}
+                value={relay ? t("relayConnection") : t("qrDirect")}
+              />
+              <Line icon="globe" title={t("address")} value={new URL(origin).host} />
             </Section>
-            <Section title="电脑连接">
+            <Section title={t("computerConnection")}>
               <Line
                 icon="log-out"
-                title={relay ? "结束本次授权" : "断开并忘记这台电脑"}
+                title={relay ? t("endAccess") : t("forgetComputer")}
                 danger
                 onPress={onLogout}
               />
@@ -280,7 +290,13 @@ export function SettingsPanel({
     );
   if (section === "usage") {
     return (
-      <HostUsage key={origin} api={api} deviceName={deviceName} online={online} onBack={back} />
+      <HostUsage
+        key={api.display.owner ?? origin}
+        api={api}
+        deviceName={deviceName}
+        online={online}
+        onBack={back}
+      />
     );
   }
   return (
@@ -290,8 +306,8 @@ export function SettingsPanel({
       contentContainerStyle={styles.content}
       refreshControl={
         <RefreshControl
-          refreshing={config.loading && !!value}
-          onRefresh={() => void config.refresh()}
+          refreshing={config.pulling}
+          onRefresh={() => void config.refresh(true)}
           tintColor={colors.muted}
         />
       }
@@ -299,14 +315,17 @@ export function SettingsPanel({
       {section ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="返回上一级设置"
+          accessibilityLabel={t("backSettings")}
           onPress={back}
           style={styles.back}
         >
           <Feather name="chevron-left" size={18} color={colors.text} />
-          <Text style={ui.text}>返回上一级设置</Text>
+          <Text style={ui.text}>{t("backSettings")}</Text>
         </Pressable>
       ) : null}
+      {online && configSection && !value && !config.error && (
+        <SettingsLoading label={t("loadingComputerSettings")} />
+      )}
       {section === "phone" && (
         <Section title={t("phoneSettings")}>
           <PhoneLanguageSetting />
@@ -315,17 +334,17 @@ export function SettingsPanel({
       {section === "workspace" && (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="切换项目"
+          accessibilityLabel={t("switchProject")}
           disabled={config.saving}
           onPress={() => setChoosing(true)}
           style={styles.scope}
         >
           <View style={{ flex: 1, gap: 4 }}>
-            <Text style={ui.muted}>项目</Text>
+            <Text style={ui.muted}>{t("project")}</Text>
             <Text style={ui.title}>
               {app.projects.find((p) => p.path === workspace)?.name ||
                 workspace?.split(/[\\/]/).filter(Boolean).pop() ||
-                "当前工作区"}
+                t("currentWorkspace")}
             </Text>
             <Text style={ui.muted} numberOfLines={2}>
               {workspace}
@@ -334,10 +353,10 @@ export function SettingsPanel({
           <Feather name="chevron-down" color={colors.text} size={18} />
         </Pressable>
       )}
-      {modelEditor && (
+      {modelEditor && value && (
         <ModelConnectionEditor
           {...modelEditor}
-          online={online}
+          online={online && config.verified}
           saving={config.saving}
           error={config.error}
           onClose={() => setModelEditor(null)}
@@ -347,13 +366,13 @@ export function SettingsPanel({
       )}
       {choosing && (
         <WorkbenchSheet
-          title="选择项目"
+          title={t("chooseProject")}
           subtitle={deviceName}
           side="full"
           onClose={() => setChoosing(false)}
         >
           <ScrollView contentContainerStyle={styles.content}>
-            <Section title="项目">
+            <Section title={t("project")}>
               {app.projects.map((project) => (
                 <Choice
                   key={project.path}
@@ -364,14 +383,14 @@ export function SettingsPanel({
                 />
               ))}
               {!app.projects.length && (
-                <Text style={[ui.muted, styles.item]}>电脑尚未返回项目。</Text>
+                <Text style={[ui.muted, styles.item]}>{t("noProjectsReturnedYet")}</Text>
               )}
             </Section>
           </ScrollView>
         </WorkbenchSheet>
       )}
       {(section === "workspace" || section === "computer") && (
-        <Section title={section === "computer" ? "电脑设置" : "项目设置"}>
+        <Section title={section === "computer" ? t("computerSettings") : t("projectSettings")}>
           {(section === "computer" ? computerSections : projectSections).map(
             ({ id, title, icon }) => {
               const entries =
@@ -383,7 +402,11 @@ export function SettingsPanel({
                       ? value?.mcpServers
                       : undefined;
               const summary = entries
-                ? entries.filter((item) => item.enabled).length + " / " + entries.length + " 已启用"
+                ? entries.filter((item) => item.enabled).length +
+                  " / " +
+                  entries.length +
+                  " " +
+                  t("enabled")
                 : id === "models" && value
                   ? describe(value.defaults.text)
                   : undefined;
@@ -391,7 +414,15 @@ export function SettingsPanel({
                 <Line
                   key={id}
                   icon={icon}
-                  title={title}
+                  title={
+                    id === "plugins"
+                      ? t("conversationPlugins")
+                      : id === "mcp"
+                        ? t("mcpServers")
+                        : id === "models"
+                          ? t("model")
+                          : title
+                  }
                   value={summary}
                   onPress={() => onSection(id)}
                 />
@@ -400,29 +431,26 @@ export function SettingsPanel({
           )}
         </Section>
       )}
-      {section === "permissions" && (
-        <Section title="新会话默认权限">
-          <Text style={ui.muted}>与桌面端共享。受信任项目的权限设置优先。</Text>
-          {defaultMode === "plan" && (
-            <Text style={ui.muted}>手机 CodeShell 会话当前以「每次询问」运行。</Text>
-          )}
-          {config.loading && <Text style={ui.muted}>正在读取电脑设置…</Text>}
-          {config.error && <Text style={ui.muted}>{config.error}</Text>}
-          {value && !defaultMode && <Text style={ui.muted}>更新电脑端后即可修改默认权限。</Text>}
+      {section === "permissions" && value && (
+        <Section title={t("defaultSessionPermissions")}>
+          <Text style={ui.muted}>{t("permissionPriorityHint")}</Text>
+          {defaultMode === "plan" && <Text style={ui.muted}>{t("mobilePlanHint")}</Text>}
+
+          {value && !defaultMode && <Text style={ui.muted}>{t("updateForPermissions")}</Text>}
           {(["plan", "default", "acceptEdits", "bypassPermissions"] as const).map((mode) => (
             <Choice
               key={mode}
               title={
                 mode === "plan"
-                  ? "计划模式"
+                  ? t("planMode")
                   : mode === "default"
-                    ? "每次询问"
+                    ? t("askEveryTime")
                     : mode === "acceptEdits"
-                      ? "自动接受编辑"
-                      : "全部放行"
+                      ? t("autoAcceptEdits")
+                      : t("allowAll")
               }
               danger={mode === "bypassPermissions"}
-              disabled={!defaultMode || config.saving}
+              disabled={!defaultMode || locked}
               selected={defaultMode === mode}
               onPress={() => {
                 setConfirmMode(mode === "bypassPermissions" && defaultMode !== mode);
@@ -430,7 +458,7 @@ export function SettingsPanel({
               }}
             />
           ))}
-          {confirmMode && (
+          {confirmMode && !locked && (
             <View>
               <Text style={ui.muted}>{t("bypassCaution")}</Text>
               <Pressable
@@ -456,59 +484,62 @@ export function SettingsPanel({
       )}
       {configSection &&
         (!online ? (
-          <Text style={[ui.muted, styles.note]}>连接电脑后可查看和修改工作区配置。</Text>
+          <Text style={[ui.muted, styles.note]}>{t("offlineWorkspaceSettings")}</Text>
         ) : !value ? (
           // The overview's entries do not need this read; only a section waits on it.
           !section ? null : config.error ? (
             <View style={{ gap: 10 }}>
-              <Text style={[ui.muted, styles.note, { color: colors.err }]}>{config.error}</Text>
-              <Pressable style={ui.ghostButton} onPress={() => void config.refresh()}>
-                <Text style={ui.ghostText}>重试</Text>
-              </Pressable>
+              <ReadStatus
+                text={config.error}
+                label={t("retryLoadingSettings")}
+                retry={() => void config.refresh()}
+              />
             </View>
-          ) : (
-            <ActivityIndicator color={colors.muted} accessibilityLabel="正在读取电脑设置" />
-          )
+          ) : null
         ) : (
           <>
             {value.restartRequired ? (
               <Text style={[ui.muted, styles.note, { color: colors.warn }]}>
-                部分设置需要在电脑上重启 CodeShell 后生效。
+                {t("restartRequired")}
               </Text>
             ) : null}
             {config.error ? (
-              <Text style={[ui.muted, styles.note, { color: colors.err }]}>{config.error}</Text>
+              <ReadStatus
+                text={config.error}
+                label={t("retryLoadingSettings")}
+                retry={() => void config.refresh()}
+              />
             ) : null}
 
             {section === "models" && (
               <>
                 <Section
-                  title="默认模型"
+                  title={t("defaultModel")}
                   action={
                     config.saving ? <ActivityIndicator size="small" color={colors.muted} /> : null
                   }
                 >
                   <Line
                     icon="cpu"
-                    title="对话模型"
+                    title={t("chatModel")}
                     value={describe(value.defaults.text)}
                     onPress={() => setPicking(picking === "text" ? null : "text")}
                   />
                   {picking === "text" && defaultModels("text")}
                   <Line
                     icon="zap"
-                    title="后台任务模型"
+                    title={t("backgroundTaskModel")}
                     value={
-                      value.defaults.auxText ? describe(value.defaults.auxText) : "跟随对话模型"
+                      value.defaults.auxText ? describe(value.defaults.auxText) : t("useChatModel")
                     }
                     onPress={() => setPicking(picking === "auxText" ? null : "auxText")}
                   />
                   {picking === "auxText" && (
                     <>
                       <Choice
-                        title="跟随对话模型"
+                        title={t("useChatModel")}
                         selected={!value.defaults.auxText}
-                        disabled={config.saving}
+                        disabled={locked}
                         onPress={() =>
                           void config.write({ resource: "defaults", auxText: null }).then((ok) => {
                             if (ok) setPicking(null);
@@ -521,15 +552,16 @@ export function SettingsPanel({
                 </Section>
 
                 <Section
-                  title={`模型连接 · ${value.connections.length}`}
+                  title={t("modelConnection") + " " + value.connections.length}
                   action={
+                    !locked &&
                     value.canEditModelConnections &&
                     value.catalog.length > 0 && (
                       <Pressable
                         accessibilityRole="button"
                         onPress={() => setModelEditor({ initial: null, config: value })}
                       >
-                        <Text style={styles.link}>添加连接</Text>
+                        <Text style={styles.link}>{t("addConnection")}</Text>
                       </Pressable>
                     )
                   }
@@ -575,7 +607,7 @@ export function SettingsPanel({
                                   : { color: colors.ok },
                               ]}
                             >
-                              {c.needsKey && !c.hasApiKey ? "缺少密钥" : "可用"}
+                              {c.needsKey && !c.hasApiKey ? t("missingKey") : t("available")}
                             </Text>
                             <Feather
                               name={open ? "chevron-up" : "chevron-down"}
@@ -585,41 +617,57 @@ export function SettingsPanel({
                           </Pressable>
                           {open ? (
                             <View style={styles.details}>
-                              {c.tag === "text" && c.revision && value.canEditModelConnections && (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  onPress={() => setModelEditor({ initial: c, config: value })}
-                                  style={ui.ghostButton}
-                                >
-                                  <Text style={ui.ghostText}>编辑连接与参数</Text>
-                                </Pressable>
-                              )}
-                              <Detail label="连接 ID" value={c.id} />
-                              <Detail label="服务商" value={provider} />
-                              <Detail label="模型" value={c.model} />
-                              <Detail label="地址" value={c.baseUrl || "服务商默认地址"} />
+                              {c.tag === "text" &&
+                                c.revision &&
+                                !locked &&
+                                value.canEditModelConnections && (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    onPress={() => setModelEditor({ initial: c, config: value })}
+                                    style={ui.ghostButton}
+                                  >
+                                    <Text style={ui.ghostText}>{t("editConnectionDetails")}</Text>
+                                  </Pressable>
+                                )}
+                              <Detail label={t("connectionId")} value={c.id} />
+                              <Detail label={t("provider")} value={provider} />
+                              <Detail label={t("model")} value={c.model} />
                               <Detail
-                                label="密钥"
+                                label={t("address")}
+                                value={c.baseUrl || t("providerDefault")}
+                              />
+                              <Detail
+                                label={t("keyField")}
                                 value={
-                                  c.hasApiKey ? "已保存在电脑上" : c.needsKey ? "未配置" : "不需要"
+                                  c.hasApiKey
+                                    ? t("savedOnComputer")
+                                    : c.needsKey
+                                      ? t("notConfigured")
+                                      : t("notRequired")
                                 }
                               />
                               {preset?.maxContextTokens ? (
                                 <Detail
-                                  label="上下文"
-                                  value={contextSize(preset.maxContextTokens) ?? ""}
+                                  label={t("context")}
+                                  value={contextSize(preset.maxContextTokens, t) ?? ""}
                                 />
                               ) : null}
-                              {preset?.supportsVision ? <Detail label="图片" value="支持" /> : null}
+                              {preset?.supportsVision ? (
+                                <Detail label={t("image")} value={t("supported")} />
+                              ) : null}
                               <Detail
-                                label="用途"
+                                label={t("usedFor")}
                                 value={
                                   [
-                                    value.defaults.text === c.id ? "默认对话模型" : undefined,
-                                    value.defaults.auxText === c.id ? "后台任务模型" : undefined,
+                                    value.defaults.text === c.id
+                                      ? t("defaultChatModel")
+                                      : undefined,
+                                    value.defaults.auxText === c.id
+                                      ? t("backgroundTaskModel")
+                                      : undefined,
                                   ]
                                     .filter(Boolean)
-                                    .join("、") || "未设为默认"
+                                    .join(language === "en" ? ", " : "、") || t("notADefault")
                                 }
                               />
                             </View>
@@ -629,32 +677,28 @@ export function SettingsPanel({
                     }}
                   </ModelGroups>
                   {!value.connections.length && (
-                    <Text style={[ui.muted, styles.item]}>还没有模型连接。</Text>
+                    <Text style={[ui.muted, styles.item]}>{t("noModelConnectionsYet")}</Text>
                   )}
                 </Section>
                 {!value.canEditModelConnections && (
-                  <Text style={[ui.muted, styles.note]}>
-                    更新电脑端后，可在手机上编辑连接和模型参数。
-                  </Text>
+                  <Text style={[ui.muted, styles.note]}>{t("updateForConnections")}</Text>
                 )}
               </>
             )}
 
             {section === "plugins" && (
-              <Section title="插件">
+              <Section title={t("conversationPlugins")}>
                 {value.plugins === undefined ? (
-                  <Text style={[ui.muted, styles.item]}>
-                    更新电脑端 CodeShell 后即可在这里管理插件。
-                  </Text>
+                  <Text style={[ui.muted, styles.item]}>{t("updateForManagement")}</Text>
                 ) : !value.plugins.length ? (
-                  <Text style={[ui.muted, styles.item]}>这台电脑还没有安装插件。</Text>
+                  <Text style={[ui.muted, styles.item]}>{t("noInstalledPlugins")}</Text>
                 ) : (
                   value.plugins.map((plugin) => (
                     <ToggleRow
                       key={plugin.name}
                       name={plugin.name}
                       enabled={plugin.enabled}
-                      disabled={config.saving}
+                      disabled={locked}
                       onChange={(enabled) =>
                         void config.write({ resource: "plugins", name: plugin.name, enabled })
                       }
@@ -671,7 +715,7 @@ export function SettingsPanel({
                     name={skill.name}
                     detail={skill.disabledReason || skill.description || skill.source}
                     enabled={skill.enabled}
-                    disabled={config.saving || !!skill.disabledReason}
+                    disabled={locked || !!skill.disabledReason}
                     onOpen={() => setSkillName(skill.name)}
                     onChange={(enabled) =>
                       void config.write({ resource: "skills", name: skill.name, enabled })
@@ -679,7 +723,7 @@ export function SettingsPanel({
                   />
                 ))}
                 {!value.skills.length && (
-                  <Text style={[ui.muted, styles.item]}>这个项目没有可用的 Skill。</Text>
+                  <Text style={[ui.muted, styles.item]}>{t("noProjectSkills")}</Text>
                 )}
               </Section>
             )}
@@ -698,21 +742,21 @@ export function SettingsPanel({
               />
             )}
             {section === "mcp" && (
-              <Section title="MCP 服务">
+              <Section title={t("mcpServers")}>
                 {value.mcpServers.map((server) => (
                   <ToggleRow
                     key={server.name}
                     name={server.name}
                     detail={server.transport}
                     enabled={server.enabled}
-                    disabled={config.saving}
+                    disabled={locked}
                     onChange={(enabled) =>
                       void config.write({ resource: "mcp", name: server.name, enabled })
                     }
                   />
                 ))}
                 {!value.mcpServers.length && (
-                  <Text style={[ui.muted, styles.item]}>这个项目没有可用的 MCP 服务。</Text>
+                  <Text style={[ui.muted, styles.item]}>{t("noMcpServersForThisProject")}</Text>
                 )}
               </Section>
             )}
@@ -720,32 +764,39 @@ export function SettingsPanel({
         ))}
       {section === "computer" && (
         <>
-          <Section title="会话设置">
+          <Section title={t("conversationDetails")}>
             <Line
               icon="shield"
-              title="新会话默认权限"
+              title={t("defaultSessionPermissions")}
               value={
-                !defaultMode
-                  ? "跟随桌面端"
-                  : defaultMode === "plan"
-                    ? "计划模式"
-                    : defaultMode === "acceptEdits"
-                      ? "自动接受编辑"
-                      : defaultMode === "bypassPermissions"
-                        ? "全部放行"
-                        : "每次询问"
+                !value
+                  ? undefined
+                  : !defaultMode
+                    ? t("followDesktop")
+                    : defaultMode === "plan"
+                      ? t("planMode")
+                      : defaultMode === "acceptEdits"
+                        ? t("autoAcceptEdits")
+                        : defaultMode === "bypassPermissions"
+                          ? t("allowAll")
+                          : t("askEveryTime")
               }
               onPress={() => onSection("permissions")}
             />
           </Section>
-          <Section title="电脑偏好">
-            <Line icon="smile" title="Mimi 设置" value="全局" onPress={onMimiSettings} />
+          <Section title={t("computerPreferences")}>
+            <Line
+              icon="smile"
+              title={t("mimiSettings")}
+              value={t("global")}
+              onPress={onMimiSettings}
+            />
           </Section>
-          <Section title="本机用量">
+          <Section title={t("localUsage")}>
             <Line
               icon="bar-chart-2"
-              title="用量"
-              value="订阅额度与使用记录"
+              title={t("usage")}
+              value={t("usageSummary")}
               onPress={() => onSection("usage")}
             />
           </Section>
@@ -775,6 +826,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 12,
     paddingHorizontal: 14,
+    paddingVertical: 8,
     minHeight: 48,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,

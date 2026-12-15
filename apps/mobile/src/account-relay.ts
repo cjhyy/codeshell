@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 import type {
   AccountRelayBootstrapCredential,
   AccountRelayBootstrapResult,
@@ -83,7 +84,7 @@ export class NativeAccountRelay {
   async initialize(ticket?: string): Promise<void> {
     const saved = await this.storage.read();
     if (!ticket) {
-      if (!opaque(saved)) throw new Error("账号中继授权已结束，请重新获取连接链接。");
+      if (!opaque(saved)) throw new Error(phoneText("relayAccessExpired"));
       this.token = saved;
       return;
     }
@@ -105,7 +106,7 @@ export class NativeAccountRelay {
       this.credential = credential;
     } catch {
       if (issuedToken) void this.revokeOuter(issuedToken).catch(() => {});
-      throw new Error("无法连接这台电脑。请确认电脑在线，再用 Passkey 获取新的 App 链接。");
+      throw new Error(phoneText("relayComputerOffline"));
     }
     if (opaque(saved) && saved !== issuedToken) void this.revokeOuter(saved).catch(() => {});
   }
@@ -210,7 +211,7 @@ export class NativeAccountRelay {
       {},
       { "x-codeshell-relay-access": token },
     );
-    if (status !== 200 || data.ok !== true) throw new Error("无法确认账号中继已退出。");
+    if (status !== 200 || data.ok !== true) throw new Error(phoneText("relaySignOutUnconfirmed"));
   }
 
   async logout(): Promise<void> {

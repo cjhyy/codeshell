@@ -16,7 +16,7 @@
  *   3. otherwise unsteer:
  *        removed=false         → the turn loop already took it (consumed)
  *        removed=true          → we took it back; run it as a normal turn
- *   4. any transport failure    → treat as not consumed and run it
+ *   4. lost control reply       → honor an observed injection, otherwise re-run
  *
  * Every outcome is safe to retry because the caller carries a stable
  * clientMessageId, so a message that is re-run after an ambiguous failure is
@@ -47,8 +47,10 @@ export async function resolveSteerOutcome(probe: SteerProbe): Promise<SteerOutco
   try {
     accepted = (await probe.steer()).accepted;
   } catch {
-    // A bridge restart is equivalent to a rejected steer.
-    return "not-consumed";
+    // Control replies and stream notifications use different ports. Keep
+    // observing this exact entry until its leader settles, even on RPC loss.
+    await probe.runDone().catch(() => undefined);
+    return probe.wasInjected() ? "consumed" : "not-consumed";
   }
   if (!accepted) return "not-consumed";
 
@@ -58,9 +60,10 @@ export async function resolveSteerOutcome(probe: SteerProbe): Promise<SteerOutco
   try {
     // removed=false means the running loop already consumed the entry. This
     // also confirms consumption for bridges with no live event stream.
-    return (await probe.unsteer()).removed ? "not-consumed" : "consumed";
+    const { removed } = await probe.unsteer();
+    return !removed || probe.wasInjected() ? "consumed" : "not-consumed";
   } catch {
-    return "not-consumed";
+    return probe.wasInjected() ? "consumed" : "not-consumed";
   }
 }
 

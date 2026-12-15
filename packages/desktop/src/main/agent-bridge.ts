@@ -154,6 +154,8 @@ import {
   bindGoalControlWorker,
   claimColdGoalControl,
   handleGoalControlClaim,
+  revokePendingGoalResume,
+  revokeWorkerGoalControls,
 } from "./goal-control-admission.js";
 import { QuickChatForkRouter, type QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 import {
@@ -193,10 +195,17 @@ import type {
 import type { PanelHostBridge } from "@cjhyy/code-shell-core/extension";
 import { parsePetReportToMimiEvent } from "./pet/pet-report-event.js";
 import {
-  acceptsPanelHostResponse,
-  allowsPanelHostBroadcastFallback,
+  deliverPanelHostResponse,
+  dispatchPanelHostRequest,
+  failPanelHostRequestsForWindow,
   PanelHostWindowRoutes,
+  type PendingPanelHostRequest,
 } from "./panel-host-routing.js";
+import {
+  createPanelHostBridge,
+  readPanelToolDeclaration,
+  type PanelToolDeclarationRead,
+} from "./panel-host-bridge.js";
 
 /**
  * Neutral sandbox directory used when the user is in a "no project"
@@ -206,25 +215,11 @@ import {
  * runs so the worker always lands in a contained directory.
  */
 
-/**
- * Turn a failed panel-host result into a sentence the model can act on.
- *
- * Always prefers the host's own `detail`, which distinguishes the cases that
- * need opposite fixes ("no owning window" vs "the tool threw"). The fallback
- * exists only for a malformed reply and says so rather than inventing a cause.
- */
 /** Tell every window's panels in `bucket` to reload after a Cookie restore. */
 function broadcastBrowserReload(bucket: string): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.webContents.send("browser:reload", { bucket });
   }
-}
-
-function describePanelFailure(result: AgentPanelHostResult): string {
-  if (result.ok === false && typeof result.detail === "string" && result.detail) {
-    return result.detail;
-  }
-  return "panel host returned an unexpected result";
 }
 
 export type { QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
@@ -430,16 +425,14 @@ export class AgentBridge implements PetStateBridge {
   private readonly trustedLabRequests = new Set<string>();
   private readonly petWorkerGeneration = new PetWorkerProjectionGeneration();
   private panelHostRequestId = 0;
-  private readonly pendingPanelHostRequests = new Map<
-    string,
-    {
-      finish: (result: AgentPanelHostResult) => void;
-      ownerWebContentsId: number | null;
-      panelId: string;
-    }
-  >();
+  private readonly pendingPanelHostRequests = new Map<string, PendingPanelHostRequest>();
 
   private readonly hostActionHandlers = new HostActionHandlers();
+
+  private readonly pluginCapability = createNativePluginHostCapabilities(
+    (line) => this.core.sendLine(line),
+    () => this.workerGeneration(),
+  );
 
   private readonly workerHost = createDesktopWorkerHost({
     operationBatch: (line, parsedLine) => this.maybeHandleOperationBatch(line, parsedLine),
@@ -450,10 +443,7 @@ export class AgentBridge implements PetStateBridge {
     panel: (line, parsedLine) => this.maybeHandlePanelAction(line, parsedLine),
     hostAction: (line, parsedLine) => this.maybeHandleHostAction(line, parsedLine),
     automation: (line, parsedLine) => this.maybeHandleAutomationAuthorityMessage(line, parsedLine),
-    pluginCapability: createNativePluginHostCapabilities(
-      (line) => this.core.sendLine(line),
-      () => this.workerGeneration(),
-    ),
+    pluginCapability: this.pluginCapability,
     sendLine: (line) => this.core.sendLine(line),
   });
 
@@ -501,6 +491,7 @@ export class AgentBridge implements PetStateBridge {
         this.emitPetProjection({ kind: "lifecycle", state: "active" });
       },
       onSpawnFailed: () => {
+        this.withdrawWorkerControls();
         this.emitPetProjection({ kind: "lifecycle", state: "disconnected" });
         this.safeSend("agent:lifecycle", {
           type: "gave_up",
@@ -508,6 +499,7 @@ export class AgentBridge implements PetStateBridge {
         });
       },
       onSpawnError: () => {
+        this.withdrawWorkerControls();
         const sessionIds = this.workerRuns.endWorker();
         this.abortLocalOAuthLinkActions();
         this.webConfiguration.workerExited();
@@ -521,6 +513,7 @@ export class AgentBridge implements PetStateBridge {
         this.safeSend("agent:lifecycle", { type: "gave_up", sessionIds });
       },
       onExit: ({ code, clean, gaveUp }) => {
+        this.withdrawWorkerControls();
         const sessionIds = this.workerRuns.endWorker();
         this.abortLocalOAuthLinkActions();
         this.webConfiguration.workerExited();
@@ -583,14 +576,7 @@ export class AgentBridge implements PetStateBridge {
     window.once("closed", () => {
       this.windows.delete(window);
       this.panelHostWindowRoutes.releaseWindow(webContentsId);
-      for (const pending of this.pendingPanelHostRequests.values()) {
-        if (pending.ownerWebContentsId !== webContentsId) continue;
-        pending.finish({
-          ok: false,
-          panelId: pending.panelId,
-          detail: "panel host window closed before the request completed",
-        });
-      }
+      failPanelHostRequestsForWindow(this.pendingPanelHostRequests, webContentsId);
     });
   }
 
@@ -607,7 +593,7 @@ export class AgentBridge implements PetStateBridge {
       | undefined;
     if (
       message?.method === "desktop/goalControlClaim" &&
-      handleGoalControlClaim(this, message, this.workerGeneration(), (reply) =>
+      handleGoalControlClaim(this, message, () => this.workerGeneration(), (reply) =>
         this.core.sendLine(reply),
       )
     )
@@ -1020,6 +1006,7 @@ export class AgentBridge implements PetStateBridge {
     if (typeof parsed.params?.sessionId === "string" && meta.producer !== "output-history-recovery")
       assertOutputHistoryWriteAvailable(parsed.params.sessionId);
     observeRunStopFrame(parsed);
+    revokePendingGoalResume(this, parsed);
     cancelBrowserActionsForStoppedRun(parsed);
     beginBrowserRunForStartedRun(parsed);
     observeComputerUseRunControl(parsed);
@@ -1037,8 +1024,10 @@ export class AgentBridge implements PetStateBridge {
     }
     const resumeId = goalResumeSessionId(parsed);
     if (resumeId) this.core.ensureWorker(this.sessionsForFallback().readSessionMainRoot(resumeId));
-    if (parsed.method === "agent/admittedGoalControl")
+    if (parsed.method === "agent/admittedGoalControl") {
       bindGoalControlWorker(this, parsed, this.workerGeneration());
+      outLine = JSON.stringify(parsed);
+    }
     return { line: outLine, method: parsed.method };
   }
 
@@ -1168,10 +1157,7 @@ export class AgentBridge implements PetStateBridge {
       ) {
         return;
       }
-      const pending = this.pendingPanelHostRequests.get(response.requestId);
-      if (!pending) return;
-      if (!acceptsPanelHostResponse(pending.ownerWebContentsId, event.sender.id)) return;
-      pending.finish(response.result);
+      deliverPanelHostResponse(this.pendingPanelHostRequests, event.sender.id, response);
     });
   }
 
@@ -1681,67 +1667,19 @@ export class AgentBridge implements PetStateBridge {
 
   private requestPanelHost(
     request: Omit<AgentPanelHostRequest, "requestId" | "routing">,
-  ): Promise<AgentPanelHostResult> {
-    const requestId = `panel-host-${++this.panelHostRequestId}`;
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (result: AgentPanelHostResult): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        this.pendingPanelHostRequests.delete(requestId);
-        resolve(result);
-      };
-      const ownerRoute = this.panelHostWindowRoutes.resolve(request.sessionId, this.windows);
-      const { ownerWebContentsId } = ownerRoute;
-      this.pendingPanelHostRequests.set(requestId, {
-        finish,
-        ownerWebContentsId,
-        panelId: request.panelId ?? "",
-      });
-      const timer = setTimeout(
-        () => finish({ ok: false, panelId: request.panelId, detail: "panel host timed out" }),
-        20_000,
-      );
-      const payload: AgentPanelHostRequest = {
-        ...request,
-        requestId,
-        routing: ownerRoute.window ? "owner" : "broadcast",
-      };
-      try {
-        if (ownerRoute.window) {
-          ownerRoute.window.webContents.send("panel:agent-request", payload);
-        } else if (allowsPanelHostBroadcastFallback(request.action)) {
-          // Headless/mobile injected sessions have no renderer owner. Preserve
-          // discovery/open compatibility and let the first eligible window
-          // answer. Invocations fail closed below because broadcasting could
-          // execute a mutating Panel App tool once in every mounted window.
-          this.safeSend("panel:agent-request", payload);
-        } else {
-          // Deliberately unreachable-by-broadcast. Say WHY and how to fix it:
-          // "no owner" and "the tool itself failed" need opposite remediation,
-          // and an external Agent Runtime driving this session is the case that
-          // reaches here most often (its turns never pass through agent/run, so
-          // nothing claimed an owner — see claimSessionPanelOwner).
-          finish({
-            ok: false,
-            panelId: request.panelId,
-            detail:
-              "Panel App tool invocation requires an owning Desktop window, and this " +
-              "session has none. Discovery (list/open/tools) still works. A session " +
-              "driven outside the renderer must claim an owner window first.",
-          });
-        }
-      } catch (error) {
-        finish({
-          ok: false,
-          panelId: request.panelId,
-          detail: `panel host dispatch failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        });
-      }
-    });
+    options?: { ownerOnly?: boolean; signal?: AbortSignal },
+  ) {
+    return dispatchPanelHostRequest(
+      {
+        routes: this.panelHostWindowRoutes,
+        windows: this.windows,
+        pending: this.pendingPanelHostRequests,
+        requestId: `panel-host-${++this.panelHostRequestId}`,
+        broadcast: (channel, payload) => this.safeSend(channel, payload),
+      },
+      request,
+      options,
+    );
   }
 
   private maybeHandlePanelAction(
@@ -1763,7 +1701,7 @@ export class AgentBridge implements PetStateBridge {
             detail: `no panel bucket registered for session ${parsed.sessionId}`,
           };
         } else {
-          result = await this.requestPanelHost({
+          ({ result } = await this.requestPanelHost({
             sessionId: parsed.sessionId,
             bucket,
             action: parsed.action,
@@ -1771,7 +1709,7 @@ export class AgentBridge implements PetStateBridge {
             toolName: parsed.toolName,
             arguments: parsed.arguments,
             ...(parsed.nativePlugin ? { nativePlugin: parsed.nativePlugin } : {}),
-          });
+          }));
         }
       }
       this.core.sendLine(buildHostLoopbackReply(parsed, JSON.stringify(result)));
@@ -2350,52 +2288,34 @@ export class AgentBridge implements PetStateBridge {
    * properties of that method; a second path would have to re-earn them.
    */
   panelBridgeForSession(sessionId: string): PanelHostBridge {
-    const call = (
-      action: "list" | "open" | "tools" | "invoke",
-      extra: Partial<
-        Omit<AgentPanelHostRequest, "requestId" | "routing" | "sessionId" | "action">
-      > = {},
-    ): Promise<AgentPanelHostResult> =>
-      this.requestPanelHost({
-        sessionId,
-        bucket: bucketForSession(sessionId) ?? defaultSessionBrowserBucket(sessionId),
-        action,
-        ...extra,
-      });
+    return createPanelHostBridge(
+      async (action, extra = {}) =>
+        (
+          await this.requestPanelHost({
+            sessionId,
+            bucket: bucketForSession(sessionId) ?? defaultSessionBrowserBucket(sessionId),
+            action,
+            ...extra,
+          })
+        ).result,
+    );
+  }
 
-    // A failed discovery must surface as `failed`, never as an empty list —
-    // "(no panels available)" would read to the model as a definitive answer.
-    return {
-      list: async () => {
-        const result = await call("list");
-        return result.ok === true && "panels" in result
-          ? { items: result.panels as never[] }
-          : { items: [], failed: describePanelFailure(result) };
-      },
-      open: async (panelId: string) => {
-        const result = await call("open", { panelId });
-        return result.ok === true
-          ? { ok: true as const, panelId }
-          : { ok: false as const, panelId, detail: describePanelFailure(result) };
-      },
-      tools: async (panelId: string) => {
-        const result = await call("tools", { panelId });
-        return result.ok === true && "tools" in result
-          ? { items: result.tools as never[] }
-          : { items: [], failed: describePanelFailure(result) };
-      },
-      invoke: async (panelId: string, toolName: string, args: Record<string, unknown>) => {
-        const result = await call("invoke", { panelId, toolName, arguments: args });
-        return result.ok === true && "result" in result
-          ? { ok: true as const, panelId, toolName, result: result.result }
-          : {
-              ok: false as const,
-              panelId,
-              toolName,
-              detail: describePanelFailure(result),
-            };
-      },
-    };
+  /**
+   * Read-only lookup of one tool's current declaration in the session's owning
+   * window. Never broadcast and never opens the panel: an owner-less answer
+   * could come from a window that would not run the invocation.
+   */
+  async panelToolDeclarationForSession(
+    sessionId: string,
+    panelId: string,
+    toolName: string,
+    signal?: AbortSignal,
+  ): Promise<PanelToolDeclarationRead> {
+    const bucket = bucketForSession(sessionId) ?? defaultSessionBrowserBucket(sessionId);
+    const request = { sessionId, bucket, action: "tools" as const, panelId };
+    const settled = await this.requestPanelHost(request, { ownerOnly: true, signal });
+    return readPanelToolDeclaration(settled, panelId, toolName);
   }
 
   /** Direct InjectCredential seam for a main-owned external runtime session. */
@@ -2490,7 +2410,7 @@ export class AgentBridge implements PetStateBridge {
       if (!this.core.canSend() && parsed.id !== undefined) {
         this.webConfiguration.settleRun(parsed.id);
         const fallback = buildNoChildFallbackReply(parsed, this.sessionsForFallback(), () =>
-          claimColdGoalControl(this, parsed, this.workerGeneration()),
+          claimColdGoalControl(this, parsed, () => this.workerGeneration()),
         );
         if (fallback !== null) this.publishFallbackReply(fallback);
       }
@@ -2955,7 +2875,13 @@ export class AgentBridge implements PetStateBridge {
     );
   }
 
+  private withdrawWorkerControls(): void {
+    revokeWorkerGoalControls(this);
+    this.pluginCapability.workerExited();
+  }
+
   kill(): void {
+    this.withdrawWorkerControls();
     this.modelRequestSigner?.dispose?.();
     this.core.kill();
   }

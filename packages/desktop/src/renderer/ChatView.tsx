@@ -198,6 +198,8 @@ interface Props {
   onStop: () => void;
   busy: boolean;
   compacting?: boolean;
+  /** Automatic summaries leave the running turn in control of follow-ups. */
+  autoCompacting?: boolean;
   pendingGoalAnswer?: { goalReplyKey?: string; text: string };
   onCancelGoalAnswer?: () => void;
   queuedInputCount?: number;
@@ -465,6 +467,7 @@ export function ChatView({
   onStop,
   busy,
   compacting = false,
+  autoCompacting = false,
   queuedInputCount = 0,
   pendingGoalAnswer,
   onCancelGoalAnswer,
@@ -1753,6 +1756,16 @@ export function ChatView({
     if (m.asynchronous) openAsyncAsks.unshift(m);
     else if (!openAsk) openAsk = m;
   }
+  // A card names the session that asked; this view adds the bucket it shows,
+  // so an answer never goes to another session that reused the request id.
+  const answerQuestion = useCallback<AskUserAnswerHandler>(
+    (requestId, answer, skip, origin) =>
+      onAskUserAnswer?.(requestId, answer, skip, {
+        ...origin,
+        ...(sendBucket ? { bucket: sendBucket } : {}),
+      }),
+    [onAskUserAnswer, sendBucket],
+  );
   const keepWaitingOnQuestion = useCallback(async (question: AskUserMessage) => {
     if (!question.engineSessionId) throw new Error("question has no session route");
     const response = (await window.codeshell.keepWaitingForQuestion(
@@ -2201,7 +2214,7 @@ export function ChatView({
                   key={question.requestId}
                   embedded
                   message={question}
-                  onAnswer={onAskUserAnswer ?? (() => undefined)}
+                  onAnswer={answerQuestion}
                   onKeepWaiting={
                     question.engineSessionId && question.source !== "external-runtime"
                       ? (onKeepWaitingQuestion ?? keepWaitingOnQuestion)
@@ -2211,7 +2224,7 @@ export function ChatView({
               ))}
             </div>
           )}
-          {compacting && (
+          {(compacting || autoCompacting) && (
             <div
               role="status"
               className="mx-auto flex w-full items-center gap-3 px-3 py-2 text-xs text-muted-foreground"

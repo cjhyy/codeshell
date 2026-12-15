@@ -30,6 +30,18 @@ export interface AutomationSummary {
     revision: string;
     pluginVersion?: string;
   } | null;
+  /** Saved digital human this task runs as; null = project default behaviour. */
+  workspaceProfile?: string | null;
+  /** Explicit model key override; null = digital-human preference or default. */
+  modelKey?: string | null;
+  /** Latest execution checkpoint, for the task list's last-run status. */
+  lastExecution?: {
+    id: string;
+    status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+    startedAt: number;
+    finishedAt?: number;
+    detail?: string;
+  } | null;
 }
 
 export interface CreateAutomationInput {
@@ -43,6 +55,8 @@ export interface CreateAutomationInput {
   permissionLevel?: AutomationPermissionLevel;
   browser?: boolean;
   resumeSessionId?: string;
+  workspaceProfile?: string;
+  modelKey?: string;
 }
 
 export interface UpdateAutomationInput {
@@ -56,4 +70,7 @@ export interface UpdateAutomationInput {
   permissionLevel?: AutomationPermissionLevel;
   browser?: boolean;
   resumeSessionId?: string | null;
+  /** Omitted keeps the saved value; null clears it. */
+  workspaceProfile?: string | null;
+  modelKey?: string | null;
 }

@@ -12,9 +12,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { readBoundedRegularFile } from "../../utils/bounded-file.js";
 import { CONTRACTS } from "../../contracts.js";
 import type { HookEventName } from "../../hooks/events.js";
 import type { PLUGIN_API_VERSION, PluginHookEventName } from "../../plugin-sdk.js";
@@ -143,7 +144,6 @@ export type NativeManifestRead =
   | { kind: "native"; manifest: NativePluginManifest };
 
 function readBounded(path: string): Buffer | null | Error {
-  let fd: number | undefined;
   try {
     const info = lstatSync(path);
     if (info.isSymbolicLink() || !info.isFile()) {
@@ -152,23 +152,13 @@ function readBounded(path: string): Buffer | null | Error {
     if (info.size > MAX_MANIFEST_BYTES) {
       return new Error(`${NATIVE_PLUGIN_MANIFEST_FILE} exceeds ${MAX_MANIFEST_BYTES} bytes`);
     }
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.size > MAX_MANIFEST_BYTES) {
-      return new Error(`${NATIVE_PLUGIN_MANIFEST_FILE} must be a regular bounded file`);
-    }
-    const bytes = Buffer.allocUnsafe(opened.size);
-    let total = 0;
-    while (total < bytes.length) {
-      const read = readSync(fd, bytes, total, bytes.length - total, null);
-      if (read === 0) break;
-      total += read;
-    }
-    return bytes.subarray(0, total);
+    return readBoundedRegularFile(
+      path,
+      MAX_MANIFEST_BYTES,
+      `${NATIVE_PLUGIN_MANIFEST_FILE} must be a regular bounded file`,
+    );
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : (error as Error);
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
 

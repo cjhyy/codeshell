@@ -12,7 +12,7 @@ import type {
   ToolImageBlock,
   ToolMessage,
 } from "../messageTypes";
-import { sealStreamingThinking, toolDurationMs } from "./helpers";
+import { sealStreamSegment, toolDurationMs } from "./helpers";
 
 export function applyToolUseStart(
   state: MessagesReducerState,
@@ -55,39 +55,8 @@ export function applyToolUseStart(
   }
   // Idempotent guard (see above) for the main feed.
   if (state.messages.some((m) => m.kind === "tool" && m.id === id)) return state;
-  // A top-level tool begins a new visible segment. Finalize the prose that
-  // preceded it so later text cannot be appended back above this card. This
-  // is observable on Codex/Claude external runtimes, which use a single
-  // stream_request_start for text → tool → text sequences. Drop an empty
-  // placeholder (tool-first response); streamingAssistantId remains the
-  // live-turn anchor so the next text_delta can create a new segment.
-  // A tool call also ends the reasoning that led to it.
-  const sealed = sealStreamingThinking(state.messages, state.streamingThinkingId);
-  const messages = state.streamingAssistantId
-    ? sealed.flatMap((message) => {
-        if (
-          message.kind !== "assistant" ||
-          message.id !== state.streamingAssistantId ||
-          message.done
-        ) {
-          return [message];
-        }
-        return message.text.length === 0
-          ? []
-          : [{ ...message, done: true, doneAt: message.doneAt ?? startedAt }];
-      })
-    : sealed;
-  // Removing an empty assistant can shift agents that were started before
-  // this tool arrived. Keep indexed child events attached to their owner.
-  const agentMessageIndex =
-    messages.length === state.messages.length
-      ? state.agentMessageIndex
-      : Object.fromEntries(
-          messages.flatMap((message, index) =>
-            message.kind === "agent" ? [[message.id, index]] : [],
-          ),
-        );
-  return { ...state, messages: [...messages, toolMsg], agentMessageIndex };
+  const sealed = sealStreamSegment(state, startedAt);
+  return { ...sealed, messages: [...sealed.messages, toolMsg] };
 }
 
 export function applyToolUseArgsDelta(

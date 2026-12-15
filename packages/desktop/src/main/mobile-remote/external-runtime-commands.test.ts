@@ -241,7 +241,10 @@ test("native durable IDs with no Host receipt reject rather than replay or claim
 });
 
 function harness(
-  extra: Pick<MobileExternalRuntimeCommandsDeps, "approvals" | "approvalEvent"> = {},
+  extra: Pick<
+    MobileExternalRuntimeCommandsDeps,
+    "approvals" | "approvalEvent" | "isGoalConsentTrusted"
+  > = {},
 ) {
   let authenticated = true,
     stamp = "session-incarnation/project-root",
@@ -323,6 +326,7 @@ function harness(
   };
   return {
     commands,
+    service,
     select,
     disappear: () => {
       exists = false;
@@ -1358,4 +1362,119 @@ test("the recorded native model makes the former CLI Session native for every re
     ),
   ).toThrow("selection changed");
   expect(patches).toHaveLength(1);
+});
+
+test("only a live trusted external Goal owner can start a versioned mobile input", async () => {
+  const { ExternalRuntimeGoals } = await import("../external-runtime-goals.js");
+  const { readGoalInput, verifyGoalInput } = await import("./composer.js");
+  const f = harness({ isGoalConsentTrusted: () => true });
+  const root = mkdtempSync(join(tmpdir(), "mobile-owner-"));
+  try {
+    const manager = new SessionManager(root);
+    manager.create("/workspace", "codex/test", "codex", "external", null, "desktop");
+    const goals = new ExternalRuntimeGoals(() => {}, Date.now, manager);
+    const scope = { sessionId: "external", viewerId: "tab", deviceId: "phone" };
+    const ctx = {
+      externalCommands: f.commands,
+      readColdGoal: async () => ({ external: true, goal: goals.get("external") }),
+    } as any;
+    await f.select();
+    await expect(readGoalInput(ctx, scope)).rejects.toThrow();
+    Object.assign(f.service, {
+      isEnabled: () => true,
+      canResumeGoal: async () => true,
+      getGoal: async (id: string) => goals.get(id),
+      updateGoal: async () => {},
+      deleteGoal: async () => {},
+      extendGoal: async () => {},
+      send: async (id: string, input: any, owner: number, _expected: unknown, hooks: any) => {
+        expect(owner).toBe(77);
+        await hooks.beforeInput();
+        hooks.assertInputOwner();
+        expect(input.mobileGoalBase).toBeNull();
+        goals.start(id, input.goal, false, true, goals.captureWrite(id, input.mobileGoalBase));
+        hooks.accepted();
+        return { ok: true };
+      },
+    });
+    const catalog = await readGoalInput(ctx, scope);
+    expect(catalog).toMatchObject({ runtime: "external", current: null });
+    const goal = { action: "create" as const, revision: catalog.revision };
+    const checkGoal = () => verifyGoalInput(ctx, scope, goal, true);
+    const target = await f.commands.prepare("tab", "phone", "external", { checkGoal });
+    expect(
+      await target.submit({
+        id: "test",
+        params: {
+          ...f.request.params,
+          sessionInputToken: "reserved",
+          goal: "hello",
+          mobileGoalBase: null,
+        },
+      }),
+    ).toEqual({ ok: true });
+    const saved = new ExternalRuntimeGoals(() => {}, Date.now, new SessionManager(root)).get(
+      "external",
+    );
+    expect(saved).toMatchObject({ goal: "hello", revision: 1 });
+    expect((await readGoalInput(ctx, scope)).current?.goalId).toBe(saved.goalId);
+    expect(
+      (
+        await f.commands.goalControl("tab", "phone", "external", "agent/goalGet", {
+          sessionId: "external",
+        })
+      ).result,
+    ).toMatchObject({ goalId: saved.goalId });
+    await expect(checkGoal()).rejects.toThrow();
+    const current = await readGoalInput(ctx, scope);
+    const base = { goalId: saved.goalId!, revision: saved.revision! };
+    const replace = {
+      action: "replace" as const,
+      revision: current.revision,
+      expectedGoalId: base.goalId,
+      expectedRevision: base.revision,
+    };
+    const verify = () => verifyGoalInput(ctx, scope, replace, true);
+    const retry = await f.commands.prepare("tab", "phone", "external", { checkGoal: verify });
+    let offered: unknown;
+    let accepted = false;
+    Object.assign(f.service, {
+      send: async (id: string, input: any, _owner: number, _expected: unknown, hooks: any) => {
+        offered = input.mobileGoalBase;
+        const condition = goals.captureWrite(id, input.mobileGoalBase);
+        await hooks.beforeInput();
+        hooks.assertInputOwner();
+        const desktop = new SessionManager(root);
+        desktop.updateActiveGoal(id, {
+          objective: "desktop edit",
+          expectedGoalId: base.goalId,
+          expectedRevision: base.revision,
+        });
+        goals.start(id, input.goal, false, true, condition);
+        accepted = true;
+        hooks.accepted();
+        return { ok: true };
+      },
+    });
+    expect(
+      await retry.submit({
+        id: "replace",
+        params: {
+          ...f.request.params,
+          sessionInputToken: "next",
+          goal: "new",
+          mobileGoalBase: base,
+        },
+      }),
+    ).toMatchObject({ ok: false });
+    expect(offered).toEqual(base);
+    expect(accepted).toBe(false);
+    await expect(verify()).rejects.toThrow();
+    expect((await readGoalInput(ctx, scope)).current?.revision).toBe(2);
+    expect(new SessionManager(root).readActiveGoal("external")?.objective).toBe("desktop edit");
+    f.closeOwner();
+    await expect(readGoalInput(ctx, scope)).rejects.toThrow();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -213,7 +213,7 @@ describe("App Pet lifecycle boundaries", () => {
   });
 
   test("keeps the immediate system Dock approval badge separate from the grace-delayed Pet badge", () => {
-    expect(appSource).toContain("setBadgeCount(approvalQueue.length)");
+    expect(appSource).toContain("setBadgeCount(waitingForYou)");
     expect(appSource).not.toContain("setBadgeCount(surfaceablePendingCount)");
     expect(appSource).toContain("const petPendingCount = surfaceablePendingCount");
   });

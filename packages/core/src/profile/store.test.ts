@@ -1,10 +1,14 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as crypto from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -67,10 +71,7 @@ describe("workspace profile store", () => {
 
   test("rejects an oversized profile before parsing it", () => {
     mkdirSync(join(home, "profiles", "oversized"), { recursive: true });
-    writeFileSync(
-      join(home, "profiles", "oversized", "profile.json"),
-      "x".repeat(256 * 1024 + 1),
-    );
+    writeFileSync(join(home, "profiles", "oversized", "profile.json"), "x".repeat(256 * 1024 + 1));
     expect(() => readWorkspaceProfile("oversized")).toThrow(/profile file/);
   });
 
@@ -240,3 +241,74 @@ describe("workspace profile store", () => {
     expect(listWorkspaceProfiles().map((profile) => profile.name)).toEqual(["valid"]);
   });
 });
+
+test("commit guard sees the closed private staging file and can veto publication", () => {
+  const old = { name: "guard", label: "old", basePreset: "general" };
+  saveWorkspaceProfile(old);
+  const directory = workspaceProfileDir(old.name);
+  const target = join(directory, "profile.json");
+  const bytes = readFileSync(target);
+  let calls = 0;
+  expect(() =>
+    saveWorkspaceProfile({ ...old, label: "new" }, () => {
+      calls++;
+      expect(readFileSync(target)).toEqual(bytes);
+      const staged = readdirSync(directory).filter((name) => name.endsWith(".tmp"));
+      expect(staged).toHaveLength(1);
+      const path = join(directory, staged[0]!);
+      expect(JSON.parse(readFileSync(path, "utf8")).label).toBe("new");
+      if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+      throw new Error("withdrawn");
+    }),
+  ).toThrow("withdrawn");
+  expect(calls).toBe(1);
+  expect(readFileSync(target)).toEqual(bytes);
+  expect(readdirSync(directory)).toEqual(["profile.json"]);
+});
+
+test("a staging collision leaves another profile writer's bytes intact", () => {
+  const profile = { name: "collision", basePreset: "general", label: "first" };
+  saveWorkspaceProfile(profile);
+  const target = join(workspaceProfileDir(profile.name), "profile.json");
+  const id = crypto.randomUUID();
+  const path = target + "." + process.pid + "." + id + ".tmp";
+  writeFileSync(path, "other");
+  const hook = spyOn(crypto, "randomUUID").mockReturnValue(id);
+  try {
+    expect(() => saveWorkspaceProfile({ ...profile, label: "second" })).toThrow(
+      expect.objectContaining({ code: "EEXIST" }),
+    );
+  } finally {
+    hook.mockRestore();
+  }
+  expect(readFileSync(path, "utf8")).toBe("other");
+  expect(readWorkspaceProfile(profile.name)?.label).toBe("first");
+});
+
+test("rejects valid profile JSON that grows beyond its limit at open", () => {
+  saveWorkspaceProfile({ name: "growing", label: "old", basePreset: "general" });
+  const path = join(workspaceProfileDir("growing"), "profile.json");
+  writeFileSync(path, readFileSync(path, "utf8").padEnd(256 * 1024));
+  expect(readWorkspaceProfile("growing")?.label).toBe("old");
+  expect(() => growAtOpen(path, () => readWorkspaceProfile("growing"))).toThrow(/too large/);
+});
+
+test.each([false, true])(
+  "a displaced profile staging file is neither published nor removed (veto %s)",
+  (veto) => {
+    const old = { name: "rebound", label: "old", basePreset: "general" };
+    saveWorkspaceProfile(old);
+    const directory = workspaceProfileDir(old.name);
+    let path = "";
+    expect(() =>
+      saveWorkspaceProfile({ ...old, label: "new" }, () => {
+        path = join(directory, readdirSync(directory).find((name) => name.endsWith(".tmp"))!);
+        renameSync(path, path + ".moved");
+        writeFileSync(path, "different writer");
+        if (veto) throw Error("withdrawn");
+      }),
+    ).toThrow(veto ? "withdrawn" : "staging file");
+    expect(readWorkspaceProfile(old.name)?.label).toBe("old");
+    expect(readFileSync(path, "utf8")).toBe("different writer");
+  },
+);

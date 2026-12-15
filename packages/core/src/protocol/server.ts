@@ -1,3 +1,4 @@
+import { needsInputAdmission } from "../session/run-input-admission.js";
 import { builtinQueryHandlers } from "./queries/index.js";
 import { trackRunStart, cancelRunStarts, hasPendingRunStarts } from "./run-start-claims.js";
 /**
@@ -22,7 +23,7 @@ import {
   type ProtocolRequestHandler,
 } from "./dispatch.js";
 import type { Transport } from "./transport.js";
-import { admitGoalControl, type ClaimGoalControl } from "./goal-control-admission.js";
+import { GoalControlAdmissions, type ClaimGoalControl } from "./goal-control-admission.js";
 import {
   handleCancelRequest,
   handleSteerRequest,
@@ -106,7 +107,12 @@ import {
 import { logger } from "../logging/logger.js";
 import { nanoid } from "nanoid";
 import { clientQuestionOptions, UserDecisionLifecycle } from "./user-decision-lifecycle.js";
-import { withRunTrigger, type ChatSession, type TurnOpts } from "./chat-session.js";
+import {
+  ModelSelectionError,
+  withRunTrigger,
+  type ChatSession,
+  type TurnOpts,
+} from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
@@ -330,6 +336,7 @@ export class AgentServer {
   private readonly clientTools?: ServerClientTools;
   private approvalConnectionUnregister: (() => void) | null = null;
   private disconnected = false;
+  private readonly goalAdmissions = new GoalControlAdmissions();
   private readonly claimGoalControl?: ClaimGoalControl;
   /** Full close flushes terminal notifications before physically closing transport. */
   private transportDisconnected = false;
@@ -1154,12 +1161,19 @@ export class AgentServer {
     // Preserve synchronous protocol controls when there is no asynchronous activation.
     if (this.hasHostActivators) await this.moduleReady;
     if (req.method === "agent/admittedGoalControl") {
-      const admitted = await admitGoalControl(req, this.claimGoalControl);
-      if (!admitted)
-        return this.transport.send(
-          createErrorResponse(req.id, ErrorCodes.Cancelled, "Goal control expired or was revoked"),
-        );
-      req = admitted;
+      return this.goalAdmissions.dispatch(
+        req,
+        this.claimGoalControl,
+        this.chatManager,
+        (admitted) => {
+          if (this.disconnected) throw new Error("AgentServer transport is disconnected");
+          return this.dispatchRequest(admitted);
+        },
+        () =>
+          this.transport.send(
+            createErrorResponse(req.id, ErrorCodes.Cancelled, "Goal control expired or was revoked"),
+          ),
+      );
     }
     if (this.disconnected) throw new Error("AgentServer transport is disconnected");
     await this.dispatchRequest(req);
@@ -1742,19 +1756,26 @@ export class AgentServer {
       }
       this.rememberSessionSlice(params.sessionId, sessionConfig);
 
-      if (params.model !== undefined) {
-        if (typeof params.model !== "string" || params.model.length === 0) {
+      let modelSelection: TurnOpts["modelSelection"];
+      if (params.model !== undefined || params.effort !== undefined) {
+        if (
+          typeof params.model !== "string" ||
+          params.model.length === 0 ||
+          (params.effort !== undefined &&
+            (typeof params.effort !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(params.effort)))
+        ) {
           this.transport.send(
             createErrorResponse(
               req.id,
               ErrorCodes.InvalidParams,
-              "model must be a non-empty string",
+              "model must be a non-empty string; effort needs an explicit model",
             ),
           );
           return;
         }
         try {
-          session.requestModelSwitch(params.model);
+          // Idle: switch now. Busy or queued: bind to this run's own queue entry.
+          modelSelection = session.selectRunModel(params.model, params.effort);
         } catch (err) {
           this.transport.send(
             createErrorResponse(req.id, ErrorCodes.InvalidParams, (err as Error).message),
@@ -1781,7 +1802,8 @@ export class AgentServer {
       try {
         const displayText = typeof params.displayText === "string" ? params.displayText.trim() : "";
         const echoDisplayTextOnStart =
-          !!displayText && !!params.clientMessageId && !params.injected && !params.ephemeral;
+          !!displayText && (needsInputAdmission(params) ||
+            (!!params.clientMessageId && !params.injected && !params.ephemeral));
         if (displayText && !echoDisplayTextOnStart) {
           const userMessageEvent = {
             type: "session_user_message",
@@ -1863,6 +1885,7 @@ export class AgentServer {
           profileParams: params.profileParams,
           workspaceProfile: params.workspaceProfile,
           profileChoice: params.profileChoice,
+          permissionCeiling: params.permissionCeiling,
           sessionBrief: params.sessionBrief,
           sessionMessageTargets: params.sessionMessageTargets,
           petRuntimeContext: params.petRuntimeContext,
@@ -1870,6 +1893,7 @@ export class AgentServer {
           kind: params.kind,
           approvalRouter: this.approvalRouter,
           assertCanStart: requireUnarchived,
+          ...(modelSelection && { modelSelection }),
         };
         const run = session.enqueueTurn(params.task, options, params.editableQueuedInput);
         // ChatSession now owns cancellation, including turns queued behind an
@@ -1912,7 +1936,9 @@ export class AgentServer {
         const code =
           err instanceof ArchivedSessionError
             ? ErrorCodes.SessionArchived
-            : ErrorCodes.InternalError;
+            : err instanceof ModelSelectionError
+              ? ErrorCodes.InvalidParams
+              : ErrorCodes.InternalError;
         this.transport.send(createErrorResponse(req.id, code, (err as Error).message));
         if (err instanceof ArchivedSessionError) return;
         // Even on a failed run the session goes idle — re-check so a background
@@ -2032,7 +2058,7 @@ export class AgentServer {
     const runController = this.abortController!;
     try {
       const displayText = typeof params.displayText === "string" ? params.displayText.trim() : "";
-      if (displayText) {
+      if (displayText && !needsInputAdmission(params)) {
         streamToClient({
           type: "session_user_message",
           text: displayText,
@@ -2052,6 +2078,7 @@ export class AgentServer {
         workspaceContext: params.workspaceContext,
         sessionId: params.sessionId,
         displayText: displayText || undefined,
+        echoOnAdmission: !!displayText && needsInputAdmission(params),
         injected: params.injected === true,
         signal: runController.signal,
         onStream: streamToClient,
@@ -2071,6 +2098,7 @@ export class AgentServer {
         profileParams: params.profileParams,
         workspaceProfile: params.workspaceProfile,
         profileChoice: params.profileChoice,
+        permissionCeiling: params.permissionCeiling,
         sessionBrief: params.sessionBrief,
         sessionMessageTargets: params.sessionMessageTargets,
         petRuntimeContext: params.petRuntimeContext,
@@ -2591,8 +2619,10 @@ export class AgentServer {
       );
       return;
     }
+    const conditional =
+      deleteAlias || params.expectedGoalId !== undefined || params.expectedRevision !== undefined;
     if (
-      deleteAlias &&
+      conditional &&
       (typeof params.expectedGoalId !== "string" ||
         !params.expectedGoalId ||
         typeof params.expectedRevision !== "number" ||
@@ -2603,13 +2633,13 @@ export class AgentServer {
         createErrorResponse(
           req.id,
           ErrorCodes.InvalidParams,
-          "goalDelete requires expectedGoalId and a positive expectedRevision",
+          `${deleteAlias ? "goalDelete" : "goalClear"} requires expectedGoalId and a positive expectedRevision`,
         ),
       );
       return;
     }
     if (!this.authorizeGoalControl(req, params.sessionId)) return;
-    const expected = deleteAlias
+    const expected = conditional
       ? { goalId: params.expectedGoalId, revision: params.expectedRevision }
       : undefined;
     const session =
@@ -3697,6 +3727,11 @@ export class AgentServer {
     sessionId: string,
   ): import("../tool-system/workspace-bridge.js").WorkspaceBridge {
     return {
+      resolve: async () => {
+        const live = await this.resolveHostSessionWorkspace(session, sessionId);
+        if (!live.cwd || !live.projectTrusted) throw new Error("Session workspace not trusted");
+        return { cwd: live.cwd, projectTrusted: true, workspaceContext: live.workspaceContext };
+      },
       switch: (target) => this.requestWorkspaceSwitchForSession(session, sessionId, target),
     };
   }

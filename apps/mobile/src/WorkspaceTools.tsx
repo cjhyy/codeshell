@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, ScrollView, Text } from "react-native";
 import { ui } from "./theme";
@@ -22,6 +23,7 @@ export function Catalog({
   cwd?: string;
   onManage: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [rows, setRows] = useState<CatalogEntry[]>(),
     [error, setError] = useState(""),
     [attempt, retry] = useState(0),
@@ -51,10 +53,10 @@ export function Catalog({
   }, [api, kind, cwd, attempt, selected]);
   return (
     <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
-      <Row title={kind === "plugins" ? "管理插件" : "管理 Skill"} onPress={onManage} />
-      {selected && <Row title="返回列表" onPress={() => select(undefined)} />}
+      <Row title={kind === "plugins" ? t("managePlugins") : t("manageSkills")} onPress={onManage} />
+      {selected && <Row title={t("backToList")} onPress={() => select(undefined)} />}
       {error ? (
-        <Row title={error} detail="点按重试" onPress={() => retry((n) => n + 1)} />
+        <Row title={error} detail={t("tapToRetry")} onPress={() => retry((n) => n + 1)} />
       ) : !rows ? (
         <ActivityIndicator />
       ) : selected ? (
@@ -74,7 +76,7 @@ export function Catalog({
           />
         ))
       ) : (
-        <Text style={ui.muted}>当前工作区没有已安装的{kind === "skills" ? " Skill" : "插件"}</Text>
+        <Text style={ui.muted}>{kind === "skills" ? t("emptySkills") : t("emptyPlugins")}</Text>
       )}
     </ScrollView>
   );

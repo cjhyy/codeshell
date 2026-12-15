@@ -1,3 +1,4 @@
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import type { InstalledPluginsV2, PluginInstallEntry } from "./types.js";
 import {
   loadPluginAutomationTemplateContributions,
   loadPluginCatalog,
+  readCatalogPluginManifest,
   pluginAutomationTemplateRevision,
 } from "./pluginCatalog.js";
 
@@ -135,10 +137,7 @@ describe("loadPluginCatalog", () => {
     const outside = join(root, "outside.json");
     try {
       mkdirSync(plugin, { recursive: true });
-      writeFileSync(
-        outside,
-        JSON.stringify({ schemaVersion: 1, name: "outside", version: "1" }),
-      );
+      writeFileSync(outside, JSON.stringify({ schemaVersion: 1, name: "outside", version: "1" }));
       symlinkSync(outside, join(plugin, ".cs-plugin-manifest.json"));
       const catalog = loadPluginCatalog({
         root,
@@ -154,4 +153,19 @@ describe("loadPluginCatalog", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+test("rejects valid catalog JSON that grows beyond its limit at open", () => {
+  const path = mkdtempSync(join(tmpdir(), "plugin-catalog-size-"));
+  try {
+    const file = join(path, ".cs-plugin-manifest.json");
+    writeFileSync(
+      file,
+      JSON.stringify({ schemaVersion: 1, name: "demo", version: "1.0.0" }).padEnd(4 * 1024 * 1024),
+    );
+    expect(readCatalogPluginManifest(path)?.name).toBe("demo");
+    expect(growAtOpen(file, () => readCatalogPluginManifest(path)) === null).toBe(true);
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
 });

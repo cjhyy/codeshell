@@ -20,6 +20,8 @@ export interface RuntimeConnection {
   readonly runtimeSessionId: string | undefined;
   readonly continuation?: "confirmed" | "pending_provider_confirmation";
   readonly resolvedModel?: string;
+  /** A background task that can deliver its result within this live turn. */
+  readonly hasLiveBackgroundTask?: boolean;
   readonly negotiatedCapabilities?: RuntimeCapabilities;
   /** For a negotiated Host bridge, the tool names actually offered on this connection. */
   readonly offeredHostToolNames?: readonly string[];

@@ -21,16 +21,16 @@ import {
   openSync,
   mkdirSync,
   existsSync,
-  readFileSync,
   readSync,
-  statSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { validateJobTiming, type CronJob } from "./scheduler.js";
+import { executionTargetKey, validateJobFields } from "./job-definition.js";
 import { logger } from "../logging/logger.js";
 import { CronStoreOwner } from "./store-owner.js";
 import { CronTriggerJournal, type CronTrigger } from "./trigger-journal.js";
+import { readBoundedDescriptor } from "../utils/bounded-file.js";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { lockSync } from "../utils/lockfile.js";
 
@@ -136,6 +136,15 @@ function normalizeJob(value: unknown, strict: boolean): CronJob | undefined {
     }
   }
   if (raw.once !== undefined && typeof raw.once !== "boolean") return invalid("once");
+  for (const field of ["workspaceProfile", "modelKey"] as const) {
+    if (raw[field] === undefined) continue;
+    try {
+      if (raw[field] === null) throw new Error("null");
+      validateJobFields({ [field]: raw[field] });
+    } catch {
+      return invalid(field);
+    }
+  }
   let lastExecution: CronJob["lastExecution"];
   if (raw.lastExecution !== undefined) {
     const value = raw.lastExecution as NonNullable<CronJob["lastExecution"]>;
@@ -272,6 +281,8 @@ function normalizeJob(value: unknown, strict: boolean): CronJob | undefined {
     ...(panelSource ? { panelSource } : {}),
     ...(lastExecution ? { lastExecution } : {}),
     ...(typeof raw.creationKey === "string" ? { creationKey: raw.creationKey } : {}),
+    ...(typeof raw.workspaceProfile === "string" ? { workspaceProfile: raw.workspaceProfile } : {}),
+    ...(typeof raw.modelKey === "string" ? { modelKey: raw.modelKey } : {}),
   };
 }
 
@@ -312,6 +323,7 @@ export function cronDefinitionKey(job: CronJob): string {
     job.templateSource?.pluginVersion,
     // Appended only when set so existing definitions keep their keys.
     ...(job.browser ? [job.browser] : []),
+    ...executionTargetKey(job),
   ]);
 }
 
@@ -484,9 +496,20 @@ export class CronStore {
           closeSync(fd);
         }
       } else {
-        if (statSync(this.file).size > MAX_CRON_FILE_BYTES)
-          throw new Error("cron store exceeds the maximum file size");
-        raw = readFileSync(this.file, "utf-8");
+        // Legacy reads still follow links and tolerate damage, but never read
+        // past the limit when the file grows after its size was checked.
+        const fd = openSync(this.file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+        try {
+          const info = fstatSync(fd);
+          if (!info.isFile()) throw new Error("cron store is not a regular file");
+          if (info.size > MAX_CRON_FILE_BYTES)
+            throw new Error("cron store exceeds the maximum file size");
+          const bytes = readBoundedDescriptor(fd, MAX_CRON_FILE_BYTES, info.size + 1);
+          if (!bytes) throw new Error("cron store exceeds the maximum file size");
+          raw = bytes.toString("utf-8");
+        } finally {
+          closeSync(fd);
+        }
       }
       const parsed = JSON.parse(raw) as CronSnapshot;
       if (!parsed || !Array.isArray(parsed.jobs)) {

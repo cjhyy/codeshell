@@ -10,18 +10,30 @@ const SOURCES: Record<MimiAvatarKey, number> = {
   maki: require("../assets/mimi-avatars/maki.png"),
 };
 
-export function MimiAvatar({ appearance, size = 24 }: { appearance?: string; size?: number }) {
+/**
+ * `null`: this identity's character is not known yet (disk or computer still answering).
+ * A blank disc of the same size holds the place instead of flashing the default portrait.
+ */
+export function MimiAvatar({
+  appearance,
+  size = 24,
+}: {
+  appearance?: string | null;
+  size?: number;
+}) {
+  const style = [styles.avatar, { width: size, height: size, borderRadius: size / 2 }];
+  if (appearance === null) return <View style={style} />;
   return (
     <Image
       accessibilityIgnoresInvertColors
       source={SOURCES[mimiAvatarFor(appearance)]}
-      style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}
+      style={style}
     />
   );
 }
 
 /** Small round avatar plus her name, heading one of Mimi's replies. */
-export function MimiByline({ appearance }: { appearance?: string }) {
+export function MimiByline({ appearance }: { appearance?: string | null }) {
   return (
     <View style={[ui.row, styles.byline]}>
       <MimiAvatar appearance={appearance} />

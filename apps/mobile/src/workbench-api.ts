@@ -1,5 +1,11 @@
+import { phoneText } from "./phone-messages";
+import { QUICK_PATH, type Question, type QuickReply } from "./quick-chat";
+import { TASKS_PATH, TasksUnavailable } from "./activity-feed";
 import { imageDataUri } from "./chat-image-source";
-import type { SessionAttachmentParams } from "@cjhyy/code-shell-core/session-v2";
+import type {
+  SessionAttachmentParams,
+  MobileRoomAttachmentParams,
+} from "@cjhyy/code-shell-core/session-v2";
 import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
   MOBILE_MAX_IMAGE_BYTES,
@@ -8,11 +14,15 @@ import { fetch as nativeFetch } from "expo/fetch";
 import { remotePlatform } from "@codeshell/web/lib/platform";
 import { remoteDeviceCredential } from "@codeshell/web/lib/accountRelaySession";
 
-class SessionExpired extends Error {}
-/** The connected desktop predates this request (it answered 404). */
-export class WorkbenchCapabilityMissing extends Error {}
+import { DisplayStore, HostAccessLost, WorkbenchCapabilityMissing } from "./display-state";
+export { WorkbenchCapabilityMissing };
+class SessionExpired extends HostAccessLost {}
 
-export function workbenchApi(origin: string) {
+export function workbenchApi(origin: string, display: DisplayStore) {
+  // Leave one of the four Host slots for opening an original.
+  const thumbnails = new Set<Promise<unknown>>();
+  let accessRevision = 0;
+  const invalidations = new Set<(status: number) => void>();
   let auth: Promise<void> | undefined;
   const platform = remotePlatform();
   let transport = platform.nativeAccountRelay;
@@ -66,10 +76,22 @@ export function workbenchApi(origin: string) {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
+    if (path === QUICK_PATH && ![401, 403, 410].includes(response.status)) {
+      return { status: response.status, body: await response.json().catch(() => undefined) };
+    }
     if (!response.ok) {
+      // A missing original or unsupported thumbnail does not revoke the paired computer.
+      if (responseType === "attachment" && response.status === 410)
+        throw new Error(phoneText("originalChanged"));
+      if ([401, 403, 410].includes(response.status)) {
+        accessRevision++;
+        display.clear();
+        invalidations.forEach((invalidate) => invalidate(response.status));
+      }
+      if (response.status === 503 && path === TASKS_PATH) throw new TasksUnavailable();
       if (response.status === 401) {
         auth = undefined;
-        throw new SessionExpired("电脑连接已失效，请重新验证。");
+        throw new SessionExpired(phoneText("connectionExpired"));
       }
       const detail = await response
         .json()
@@ -81,10 +103,12 @@ export function workbenchApi(origin: string) {
               : "",
         )
         .catch(() => "");
+      if (response.status === 403 || response.status === 410)
+        throw new HostAccessLost(detail || phoneText("readAccessDenied"));
       if (detail && response.status !== 404) throw new Error(detail);
       if (response.status === 404)
-        throw new WorkbenchCapabilityMissing("这台电脑尚未提供此能力，请更新桌面端。");
-      throw new Error(`电脑请求失败（${response.status}）`);
+        throw new WorkbenchCapabilityMissing(phoneText("featureUpdateRequired"));
+      throw new Error(phoneText("httpFailure", { status: response.status }));
     }
     if (responseType === "attachment") {
       const declared = response.headers.get("content-length");
@@ -96,9 +120,9 @@ export function workbenchApi(origin: string) {
         length < 0 ||
         length > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
       )
-        throw new Error("附件超过读取上限。");
+        throw new Error(phoneText("attachmentTooLarge"));
       const bytes = await response.arrayBuffer();
-      if (bytes.byteLength !== length) throw new Error("附件读取未完成，请重试。");
+      if (bytes.byteLength !== length) throw new Error(phoneText("attachmentIncomplete"));
       return { bytes, mime };
     }
     if (responseType === "image") {
@@ -111,7 +135,7 @@ export function workbenchApi(origin: string) {
         length > MOBILE_MAX_IMAGE_BYTES ||
         total > MOBILE_MAX_IMAGE_BYTES
       )
-        throw new Error("图片无法预览");
+        throw new Error(phoneText("imagePreviewUnavailable"));
       return imageDataUri(await response.arrayBuffer(), mime);
     }
     return response.json();
@@ -124,13 +148,13 @@ export function workbenchApi(origin: string) {
       auth = undefined;
       desktopSession = undefined;
     }
-    auth ??= withDeadline(10000, "连接电脑超时，请重试。", (signal) =>
+    auth ??= withDeadline(10000, phoneText("connectionTimedOutTryAgain"), (signal) =>
       request("/api/v1/desktop/session", remoteDeviceCredential(), undefined, signal),
     ).then(
       (session) => {
         if (current && transport === current) {
           if (typeof session?.desktopSession !== "string")
-            throw new Error("请更新电脑端以使用中继工作台。");
+            throw new Error(phoneText("relayUpdateRequired"));
           desktopSession = session.desktopSession;
         }
       },
@@ -151,7 +175,7 @@ export function workbenchApi(origin: string) {
     const retrieve = () =>
       withDeadline(
         20000,
-        "读取电脑数据超时，请刷新重试。",
+        phoneText("requestTimedOut"),
         (s) => request(path, undefined, cwd, s, undefined, responseType),
         signal,
       );
@@ -165,6 +189,30 @@ export function workbenchApi(origin: string) {
   }
   return {
     ready,
+    // A POST can incur usage even when the receipt is lost. Never replay it on 401.
+    async quickChat(
+      cwd: string | undefined,
+      signal: AbortSignal,
+      body?: Question,
+    ): Promise<QuickReply> {
+      const link = platform.nativeAccountRelay;
+      await ready();
+      if (signal.aborted || link !== platform.nativeAccountRelay) throw new Error("Disconnected");
+      return withDeadline(
+        body ? 70000 : 20000,
+        "Quick chat timed out",
+        (s) => request(QUICK_PATH, body, cwd, s),
+        signal,
+      );
+    },
+    /** 401 is an expired session that may recover; 403 and 410 are refusals. */
+    onAccessLost(invalidate: (status: number) => void) {
+      invalidations.add(invalidate);
+      return () => {
+        invalidations.delete(invalidate);
+      };
+    },
+    display,
     read<T>(path: string, cwd?: string, signal?: AbortSignal): Promise<T> {
       return read(path, cwd, signal);
     },
@@ -172,26 +220,53 @@ export function workbenchApi(origin: string) {
       const query = new URLSearchParams({ path, workspace: cwd, inline: "true" });
       return read("/api/v1/files/content?" + query, cwd, signal, "image");
     },
-    readSessionAttachment(
-      input: SessionAttachmentParams,
+    async readSessionAttachment(
+      input: SessionAttachmentParams | MobileRoomAttachmentParams,
       signal: AbortSignal,
       variant?: "thumbnail",
     ): Promise<{ bytes: ArrayBuffer; mime: string }> {
-      const query = new URLSearchParams(input);
+      const revision = accessRevision;
+      const link = platform.nativeAccountRelay;
+      const current = () => {
+        if (signal.aborted || link !== platform.nativeAccountRelay || revision !== accessRevision)
+          throw new Error(phoneText("attachmentAccessChanged"));
+      };
+      while (variant && thumbnails.size >= 3) {
+        await Promise.race(thumbnails).catch(() => {});
+        current();
+      }
+      current();
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(input)) query.set(key, String(value));
       if (variant) query.set("variant", variant);
-      return read("/api/v1/session-attachments/content?" + query, undefined, signal, "attachment");
+      const pending = read(
+        "/api/v1/session-attachments/content?" + query,
+        undefined,
+        signal,
+        "attachment",
+      );
+      if (variant) thumbnails.add(pending);
+      try {
+        const result = await pending;
+        current();
+        if (variant && result.bytes.byteLength > 256 * 1024)
+          throw new Error(phoneText("thumbnailTooLarge"));
+        return result;
+      } finally {
+        thumbnails.delete(pending);
+      }
     },
     /** Writes a configuration resource; the Host answers with the new snapshot. */
     async put<T>(path: string, body: object, cwd?: string): Promise<T> {
       await ready();
-      return withDeadline(45000, "等待电脑保存超时，请刷新确认结果。", (signal) =>
+      return withDeadline(45000, phoneText("saveTimedOut"), (signal) =>
         request(path, body, cwd, signal, "PUT"),
       );
     },
     async queryQuota<T>(id: string): Promise<T> {
-      if (!/^cli:[a-z0-9-]+$/.test(id)) throw new Error("服务商不支持额度查询。");
+      if (!/^cli:[a-z0-9-]+$/.test(id)) throw new Error(phoneText("noProviderQuota"));
       await ready();
-      return withDeadline(45000, "等待额度查询超时。", (signal) =>
+      return withDeadline(45000, phoneText("quotaCheckTimedOut"), (signal) =>
         request("/api/v1/usage/providers/" + id, undefined, undefined, signal, "POST"),
       );
     },
@@ -201,9 +276,11 @@ export function workbenchApi(origin: string) {
      */
     async chat(message: string, clientMessageId: string): Promise<{ accepted: true }> {
       await ready();
-      return withDeadline(120000, "等待电脑确认超时，消息可能已送达。", (signal) =>
+      const reply = await withDeadline(120000, phoneText("confirmationTimedOut"), (signal) =>
         request("/api/v1/mobile-workbench/mimi", { message, clientMessageId }, undefined, signal),
       );
+      if (reply?.accepted !== true) throw new Error(phoneText("checkConversationDelivery"));
+      return { accepted: true };
     },
   };
 }

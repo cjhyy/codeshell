@@ -68,6 +68,8 @@ export function externalRuntimeSettingsOperation(
           token,
           availability: isEnabled() ? readiness.availability : "flag-off",
           check: checks.get(token),
+          ...("isolation" in row ? { isolation: row.isolation } : {}),
+          ...("structuredQuestions" in row ? { structuredQuestions: row.structuredQuestions } : {}),
         };
       }),
     };
@@ -91,7 +93,11 @@ export function externalRuntimeSettingsOperation(
     const chosen = selected(input.token);
     if (input.action === "approve" || input.action === "revoke") {
       if (
-        (input.action === "approve" && chosen.state === "approved") ||
+        (input.action === "approve" &&
+          chosen.state === "approved" &&
+          !(
+            "structuredQuestions" in chosen && chosen.structuredQuestions === "approval-required"
+          )) ||
         (input.action === "revoke" && !chosen.approvalRevision)
       )
         throw new Error("External runtime approval has already changed");
@@ -113,6 +119,9 @@ export function externalRuntimeSettingsOperation(
     pending.set(input.token, check);
     const signal = AbortSignal.any([grant.signal, check.signal]);
     try {
+      // ACP runs only behind the Host boundary; its fixed self-check runs first.
+      if (chosen.descriptor.protocol === "acp") await directory.verifyAcpIsolation();
+      signal.throwIfAborted();
       const admission = await directory.admit(chosen.review.id, home, undefined, false, {
         home,
         signal,

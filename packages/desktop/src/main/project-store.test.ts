@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { SessionCwdIndex, type SessionCwdIndexFs } from "./session-cwd-index.js";
 import { ProjectStore } from "./project-store.js";
+import { growPastLimitAfterStat } from "../../../../tests/helpers/grow-open-file.js";
 
 let fixtureRoot: string;
 let projectsFile: string;
@@ -92,6 +93,20 @@ function store(
 }
 
 describe("ProjectStore", () => {
+  test("a registry that grows past its limit after the size check is refused, not read to EOF", async () => {
+    const projects = store();
+    await projects.createFromPath(dir("alpha"));
+    expect(await projects.list()).toHaveLength(1);
+    await expect(
+      growPastLimitAfterStat(
+        (path) => path === projectsFile,
+        4 * 1024 * 1024 + 1,
+        2,
+        () => projects.list(),
+      ),
+    ).rejects.toThrow(/project registry is not a bounded regular file/);
+  });
+
   test("migrates live and tombstoned recents once with stable ids and downgrade projection", async () => {
     const alpha = dir("alpha");
     const removed = dir("removed");

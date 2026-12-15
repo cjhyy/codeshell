@@ -259,6 +259,36 @@ describe("MobileUploadService", () => {
     expect(readdirSync(roots.at(-1)!)).toEqual([]);
   });
 
+  test("tickets own their spool paths from issue through cleanup, independent of display names", async () => {
+    const service = makeService();
+    await service.ready();
+    const root = roots.at(-1)!;
+    const photo = { clientId: "photo", name: "same.png", mime: "image/png", size: PNG.length };
+    const first = service.begin("device-a", photo);
+    const second = service.begin("device-b", photo);
+    const owned = (id: string) => ({
+      partPath: join(root, id + ".part"),
+      finalPath: join(root, id + ".upload"),
+    });
+    for (const ticket of [first, second]) {
+      expect(service["uploads"].get(ticket.uploadId)).toMatchObject(owned(ticket.uploadId));
+      expect(Object.keys(ticket).sort()).toEqual(["clientId", "expiresAt", "putUrl", "uploadId"]);
+      const put = fakePut(service, ticket.uploadId);
+      put.request.end(PNG);
+      await put.done;
+      expect(put.response.status).toBe(201);
+      expect(existsSync(owned(ticket.uploadId).partPath)).toBe(false);
+    }
+    await service.revokeDevice("device-a");
+    expect(existsSync(owned(first.uploadId).finalPath)).toBe(false);
+    const claim = service.claim("device-b", second.uploadId);
+    expect(claim.path).toBe(owned(second.uploadId).finalPath);
+    expect(claim.name).toBe(photo.name);
+    expect(existsSync(claim.path)).toBe(true);
+    await service.finalize("device-b", second.uploadId, claim.claimId);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
   test("keeps the first PUT successful when the same ticket is submitted concurrently", async () => {
     const service = makeService();
     await service.ready();
@@ -556,4 +586,35 @@ describe("MobileUploadService", () => {
     await active.done;
     expect(readdirSync(rootDir).filter((name) => /\.(part|upload)$/.test(name))).toEqual([]);
   });
+});
+
+test("room uploads are bound across retention, release and retry to the same device, room, thread and input", async () => {
+  const service = makeService();
+  await service.ready();
+  const binding = { roomId: "r", sessionId: "thread", inputId: "i" };
+  const { uploadId } = service.begin(
+    "a",
+    { clientId: "p", name: "p.png", mime: "image/png", size: PNG.length },
+    binding,
+  );
+  const transfer = fakePut(service, uploadId);
+  transfer.request.end(PNG);
+  await transfer.done;
+  for (const other of [
+    undefined,
+    { ...binding, roomId: "R" },
+    { ...binding, inputId: "I" },
+    { ...binding, sessionId: "T" },
+  ]) {
+    expect(() => service.retain("a", uploadId, undefined, other)).toThrow();
+    expect(() => service.claim("a", uploadId, undefined, other)).toThrow();
+  }
+  expect(() => service.claim("b", uploadId, undefined, binding)).toThrow();
+  service.retain("a", uploadId, undefined, binding);
+  const first = service.claim("a", uploadId, undefined, binding);
+  await service.release("a", uploadId, first.claimId);
+  const second = service.claim("a", uploadId, undefined, binding);
+  expect(second.claimId).not.toBe(first.claimId);
+  await service.finalize("a", uploadId, second.claimId);
+  expect(() => service.claim("a", uploadId, undefined, binding)).toThrow();
 });

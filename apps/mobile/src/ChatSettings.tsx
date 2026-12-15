@@ -1,3 +1,6 @@
+import { usePhoneLanguage } from "./phone-language";
+import { configuredEffort } from "./composer-options";
+import { SettingsLoading } from "./SettingsLoading";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -39,17 +42,20 @@ export function Section({
 }
 
 export function SessionGoal({ app, sessionId }: { app: RemoteApp; sessionId: string }) {
+  const { t } = usePhoneLanguage();
   const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
   if (!app.chat.goal)
     return (
       <Text style={ui.muted}>
         {online
-          ? "当前会话没有目标。你可以从桌面端设置目标，然后在这里查看进展。"
-          : "会话同步后显示当前目标。"}
+          ? app.composerCatalog?.goalInput
+            ? t("chooseGoalHint")
+            : t("noSessionGoal")
+          : t("goalAfterStart")}
       </Text>
     );
   return (
-    <Section title="目标">
+    <Section title={t("goal")}>
       <View style={styles.choice}>
         <Text style={[ui.text, { flex: 1 }]} numberOfLines={4}>
           {app.chat.goal}
@@ -62,7 +68,7 @@ export function SessionGoal({ app, sessionId }: { app: RemoteApp; sessionId: str
           disabled={app.goalControlBusy || !online}
           onPress={() => app.extendGoal(sessionId)}
         >
-          <Text style={ui.ghostText}>继续追加轮次</Text>
+          <Text style={ui.ghostText}>{t("continueForMoreTurns")}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -70,7 +76,7 @@ export function SessionGoal({ app, sessionId }: { app: RemoteApp; sessionId: str
           disabled={app.goalControlBusy || !online}
           onPress={() => app.clearGoal(sessionId)}
         >
-          <Text style={[ui.ghostText, { color: colors.err }]}>结束目标</Text>
+          <Text style={[ui.ghostText, { color: colors.err }]}>{t("endGoal")}</Text>
         </Pressable>
       </View>
     </Section>
@@ -94,6 +100,7 @@ export function ChatSettings({
   draftLocked: boolean;
   onModel: (choice: string, label: string) => void;
 }) {
+  const { t } = usePhoneLanguage();
   const online = app.status === "online";
   const running = app.chat.run === "running" || app.chat.run === "waiting";
   const locked =
@@ -103,34 +110,64 @@ export function ChatSettings({
     !!app.turnQueue?.entries.length ||
     app.loading.sessionHistory ||
     !!app.outputHistoryFailed;
-  const loadModels = !app.runtimeModels?.length && !app.runtimeModelsLoading && online;
+  const scoped =
+    online &&
+    !!sessionId &&
+    app.activeSessionId === sessionId &&
+    !app.activeRoomId &&
+    !!app.nativeModelSelection &&
+    !!cwd;
+  const refreshModels = () => app.refreshRuntimeModels?.(scoped ? sessionId : undefined);
   useEffect(() => {
-    if (loadModels) app.refreshRuntimeModels?.();
-    // Ask once per opening; the refresh button retries explicitly.
+    if (scoped || (online && !app.runtimeModels?.length && !app.runtimeModelsLoading))
+      refreshModels();
+    // Scope changes need a fresh catalog, even when the provider list is cached.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const configuration = useHostConfiguration(api, cwd, online && !!app.nativeModelSelection);
+  }, [scoped, sessionId, cwd]);
+  const configuration = useHostConfiguration(api, cwd, scoped);
   const session = app.sessions.find((item) => item.id === sessionId);
   const current = [session?.provider, session?.model].filter(Boolean).join(" · ");
-  const options = modelOptions(configuration.value, app.runtimeModels, NATIVE_PREFIX);
+  // The project snapshot includes connections the Host cannot use for this Session.
+  const native =
+    scoped && app.nativeModelCatalog?.sessionId === sessionId
+      ? app.nativeModelCatalog.connections
+      : [];
+  const options = modelOptions(configuration.value, app.runtimeModels, NATIVE_PREFIX, t).flatMap(
+    (option) => {
+      if (!option.value.startsWith(NATIVE_PREFIX)) return [option];
+      const id = option.value.slice(NATIVE_PREFIX.length);
+      const selected = native.find((item) => item.id === id && item.label === option.label);
+      if (!selected) return [];
+      const effort = configuration.verified && configuredEffort(selected, configuration.value);
+      return [
+        effort
+          ? { ...option, detail: [option.detail, effort].filter(Boolean).join(" · ") }
+          : option,
+      ];
+    },
+  );
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
+      {(app.runtimeModelsLoading || configuration.loading) &&
+        !configuration.value &&
+        !app.runtimeModels?.length && <SettingsLoading label={t("fetchingModels")} />}
       <Section
-        title="模型"
+        title={t("model")}
         action={
           app.refreshRuntimeModels ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="刷新模型列表"
+              accessibilityLabel={t("refreshModelList")}
               hitSlop={8}
               disabled={!online || app.runtimeModelsLoading}
               onPress={() => {
-                app.refreshRuntimeModels?.();
+                refreshModels();
                 void configuration.refresh();
               }}
             >
-              {app.runtimeModelsLoading || configuration.loading ? (
+              {(app.runtimeModelsLoading || configuration.loading) &&
+              (configuration.value || !!app.runtimeModels?.length) ? (
                 <ActivityIndicator size="small" color={colors.muted} />
               ) : (
                 <Feather name="refresh-cw" size={15} color={colors.muted} />
@@ -140,8 +177,8 @@ export function ChatSettings({
         }
       >
         <Choice
-          title="会话当前模型"
-          detail={current || "使用电脑上的默认模型"}
+          title={t("currentSessionModel")}
+          detail={current || t("computerDefaultModel")}
           selected={!model}
           disabled={locked}
           onPress={() => onModel("", "")}
@@ -149,7 +186,7 @@ export function ChatSettings({
         <ModelChoices
           options={options}
           value={model}
-          disabled={locked}
+          disabled={locked || (!!configuration.value && !configuration.verified)}
           onSelect={(o) => onModel(o.value, o.label)}
         />
         {app.runtimeModelsError || configuration.error ? (
@@ -159,25 +196,23 @@ export function ChatSettings({
         ) : null}
       </Section>
       <Text style={[ui.muted, styles.note]}>
-        {running
-          ? "当前回复结束后才能切换模型。"
-          : "选择的模型从下一条消息开始使用，仍在这个会话里继续。"}
+        {running ? t("modelChangeBusy") : t("nextMessageModelHint")}
       </Text>
 
       {app.chat.goal && sessionId ? <SessionGoal app={app} sessionId={sessionId} /> : null}
 
       {session ? (
-        <Section title="会话">
+        <Section title={t("sessionsTab")}>
           <View style={[styles.choice, { flexDirection: "column", alignItems: "stretch" }]}>
-            <Text style={ui.muted}>项目</Text>
+            <Text style={ui.muted}>{t("project")}</Text>
             <Text style={ui.text} selectable numberOfLines={2}>
-              {session.cwd || "无项目"}
+              {session.cwd || t("noProject")}
             </Text>
           </View>
           <View style={[styles.choice, { flexDirection: "column", alignItems: "stretch" }]}>
-            <Text style={ui.muted}>来源</Text>
+            <Text style={ui.muted}>{t("source")}</Text>
             <Text style={ui.text}>
-              {session.origin === "automation" ? "自动化任务" : "桌面会话"}
+              {session.origin === "automation" ? t("automation") : t("desktopSession")}
             </Text>
           </View>
         </Section>

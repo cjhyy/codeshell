@@ -334,3 +334,67 @@ test("an admitted creation is scoped to its Run and registration recovery preced
   worker.observeSessionCreation(receipt);
   expect(calls).toHaveLength(3);
 });
+
+describe("HO-8: where a command counts as sent", () => {
+  test("a local command is sent at the worker write; a lost worker answer is unknown", async () => {
+    const worker = await startWorker({ approvalAccepted: () => {} });
+    let sent = 0;
+    const blocked = worker.rendererCommand(
+      approve({ sessionId: "s1", requestId: "r1", decision }),
+      () => {},
+      () => {
+        throw new Error("document changed");
+      },
+      () => sent++,
+    );
+    await expect(blocked).rejects.toThrow("document changed");
+    expect(sent).toBe(0);
+    expect(
+      await worker.rendererCommand(
+        approve({ sessionId: "s1", requestId: "r2", decision }),
+        () => {},
+        undefined,
+        () => sent++,
+      ),
+    ).toMatchObject({ ok: true });
+    expect(sent).toBe(1);
+    const lost = await worker
+      .rendererCommand(
+        approve({ sessionId: "s1", requestId: "crash", decision }),
+        () => {},
+        undefined,
+        () => sent++,
+      )
+      .catch((error) => error);
+    expect(sent).toBe(2);
+    expect((lost as { rpcError?: unknown }).rpcError).toMatchObject({
+      code: -32002,
+      data: { delivery: "unknown" },
+    });
+  });
+
+  test("a Main-admitted command counts as sent before Main sees it; a Main refusal stays definitive", async () => {
+    let sent = 0;
+    const seenBySent: number[] = [];
+    const worker = await startWorker({ approvalAccepted: () => {} }, () => {
+      seenBySent.push(sent);
+      return {
+        type: "reply",
+        error: { code: -32602, message: "quick-chat claim is no longer active" },
+      };
+    });
+    const refused = await worker
+      .rendererCommand(
+        { identity, id: "workbench:cancel", method: "agent/cancel", params: { sessionId: "s1" } },
+        () => {},
+        undefined,
+        () => sent++,
+      )
+      .catch((error) => error);
+    expect(seenBySent).toEqual([1]);
+    expect((refused as { rpcError?: unknown }).rpcError).toEqual({
+      code: -32602,
+      message: "quick-chat claim is no longer active",
+    });
+  });
+});

@@ -124,6 +124,14 @@ test("real history scans leave the caller responsive and retain validation, owne
     const native = [{ id: "owned", title: "审批记录看不到", cwd: "/workspace" }];
     // The projection's project list reaches the same reader the organize read uses.
     await history.mimiExternalActivity({ projectCwds: [] });
+    // An unexpected exit must not strand the Host until the next app restart.
+    const firstWorker = workers.at(-1);
+    await firstWorker.terminate();
+    await history.getConfig();
+    assert.notEqual(workers.at(-1), firstWorker);
+    const revoked = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.store(revoked, 0, -1);
+    await assert.rejects(history.focusDigests({ request, native }, revoked), /revoked/);
     const digests = await history.focusDigests({ request, native });
     assert.deepEqual(digests.sources, { claude: { enabled: false }, codex: { enabled: false } });
     // A read that fails comes back as an error, not as an empty read.

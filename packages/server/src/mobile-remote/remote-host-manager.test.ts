@@ -252,6 +252,28 @@ describe("RemoteHostManager", () => {
     },
   );
 
+  test("stopping publishes the empty online set, so keep-awake holders are released", async () => {
+    dir = mkdtempSync(join(tmpdir(), "remote-host-online-stop-"));
+    const host = new RemoteHostManager({
+      devices: new TrustedDeviceStore(join(dir, "devices.json")),
+      onClientEvent: () => {},
+    });
+    await host.start({ host: "127.0.0.1", port: 0 });
+    const changes: string[][] = [];
+    const offline: string[] = [];
+    host.on("online-change", (ids: string[]) => changes.push(ids));
+    host.on("device-offline", (id: string) => offline.push(id));
+    // Presence recorded outside a WebSocket (the documented non-WS fallback).
+    host.markOnline("phone-a");
+    await host.stop();
+    expect(host.onlineDeviceIds()).toEqual([]);
+    expect(offline).toEqual(["phone-a"]);
+    expect(changes).toEqual([["phone-a"], []]);
+    // Nothing is left to release: a second stop publishes no further change.
+    await host.stop();
+    expect(changes).toHaveLength(2);
+  });
+
   test("starts, serves mobile HTML, and stops", async () => {
     dir = mkdtempSync(join(tmpdir(), "remote-host-"));
     const host = new RemoteHostManager({
@@ -1362,6 +1384,80 @@ test("Goal controls are advertised on pairing and auth only after the handler is
       expect(authenticated.capabilities?.goalControls).toBe(installed ? 1 : undefined);
     }
   } finally {
+    await host.stop();
+  }
+});
+
+test("composer is opt-in on real socket auth, with Host-owned identity for work and room requests", async () => {
+  dir = mkdtempSync(join(tmpdir(), "composer-socket-"));
+  const devices = new TrustedDeviceStore(join(dir, "devices.json"));
+  const device = devices.addDevice({ name: "local", secretHash: "synthetic" });
+  const host = new RemoteHostManager({
+    devices,
+    composer: true,
+    roomRecovery: true,
+    onClientEvent: (event, ws) => ws.send(JSON.stringify(event)),
+  });
+  const started = await host.start({ host: "127.0.0.1", port: 0 });
+  const { WebSocket: WS } = await import("ws");
+  const socket = new WS(started.url.replace(/^http/, "ws") + "/ws");
+  const exchange = (event: unknown) =>
+    new Promise<Record<string, unknown>>((resolve) => {
+      socket.once("message", (raw) => resolve(JSON.parse(String(raw))));
+      socket.send(JSON.stringify(event));
+    });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+    expect(
+      await exchange({ type: "auth.device", deviceId: device.id, secretHash: "synthetic" }),
+    ).toMatchObject({ type: "auth.ok", capabilities: { composer: 1, roomRecovery: 1 } });
+    const check = {
+      type: "room.check",
+      requestId: "probe",
+      roomId: "room",
+      sessionId: "thread",
+      input: { clientMessageId: "input", text: "same" },
+    };
+    expect(await exchange(check)).toMatchObject({ ...check, deviceId: device.id });
+    expect(await exchange({ ...check, queue: true })).toMatchObject({ type: "error" });
+    expect(await exchange({ ...check, deviceId: "other" })).toMatchObject({ type: "error" });
+    const upload = {
+      type: "attachment.upload.begin",
+      clientId: "p",
+      name: "p.png",
+      size: 68,
+      mime: "image/png",
+      roomInput: { roomId: "room", inputId: "input", sessionId: "thread" },
+    };
+    expect(await exchange(upload)).toMatchObject({ ...upload, deviceId: device.id });
+    expect(await exchange({ ...upload, roomInput: { roomId: "r" } })).toMatchObject({
+      type: "error",
+    });
+    const read = { type: "composer.read", target: { kind: "work", id: "s" }, requestId: "read" };
+    const result = await exchange(read);
+    expect(result).toMatchObject({ ...read, deviceId: device.id });
+    expect(typeof result.viewerId).toBe("string");
+    expect(await exchange({ ...read, viewerId: "spoofed" })).toMatchObject({ type: "error" });
+    for (const kind of ["codex", "claude-code"]) {
+      const change = {
+        type: "composer.setMode",
+        mode: "bypassPermissions",
+        revision: "f".repeat(64),
+        requestId: kind,
+        target: { kind, id: "room", sessionId: "thread" },
+      };
+      expect(await exchange(change)).toMatchObject({ type: "error" });
+      expect(await exchange({ ...change, confirmed: true })).toMatchObject({
+        ...change,
+        viewerId: result.viewerId,
+        deviceId: device.id,
+      });
+    }
+  } finally {
+    socket.close();
     await host.stop();
   }
 });

@@ -1,6 +1,14 @@
+import {
+  isPetExecutionTarget,
+  samePetTarget,
+  type PetExecutionTarget,
+  type PetExecutionOption,
+} from "./execution-target.js";
+export * from "./execution-target.js";
+
 export const DELEGATE_WORK_TOOL_NAME = "DelegateWork";
 
-/** Closed set of execution backends; extend here and every schema/validation follows. */
+/** Legacy wire values only. A historical codex placeholder is never an execution grant. */
 export const PET_WORK_EXECUTION_BACKENDS = ["codeshell", "codex"] as const;
 
 /** Execution backend selected explicitly by Mimi from the user's request. */
@@ -15,6 +23,7 @@ export interface PetWorkspaceOption {
   id: string;
   name: string;
   description?: string;
+  executionTargets?: readonly PetExecutionOption[];
 }
 
 /** Host-provided closed set of existing Work Sessions Mimi may continue. */
@@ -44,6 +53,7 @@ export interface PetWorkDelegation {
   objective: string;
   /** Omitted/CodeShell keeps the normal Work Session executor. */
   executionBackend?: PetWorkExecutionBackend;
+  executionTarget?: PetExecutionTarget;
   /** Opaque id from the host-provided reusable Session set; absent means create. */
   reusableSessionId?: string;
   /** Mimi's explicit continuity judgment, grounded in the selected host candidate. */
@@ -87,7 +97,38 @@ export function petDelegationDisplay(value: string, maximum: number): string {
 export function normalizePetWorkDelegation(
   request: PetWorkDelegation,
   reusableSessions: readonly PetReusableSessionOption[],
+  workspaces?: readonly PetWorkspaceOption[],
 ): PetWorkDelegationNormalization {
+  if (
+    Object.keys(request).some(
+      (key) =>
+        ![
+          "workspaceId",
+          "objective",
+          "estimatedMinutes",
+          "executionBackend",
+          "executionTarget",
+          "reusableSessionId",
+          "continuationEvidence",
+        ].includes(key),
+    ) ||
+    (request.executionBackend !== undefined && !isPetWorkExecutionBackend(request.executionBackend))
+  )
+    return { ok: false, error: "Unexpected delegation arguments." };
+  if (request.executionTarget !== undefined) {
+    const target = request.executionTarget;
+    const options = workspaces?.find((w) => w.id === request.workspaceId)?.executionTargets;
+    if (
+      request.executionBackend !== undefined ||
+      !isPetExecutionTarget(target) ||
+      !options?.some((o) => !o.unavailable && samePetTarget(o, target))
+    ) {
+      return {
+        ok: false,
+        error: "Execution target unavailable in this Workspace. Do not substitute another target.",
+      };
+    }
+  }
   if (request.estimatedMinutes !== undefined && !isPetEstimateMinutes(request.estimatedMinutes))
     return { ok: false, error: "estimated_minutes must be an integer between 1 and 43200." };
   const { reusableSessionId, continuationEvidence, ...newDelegation } = request;

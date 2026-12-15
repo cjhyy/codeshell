@@ -334,6 +334,11 @@ export interface ToolContext {
   };
   /** Executor-stamped physical tool invocation, distinct from user-intent identity. */
   toolCallId?: string;
+  /**
+   * Executor-stamped `binding` from the approval this call itself prompted for;
+   * undefined when no prompt was answered for this call. Never inherited.
+   */
+  approvalBinding?: unknown;
   /** Forecast only; actual dispatch must still pass executor hooks/approval/live guards. */
   previewToolPermission?(
     toolName: string,
@@ -366,6 +371,8 @@ export interface ToolContext {
   profileMemoryDir?: string;
   /** Trusted run Profile identity, never accepted from tool arguments. */
   workspaceProfileName?: string;
+  /** Host-imposed narrow-only ceiling for this run (see EngineRunOptions). */
+  runPermissionCeiling?: import("../permission-mode.js").PermissionMode;
   /** Revalidate the live Session pin/project selection before returning source data. */
   isSourceProfileCurrent?(): boolean;
   /** Run-owned model access. Only the native plugin bridge supplies the trusted source. */
@@ -614,6 +621,9 @@ export interface ToolContext {
    * through SubAgentSpawnRequest.skillAllowlist into the child Engine.
    */
   skillAllowlist?: string[];
+  prepareShellTask?: import("../runtime/background-shell-delivery.js").PrepareShellTask;
+  /** Only the executor sets this on the approved invocation's detached context. */
+  shellTaskApproved?: boolean;
   /**
    * Background-shell manager (Bash run_in_background + BashOutput / KillShell
    * / ListShells). Undefined → the tools fall back to the process-local

@@ -1,4 +1,5 @@
-import { describe, test, expect, afterEach } from "bun:test";
+import { describe, test, expect, afterEach, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,6 +79,34 @@ describe("SettingsManager.saveProjectSetting — fail closed on an unreadable fi
 
     expect(statSync(settingsPath).size).toBe(beforeSize);
     expect(readFileSync(settingsPath, "utf-8")).toBe(original);
+  });
+
+  test("growth past the byte limit after opening must not allow a rewrite", () => {
+    const { cwd, settingsPath } = project("cs-mutate-growth-");
+    const settings = new SettingsManager(cwd, "project");
+    const original = '{"keep":"me"}'.padEnd(4 * 1024 * 1024);
+    writeFileSync(settingsPath, original);
+    const inode = statSync(settingsPath).ino;
+    const stat = fs.fstatSync;
+    let grew = false;
+    const hook = spyOn(fs, "fstatSync").mockImplementation(((
+      fd: number,
+      options?: { bigint?: boolean },
+    ) => {
+      const info = stat(fd, options as never);
+      if (!grew && Number(info.ino) === inode) {
+        grew = true;
+        fs.appendFileSync(settingsPath, " ");
+      }
+      return info;
+    }) as typeof fs.fstatSync);
+    try {
+      expect(() => settings.saveProjectSetting("newKey", "v", cwd)).toThrow(/could not be read/);
+    } finally {
+      hook.mockRestore();
+    }
+    expect(grew).toBe(true);
+    expect(readFileSync(settingsPath, "utf8") === original + " ").toBe(true);
   });
 
   test("an absent file still starts from an empty object", () => {

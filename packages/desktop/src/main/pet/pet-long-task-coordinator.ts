@@ -11,13 +11,14 @@ import {
   runFence,
   sessionMovedPastTaskRun,
 } from "./pet-long-task-run-identity.js";
+import { PetTaskRedrive } from "./pet-task-redrive.js";
 import { canonicalJson } from "./bounded-json-store.js";
 import { createHash } from "node:crypto";
 import {
   buildPetLongTaskContext,
-  petLongTaskResumePrompt,
   petLongTaskClosureKey,
   type PetLongTask,
+  type PetExecutionBinding,
   type PetClosureClaim,
   type PetLongTaskClosureDecision,
   type PetLongTaskCompletionTarget,
@@ -32,6 +33,7 @@ import {
 import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 import type { PetWorkDelegationLaunch } from "./pet-work-delegation-host.js";
 import {
+  originalSubmission,
   petDelegationTaskId,
   petDelegationClientMessageId,
   petDelegationSessionId,
@@ -66,7 +68,10 @@ export interface PetLongTaskCoordinatorOptions {
   };
   worker: PetLongTaskWorker;
   externalWork?: Parameters<typeof stopImmediateTask>[1];
-  launcher: { start(delegation: PetAutoDelegation): Promise<PetWorkDelegationLaunch> };
+  launcher: {
+    resolveTarget?(delegation: PetAutoDelegation): Promise<PetExecutionBinding>;
+    start(delegation: PetAutoDelegation): Promise<PetWorkDelegationLaunch>;
+  };
   now?: () => number;
   onTaskClosed?: (task: PetLongTask) => Promise<void>;
   /**
@@ -165,7 +170,14 @@ export class PetLongTaskCoordinator {
   >();
   private readonly sessionEventQueues = new Map<string, Promise<void>>();
 
+  private readonly redrive: PetTaskRedrive;
   constructor(private readonly options: PetLongTaskCoordinatorOptions) {
+    this.redrive = new PetTaskRedrive(
+      options,
+      (task) => this.delegationStarted(task),
+      (task) => this.notifyClosed(task),
+      (task, launch) => this.bindReceipt(task, launch),
+    );
     this.now = options.now ?? Date.now;
   }
 
@@ -304,6 +316,8 @@ export class PetLongTaskCoordinator {
       originClientMessageId: delegation.clientMessageId,
       launchDigest: digest,
       executionBackend: delegation.executionBackend === "codex" ? "codex" : undefined,
+      executionTarget: delegation.executionTarget,
+      executionBinding: delegation.executionBinding,
       estimatedMinutes: delegation.estimatedMinutes,
       requestClientMessageId: delegation.requestClientMessageId,
       objective: delegation.originalObjective ?? delegation.goalObjective ?? delegation.task,
@@ -318,17 +332,35 @@ export class PetLongTaskCoordinator {
     if (!created) {
       if (task.status === "failed" && !task.startedAt && !task.runId)
         throw new Error(task.lastError ?? "The original delegation was not accepted");
-      if (task.launchDigest && !task.startedAt && !task.runId && task.status === "queued")
+      if (task.submissionPending || (!task.startedAt && !task.runId))
         throw new Error(`Delegation ${task.id} is awaiting its original launch receipt`);
-      return { taskId: task.id, sessionId: task.sessionId, cwd: task.workspacePath ?? "" };
+      return {
+        taskId: task.id,
+        sessionId: task.sessionId,
+        cwd: task.workspacePath ?? "",
+        ...originalSubmission(task),
+      };
     }
     let launch: PetWorkDelegationLaunch;
     try {
-      launch = await this.options.launcher.start(delegation);
+      let request = delegation;
+      if (task.executionTarget && !task.executionBinding) {
+        if (!this.options.launcher.resolveTarget) throw Error("派活目标目录不可用。");
+        const binding = await this.options.launcher.resolveTarget(delegation);
+        const bound = await this.options.store.transition(task.id, {
+          kind: "execution-bound",
+          at: this.now(),
+          binding,
+        });
+        if (!bound.executionBinding || bound.status !== "queued") throw Error("派活请求已改变。");
+        request = { ...delegation, executionBinding: bound.executionBinding };
+      }
+      launch = await this.options.launcher.start(request);
     } catch (error) {
       const failed = await this.options.store.transition(task.id, {
         kind: "failed",
-        ...(delegation.clientMessageId.startsWith(immediateWorkPrefix) && {
+        ...((task.executionTarget ||
+          delegation.clientMessageId.startsWith(immediateWorkPrefix)) && {
           refusedBeforeAdmission: true as const,
         }),
         at: this.now(),
@@ -337,15 +369,41 @@ export class PetLongTaskCoordinator {
       await this.notifyClosed(failed);
       throw error;
     }
-    if (launch.uncertain)
+    if (launch.uncertain || launch.sessionId !== task.sessionId)
       throw new Error(`Delegation ${task.id} is awaiting its original launch receipt`);
+    await this.bindReceipt(task, launch);
     const running = await this.options.store.transition(task.id, {
       kind: "started",
       at: this.now(),
       message: "The worker accepted the long-running task",
+      sessionStartedAt: launch.sessionStartedAt,
+      launchTurnId: launch.receipt?.turnId,
     });
     await this.delegationStarted(running);
     return { ...launch, taskId: running.id };
+  }
+
+  private async bindReceipt(task: PetLongTask, launch: PetWorkDelegationLaunch) {
+    if (!launch.receipt) return;
+    const receipt = launch.receipt;
+    if (receipt.sessionId !== task.sessionId || receipt.operationId !== task.clientMessageId)
+      throw Error("Delegation is awaiting its original launch receipt");
+    const bound = await this.options.store.transition(task.id, {
+      kind: "run-bound",
+      at: this.now(),
+      attempt: task.attempt,
+      clientMessageId: receipt.operationId,
+      runId: receipt.turnId,
+      ...(task.clientMessageId === petDelegationClientMessageId(task.originClientMessageId) && {
+        launchTurnId: receipt.turnId,
+      }),
+    });
+    if (
+      bound.runId !== receipt.turnId ||
+      bound.clientMessageId !== receipt.operationId ||
+      bound.attempt !== task.attempt
+    )
+      throw Error("Delegation is awaiting its original launch receipt");
   }
 
   /** The worker owns the run now; a hook failure must not turn into a failed launch. */
@@ -482,13 +540,29 @@ export class PetLongTaskCoordinator {
       (request.action === "cancel" || request.action === "pause")
     )
       return this.stopImmediate(task, request.action);
+    if (request.action === "resume" || request.action === "retry") {
+      if (task.executionBackend === "codex" || (task.executionTarget && !task.executionBinding))
+        return {
+          ok: false,
+          code: "invalid-state",
+          message: "原任务没有已验证的执行目标，未重新派活。",
+        };
+      if (
+        task.submissionPending ||
+        (task.launchDigest && !task.startedAt && !task.runId && task.status !== "failed")
+      )
+        return {
+          ok: false,
+          code: "invalid-state",
+          message: "原输入是否送达尚未确认，未重新发送。",
+        };
+    }
     switch (request.action) {
       case "pause":
         return this.pause(task);
       case "resume":
-        return this.resume(task);
       case "retry":
-        return this.retry(task);
+        return this.redrive.run(request.action, task);
       case "cancel":
         return this.cancel(task);
     }
@@ -1204,142 +1278,6 @@ export class PetLongTaskCoordinator {
     if (result?.updated !== true) throw new Error("The persisted Goal changed before pause");
   }
 
-  private async resume(task: PetLongTask): Promise<PetLongTaskControlResult> {
-    if (task.status !== "paused" && task.status !== "interrupted") {
-      return {
-        ok: false,
-        code: "invalid-state",
-        message: "Only paused or interrupted tasks resume",
-      };
-    }
-    const resumed = await this.options.store.transition(task.id, {
-      kind: "resumed",
-      at: this.now(),
-    });
-    try {
-      if (
-        !resumed.originClientMessageId.startsWith(immediateWorkPrefix) &&
-        (await this.options.worker.hasLiveWorker(resumed.sessionId)) &&
-        (await this.resumePersistedGoal(resumed))
-      ) {
-        return { ok: true, task: this.options.store.get(task.id) ?? resumed };
-      }
-      await this.options.store.transition(task.id, {
-        kind: "run-prepared",
-        at: this.now(),
-        attempt: resumed.attempt,
-        clientMessageId: petDelegationClientMessageId(
-          `${task.originClientMessageId}:resume:${resumed.revision}`,
-        ),
-      });
-      await this.options.launcher.start({
-        clientMessageId: `${task.originClientMessageId}:resume:${resumed.revision}`,
-        task: petLongTaskResumePrompt(resumed),
-        ...(resumed.verificationMode === "goal" ? { goalObjective: resumed.objective } : {}),
-        workspacePath: resumed.workspacePath,
-        targetSessionId: resumed.sessionId,
-        ...(resumed.completionTarget ? { completionTarget: resumed.completionTarget } : {}),
-        redrive: true,
-      });
-      const current = this.options.store.get(task.id) ?? resumed;
-      await this.delegationStarted(current);
-      return { ok: true, task: current };
-    } catch (error) {
-      const interrupted = await this.options.store.transition(task.id, {
-        kind: "interrupted",
-        at: this.now(),
-        reason: error instanceof Error ? error.message : String(error),
-      });
-      return {
-        ok: false,
-        code: "worker-error",
-        message: interrupted.waitingFor ?? "The task could not resume",
-      };
-    }
-  }
-
-  private async resumePersistedGoal(task: PetLongTask): Promise<boolean> {
-    const state = await this.options.worker.requestWorker(
-      "agent/goalGet",
-      { sessionId: task.sessionId },
-      10_000,
-      { meta: { origin: "host", producer: "pet-long-task-resume-get" } },
-    );
-    if (!state.ok) return false;
-    const goal = state.result as {
-      goal?: string | null;
-      goalId?: string;
-      revision?: number;
-      paused?: boolean;
-    };
-    if (!goal.goalId || !goal.revision) return false;
-    const updated = await this.options.worker.requestWorker(
-      "agent/goalUpdate",
-      {
-        sessionId: task.sessionId,
-        paused: false,
-        expectedGoalId: goal.goalId,
-        expectedRevision: goal.revision,
-      },
-      10_000,
-      { meta: { origin: "host", producer: "pet-long-task-goal-resume" } },
-    );
-    if (!updated.ok) return false;
-    return (updated.result as { updated?: boolean } | undefined)?.updated === true;
-  }
-
-  private async retry(task: PetLongTask): Promise<PetLongTaskControlResult> {
-    if (task.status !== "failed" && task.status !== "interrupted") {
-      return {
-        ok: false,
-        code: "invalid-state",
-        message: "Only failed or interrupted tasks retry",
-      };
-    }
-    const retrying = await this.options.store.transition(task.id, {
-      kind: "retrying",
-      at: this.now(),
-      clientMessageId: petDelegationClientMessageId(
-        `${task.originClientMessageId}:retry:${task.attempt + 1}`,
-      ),
-    });
-    try {
-      await this.options.launcher.start({
-        clientMessageId: `${task.originClientMessageId}:retry:${retrying.attempt}`,
-        task: petLongTaskResumePrompt(retrying),
-        ...(retrying.verificationMode === "goal" ? { goalObjective: retrying.objective } : {}),
-        workspacePath: retrying.workspacePath,
-        targetSessionId: retrying.sessionId,
-        ...(retrying.completionTarget ? { completionTarget: retrying.completionTarget } : {}),
-        // A delegation the worker never accepted never delivered its brief.
-        // (A retry clears startedAt, so earlier accepted attempts count too.)
-        ...(task.startedAt !== undefined || task.events.some((event) => event.kind === "started")
-          ? { redrive: true }
-          : {}),
-      });
-      const started = await this.options.store.transition(task.id, {
-        kind: "started",
-        at: this.now(),
-        message: `Retry attempt ${retrying.attempt} started`,
-      });
-      // The failed attempt's closure spent the automatic rule; arm it again.
-      await this.delegationStarted(started);
-      return { ok: true, task: started };
-    } catch (error) {
-      const failed = await this.options.store.transition(task.id, {
-        kind: "failed",
-        at: this.now(),
-        error: error instanceof Error ? error.message : String(error),
-      });
-      await this.notifyClosed(failed);
-      return {
-        ok: false,
-        code: "worker-error",
-        message: failed.lastError ?? "The retry could not start",
-      };
-    }
-  }
-
   private async cancel(task: PetLongTask): Promise<PetLongTaskControlResult> {
     if (task.status === "cancelled" || task.status === "completed") {
       return { ok: false, code: "invalid-state", message: "This task is already closed" };
@@ -1398,13 +1336,13 @@ export class PetLongTaskCoordinator {
   ): Promise<void> {
     if (!isTerminal(task)) return;
     const announce = options.announce ?? true;
-    // Immediate pre-admission refusals are answered by the manager tool.
+    // The manager reports immediate and targeted pre-admission refusals.
     // Acquiring that same manager slot here would deadlock the original turn.
     if (
       task.status === "failed" &&
       task.attempt === 1 &&
       task.launchDigest &&
-      task.originClientMessageId.startsWith(immediateWorkPrefix) &&
+      (task.executionTarget || task.originClientMessageId.startsWith(immediateWorkPrefix)) &&
       !task.startedAt &&
       !task.runId
     )

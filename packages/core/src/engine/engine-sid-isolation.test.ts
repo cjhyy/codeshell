@@ -1,3 +1,4 @@
+import { checkLoggerAfterSuite } from "../../tests/logger-isolation.fixture.js";
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,10 +89,10 @@ describe("Engine.run sid isolation", () => {
     const previousSid = getCurrentSid();
     const savedHome = process.env.HOME;
     scenarios.set(model, scenario);
+    const previousLogs = setLogsDir(join(dir, "logs"));
 
     try {
       process.env.HOME = dir;
-      setLogsDir(join(dir, "logs"));
       logger.setSid("outside-fallback");
 
       const engineA = makeEngine(dir, model);
@@ -115,10 +116,12 @@ describe("Engine.run sid isolation", () => {
       scenario.release.resolve();
       scenarios.delete(model);
       logger.setSid(previousSid);
-      setLogsDir(null);
+      setLogsDir(previousLogs);
       if (savedHome === undefined) delete process.env.HOME;
       else process.env.HOME = savedHome;
       rmSync(dir, { recursive: true, force: true });
     }
   });
 });
+
+checkLoggerAfterSuite("engine-sid-isolation");

@@ -13,6 +13,7 @@
  * main process never auto-installs based on URL parse alone.
  */
 
+import { readHandleInto } from "../utils/bounded-file.js";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -269,12 +270,7 @@ async function readBoundedFile(filePath: string, maxBytes: number): Promise<stri
   const handle = await fs.open(filePath, "r");
   try {
     const buffer = Buffer.allocUnsafe(maxBytes + 1);
-    let total = 0;
-    while (total < buffer.byteLength) {
-      const { bytesRead } = await handle.read(buffer, total, buffer.byteLength - total, total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
+    const total = await readHandleInto(handle, buffer, 0);
     if (total > maxBytes) throw new Error("file exceeds the size limit");
     return buffer.subarray(0, total).toString("utf8");
   } finally {

@@ -67,6 +67,8 @@ test("the Host claims simultaneous scheduler wakes once before requesting one na
   const nativePorts = new MessageChannel();
   const online = Promise.withResolvers<void>();
   const requested: string[] = [];
+  const delivering = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   const native = new CronPeer(nodeCronPort(nativePorts.port2), async (method, input) => {
     if (method === "online") {
       online.resolve();
@@ -77,13 +79,25 @@ test("the Host claims simultaneous scheduler wakes once before requesting one na
     expect(rule.id).toBe(id);
     expect(rule.wake.status).toBe("claimed");
     requested.push(due.key);
+    delivering.resolve();
+    await release.promise;
     return { status: "notified", detail: "accepted" };
   });
   try {
     host.bind(nodeCronPort(nativePorts.port1), "");
     await online.promise;
     const job = { creationKey: ruleScheduleKey(id, 1, at) };
-    await Promise.all([storage.call("execute", job), storage.call("execute", job)]);
+    const waking = Promise.all([storage.call("execute", job), storage.call("execute", job)]);
+    await delivering.promise;
+    let stopped = false;
+    const stop = Promise.resolve(ruleScheduler.run("stop")).then(() => {
+      stopped = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const prematurelyStopped = stopped;
+    release.resolve();
+    await Promise.all([waking, stop]);
+    expect(prematurelyStopped).toBe(false);
     await storage.call("deliver", { type: "job_missed", job });
     expect(requested).toEqual([job.creationKey]);
     expect(
@@ -93,6 +107,7 @@ test("the Host claims simultaneous scheduler wakes once before requesting one na
       }),
     ).toMatchObject({ ok: true, value: { wake: { status: "notified", detail: "accepted" } } });
   } finally {
+    release.resolve();
     await host.close();
     native.close();
     storage.close();

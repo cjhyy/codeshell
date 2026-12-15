@@ -1,8 +1,10 @@
+import { needsInputAdmission } from "../session/run-input-admission.js";
 /**
  * Session open — create-or-resume phase of Engine.runExclusive: the three
  * valid session shapes, clientMessageId claiming (duplicate submits return
  * early), user-message append, cold-start summary and the turnSeq bump.
  */
+import { turnScope, type ScopedModelIntent } from "./configured-text-model.js";
 import { getCurrentSid, logger } from "../logging/logger.js";
 import { isDeepStrictEqual } from "node:util";
 import type { Message, SessionKind, SessionProjectBinding } from "../types.js";
@@ -52,6 +54,7 @@ export interface OpenedRunSession {
   /** Existing transcript user-message event that opened this run. */
   runId: string;
   pendingRunInput: boolean;
+  pendingSummary?: string;
   previousRunId?: string;
   messages: Message[];
   freshImageMessage: Message | undefined;
@@ -78,8 +81,13 @@ export function openRunSession(
   claim?: { assertCurrent?: () => void },
 ): OpenRunSessionResult | Promise<OpenRunSessionResult> {
   const { options } = args;
-  const pendingRunInput =
-    (options?.injected === true || !!options?.nativePluginId) && options?.disableGoal !== true;
+  // Keep the durable resume identity independent of the physical provider of a
+  // single turn, including during the claim and an abrupt worker exit.
+  const baseline = (options?.configuredModel as ScopedModelIntent | undefined)?.[turnScope]
+    ?.baseline;
+  // A reservation proves receipt, not that the conditional Goal was applied.
+  // A conflict must not turn its rejected objective into the next user's prompt.
+  const pendingRunInput = needsInputAdmission(options);
   const continuation =
     options?.subAgentContinuation === undefined
       ? undefined
@@ -115,6 +123,8 @@ export function openRunSession(
   };
 
   if (options?.sessionId && args.sessionManager.exists(options.sessionId)) {
+    if (options.mobileGoalBase === null && !options.goalWrite)
+      throw new SessionError("Goal session was created concurrently. Refresh the session.");
     resumedFromDisk = true;
     session = args.sessionManager.resumeForRun(options.sessionId, args.transcriptReplay);
     if (session.state.sessionId !== options.sessionId) {
@@ -144,12 +154,14 @@ export function openRunSession(
     }
     if (args.profileBinding) assertSessionProfileCurrent(session.state, args.profileBinding);
   } else {
+    if (options?.goalWrite)
+      throw new SessionError("Goal session was removed. Refresh the session.");
     // Cold start: shape (2) reuses the host-supplied sid; shape (3)
     // lets sessionManager generate one with nanoid.
     session = args.sessionManager.create(
       args.cwd,
-      args.llmModel,
-      args.llmProvider,
+      baseline?.model ?? args.llmModel,
+      baseline?.provider ?? args.llmProvider,
       options?.sessionId,
       args.isSubAgent ? getCurrentSid() : undefined,
       args.isSubAgent ? "subagent" : args.origin,
@@ -157,6 +169,8 @@ export function openRunSession(
       options?.ephemeral === true,
       continuation,
     );
+    if (options?.mobileGoalBase === null && !options.goalWrite)
+      options.goalWrite = args.sessionManager.captureGoalWrite(session.state.sessionId, null);
     if (args.projectBinding) {
       const receipt =
         options?.captureSessionV2Creation === true &&
@@ -215,7 +229,7 @@ export function openRunSession(
       },
     },
     summary:
-      !session.state.runId && session.state.summary === undefined
+      !pendingRunInput && !session.state.runId && session.state.summary === undefined
         ? firstInputSummary(args)
         : undefined,
   };
@@ -228,7 +242,7 @@ export function openRunSession(
   // Derive the predecessor and turn sequence from the same successful CAS that
   // publishes this run. The earlier resume snapshot may predate another opener.
   // Model identity belongs to this same claim; duplicates return above without relabeling it.
-  const actualModel = {
+  const actualModel = baseline ?? {
     model: args.llmModel,
     provider: args.llmProvider,
     modelConnectionId: args.modelConnectionId,
@@ -243,6 +257,10 @@ export function openRunSession(
         session,
         runId,
         pendingRunInput,
+        pendingSummary:
+          pendingRunInput && !previousRunId && !session.state.summary
+            ? firstInputSummary(args)
+            : undefined,
         previousRunId,
         messages,
         freshImageMessage: args.parsedTask.hasImages ? userMessage : undefined,
@@ -353,11 +371,6 @@ function duplicateResult(
     });
     return { ok: false, result: { ...replayed, replayed: true } };
   }
-  const usage = state.tokenUsage ?? {
-    promptTokens: 0,
-    completionTokens: 0,
-    totalTokens: 0,
-  };
   return {
     ok: false,
     result: {
@@ -367,12 +380,10 @@ function duplicateResult(
       text: "This input was already accepted, but no final result was saved. Restore the input and send it again to start a new attempt.",
       reason: "replay_incomplete",
       sessionId: state.sessionId,
-      turnCount: state.turnCount ?? 0,
-      usage: {
-        promptTokens: usage.promptTokens ?? 0,
-        completionTokens: usage.completionTokens ?? 0,
-        totalTokens: usage.totalTokens ?? 0,
-      },
+      // No receipt means no attributable usage, even if a later run has finished.
+      // Leave the session totals intact and keep the outcome explicitly unknown.
+      turnCount: 0,
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     },
   };
 }

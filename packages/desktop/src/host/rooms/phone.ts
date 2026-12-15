@@ -1,4 +1,9 @@
 import {
+  RoomWriterOccupiedError,
+  roomInputEvidence,
+  roomInputReceipt,
+} from "@cjhyy/code-shell-host/external-rooms";
+import {
   mobileTranscriptSubscriberId,
   type TurnQueueDispatchResult,
 } from "@cjhyy/code-shell-server/mobile-remote";
@@ -35,9 +40,11 @@ export interface RoomPhoneEffects {
   history: NonNullable<MobileRoomContext["roomHistory"]>;
   read: MobileCcRoomContext["readCcRoom"];
 }
+import { ComposerProposals, type ComposerRequest } from "../../main/mobile-remote/composer-mode.js";
 import { isRoomPhoneEvent } from "./phone-route.js";
 type Owned = ReturnType<typeof createOwnedRooms>;
 export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
+  const proposals = new ComposerProposals();
   const viewers = new Map<string, string>();
   let devices: string[] = [];
   const lifetime = new AbortController();
@@ -60,6 +67,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     roomToPublic: rooms.publicRoom,
     sendProjectList: effects.projects,
     uploads: effects.uploads,
+    checkWriter: rooms.checkWriter,
     settleMobileUploadClaims: effects.settle,
     approvalBridge: rooms.approvals,
     transcriptSubscriptions: rooms.transcripts,
@@ -106,6 +114,22 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
           event,
         ),
       );
+      // The original device still has its files on a definite synchronous refusal.
+      // Do not pin a fresh batch of ready spools for twelve hours per retry.
+      if (
+        !dispatch.detached &&
+        event.expectedSessionId &&
+        !stopped &&
+        !result.ok &&
+        !result.uncertain &&
+        !result.requeue
+      ) {
+        await Promise.allSettled(
+          (event.attachments ?? []).flatMap((item) =>
+            item.transport === "upload" ? [effects.uploads.discard(deviceId, item.uploadId)] : [],
+          ),
+        );
+      }
       return stopped && !result.ok && !result.uncertain
         ? { ok: false, requeue: true, message: "房间已停止，排队消息尚未发送。" }
         : result;
@@ -121,6 +145,22 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     remote,
     uploads: effects.uploads,
     roomReceipts: rooms.manager,
+    inputEvidence: async (entry, _sentAt, terminalSeen) => {
+      const { event, assertRoomTarget } = entry.payload;
+      if (event.type !== "room.send" || !assertRoomTarget) return "unknown";
+      await effects.authorize(entry.deviceId);
+      assertRoomTarget();
+      const result = await roomInputEvidence(
+        rooms.manager,
+        event.roomId,
+        roomInputReceipt(event, entry.clientMessageId, entry.deviceId),
+        terminalSeen,
+      );
+      await effects.authorize(entry.deviceId);
+      lifetime.signal.throwIfAborted();
+      assertRoomTarget();
+      return result;
+    },
     isSessionBusy: () => false,
     isSessionAuthorized: () => false,
     captureSession: async () => undefined,
@@ -138,6 +178,90 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     },
     submit: queued,
   });
+  async function composer(
+    event: ComposerRequest,
+    authorize: () => Promise<void>,
+    current: () => void,
+  ) {
+    const { target, requestId, viewerId } = event;
+    if (target.kind === "work") return;
+    const roomId = target.id;
+    const state = () => {
+      current();
+      const room = rooms.manager.getRoom(roomId);
+      const mode = rooms.manager.effectiveMode(roomId);
+      if (
+        !room ||
+        !mode ||
+        room.kind !== target.kind ||
+        room.claudeSessionId !== target.sessionId ||
+        room.linkedSessionMode === "observe-only" ||
+        rooms.manager.isExecutionBusy(roomId) ||
+        rooms.approvals.pendingRequests(roomId).length ||
+        queue.hasPendingTurns({ kind: "room", roomId })
+      )
+        throw Error("房间只读、繁忙或有未处理审批。");
+      const revision = rooms.manager.roomRevision(roomId);
+      return { room, mode, revision, stamp: JSON.stringify([room.cwd, room.modelKey, revision]) };
+    };
+    const reply = (fields: Partial<Extract<MobileServerEvent, { type: "composer.result" }>>) =>
+      remote.sendToViewer(viewerId, {
+        type: "composer.result",
+        requestId,
+        catalog: { target },
+        ...fields,
+      });
+    try {
+      if (event.type === "composer.read") proposals.revoke(viewerId);
+      let before = state();
+      const binding = {
+        roomId,
+        kind: target.kind,
+        cwd: before.room.cwd,
+        sessionId: target.sessionId,
+      };
+      if (event.type === "composer.setMode") {
+        proposals.consume(event, before.mode, before.stamp);
+        const result = await rooms.modes.openSession({
+          ...binding,
+          mode: event.mode,
+          expectedRevision: before.revision,
+          requester: {
+            key: mobileRoomModeRequesterKey(viewerId),
+            channel: "mobile",
+            openRequestId: requestId,
+            assertCurrent: current,
+          },
+          recheckViewer: async () => {
+            await authorize();
+            if (
+              rooms.approvals.pendingRequests(roomId).length ||
+              queue.hasPendingTurns({ kind: "room", roomId })
+            )
+              throw Error("房间有未处理请求。");
+          },
+        });
+        current();
+        if (result.changed) rooms.changed(roomId);
+        if (result.roomId !== roomId || result.mode !== event.mode || result.status === "missing")
+          throw Error("房间没有确认这次更改。");
+        before = state();
+        if (before.mode !== result.mode) throw Error("房间权限已改变。");
+      } else {
+        await rooms.modes.inspect(binding);
+        await authorize();
+        if (state().stamp !== before.stamp) throw Error("房间已变化。");
+      }
+      reply({ catalog: { target, approval: proposals.issue(event, before.mode, before.stamp) } });
+    } catch (error) {
+      current();
+      reply(
+        event.type === "composer.read"
+          ? {}
+          : { error: error instanceof Error ? error.message : "未能确认批准方式。" },
+      );
+    }
+  }
   rooms.manager.setHostTurnHooks({
     hasPendingTurns: (roomId) => queue.hasPendingTurns({ kind: "room", roomId }),
     beforeClose: (roomId) => queue.pauseForStop({ kind: "room", roomId }),
@@ -149,14 +273,32 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         throw Error("Unauthenticated room command");
       const stopped = event.type === "room.send" ? queue.roomStopped(event.roomId) : undefined;
       const assertTarget =
-        event.type === "room.send" ? queue.captureRoomTarget(event.roomId) : undefined;
+        event.type === "room.send" ||
+        event.type === "room.check" ||
+        event.type === "ccRoom.takeOver"
+          ? queue.captureRoomTarget(event.roomId)
+          : undefined;
       try {
         await effects.authorize(deviceId, viewerId);
       } catch (error) {
+        if (
+          (event.type === "composer.read" || event.type === "composer.setMode") &&
+          !signal.aborted &&
+          !lifetime.signal.aborted
+        ) {
+          remote.sendToViewer(viewerId, {
+            type: "composer.result",
+            requestId: event.requestId,
+            catalog: { target: event.target },
+            error: "房间授权已失效。",
+          });
+          return;
+        }
         // A create / CLI open waits on its correlation id; a bare throw reaches
         // the phone only as an uncorrelated "Client event failed".
         const requestId =
           event.type === "room.create" ||
+          event.type === "room.check" ||
           event.type === "room.itemDetail" ||
           event.type === "ccRoom.openSession" ||
           event.type === "ccRoom.takeOver"
@@ -183,6 +325,85 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         await effects.authorize(deviceId, viewerId);
         current();
       };
+      if (event.type === "room.check") {
+        const { roomId, sessionId, requestId, input } = event;
+        const reply: Extract<MobileServerEvent, { type: "room.checked" }> = {
+          type: "room.checked",
+          roomId,
+          requestId,
+          sessionId,
+          writer: "unknown",
+          ...(input && { clientMessageId: input.clientMessageId, delivery: "unknown" }),
+        };
+        const target = () => {
+          assertTarget?.();
+          const room = rooms.manager.getRoom(roomId);
+          if (!room || (sessionId && room.claudeSessionId !== sessionId)) throw Error("会话已变化");
+          return room;
+        };
+        let delivered = false;
+        if (input) {
+          try {
+            target();
+            delivered =
+              (await roomInputEvidence(
+                rooms.manager,
+                roomId,
+                roomInputReceipt(input, input.clientMessageId, deviceId),
+                false,
+              )) === "delivered";
+          } catch {
+            /* Missing, reserved, changed or unreadable is not proof of rejection. */
+          }
+        }
+        await authorize();
+        try {
+          const room = target();
+          if (delivered) reply.delivery = "accepted";
+          if (
+            rooms.manager.isExecutionBusy(roomId) ||
+            rooms.approvals.pendingRequests(roomId).length
+          )
+            reply.writer = "busy";
+          else {
+            rooms.checkWriter(room);
+            reply.writer = "clear";
+          }
+        } catch (error) {
+          if (error instanceof RoomWriterOccupiedError) {
+            reply.writer = "occupied";
+            reply.diagnostic = error.message;
+          }
+        }
+        remote.sendToViewer(viewerId, reply);
+        return;
+      }
+      if (event.type === "room.send") {
+        const room = rooms.manager.getRoom(event.roomId);
+        if (
+          room?.linkedSessionMode === "observe-only" ||
+          (event.expectedSessionId && event.expectedSessionId !== room?.claudeSessionId)
+        ) {
+          remote.sendToViewer(viewerId, {
+            type: "room.error",
+            roomId: event.roomId,
+            clientMessageId: event.clientMessageId,
+            delivery: "rejected",
+            message: "房间只读或目标会话已改变。请返回原会话核对。",
+          });
+          return;
+        }
+      }
+      if (event.type === "composer.read" || event.type === "composer.setMode")
+        return composer({ ...event, viewerId, deviceId }, authorize, current);
+      if (
+        event.type === "room.open" ||
+        event.type === "room.create" ||
+        event.type === "room.close" ||
+        event.type === "ccRoom.openSession" ||
+        event.type === "ccRoom.unsubscribeTranscript"
+      )
+        proposals.revoke(viewerId);
       if (
         event.type === "room.open" ||
         event.type === "room.create" ||
@@ -219,7 +440,22 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         await handleCcRoomEvent(
           {
             ...ctx,
-            assertCurrent: current,
+            assertCurrent: () => {
+              current();
+              if (event.type !== "ccRoom.takeOver") return;
+              assertTarget?.();
+              const room = rooms.manager.getRoom(event.roomId);
+              if (
+                !room ||
+                room.linkedSessionMode !== "observe-only" ||
+                rooms.manager.isOpen(room.id) ||
+                rooms.manager.isExecutionBusy(room.id) ||
+                rooms.approvals.pendingRequests(room.id).length ||
+                queue.hasPendingTurns({ kind: "room", roomId: room.id })
+              )
+                throw Error("房间状态已改变或仍在使用中，请重新检查。");
+              rooms.checkWriter(room);
+            },
             remote: {
               ...remote,
               sendToViewer: (v, e) => {
@@ -258,12 +494,14 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     },
     observed: (roomId: string, message: unknown) => queue.observeRoomMessage(roomId, message),
     left(viewer: string) {
+      proposals.revoke(viewer);
       viewers.delete(viewer);
       queue.releaseViewer(viewer);
       rooms.modes.cancelRequester(mobileRoomModeRequesterKey(viewer));
       rooms.transcripts.unsubscribeSubscriber(mobileTranscriptSubscriberId(viewer));
     },
     cancel(viewer: string) {
+      proposals.revoke(viewer);
       rooms.modes.cancelRequester(mobileRoomModeRequesterKey(viewer));
     },
     close() {

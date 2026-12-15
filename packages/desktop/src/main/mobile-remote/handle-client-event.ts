@@ -1,3 +1,4 @@
+import { answerComposer } from "./composer.js";
 import type { AuthenticatedRoomPhoneEvent as AuthenticatedMobileClientEvent } from "../../host/rooms/phone-contracts.js";
 import { getTrustCachedSync } from "../trust-store.js";
 import { randomUUID } from "node:crypto";
@@ -81,6 +82,8 @@ export interface MobileDeviceState {
 
 /** Narrow facade over the orchestrator state used by the three domain handlers. */
 export interface OrchestratorCtx extends SessionInputDispatchContext {
+  canChangeComposerMode?(sessionId: string, cwd: string, mainRoot?: string): boolean;
+  confirmComposerMode?(sessionId: string, cwd: string, mode: PermissionMode): Promise<boolean>;
   /** Mimi's own Session: the phone may view it but never run, stop or reconfigure it. */
   isMimiSession?(sessionId: string): boolean;
   readColdGoal?(
@@ -135,7 +138,7 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   /** Desktop's linked-session project gate, required for a remote take-over. */
   requireLinkedSessionPath?: (cwd: unknown) => Promise<string>;
   /** Throws unless a device may read this top-level Session (remote Session authority). */
-  sessionReadAuthority?: (sessionId: string) => Promise<unknown>;
+  sessionReadAuthority?: SubagentCommandDeps["authorizeSession"];
   /** Subagent reads (tests inject; Desktop uses the disk Session store). */
   subagents?: SubagentCommandDeps;
   roomMatchesTranscript: (
@@ -392,7 +395,7 @@ export async function handleClientEvent(
         name: event.name,
         mime: event.mime,
         size: event.size,
-      });
+      },event.roomInput);
       ctx.remote.sendToDevice(deviceId, { type: "attachment.upload.ready", ...ticket });
     } catch (error) {
       ctx.remote.sendToDevice(deviceId, {
@@ -401,6 +404,16 @@ export async function handleClientEvent(
         message: error instanceof Error ? error.message : String(error),
       });
     }
+    return;
+  }
+  if (event.type === "composer.read" || event.type === "composer.setMode") {
+    const { viewerId, deviceId } = event;
+    if (viewerId && deviceId && ctx.remote.hasAuthenticatedViewer(viewerId, deviceId))
+      await answerComposer(
+        ctx,
+        { ...event, viewerId, deviceId },
+        ctx.isMimiSession ?? isPersistedMimiSession,
+      );
     return;
   }
   if (event.type === "runtime.models") {
@@ -556,6 +569,13 @@ export async function handleClientEvent(
     let selection: MobileSessionCreateResolution;
     let nextState: MobileDeviceState;
     try {
+      if (
+        ctx.requireModeReceipt &&
+        !event.inheritDesktopPermission &&
+        event.permissionMode &&
+        event.permissionMode !== "default"
+      )
+        throw Error("请先创建会话，再确认批准方式。");
       selection = await resolveMobileSessionCreateTarget(event, {
         resolveProjectRoot: ctx.resolveMobileProjectRoot,
         isLegacyCwdAllowed: ctx.validateMobileSessionCwd,
@@ -563,7 +583,9 @@ export async function handleClientEvent(
       const sessionId = `mobile-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       nextState = {
         ...st,
-        permissionMode: event.permissionMode ?? st.permissionMode ?? "default",
+        permissionMode:
+          event.permissionMode ??
+          (ctx.requireModeReceipt ? "default" : (st.permissionMode ?? "default")),
         sessionId,
         selectedSessionId: sessionId,
         selectionRevision: (st.selectionRevision ?? 0) + 1,
@@ -968,8 +990,18 @@ export async function handleClientEvent(
     return;
   }
   if (event.type === "permission.setMode") {
-    st.permissionMode = event.mode;
     const sessionId = event.sessionId ?? st.selectedSessionId;
+    if (ctx.requireModeReceipt) {
+      // Legacy selectors cannot grant authority or follow a previous selection.
+      if (sessionId && st.selectedSessionId === sessionId)
+        reply({
+          type: "permission.mode",
+          sessionId,
+          mode: ctx.mobilePermissionModes.get(sessionId) ?? "default",
+        });
+      return;
+    }
+    st.permissionMode = event.mode;
     if (sessionId) {
       ctx.mobilePermissionModes.set(sessionId, event.mode);
       ctx.sendSelectedMobilePermissionModes();
@@ -1004,27 +1036,16 @@ export async function handleClientEvent(
           : event.type === "goal.get"
             ? "goal.state"
             : "goal.updated";
+    let externalRead = false;
     try {
       if (!ctx.externalCommands) throw new Error("Native Session authority unavailable");
-      if (
-        event.type === "goal.get" &&
-        ctx.externalCommands.isExternal(event.sessionId, event.viewerId)
-      ) {
-        reply({
-          type: "goal.state",
-          sessionId: event.sessionId,
-          requestId: event.requestId,
-          ok: false,
-          unsupported: true,
-          message: "External Goal controls require the Desktop owner",
-        });
-        return;
-      }
-      const authority = await ctx.externalCommands.authorizeNative(
-        event.viewerId,
-        deviceId,
-        event.sessionId,
-      );
+      const external = ctx.externalCommands.isExternal(event.sessionId, event.viewerId);
+      externalRead = event.type === "goal.get" && external;
+      if (externalRead && !ctx.externalCommands.goalControl)
+        throw Error("External Goal controls require the Desktop owner");
+      const authority = external
+        ? ctx.externalCommands.captureSelectedAuthority(event.viewerId!, deviceId!, event.sessionId)
+        : await ctx.externalCommands.authorizeNative(event.viewerId, deviceId, event.sessionId);
       const method =
         event.type === "goal.extend"
           ? "agent/goalExtend"
@@ -1044,21 +1065,29 @@ export async function handleClientEvent(
       } = event;
       authority.assertCurrent();
       const cold =
-        event.type === "goal.get" && ctx.readColdGoal && !bridge.hasLiveWorker()
+        !external && event.type === "goal.get" && ctx.readColdGoal && !bridge.hasLiveWorker()
           ? await ctx.readColdGoal(event.sessionId)
           : undefined;
       authority.assertCurrent();
       if (cold?.external) throw Error("External Goal controls require the Desktop owner");
-      const res = cold
-        ? { ok: true as const, result: cold.goal }
-        : await injectAndAwaitResult(
-            bridge,
+      const res = external
+        ? await ctx.externalCommands.goalControl(
+            event.viewerId,
+            deviceId,
+            event.sessionId,
             method,
             params,
-            { origin: "mobile", producer: "mobile-goal-control" },
-            undefined,
-            event.type === "goal.get" ? undefined : authority.assertCurrent,
-          );
+          )
+        : cold
+          ? { ok: true as const, result: cold.goal }
+          : await injectAndAwaitResult(
+              bridge,
+              method,
+              params,
+              { origin: "mobile", producer: "mobile-goal-control" },
+              undefined,
+              event.type === "goal.get" ? undefined : authority.assertCurrent,
+            );
       authority.assertCurrent();
       if (!res.ok) throw new Error(res.message);
       const value = res.result as {
@@ -1112,7 +1141,11 @@ export async function handleClientEvent(
         sessionId: event.sessionId,
         requestId: event.requestId,
         ok: false,
-        message: error instanceof Error ? error.message : String(error),
+        // A paired Host can own other runtimes without owning this selection.
+        // Background reads must not report that as a failed user action.
+        ...(externalRead
+          ? { unsupported: true, message: "当前托管会话的目标暂不可用，请在电脑上查看。" }
+          : { message: error instanceof Error ? error.message : String(error) }),
       } as MobileServerEvent);
     }
     return;

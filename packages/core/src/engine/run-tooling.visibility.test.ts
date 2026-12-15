@@ -180,3 +180,73 @@ describe("per-call eligibility refresh", () => {
     expect(names()).toContain("Read");
   });
 });
+
+test("only a capable native run advertises checkout isolation on the shared Bash catalog", async () => {
+  const { createSessionToolHost } = await import("../tool-system/session-tool-host.js");
+  const registry = new ToolRegistry({
+    builtinTools: ["Bash", "BashOutput", "ListShells", "KillShell"],
+  });
+  const cwd = process.cwd();
+  const ctx = { cwd, toolRegistry: registry } as ToolContext;
+  const assemble = () =>
+    assembleRunToolDefs({
+      toolRegistry: registry,
+      toolCtx: ctx,
+      guardCwd: cwd,
+      hasRunnableGoal: false,
+      settingsScope: "isolated",
+      builtinToolHost: undefined,
+      isSubAgent: false,
+      behaviorProfileId: undefined,
+      profileMeta: undefined,
+      builtinOverride: undefined,
+      mcpServers: {},
+      mcpDisabled: true,
+      featureFlags: undefined,
+      profileAllowedToolNames: undefined,
+      runPlanMode: false,
+    }).find((tool) => tool.name === "Bash")!.inputSchema.properties;
+  ctx.prepareShellTask = async () => {
+    throw new Error("must not create");
+  };
+  expect(assemble()).toHaveProperty("isolation.enum", ["worktree"]);
+  ctx.prepareShellTask = undefined;
+  expect(assemble()).not.toHaveProperty("isolation");
+  const { deriveExternalToolExposure } = await import("../tool-system/external-tool-exposure.js");
+  const host = createSessionToolHost({
+    registry,
+    exposure: deriveExternalToolExposure(registry),
+    businessSessionId: "external-checkout",
+    cwd,
+    projectTrusted: true,
+    settingsScope: "isolated",
+    permissionMode: "default",
+    presetRules: [{ tool: "Bash", decision: "allow" }],
+    visibility: { cwd, hasGoal: false, isSubAgent: false },
+    planMode: false,
+  });
+  try {
+    const bash = host.listTools().find((tool) => tool.name === "Bash");
+    expect(bash).toBeDefined();
+    expect(bash!.inputSchema.properties).not.toHaveProperty("isolation");
+    const denied = await host.execute({
+      id: "isolated",
+      name: "Bash",
+      input: {
+        command: "echo test",
+        run_in_background: true,
+        background_behavior: "continue",
+        isolation: "worktree",
+      },
+    });
+    expect(denied.isError).toBe(true);
+    const ordinary = await host.execute({
+      id: "ordinary",
+      name: "Bash",
+      input: { command: "echo ordinary" },
+    });
+    expect(ordinary.result).toContain("ordinary");
+  } finally {
+    await host.dispose();
+  }
+});

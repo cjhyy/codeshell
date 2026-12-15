@@ -29,6 +29,7 @@ import { sessionCumulativeUsageUpdate } from "./run-state-persistence.js";
 import type { TurnLoop } from "./turn-loop.js";
 import type { EngineResult } from "./types.js";
 import type { EngineRunOptions, RunBehaviorProfile } from "./run-types.js";
+import { unadmittedRunInputIds } from "../session/run-input-admission.js";
 import { isContextMessageEvent } from "../session/context-messages.js";
 import { persistContextReminder } from "./context-reminders.js";
 
@@ -337,7 +338,11 @@ export async function finalizeRunSuccess(args: {
   // effort: failures never touch the run result. The renderer writes the
   // title into the sidebar on receipt of the session_title stream event.
   if (!unverified && profile?.disableSessionTitle !== true) {
-    const messageEvents = session.transcript.getEvents("message");
+    const events = session.transcript.getEvents();
+    const pending = unadmittedRunInputIds(events);
+    const messageEvents = events.filter(
+      (event) => event.type === "message" && !pending.has(event.id),
+    );
     // Engine context (ledger, hook reminders) is not something the user said.
     const userMsgEvents = messageEvents.filter(
       (e) => (e.data as { role?: string }).role === "user" && !isContextMessageEvent(e),
@@ -518,6 +523,11 @@ export function buildRunFailureResult(args: {
   // Initialization failures (client creation, MCP connection, prompt/hooks)
   // therefore need the same terminal lifecycle treatment as turn-loop errors.
   const error = formatFriendlyError(err);
+  // A rejected reservation must not borrow the previous turn count or bill.
+  // Keep cumulative Session accounting and post-admission failures intact.
+  const unadmitted =
+    args.runId && unadmittedRunInputIds(session.transcript.getEvents()).has(args.runId);
+  if (unadmitted) session.state.turnCount = 0;
   session.state.status = reason;
   delete session.state.lastCompletionKind;
   delete session.state.lastModelStop;
@@ -540,7 +550,7 @@ export function buildRunFailureResult(args: {
     options?.onStream?.({ type: "turn_complete", reason, ...identity });
   }
 
-  const usage = session.state.tokenUsage;
+  const usage: Partial<TokenUsage> = unadmitted ? {} : session.state.tokenUsage;
   return {
     text: `ERROR: ${error}`,
     reason,

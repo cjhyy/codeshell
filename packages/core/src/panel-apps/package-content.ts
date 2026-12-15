@@ -1,13 +1,6 @@
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import { createHash, type Hash } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  readdirSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { PANEL_APP_MANIFEST_FILE, PanelAppManifest } from "./manifest.js";
 import { panelAppPackageDir, panelAppsRoot, PanelAppInstallError } from "./paths.js";
@@ -85,12 +78,7 @@ export function retainedPanelAppManifestSync(
         throw new PanelAppInstallError("Panel App package exceeds its byte limit");
       // One extra byte detects growth without reading an unbounded changing file.
       const bytes = Buffer.alloc(info.size + 1);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const count = readSync(descriptor, bytes, offset, bytes.length - offset, offset);
-        if (!count) break;
-        offset += count;
-      }
+      const offset = readDescriptorInto(descriptor, bytes, 0);
       if (offset !== info.size)
         throw new PanelAppInstallError("Panel App package changed while reading");
       total += offset;

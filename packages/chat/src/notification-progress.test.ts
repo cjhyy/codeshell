@@ -1,4 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { existsSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +11,12 @@ import {
   type NotificationDeliveryProgressState,
   type NotificationDeliveryProgressStore,
 } from "./notification-progress.js";
+import { growPastLimitAfterStat } from "../../../tests/helpers/grow-open-file.js";
+import {
+  stagedPath,
+  swapStagedFileAfterWrite,
+  withFixedUuid,
+} from "../../../tests/helpers/staged-file-faults.js";
 
 describe("notification delivery progress", () => {
   test("atomically stores owner-only opaque target progress", async () => {
@@ -216,6 +224,80 @@ describe("notification delivery progress", () => {
       await expect(stat(join(realParent, "progress.json"))).rejects.toMatchObject({
         code: "ENOENT",
       });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("progress that grows past the limit after the size check is read only to the limit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codeshell-notification-growth-"));
+    const path = join(root, "progress.json");
+    const store = new FileNotificationDeliveryProgressStore(path);
+    const limit = 2 * 1024 * 1024;
+    try {
+      await store.save({ version: 3, events: {} });
+      const meter = { readBytes: 0 };
+      await expect(
+        growPastLimitAfterStat(
+          (candidate) => candidate === path,
+          limit + 1,
+          2,
+          () => store.load(),
+          undefined,
+          meter,
+        ),
+      ).rejects.toThrow("too large");
+      expect(meter.readBytes).toBeGreaterThan(0);
+      expect(meter.readBytes).toBeLessThanOrEqual(limit + 1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("save never deletes or publishes a temporary file it did not write", async () => {
+    const root = await mkdtemp(join(tmpdir(), "codeshell-notification-staged-"));
+    const path = join(root, "progress.json");
+    const store = new FileNotificationDeliveryProgressStore(path);
+    const original = { version: 3 as const, events: {} };
+    const next: NotificationDeliveryProgressState = {
+      version: 3,
+      events: { [`${"b".repeat(32)}:1`]: { chunks: {}, attachments: {} } },
+    };
+    try {
+      await store.save(original);
+      const before = await readFile(path, "utf-8");
+
+      await writeFile(stagedPath(path), "foreign");
+      await expect(withFixedUuid(() => store.save(next))).rejects.toThrow(/EEXIST|exists/);
+      expect(await readFile(stagedPath(path), "utf-8")).toBe("foreign");
+      expect(await readFile(path, "utf-8")).toBe(before);
+      await rm(stagedPath(path));
+
+      const outcome = await withFixedUuid(() =>
+        swapStagedFileAfterWrite(
+          (candidate) => candidate === stagedPath(path),
+          "foreign",
+          () => store.save(next),
+        ),
+      );
+      expect(outcome.swapped).toBe(true);
+      expect(String(outcome.error)).toMatch(/staged file was replaced/);
+      expect(await readFile(path, "utf-8")).toBe(before);
+      expect(await readFile(stagedPath(path), "utf-8")).toBe("foreign");
+      await rm(stagedPath(path));
+
+      const failing = spyOn(fsp, "rename").mockRejectedValueOnce(new Error("rename failed"));
+      try {
+        await expect(withFixedUuid(() => store.save(next))).rejects.toThrow("rename failed");
+      } finally {
+        failing.mockRestore();
+      }
+      expect(await readFile(path, "utf-8")).toBe(before);
+      expect(existsSync(stagedPath(path))).toBe(false);
+
+      await store.save(next);
+      expect(await store.load()).toEqual(next);
+      if (process.platform !== "win32") expect((await stat(path)).mode & 0o777).toBe(0o600);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

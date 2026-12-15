@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { Choice, ModelChoices } from "./ModelChoices";
 import { modelPublisher } from "./model-options";
 import { useState } from "react";
@@ -56,6 +57,7 @@ export function ModelConnectionEditor({
   onReload: () => Promise<HostConfiguration | undefined>;
   onClose: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [initial, setInitial] = useState(openedConnection);
   const [reloading, setReloading] = useState(false);
   const locked = !online || saving || reloading;
@@ -75,7 +77,7 @@ export function ModelConnectionEditor({
           label: p.label,
           value: p.value,
           detail: p.value,
-          provider: modelPublisher(provider?.adapterKind ?? catalogId, p.value) ?? "其他模型",
+          provider: modelPublisher(provider?.adapterKind ?? catalogId, p.value) ?? t("otherModels"),
         }))
       : [];
   const groupedPresets = new Set(presetOptions.map((o) => o.provider)).size > 1;
@@ -98,9 +100,9 @@ export function ModelConnectionEditor({
       return;
     }
     if (!dirty) return onClose();
-    Alert.alert("放弃未保存的修改？", "模型连接", [
-      { text: "继续编辑", style: "cancel" },
-      { text: "放弃修改", style: "destructive", onPress: onClose },
+    Alert.alert(t("discardUnsavedChanges"), t("modelConnectionName"), [
+      { text: t("keepEditing"), style: "cancel" },
+      { text: t("discardChanges"), style: "destructive", onPress: onClose },
     ]);
   }
   function setParam(name: string, value: ParameterValue | null) {
@@ -122,7 +124,7 @@ export function ModelConnectionEditor({
         (c) => c.id === initial.id && c.catalogId === initial.catalogId,
       );
       if (!next?.revision) {
-        setValidation("该连接已被移除，请关闭后重新添加。");
+        setValidation(t("modelConnectionRemoved"));
         return;
       }
       if (baseUrl === initial.baseUrl) setUrl(next.baseUrl);
@@ -142,7 +144,9 @@ export function ModelConnectionEditor({
       if (param.control === "number" && v !== null && v !== "") {
         const n = Number(v);
         if (!Number.isFinite(n) || n < (param.min ?? 0) || n > (param.max ?? Infinity)) {
-          setValidation(param.label + " 的允许范围为 " + param.min + "–" + param.max + "。");
+          setValidation(
+            t("invalidRange", { label: param.label, min: param.min ?? 0, max: param.max ?? "∞" }),
+          );
           return;
         }
         patch[param.name] = n;
@@ -170,8 +174,8 @@ export function ModelConnectionEditor({
     const options =
       param.control === "toggle"
         ? [
-            { label: "开启", value: true },
-            { label: "关闭", value: false },
+            { label: t("on"), value: true },
+            { label: t("off"), value: false },
           ]
         : (param.options ?? []).map((o) => ({ label: o, value: o }));
     return (
@@ -179,11 +183,13 @@ export function ModelConnectionEditor({
         <Text style={ui.text}>{param.label}</Text>
         {!Object.hasOwn(changed, param.name) &&
           initial?.unavailableParameters?.includes(param.name) && (
-            <Text style={ui.muted}>现有值超出当前预设范围，可选择新值或使用默认。</Text>
+            <Text style={ui.muted}>{t("presetValueOutOfRange")}</Text>
           )}
         <View style={styles.options}>
           <Chip
-            label={"使用默认" + (param.default === undefined ? "" : " · " + String(param.default))}
+            label={
+              t("useDefault") + (param.default === undefined ? "" : " · " + String(param.default))
+            }
             active={activeDefault}
             onPress={() => setParam(param.name, null)}
           />
@@ -210,23 +216,24 @@ export function ModelConnectionEditor({
       </View>
     );
   }
-  const scope = config.workspace.settingsScope === "user" ? "全局配置" : config.workspace.path;
+  const scope =
+    config.workspace.settingsScope === "user" ? t("globalSettings") : config.workspace.path;
   return (
     <WorkbenchSheet
       title={
         picker === "provider"
-          ? "选择服务商"
+          ? t("chooseProvider")
           : picker === "model"
-            ? "选择模型"
+            ? t("chooseModel")
             : initial
-              ? "编辑模型连接"
-              : "添加模型连接"
+              ? t("editModelConnection")
+              : t("addModelConnection")
       }
       subtitle={scope}
       side="full"
       onClose={close}
       onBack={picker ? close : undefined}
-      backLabel="返回连接编辑"
+      backLabel={t("backToConnectionEditor")}
     >
       <KeyboardAvoidingView
         style={{ flex: 1 }}
@@ -283,9 +290,9 @@ export function ModelConnectionEditor({
             <>
               <View pointerEvents={locked ? "none" : "auto"} style={styles.form}>
                 <View style={styles.field}>
-                  <Text style={ui.muted}>连接名称</Text>
+                  <Text style={ui.muted}>{t("connectionName")}</Text>
                   <TextInput
-                    accessibilityLabel="连接名称"
+                    accessibilityLabel={t("connectionName")}
                     style={ui.input}
                     editable={!initial}
                     autoCapitalize="none"
@@ -293,12 +300,12 @@ export function ModelConnectionEditor({
                     maxLength={128}
                     value={id}
                     onChangeText={setId}
-                    placeholder="例如 work-model"
+                    placeholder={t("eGWorkModel")}
                     placeholderTextColor={colors.muted}
                   />
                 </View>
                 <View style={styles.field}>
-                  <Text style={ui.muted}>服务商</Text>
+                  <Text style={ui.muted}>{t("provider")}</Text>
                   <Pressable
                     accessibilityRole="button"
                     disabled={!!initial}
@@ -306,20 +313,20 @@ export function ModelConnectionEditor({
                     onPress={() => setPicker("provider")}
                   >
                     <Text style={ui.text}>{provider?.displayName ?? catalogId}</Text>
-                    {!initial && <Text style={ui.muted}>选择 ›</Text>}
+                    {!initial && <Text style={ui.muted}>{t("choose")}</Text>}
                   </Pressable>
                 </View>
                 <View style={styles.field}>
                   <View style={styles.split}>
-                    <Text style={ui.muted}>模型 ID</Text>
+                    <Text style={ui.muted}>{t("modelId")}</Text>
                     {presets.length > 0 && (
                       <Pressable onPress={() => setPicker("model")}>
-                        <Text style={styles.link}>从预设选择</Text>
+                        <Text style={styles.link}>{t("choosePreset")}</Text>
                       </Pressable>
                     )}
                   </View>
                   <TextInput
-                    accessibilityLabel="模型 ID"
+                    accessibilityLabel={t("modelId")}
                     style={ui.input}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -329,14 +336,14 @@ export function ModelConnectionEditor({
                   />
                 </View>
                 <View style={styles.field}>
-                  <Text style={ui.muted}>服务地址</Text>
+                  <Text style={ui.muted}>{t("endpoint")}</Text>
                   <TextInput
-                    accessibilityLabel="服务地址"
+                    accessibilityLabel={t("endpoint")}
                     style={ui.input}
                     autoCapitalize="none"
                     autoCorrect={false}
                     keyboardType="url"
-                    placeholder={provider?.defaultBaseUrl || "使用服务商默认地址"}
+                    placeholder={provider?.defaultBaseUrl || t("useProviderDefault")}
                     placeholderTextColor={colors.muted}
                     value={baseUrl}
                     onChangeText={setUrl}
@@ -344,31 +351,31 @@ export function ModelConnectionEditor({
                 </View>
                 {(provider?.needsKey !== false || initial?.hasApiKey) && (
                   <View style={styles.field}>
-                    <Text style={ui.muted}>API 密钥</Text>
+                    <Text style={ui.muted}>{t("apiKey")}</Text>
                     <TextInput
-                      accessibilityLabel="API 密钥"
+                      accessibilityLabel={t("apiKey")}
                       secureTextEntry
                       style={ui.input}
                       maxLength={16384}
                       autoCapitalize="none"
                       autoCorrect={false}
                       autoComplete="off"
-                      placeholder={initial?.hasApiKey ? "已保存在电脑，留空保留" : "输入密钥"}
+                      placeholder={initial?.hasApiKey ? t("savedKeyHint") : t("enterKey")}
                       placeholderTextColor={colors.muted}
                       value={key}
                       onChangeText={setKey}
                     />
                   </View>
                 )}
-                {parameters.length > 0 && <Text style={ui.title}>模型参数</Text>}
+                {parameters.length > 0 && <Text style={ui.title}>{t("modelParameters")}</Text>}
                 {parameters.map(paramRow)}
               </View>
               {initial && error && online && (
                 <Pressable accessibilityRole="button" disabled={locked} onPress={reload}>
-                  <Text style={styles.link}>重新载入连接，保留草稿</Text>
+                  <Text style={styles.link}>{t("reloadKeepDraft")}</Text>
                 </Pressable>
               )}
-              {!online && <Text style={ui.muted}>已断开，重新连接电脑后可保存草稿。</Text>}
+              {!online && <Text style={ui.muted}>{t("offlineDraft")}</Text>}
               {validation || error ? (
                 <Text accessibilityRole="alert" style={{ color: colors.err }}>
                   {validation || error}
@@ -383,7 +390,7 @@ export function ModelConnectionEditor({
                   (locked || !dirty || !id.trim() || !model.trim()) && { opacity: 0.45 },
                 ]}
               >
-                <Text style={ui.buttonText}>保存到桌面</Text>
+                <Text style={ui.buttonText}>{t("saveToDesktop")}</Text>
               </Pressable>
             </>
           )}

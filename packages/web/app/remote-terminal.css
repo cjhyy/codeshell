@@ -2,6 +2,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  /* xterm's canvas width is content: without this a flex host grows to it and never fits. */
+  min-width: 0;
   height: 100%;
   flex: 1;
   gap: 8px;
@@ -22,10 +24,37 @@
   color: var(--muted);
   font-size: 13px;
 }
+.remote-terminal-status {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.remote-terminal-status[data-state="ended"] {
+  color: inherit;
+}
+/* The screen plus its floating "jump to latest" button; the key bar always stays outside it. */
+.remote-terminal-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+/* Neither the xterm canvas nor the scrolling key row may widen the page that hosts them. */
+.remote-terminal-stage,
+.remote-terminal-keys {
+  contain: inline-size;
+}
+.remote-terminal-stage[hidden] {
+  display: none;
+}
 .remote-terminal-screen {
   flex: 1;
+  min-width: 0;
   min-height: 200px;
   overflow: hidden;
+  /* Vertical drags scroll terminal history (RemoteTerminal), not the page. */
+  touch-action: none;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 6px;
@@ -39,7 +68,28 @@
     background: #09090b;
   }
 }
+.remote-terminal-latest {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  border-radius: 999px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 35%);
+}
+.remote-terminal .remote-terminal-latest {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+.remote-terminal-latest[hidden] {
+  display: none;
+}
 .remote-terminal-keys {
+  flex: 0 0 auto;
   display: flex;
   gap: 6px;
   overflow-x: auto;
@@ -47,6 +97,9 @@
 }
 .remote-terminal-keys button {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 44px;
   min-height: 36px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

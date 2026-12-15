@@ -72,6 +72,7 @@ export interface PanelBucketState {
   requestKind: PanelTab | null;
   reviewFiles?: string[];
   reviewDiff?: string;
+  reviewCapture?: import("../../shared/turn-diff-source").TurnReviewCapture;
   revealFile?: FileRevealRequest;
   openUrl?: { url: string; nonce: number };
   openCliSession?: OpenCliSessionRequest;

@@ -1,3 +1,5 @@
+import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
+import type { MobileActivity } from "@cjhyy/code-shell-core/session-v2";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { unassignedSessionProject, type SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -34,7 +36,12 @@ import {
   workbenchTranscriptBytes,
 } from "./session-v2-output.js";
 
-type DirectoryAccess = { rootIds: readonly string[]; scope: string; cwd?: string };
+type DirectoryAccess = {
+  mobile?: boolean;
+  rootIds: readonly string[];
+  scope: string;
+  cwd?: string;
+};
 const DIRECTORY_PAGE_SIZE = 64;
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
 /** Whole-record confirmation bound, kept for reservations without an offset. */
@@ -453,7 +460,7 @@ export class SessionV2Directory {
   list(
     params: SessionV2Params<"session-v2/sessions/list">,
     access?: DirectoryAccess,
-  ): SessionList | null {
+  ): (SessionList & { activity?: MobileActivity }) | null {
     const { hostId, projectId, after } = params;
     if (hostId !== this.hostId) return null;
     const snapshot = this.db.transaction(() => {
@@ -478,8 +485,10 @@ export class SessionV2Directory {
       rows.length > DIRECTORY_PAGE_SIZE
         ? this.sealCursor(scanned.at(-1)!.sessionId, scope)
         : undefined;
+    const activity: NonNullable<MobileActivity["sessions"]> = [];
     const sessions = scanned.flatMap((row): SessionList["sessions"] => {
       const current = this.current(row, access?.rootIds, access?.cwd);
+      if (current && access?.mobile) activity.push(mobileActivityRow(current));
       return current
         ? [
             {
@@ -494,7 +503,14 @@ export class SessionV2Directory {
           ]
         : [];
     });
-    return { hostId, projectId, directoryVersion: version, sessions, ...(next && { next }) };
+    return {
+      hostId,
+      projectId,
+      directoryVersion: version,
+      sessions,
+      ...(access?.mobile && { activity: { sessions: activity } }),
+      ...(next && { next }),
+    };
   }
 
   private sealCursor(boundary: string, scope: Buffer): string {
@@ -531,8 +547,13 @@ export class SessionV2Directory {
     params: SessionV2Params<"session-v2/sessions/readOutput">,
     rootIds?: readonly string[],
     cwd?: string,
-  ): SessionV2Result<"session-v2/sessions/readOutput"> | null {
-    return this.outputPage(params, rootIds, cwd, true)?.projection ?? null;
+    mobile = false,
+  ): (SessionV2Result<"session-v2/sessions/readOutput"> & { activity?: MobileActivity }) | null {
+    const output = this.outputPage(params, rootIds, cwd, true);
+    if (!output) return null;
+    return mobile
+      ? { ...output.projection, activity: { steps: mobileSteps(output.page), media: mobileMedia(output.page) } }
+      : output.projection;
   }
 
   /** The Workbench folds the original frames, including fragments and tool

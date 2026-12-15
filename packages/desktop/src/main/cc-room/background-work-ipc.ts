@@ -1,3 +1,4 @@
+import { listSessionShellDeliveries } from "../session-workspace-service.js";
 import { RoomWriterOccupiedError } from "@cjhyy/code-shell-host/external-rooms";
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from "electron";
 import {
@@ -44,16 +45,35 @@ export function registerBackgroundWorkIpc(
       if (options?.scope !== undefined && options.scope !== "all" && options.scope !== "session")
         throw new Error("Invalid background work scope");
       const items = await host.list();
+      // History is scoped even in the all-sessions panel. Never expose
+      // historical commands, output or process controls for recycled ids.
+      const shellDeliveries = listSessionShellDeliveries(owner);
+      // The worker may outlive the Session that owned a completed attempt.
+      // Only a receipt still readable by this generation can open Review.
+      const receipts = new Map(shellDeliveries.map((row) => [row.workRef, row]));
       return {
+        ...(shellDeliveries.length ? { shellDeliveries } : {}),
         items: items
           .filter((entry) => options?.scope === "all" || entry.sourceSession.sessionId === owner)
-          .map(({ executionOrigin: _origin, ...entry }) => ({
-            ...entry,
-            sourceSession: {
-              ...entry.sourceSession,
-              current: entry.sourceSession.sessionId === owner,
-            },
-          })),
+          .map(({ executionOrigin: _origin, ...entry }) => {
+            const current = entry.sourceSession.sessionId === owner;
+            if (entry.kind === "shell" && entry.shell.shellDelivery) {
+              const { shell } = entry;
+              const ref = entry.shell.shellDelivery;
+              const receipt = receipts.get(ref.workRef);
+              if (
+                !current ||
+                shell.sessionId !== owner ||
+                !receipt ||
+                receipt.shellId !== shell.shellId ||
+                receipt.startedAt !== shell.startedAt ||
+                ref.startedAt !== shell.startedAt
+              ) {
+                entry.shell = { ...shell, shellDelivery: undefined };
+              }
+            }
+            return { ...entry, sourceSession: { ...entry.sourceSession, current } };
+          }),
       };
     },
   );

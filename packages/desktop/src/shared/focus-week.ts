@@ -50,7 +50,13 @@ export function focusWeekdayName(day: string): (typeof WEEKDAY_NAMES)[number] {
 /** Why a week report was not written: the same reasons an organize run gives. */
 export type FocusWeekFailure = Extract<
   FocusOrganizeFailure,
-  "no-model" | "model-unavailable" | "invalid-answer" | "timeout" | "provider" | "storage"
+  | "settings-unreadable"
+  | "no-model"
+  | "model-unavailable"
+  | "invalid-answer"
+  | "timeout"
+  | "provider"
+  | "storage"
 >;
 
 export type FocusWeekResult =

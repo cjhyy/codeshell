@@ -1,4 +1,5 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -217,5 +218,102 @@ test("bounded-store eviction preserves revocations ahead of live grants", async 
     expect(restarted.restore("fresh-panel", root, fresh)).toBe(chosen);
     expect(() => restarted.restore("download", root, revoked.id)).toThrow(/choose it again/);
     expect(JSON.parse(await readFile(file, "utf8")).bookmarks).toHaveLength(256);
+  });
+});
+
+test("bookmark reads stop at the budget when the file grows after its size check", async () => {
+  await bookmarkFixture(async (root, file, chosen) => {
+    const id = new PanelAppDirectoryBookmarks(file).remember("download", root, chosen);
+    const target = fs.lstatSync(file);
+    const fstat = fs.fstatSync;
+    let grown = false;
+    const spy = spyOn(fs, "fstatSync").mockImplementation(((...args: Parameters<typeof fstat>) => {
+      const info = fstat(...args);
+      if (!grown && info.ino === target.ino && info.dev === target.dev) {
+        grown = true;
+        fs.appendFileSync(file, " ".repeat(256 * 1024));
+      }
+      return info;
+    }) as typeof fstat);
+    try {
+      expect(() => new PanelAppDirectoryBookmarks(file).restore("download", root, id)).toThrow(
+        "bounded regular file",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(grown).toBe(true);
+  });
+});
+
+test("a failed bookmark write keeps the store and reports the write failure, not cleanup", async () => {
+  await bookmarkFixture(async (root, file, chosen) => {
+    const id = new PanelAppDirectoryBookmarks(file).remember("download", root, chosen);
+    const before = await readFile(file, "utf8");
+    const other = join(root, "other");
+    await mkdir(other);
+    const fixed = "00000000-0000-4000-8000-0000000000ff";
+    const foreign = `${file}.${process.pid}.${fixed}.tmp`;
+    await writeFile(foreign, "foreign");
+    const uuid = spyOn(crypto, "randomUUID").mockReturnValue(fixed as never);
+    try {
+      expect(() => new PanelAppDirectoryBookmarks(file).remember("download", root, other)).toThrow(
+        expect.objectContaining({ code: "EEXIST" }),
+      );
+    } finally {
+      uuid.mockRestore();
+    }
+    expect(await readFile(foreign, "utf8")).toBe("foreign");
+    await rm(foreign);
+
+    const rename = spyOn(fs, "renameSync").mockImplementation(() => {
+      throw Error("rename fault");
+    });
+    const remove = spyOn(fs, "rmSync").mockImplementation(() => {
+      throw Error("cleanup fault");
+    });
+    try {
+      expect(() => new PanelAppDirectoryBookmarks(file).remember("download", root, other)).toThrow(
+        "rename fault",
+      );
+    } finally {
+      rename.mockRestore();
+      remove.mockRestore();
+    }
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect(new PanelAppDirectoryBookmarks(file).restore("download", root, id)).toBe(chosen);
+  });
+});
+
+test("a bookmark write never publishes or removes a replaced staging file", async () => {
+  await bookmarkFixture(async (root, file, chosen) => {
+    const id = new PanelAppDirectoryBookmarks(file).remember("download", root, chosen);
+    const before = await readFile(file, "utf8");
+    const other = join(root, "other");
+    await mkdir(other);
+    const fixed = "00000000-0000-4000-8000-0000000000ff";
+    const staged = `${file}.${process.pid}.${fixed}.tmp`;
+    const write = fs.writeFileSync;
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(((
+      ...args: Parameters<typeof write>
+    ) => {
+      write(...args);
+      if (typeof args[0] === "number") {
+        write(`${staged}.next`, "replacement");
+        fs.renameSync(`${staged}.next`, staged);
+      }
+    }) as typeof write);
+    const uuid = spyOn(crypto, "randomUUID").mockReturnValue(fixed as never);
+    try {
+      expect(() => new PanelAppDirectoryBookmarks(file).remember("download", root, other)).toThrow(
+        "replaced",
+      );
+    } finally {
+      uuid.mockRestore();
+      spy.mockRestore();
+    }
+    expect(await readFile(staged, "utf8")).toBe("replacement");
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect(new PanelAppDirectoryBookmarks(file).restore("download", root, id)).toBe(chosen);
   });
 });

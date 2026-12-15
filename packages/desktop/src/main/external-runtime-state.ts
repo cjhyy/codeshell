@@ -376,6 +376,8 @@ export class ExternalRuntimeSessionRecorder {
     this.transcript.sync();
     const event = this.appendDurable({
       ...outputUserMessage(user.data, this.sessionId, this.cwd),
+      // The answer has its own operation id but continues the provider's open run.
+      runId: sourceRunId,
       timestamp: user.timestamp,
     });
     const claim: GoalReplyClaim = {

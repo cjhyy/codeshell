@@ -6,12 +6,15 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
   symlinkSync,
 } from "node:fs";
+import { createShellWorkspace } from "./background-shell.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
+import { subAgentWorktree } from "./subagent.js";
 import {
   copyWorktreeIncludes,
   createWorktree,
@@ -45,6 +48,213 @@ describe("coding worktree CRUD", () => {
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   });
+
+  for (const mode of ["cancel", "failure"] as const) {
+    test.skipIf(process.platform === "win32")(
+      "retains the checkout but releases the reservation after post-checkout " + mode,
+      async () => {
+        const marker = join(root, "hook-started");
+        writeFileSync(
+          join(repo, ".git", "hooks", "post-checkout"),
+          `#!/bin/sh
+echo kept > retained
+pwd -P > ../../hook-checkout
+echo started > ../../hook-started
+${mode === "cancel" ? "sleep 0.4" : "exit 1"}
+`,
+          { mode: 0o755 },
+        );
+        const controller = new AbortController();
+        const task = createShellWorkspace(
+          repo,
+          { sessionId: "owner", shellId: "bg_1", workRef: "fixture", startedAt: 1 },
+          controller.signal,
+        );
+        const result = task.then(
+          () => "unexpected launch",
+          () => "stopped",
+        );
+        if (mode === "cancel") {
+          for (let i = 0; i < 500 && !existsSync(marker); i++) await Bun.sleep(10);
+          controller.abort();
+        }
+        expect(await result).toBe("stopped");
+        expect(existsSync(marker)).toBe(true);
+        // The fixture itself may already live below a .worktrees directory.
+        // Match the exact checkout that ran this hook, even after cancellation.
+        const checkout = readFileSync(join(root, "hook-checkout"), "utf8").trimEnd();
+        expect(dirname(checkout)).toBe(join(realpathSync(root), ".worktrees"));
+        const list = git(repo, ["worktree", "list", "--porcelain", "-z"]);
+        expect(list.split("\0")).toContain(`worktree ${checkout}`);
+        expect(readFileSync(join(checkout, "retained"), "utf8")).toBe("kept\n");
+        expect(list).not.toContain("locked codeshell-shell-");
+      },
+    );
+  }
+
+  test("concurrent Shell checkouts release only their own lock and release is idempotent", async () => {
+    const [first, second] = await Promise.all(
+      ["one", "two"].map((workRef) =>
+        createShellWorkspace(
+          repo,
+          { sessionId: "owner", shellId: "bg_1", workRef, startedAt: 1 },
+          new AbortController().signal,
+        ),
+      ),
+    );
+    expect(first!.root).not.toBe(second!.root);
+    const locks = () => git(repo, ["worktree", "list", "--porcelain"]).match(/^locked .*/gm);
+    expect(locks()).toHaveLength(2);
+    await Promise.all([first!.release(), first!.release()]);
+    expect(locks()).toHaveLength(1);
+    git(repo, ["worktree", "unlock", second!.root]);
+    git(repo, ["worktree", "lock", "--reason", "user reserved", second!.root]);
+    await second!.release();
+    expect(locks()).toEqual(["locked user reserved"]);
+  });
+
+  test("a native child and Shell have independent writable ref directories", async () => {
+    const parent = await createWorktree(repo, "parent", "parent01");
+    const child = await subAgentWorktree.create(parent.worktreePath, "child001");
+    const other = await subAgentWorktree.create(repo, "child002");
+    const task = await createShellWorkspace(
+      repo,
+      { sessionId: "parent01", shellId: "bg_1", workRef: "coexist", startedAt: 1 },
+      new AbortController().signal,
+    );
+    try {
+      const paths = await subAgentWorktree.commitPaths(child);
+      for (const branch of [
+        parent.worktreeBranch,
+        other.branch,
+        git(task.root, ["branch", "--show-current"]),
+      ]) {
+        for (const section of ["refs", "logs/refs"]) {
+          const ref = join(repo, ".git", section, "heads", branch);
+          expect(paths.some((path) => ref.startsWith(path + sep))).toBe(false);
+        }
+      }
+      git(child.root, ["commit", "--allow-empty", "-qm", "child"]);
+      const signal = new AbortController().signal;
+      await task.verifyStart(signal, async () => {});
+      expect(await task.capture(signal, async () => {})).toBeUndefined();
+      expect(await subAgentWorktree.captureDelivery(repo, child, signal)).toMatchObject({
+        headRef: git(child.root, ["rev-parse", "HEAD"]),
+        hasUncommittedChanges: false,
+      });
+      expect(git(parent.worktreePath, ["rev-parse", "HEAD"])).toBe(child.baseRef);
+    } finally {
+      await task.release();
+    }
+  });
+
+  for (const change of ["branch", "head", "unused"] as const) {
+    test.skipIf(process.platform === "win32")(
+      "native checkout changed during the status read: " + change,
+      async () => {
+        const child = await subAgentWorktree.create(repo, "child001");
+        if (change !== "unused") git(child.root, ["commit", "--allow-empty", "-qm", "child"]);
+        git(child.root, ["branch", "other"]);
+        const monitor = join(root, "monitor");
+        const mutate =
+          change === "head"
+            ? "git update-ref HEAD " + child.baseRef
+            : "git symbolic-ref HEAD refs/heads/other";
+        writeFileSync(monitor, `#!/bin/sh\n${mutate}\nprintf 'token\\0/\\0'\n`, { mode: 0o755 });
+        git(repo, ["config", "core.fsmonitor", monitor]);
+        if (change === "unused") {
+          expect(await subAgentWorktree.discardUnused(repo, child)).toBe(false);
+          expect(git(child.root, ["branch", "--show-current"])).toBe("other");
+          return;
+        }
+        const result = await subAgentWorktree.captureDelivery(
+          repo,
+          child,
+          new AbortController().signal,
+        );
+        if (change === "head") expect(git(child.root, ["rev-parse", "HEAD"])).toBe(child.baseRef);
+        else expect(git(child.root, ["branch", "--show-current"])).toBe("other");
+        expect(result).toBeUndefined();
+      },
+    );
+  }
+
+  test.skipIf(process.platform === "win32")(
+    "removing an unused child cannot rerun the checkout monitor after validation",
+    async () => {
+      const child = await subAgentWorktree.create(repo, "child001");
+      git(child.root, ["branch", "other"]);
+      const monitor = join(root, "monitor");
+      writeFileSync(
+        monitor,
+        `#!/bin/sh
+case "$GIT_DIR" in
+  */worktrees/*)
+    marker="$(dirname "$0")/checked"
+    if test -f "$marker"; then
+      git symbolic-ref HEAD refs/heads/other && echo changed > "$marker"
+    else
+      echo original > "$marker"
+    fi
+    ;;
+esac
+printf 'token\\0/\\0'
+`,
+        { mode: 0o755 },
+      );
+      git(repo, ["config", "core.fsmonitor", monitor]);
+      expect(await subAgentWorktree.discardUnused(repo, child)).toBe(true);
+      expect(readFileSync(join(root, "checked"), "utf8")).toBe("original\n");
+      expect(existsSync(child.root)).toBe(false);
+      expect(git(repo, ["rev-parse", "other"])).toBe(child.baseRef);
+    },
+  );
+
+  test("native delivery tracks untracked changes even if local status hides them", async () => {
+    git(repo, ["config", "status.showUntrackedFiles", "no"]);
+    const child = await subAgentWorktree.create(repo, "child001");
+    writeFileSync(join(child.root, "new.txt"), "draft");
+    expect(
+      await subAgentWorktree.captureDelivery(repo, child, new AbortController().signal),
+    ).toMatchObject({ hasUncommittedChanges: true });
+  });
+
+  test("a cancelled unused child keeps ignored work", async () => {
+    writeFileSync(join(repo, ".gitignore"), "local.txt\n");
+    git(repo, ["add", ".gitignore"]);
+    git(repo, ["commit", "-qm", "ignore local"]);
+    const child = await subAgentWorktree.create(repo, "child001");
+    writeFileSync(join(child.root, "local.txt"), "keep");
+    expect(await subAgentWorktree.discardUnused(repo, child)).toBe(false);
+    expect(readFileSync(join(child.root, "local.txt"), "utf8")).toBe("keep");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "a failed native checkout keeps hook edits and the parent",
+    async () => {
+      writeFileSync(
+        join(repo, ".git", "hooks", "post-checkout"),
+        "#!/bin/sh\necho retained > f.txt\nexit 1\n",
+        { mode: 0o755 },
+      );
+      await expect(subAgentWorktree.create(repo, "child001")).rejects.toThrow();
+      expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("x\n");
+      expect(readFileSync(join(root, ".worktrees", "agent-child001", "f.txt"), "utf8")).toBe(
+        "retained\n",
+      );
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a native checkout does not follow a redirected task parent",
+    async () => {
+      const alternate = join(root, "other");
+      mkdirSync(alternate);
+      symlinkSync(alternate, join(root, ".worktrees"), "dir");
+      await expect(subAgentWorktree.create(repo, "child001")).rejects.toThrow();
+      expect(existsSync(join(alternate, "agent-child001"))).toBe(false);
+    },
+  );
 
   test("errors clearly before git tries to check out a branch already used by a worktree", async () => {
     const first = await createWorktree(repo, "dup", "session123456");

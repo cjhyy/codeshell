@@ -111,6 +111,18 @@ export const cronCreateToolDef: ToolDefinition = {
           "A one-shot still uses `schedule` for its time: interval '10m' = 10 minutes from now; " +
           "cron '0 7 25 6 *' = once at 07:00 on June 25.",
       },
+      workspaceProfile: {
+        type: "string",
+        description:
+          "Optional saved digital human (profile name) this job runs as. Only set it when the user " +
+          "names one; omit to use the project's default behaviour.",
+      },
+      modelKey: {
+        type: "string",
+        description:
+          "Optional explicit model key for every run (as shown in the model picker). Omit to use the " +
+          "digital human's preference or the project default.",
+      },
       continueInSession: {
         type: "boolean",
         description:
@@ -191,6 +203,10 @@ export async function cronCreateTool(
       ...(browser ? { browser: true } : {}),
       ...(once ? { once: true } : {}),
       ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
+      ...(args.workspaceProfile !== undefined
+        ? { workspaceProfile: args.workspaceProfile as string }
+        : {}),
+      ...(args.modelKey !== undefined ? { modelKey: args.modelKey as string } : {}),
       ...(getCurrentSid() ? { authoritySessionId: getCurrentSid() } : {}),
     };
     if (cronCreateAuthority) {

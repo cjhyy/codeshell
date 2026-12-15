@@ -21,6 +21,11 @@ import {
   setPinned,
   softDelete,
 } from "./recents-store.js";
+import {
+  ALL_SAFE,
+  probeStagedWriter,
+  stagedPath,
+} from "../../../../tests/helpers/staged-file-faults.js";
 
 let dir: string;
 let file: string;
@@ -262,4 +267,17 @@ describe("recents-store project source", () => {
     );
     expect(readFileSync(externalFile, "utf8")).toBe(externalRaw);
   });
+});
+
+test("recents writes never delete or publish a temporary file they did not write", async () => {
+  const projectPath = makeProject("staged");
+  await pushRecent({ path: projectPath, name: "staged", lastOpenedAt: 1 });
+  let n = 1;
+  const report = await probeStagedWriter({
+    staged: stagedPath(file),
+    target: file,
+    write: () => pushRecent({ path: projectPath, name: "staged", lastOpenedAt: ++n }),
+    read: () => readFileSync(file, "utf8"),
+  });
+  expect(report).toEqual(ALL_SAFE);
 });

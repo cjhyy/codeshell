@@ -19,7 +19,9 @@ const deferred = () => {
   });
   return { promise, resolve };
 };
-async function fixture(options: { available?: boolean; dispatch?: Promise<void> } = {}) {
+async function fixture(
+  options: { available?: boolean; dispatch?: Promise<void>; revoke?: Promise<void> } = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), "account-github-link-"));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const connectionId = randomUUID();
@@ -52,8 +54,10 @@ async function fixture(options: { available?: boolean; dispatch?: Promise<void> 
           repositories: ["owner/repo"],
         }),
       );
-    } else if (req.url === "/oauth/revoke") res.end("{}");
-    else res.writeHead(404).end("{}");
+    } else if (req.url === "/oauth/revoke") {
+      await options.revoke;
+      res.end("{}");
+    } else res.writeHead(404).end("{}");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   cleanups.push(async () => {
@@ -199,6 +203,34 @@ test("repeated account login adopts a fresh grant into the same user Link connec
   expect(f.store.list()[0]).toMatchObject({ id: original.id, label: "Saved GitHub" });
   expect(f.store.list()[0]!.secret).not.toBe(original.secret);
   expect(f.requests.filter((path) => path === "/oauth/revoke")).toHaveLength(1);
+});
+
+test("repeated account login keeps its callback connected while the previous grant is revoked", async () => {
+  // The new grant commits before the previous one is revoked. Polling observes
+  // the committed connection meanwhile; it must not close the Link service
+  // under the callback that is still finishing that revocation.
+  const revoke = deferred();
+  const f = await fixture({ revoke: revoke.promise });
+  const first = await f.prepare(f.controller.signal, f.authorized);
+  const firstContinuation = first.continue(f.claim);
+  await f.waitForOpen();
+  expect(await f.opened.onCallback(f.callback())).toBe(true);
+  expect(await firstContinuation).toBe("connected");
+  const second = await f.prepare(f.controller.signal, f.authorized);
+  const secondContinuation = second.continue(f.claim);
+  await f.waitForOpen(2);
+  const callback = f.opened.onCallback(f.callback());
+  for (let tries = 0; !f.requests.includes("/oauth/revoke") && tries < 500; tries++)
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  expect(f.requests).toContain("/oauth/revoke");
+  // Several 100 ms continuation polls run while the revocation is held open.
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  revoke.resolve();
+  expect(await callback).toBe(true);
+  expect(await secondContinuation).toBe("connected");
+  expect(f.store.list()).toHaveLength(1);
+  expect(f.requests.filter((path) => path === "/oauth/revoke")).toHaveLength(1);
+  expect(f.closes).toBe(2);
 });
 
 test("one prepared account Link flow is reserved until explicit cancellation", async () => {

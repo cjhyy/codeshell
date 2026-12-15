@@ -17,14 +17,27 @@ export function createRunOutputJournalPolicy(
   return {
     root: manager.getStorageDir(),
     getRunId,
-    onFailure: () => {
-      const session = getSession();
-      session.state.outputRecoveryIncomplete = true;
-      manager.updateSessionState(
-        session.state.sessionId,
-        { outputRecoveryIncomplete: true },
-        getRunId(),
+    onFailure: (incarnation: string) => {
+      const { state } = getSession();
+      const { sessionId, startedAt } = state;
+      const runId = getRunId();
+      // A reused bundle may already represent the next run. A copied Session
+      // may even retain the original run id. Neither owns this failed write.
+      if (state.runId !== runId) return;
+      const assertOwner = () => {
+        if (
+          outputCoverageIncarnation(manager.getStorageDir(), sessionId, startedAt) !== incarnation
+        )
+          throw new Error("Output Session was replaced");
+      };
+      assertOwner();
+      manager.updateSessionRunState(
+        sessionId,
+        runId,
+        () => ({ outputRecoveryIncomplete: true }),
+        assertOwner,
       );
+      state.outputRecoveryIncomplete = true;
     },
     onIndependentFailure: (incarnation: string) => {
       const session = getSession();
@@ -83,7 +96,7 @@ export function buildWrappedOnStream(args: {
   outputJournal?: {
     root: string;
     getRunId: () => string;
-    onFailure: () => void;
+    onFailure: (incarnation: string) => void;
     onIndependentFailure?: (incarnation: string) => void;
     allowLateMetadata?: (event: StreamEvent) => boolean;
     /** A newer run claimed the Session; this run's failure output has no owner. */
@@ -91,9 +104,13 @@ export function buildWrappedOnStream(args: {
     /** Upper bound before streamed deltas are journaled without a durable event. */
     deltaFlushMs?: number;
   };
-}): StreamCallback & { admitRunInput(runId: string): void; finish(): void } {
+}): StreamCallback & {
+  admitRunInput(runId: string, commit: () => void, echo?: boolean): void;
+  finish(): void;
+} {
   const { userOnStream, getSession, setLatestTodos } = args;
   let journal: SessionOutputJournal | undefined;
+  let parentIncarnation: string | undefined;
   let childJournal: SessionOutputJournal | undefined;
   let childIncarnation: string | undefined;
   let failed = false;
@@ -119,7 +136,7 @@ export function buildWrappedOnStream(args: {
     try {
       if (independent && args.outputJournal?.onIndependentFailure) {
         if (childIncarnation) args.outputJournal.onIndependentFailure(childIncarnation);
-      } else args.outputJournal?.onFailure();
+      } else if (parentIncarnation) args.outputJournal?.onFailure(parentIncarnation);
     } catch {
       /* Retain the live barrier when its durable marker also fails. */
     }
@@ -251,6 +268,12 @@ export function buildWrappedOnStream(args: {
         if (!journal) {
           const session = getSession();
           const runId = args.outputJournal.getRunId();
+          // Bind the failure marker to this directory before opening the
+          // journal. First admission preserves the pre-admission identity.
+          const { sessionId, startedAt, outputJournalBinding } = session.state;
+          parentIncarnation =
+            outputJournalBinding?.coverageIdentity ??
+            outputCoverageIncarnation(args.outputJournal.root, sessionId, startedAt, null);
           const events = session.transcript.getEvents();
           const index = events.findIndex((item) => item.id === runId);
           if (index < 0) throw new Error("Run output has no durable user-message anchor");
@@ -305,16 +328,33 @@ export function buildWrappedOnStream(args: {
     userOnStream?.(event);
   };
   return Object.assign(onStream, {
-    admitRunInput(runId: string) {
+    admitRunInput(runId: string, commit: () => void, echo?: boolean) {
       const { transcript } = getSession();
       const input = transcript.getEvents().find((event) => event.id === runId);
       if (!input || !isPendingRunInput(input)) throw new Error("Missing pending synthetic input");
-      transcript.admitRunInput(runId);
       try {
+        commit();
         appendInput(input, runId);
       } catch (error) {
-        failure();
+        // A hold has no admitted input to recover. A sync or publication
+        // failure after the marker must leave the journal behind a barrier.
+        if (
+          transcript.findLastEvent(
+            (e) => e.type === "run_input_admitted" && e.data.inputEventId === runId,
+          )
+        )
+          failure();
         throw error;
+      }
+      if (echo && typeof input.data.displayText === "string") {
+        userOnStream?.({
+          type: "session_user_message",
+          runId,
+          text: input.data.displayText,
+          ...(typeof input.data.clientMessageId === "string" && {
+            clientMessageId: input.data.clientMessageId,
+          }),
+        });
       }
     },
     finish() {

@@ -12,9 +12,12 @@ import {
   type SessionIndex,
 } from "../transcripts";
 import { compactSidebarSessions, sortSidebarSessions } from "../sidebarSessionVisibility";
+import { foldTranscript } from "../automation/foldTranscript";
 import { transcriptsReducer, type TranscriptsAction } from "../transcriptsReducer";
 import { getSessionPersistence } from "../sessionPersistence";
 import { serverResolvedQuestionLabel, useHostSubscriptions } from "./useHostSubscriptions";
+import { approvalKey } from "../approvals/approvalRecords";
+import type { PendingQuestion } from "./questionCards";
 import type { TFunction } from "../i18n/I18nProvider";
 import { INITIAL_STATE, type ApprovalState, type AskUserMessage } from "../types";
 import type {
@@ -488,7 +491,7 @@ describe("host subscriptions and recovery", () => {
     });
     expect(approvals.value).toEqual([env]);
     expect(currentApproval.value).toEqual(env);
-    expect(params.permissions.approvalBucketsRef.current.get(env.requestId)).toBe(
+    expect(params.permissions.approvalBucketsRef.current.get(approvalKey(env))).toBe(
       bucketKey("project", "pinned-1"),
     );
     expect(params.routing.activeBucketRef.current).toBe(bucketKey("project", "pinned-4"));
@@ -1088,7 +1091,7 @@ describe("host subscriptions and recovery", () => {
     });
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
-    expect(params.permissions.approvalBucketsRef.current.get(env.requestId)).toBe(ownBucket);
+    expect(params.permissions.approvalBucketsRef.current.get(approvalKey(env))).toBe(ownBucket);
   });
 
   test("a live Quick Chat keeps its explicit permission before its route table is populated", async () => {
@@ -1541,7 +1544,9 @@ describe("host subscriptions and recovery", () => {
     });
     expect(approvals.value).toEqual([external]);
     expect(currentApproval.value).toEqual(external);
-    expect([...params.permissions.approvalBucketsRef.current.keys()]).toEqual(["external"]);
+    expect([...params.permissions.approvalBucketsRef.current.keys()]).toEqual([
+      approvalKey(external),
+    ]);
     await act(async () => {
       listeners.get("onApprovalRequest")!(external);
       listeners.get("onApprovalRequest")!(native);
@@ -1667,6 +1672,72 @@ describe("host subscriptions and recovery", () => {
     );
     expect(params.routing.sessionIndicesRef.current).toEqual(indices.value);
   });
+
+  test.each(["live", "cold", "reconnect"])(
+    "changed files remain visible with diagnostics only on live delivery (%s)",
+    async (mode) => {
+      const bucket = bucketKey("project", "pinned-4");
+      const diagnostics: string[] = [];
+      window.codeshell.log = (name) => {
+        if (name.startsWith("changed_files.")) diagnostics.push(name);
+      };
+      const events: StreamEventEnvelope["event"][] = [
+        { type: "session_user_message", sessionId: "engine", text: "edit", clientMessageId: "u" },
+        {
+          type: "tool_use_start",
+          toolCall: {
+            id: "edit",
+            toolName: "Edit",
+            args: { file_path: "example.ts", old_string: "a", new_string: "b" },
+          },
+        },
+        { type: "tool_result", result: { id: "edit", result: "Successfully edited" } },
+        { type: "turn_complete", reason: "completed" },
+      ];
+      const snapshot = events.map((event, index) => ({ event, seq: index + 1 }));
+      function check(state: typeof INITIAL_STATE) {
+        expect(state.messages.filter((m) => m.kind === "files_changed")).toMatchObject([
+          { files: [{ path: "example.ts" }], totalAdded: 1, totalRemoved: 1 },
+        ]);
+      }
+      if (mode === "cold") {
+        for (let i = 0; i < 2; i++)
+          check(foldTranscript(events.map((event) => ({ kind: "stream", event }))));
+      } else {
+        params.routing.engineToBucketRef.current.set("engine", bucket);
+        hook = await renderHook(() => {
+          const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
+          params.services.dispatch = dispatch;
+          params.routing.transcriptsRef.current = transcripts;
+          useHostSubscriptions(params);
+        });
+        await act(async () => {
+          if (mode === "live") {
+            for (const entry of snapshot)
+              listeners.get("onStreamEvent")!({ sessionId: "engine", ...entry });
+          } else {
+            params.services.dispatch({ type: "hydrate_begin", bucket, token: 1 });
+            params.services.dispatch({
+              type: "hydrate_history",
+              bucket,
+              token: 1,
+              snapshot,
+              history: INITIAL_STATE,
+              state: INITIAL_STATE,
+              goalAtStart: null,
+            });
+          }
+          await flushMicrotasks();
+        });
+        await act(async () => {
+          listeners.get("onStreamEvent")!({ sessionId: "engine", ...snapshot.at(-1)! });
+          await flushMicrotasks();
+        });
+        check(params.routing.transcriptsRef.current[bucket]!);
+      }
+      expect(diagnostics).toEqual(mode === "live" ? ["changed_files.renderer.aggregated"] : []);
+    },
+  );
 
   test("live completion remains immediate while recovery preserves exact coalesced sequences", async () => {
     const bucket = bucketKey("project", "pinned-4");
@@ -2107,6 +2178,330 @@ describe("host subscriptions and recovery", () => {
         { type: "text_delta", text: "x".repeat(2_046) },
         { type: "turn_complete" },
       ],
+    });
+  });
+
+  describe("two sessions reusing one request id", () => {
+    const inSession = (
+      session: string,
+      requestId = "shared",
+      toolName = "Write",
+    ): ApprovalRequestEnvelope => ({ ...approval(requestId, toolName), sessionId: session });
+    const bucketA = bucketKey("project", "pinned-1");
+    const bucketB = bucketKey("project", "pinned-2");
+    const keys = () =>
+      approvals.value.map((row) => `${row.sessionId ?? "-"}/${row.requestId}`).sort();
+    const routeKeys = () => [...params.permissions.approvalBucketsRef.current.keys()].sort();
+    const keyOf = (session: string | null, requestId = "shared") =>
+      JSON.stringify([session, requestId]);
+    const request = (env: ApprovalRequestEnvelope) => listeners.get("onApprovalRequest")!(env);
+    const resolve = (env: ApprovalResolvedEnvelope) => listeners.get("onApprovalResolved")!(env);
+
+    test("both stay pending, each on its own route, and a repeat in one session is shown once", async () => {
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        request(inSession("pinned-1"));
+        request(inSession("pinned-2"));
+        request(inSession("pinned-1"));
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-1/shared", "pinned-2/shared"]);
+      expect(params.permissions.approvalBucketsRef.current.get(keyOf("pinned-1"))).toBe(bucketA);
+      expect(params.permissions.approvalBucketsRef.current.get(keyOf("pinned-2"))).toBe(bucketB);
+      expect(approveCalls).toEqual([]);
+    });
+
+    test.each([
+      ["in arrival order", ["pinned-1", "pinned-2"]],
+      ["in reverse order", ["pinned-2", "pinned-1"]],
+    ])("a decision in one session leaves the other pending, %s", async (_label, order) => {
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        for (const session of order) request(inSession(session));
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        resolve({ sessionId: "pinned-2", requestId: "shared", approved: true });
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-1/shared"]);
+      expect(currentApproval.value?.sessionId).toBe("pinned-1");
+      expect(routeKeys()).toEqual([keyOf("pinned-1")]);
+    });
+
+    test("one session's deadline expires only its own request", async () => {
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        request({ ...inSession("pinned-1"), expiresAt: Date.now() + 30 });
+        request(inSession("pinned-2"));
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 70));
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-2/shared"]);
+      expect(routeKeys()).toEqual([keyOf("pinned-2")]);
+    });
+
+    test("a reconnect snapshot keeps the session it lists and retires only the one it dropped", async () => {
+      let status!: (status: "ready" | "reconnecting") => void;
+      window.codeshell.onDesktopHostStatus = (cb) => {
+        status = cb;
+        cb("ready");
+        return () => {};
+      };
+      readApprovals = async () => [inSession("pinned-1"), inSession("pinned-2")];
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(flushMicrotasks);
+      expect(keys()).toEqual(["pinned-1/shared", "pinned-2/shared"]);
+      readApprovals = async () => [inSession("pinned-2")];
+      await act(async () => {
+        status("reconnecting");
+        status("ready");
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-2/shared"]);
+      expect(routeKeys()).toEqual([keyOf("pinned-2")]);
+    });
+
+    test("a resolution naming one session during an in-flight snapshot does not hold back the other", async () => {
+      const read = deferred<ApprovalRequestEnvelope[]>();
+      readApprovals = () => read.promise;
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        request(inSession("pinned-1"));
+        resolve({ sessionId: "pinned-1", requestId: "shared", approved: false });
+        read.resolve([inSession("pinned-1"), inSession("pinned-2")]);
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-2/shared"]);
+      expect(routeKeys()).toEqual([keyOf("pinned-2")]);
+    });
+
+    test("one session's request arriving live during an in-flight snapshot that predates it is kept", async () => {
+      const read = deferred<ApprovalRequestEnvelope[]>();
+      readApprovals = () => read.promise;
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        request(inSession("pinned-2"));
+        read.resolve([inSession("pinned-1")]);
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-1/shared", "pinned-2/shared"]);
+      await act(async () => {
+        resolve({ sessionId: "pinned-1", requestId: "shared", approved: true });
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-2/shared"]);
+    });
+
+    test("an external resolution that arrives first blocks only its own session's late request", async () => {
+      hook = await renderHook(() => useHostSubscriptions(params));
+      const external = (session: string): ApprovalRequestEnvelope => ({
+        ...inSession(session, "external-approval-shared"),
+        source: "external-runtime",
+      });
+      await act(async () => {
+        resolve({ sessionId: "pinned-1", requestId: "external-approval-shared", approved: false });
+        request(external("pinned-1"));
+        request(external("pinned-2"));
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-2/external-approval-shared"]);
+    });
+
+    test("an older resolution without a session still retires its only match", async () => {
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        request(inSession("pinned-1", "only"));
+        request(inSession("pinned-2"));
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        resolve({ requestId: "only", approved: true });
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-2/shared"]);
+    });
+
+    test("an older resolution without a session never guesses between two; the Host's list decides", async () => {
+      let reads = 0;
+      readApprovals = async () => {
+        reads++;
+        return reads === 1 ? [] : [inSession("pinned-2")];
+      };
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        request(inSession("pinned-1"));
+        request(inSession("pinned-2"));
+        await flushMicrotasks();
+      });
+      const reread = deferred<ApprovalRequestEnvelope[]>();
+      readApprovals = () => {
+        reads++;
+        return reread.promise;
+      };
+      await act(async () => {
+        resolve({ requestId: "shared", approved: true });
+        await flushMicrotasks();
+      });
+      // Nothing is settled on a guess while the Host is asked.
+      expect(keys()).toEqual(["pinned-1/shared", "pinned-2/shared"]);
+      expect(reads).toBe(2);
+      await act(async () => {
+        reread.resolve([inSession("pinned-2")]);
+        await flushMicrotasks();
+      });
+      expect(keys()).toEqual(["pinned-2/shared"]);
+      expect(routeKeys()).toEqual([keyOf("pinned-2")]);
+      expect(approveCalls).toEqual([]);
+    });
+
+    test("a Core worker exit retires its own request and keeps an external runtime's with the same id", async () => {
+      hook = await renderHook(() => useHostSubscriptions(params));
+      const external: ApprovalRequestEnvelope = {
+        ...inSession("pinned-2"),
+        source: "external-runtime",
+      };
+      await act(async () => {
+        request(inSession("pinned-1"));
+        request(external);
+        await flushMicrotasks();
+        listeners.get("onAgentLifecycle")!({ type: "exited", code: null, sessionIds: [] });
+        await flushMicrotasks();
+      });
+      expect(approvals.value).toEqual([external]);
+      expect(routeKeys()).toEqual([keyOf("pinned-2")]);
+    });
+
+    test("answering one session's question leaves the other session's question open", async () => {
+      hook = await renderHook(() => useHostSubscriptions(params));
+      await act(async () => {
+        request(inSession("pinned-1", "question", "__ask_user__"));
+        request(inSession("pinned-2", "question", "__ask_user__"));
+        await flushMicrotasks();
+      });
+      expect(
+        actions.filter((action) => action.type === "ask_user").map((action) => action.bucket),
+      ).toEqual([bucketA, bucketB]);
+      await act(async () => {
+        resolve({ sessionId: "pinned-2", requestId: "question", answer: "Main" });
+        await flushMicrotasks();
+      });
+      expect(actions.filter((action) => action.type === "ask_user_answered")).toEqual([
+        { type: "ask_user_answered", bucket: bucketB, requestId: "question", answer: "Main" },
+      ]);
+    });
+  });
+
+  describe("questions waiting for a person", () => {
+    const ask = (
+      session: string,
+      requestId: string,
+      expiresAt?: number,
+    ): ApprovalRequestEnvelope => ({
+      ...approval(requestId, "__ask_user__"),
+      sessionId: session,
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    });
+    let published: ReturnType<typeof cell<PendingQuestion[]>>;
+    const rows = () =>
+      published.value.map((row) => `${row.sessionId ?? "-"}/${row.requestId}@${row.bucket}`);
+    const mount = async () => {
+      published = cell<PendingQuestion[]>([]);
+      params.permissions.setPendingQuestions = published.set;
+      hook = await renderHook(() => {
+        const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
+        params.services.dispatch = dispatch;
+        params.routing.transcriptsRef.current = transcripts;
+        useHostSubscriptions(params);
+        return dispatch;
+      });
+    };
+
+    test("a cold read lists the Host's pending questions, never its approvals", async () => {
+      readApprovals = async () => [ask("pinned-1", "cold"), approval("tool")];
+      await mount();
+      await act(flushMicrotasks);
+      expect(rows()).toEqual([`pinned-1/cold@${bucketKey("project", "pinned-1")}`]);
+      expect(published.value[0]).toMatchObject({
+        key: approvalKey(ask("pinned-1", "cold")),
+        question: "Choose a target",
+      });
+    });
+
+    test("a live question is listed while the first snapshot is still in flight", async () => {
+      const read = deferred<ApprovalRequestEnvelope[]>();
+      readApprovals = () => read.promise;
+      await mount();
+      await act(async () => {
+        listeners.get("onApprovalRequest")!(ask("pinned-1", "live"));
+        await flushMicrotasks();
+      });
+      expect(rows()).toEqual([`pinned-1/live@${bucketKey("project", "pinned-1")}`]);
+      await act(async () => {
+        read.resolve([ask("pinned-1", "live")]);
+        await flushMicrotasks();
+      });
+      expect(rows()).toEqual([`pinned-1/live@${bucketKey("project", "pinned-1")}`]);
+    });
+
+    test("two sessions' questions with one id are listed apart, and an answer elsewhere removes only its own", async () => {
+      await mount();
+      await act(async () => {
+        listeners.get("onApprovalRequest")!(ask("pinned-1", "shared"));
+        listeners.get("onApprovalRequest")!(ask("pinned-2", "shared"));
+        listeners.get("onApprovalRequest")!(ask("pinned-2", "shared"));
+        await flushMicrotasks();
+      });
+      expect(rows()).toEqual([
+        `pinned-1/shared@${bucketKey("project", "pinned-1")}`,
+        `pinned-2/shared@${bucketKey("project", "pinned-2")}`,
+      ]);
+      await act(async () => {
+        listeners.get("onApprovalResolved")!({
+          sessionId: "pinned-2",
+          requestId: "shared",
+          answer: "from the phone",
+        });
+        await flushMicrotasks();
+      });
+      expect(rows()).toEqual([`pinned-1/shared@${bucketKey("project", "pinned-1")}`]);
+    });
+
+    test("a question leaves the list at its deadline without any event", async () => {
+      await mount();
+      await act(async () => {
+        listeners.get("onApprovalRequest")!(ask("pinned-1", "soon", Date.now() + 30));
+        listeners.get("onApprovalRequest")!(ask("pinned-2", "later"));
+        await flushMicrotasks();
+      });
+      expect(published.value.map((row) => row.requestId)).toEqual(["soon", "later"]);
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 70));
+        await flushMicrotasks();
+      });
+      expect(published.value.map((row) => row.requestId)).toEqual(["later"]);
+    });
+
+    test("a question answered on its own card is no longer listed while its resolution is on the way", async () => {
+      await mount();
+      await act(async () => {
+        listeners.get("onApprovalRequest")!(ask("pinned-1", "mine"));
+        await flushMicrotasks();
+      });
+      expect(rows()).toHaveLength(1);
+      await act(async () => {
+        hook!.result.current({
+          type: "ask_user_answered",
+          bucket: bucketKey("project", "pinned-1"),
+          requestId: "mine",
+          answer: "yes",
+        });
+        await flushMicrotasks();
+      });
+      expect(rows()).toEqual([]);
     });
   });
 });

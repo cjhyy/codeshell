@@ -559,3 +559,71 @@ test("an ended native remote-access request never retries or signs out its brows
     expect(lost).toBe(false);
   }
 });
+
+function sse(frames: string[], split = 7) {
+  const text = frames.join("");
+  const bytes = new TextEncoder().encode(text);
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        // Deliberately split frames across reads, including inside a UTF-8 sequence.
+        for (let i = 0; i < bytes.length; i += split) controller.enqueue(bytes.slice(i, i + split));
+        controller.close();
+      },
+    }),
+    { headers: { "content-type": "text/event-stream; charset=utf-8" } },
+  );
+}
+
+test("account chat streams deltas over SSE with CSRF and returns only the completed turn", async () => {
+  const requests: RequestInit[] = [];
+  const turn = { id, seq: 1, prompt: "你好", reply: "你好，世界" };
+  const client = new AccountWebClient((async (_url, init) => {
+    requests.push(init!);
+    return sse([
+      'event: delta\ndata: {"text":"你好"}\n\n',
+      'event: delta\r\ndata: {"text":"，世界"}\r\n\r\n',
+      ": keep-alive\n\n",
+      `event: complete\ndata: ${JSON.stringify({ turn })}\n\n`,
+    ]);
+  }) as typeof fetch);
+  client.setCsrf("C".repeat(43));
+  const deltas: unknown[] = [];
+  const result = await client.stream(
+    `/chat/dialogs/${id}`,
+    { turnId: id, after: 0, text: "你好" },
+    (event, data) => deltas.push([event, data]),
+  );
+  expect(result).toEqual({ turn });
+  expect(deltas).toEqual([
+    ["delta", { text: "你好" }],
+    ["delta", { text: "，世界" }],
+  ]);
+  const headers = new Headers(requests[0]!.headers);
+  expect(headers.get("Accept")).toBe("text/event-stream");
+  expect(headers.get("X-CodeShell-CSRF")).toBe("C".repeat(43));
+  expect(requests[0]!.method).toBe("POST");
+});
+
+test("account chat stream failures keep fixed messages: error events, early EOF and JSON rejections", async () => {
+  const replies: Array<() => Response> = [
+    () =>
+      sse([
+        'event: delta\ndata: {"text":"partial"}\n\n',
+        'event: error\ndata: {"error":"chat_cancelled","status":409}\n\n',
+      ]),
+    () => sse(['event: delta\ndata: {"text":"partial"}\n\n']),
+    () => Response.json({ error: "chat_model_attachment_unsupported" }, { status: 400 }),
+    () => sse(["event: delta\ndata: not-json\n\n"]),
+  ];
+  const client = new AccountWebClient((async () => replies.shift()!()) as typeof fetch);
+  client.setCsrf("C".repeat(43));
+  const path = `/chat/dialogs/${id}`;
+  const body = { turnId: id, after: 0, text: "x" };
+  const cancelled = client.stream(path, body, () => {});
+  await expect(cancelled).rejects.toThrow("已停止回复");
+  await expect(cancelled).rejects.toMatchObject({ status: 409, code: "chat_cancelled" });
+  await expect(client.stream(path, body, () => {})).rejects.toThrow("回复已中断");
+  await expect(client.stream(path, body, () => {})).rejects.toThrow("不支持图片");
+  await expect(client.stream(path, body, () => {})).rejects.toThrow("无效的回复");
+});

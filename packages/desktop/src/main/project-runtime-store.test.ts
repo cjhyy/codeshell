@@ -13,6 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CloudBindingInput } from "../shared/project-runtime.js";
 import { ProjectRuntimeStore } from "./project-runtime-store.js";
+import {
+  ALL_SAFE,
+  probeStagedWriter,
+  stagedPath,
+} from "../../../../tests/helpers/staged-file-faults.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -156,4 +161,17 @@ test("returned records cannot mutate subsequent snapshots", () => {
   expect(store.get(binding.id)?.environmentId).toBe(input.environmentId);
   expect(store.get(binding.id)?.remoteProjectName).toBe(input.remoteProjectName);
   expect(store.getSelection(input.localProjectId).bindingId).toBe(binding.id);
+});
+
+test("runtime writes never delete or publish a temporary file they did not write", async () => {
+  const { file, input, store } = fixture();
+  store.upsert(input);
+  let n = 0;
+  const report = await probeStagedWriter({
+    staged: stagedPath(file),
+    target: file,
+    write: () => store.upsert({ ...input, remoteProjectName: `名称${++n}` }),
+    read: () => readFileSync(file, "utf8"),
+  });
+  expect(report).toEqual(ALL_SAFE);
 });

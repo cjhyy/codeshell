@@ -1,3 +1,4 @@
+import { isPetRuntimeId, isPetExecutionTarget } from "./execution-target.js";
 import type { PetWorkDelegation } from "./delegation.js";
 
 /** A private manager tool callback. The model cannot supply a turn token or invocation id. */
@@ -31,6 +32,8 @@ export interface ImmediateControlResult {
 }
 
 export interface ImmediateDelegationReceipt {
+  executionTarget?: PetWorkDelegation["executionTarget"];
+  runtimeId?: string;
   taskId: string;
   sessionId: string;
   attempt: number;
@@ -59,8 +62,23 @@ export function immediateReceipt(value: unknown): ImmediateDelegationReceipt | u
     ) ||
     !Number.isSafeInteger(r.attempt) ||
     r.attempt! < 1 ||
-    (r.runId !== undefined && typeof r.runId !== "string")
+    (r.runId !== undefined && (typeof r.runId !== "string" || !r.runId || r.runId.length > 256)) ||
+    (r.executionTarget === undefined
+      ? r.runtimeId !== undefined
+      : !isPetExecutionTarget(r.executionTarget) ||
+        !isPetRuntimeId(r.runtimeId) ||
+        (r.executionTarget.kind === "runtime" && r.executionTarget.id !== r.runtimeId))
   )
     return undefined;
-  return r as ImmediateDelegationReceipt;
+  return {
+    taskId: r.taskId!,
+    sessionId: r.sessionId!,
+    clientMessageId: r.clientMessageId!,
+    attempt: r.attempt!,
+    status: r.status!,
+    selector: r.selector!,
+    allowedActions: r.allowedActions,
+    ...(r.runId && { runId: r.runId }),
+    ...(r.executionTarget && { executionTarget: r.executionTarget, runtimeId: r.runtimeId }),
+  };
 }

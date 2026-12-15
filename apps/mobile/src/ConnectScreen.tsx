@@ -28,22 +28,23 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, ui } from "./theme";
 
 export function ComputerListHeader({ onBack, onAdd }: { onBack: () => void; onAdd: () => void }) {
+  const { t } = usePhoneLanguage();
   return (
     <View style={[ui.row, { gap: 10, paddingVertical: 6 }]}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="返回"
+        accessibilityLabel={t("back")}
         style={styles.toolIcon}
         onPress={onBack}
       >
         <Feather name="chevron-left" size={22} color={colors.text} />
       </Pressable>
       <Text accessibilityRole="header" style={[styles.title, { flex: 1, fontSize: 24 }]}>
-        切换电脑
+        {t("changeHost")}
       </Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="添加电脑"
+        accessibilityLabel={t("addComputer")}
         style={styles.toolIcon}
         onPress={onAdd}
       >
@@ -291,15 +292,17 @@ export function DirectComputers({
   const currentStatus =
     current &&
     {
-      online: "已连接",
-      offline: "已断开",
-      connecting: "连接中",
-      authenticating: "验证中",
-      unpaired: "需要配对",
+      online: t("connected"),
+      offline: t("disconnected"),
+      connecting: t("connectionPending"),
+      authenticating: t("verifying"),
+      unpaired: t("pairingRequired"),
     }[current.status];
   const allUnreachable = computers.others.every((item) => checks[item.origin] === "unreachable");
-  const otherAddressesTitle =
-    (allUnreachable ? "暂不可达的地址" : "其他地址") + "（" + computers.others.length + "）";
+  const otherAddressesTitle = t("addressCount", {
+    label: allUnreachable ? t("unreachableAddresses") : t("otherAddresses"),
+    count: computers.others.length,
+  });
   const [opened, setOpened] = useState<string>();
   const [deleteError, setDeleteError] = useState("");
   const wrapAddress = (origin: string, child: React.ReactNode, fixed = false) =>
@@ -318,7 +321,7 @@ export function DirectComputers({
             setDeleteError("");
             setOpened(undefined);
           } catch {
-            setDeleteError("删除地址失败，请重试。");
+            setDeleteError(t("removeAddressFailed"));
           }
         }}
       >
@@ -341,7 +344,7 @@ export function DirectComputers({
         title={name}
         detail={
           (showAddress || ambiguous ? new URL(item.origin).host + " · " : "") +
-          addressStatus[status]
+          t(addressStatus[status])
         }
         divider={index > 0 || showAddress}
         disabled={status === "unreachable"}
@@ -366,7 +369,11 @@ export function DirectComputers({
                 icon="monitor"
                 title={computerName(computers.current)}
                 detail={
-                  (current.relay ? "账号中继" : "直连") + " · " + currentStatus + " · 返回工作台"
+                  (current.relay ? t("relayConnection") : t("direct")) +
+                  " · " +
+                  currentStatus +
+                  " " +
+                  t("backToWorkbench")
                 }
                 onPress={onCurrent}
                 featured
@@ -433,6 +440,7 @@ function SwipeAddress({
   remove: () => Promise<void>;
   children: React.ReactNode;
 }) {
+  const { t } = usePhoneLanguage();
   const responder = PanResponder.create({
     onMoveShouldSetPanResponderCapture: (_, gesture) =>
       Math.abs(gesture.dx) > 14 && Math.abs(gesture.dx) > 1.5 * Math.abs(gesture.dy),
@@ -445,12 +453,12 @@ function SwipeAddress({
       <View style={{ flex: 1 }}>{children}</View>
       {open ? (
         <Pressable accessibilityRole="button" style={styles.remove} onPress={() => void remove()}>
-          <Text style={{ color: "white" }}>删除地址</Text>
+          <Text style={{ color: "white" }}>{t("removeAddress")}</Text>
         </Pressable>
       ) : !compact ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="管理地址"
+          accessibilityLabel={t("manageAddresses")}
           style={styles.more}
           onPress={() => setOpen(true)}
         >

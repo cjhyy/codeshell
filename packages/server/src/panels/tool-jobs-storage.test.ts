@@ -1,9 +1,11 @@
-import { test, expect } from "bun:test";
-import { mkdtemp, writeFile, rm, readFile, mkdir } from "node:fs/promises";
+import { test, expect, spyOn } from "bun:test";
+import * as crypto from "node:crypto";
+import { mkdtemp, writeFile, rm, readFile, mkdir, open, readdir, rename } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PanelToolJobService } from "./tool-jobs.js";
+import { ToolJobStorage } from "./tool-jobs-storage.js";
 
 function deferred<T = void>() {
   let resolve!: (v: T) => void;
@@ -91,3 +93,106 @@ test("a delayed stale-lock reclaimer cannot remove a new owner or execute its re
     await rm(root, { recursive: true, force: true });
   }
 });
+
+const JOB = "00000000-0000-4000-8000-0000000000aa";
+const FIXED = "00000000-0000-4000-8000-0000000000ff";
+
+async function withStorage(run: (storage: ToolJobStorage, root: string) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), "tool-job-write-"));
+  const storage = new ToolJobStorage(root);
+  await storage.initialize();
+  try {
+    await run(storage, root);
+  } finally {
+    await storage.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function fileHandlePrototype() {
+  const handle = await open(import.meta.path, "r");
+  const prototype = Object.getPrototypeOf(handle);
+  await handle.close();
+  return prototype;
+}
+
+const temporaries = async (directory: string) =>
+  (await readdir(directory)).filter((name) => name.endsWith(".tmp"));
+
+for (const target of ["job", "queue catalog"] as const) {
+  const write = (storage: ToolJobStorage, value: unknown, limit = 1024) =>
+    target === "job" ? storage.write(JOB, value, limit) : storage.writeQueueCatalog(value, limit);
+  const location = (root: string) =>
+    target === "job"
+      ? { directory: join(root, JOB), file: join(root, JOB, "job.json") }
+      : { directory: root, file: join(root, "queues.json") };
+
+  test(`a failed ${target} write keeps the old record and leaves no temporary file`, async () => {
+    await withStorage(async (storage, root) => {
+      const { directory, file } = location(root);
+      await write(storage, { version: 1 });
+      await expect(write(storage, { text: "x".repeat(2048) })).rejects.toThrow("exceeds its limit");
+      expect(await temporaries(directory)).toEqual([]);
+      const prototype = await fileHandlePrototype();
+      const sync = spyOn(prototype, "sync").mockRejectedValue(new Error("sync fault"));
+      const close = prototype.close;
+      const closeSpy = spyOn(prototype, "close").mockImplementation(async function (this: unknown) {
+        await close.call(this);
+        throw new Error("close fault");
+      });
+      try {
+        await expect(write(storage, { version: 2 })).rejects.toThrow("sync fault");
+      } finally {
+        sync.mockRestore();
+        closeSpy.mockRestore();
+      }
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1 });
+      expect(await temporaries(directory)).toEqual([]);
+    });
+  });
+
+  test(`a ${target} write never removes a same-name temporary file it did not create`, async () => {
+    await withStorage(async (storage, root) => {
+      const { directory, file } = location(root);
+      await write(storage, { version: 1 });
+      await writeFile(join(directory, `${FIXED}.tmp`), "foreign");
+      const uuid = spyOn(crypto, "randomUUID").mockReturnValue(FIXED as never);
+      try {
+        await expect(write(storage, { version: 2 })).rejects.toMatchObject({ code: "EEXIST" });
+      } finally {
+        uuid.mockRestore();
+      }
+      expect(await readFile(join(directory, `${FIXED}.tmp`), "utf8")).toBe("foreign");
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1 });
+    });
+  });
+}
+
+for (const target of ["job", "queue catalog"] as const) {
+  test(`a ${target} write never publishes or removes a replaced staging file`, async () => {
+    await withStorage(async (storage, root) => {
+      const directory = target === "job" ? join(root, JOB) : root;
+      const file = join(directory, target === "job" ? "job.json" : "queues.json");
+      const write = (value: unknown) =>
+        target === "job" ? storage.write(JOB, value, 1024) : storage.writeQueueCatalog(value, 1024);
+      await write({ version: 1 });
+      const staged = join(directory, `${FIXED}.tmp`);
+      const prototype = await fileHandlePrototype();
+      const sync = prototype.sync;
+      const spy = spyOn(prototype, "sync").mockImplementation(async function (this: unknown) {
+        await sync.call(this);
+        await writeFile(`${staged}.next`, "replacement");
+        await rename(`${staged}.next`, staged);
+      });
+      const uuid = spyOn(crypto, "randomUUID").mockReturnValue(FIXED as never);
+      try {
+        await expect(write({ version: 2 })).rejects.toThrow("replaced");
+      } finally {
+        uuid.mockRestore();
+        spy.mockRestore();
+      }
+      expect(await readFile(staged, "utf8")).toBe("replacement");
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1 });
+    });
+  });
+}

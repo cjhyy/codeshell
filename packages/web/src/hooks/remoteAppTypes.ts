@@ -26,6 +26,15 @@ import type { ConnStatus } from "./useRemoteSocket.js";
 import type { RoomAttention } from "./roomAttention.js";
 import type { RemoteSubagents } from "./useRemoteSubagents.js";
 import type { MobileComposerAttachment } from "../lib/mobileAttachments.js";
+import type { RemoteAppOptions as RemoteAppSyncOptions } from "./remoteAppSync.js";
+import type { RoomBrowser } from "./useRoomBrowser.js";
+
+export interface RemoteAppOptions extends RemoteAppSyncOptions {
+  /** Read-only browsing of the Host's Claude Code / Codex rooms (`app.roomBrowser`).
+   * Independent of `externalCliSessions`: it never scans CLI sessions or selects a
+   * project. Off by default; when off nothing is requested for it. */
+  roomBrowser?: boolean;
+}
 
 /** Which external coding-CLI the CC pane drives. Mirrors desktop CCRoomView. */
 export type CcCliKind = "claude-code" | "codex";
@@ -38,7 +47,9 @@ import type { PendingApproval } from "./pendingApproval.js";
 
 export interface RemoteApp {
   workSessionRead?: WorkSessionSnapshot & {
+    hostId?: string;
     readItem: MobileSessionReads["readItem"];
+    readFile: MobileSessionReads["readFile"];
     restart: MobileSessionReads["restart"];
     loadEarlier: MobileSessionReads["loadEarlier"];
     showLatest: MobileSessionReads["showLatest"];
@@ -78,6 +89,8 @@ export interface RemoteApp {
   /** Set while a CLI room is bound, even before its metadata has loaded. */
   activeRoomId?: string;
   approvals: PendingApproval[];
+  /** Read-only room catalog and room-log viewer; present only with `roomBrowser`. */
+  roomBrowser?: RoomBrowser;
   /** CLI rooms not being viewed that have unread output or pending approvals. */
   roomAttention?: RoomAttention[];
   roomApprovalReview?: Omit<ReturnType<typeof useRoomApprovalReview>, "observe">;
@@ -85,6 +98,12 @@ export interface RemoteApp {
   subagents?: RemoteSubagents;
   permissionMode: PermissionMode;
   runtimeModels?: MobileRuntimeModel[];
+  composerApproval?: ReturnType<
+    typeof import("./useComposerCatalog.js").useComposerCatalog
+  >["composerApproval"];
+  composerChanging?: boolean;
+  refreshComposer?: () => void;
+  composerCatalog?: import("@cjhyy/code-shell-core").MobileComposerCatalog;
   nativeModelSelection?: boolean;
   runtimeModelsLoading?: boolean;
   runtimeModelsError?: string;
@@ -123,8 +142,19 @@ export interface RemoteApp {
   /** Reconnect immediately instead of waiting for the next backoff retry. */
   reconnectNow: () => void;
   // actions
+  roomDraftAuthority?: string;
+  roomWriter?: import("./roomRecovery.js").WriterCheck;
+  checkRoomWriter?: () => Promise<void>;
+  checkDelivery?: (
+    kind: "session" | "room",
+    id: string,
+    inputId: string,
+  ) => Promise<"accepted" | "rejected" | "missing" | "unknown">;
   /** Resolves true once the host accepted the message. */
   sendChat: (input: {
+    goalInput?: import("@cjhyy/code-shell-core").MobileGoalInput;
+    turnModel?: import("@cjhyy/code-shell-core").MobileTurnModel;
+    command?: import("@cjhyy/code-shell-core").MobileCommandIntent;
     text: string;
     attachments: MobileComposerAttachment[];
     modelKey?: string;
@@ -141,6 +171,9 @@ export interface RemoteApp {
     /** The frame reached the socket but neither acceptance nor rejection
      *  arrived (lost connection or timeout): the host may have run it. */
     onUncertain?: (clientMessageId: string) => void;
+    checkOnly?: boolean;
+    onRetryable?: (clientMessageId: string) => void;
+    onLateReceipt?: (clientMessageId: string, accepted: boolean) => void;
     onRetired?: () => void;
     /** This attempt was not sent or was explicitly rejected by the host.
      *  Does not settle the delivery of an earlier uncertain attempt. */

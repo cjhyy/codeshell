@@ -34,6 +34,11 @@ import {
 } from "./profiles-service.js";
 import { SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
 import { lockSync } from "../../../core/src/utils/lockfile.js";
+import {
+  ALL_SAFE,
+  probeStagedWriter,
+  stagedPath,
+} from "../../../../tests/helpers/staged-file-faults.js";
 
 let home: string;
 let cwd: string;
@@ -1106,5 +1111,44 @@ describe("desktop profiles service", () => {
     expect(JSON.parse(readFileSync(join(outside, "profile.json"), "utf-8"))).toMatchObject({
       label: "Outside",
     });
+  });
+});
+
+describe("profile export staged writes", () => {
+  test("definition and repo exports never delete or publish a temporary file they did not write", async () => {
+    const outputDir = join(home, "staged-exports");
+    mkdirSync(outputDir);
+    const output = join(outputDir, "seedance.codeshell-profile.json");
+    writeFileSync(output, "stale");
+    let commits = 0;
+    const definition = await probeStagedWriter({
+      staged: stagedPath(output),
+      target: output,
+      write: () => {
+        writeFileSync(output, "stale");
+        return exportProfileDefinition("seedance", output, () => {
+          commits++;
+        });
+      },
+      read: () => readFileSync(output, "utf-8"),
+    });
+    expect(definition).toEqual(ALL_SAFE);
+    expect(commits).toBeGreaterThan(0);
+
+    const repoDir = join(home, "staged-repo");
+    mkdirSync(repoDir);
+    exportProfileRepo(["seedance"], repoDir);
+    const artifact = join(repoDir, "humans", "seedance", "profile.json");
+    writeFileSync(artifact, "stale");
+    const repo = await probeStagedWriter({
+      staged: stagedPath(artifact),
+      target: artifact,
+      write: () => {
+        writeFileSync(artifact, "stale");
+        return exportProfileRepo(["seedance"], repoDir);
+      },
+      read: () => readFileSync(artifact, "utf-8"),
+    });
+    expect(repo).toEqual(ALL_SAFE);
   });
 });

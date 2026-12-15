@@ -1,3 +1,4 @@
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -5,7 +6,6 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readSync,
   realpathSync,
   type BigIntStats,
 } from "node:fs";
@@ -48,17 +48,15 @@ export function readInstalledPluginSnapshot(path: string) {
   )
     throw new Error("Plugin registry is not a bounded regular file");
   const pin = identity(before);
-  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const descriptor = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0),
+  );
   try {
     if (identity(fstatSync(descriptor, { bigint: true })) !== pin)
       throw new Error("Plugin registry changed at open");
     const bytes = Buffer.allocUnsafe(Number(before.size) + 1);
-    let length = 0;
-    while (length < bytes.length) {
-      const count = readSync(descriptor, bytes, length, bytes.length - length, null);
-      if (count === 0) break;
-      length += count;
-    }
+    const length = readDescriptorInto(descriptor, bytes);
     if (
       BigInt(length) !== before.size ||
       identity(fstatSync(descriptor, { bigint: true })) !== pin ||

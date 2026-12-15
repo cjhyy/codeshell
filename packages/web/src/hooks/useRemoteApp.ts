@@ -1,5 +1,13 @@
-import { sessionInputConflict, type SessionInputReceipt } from "@cjhyy/code-shell-core/session-v2";
-import { EMPTY_WORK_DIRECTORY, MobileInputNotSent, MobileSessionReads, type WorkSessionSnapshot } from "./mobileSessionReads.js";
+import { notifyFailure, notifyLocal, useRemoteNotice } from "./useRemoteNotice.js";
+import { sendMobileInput, MessageRejectedError, MessageRetiredError, type PreparedMessage } from "./mobileInput.js";
+import {
+  EMPTY_WORK_DIRECTORY,
+  LocalInputError,
+  MobileSessionReads,
+  type WorkSessionSnapshot,
+} from "./mobileSessionReads.js";
+import { RoomRecovery, type WriterCheck } from "./roomRecovery.js";
+import { useComposerCatalog, type ComposerReceiver } from "./useComposerCatalog.js";
 import { useRemotePush } from "./useRemotePush.js";
 import { useRuntimeModelCatalog, useRuntimeModelRefresh } from "./useRuntimeModelCatalog.js";
 import { PATH_SCOPED, roomApprovalCard, useRoomApprovalReview } from "./roomApprovalReview.js";
@@ -67,6 +75,7 @@ import type { MobileRecoveryProgress } from "../lib/mobileOutputRecovery.js";
 import { MobileHistoryRecoveryRequests } from "./mobileHistoryRecoveryRequests.js";
 import { useRemoteSocket, type ResyncReason } from "./useRemoteSocket.js";
 import { roomsThatStopped, SentRoomApprovals, useRoomAttention } from "./roomAttention.js";
+import { RoomBrowserModel, useRoomBrowser, useRoomListRequest } from "./useRoomBrowser.js";
 import {
   RoomHistoryPager,
   roomHistoryHasEarlier,
@@ -74,13 +83,10 @@ import {
 } from "./roomHistoryPaging.js";
 import { useRemoteSubagents, useSubagentNavigation } from "./useRemoteSubagents.js";
 import {
-  prepareMobileAttachments,
-  type MobileComposerAttachment,
   type MobileUploadTicket,
 } from "../lib/mobileAttachments.js";
 import {
   isStandaloneRoomEvent,
-  type RemoteAppOptions,
   filterNewRoomMessages,
   clearUnreadSession,
   markSessionUnread,
@@ -100,11 +106,6 @@ import {
 } from "./remoteAppSync.js";
 import { remotePlatform } from "../lib/platform.js";
 
-/** The host explicitly refused a message, so it was not admitted. */
-class MessageRejectedError extends Error {}
-/** A recovery invalidated delivery authority; the content must remain a manual draft. */
-class MessageRetiredError extends Error {}
-
 export type { PendingApproval } from "./pendingApproval.js";
 export type {
   CcCliKind,
@@ -113,7 +114,7 @@ export type {
   MobileSessionCreateTarget,
 } from "./remoteAppTypes.js";
 import type { PendingApproval } from "./pendingApproval.js";
-import type { CcCliKind, RemoteApp, MobileSessionCreateTarget } from "./remoteAppTypes.js";
+import type { CcCliKind, RemoteApp, RemoteAppOptions, MobileSessionCreateTarget } from "./remoteAppTypes.js";
 
 const emptyWorkRead = (): WorkSessionSnapshot => EMPTY_WORK_DIRECTORY;
 const noWorkSubscription = () => () => {};
@@ -121,12 +122,12 @@ const noWorkSubscription = () => () => {};
 /** How long a 一直等 waits for Core's deadline-free republish before it reports failure. */
 const KEEP_WAITING_ACK_MS = 15_000;
 
-export type { RemoteAppOptions } from "./remoteAppSync.js";
+export type { RemoteAppOptions } from "./remoteAppTypes.js";
 
 export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const externalCliSessions = options.externalCliSessions !== false;
   const discoverCliSessions = externalCliSessions && options.discoverExternalCliSessions !== false;
-  const requestRoomList = externalCliSessions || options.externalRoomApprovals === true;
+  const requestRoomList = externalCliSessions || options.externalRoomApprovals === true || options.roomBrowser === true;
   const optionsRef = useRef(options);
   optionsRef.current = options;
   // Token deltas are batched per frame; flush before any other inbound message.
@@ -160,11 +161,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const { runtimeModels, nativeModelCatalog, runtimeModelsLoading, runtimeModelsError } =
     modelCatalog;
   const acceptModelCatalog = modelCatalog.accept;
+  const [composerGeneration, setComposerGeneration] = useState<number>();
+  const [composerSync, setComposerSync] = useState(0);
+  const changingComposer = useRef(false);
+  const receiveComposer = useRef<ComposerReceiver | undefined>(undefined);
   const [nativeModelSelection, setNativeModelSelection] = useState(false);
   const fileAttachmentsRef = useRef(false);
   const nativeModelSelectionRef = useRef(false);
   const [ccRoomModelSelection, setCcRoomModelSelection] = useState(false);
   const ccRoomModelSelectionRef = useRef(false);
+  const [roomRecovery] = useState(() => new RoomRecovery());
+  const [roomDraftAuthority, setRoomDraftAuthority] = useState<string>();
+  const [writer, setWriter] = useState<WriterCheck>();
   const [turnQueueSupported, setTurnQueueSupported] = useState(false);
   const turnQueueSupportedRef = useRef(false);
   const [turnQueues, setTurnQueues] = useState<TurnQueueStates>({});
@@ -214,7 +222,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const settledApprovalRoutesRef = useRef(new Set<string>());
   /** In-flight 一直等 requests, settled by the deadline-free republish or an error. */
   const keepWaitingRef = useRef(
-    new Map<string, { resolve: () => void; reject: (error: Error) => void }>(),
+    new Map<string, { route: string; resolve: () => void; reject: (error: Error) => void }>(),
   );
   const requestActiveResyncRef = useRef<() => void>(() => undefined);
   // The SELECTED project (one-true-source for "what am I looking at"), distinct
@@ -246,6 +254,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     | null
   >(null);
   const { settings: mobilePush, observe: observePush, cancel: cancelPush } = useRemotePush(sendRef);
+  const [roomBrowserModel] = useState(() => new RoomBrowserModel((event, generation) => sendRef.current?.(event, generation) ?? false));
   const {
     observe: observeRoomReview,
     close: closeRoomReview,
@@ -303,18 +312,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const uncertainMessageSessionsRef = useRef(new Map<string, string>());
   // Keep the exact prepared descriptors for an unconfirmed intent. Re-uploading
   // the same File creates a new uploadId and would change the Host fingerprint.
-  const preparedMessagesRef = useRef(
-    new Map<
-      string,
-      {
-        signature: string;
-        sessionId?: string;
-        roomId?: string;
-        sources: MobileComposerAttachment[];
-        attachments: Awaited<ReturnType<typeof prepareMobileAttachments>>;
-      }
-    >(),
-  );
+  const preparedMessagesRef = useRef(new Map<string, PreparedMessage>());
   // A room's send owns its settings while attachments are preparing, and
   // preparedMessages keeps the fence until admission is confirmed or refused.
   const preparingRoomInputsRef = useRef(new Map<string, number>());
@@ -355,28 +353,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const creationPermissionEchoRef = useRef<{ sessionId: string; mode: PermissionMode } | null>(
     null,
   );
-  /** Transient banner message (errors, room-missing, …). Auto-clears. */
-  const [notice, setNoticeState] = useState<string | undefined>();
-  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const noticeMounted = useRef(true);
-  useEffect(() => {
-    noticeMounted.current = true;
-    return () => {
-      noticeMounted.current = false;
-      if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current);
-      noticeTimer.current = undefined;
-    };
-  }, []);
-  const setNotice = useCallback((msg: string) => {
-    if (!noticeMounted.current) return;
-    setNoticeState(msg);
-    if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current);
-    noticeTimer.current = setTimeout(() => {
-      if (!noticeMounted.current) return;
-      noticeTimer.current = undefined;
-      setNoticeState(undefined);
-    }, 5000);
-  }, []);
+  const { notice, setNotice, clearLocalNotice, clearUncertain } = useRemoteNotice();
   const failSessionCreation = useCallback((clientRequestId?: string): boolean => {
     const pending = pendingCreateRef.current;
     if (!pending || (clientRequestId && pending.clientRequestId !== clientRequestId)) return false;
@@ -406,20 +383,21 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     (
       metadata: MobileAttachmentSummary,
       expectedGeneration: number,
+      roomInput?: { roomId: string; sessionId?: string; inputId: string },
     ): Promise<MobileUploadTicket> => {
       return new Promise((resolve, reject) => {
         if (!sendRef.current) {
-          reject(new Error("Remote connection is unavailable"));
+          reject(new LocalInputError("mobile.notice.uploadOffline"));
           return;
         }
         const previous = uploadWaitersRef.current.get(metadata.clientId);
         if (previous) {
           clearTimeout(previous.timer);
-          previous.reject(new Error("Attachment upload was replaced"));
+          previous.reject(new LocalInputError("mobile.notice.uploadReplaced"));
         }
         const timer = setTimeout(() => {
           uploadWaitersRef.current.delete(metadata.clientId);
-          reject(new Error("Attachment upload ticket timed out"));
+          reject(new LocalInputError("mobile.notice.uploadTimeout"));
         }, 10_000);
         uploadWaitersRef.current.set(metadata.clientId, {
           resolve,
@@ -428,11 +406,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           connectionGeneration: expectedGeneration,
         });
         if (
-          !sendRef.current({ type: "attachment.upload.begin", ...metadata }, expectedGeneration)
+          !sendRef.current(
+            { type: "attachment.upload.begin", ...metadata, ...(roomInput && { roomInput }) },
+            expectedGeneration,
+          )
         ) {
           uploadWaitersRef.current.delete(metadata.clientId);
           clearTimeout(timer);
-          reject(new Error("Remote connection changed before upload ticket request"));
+          reject(new LocalInputError("mobile.notice.uploadConnectionChanged"));
         }
       });
     },
@@ -448,7 +429,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           messageAckWaitersRef.current.delete(clientMessageId);
-          reject(new Error("Message acknowledgement timed out"));
+          reject(new Error(t("mobile.notice.ackTimeout")));
         }, 15_000);
         messageAckWaitersRef.current.set(clientMessageId, {
           resolve,
@@ -477,21 +458,23 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     () => () => {
       clearTimeout(pendingCreateRef.current?.timer);
       pendingCreateRef.current = null;
-      for (const upload of uploadAbortsRef.current) upload.abort(new Error("Remote app closed"));
+      for (const upload of uploadAbortsRef.current)
+        upload.abort(new LocalInputError("mobile.notice.remoteClosed"));
       uploadAbortsRef.current.clear();
       for (const waiter of uploadWaitersRef.current.values()) {
         clearTimeout(waiter.timer);
-        waiter.reject(new Error("Remote app closed"));
+        waiter.reject(new LocalInputError("mobile.notice.remoteClosed"));
       }
       uploadWaitersRef.current.clear();
       for (const waiter of messageAckWaitersRef.current.values()) {
         clearTimeout(waiter.timer);
-        waiter.reject(new Error("Remote app closed"));
+        waiter.reject(new LocalInputError("mobile.notice.remoteClosed"));
       }
       messageAckWaitersRef.current.clear();
       preparedMessagesRef.current.clear();
+      roomRecovery.close();
     },
-    [],
+    [roomRecovery],
   );
   /** Which session id the chat view is bound to (for filtering live stream). */
   const boundSessionRef = useRef<string | undefined>(undefined);
@@ -544,7 +527,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     expire: () => {
       pendingCcOpenRef.current = null;
       setCcModeRequest(undefined);
-      setNotice(t("mobile.notice.ccModeRequestTimeout"));
+      notifyLocal(setNotice, "mobile.notice.ccModeRequestTimeout");
     },
   });
   const ccBacklogLoadedRef = useRef(false);
@@ -717,7 +700,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   }, [sessions]);
 
   const addApproval = useCallback((a: PendingApproval) => {
-    if (a.expiresAt === undefined) keepWaitingRef.current.get(a.requestId)?.resolve();
+    const waiting = keepWaitingRef.current.get(a.requestId);
+    if (a.expiresAt === undefined && waiting?.route === approvalRouteKey(a)) waiting.resolve();
     if (retiredApprovalsRef.current.has(a.requestId)) return;
     if (settledApprovalRoutesRef.current.has(approvalRouteKey(a))) return;
     approvalBadges.request(a); // any session's request badges its row; cards stay bound
@@ -763,7 +747,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         !sendRef.current?.({ type: "session.history", sessionId })
       ) {
         setLoadingKey("sessionHistory", false);
-        setNotice(t("mobile.notice.sessionRecoveryIncomplete"));
+        notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
         return false;
       }
       if (select) legacySelectedSessionRef.current = sessionId;
@@ -823,9 +807,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         verifiedInputIds: result.verifiedInputIds ?? result.view?.verifiedInputIds,
       });
       setLoadingKey("sessionHistory", false);
-      setNoticeState((notice) =>
-        notice === t("mobile.notice.sessionRecoveryHistoryOnly") ? undefined : notice,
-      );
+      clearLocalNotice("mobile.notice.sessionRecoveryHistoryOnly");
     },
     legacy: (sessionId, events?: Record<string, unknown>[]) => {
       if (boundSessionRef.current !== sessionId || activeRoomIdRef.current) return;
@@ -843,7 +825,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         cursor.awaitingSnapshot = true;
         dispatchChat({ kind: "replay", events });
         dispatchChat({ kind: "stream_epoch_changed" });
-        setNotice(t("mobile.notice.sessionRecoveryHistoryOnly"));
+        notifyLocal(setNotice, "mobile.notice.sessionRecoveryHistoryOnly");
         setLoadingKey("sessionHistory", false);
         return;
       }
@@ -997,6 +979,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const goalControls = useRemoteGoalControls({
     sessionId: activeRoomId ? undefined : activeSessionId,
+    outputRevision:
+      !activeRoomId && workRead.selection?.phase === "v2" &&
+      workRead.selection.sessionId === activeSessionId
+        ? workRead.selection.output?.state.stateVersion
+        : undefined,
     epoch: conversationRevisionRef.current,
     selection: () => ({
       sessionId: activeRoomIdRef.current ? undefined : boundSessionRef.current,
@@ -1025,13 +1012,29 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const roomItemDetails = useMemo(() => new RoomItemDetailReads((event) => sendRef.current?.(event) ?? false, () => activeRoomIdRef.current), []);
   const onServerEvent = useCallback(
     (event: MobileServerEvent, generation: number) => {
+      if (event.type === "room.checked" || event.type === "room.error") {
+        if (roomRecovery.receive(event, generation) || event.type === "room.checked") return;
+      }
+      if (event.type === "composer.result") {
+        receiveComposer.current?.(event, generation);
+        return;
+      }
       if (event.type === "auth.ok") {
         // Auth and confirmations may precede the render. Older effects must skip this connection.
         connectionGenerationRef.current = generation;
+        const previousOwner = roomRecovery.authority;
+        roomRecovery.connect(event, generation);
+        setRoomDraftAuthority(roomRecovery.authority);
+        if (previousOwner && previousOwner !== roomRecovery.authority) {
+          turnQueuesRef.current = {};
+          setTurnQueues({});
+          queuedLocalMessagesRef.current = new QueuedLocalMessages();
+        }
+        setWriter(undefined);
         const pending = pendingCreateRef.current;
         if (sessionReads && pending && pending.connectionGeneration !== generation &&
             failSessionCreation(pending.clientRequestId))
-          setNotice(t("mobile.notice.createInterrupted"));
+          notifyLocal(setNotice, "mobile.notice.createInterrupted");
         sessionReads?.connect(event, (request) => sendRef.current?.(request, generation) ?? false);
         const unused = unsentCreatedSessionRef.current ?? replacementSourceRef.current;
         if (sessionReads && unused && unused.authority !== sessionReads.authorityKey())
@@ -1050,7 +1053,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         )
           return;
         if (!event.active) {
-          setNotice("External transcript is not being followed");
+          notifyLocal(setNotice, "mobile.notice.transcriptInactive");
           return setLoadingKey("roomHistory", false);
         }
         const target = { roomId: event.roomId, sessionId: event.sessionId };
@@ -1107,6 +1110,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           });
         else requestRoomCatchup(roomId, 0);
       };
+      if (roomBrowserModel.observe(event, generation)) return; // Only replies to its own reads.
       if (optionsRef.current.externalCliSessions === false && isStandaloneRoomEvent(event)) {
         if (optionsRef.current.externalRoomApprovals) {
           observeRoomAttention(event, activeRoomIdRef.current);
@@ -1160,6 +1164,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         approvalBadges.connect(() => sessionListRequestRef.current || requestSessionList());
         if (sessionReads) requestSessionList();
         unsentCreatedSessionRef.current = null;
+        setComposerGeneration(event.capabilities?.composer === 1 ? generation : undefined);
         fileAttachmentsRef.current = event.capabilities?.fileAttachments === 1;
         nativeModelSelectionRef.current = event.capabilities?.nativeModelSelection === 1;
         setNativeModelSelection(nativeModelSelectionRef.current);
@@ -1195,6 +1200,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           // Pull the world on connect.
           break;
         case "chat.accepted": {
+          if (event.clientMessageId && preparedMessagesRef.current.get(event.clientMessageId)?.roomId) break;
           const waiter = event.clientMessageId
             ? messageAckWaitersRef.current.get(event.clientMessageId)
             : undefined;
@@ -1222,7 +1228,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               !confirmsWorkCreation(event, creation, replacementSourceRef.current, authority)
             ) {
               failSessionCreation(creation.clientRequestId);
-              setNotice("无法确认新会话的工作区，请重试创建。草稿仍保留。");
+              notifyLocal(setNotice, "mobile.notice.workspaceUnconfirmed");
               break;
             }
             clearTimeout(creation.timer);
@@ -1289,7 +1295,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             settleMessageAck(
               event.clientMessageId,
               waiter && waiter.connectionGeneration !== connectionGenerationRef.current
-                ? new Error("Message acknowledgement arrived on a different connection")
+                ? new Error(t("mobile.notice.ackConnectionChanged"))
                 : undefined,
             );
           }
@@ -1319,7 +1325,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           uploadWaitersRef.current.delete(event.clientId);
           clearTimeout(waiter.timer);
           if (waiter.connectionGeneration !== connectionGenerationRef.current) {
-            waiter.reject(new Error("Upload ticket arrived on a different connection"));
+            waiter.reject(new LocalInputError("mobile.notice.uploadReplyChanged"));
           } else {
             waiter.resolve(event);
           }
@@ -1335,25 +1341,55 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         }
         case "room.accepted": {
           const waiter = messageAckWaitersRef.current.get(event.clientMessageId);
+          const prepared = preparedMessagesRef.current.get(event.clientMessageId);
           if (
-            !waiter &&
-            preparedMessagesRef.current.get(event.clientMessageId)?.roomId === event.roomId
+            !prepared ||
+            prepared.roomId !== event.roomId ||
+            prepared.authority !== roomRecovery.authority ||
+            generation !== connectionGenerationRef.current
           )
+            break;
+          setWriter((previous) =>
+            previous?.roomId === event.roomId && previous.writer === "clear" ? undefined : previous,
+          );
+          if (!waiter) {
             preparedMessagesRef.current.delete(event.clientMessageId);
+            clearUncertain(event.clientMessageId);
+            prepared.late?.(event.clientMessageId, true);
+          }
           settleMessageAck(
             event.clientMessageId,
             waiter && waiter.connectionGeneration !== connectionGenerationRef.current
-              ? new Error("Message acknowledgement arrived on a different connection")
+              ? new Error(t("mobile.notice.ackConnectionChanged"))
               : undefined,
           );
           break;
         }
         case "chat.queued": {
           const waiter = messageAckWaitersRef.current.get(event.clientMessageId);
+          const prepared = preparedMessagesRef.current.get(event.clientMessageId);
+          if (event.target.kind === "room") {
+            if (
+              !prepared ||
+              prepared.roomId !== event.target.roomId ||
+              prepared.authority !== roomRecovery.authority ||
+              generation !== connectionGenerationRef.current
+            )
+              break;
+            if (!waiter) {
+              preparedMessagesRef.current.delete(event.clientMessageId);
+              clearUncertain(event.clientMessageId);
+              prepared.late?.(event.clientMessageId, true);
+            }
+          } else if (
+            prepared?.roomId ||
+            (prepared?.sessionId && prepared.sessionId !== event.target.sessionId)
+          )
+            break;
           settleMessageAck(
             event.clientMessageId,
             waiter && waiter.connectionGeneration !== connectionGenerationRef.current
-              ? new Error("Message acknowledgement arrived on a different connection")
+              ? new Error(t("mobile.notice.ackConnectionChanged"))
               : undefined,
             "queued",
           );
@@ -1363,6 +1399,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           const { type: _type, ...state } = event;
           const applied = applyTurnQueueState(turnQueuesRef.current, state);
           if (applied.states !== turnQueuesRef.current) {
+            for (const entry of state.entries) {
+              if (entry.ownDevice && entry.status !== "uncertain") clearUncertain(entry.clientMessageId);
+            }
             queuedLocalMessagesRef.current.observeOwnedEntries(
               state,
               preparedMessagesRef.current,
@@ -1375,7 +1414,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             setTurnQueues(applied.states);
           }
           if (applied.lostUnconfirmed > 0)
-            setNotice(t("mobile.queue.lostUnconfirmed", { count: applied.lostUnconfirmed }));
+            notifyLocal(setNotice, "mobile.queue.lostUnconfirmed", {
+              count: applied.lostUnconfirmed,
+            });
           break;
         }
         case "queue.error":
@@ -1474,7 +1515,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               // until a subsequent top-level start proves a fresh boundary.
               cursor.historyUnpaired = true;
               cursor.awaitingSnapshot = true;
-              setNotice(t("mobile.notice.sessionRecoveryHistoryOnly"));
+              notifyLocal(setNotice, "mobile.notice.sessionRecoveryHistoryOnly");
             }
             setLoadingKey("sessionHistory", false);
           }
@@ -1513,7 +1554,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
                 epoch: session.epoch,
               });
             } else {
-              setNotice(t("mobile.notice.sessionRecoveryIncomplete"));
+              notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
             }
             setLoadingKey("sessionHistory", false);
             break;
@@ -1528,7 +1569,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           ) {
             session.awaitingSnapshot = true;
             if (!outputClient.begin(event.sessionId))
-              setNotice(t("mobile.notice.sessionRecoveryIncomplete"));
+              notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
             setLoadingKey("sessionHistory", false);
             break;
           }
@@ -1597,7 +1638,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (!changed && !session.awaitingSnapshot && event.seq > session.appliedSeq + 1) {
             session.awaitingSnapshot = true;
             if (!outputClient.catchUp(event.sessionId) && !outputClient.begin(event.sessionId))
-              setNotice(t("mobile.notice.sessionRecoveryIncomplete"));
+              notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
             break;
           }
           if (changed) {
@@ -1624,9 +1665,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               // Every older snapshot entry is either already in history or
               // unprovable. None may be replayed into this new live turn.
               session.appliedSeq = event.seq - 1;
-              setNoticeState((notice) =>
-                notice === t("mobile.notice.sessionRecoveryHistoryOnly") ? undefined : notice,
-              );
+              clearLocalNotice("mobile.notice.sessionRecoveryHistoryOnly");
             }
           }
           if (session.awaitingSnapshot || event.seq <= session.appliedSeq) break;
@@ -1654,6 +1693,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             !boundSessionRef.current ||
             event.sessionId === boundSessionRef.current
           ) {
+            if (event.sessionId === boundSessionRef.current) setComposerSync((n) => n + 1);
+            if (changingComposer.current) break;
             permissionModeRef.current = event.mode;
             setPermissionModeState(event.mode);
           }
@@ -1688,7 +1729,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             if (ccHistorySessionRef.current && !ccBacklogLoadedRef.current) break;
             const seq = roomMessageSeq(event.msg);
             if (seq === undefined) {
-              setNotice("Room message has an invalid sequence");
+              notifyLocal(setNotice, "mobile.notice.roomInvalidSequence");
               break;
             }
             const applied = lastRoomSeqRef.current.get(event.roomId) ?? 0;
@@ -1699,7 +1740,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               if (catchup.live.size >= 10_000 && !catchup.live.has(seq)) {
                 catchup.failed = true;
                 setLoadingKey("roomHistory", false);
-                setNotice("Room catchup live buffer exceeds its limit; reconnect to recover");
+                notifyLocal(setNotice, "mobile.notice.roomCatchupFull");
                 break;
               }
               catchup.live.set(seq, event.msg);
@@ -1731,7 +1772,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           )
             break;
           try {
-            if (!event.page) throw new Error("This Host does not support complete room history");
+            if (!event.page) {
+              catchup.failed = true;
+              setLoadingKey("roomHistory", false);
+              notifyLocal(setNotice, "mobile.notice.historyUnsupported");
+              break;
+            }
             const cursor = catchup.pager.accept({ ...event.page, messages: event.messages });
             if (cursor) {
               sendRef.current?.({
@@ -1780,7 +1826,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           // The room is internal CC-session transport; surface it as a 会话 to the
           // user (no room concept in the UI).
           if (event.status === "missing") {
-            setNotice(t("mobile.notice.roomMissing"));
+            notifyLocal(setNotice, "mobile.notice.roomMissing");
             setActiveRoomId(undefined);
             setLoadingKey("roomHistory", false);
           }
@@ -1815,7 +1861,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
                   ? prev
                   : [...prev, { ...card, error: event.message }],
               );
-            else setNotice(event.message || t("mobile.notice.roomError"));
+            else notifyFailure(setNotice, event.message, "mobile.notice.roomError");
             break;
           }
           const failed = pendingCcOpenRef.current;
@@ -1827,7 +1873,40 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             // A refused take-over is shown on its own card, not as a notice.
             if (failed.takeOver) setCcTakeOver({ roomId: failed.roomId, error: event.message });
             else if (failed.revision === conversationRevisionRef.current)
-              setNotice(event.message || t("mobile.notice.ccRoomOpenFailed"));
+              notifyFailure(setNotice, event.message, "mobile.notice.ccRoomOpenFailed");
+            break;
+          }
+          if (event.clientMessageId) {
+            const id = event.clientMessageId;
+            const prepared = preparedMessagesRef.current.get(id);
+            if (
+              !event.roomId ||
+              prepared?.roomId !== event.roomId ||
+              (event.sessionId && event.sessionId !== prepared.thread) ||
+              prepared.authority !== roomRecovery.authority ||
+              generation !== connectionGenerationRef.current
+            )
+              break;
+            const uncertain = event.uncertain || event.delivery === "unknown";
+            const conflict = event.reason === "writer_occupied";
+            if (conflict && event.roomId === activeRoomIdRef.current)
+              setWriter({
+                roomId: event.roomId,
+                sessionId: prepared.thread,
+                writer: "occupied",
+                diagnostic: event.diagnostic,
+              });
+            if (!messageAckWaitersRef.current.has(id) && !uncertain) {
+              preparedMessagesRef.current.delete(id);
+              prepared.late?.(id, false);
+              if (!conflict && event.roomId === activeRoomIdRef.current) setNotice(event.message);
+            }
+            settleMessageAck(
+              id,
+              uncertain
+                ? new Error(event.message)
+                : new MessageRejectedError(event.message, conflict),
+            );
             break;
           }
           if (event.requestId && event.requestId !== roomCatchupRef.current?.requestId) break;
@@ -1838,14 +1917,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             roomCatchupRef.current!.failed = true;
             setLoadingKey("roomHistory", false);
           }
-          if (event.clientMessageId) {
-            // An uncertain admission keeps its intent id, so a retry is deduplicated.
-            settleMessageAck(
-              event.clientMessageId,
-              event.uncertain ? new Error(event.message) : new MessageRejectedError(event.message),
-            );
-          }
-          setNotice(event.message || t("mobile.notice.roomError"));
+          notifyFailure(setNotice, event.message, "mobile.notice.roomError");
           break;
         }
         case "error":
@@ -1888,7 +1960,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           break;
         case "goal.extended":
           // Surface a real failure; success is silent (the run simply continues).
-          if (!event.ok) setNotice(event.message || t("mobile.notice.goalExtendFailed"));
+          if (!event.ok) notifyFailure(setNotice, event.message, "mobile.notice.goalExtendFailed");
           break;
         case "model.current":
           // The worker confirmed the model actually applied. (No model display in
@@ -1944,12 +2016,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           // Only this browser's latest open request may change navigation.
           if (request.revision !== conversationRevisionRef.current) break;
           if (request.modelKey !== undefined && event.modelKey === undefined) {
-            setNotice("此电脑未确认 CLI 模型设置，请更新桌面端后重试。");
+            notifyLocal(setNotice, "mobile.notice.ccModelUnconfirmed");
             sendRef.current?.({ type: "room.list" });
             break;
           }
           if (event.status === "missing") {
-            setNotice(t("mobile.notice.ccRoomOpenFailed"));
+            notifyLocal(setNotice, "mobile.notice.ccRoomOpenFailed");
             break;
           }
           if (request.switching && event.roomId === activeRoomIdRef.current) {
@@ -2022,6 +2094,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       sessionReads,
       appendSessionEvents,
       clearApproval,
+      clearLocalNotice,
       clearSessionUnread,
       clearSessionCatalog,
       handleGoalConsent,
@@ -2328,7 +2401,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       connectionGeneration: generation,
       timer: setTimeout(() => {
         if (failSessionCreation(clientRequestId))
-          setNotice("重新建立空白会话超时，输入内容已保留，请重试。");
+          notifyLocal(setNotice, "mobile.notice.replaceTimeout");
       }, 30_000),
     };
     setEmptySessionReplacement({ fromSessionId: source.sessionId, status: "pending" });
@@ -2336,7 +2409,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setLoadingKey("sessionHistory", false);
     if (!sendRef.current?.(request, generation)) {
       failSessionCreation(clientRequestId);
-      setNotice("连接已变化，输入内容已保留，请重试建立会话。");
+      notifyLocal(setNotice, "mobile.notice.replaceConnectionChanged");
     } else sessionReads?.suspendSelection();
   }, [failSessionCreation, outputClient, setEmptySessionReplacement, setLoadingKey, setNotice, sessionReads, observeOriginalRegistration]);
 
@@ -2373,6 +2446,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (socket.connectionGeneration !== connectionGenerationRef.current) return;
     socketOnlineRef.current = socket.status === "online";
     if (socketOnlineRef.current) return;
+    setComposerGeneration(undefined);
     fileAttachmentsRef.current = false;
     nativeModelSelectionRef.current = false;
     setNativeModelSelection(false);
@@ -2383,7 +2457,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       pendingCcOpenRef.current = null;
       setCcModeRequest(undefined);
     }
-    if (failSessionCreation()) setNotice(t("mobile.notice.createInterrupted"));
+    if (failSessionCreation()) notifyLocal(setNotice, "mobile.notice.createInterrupted");
     sessionListRequestRef.current = undefined;
     setLoadingKey("sessions", false);
     approvalBadges.disconnect(); // offline, nothing proves what still waits
@@ -2398,7 +2472,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     // pending replay can restore authority after this connection is replaced.
     approvalsRef.current = [];
     setApprovals([]);
-    const error = new Error("Remote connection was lost");
+    const error = new LocalInputError("mobile.notice.connectionLost");
     for (const upload of uploadAbortsRef.current) upload.abort(error);
     uploadAbortsRef.current.clear();
     for (const waiter of uploadWaitersRef.current.values()) {
@@ -2450,19 +2524,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         boundSessionRef.current !== sessionId ||
         applyingHistoryRef.current
       )
-        throw new Error("Recovery selection changed");
+        throw new Error(t("mobile.notice.recoverySelectionChanged"));
       recoveryFencesRef.current.add(sessionId);
       applyingHistoryRef.current = sessionId;
       outputWriteGenerationRef.current++;
-      preparedMessagesRef.current.clear();
+      for (const [id, intent] of preparedMessagesRef.current)
+        if (!intent.roomId) preparedMessagesRef.current.delete(id);
       setOutputHistory((previous) => ({
         sessionId,
         failed: true,
         historicalGap: previous?.sessionId === sessionId ? previous.historicalGap : undefined,
       }));
-      const error = new MessageRetiredError(
-        "History recovery retired the pending submission; its draft is retained",
-      );
+      const error = new MessageRetiredError(t("mobile.historyRecovery.noReplay"));
       for (const upload of uploadAbortsRef.current) upload.abort(error);
       for (const waiter of uploadWaitersRef.current.values()) {
         clearTimeout(waiter.timer);
@@ -2491,7 +2564,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       try {
         const result = await historyRecovery.apply(sessionId, acceptance);
         if (revision !== conversationRevisionRef.current || boundSessionRef.current !== sessionId)
-          throw new Error("Recovery selection changed");
+          throw new Error(t("mobile.notice.recoverySelectionChanged"));
         if (result.status === "applied") {
           for (const [id, target] of uncertainMessageSessionsRef.current)
             if (target === sessionId) uncertainMessageSessionsRef.current.delete(id);
@@ -2512,316 +2585,165 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     [historyRecovery, outputClient, setLoadingKey],
   );
 
-  const sendChat = useCallback(
-    async (input: Parameters<RemoteApp["sendChat"]>[0]): Promise<boolean> => {
-      const reject = (reason: string): false => {
-        setNotice(reason);
-        input.onRejected?.(reason);
-        return false;
-      };
-      if (
-        (input.expectedSessionId &&
-          (boundSessionRef.current !== input.expectedSessionId || activeRoomIdRef.current)) ||
-        (input.expectedRoomId && activeRoomIdRef.current !== input.expectedRoomId)
-      ) {
-        return reject("当前会话已改变，请回到原会话后再发送。");
-      }
-      const permissionMode = input.permissionMode ?? permissionModeRef.current;
-      const text = input.text.trim();
-      if (!text && input.attachments.length === 0) return reject("请输入消息或添加附件后再发送。");
-      if (socket.status !== "online") return reject("与电脑的连接尚未就绪，请连接后再发送。");
-      if (
-        !fileAttachmentsRef.current &&
-        input.attachments.some((attachment) => attachment.kind === "file")
-      )
-        return reject(t("mobile.notice.fileAttachmentsUnsupported"));
-      const refusePendingRoomSwitch = (roomId: string | undefined): boolean => {
-        const pending = pendingCcOpenRef.current;
-        if (!roomId || !pending?.switching || pending.roomId !== roomId) return false;
-        reject("请等待此会话的模型或权限设置确认后再发送。");
-        return true;
-      };
-      if (refusePendingRoomSwitch(activeRoomIdRef.current)) return false;
-      if (
-        input.nativeConnectionId &&
-        (!nativeModelSelectionRef.current || activeRoomIdRef.current || input.modelKey)
-      ) {
-        reject("当前连接不支持这项原生模型选择，请重新连接桌面端后再试。");
-        if (input.clientMessageId) input.onUncertain?.(input.clientMessageId);
-        return false;
-      }
-      const creation = pendingCreateRef.current;
+  const probeRoom = useCallback(
+    async (roomId: string, inputId?: string) => {
+      const original = inputId ? preparedMessagesRef.current.get(inputId) : undefined;
+      const generation = connectionGenerationRef.current;
       const revision = conversationRevisionRef.current;
-      if (creation) {
-        const created = await sessionReads?.waitForCreation(creation.clientRequestId);
-        if (!created || created !== boundSessionRef.current || revision !== conversationRevisionRef.current)
-          return reject("未能确认原新会话，请重试创建。草稿仍保留。");
-      }
-      if (emptySessionReplacementRef.current && emptySessionReplacementRef.current.status !== "complete")
-        return reject("新对话尚未准备完成，请等待创建完成后再发送。");
-      unsentCreatedSessionRef.current = null;
-      replacementSourceRef.current = null;
-      const connectionGeneration = connectionGenerationRef.current;
-      const conversationRevision = conversationRevisionRef.current;
-      const outputWriteGeneration = outputWriteGenerationRef.current;
-      const roomId = activeRoomIdRef.current;
-      const sessionId =
-        (input.clientMessageId
-          ? uncertainMessageSessionsRef.current.get(input.clientMessageId)
-          : undefined) ?? boundSessionRef.current;
-      const rejectIfHistoryFenced = () => {
-        if (roomId || !sessionId || !recoveryFencesRef.current.has(sessionId)) return false;
-        input.onRejected?.("会话记录尚未恢复完成，请先恢复记录再发送。");
-        return true;
-      };
-      if (rejectIfHistoryFenced()) return false;
-      const clientMessageId =
-        input.clientMessageId ??
-        globalThis.crypto?.randomUUID?.() ??
-        `mobile-message-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const signature = JSON.stringify([
-        text,
-        roomId,
-        input.modelKey,
-        input.nativeConnectionId,
-        permissionMode,
-        input.modelTraceSource,
-      ]);
-      const prepared = preparedMessagesRef.current.get(clientMessageId);
-      if (prepared && !roomId) {
-        const original =
-          prepared.sessionId ?? uncertainMessageSessionsRef.current.get(clientMessageId);
-        if (
-          !original ||
-          sessionId !== original ||
-          (boundSessionRef.current !== undefined && boundSessionRef.current !== original)
-        ) {
-          setNotice("原发送会话尚未核对或选择已改变，请重新载入原会话核对结果。草稿仍保留。");
-          input.onUncertain?.(clientMessageId);
-          return false;
-        }
-      }
+      const room = roomsRef.current.find((r) => r.id === roomId);
       if (
-        prepared &&
-        (prepared.signature !== signature ||
-          prepared.sources.length !== input.attachments.length ||
-          prepared.sources.some(
-            (source, index) =>
-              source.clientId !== input.attachments[index]?.clientId ||
-              source.file !== input.attachments[index]?.file,
-          ))
-      ) {
-        setNotice("原发送意图已改变，请重新载入会话核对结果后再发送。草稿仍保留。");
-        input.onUncertain?.(clientMessageId);
-        return false;
-      }
-      let workScope: Awaited<ReturnType<MobileSessionReads["inputScope"]>> | undefined;
-      const uncertainInput = () => {
-        if (sessionId) uncertainMessageSessionsRef.current.set(clientMessageId, sessionId);
-        input.onUncertain?.(clientMessageId);
-        setNotice(t("mobile.composer.sendUncertain"));
-        return false;
-      };
-      const finishWorkInput = (receipt: SessionInputReceipt) => {
-        if (receipt.status !== "accepted" && receipt.status !== "rejected")
-          return uncertainInput();
-        sessionReads?.forgetInput(clientMessageId);
-        preparedMessagesRef.current.delete(clientMessageId);
-        uncertainMessageSessionsRef.current.delete(clientMessageId);
-        if (receipt.status === "rejected") {
-          input.onRetired?.();
-          return reject(receipt.message);
-        }
-        void sessionReads?.refresh();
-        return true;
-      };
-      if (sessionReads && !roomId) {
-        if (!sessionId) return reject("请先选择或新建要发送的会话。");
-        try {
-          const receipt = await sessionReads.recoverInput(sessionId, clientMessageId);
-          if (receipt) return finishWorkInput(receipt);
-          if (uncertainMessageSessionsRef.current.has(clientMessageId)) return uncertainInput();
-        } catch {
-          return uncertainInput();
-        }
-        if (conversationRevision !== conversationRevisionRef.current || connectionGeneration !== connectionGenerationRef.current)
-          return reject("发送前会话或连接已改变，请核对后再发送。");
-        try {
-          workScope = await sessionReads.inputScope(sessionId, input.expectedDraftKey);
-        } catch (error) {
-          return reject(error instanceof Error ? error.message : String(error));
-        }
-      }
-      let attachments: Awaited<ReturnType<typeof prepareMobileAttachments>>;
-      if (roomId && roomsRef.current.find((room) => room.id === roomId)?.observing) {
-        return reject(t("mobile.notice.ccRoomObserving"));
-      }
-      const upload = new AbortController();
-      uploadAbortsRef.current.add(upload);
-      if (roomId)
-        preparingRoomInputsRef.current.set(
+        !room ||
+        (inputId &&
+          (!original ||
+            original.roomId !== roomId ||
+            original.authority !== roomRecovery.authority ||
+            (original.thread && original.thread !== room.sessionId)))
+      )
+        return;
+      const sessionId = room.sessionId;
+      const current = () =>
+        socketOnlineRef.current &&
+        activeRoomIdRef.current === roomId &&
+        generation === connectionGenerationRef.current &&
+        revision === conversationRevisionRef.current &&
+        roomsRef.current.find((r) => r.id === roomId)?.sessionId === sessionId;
+      const reply = await roomRecovery.read(
+        {
           roomId,
-          (preparingRoomInputsRef.current.get(roomId) ?? 0) + 1,
-        );
-      try {
-        attachments =
-          prepared?.attachments ??
-          (await prepareMobileAttachments(input.attachments, {
-            beginUpload: (metadata) => {
-              if (workScope) sessionReads?.assertInputScope(workScope);
-              return beginMobileUpload(metadata, connectionGeneration);
-            },
-            prepareUploads: (uploads) =>
-              workScope && sessionReads?.prepareInputUploads(workScope, clientMessageId, uploads, input),
-            fetch: (url, init) => {
-              if (workScope) sessionReads?.assertInputScope(workScope);
-              return remotePlatform().fetch(url, init);
-            },
-            signal: upload.signal,
-          }));
-      } catch (error) {
-        if (outputWriteGeneration !== outputWriteGenerationRef.current) {
-          input.onRetired?.();
-          setNotice(t("mobile.historyRecovery.noReplay"));
-          return false;
-        }
-        return reject(
-          t("mobile.notice.attachmentSendFailed", {
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      } finally {
-        uploadAbortsRef.current.delete(upload);
-        if (roomId) {
-          const remaining = (preparingRoomInputsRef.current.get(roomId) ?? 1) - 1;
-          if (remaining > 0) preparingRoomInputsRef.current.set(roomId, remaining);
-          else preparingRoomInputsRef.current.delete(roomId);
-        }
-      }
-      if (refusePendingRoomSwitch(roomId)) return false;
-      if (outputWriteGeneration !== outputWriteGenerationRef.current) {
-        input.onRetired?.();
-        return false;
-      }
-      if (conversationRevision !== conversationRevisionRef.current)
-        return reject("发送前所选会话已改变，请核对当前会话后再发送。");
-      if (rejectIfHistoryFenced()) return false;
-      if (sessionReads && !roomId) {
-        if (!workScope) return reject("会话尚未获得发送授权。");
-        try {
-          const receipt = await sessionReads.submitInput(workScope, clientMessageId, {
-            text,
-            permissionMode,
-            attachments: attachments.map((attachment) => ({ ...attachment })),
-            ...(input.modelKey ? { modelKey: input.modelKey } : {}),
-            ...(input.nativeConnectionId ? { nativeConnectionId: input.nativeConnectionId } : {}),
-            ...(input.modelTraceSource ? { modelTraceSource: input.modelTraceSource } : {}),
-          });
-          return finishWorkInput(receipt);
-        } catch (error) {
-          const code =
-            error && typeof error === "object" && "code" in error ? error.code : undefined;
-          if (error instanceof MobileInputNotSent || code === -32602 || code === sessionInputConflict)
-            return reject(error instanceof Error ? error.message : String(error));
-          return uncertainInput();
-        }
-      }
-      const summaries = attachments.map(({ name, mime, size }) => ({ name, mime, size }));
-      preparedMessagesRef.current.set(clientMessageId, {
-        signature,
-        sessionId,
-        roomId,
-        sources: input.attachments.map((source) => ({ ...source })),
-        attachments,
-      });
-      const acknowledged = waitForMessageAck(
-        clientMessageId,
-        connectionGeneration,
-        conversationRevision,
+          sessionId,
+          ...(inputId &&
+            original && {
+              input: {
+                clientMessageId: inputId,
+                text: original.text,
+                attachments: original.attachments,
+              },
+            }),
+        },
+        generation,
+        (event, g) => sendRef.current?.(event, g) ?? false,
+        current,
       );
-      let queued: boolean;
-      const hostQueue = turnQueueSupportedRef.current ? ({ queue: true } as const) : {};
-      if (roomId) {
-        // NO optimistic echo for rooms: RoomManager persists the user line and
-        // broadcasts it back to every client (incl. us) as a `room.message`,
-        // which the reducer renders. Echoing locally too would double the
-        // bubble. The broadcast round-trips over loopback/LAN ~instantly.
-        queued = socket.send(
-          {
-            type: "room.send",
-            roomId,
-            text,
-            clientMessageId,
-            attachments,
-            ...hostQueue,
-          },
-          connectionGeneration,
-        );
-      } else {
-        queued = socket.send(
-          {
-            type: "chat.send",
-            permissionMode,
-            ...(input.modelKey ? { modelKey: input.modelKey } : {}),
-            ...(input.nativeConnectionId ? { nativeConnectionId: input.nativeConnectionId } : {}),
-            ...(input.modelTraceSource ? { modelTraceSource: input.modelTraceSource } : {}),
-            text,
-            sessionId,
-            clientMessageId,
-            attachments,
-            ...(sessionId ? hostQueue : {}),
-          },
-          connectionGeneration,
-        );
-      }
-      if (!queued) {
-        if (!prepared) preparedMessagesRef.current.delete(clientMessageId);
-        settleMessageAck(clientMessageId, new Error("Remote connection changed before send"));
-        await acknowledged.catch(() => undefined);
-        return reject("发送前与电脑的连接已改变，请重新连接后再发送。");
-      }
-      let admission: "queued" | undefined;
-      try {
-        admission = await acknowledged;
-      } catch (error) {
-        // Only an explicit host rejection proves the message was not admitted.
-        const retired = error instanceof MessageRetiredError;
-        if (retired) input.onRetired?.();
-        const uncertain = !retired && !(error instanceof MessageRejectedError);
-        if (!uncertain) preparedMessagesRef.current.delete(clientMessageId);
-        if (uncertain) input.onUncertain?.(clientMessageId);
-        if (!retired && !uncertain)
-          return reject(error instanceof Error ? error.message : String(error));
-        setNotice(
-          retired ? t("mobile.historyRecovery.noReplay") : t("mobile.composer.sendUncertain"),
-        );
-        return false;
-      }
-      preparedMessagesRef.current.delete(clientMessageId);
-      if (admission === "queued") {
-        // Admitted but not run: the Host lists it in queue.state. Its user line
-        // appears only when the Host actually starts it (deferred chat.accepted
-        // for sessions, the persisted room message for CLI rooms).
-        queuedLocalMessagesRef.current.remember(clientMessageId, {
-          text,
-          attachments: summaries,
-          target: roomId ? { kind: "room", roomId } : { kind: "session", sessionId: sessionId! },
-        });
-        return true;
-      }
+      if (!current()) return;
+      if (!inputId) setWriter(reply ?? { roomId, sessionId, writer: "unknown" });
       if (
-        !roomId &&
-        conversationRevision === conversationRevisionRef.current &&
-        !activeRoomIdRef.current &&
-        (sessionId === undefined || boundSessionRef.current === sessionId)
+        inputId &&
+        reply?.delivery === "accepted" &&
+        preparedMessagesRef.current.get(inputId) === original
       ) {
-        // Sessions don't echo the user turn back over the stream, so add the
-        // local bubble only after the server has accepted this exact message.
-        dispatchChat({ kind: "user", text, attachments: summaries, clientMessageId });
+        preparedMessagesRef.current.delete(inputId);
+        return "accepted" as const;
       }
-      return true;
     },
-    [beginMobileUpload, sessionReads, setNotice, settleMessageAck, socket, waitForMessageAck],
+    [roomRecovery],
+  );
+
+  const checkDelivery = useCallback<NonNullable<RemoteApp["checkDelivery"]>>(
+    async (kind, id, inputId) => {
+      try {
+        if (kind === "room") {
+          const result = (await probeRoom(id, inputId)) ?? "unknown";
+          if (result === "accepted") clearUncertain(inputId);
+          return result;
+        }
+        if (!sessionReads || activeRoomIdRef.current || boundSessionRef.current !== id)
+          return "unknown";
+        const generation = connectionGenerationRef.current;
+        const revision = conversationRevisionRef.current;
+        const authority = sessionReads.authorityKey();
+        const receipt = await sessionReads.recoverInput(id, inputId);
+        if (
+          !receipt ||
+          !authority ||
+          authority !== sessionReads.authorityKey() ||
+          generation !== connectionGenerationRef.current ||
+          revision !== conversationRevisionRef.current ||
+          activeRoomIdRef.current ||
+          boundSessionRef.current !== id ||
+          receipt.status === "unknown"
+        )
+          return "unknown";
+        sessionReads.forgetInput(inputId);
+        uncertainMessageSessionsRef.current.delete(inputId);
+        if (receipt.status === "accepted") {
+          clearUncertain(inputId);
+          void sessionReads.refresh();
+        }
+        if (receipt.status === "rejected") setNotice(receipt.message);
+        if (receipt.status === "missing") notifyLocal(setNotice, "mobile.notice.inputMissing");
+        return receipt.status;
+      } catch {
+        return "unknown";
+      }
+    },
+    [probeRoom, sessionReads, setNotice, clearUncertain],
+  );
+
+  const sendChat = useCallback<RemoteApp["sendChat"]>(
+    (input) =>
+      sendMobileInput(
+        {
+          current: () => ({
+            roomId: activeRoomIdRef.current,
+            sessionId: boundSessionRef.current,
+            generation: connectionGenerationRef.current,
+            revision: conversationRevisionRef.current,
+            outputGeneration: outputWriteGenerationRef.current,
+            rooms: roomsRef.current,
+            replacement: emptySessionReplacementRef.current,
+            roomChange: pendingCcOpenRef.current,
+            turnQueue: turnQueueSupportedRef.current,
+            creation: pendingCreateRef.current,
+            changing: changingComposer.current,
+            files: fileAttachmentsRef.current,
+            nativeModels: nativeModelSelectionRef.current,
+            mode: permissionModeRef.current,
+          }),
+          finishCreation: () => {
+            unsentCreatedSessionRef.current = null;
+            replacementSourceRef.current = null;
+          },
+          sessionPins: uncertainMessageSessionsRef.current,
+          fences: recoveryFencesRef.current,
+          preparing: preparingRoomInputsRef.current,
+          messages: preparedMessagesRef.current,
+          queuedMessages: queuedLocalMessagesRef.current,
+          uploads: uploadAbortsRef.current,
+          checkDelivery,
+          roomRecovery,
+          composerGeneration,
+          sessionReads,
+          socket,
+          setNotice,
+          dispatchChat,
+          beginMobileUpload,
+          waitForMessageAck,
+          settleMessageAck,
+        },
+        input,
+      ).finally(() => {
+        if (
+          input.goalInput &&
+          input.expectedSessionId === boundSessionRef.current &&
+          !activeRoomIdRef.current
+        ) {
+          goalControls.refresh();
+          setComposerSync((n) => n + 1);
+        }
+      }),
+    [
+      goalControls.refresh,
+      beginMobileUpload,
+      checkDelivery,
+      composerGeneration,
+      dispatchChat,
+      roomRecovery,
+      sessionReads,
+      setNotice,
+      settleMessageAck,
+      socket,
+      waitForMessageAck,
+    ],
   );
 
   const stopRun = useCallback(() => {
@@ -2847,7 +2769,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const selectSession = useCallback(
     (id: string) => {
       if (!socketOnlineRef.current) {
-        setNotice(t("mobile.connection.offlineTitle"));
+        notifyLocal(setNotice, "mobile.connection.offlineTitle");
         return false;
       }
       conversationRevisionRef.current += 1;
@@ -2937,7 +2859,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     (sessionId: string, cwd: string, mode?: PermissionMode, kind = ccCliKindRef.current) => {
       if (optionsRef.current.externalCliSessions === false) return;
       if (!socketOnlineRef.current) {
-        setNotice(t("mobile.connection.offlineTitle"));
+        notifyLocal(setNotice, "mobile.connection.offlineTitle");
         return;
       }
       beginCcConversation();
@@ -2991,7 +2913,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         models: runtimeModels,
       });
       if (!prepared.request) {
-        if (prepared.notice) setNotice(prepared.notice);
+        if (prepared.notice) notifyLocal(setNotice, prepared.notice);
         return;
       }
       const { request, event } = prepared;
@@ -3007,7 +2929,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         // No Host admission: keep the actual settings, conversation and draft.
         pendingCcOpenRef.current = null;
         setCcModeRequest(undefined);
-        setNotice(t("mobile.connection.offlineTitle"));
+        notifyLocal(setNotice, "mobile.connection.offlineTitle");
       }
     },
     [socket, setNotice, runtimeModels, hasPendingRoomInput],
@@ -3033,7 +2955,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // An unsent response never reaches the CLI, which is still waiting.
       // Keep the card so the user can retry once the connection recovers.
       if (!socket.send({ type: "ccRoom.respondApproval", roomId, requestId, decision })) {
-        setNotice(t("mobile.notice.approvalSendFailed"));
+        notifyLocal(setNotice, "mobile.notice.approvalSendFailed");
         return;
       }
       sentCcApprovalsRef.current.remember(a);
@@ -3055,7 +2977,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       const stableTarget = sessionReads ? (target === null ? { projectId: null } : target) :
         target === undefined && activeProjectIdRef.current ? { projectId: activeProjectIdRef.current } : target;
       if (sessionReads && (!stableTarget || typeof stableTarget === "string")) {
-        setNotice("请从电脑已登记的项目列表中选择工作区。");
+        notifyLocal(setNotice, "mobile.notice.chooseWorkspace");
         return false;
       }
       if (sessionReads && pendingCreateRef.current &&
@@ -3072,7 +2994,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (!socket.send(request)) {
         if ((!sessionReads && !failSessionCreation()) || (sessionReads && !pendingCreateRef.current))
           setSessionCreationFailures((value) => value + 1);
-        setNotice(t("mobile.notice.createOffline"));
+        notifyLocal(setNotice, "mobile.notice.createOffline");
         return false;
       }
       // session.create supersedes this tab's pending CLI open on the Host.
@@ -3097,7 +3019,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         conversationRevision: conversationRevisionRef.current,
         connectionGeneration: connectionGenerationRef.current,
         timer: setTimeout(() => {
-          if (failSessionCreation(clientRequestId)) setNotice("创建会话超时，请重试。");
+          if (failSessionCreation(clientRequestId))
+            notifyLocal(setNotice, "mobile.notice.createTimeout");
         }, 30_000),
       };
       sessionReads?.creating(clientRequestId);
@@ -3205,10 +3128,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         };
         const done = () => settle();
         const timer = setTimeout(
-          () => settle(new Error("一直等没有得到确认，请重试。")),
+          () => settle(new Error(t("mobile.notice.waitUnconfirmed"))),
           KEEP_WAITING_ACK_MS,
         );
-        pending.set(requestId, { resolve: done, reject: settle });
+        pending.set(requestId, { route: approvalRouteKey(a), resolve: done, reject: settle });
         // Core republishes the request without a deadline; addApproval settles it.
         const sent = socket.send({
           type: "approval.keepWaiting",
@@ -3217,7 +3140,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           ...(a.connectionId !== undefined ? { connectionId: a.connectionId } : {}),
           ...(a.generation !== undefined ? { generation: a.generation } : {}),
         });
-        if (!sent) settle(new Error("未连接到电脑，请稍后重试。"));
+        if (!sent) settle(new Error(t("mobile.notice.waitOffline")));
       });
     },
     [socket],
@@ -3290,16 +3213,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;
 
-  useEffect(() => {
-    if (socket.status !== "online") return;
-    if (requestRoomList) {
-      if (externalCliSessions) setLoadingKey("rooms", true);
-      socket.send({ type: "room.list", includePendingApprovals: true });
-    }
-    // Pull the disk project list on connect; main re-broadcasts room.projects.ok
-    // on every disk change, so a desktop add/remove/pin reaches us live too.
-    socket.send({ type: "room.projects" });
-  }, [socket.status, socket.send, activeCwd, requestRoomList, externalCliSessions, setLoadingKey]);
+  const roomBrowser = useRoomBrowser(roomBrowserModel, options.roomBrowser === true, socket.status, socket.connectionGeneration, projects);
+  // Connect-time catalog reads: one room.list (with approval snapshots) and the project list.
+  useRoomListRequest(socket, requestRoomList, externalCliSessions, activeCwd, roomBrowserModel, options.roomBrowser === true, setLoadingKey);
 
   const ccDiscoverCwd = activeProjectCwd ?? activeContextCwd ?? null;
   const loadAllCcSessions = useCallback(() => {
@@ -3327,6 +3243,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     socket.send({ type: "ccRoom.listSessions", cwd: ccDiscoverCwd, kind: ccCliKind });
   }, [socket.status, socket.send, ccDiscoverCwd, ccCliKind, discoverCliSessions, setLoadingKey]);
 
+  const selectedWork = workRead.selection;
   const turnQueueTarget = activeTurnQueueTarget(activeRoomId, activeSessionId);
   const turnQueueTargetId = turnQueueTarget ? turnQueueKey(turnQueueTarget) : "";
   const turnQueueTargetRef = useRef(turnQueueTarget);
@@ -3351,7 +3268,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         action === "queue.cancel" || action === "queue.retry"
           ? !!entryId && socket.send({ type: action, target, entryId })
           : socket.send({ type: action, target });
-      if (!sent) setNotice(t("mobile.connection.offlineTitle"));
+      if (!sent) notifyLocal(setNotice, "mobile.connection.offlineTitle");
     },
     [socket, setNotice],
   );
@@ -3366,10 +3283,69 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const resumeTurnQueue = useCallback(() => controlTurnQueue("queue.resume"), [controlTurnQueue]);
   const clearTurnQueue = useCallback(() => controlTurnQueue("queue.clear"), [controlTurnQueue]);
   const turnQueue = turnQueueTarget ? turnQueues[turnQueueTargetId] : undefined;
+  const composer = useComposerCatalog({
+    generation:
+      socket.status === "online" &&
+      !socket.accountAccessRequired &&
+      composerGeneration === socket.connectionGeneration
+        ? composerGeneration
+        : undefined,
+    target: !sessionReads
+      ? undefined
+      : activeRoomId
+        ? activeRoom?.sessionId && !activeRoom.observing
+          ? { kind: activeRoom.kind, id: activeRoomId, sessionId: activeRoom.sessionId }
+          : undefined
+        : activeSessionId &&
+            selectedWork?.sessionId === activeSessionId &&
+            selectedWork.phase === "v2" &&
+            !selectedWork.coverage
+          ? { kind: "work", id: activeSessionId }
+          : undefined,
+    selection: JSON.stringify([
+      conversationRevisionRef.current,
+      activeRoom?.cwd ?? selectedWork?.cwd,
+    ]),
+    state: JSON.stringify([
+      composerSync,
+      chat.goalId,
+      chat.goalRevision,
+      selectedWork?.output?.turns.at(-1)?.turnId,
+      activeRoom?.permissionMode ?? permissionMode,
+      activeRoom?.modelKey,
+      activeRoom?.open,
+      !!turnQueue?.entries.length,
+      approvals.length,
+      chat.run,
+      selectedWork?.output?.state.status.kind,
+    ]),
+    send: socket.send,
+    receive: receiveComposer,
+    pending: changingComposer,
+    notice: setNotice,
+    commit: (target, mode) => {
+      if (target.kind === "work") {
+        if (boundSessionRef.current !== target.id || activeRoomIdRef.current) return;
+        permissionModeRef.current = mode;
+        setPermissionModeState(mode);
+      } else if (activeRoomIdRef.current === target.id) {
+        setRooms((prev) =>
+          prev.map((room) =>
+            room.id === target.id &&
+            room.kind === target.kind &&
+            room.sessionId === target.sessionId
+              ? { ...room, permissionMode: mode }
+              : room,
+          ),
+        );
+      }
+    },
+  });
   const currentCcCatalog =
     ccCatalog?.cwd === ccDiscoverCwd && ccCatalog?.kind === ccCliKind ? ccCatalog : undefined;
 
   return {
+    ...composer,
     turnQueueSupported,
     turnQueue: turnQueueSupported ? turnQueue : undefined,
     cancelQueuedTurn,
@@ -3390,7 +3366,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ...(sessionReads && {
       workSessionRead: {
         ...workRead,
+        hostId: sessionReads.hostId,
         readItem: sessionReads.readItem,
+        readFile: sessionReads.readFile,
         restart: sessionReads.restart,
         loadEarlier: sessionReads.loadEarlier,
         showLatest: sessionReads.showLatest,
@@ -3456,6 +3434,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     logout: socket.logout,
     reconnectNow: socket.reconnectNow,
     sendChat,
+    checkDelivery,
+    roomDraftAuthority,
+    roomWriter:
+      writer && writer.roomId === activeRoom?.id && writer.sessionId === activeRoom.sessionId
+        ? writer
+        : undefined,
+    checkRoomWriter:
+      activeRoom && roomRecovery.enabled(socket.connectionGeneration)
+        ? async () => {
+            await probeRoom(activeRoom.id);
+          }
+        : undefined,
     stopRun,
     selectSession,
     newSession,
@@ -3495,6 +3485,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     ccRoomModelSelection,
     ccModeRequest,
     respondCcApproval,
-    terminal, roomItemDetails,
+    terminal, roomItemDetails, roomBrowser,
   };
 }

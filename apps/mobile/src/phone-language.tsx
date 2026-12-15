@@ -62,8 +62,9 @@ export function PhoneLanguageProvider({ children }: { children: React.ReactNode 
 
   useEffect(() => {
     setRuntimeUILanguage(language);
-    return () => setRuntimeUILanguage(undefined);
   }, [language]);
+  // A language change must not briefly publish the device fallback to the shared client.
+  useEffect(() => () => setRuntimeUILanguage(undefined), []);
 
   const choose = useCallback((next: Preference) => {
     chosen.current = true;
@@ -115,6 +116,7 @@ export function PhoneLanguageSetting() {
             key={option}
             accessibilityRole="radio"
             accessibilityState={{ checked: preference === option }}
+            aria-checked={preference === option}
             style={[styles.row, styles.option]}
             onPress={() => {
               choose(option);

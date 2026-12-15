@@ -16,9 +16,14 @@ export function listedWorkSessions(
     id: row.sessionId,
     title: row.title,
     cwd: workProjects.get(row.projectId)?.path ?? "",
-    updatedAt: row.createdAt,
+    ...(row.activity && {
+      projectId: row.projectId,
+      activity: row.activity,
+      lastActivityAt: row.activity.updatedAt,
+    }),
+    updatedAt: row.activity?.updatedAt ?? row.createdAt,
     createdAt: row.createdAt,
-    origin: "desktop",
+    origin: row.activity?.origin ?? "desktop",
   }));
   return [...v2, ...legacySessions.filter(({ id }) => !registered.has(id))].sort(
     (a, b) => b.updatedAt - a.updatedAt,

@@ -144,6 +144,16 @@ visible session in the same workspace and profile, with the additional
 wake. A plugin-triggered run may record additional text. Use
 `revoke-injection` to remove this grant.
 
+Declare Desktop capabilities in `hostCapabilities`. Each requires a separate
+grant for the reviewed installation. Use the plugin detail page or
+`/plugin native grant-<name> <install-key>` and `revoke-<name>`.
+
+| Name | API | What to expect |
+| ---- | --- | -------------- |
+| `notifications` | `ctx.host.use("notifications").send({ title, body })` | Desktop identifies the plugin in the notice. If native delivery fails, Desktop can show the notice in the app. |
+| `external` | `ctx.host.use("external").openUrl({ url })` and `.revealPath({ path })` | The session reviews the HTTPS URL or workspace path. Desktop checks the selected file or directory again before revealing it. |
+| `automations` | `ctx.host.use("automations").list()` and `.create({ name, schedule, prompt })` | The Host derives scope from the session. Creation requires explicit approval of the schedule and defaults to read-only access. Both methods return summaries without the prompt. |
+
 Declare `panels` and use `/plugin native grant-panels <install-key>` to enable
 `ctx.host.use("panels").list()` and `.open(panelId)`. The list returns the stable
 IDs available to the active desktop session. To list or invoke an installed
@@ -228,12 +238,14 @@ restarted automatically after a crash. Processes the plugin started itself are
 stopped together with its process. Processes left behind by a worker that was
 killed are stopped when the next worker starts.
 
-Approving, revoking, updating and switching plugins off all end in a settings
-reload. An update, or a local edit applied by restarting the plugin, takes over
-in place when it declares the same things; one that changes what the plugin
-declares, and a plugin approved after the worker started, load when the worker
-starts again. Until then the version this worker loaded keeps serving, and the
-plugin detail page says why. A plugin switched off for a project
+On refresh, an approved plugin with only code changes can take over in place.
+New approvals and changed declarations publish a new composition. New sessions
+use it immediately and busy sessions switch at a turn boundary. Revocation
+blocks further calls even for sessions still using an older composition.
+Workers started with `CODE_SHELL_NATIVE_PLUGIN_GENERATIONS=0` keep the startup
+declarations until the worker restarts. This setting still honors revocations.
+
+A plugin switched off for a project
 (`disabledPlugins`, project capability overrides) receives no calls from that
 project's sessions; sub-agents follow the session that spawned them.
 
@@ -245,7 +257,6 @@ Desktop asks only a worker that is already running.
 
 - Restricting a plugin's file, network or process access.
 - Allow rules in presets; plugins can only ask or deny.
-- Loading a new plugin, or new declarations, without restarting the worker.
 
 ## Code map
 

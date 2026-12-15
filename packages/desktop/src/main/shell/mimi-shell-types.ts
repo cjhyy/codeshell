@@ -57,6 +57,7 @@ export type NativeMimiHost = Pick<
   | "mimiDispatch"
   | "mimiAttention"
   | "mimiProjection"
+  | "projectRegistryListeners"
   | "mimiRecordListeners"
   | "mimiChatListeners"
   | "mimiRules"

@@ -142,6 +142,36 @@ describe("AgentServer workspace bridge", () => {
     );
     expect(state.switchedRoot).toBe("/repo/.worktrees/feature");
     expect(response.result.text).toBe("switched:/repo/.worktrees/feature");
+
+    // A task may finish after the initiating turn. The bridge can only
+    // request fresh authority for its own Session, never a caller's path.
+    for (const projectTrusted of [true, false]) {
+      const start = t.sent.length;
+      const lookup = state.workspaceBridge!.resolve!();
+      const check = await waitFor(
+        () =>
+          t.sent
+            .slice(start)
+            .find((m) => m.params?.request?.args?.action === "resolve_session_run"),
+        "missing workspace read",
+      );
+      expect(check.params.request.args).toEqual({
+        action: "resolve_session_run",
+        target: "sess-workspace",
+      });
+      t.deliver({
+        jsonrpc: "2.0",
+        id: projectTrusted ? 3 : 4,
+        method: Methods.Approve,
+        params: {
+          sessionId: "sess-workspace",
+          requestId: check.params.requestId,
+          decision: { approved: true, answer: JSON.stringify({ cwd: "/repo", projectTrusted }) },
+        },
+      });
+      if (projectTrusted) expect(await lookup).toMatchObject({ cwd: "/repo", projectTrusted });
+      else await expect(lookup).rejects.toThrow("not trusted");
+    }
   });
 
   test.each(["null", "42", "true", '"hello"', "[]"])(

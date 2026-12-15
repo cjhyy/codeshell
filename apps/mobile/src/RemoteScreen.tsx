@@ -1,3 +1,6 @@
+import { useQuickChat } from "./QuickChatSheet";
+import { SessionSearch } from "./SessionSearch";
+import { SessionListRow } from "./SessionListRow";
 import { WorkSessionTranscript } from "./WorkSessionTranscript";
 import { HistoryRecovery } from "./HistoryRecovery";
 import { historyPaging, LatestMessageButton } from "./HistoryPaging";
@@ -7,20 +10,26 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { CurrentComputer } from "./direct-computer-list";
 import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   AppState,
   BackHandler,
   FlatList,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   RefreshControl,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,15 +42,22 @@ import { useWhenOnline } from "./create-when-online";
 import { CliCreateForm } from "./CliSessionBrowser";
 import { cliCreateProblem, cliKindNames } from "./cli-room-create";
 import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
-import { SessionDrawer, type DrawerOptions } from "./SessionDrawer";
+import { SessionDrawer } from "./SessionDrawer";
+import { DEFAULT_DRAWER_SOURCE, drawerSource, type DrawerSource } from "./paired-display";
 import { EdgeBack } from "./EdgeBack";
 import { MimiSettings } from "./MimiSettings";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { MimiAvatar } from "./MimiAvatar";
 import { MimiWorkspace } from "./MimiWorkspace";
-import { workbenchApi } from "./workbench-api";
+import { useWorkbenchActivity } from "./WorkbenchActivity";
+import { workbenchApi, type WorkbenchApi } from "./workbench-api";
+import { useHostConfiguration } from "./host-configuration";
+import { DisplayStore, displayOwner } from "./display-state";
+import { DirectoryStatus, ReadStatus } from "./ReadStatus";
+import { useDisplayPreference } from "./use-display-preference";
+import { forgetPairedDisplay, usePairedDisplay } from "./use-paired-display";
 import { PanelsTool } from "./PanelsTool";
-import { NativeTerminal } from "./NativeTerminal";
+import { NativeTerminal, terminalInProject } from "./NativeTerminal";
 import { ChatImageScope } from "./ChatImage";
 import {
   ChatItemView,
@@ -76,13 +92,13 @@ import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 import { useMimiChatPushes } from "./useMimiChat";
 
-const STATUS_LABEL: Record<RemoteApp["status"], string> = {
-  connecting: "连接中…",
-  authenticating: "验证中…",
-  unpaired: "未配对",
-  online: "已连接",
-  offline: "已断开，正在重连…",
-};
+const STATUS_LABEL = {
+  connecting: "connecting",
+  authenticating: "authenticating",
+  unpaired: "unpaired",
+  online: "connected",
+  offline: "reconnecting",
+} as const;
 
 function modelChoice(choice: string, label: string): PhoneModelChoice | undefined {
   if (!choice) return undefined;
@@ -125,26 +141,37 @@ export function RemoteScreen({
   const [tab, setTab] = useState<WorkbenchTab>("chat");
   const { t } = usePhoneLanguage();
   const [requestedSheet, setSheet] = useState<Sheet | null>(null);
-  const [drawer, setDrawer] = useState<DrawerOptions>({
-    mode: "time",
-    provider: "all",
-    external: false,
-  });
+  const [mode, chooseMode] = useDisplayPreference("grouping");
+  // useRemoteApp needs the drawer source before this render can name its identity, so
+  // the source comes from the identity confirmed by the previous commit (set below).
+  // Any change of identity passes through a render where it is not authorized, which
+  // resets this to undefined first: a new computer never sees another one's choices.
+  const [pairedOwner, setPairedOwner] = useState<string>();
+  const paired = usePairedDisplay(pairedOwner);
+  // Without a verified identity the drawer keeps its choice for this connection only,
+  // in memory, exactly as before: nothing is written and a new identity starts over.
+  const [transient, setTransient] = useState<DrawerSource & { owner?: string }>(
+    DEFAULT_DRAWER_SOURCE,
+  );
   const [roomRoute, setRoomRoute] = useState<{ drawer: boolean; retry?: CcCliKind } | null>(null);
   const [createProjectPath, setCreateProjectPath] = useState<string | null>();
-  const [createMode, setCreateMode] = useState<RemoteApp["permissionMode"] | "desktop">("desktop");
+  const [choosingLocation, setChoosingLocation] = useState(false);
   const createFromDrawer = useRef(false);
   const creatingCli =
     requestedSheet === "codex" || requestedSheet === "claude-code" ? requestedSheet : null;
-  const drawerCli = requestedSheet === "sessions" && drawer.external;
+  const drawerCli =
+    requestedSheet === "sessions" && (pairedOwner ? paired.source.external : transient.external);
   const mimiPushes = useMimiChatPushes();
   const app = useRemoteApp({
     sessionCatalog: "all",
     externalGoalConsent: true,
     workSessionV2: true,
+    roomBrowser: true,
     externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,
     discoverExternalCliSessions: false,
-    externalRoomApprovals: tab === "mimi" || !!roomRoute,
+    // The existing room catalog carries pending IDs even with CLI history hidden.
+    // A reconnect may be the phone's first evidence of an approval.
+    externalRoomApprovals: true,
     onNotification: mimiPushes.onNotification,
   });
   const relay = !!(target.relay || target.accountRelay);
@@ -161,7 +188,7 @@ export function RemoteScreen({
     project?: MobileProjectMeta | null;
   }>();
   const chatList = useRef<FlatList<TranscriptRow>>(null);
-  const recentTranscripts = useRef(new RecentTranscripts<TranscriptRow>()).current;
+
   const drafts = useRef(new Map<string, MobileMessageDraft>());
   useEffect(() => {
     const attached = drafts.current;
@@ -182,16 +209,8 @@ export function RemoteScreen({
     setTab(next);
   };
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
-  const [mimiAppearance, setMimiAppearance] = useState<string>();
   const [showMimiActivity, setShowMimiActivity] = useState(false);
   const [mimiSettings, setMimiSettings] = useState(false);
-  // A Mimi notification opens her conversation; others just resume the connection.
-  useNotificationOpen(app.reauthenticate ?? app.reconnectNow, (kind) => {
-    if (kind !== "mimiReply" && kind !== "mimiFailed") return;
-    setMimiSettings(false);
-    setPlace("computer");
-    selectTab("mimi");
-  });
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   // Where tasks run. Switching only changes the visible surface: the computer
   // workbench stays mounted, so its session, scroll position and draft survive.
@@ -205,8 +224,49 @@ export function RemoteScreen({
   const pendingModel = useRef<{ choice: string; label: string; text: string }>(undefined);
 
   const { origin } = target;
-  const api = useMemo(() => workbenchApi(origin), [origin]);
   const environmentId = target.relay?.environmentId ?? app.hostIdentity?.environmentId;
+  const authority = app.workSessionRead?.draftAuthority;
+  const owner = displayOwner(
+    origin,
+    target.accountRelay ? "account" : relay ? "relay" : "direct",
+    environmentId,
+    authority,
+  );
+  const authorized =
+    app.status === "online" &&
+    !app.accountAccessRequired &&
+    app.workSessionRead?.status !== "denied" &&
+    app.workSessionRead?.status !== "upgrade";
+  // Replace the whole read scope on disconnect, even if the origin stays the same.
+  const api = useMemo(
+    () => workbenchApi(origin, new DisplayStore(authorized ? owner : undefined)),
+    [origin, owner, authorized],
+  );
+  useEffect(() => () => api.display.clear(), [api]);
+  const shownOwner = authorized ? owner : undefined;
+  useLayoutEffect(() => setPairedOwner(shownOwner), [shownOwner]);
+  // Choices and the avatar belong to the identity confirmed for this exact render.
+  const display = pairedOwner && pairedOwner === shownOwner ? paired : undefined;
+  // Reads that can change the avatar start only once this connection's identity (or its
+  // absence) is bound; otherwise their answer would reach the settings row but not the
+  // avatar or disk.
+  const identityReady = pairedOwner === shownOwner;
+  // null holds the avatar's place while this identity's character is still unknown; a
+  // connection without a verified identity remembers nothing and shows the default.
+  const avatar = display
+    ? display.appearanceReady
+      ? display.appearance
+      : null
+    : authorized && !owner
+      ? undefined
+      : null;
+  useEffect(() => {
+    if (!shownOwner) return;
+    // Revoked or refused by this computer: forget what it was shown.
+    return api.onAccessLost((status) => {
+      if (status === 403 || status === 410) void forgetPairedDisplay(shownOwner);
+    });
+  }, [api, shownOwner]);
   const deviceName = target.relay?.name ?? app.hostIdentity?.name ?? new URL(origin).host;
   useEffect(() => {
     onConnectionChange({
@@ -269,21 +329,34 @@ export function RemoteScreen({
   const mimiVisible = place === "computer" && tab === "mimi" && !sheet && !mimiSettings;
   const view = selection ? "chat" : page.kind;
   const replacement = app.emptySessionReplacement;
-  const moveTo = selection?.id && !app.activeRoomId && replacement?.status === "complete" &&
-    replacement.fromSessionId === selection.id && replacement.toSessionId === app.activeSessionId
-    ? replacement.toSessionId : undefined;
-  const creationFailed = selection?.pendingDraft && !selection.id &&
+  const moveTo =
+    selection?.id &&
+    !app.activeRoomId &&
+    replacement?.status === "complete" &&
+    replacement.fromSessionId === selection.id &&
+    replacement.toSessionId === app.activeSessionId
+      ? replacement.toSessionId
+      : undefined;
+  const creationFailed =
+    selection?.pendingDraft &&
+    !selection.id &&
     (app.sessionCreationFailures ?? 0) !== selection.creationFailures;
   const sessionId = moveTo ?? selection?.id ?? (!creationFailed ? app.activeSessionId : undefined);
   const read = app.workSessionRead;
   const sessionRead = read?.selection?.sessionId === sessionId ? read?.selection : undefined;
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
-  const draftKey = draftTarget?.key ??
-    (sessionRead?.phase === "legacy" ? JSON.stringify(["read-only", read?.draftAuthority, sessionId]) : undefined);
-  const sourceDraft = moveTo && selection?.draftKey ? drafts.current.get(selection.draftKey) : undefined;
-  const pendingDraft = selection?.pendingAuthority === read?.draftAuthority ? selection?.pendingDraft : undefined;
+  const draftKey =
+    draftTarget?.key ??
+    (sessionRead?.phase === "legacy"
+      ? JSON.stringify(["read-only", read?.draftAuthority, sessionId])
+      : undefined);
+  const sourceDraft =
+    moveTo && selection?.draftKey ? drafts.current.get(selection.draftKey) : undefined;
+  const pendingDraft =
+    selection?.pendingAuthority === read?.draftAuthority ? selection?.pendingDraft : undefined;
   const draft = draftKey
-    ? drafts.current.get(draftKey) ?? (sourceDraft?.canMoveToReplacement ? sourceDraft : pendingDraft)
+    ? (drafts.current.get(draftKey) ??
+      (sourceDraft?.canMoveToReplacement ? sourceDraft : pendingDraft))
     : pendingDraft;
 
   useLayoutEffect(() => {
@@ -296,7 +369,12 @@ export function RemoteScreen({
       if (!draftKey) return;
       if (selection.draftKey) moveUnusedWorkDraft(drafts.current, selection.draftKey, draftKey);
       if (!drafts.current.has(draftKey)) drafts.current.set(draftKey, new MobileMessageDraft());
-      setSelection({ ...selection, id: moveTo, draftKey, viewKey: selection.viewKey ?? selection.id });
+      setSelection({
+        ...selection,
+        id: moveTo,
+        draftKey,
+        viewKey: selection.viewKey ?? selection.id,
+      });
       return;
     }
     const confirmed = selection.id ?? (!creationFailed ? app.activeSessionId : undefined);
@@ -308,19 +386,53 @@ export function RemoteScreen({
     if (selection.pendingKey && drafts.current.get(draftKey) === selection.pendingDraft)
       drafts.current.delete(selection.pendingKey);
     if (selection.id !== confirmed || selection.draftKey !== draftKey)
-      setSelection({ ...selection, id: confirmed, draftKey, pendingDraft: undefined, pendingKey: undefined });
-  }, [selection, app.activeSessionId, creationFailed, moveTo, draftKey, pendingDraft, refreshDraft]);
+      setSelection({
+        ...selection,
+        id: confirmed,
+        draftKey,
+        pendingDraft: undefined,
+        pendingKey: undefined,
+      });
+  }, [
+    selection,
+    app.activeSessionId,
+    creationFailed,
+    moveTo,
+    draftKey,
+    pendingDraft,
+    refreshDraft,
+  ]);
 
-  const selectedModel = draft?.model
-    ? (draft.model.kind === "native" ? NATIVE_PREFIX : "") + draft.model.id
-    : "";
-  const selectedTitle = app.sessions.find((s) =>
-    s.id === selection?.id && (!draftTarget?.cwd || s.cwd === draftTarget.cwd),
-  )?.title ?? (draftTarget && sessionRead?.phase !== "v2" ? "原会话草稿" : app.chat.title);
+  const recentTranscripts = useMemo(() => new RecentTranscripts<TranscriptRow>(), [authority]);
+  const previousAuthority = useRef(authority);
+  useLayoutEffect(() => {
+    const previous = previousAuthority.current;
+    previousAuthority.current = authority;
+    if (!previous || authority === previous) return;
+    // A new pairing may reuse both session and project ids. A normal reconnect
+    // preserves draftAuthority and must leave pending input and selection alone.
+    pendingModel.current = undefined;
+    setSelection(undefined);
+    setPage({ kind: "home" });
+    setSheet((current) => (current === "sessions" ? null : current));
+    setTransient(DEFAULT_DRAWER_SOURCE);
+    setLastSession(null);
+    setSettingsTarget(null);
+    setShowMimiActivity(false);
+  }, [authority]);
+  const selectedModel =
+    draft?.model && draft.model.kind !== "turn"
+      ? (draft.model.kind === "native" ? NATIVE_PREFIX : "") + draft.model.id
+      : "";
+  const selectedTitle =
+    app.sessions.find(
+      (s) => s.id === selection?.id && (!draftTarget?.cwd || s.cwd === draftTarget.cwd),
+    )?.title ??
+    (draftTarget && sessionRead?.phase !== "v2" ? t("originalSessionDraft") : app.chat.title);
   useEffect(() => {
     if (selection?.id && selection.id === app.activeSessionId && app.status === "online") {
       lastOpenRevision.current += 1;
-      const remembered = { id: selection.id, title: selectedTitle || "未命名会话" };
+      const remembered = { id: selection.id, title: selectedTitle || t("untitledSession") };
       remotePlatform().storage()?.setItem("cs.lastSession", selection.id);
       setLastSession(remembered);
       if (sessionKey)
@@ -359,7 +471,6 @@ export function RemoteScreen({
       setTab(previous);
     } else if (page.kind === "project") {
       setPage({ kind: "projects" });
-      app.refreshSessions([]);
     } else setPage({ kind: "home" });
     return true;
   }, [
@@ -372,7 +483,6 @@ export function RemoteScreen({
     selection,
     page.kind,
     app.cancelPendingCreation,
-    app.refreshSessions,
     app.subagents,
   ]);
 
@@ -382,6 +492,7 @@ export function RemoteScreen({
   }, [back]);
 
   const openSession = (id?: string, target?: MobileProjectMeta | null) => {
+    if (id && read?.status === "error") return;
     if (!id && target === undefined) {
       setSheet("create");
       return;
@@ -404,11 +515,11 @@ export function RemoteScreen({
       setSettingsTarget(null);
       setPlace("computer");
       setTab("chat");
-      const pendingKey = !id ?
-        JSON.stringify(["pending-work", read?.draftAuthority, target?.id ?? target?.path ?? null]) :
-        undefined;
+      const pendingKey = !id
+        ? JSON.stringify(["pending-work", read?.draftAuthority, target?.id ?? target?.path ?? null])
+        : undefined;
       const pendingDraft = pendingKey
-        ? drafts.current.get(pendingKey) ?? new MobileMessageDraft()
+        ? (drafts.current.get(pendingKey) ?? new MobileMessageDraft())
         : undefined;
       if (pendingKey && pendingDraft) drafts.current.set(pendingKey, pendingDraft);
       if (pendingDraft && pendingModel.current) {
@@ -417,8 +528,14 @@ export function RemoteScreen({
         pendingDraft.edit(carried.text);
         pendingDraft.model = modelChoice(carried.choice, carried.label);
       }
-      setSelection({ id, creationFailures: app.sessionCreationFailures ?? 0, pendingDraft, pendingKey,
-        pendingAuthority: read?.draftAuthority, project: target });
+      setSelection({
+        id,
+        creationFailures: app.sessionCreationFailures ?? 0,
+        pendingDraft,
+        pendingKey,
+        pendingAuthority: read?.draftAuthority,
+        project: target,
+      });
     }
   };
   const whenOnline = useWhenOnline(app.status);
@@ -429,7 +546,6 @@ export function RemoteScreen({
     setSelection(undefined);
     setSheet(null);
     setSettingsTarget(null);
-    app.refreshSessions([]);
     setPlace("computer");
     setTab("chat");
     setPage({ kind: "project" });
@@ -437,28 +553,51 @@ export function RemoteScreen({
   const openProject = (item: MobileProjectMeta) => {
     if (app.status !== "online") return;
     setSettingsTarget({ kind: "project", cwd: item.path });
-    app.refreshSessions([item.path, ...(item.roots ?? []).map((root) => root.path)]);
     setPlace("computer");
     setTab("chat");
     setPage({ kind: "project", key: item.id ?? item.path });
   };
 
+  // The shared client loads both catalogs on auth, and polls V2 independently.
+  // Mobile requests the all-project catalog. A navigation change is not a new query.
+  const lastRead = useRef(0);
+  const reading = useRef(false);
+  const wasOnline = useRef(false);
+  useLayoutEffect(() => {
+    reading.current = app.loading.sessions;
+    if (app.loading.sessions || !wasOnline.current) lastRead.current = Date.now();
+    wasOnline.current = app.status === "online";
+  }, [app.loading.sessions, app.status]);
+  const refreshIfDue = useCallback(() => {
+    if (
+      reading.current ||
+      Date.now() - lastRead.current < 15000 ||
+      app.status !== "online" ||
+      AppState.currentState === "background" ||
+      AppState.currentState === "inactive"
+    )
+      return;
+    lastRead.current = Date.now();
+    app.refreshSessions([]);
+  }, [app.refreshSessions, app.status]);
   useEffect(() => {
-    if (app.status === "online" && view !== "home") app.refreshSessions();
-    // Mirrors the web client: pull the catalog whenever the socket comes online.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [app.status]);
-
-  useEffect(() => {
-    if (view !== "home" || tab !== "chat" || sheet || app.status !== "online") return;
-    const refresh = () => {
-      if (AppState.currentState !== "background" && AppState.currentState !== "inactive")
-        app.refreshSessions([]);
+    if (
+      place !== "computer" ||
+      tab !== "chat" ||
+      app.status !== "online" ||
+      (sheet ? sheet !== "sessions" : view === "chat")
+    )
+      return;
+    refreshIfDue();
+    const listener = AppState.addEventListener("change", (state) => {
+      if (state === "active") refreshIfDue();
+    });
+    const timer = view === "home" && !sheet ? setInterval(refreshIfDue, 15000) : undefined;
+    return () => {
+      listener.remove();
+      clearInterval(timer);
     };
-    refresh();
-    const timer = setInterval(refresh, 15000);
-    return () => clearInterval(timer);
-  }, [view, tab, sheet, app.status, app.refreshSessions]);
+  }, [place, tab, view, sheet, app.status, refreshIfDue]);
   const leaving = useRef(false);
   const [endingRelay, setEndingRelay] = useState(false);
   const [disconnectError, setDisconnectError] = useState("");
@@ -468,10 +607,14 @@ export function RemoteScreen({
     if (relay) setEndingRelay(true);
     try {
       if (app.mobilePush?.enabled && !(await app.mobilePush.update(null))) {
-        setDisconnectError("关闭后台通知失败，请重连后再断开。");
+        setDisconnectError(t("pushDisconnectFailed"));
         return;
       }
-      if ((await app.logout()) !== false) onDisconnect();
+      const ended = owner;
+      if ((await app.logout()) !== false) {
+        if (ended) void forgetPairedDisplay(ended);
+        onDisconnect();
+      }
     } finally {
       leaving.current = false;
       setEndingRelay(false);
@@ -484,27 +627,37 @@ export function RemoteScreen({
     });
   };
   const picker = sheet === "sessions";
-  const currentProject = selection && draftTarget
-    ? app.projects.find((p) => p.id === draftTarget.projectId)
-    : selection
-    ? projectForCwd(
-        app.sessions.find((s) => s.id === sessionId)?.cwd ?? app.activeCwd,
-        app.projects,
-      ) ?? selection.project ?? undefined
-    : project;
-  const currentCwd = selection && draftTarget ? draftTarget.cwd :
-    currentProject?.path ?? app.activeCwd ?? undefined;
+  const currentProject =
+    selection?.pendingDraft && !draftTarget
+      ? (selection.project ?? undefined)
+      : selection && draftTarget
+        ? app.projects.find((p) => p.id === draftTarget.projectId)
+        : selection
+          ? (projectForCwd(
+              app.sessions.find((s) => s.id === sessionId)?.cwd ?? app.activeCwd,
+              app.projects,
+            ) ??
+            selection.project ??
+            undefined)
+          : project;
+  const currentCwd =
+    selection && draftTarget
+      ? draftTarget.cwd
+      : (currentProject?.path ?? app.activeCwd ?? undefined);
   const targetScope: SettingsTarget =
     settingsTarget ?? (currentCwd ? { kind: "project", cwd: currentCwd } : { kind: "global" });
-  const panelCwd = selection && draftTarget ? draftTarget.cwd : selection
-    ? (app.activeCwd ?? app.sessions.find((s) => s.id === selection.id)?.cwd ?? undefined)
-    : currentProject?.path;
+  const panelCwd =
+    selection && draftTarget
+      ? draftTarget.cwd
+      : selection
+        ? (app.activeCwd ?? app.sessions.find((s) => s.id === selection.id)?.cwd ?? undefined)
+        : currentProject?.path;
   const openPicker = () => {
-    app.refreshSessions([]);
     setSheet("sessions");
   };
   const chooseSessionKind = (scope?: MobileProjectMeta | null) => {
     createFromDrawer.current = picker;
+    setChoosingLocation(false);
     setCreateProjectPath(scope === null ? null : (scope?.path ?? currentProject?.path));
     setSheet("choose-kind");
   };
@@ -518,8 +671,9 @@ export function RemoteScreen({
       openSession(undefined, scope);
       return;
     }
-    setCreateMode("desktop");
-    setCreateProjectPath(scope === null ? null : (scope?.path ?? currentProject?.path));
+    // The project selected in the sheet may have disappeared during a refresh.
+    // Leave it unselected instead of substituting the previous conversation's cwd.
+    setCreateProjectPath(scope === null ? null : scope?.path);
     setSheet(kind);
   };
   const selectedCreateProject = app.projects.find((p) => p.path === createProjectPath);
@@ -530,8 +684,32 @@ export function RemoteScreen({
         projectPath: selectedCreateProject?.path,
       })
     : undefined;
+  const returnFromCli = useRef<{ owner: string; id: string }>(undefined);
+  useLayoutEffect(() => {
+    if (!picker || returnFromCli.current?.owner !== shownOwner) returnFromCli.current = undefined;
+  }, [picker, shownOwner]);
   const closeSheet = () => {
     whenOnline.cancel();
+    const resume = returnFromCli.current;
+    returnFromCli.current = undefined;
+    // Opening an interactive CLI transcript deselects the work reader. If the
+    // user dismisses its drawer back to the still-bound chat, resume that read.
+    // A read-only room and quick chat never suspend it.
+    if (
+      picker &&
+      resume &&
+      resume.owner === shownOwner &&
+      selection?.id === resume.id &&
+      !app.accessRequired &&
+      !app.activeRoomId &&
+      !app.ccModeRequest &&
+      !app.loading.sessionHistory &&
+      resume.id === app.activeSessionId &&
+      !read?.selection &&
+      !read?.status &&
+      app.sessions.filter((s) => s.id === resume.id).length === 1
+    )
+      app.selectSession(resume.id);
     if (
       (creatingCli || sheet === "create" || sheet === "choose-kind") &&
       createFromDrawer.current
@@ -539,8 +717,6 @@ export function RemoteScreen({
       setSheet("sessions");
       return;
     }
-    if (picker && project)
-      app.refreshSessions([project.path, ...(project.roots ?? []).map((root) => root.path)]);
     setSheet(null);
   };
   const leaveChat = () => {
@@ -562,36 +738,77 @@ export function RemoteScreen({
     setSheet(roomRoute.retry ?? (roomRoute.drawer ? "sessions" : null));
   }, [roomRoute, roomId, app.ccModeRequest, app.ccRoomCreating]);
   const closeRoom = () => {
+    if (roomRoute?.drawer && shownOwner && selection?.id && selection.id === app.activeSessionId)
+      returnFromCli.current = { owner: shownOwner, id: selection.id };
     app.leaveRoom();
     if (roomRoute) {
       setRoomRoute(null);
       setSheet(roomRoute.drawer ? "sessions" : null);
     }
   };
-  const roomDraft = roomId ? drafts.current.get("room:" + roomId) : undefined;
+  const roomKey = roomId
+    ? JSON.stringify(["room", app.roomDraftAuthority, roomId, app.activeRoom?.sessionId])
+    : undefined;
+  const roomDraft = roomKey ? drafts.current.get(roomKey) : undefined;
   useEffect(() => {
-    if (roomId && !drafts.current.has("room:" + roomId)) {
-      drafts.current.set("room:" + roomId, new MobileMessageDraft());
+    if (roomKey && !drafts.current.has(roomKey)) {
+      drafts.current.set(roomKey, new MobileMessageDraft());
       refreshDraft();
     }
-  }, [roomId]);
+  }, [roomKey]);
 
+  const quick = useQuickChat(
+    api,
+    owner,
+    deviceName,
+    app.status === "online",
+    app.status === "unpaired" ||
+      !!app.accessRequired ||
+      !!app.accountAccessRequired ||
+      read?.status === "denied" ||
+      read?.status === "upgrade",
+  );
+  const activity = useWorkbenchActivity({
+    app,
+    api,
+    owner,
+    deviceName,
+    visible: place === "computer" && (picker || (!sheet && tab === "chat" && view === "home")),
+    promptAllowed: !quick.panel && place === "computer" && !sheet && !mimiSettings && !roomRoute,
+    onSession: (id) => {
+      if (id === panelSessionId) setSheet(null);
+      else openSession(id);
+    },
+  });
+  const showingRoom = !!((roomRoute || tab === "mimi") && roomId && roomDraft);
+  // Generic reminders wait for confirmation on this computer.
+  useNotificationOpen(app.reauthenticate ?? app.reconnectNow, activity.reminder, (kind) => {
+    if (kind !== "mimiReply" && kind !== "mimiFailed") return;
+    activity.dismiss();
+    setMimiSettings(false);
+    setPlace("computer");
+    selectTab("mimi");
+  });
   if (place === "computer" && relay && (app.accountAccessRequired || app.status === "unpaired")) {
     return (
       <View style={[ui.screen, styles.center]}>
-        <Text style={ui.title}>请重新验证这台电脑</Text>
+        <Text style={ui.title}>{t("verifyThisComputerAgain")}</Text>
         <Text style={[ui.muted, styles.centerText]}>
-          {endingRelay ? "正在结束授权…" : app.logoutError || deviceName + " 的授权已结束。"}
+          {endingRelay
+            ? t("endingAccess")
+            : app.logoutError || deviceName + " " + t("accessHasEnded")}
         </Text>
         <Pressable
           style={ui.button}
           disabled={endingRelay}
           onPress={app.logoutError ? logout : () => onSwitchHost()}
         >
-          <Text style={ui.buttonText}>{app.logoutError ? "重试退出" : "返回我的电脑"}</Text>
+          <Text style={ui.buttonText}>
+            {app.logoutError ? t("retrySignOut") : t("backToMyComputers")}
+          </Text>
         </Pressable>
         <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={chooseComputer}>
-          <Text style={ui.ghostText}>切换工作区</Text>
+          <Text style={ui.ghostText}>{t("switchWorkspace")}</Text>
         </Pressable>
       </View>
     );
@@ -599,25 +816,27 @@ export function RemoteScreen({
   if (place === "computer" && app.status === "unpaired") {
     return (
       <View style={[ui.screen, styles.center, { paddingTop: insets.top }]}>
-        <Text style={ui.title}>这台手机还没有和电脑配对</Text>
-        <Text style={[ui.muted, styles.centerText]}>
-          配对码只能用一次，10
-          分钟内有效。如果这台手机曾被撤销，请先在电脑「手机遥控」的设备列表中删除对应的已撤销设备，再生成新的二维码扫码配对。
-        </Text>
+        <Text style={ui.title}>{t("pairNeeded")}</Text>
+        <Text style={[ui.muted, styles.centerText]}>{t("pairInstructions")}</Text>
         <Pressable style={ui.button} onPress={() => onDisconnect()}>
-          <Text style={ui.buttonText}>重新扫码</Text>
+          <Text style={ui.buttonText}>{t("scanAgain")}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={chooseComputer}>
-          <Text style={ui.ghostText}>切换工作区</Text>
+          <Text style={ui.ghostText}>{t("switchWorkspace")}</Text>
         </Pressable>
       </View>
     );
   }
 
   return (
-    <View style={[ui.screen, { paddingTop: insets.top }]}>
+    <View
+      style={[
+        ui.screen,
+        { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
+      ]}
+    >
       <View
-        aria-hidden={!!sheet || undefined}
+        aria-hidden={!!sheet || !!activity.panel || !!quick.panel || undefined}
         style={{ flex: 1, width: "100%", maxWidth: 1100, alignSelf: "center" }}
       >
         {disconnectError ? (
@@ -633,18 +852,27 @@ export function RemoteScreen({
               tab === "mimi"
                 ? "Mimi"
                 : tab === "settings"
-                  ? "设置"
+                  ? t("settingsTab")
                   : view === "chat"
-                    ? selectedTitle || "新会话"
+                    ? selectedTitle || t("freshSession")
                     : view === "project"
-                      ? project?.name || "无项目"
+                      ? project?.name || t("noProject")
                       : view === "projects"
-                        ? "项目"
-                        : "会话"
+                        ? t("project")
+                        : t("sessionsTab")
             }
             place={place}
             onSwitch={chooseComputer}
             onPicker={openPicker}
+            quick={
+              place === "computer" && tab === "chat" && view === "chat"
+                ? quick.launch(
+                    panelCwd,
+                    true,
+                    read?.status === "error" || (!!selection?.id && !sessionRead),
+                  )
+                : null
+            }
             onDot={place === "computer" && panelSessionId ? () => openDotPage("dot") : undefined}
           />
         )}
@@ -676,16 +904,19 @@ export function RemoteScreen({
           )}
           {app.notice ? <WorkbenchNotice text={app.notice} /> : null}
           {app.workSessionRead?.status === "upgrade" ? (
-            <WorkbenchNotice text="会话读协议不匹配，请升级手机和电脑到配套版本。" />
+            <WorkbenchNotice text={t("incompatibleVersions")} />
           ) : app.workSessionRead?.status === "denied" ? (
-            <WorkbenchNotice text="工作会话授权已结束，请核对电脑与设备身份。" />
+            <WorkbenchNotice text={t("workAccessEnded")} />
           ) : null}
           <ConnectWaitNotice state={whenOnline.state} />
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
             <MimiWorkspace
+              key={owner}
+              onOpen={openSession}
               onPicker={openPicker}
-              appearance={mimiAppearance}
-              setAppearance={setMimiAppearance}
+              appearance={avatar}
+              identityReady={identityReady}
+              beginAppearanceRead={paired.beginAppearanceRead}
               showNotices={showMimiActivity}
               setShowNotices={setShowMimiActivity}
               onSettings={() => setMimiSettings(true)}
@@ -696,11 +927,14 @@ export function RemoteScreen({
             />
           </View>
           {tab === "chat" && view === "chat" && (
-            <View style={[ui.row, { paddingLeft: 16, gap: 8 }]}>
+            <View style={[ui.row, { paddingLeft: 16, gap: 6, minHeight: 40 }]}>
+              <Feather name="folder" size={15} color={colors.muted} />
               <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
                 {currentProject
-                  ? "项目 · " + (currentProject.name || currentProject.path)
-                  : draftTarget?.projectId ? "原项目" : "无项目"}
+                  ? t("project") + " · " + (currentProject.name || currentProject.path)
+                  : draftTarget?.projectId
+                    ? t("originalProject")
+                    : t("noProject")}
               </Text>
               {view === "chat" &&
                 app.status === "online" &&
@@ -711,10 +945,10 @@ export function RemoteScreen({
                 !app.subagents.view && (
                   <Pressable
                     accessibilityRole="button"
-                    hitSlop={8}
+                    style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 6 }}
                     onPress={() => app.subagents?.open(sessionId)}
                   >
-                    <Text style={ui.muted}>子代理</Text>
+                    <Text style={ui.muted}>{t("subagent")}</Text>
                   </Pressable>
                 )}
               {view === "chat" &&
@@ -723,7 +957,7 @@ export function RemoteScreen({
                 app.subagents?.view?.kind !== "session" && (
                   <Pressable
                     accessibilityRole="button"
-                    style={[ui.row, { paddingHorizontal: 16, paddingVertical: 8, gap: 6 }]}
+                    style={[ui.row, { paddingHorizontal: 12, minHeight: 44, gap: 6 }]}
                     disabled={
                       app.status !== "online" ||
                       app.loading.sessionHistory ||
@@ -735,15 +969,18 @@ export function RemoteScreen({
                     }}
                   >
                     <Feather name="refresh-cw" size={13} color={colors.muted} />
-                    <Text style={ui.muted}>加载最新内容</Text>
+                    <Text style={ui.muted}>{t("loadLatest")}</Text>
                   </Pressable>
                 )}
             </View>
           )}
           {tab === "mimi" ? null : tab === "chat" && view === "home" ? (
             <HostHome
+              quick={quick.launch()}
+              activity={activity.entries}
               app={app}
               lastSession={lastSession}
+              onPicker={openPicker}
               onCreate={chooseSessionKind}
               onOpenSession={openSession}
               onOpenProject={openProject}
@@ -753,7 +990,11 @@ export function RemoteScreen({
             <SettingsPanel
               onAccountChange={onAccountChange}
               onMimiSettings={() => setMimiSettings(true)}
-              key={targetScope.kind === "global" ? "global" : "project-" + (targetScope.cwd ?? "")}
+              key={JSON.stringify([
+                owner,
+                targetScope.kind,
+                targetScope.kind === "project" ? targetScope.cwd : null,
+              ])}
               target={targetScope}
               onTarget={setSettingsTarget}
               projectCwd={currentCwd}
@@ -805,6 +1046,7 @@ export function RemoteScreen({
           ) : sessionId && sessionId === app.activeSessionId && draft && draftKey ? (
             <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
               <ChatView
+                api={api}
                 list={chatList}
                 recent={recentTranscripts}
                 key={selection?.viewKey ?? selection?.id ?? sessionId}
@@ -823,6 +1065,7 @@ export function RemoteScreen({
                   openSession(undefined, currentProject ?? null);
                 }}
                 onSettings={() => setSheet("chat-settings")}
+                onCreate={() => openSession(undefined, currentProject ?? null)}
                 onGoal={() => setSheet({ page: "goal", sessionId })}
                 onPlugins={() => {
                   setSettingsTarget(
@@ -836,8 +1079,11 @@ export function RemoteScreen({
           ) : draft && selection?.pendingDraft ? (
             <KeyboardAvoidingBox style={{ flex: 1, justifyContent: "flex-end" }}>
               {creationFailed && (
-                <Row title="重新创建会话" disabled={app.status !== "online"}
-                  onPress={() => openSession(undefined, selection.project)} />
+                <Row
+                  title={t("recreateSession")}
+                  disabled={app.status !== "online"}
+                  onPress={() => openSession(undefined, selection.project)}
+                />
               )}
               <PhoneComposer
                 draft={draft}
@@ -853,14 +1099,19 @@ export function RemoteScreen({
           ) : selection?.id && read ? (
             <WorkSessionTranscript read={read} selection={sessionRead} />
           ) : (
-            <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.muted} />
+            <ActivityIndicator accessibilityLabel={t("openingSession")} color={colors.muted} />
           )}
           {tab === "chat" && view !== "home" && !sheet && <EdgeBack onBack={back} />}
         </View>
       </View>
-      {(roomRoute || tab === "mimi") && roomId && roomDraft && (
+      {showingRoom && roomId && roomDraft && (
         <Modal visible onRequestClose={closeRoom} animationType="slide">
-          <View style={[ui.screen, { paddingTop: insets.top }]}>
+          <View
+            style={[
+              ui.screen,
+              { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right },
+            ]}
+          >
             <View style={styles.roomHeader}>
               <Pressable
                 accessibilityRole="button"
@@ -880,11 +1131,18 @@ export function RemoteScreen({
                     .join(" · ")}
                 </Text>
               </View>
+              {quick.launch(app.activeRoom?.cwd, true, !app.activeRoom)}
             </View>
             {app.notice && <WorkbenchNotice text={app.notice} />}
-            <ChatImageScope api={api} cwd={app.activeRoom?.cwd} id={roomId}>
+            <ChatImageScope
+              api={api}
+              cwd={app.activeRoom?.cwd}
+              id={roomId}
+              roomHost={app.status === "online" ? app.workSessionRead?.hostId : undefined}
+              roomThread={app.activeRoom?.sessionId ?? ""}
+            >
               <PhoneConversation
-                key={roomId}
+                key={roomKey}
                 app={app}
                 sessionId={roomId}
                 roomId={roomId}
@@ -895,20 +1153,21 @@ export function RemoteScreen({
               />
             </ChatImageScope>
             <EdgeBack onBack={closeRoom} />
+            {quick.panel}
           </View>
         </Modal>
       )}
       {/* The tab bar would sit between the composer and the keyboard; drop it while typing. */}
       {!keyboardVisible && (
         <View
-          aria-hidden={!!sheet || undefined}
+          aria-hidden={!!sheet || !!activity.panel || !!quick.panel || undefined}
           style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}
         >
           {(
             [
-              { kind: "chat", label: "会话", icon: "message-square" },
+              { kind: "chat", label: t("sessionsTab"), icon: "message-square" },
               { kind: "mimi", label: "Mimi", icon: "aperture" },
-              { kind: "settings", label: "设置", icon: "settings" },
+              { kind: "settings", label: t("settingsTab"), icon: "settings" },
             ] as const
           ).map((item) => (
             <Pressable
@@ -935,7 +1194,7 @@ export function RemoteScreen({
                 ]}
               >
                 {item.kind === "mimi" ? (
-                  <MimiAvatar appearance={mimiAppearance} size={24} />
+                  <MimiAvatar appearance={avatar} size={24} />
                 ) : (
                   <Feather
                     name={item.icon}
@@ -959,34 +1218,40 @@ export function RemoteScreen({
           ))}
         </View>
       )}
-      {sheet && (
+      {(sheet || activity.panel) && (
         <WorkbenchSheet
+          closeLabel={t("closePanel")}
+          backLabel={t("backDot")}
           title={
             creatingCli
               ? t("newProviderSession", { name: cliKindNames[creatingCli] })
               : sheet === "choose-kind"
-                ? "新建会话"
+                ? t("createSession")
                 : sheet === "create"
                   ? t("newProviderSession", { name: "CodeShell" })
                   : sheet === "goal"
                     ? t("currentGoal")
                     : sheet === "chat-settings"
-                      ? "对话设置"
+                      ? t("chatSettings")
                       : picker
-                        ? "会话与项目"
+                        ? t("sessionsProjects")
                         : sheet === "dot"
                           ? "Dot"
                           : sheet === "panels"
-                            ? "面板"
-                            : "终端"
+                            ? t("panels")
+                            : t("terminal")
           }
           subtitle={[
             deviceName,
             dotSheet
-              ? selectedTitle || "未命名会话"
-              : sheet === "choose-kind"
-                ? selectedCreateProject?.name
-                : creatingCli || sheet === "create"
+              ? selectedTitle || t("untitledSession")
+              : sheet === "choose-kind" || creatingCli
+                ? selectedCreateProject?.name ||
+                  selectedCreateProject?.path ||
+                  (sheet === "choose-kind" && createProjectPath === null
+                    ? t("noProject")
+                    : undefined)
+                : sheet === "create"
                   ? undefined
                   : currentProject?.name,
           ]
@@ -995,17 +1260,95 @@ export function RemoteScreen({
           side={picker ? "left" : sheet === "dot" || sheet === "chat-settings" ? "right" : "full"}
           onClose={closeSheet}
           onBack={sheet === "panels" || sheet === "terminal" ? () => openDotPage("dot") : undefined}
+          action={
+            activity.roomsOpen
+              ? quick.launch(
+                  activity.room?.cwd,
+                  true,
+                  !!app.roomBrowser?.detail && (!activity.room || !!app.roomBrowser?.list.stale),
+                )
+              : null
+          }
+          {...activity.panel}
         >
           {sheet === "choose-kind" ? (
-            <View style={{ padding: 16 }}>
+            <ScrollView contentContainerStyle={{ padding: 18, gap: 20 }}>
+              <View>
+                <Text style={ui.muted}>{t("runOn")}</Text>
+                <Pressable
+                  style={styles.location}
+                  accessibilityLabel={t("switchComputer") + deviceName}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setSheet(null);
+                    chooseComputer();
+                  }}
+                >
+                  <Feather name="monitor" size={19} color={colors.accent} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={ui.text}>{deviceName}</Text>
+                    <Text style={ui.muted}>
+                      {app.status === "online"
+                        ? t("runOnThisComputer")
+                        : t(STATUS_LABEL[app.status])}
+                    </Text>
+                  </View>
+                  <Feather name="repeat" size={17} color={colors.muted} />
+                </Pressable>
+                <Pressable
+                  style={styles.location}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("chooseProjectForNewSession")}
+                  accessibilityState={{ expanded: choosingLocation }}
+                  onPress={() => setChoosingLocation(!choosingLocation)}
+                >
+                  <Feather name="folder" size={19} color={colors.accent} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={ui.text}>
+                      {selectedCreateProject?.name ||
+                        selectedCreateProject?.path ||
+                        (createProjectPath === null ? t("noProject") : t("chooseProject"))}
+                    </Text>
+                    {selectedCreateProject && (
+                      <Text style={ui.muted}>{selectedCreateProject.path}</Text>
+                    )}
+                  </View>
+                  <Feather
+                    name={choosingLocation ? "chevron-up" : "chevron-down"}
+                    size={18}
+                    color={colors.muted}
+                  />
+                </Pressable>
+                {choosingLocation &&
+                  [null, ...app.projects].map((item) => (
+                    <Pressable
+                      key={item?.path ?? "none"}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: createProjectPath === (item?.path ?? null) }}
+                      onPress={() => {
+                        setCreateProjectPath(item?.path ?? null);
+                        setChoosingLocation(false);
+                      }}
+                      style={styles.location}
+                    >
+                      <Text style={[ui.text, { flex: 1 }]}>
+                        {item ? [item.name, item.path].filter(Boolean).join(" · ") : t("noProject")}
+                      </Text>
+                      {createProjectPath === (item?.path ?? null) && (
+                        <Feather name="check" size={18} color={colors.accent} />
+                      )}
+                    </Pressable>
+                  ))}
+              </View>
               <NewSessionActions
+                nativeUnavailable={read?.status === "upgrade" || read?.status === "denied"}
                 disabled={app.status === "unpaired"}
                 onCreate={(kind) =>
                   startCreation(kind, createProjectPath === null ? null : selectedCreateProject)
                 }
               />
               <ConnectWaitNotice state={whenOnline.state} />
-            </View>
+            </ScrollView>
           ) : creatingCli ? (
             <ScrollView
               contentContainerStyle={{ padding: 16, gap: 12 }}
@@ -1040,8 +1383,6 @@ export function RemoteScreen({
               {app.notice && <WorkbenchNotice text={app.notice} />}
               <CliCreateForm
                 kind={creatingCli}
-                mode={createMode}
-                setMode={setCreateMode}
                 createProblem={createProblem}
                 opening={!!app.ccRoomCreating}
                 creating={!!app.ccRoomCreating}
@@ -1055,11 +1396,9 @@ export function RemoteScreen({
                   )
                     return;
                   setRoomRoute({ drawer: createFromDrawer.current, retry: creatingCli });
-                  app.createCcRoom(
-                    selectedCreateProject.path,
-                    creatingCli,
-                    createMode === "desktop" ? undefined : createMode,
-                  );
+                  // An omitted mode can start a trusted Claude directory in bypass.
+                  // Until the Host advertises choices, request only the restricted mode.
+                  app.createCcRoom(selectedCreateProject.path, creatingCli, "default");
                   setSheet(null);
                 }}
               />
@@ -1079,10 +1418,12 @@ export function RemoteScreen({
             <ChatSettings
               app={app}
               api={api}
-              cwd={currentProject?.path}
+              cwd={sessionRead?.phase === "v2" ? sessionRead.cwd : undefined}
               sessionId={sessionId}
               model={selectedModel}
-              draftLocked={!!draft?.sending || !!draft?.deliveryUncertain}
+              draftLocked={
+                sessionRead?.phase !== "v2" || !!draft?.sending || !!draft?.deliveryUncertain
+              }
               onModel={(choice, label) => {
                 if (!sessionId) return;
                 // The Desktop switches this same Session between native and CLI models.
@@ -1094,39 +1435,65 @@ export function RemoteScreen({
             <>
               {app.notice && <WorkbenchNotice text={app.notice} />}
               <ConnectWaitNotice state={whenOnline.state} />
-              <SessionDrawer
-                app={app}
-                api={api}
-                options={drawer}
-                onChange={setDrawer}
-                current={panelSessionId}
-                onCreate={chooseSessionKind}
-                onOpen={(id) => {
-                  app.subagents?.close();
-                  setPage({ kind: "sessions" });
-                  openSession(id);
-                }}
-                onExternal={(row) => {
-                  if (app.status !== "online" || app.ccModeRequest) return;
-                  setRoomRoute({ drawer: true });
-                  setSheet(null);
-                  // No mode: the Host keeps the room's, else the CLI's own last one.
-                  app.openCcSession(
-                    row.sessionId,
-                    row.cwd,
-                    undefined,
-                    row.source === "codex" ? "codex" : "claude-code",
-                  );
-                }}
-              />
+              {mode ? (
+                <SessionDrawer
+                  activity={activity.entries}
+                  key={owner}
+                  app={app}
+                  api={api}
+                  options={{
+                    ...(display?.source ??
+                      (transient.owner === owner ? transient : DEFAULT_DRAWER_SOURCE)),
+                    mode,
+                  }}
+                  onChange={({ mode: next, provider, external }) => {
+                    if (next !== mode) chooseMode(next);
+                    if (display) paired.chooseSource({ provider, external });
+                    else {
+                      const source = drawerSource({ provider, external });
+                      if (source) setTransient({ ...source, owner });
+                    }
+                    if (!external) {
+                      api.display.forget("external:claude");
+                      api.display.forget("external:codex");
+                    }
+                  }}
+                  current={panelSessionId}
+                  onCreate={chooseSessionKind}
+                  onOpen={(id) => {
+                    app.subagents?.close();
+                    setPage({ kind: "sessions" });
+                    openSession(id);
+                  }}
+                  onExternal={(row) => {
+                    if (app.status !== "online" || app.ccModeRequest) return;
+                    setRoomRoute({ drawer: true });
+                    setSheet(null);
+                    // No mode: the Host keeps the room's, else the CLI's own last one.
+                    app.openCcSession(
+                      row.sessionId,
+                      row.cwd,
+                      undefined,
+                      row.source === "codex" ? "codex" : "claude-code",
+                    );
+                  }}
+                />
+              ) : (
+                <ReadStatus text={t("loadingDisplayPreferences")} busy />
+              )}
             </>
           ) : sheet === "terminal" ? (
-            <NativeTerminal
-              key={panelSessionId}
-              channel={app.terminal}
-              online={app.status === "online"}
-              project={currentProject}
-            />
+            draftTarget?.projectId && !currentProject ? (
+              <ReadStatus text={t("terminalProjectUnavailable")} />
+            ) : (
+              <NativeTerminal
+                key={JSON.stringify([panelSessionId, currentProject?.id, currentProject?.path])}
+                channel={app.terminal}
+                online={app.status === "online"}
+                project={currentProject}
+                projects={app.projects}
+              />
+            )
           ) : sheet === "panels" ? (
             <PanelsTool
               online={app.status === "online"}
@@ -1151,7 +1518,7 @@ export function RemoteScreen({
                     (a) => !a.asynchronous && (!a.sessionId || a.sessionId === panelSessionId),
                   )
                 )
-                  throw new Error("请先处理当前会话中的任务、审批或草稿，再发送面板任务。");
+                  throw new Error(t("panelTaskBlocked"));
                 const accepted = await app.sendChat({
                   text: request.prompt,
                   attachments: [],
@@ -1161,39 +1528,51 @@ export function RemoteScreen({
                   ...modelRoute(selectedModel),
                   permissionMode: app.permissionMode,
                 });
-                if (!accepted) throw new Error("未确认送达，请先在当前会话查看发送结果。");
+                if (!accepted) throw new Error(t("deliveryPendingHint"));
               }}
             />
-          ) : (
+          ) : sheet === "dot" ? (
             <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
               <PhonePanelBrowser origin={origin} workspace={panelCwd} />
               <Row
                 icon="layers"
-                title="面板"
-                detail="在当前会话中打开面板"
+                title={t("panels")}
+                detail={t("openSessionPanel")}
                 onPress={() => openDotPage("panels")}
               />
               <Row
                 icon="terminal"
-                title="终端"
+                title={t("terminal")}
                 detail={
                   terminals
                     ? terminals.enabled
-                      ? (currentProject
-                          ? terminals.terminals.filter((t) =>
-                              projectForCwd(t.cwd, [currentProject]),
-                            ).length
-                          : terminals.terminals.length) + " 个运行中的终端"
-                      : "电脑尚未开启远程终端"
-                    : "查看桌面终端共享状态"
+                      ? t("terminalCount", {
+                          count: terminals.terminals.filter((item) =>
+                            terminalInProject(item.cwd, currentProject, app.projects),
+                          ).length,
+                        })
+                      : t("terminalOff")
+                    : t("terminalSharing")
                 }
                 onPress={() => openDotPage("terminal")}
               />
             </ScrollView>
-          )}
+          ) : null}
+          {activity.roomsOpen && quick.panel}
         </WorkbenchSheet>
       )}
-      {mimiSettings && <MimiSettings api={api} app={app} onClose={() => setMimiSettings(false)} />}
+      {!showingRoom && !activity.roomsOpen && quick.panel}
+      {mimiSettings && (
+        <MimiSettings
+          key={owner}
+          api={api}
+          app={app}
+          identityReady={identityReady}
+          beginAppearanceRead={paired.beginAppearanceRead}
+          beginAppearanceWrite={paired.beginAppearanceWrite}
+          onClose={() => setMimiSettings(false)}
+        />
+      )}
       {place === "computer" &&
         !sheet &&
         !mimiSettings &&
@@ -1222,6 +1601,7 @@ function Header({
   onSwitch,
   onPicker,
   onDot,
+  quick,
 }: {
   app: RemoteApp;
   deviceName: string;
@@ -1230,7 +1610,9 @@ function Header({
   onSwitch: () => void;
   onPicker: () => void;
   onDot?: () => void;
+  quick?: React.ReactNode;
 }) {
+  const { t } = usePhoneLanguage();
   const online = app.status === "online";
   return (
     <View style={styles.header}>
@@ -1238,7 +1620,7 @@ function Header({
         {place === "computer" ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="会话与项目"
+            accessibilityLabel={t("sessionsProjects")}
             onPress={onPicker}
             style={styles.headerIcon}
           >
@@ -1251,30 +1633,34 @@ function Header({
           <Pressable
             disabled={app.status !== "offline"}
             onPress={app.reconnectNow}
-            accessibilityLabel={title + "，" + deviceName + "，" + STATUS_LABEL[app.status]}
+            accessibilityLabel={title + "，" + deviceName + "，" + t(STATUS_LABEL[app.status])}
             style={styles.headerCaption}
           >
             <Text style={styles.headerTitle} numberOfLines={1}>
               {title}
             </Text>
-            <Text style={ui.muted} numberOfLines={1}>
-              {online ? deviceName : STATUS_LABEL[app.status]}
-            </Text>
+            <View style={[ui.row, { maxWidth: "100%" }]}>
+              <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
+              <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={1}>
+                {online ? deviceName : t(STATUS_LABEL[app.status])}
+              </Text>
+            </View>
           </Pressable>
         ) : (
           <View style={styles.headerCaption}>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              云端工作区
+              {t("cloudWorkspace")}
             </Text>
             <Text style={ui.muted} numberOfLines={1}>
-              账号
+              {t("account")}
             </Text>
           </View>
         )}
+        {quick}
         {onDot ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="打开 Dot"
+            accessibilityLabel={t("openDot")}
             style={styles.headerIcon}
             onPress={onDot}
           >
@@ -1283,7 +1669,7 @@ function Header({
         ) : null}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="切换工作区"
+          accessibilityLabel={t("switchWorkspace")}
           onPress={onSwitch}
           style={styles.headerIcon}
         >
@@ -1305,80 +1691,77 @@ function SessionList({
   scoped: boolean;
   onOpen: (id: string) => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
-  const sessions = (
-    scoped
-      ? app.sessions.filter((s) => projectForCwd(s.cwd, app.projects) === project)
-      : app.sessions
-  ).filter(
-    (s) =>
-      !needle ||
-      (s.title || "").toLowerCase().includes(needle) ||
-      (projectForCwd(s.cwd, app.projects)?.name || "无项目").toLowerCase().includes(needle) ||
-      s.cwd?.toLowerCase().includes(needle),
+  const [pulling, setPulling] = useState(false);
+  useEffect(() => {
+    if (!app.loading.sessions) setPulling(false);
+  }, [app.loading.sessions]);
+  const stale = app.workSessionRead?.status === "error";
+  const sessions = useMemo(
+    () =>
+      (scoped
+        ? app.sessions.filter((s) => projectForCwd(s.cwd, app.projects) === project)
+        : app.sessions
+      ).filter(
+        (s) =>
+          !needle ||
+          (s.title || "").toLowerCase().includes(needle) ||
+          (projectForCwd(s.cwd, app.projects)?.name || t("noProject"))
+            .toLowerCase()
+            .includes(needle) ||
+          s.cwd?.toLowerCase().includes(needle),
+      ),
+    [scoped, app.sessions, app.projects, project, needle, t],
   );
   const renderItem = useCallback(
     ({ item }: { item: MobileSessionMeta }) => {
       const unread = app.unreadSessionIds.has(item.id);
       return (
-        <Pressable
-          style={({ pressed }) => [
-            styles.sessionRow,
-            pressed && { backgroundColor: colors.panelAlt },
-          ]}
-          disabled={app.status !== "online"}
+        <SessionListRow
+          title={item.title || t("untitledSession")}
+          detailed
+          preview={
+            item.preview?.trim() ||
+            [projectForCwd(item.cwd, app.projects)?.name || t("noProject"), item.model]
+              .filter(Boolean)
+              .join(" · ")
+          }
+          time={formatSessionActivity(item.lastActivityAt, item.createdAt, t)}
+          source="codeshell"
+          unread={unread}
+          awaitingApproval={item.awaitingApproval}
+          disabled={app.status !== "online" || stale}
           onPress={() => onOpen(item.id)}
-        >
-          <View style={ui.row}>
-            {unread ? <View style={[styles.dot, { backgroundColor: colors.accent }]} /> : null}
-            <Text style={[ui.text, { flex: 1, fontWeight: "500" }]} numberOfLines={2}>
-              {item.title || "未命名会话"}
-            </Text>
-            {item.awaitingApproval ? <Text style={styles.badge}>待审批</Text> : null}
-          </View>
-          <View style={[ui.row, { marginTop: 2 }]}>
-            <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
-              {projectForCwd(item.cwd, app.projects)?.name || "无项目"}
-              {item.model ? ` · ${item.model}` : ""}
-            </Text>
-            <Text style={ui.muted}>
-              {formatSessionActivity(item.lastActivityAt, item.createdAt)}
-            </Text>
-          </View>
-        </Pressable>
+        />
       );
     },
-    [app.projects, app.unreadSessionIds, app.status, onOpen],
+    [app.projects, app.unreadSessionIds, app.status, onOpen, stale, t],
   );
 
   return (
     <View style={{ flex: 1 }}>
-      {!scoped && <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>历史</Text>}
+      {!scoped && (
+        <Text style={[styles.sectionTitle, { margin: 16, marginBottom: 0 }]}>{t("history")}</Text>
+      )}
       <View style={styles.listTools}>
-        <View style={styles.search}>
-          <Feather name="search" size={15} color={colors.muted} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="搜索会话或项目"
-            placeholderTextColor={colors.muted}
-            style={styles.searchInput}
-            autoCorrect={false}
-            autoCapitalize="none"
-            clearButtonMode="while-editing"
-            accessibilityLabel="搜索会话"
-          />
-        </View>
+        <SessionSearch value={query} onChange={setQuery} />
       </View>
+      <DirectoryStatus app={app} />
       <FlatList
         data={sessions}
         keyExtractor={(s) => s.id}
         renderItem={renderItem}
         refreshControl={
           <RefreshControl
-            refreshing={app.loading.sessions}
-            onRefresh={() => app.refreshSessions()}
+            refreshing={pulling && app.loading.sessions}
+            onRefresh={() => {
+              if (app.status === "online" && !app.loading.sessions) {
+                setPulling(true);
+                app.refreshSessions();
+              }
+            }}
             tintColor={colors.muted}
           />
         }
@@ -1391,20 +1774,25 @@ function SessionList({
               onPress={() => app.loadMoreSessions?.()}
               style={ui.ghostButton}
             >
-              <Text style={ui.ghostText}>加载更多会话</Text>
+              <Text style={ui.ghostText}>{t("loadMoreSessions")}</Text>
             </Pressable>
           ) : undefined
         }
         ListEmptyComponent={
-          <Text style={[ui.muted, styles.centerText]}>
-            {app.status === "online"
-              ? app.loading.sessions
-                ? "正在读取会话…"
-                : needle
-                  ? "没有匹配的会话"
-                  : "还没有会话"
-              : "连接后显示电脑上的会话"}
-          </Text>
+          stale ? undefined : (
+            <ReadStatus
+              busy={app.loading.sessions}
+              text={
+                app.status === "online"
+                  ? app.loading.sessions
+                    ? t("loadingSessions")
+                    : needle
+                      ? t("noMatchingSessions")
+                      : t("noSessions")
+                  : t("sessionsAfterConnect")
+              }
+            />
+          )
         }
       />
     </View>
@@ -1412,6 +1800,7 @@ function SessionList({
 }
 
 function ChatView({
+  api,
   list,
   recent,
   app,
@@ -1422,10 +1811,12 @@ function ChatView({
   bottomInset,
   onNewNativeSession,
   onSettings,
+  onCreate,
   onPlugins,
   onGoal,
 }: {
   app: RemoteApp;
+  api: WorkbenchApi;
   sessionId: string;
   draftKey: string;
   composer: MobileMessageDraft;
@@ -1433,6 +1824,7 @@ function ChatView({
   bottomInset: number;
   onNewNativeSession: (model?: PhoneModelChoice) => void;
   onSettings: () => void;
+  onCreate: () => void;
   onPlugins: () => void;
   onGoal: () => void;
   list: React.RefObject<FlatList<TranscriptRow> | null>;
@@ -1441,9 +1833,22 @@ function ChatView({
   // Offset zero is the live tail, even before variable-height Markdown rows are measured.
   const read = app.workSessionRead;
   const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
-  const v2View = read && selectedRead?.phase !== "legacy";
+  // Only enrich selectable connections after a session-scoped catalog read.
+  // Never guess a project for an unassigned session or use a stale settings snapshot.
+  const configuration = useHostConfiguration(
+    api,
+    selectedRead?.cwd,
+    app.status === "online" &&
+      selectedRead?.phase === "v2" &&
+      !!selectedRead.cwd &&
+      !!app.nativeModelSelection &&
+      app.nativeModelCatalog?.sessionId === sessionId &&
+      app.nativeModelCatalog.connections.length > 0,
+  );
+  const readOnly = selectedRead?.phase === "legacy";
+  const v2View = read && !readOnly;
   const running = v2View
-    ? selectedRead?.output?.turns.at(-1)?.status.kind === "active"
+    ? selectedRead?.live !== false && selectedRead?.output?.turns.at(-1)?.status.kind === "active"
     : app.chat.run === "running" || app.chat.run === "waiting";
   const fresh = useMemo(
     () => transcriptRows(app.chat.items, running).reverse(),
@@ -1463,9 +1868,13 @@ function ChatView({
   const { sending } = composer;
   const replacement = app.emptySessionReplacement;
   const replacing = replacement?.fromSessionId === sessionId && replacement.status !== "complete";
-  const online = !replacing && app.status === "online" && (v2View
-    ? selectedRead?.phase === "v2" && (!!selectedRead.fresh || (!!selectedRead.output && !selectedRead.coverage))
-    : !app.loading.sessionHistory && !app.outputHistoryFailed);
+  const online =
+    !replacing &&
+    app.status === "online" &&
+    (v2View
+      ? selectedRead?.phase === "v2" &&
+        (!!selectedRead.fresh || (!!selectedRead.output && !selectedRead.coverage))
+      : !app.loading.sessionHistory && !app.outputHistoryFailed);
   const approvals = app.approvals.filter(
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
@@ -1473,6 +1882,21 @@ function ChatView({
   useEffect(() => {
     if (composer.reconcile(app, sessionId)) refreshDraft();
   }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
+
+  const terminal = selectedRead?.output?.turns.at(-1);
+  useEffect(() => {
+    if (online && terminal?.status.kind === "terminal")
+      void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
+  }, [
+    composer,
+    composer.deliveryUncertain,
+    online,
+    terminal?.turnId,
+    terminal?.status.kind,
+    sessionId,
+    app.checkDelivery,
+    refreshDraft,
+  ]);
 
   const renderItem = useCallback(
     ({ item }: { item: TranscriptRow }) => (
@@ -1491,82 +1915,91 @@ function ChatView({
 
   const send = () => {
     list.current?.scrollToOffset({ offset: 0, animated: false });
-    return composer.send(app.sendChat, sessionId, refreshDraft, app.permissionMode, "session", draftKey);
+    return composer.send(
+      app.sendChat,
+      sessionId,
+      refreshDraft,
+      app.permissionMode,
+      "session",
+      draftKey,
+    );
   };
 
   return (
     <KeyboardAvoidingBox style={{ flex: 1 }}>
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
-          🎯 {app.chat.goal}
+          🎯 {app.chat.goal.replace(/^◎ /, "")}
         </Text>
       ) : null}
       {v2View ? (
         <WorkSessionTranscript key={sessionId} read={read} selection={selectedRead} />
-      ) : <>
-      {app.loading.sessionHistory ? (
-        <View style={[ui.row, styles.loading]}>
-          <ActivityIndicator color={colors.muted} />
-          <Text style={[ui.muted, { marginLeft: 8 }]}>正在载入会话…</Text>
-        </View>
-      ) : null}
-      {app.activeSessionId === sessionId &&
-      !app.activeRoomId &&
-      app.getSessionOutputRecoveryPlan &&
-      app.applySessionOutputRecovery ? (
-        <HistoryRecovery
-          key={app.outputRecoveryIdentity ?? sessionId}
-          sessionId={sessionId}
-          identity={app.outputRecoveryIdentity ?? sessionId}
-          failed={!!app.outputHistoryFailed}
-          historicalGap={app.outputHistoricalGap}
-          disabled={app.status !== "online" || sending || app.loading.sessionHistory}
-          reloading={app.loading.sessionHistory}
-          plan={app.getSessionOutputRecoveryPlan}
-          apply={app.applySessionOutputRecovery}
-          reload={app.reloadHistory}
-          onApplied={() => {
-            composer.retireDeliveryIdentity();
-            refreshDraft();
-          }}
-        />
-      ) : app.outputHistoryFailed && !app.loading.sessionHistory ? (
-        <Text style={[ui.muted, styles.loading]} accessibilityRole="alert">
-          未能同步最新消息，点「加载最新内容」可重试。
-        </Text>
-      ) : null}
-      <FlatList
-        {...transcriptPaint(sessionId, loadingHistory && !preview.stale)}
-        ref={list}
-        inverted
-        maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
-        style={{ flex: 1 }}
-        data={rows}
-        keyExtractor={transcriptKey}
-        renderItem={renderItem}
-        contentContainerStyle={{
-          flexGrow: 1,
-          justifyContent: "flex-end",
-          paddingTop: 8,
-          paddingBottom: 12,
-        }}
-        {...historyPaging(app, loadingHistory)}
-        onScroll={scroll.onScroll}
-        scrollEventThrottle={64}
-        ListEmptyComponent={
-          app.loading.sessionHistory || app.outputHistoryFailed ? undefined : (
-            <Text style={[ui.muted, styles.centerText]}>发一条消息开始</Text>
-          )
-        }
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-      />
-      {scroll.scrolledUp && (
-        <LatestMessageButton
-          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
-        />
+      ) : (
+        <>
+          {app.loading.sessionHistory ? (
+            <View style={[ui.row, styles.loading]}>
+              <ActivityIndicator color={colors.muted} />
+              <Text style={[ui.muted, { marginLeft: 8 }]}>{t("loadingSession")}</Text>
+            </View>
+          ) : null}
+          {app.activeSessionId === sessionId &&
+          !app.activeRoomId &&
+          app.getSessionOutputRecoveryPlan &&
+          app.applySessionOutputRecovery ? (
+            <HistoryRecovery
+              key={app.outputRecoveryIdentity ?? sessionId}
+              sessionId={sessionId}
+              identity={app.outputRecoveryIdentity ?? sessionId}
+              failed={!!app.outputHistoryFailed}
+              historicalGap={app.outputHistoricalGap}
+              disabled={app.status !== "online" || sending || app.loading.sessionHistory}
+              reloading={app.loading.sessionHistory}
+              plan={app.getSessionOutputRecoveryPlan}
+              apply={app.applySessionOutputRecovery}
+              reload={app.reloadHistory}
+              onApplied={() => {
+                composer.retireDeliveryIdentity();
+                refreshDraft();
+              }}
+            />
+          ) : app.outputHistoryFailed && !app.loading.sessionHistory ? (
+            <Text style={[ui.muted, styles.loading]} accessibilityRole="alert">
+              {t("messageSyncFailed")}
+            </Text>
+          ) : null}
+          <FlatList
+            {...transcriptPaint(sessionId, loadingHistory && !preview.stale)}
+            ref={list}
+            inverted
+            maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
+            style={{ flex: 1 }}
+            data={rows}
+            keyExtractor={transcriptKey}
+            renderItem={renderItem}
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: "flex-end",
+              paddingTop: 8,
+              paddingBottom: 12,
+            }}
+            {...historyPaging(app, loadingHistory)}
+            onScroll={scroll.onScroll}
+            scrollEventThrottle={64}
+            ListEmptyComponent={
+              app.loading.sessionHistory || app.outputHistoryFailed ? undefined : (
+                <Text style={[ui.muted, styles.centerText]}>{t("startWithMessage")}</Text>
+              )
+            }
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+          />
+          {scroll.scrolledUp && (
+            <LatestMessageButton
+              onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+            />
+          )}
+        </>
       )}
-      </>}
       {app.goalConsent?.sessionId === sessionId && app.replyGoalConsent && (
         <GoalConsentCard
           consent={app.goalConsent}
@@ -1574,41 +2007,81 @@ function ChatView({
           reply={app.replyGoalConsent}
         />
       )}
-      {approvals.map((approval) => (
-        <ApprovalCard
-          key={approval.requestId}
-          approval={approval}
-          online={online}
-          keepWaiting={app.keepWaitingApproval}
-          rememberScope
-          respond={app.respondApproval}
-        />
-      ))}
-      <SessionTurnQueue app={app} sessionId={sessionId} />
-      <SessionChatControls
-        app={app}
-        sessionId={sessionId}
-        composer={composer}
-        onChange={refreshDraft}
-        onNewNativeSession={onNewNativeSession}
-        onDetails={onSettings}
-      />
-      {replacing && replacement.status === "failed" && (
-        <Row title="重新创建会话" disabled={app.status !== "online"}
-          onPress={() => app.retryEmptySessionReplacement?.()} />
+      {approvals.length > 0 && (
+        <ScrollView style={{ maxHeight: "42%", flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+          {approvals.map((approval) => (
+            <ApprovalCard
+              key={approval.requestId}
+              approval={approval}
+              online={online}
+              keepWaiting={app.keepWaitingApproval}
+              rememberScope
+              respond={app.respondApproval}
+            />
+          ))}
+        </ScrollView>
       )}
-      <PhoneComposer
-        draft={composer}
-        onGoal={onGoal}
-        onPlugins={onPlugins}
-        online={online || (!replacing && composer.deliveryUncertain && app.status === "online")}
-        onChange={refreshDraft}
-        bottomInset={bottomInset}
-        onSend={send}
-        onStop={app.stopRun}
-        canStop={running && app.status === "online"}
-        placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
-      />
+      <SessionTurnQueue app={app} sessionId={sessionId} />
+      {replacing && replacement.status === "failed" && (
+        <Row
+          title={t("recreateSession")}
+          disabled={app.status !== "online"}
+          onPress={() => app.retryEmptySessionReplacement?.()}
+        />
+      )}
+      {readOnly ? (
+        <View style={[ui.row, { padding: 12, gap: 8 }]}>
+          <Text style={[ui.muted, { flex: 1 }]}>{t("oldSession")}</Text>
+          <Pressable style={ui.ghostButton} accessibilityRole="button" onPress={onCreate}>
+            <Text style={ui.ghostText}>{t("newProviderSession", { name: "CodeShell" })}</Text>
+          </Pressable>
+          <Pressable
+            style={styles.headerIcon}
+            accessibilityRole="button"
+            accessibilityLabel={t("conversationDetails")}
+            onPress={onSettings}
+          >
+            <Feather name="more-horizontal" size={18} color={colors.muted} />
+          </Pressable>
+        </View>
+      ) : (
+        <PhoneComposer
+          commands={
+            app.composerCatalog?.commands && composer.model?.kind !== "external"
+              ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
+              : undefined
+          }
+          target={selectedRead?.phase === "v2" ? { id: sessionId, kind: "work" } : undefined}
+          controls={
+            <SessionChatControls
+              approval={app.composerApproval}
+              app={app}
+              work={selectedRead}
+              configuration={configuration.verified ? configuration.value : null}
+              sessionId={sessionId}
+              composer={composer}
+              onChange={refreshDraft}
+              onNewNativeSession={onNewNativeSession}
+              onDetails={onSettings}
+            />
+          }
+          draft={composer}
+          goal={
+            online && selectedRead?.phase === "v2" && app.composerCatalog?.target.id === sessionId
+              ? app.composerCatalog.goalInput
+              : undefined
+          }
+          onGoal={onGoal}
+          onPlugins={onPlugins}
+          online={online || (!replacing && composer.deliveryUncertain && app.status === "online")}
+          onChange={refreshDraft}
+          bottomInset={bottomInset}
+          onSend={send}
+          onStop={app.stopRun}
+          canStop={running && app.status === "online"}
+          placeholder={t(app.status === "online" ? "messageCodeshell" : "sendAfterReconnect")}
+        />
+      )}
     </KeyboardAvoidingBox>
   );
 }
@@ -1617,8 +2090,8 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 28, color: colors.text, fontWeight: "700" },
   tabs: {
     flexDirection: "row",
-    paddingTop: 6,
-    backgroundColor: colors.panel,
+    paddingTop: 5,
+    backgroundColor: colors.bg,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
@@ -1634,7 +2107,7 @@ const styles = StyleSheet.create({
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
   roomHeader: { ...ui.row, gap: 8, paddingHorizontal: 10, paddingBottom: 6 },
   header: {
-    backgroundColor: colors.panel,
+    backgroundColor: colors.bg,
     paddingHorizontal: 8,
     paddingTop: 4,
     paddingBottom: 8,
@@ -1671,6 +2144,14 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 13,
   },
+  location: {
+    ...ui.row,
+    gap: 12,
+    minHeight: 52,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
   sessionRow: {
     marginHorizontal: 12,
     marginBottom: 8,
@@ -1680,17 +2161,6 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderRadius: 12,
   },
-  badge: {
-    color: colors.warn,
-    fontSize: 11,
-    fontWeight: "600",
-    marginRight: 8,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    overflow: "hidden",
-    backgroundColor: "rgba(245,165,36,0.14)",
-  },
   goal: {
     color: colors.text,
     backgroundColor: colors.panel,
@@ -1699,16 +2169,5 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   loading: { paddingHorizontal: 14, paddingVertical: 8 },
-  listTools: { flexDirection: "row", alignItems: "center", gap: 8, margin: 12 },
-  search: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    height: 46,
-    borderRadius: 14,
-    backgroundColor: colors.panelAlt,
-  },
-  searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: 0 },
+  listTools: { margin: 12 },
 });

@@ -121,6 +121,7 @@ const ORGANIZE_FAILURES: Readonly<
 > = {
   busy: "另一个窗口正在整理，这次没有重复整理",
   full: "记录文件已经很大，定时整理已暂停；手动整理不受影响",
+  "settings-unreadable": "无法读取设置，请稍后重试",
   "no-model": "没有可用的模型（Mimi 用 API 模型时要先选后台任务模型）",
   "model-unavailable": "设置里选的整理模型已不可用，没有换用其他模型",
   read: "读不到会话",

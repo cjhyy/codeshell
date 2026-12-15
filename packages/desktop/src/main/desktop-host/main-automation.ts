@@ -1,4 +1,5 @@
 import { AutomationBrowsers } from "../browser-runtime/automation-browser.js";
+import { bindNativePluginAutomations } from "../native-plugin-host-capabilities.js";
 import type { PetRuleSchedulerDeps } from "../pet/pet-rule-schedule.js";
 import { randomUUID } from "node:crypto";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
@@ -56,6 +57,23 @@ export class NativeAutomationClient {
       return;
     }
     const browsers = new AutomationBrowsers(services.notifyBrowserHandoff);
+    const connection = new AbortController();
+    const unbind = bindNativePluginAutomations(async (request, assertCurrent, invocation) => {
+      const signal = AbortSignal.any([connection.signal, invocation]);
+      if (signal.aborted) throw Error("CANCELLED");
+      assertCurrent();
+      const grantId = randomUUID();
+      this.grants.set(grantId, async () => {
+        if (signal.aborted) return false;
+        assertCurrent();
+        return true;
+      });
+      try {
+        return await this.call("nativePlugin", { ...request, grantId }, signal);
+      } finally {
+        this.grants.delete(grantId);
+      }
+    });
     this.peer = new CronPeer(
       electronCronPort(port),
       (method, input, signal) => {
@@ -89,7 +107,11 @@ export class NativeAutomationClient {
             throw Error("Unknown native automation adapter");
         }
       },
-      () => browsers.disconnect(),
+      () => {
+        unbind();
+        connection.abort();
+        browsers.disconnect();
+      },
     );
   }
   disconnect() {

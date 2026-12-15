@@ -138,3 +138,59 @@ describe("file evidence after execution settles", () => {
     h.disposer.dispose();
   });
 });
+
+test("turn observations never probe a revoked root, an outside path or an unresolved Host", async () => {
+  const { turnSourceReader } = await import("./turn-diff-source.js");
+  const { legacySingleRootWorkspace } = await import("../workspace/workspace-context.js");
+  const { SessionManager } = await import("../session/session-manager.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "turn-authorization-")));
+  try {
+    const sessions = new SessionManager(join(root, "sessions"));
+    const session = sessions.create(root, "fixture", "fixture", "owner");
+    const toolCtx: NonNullable<
+      import("./turn-diff-source.js").TurnDiffObservation["authority"]
+    >["toolCtx"] = {
+      sessionId: "owner",
+      cwd: root,
+      workspace: legacySingleRootWorkspace(root),
+      workspaceBridge: {
+        switch: async () => {
+          throw new Error("never switch");
+        },
+        resolve: async () => ({ cwd: root, projectTrusted: false }),
+      },
+    };
+    let probes = 0;
+    const read = turnSourceReader(
+      {
+        authority: {
+          toolCtx,
+          sessions,
+          session,
+          config: { projectTrusted: true },
+        },
+        readSource: async () => {
+          probes++;
+          throw new Error("unavailable");
+        },
+      },
+      root,
+    )!;
+    const paths = [join(root, "file")];
+    expect(await read(paths, false)).toMatchObject({ reason: "unauthorized" });
+    toolCtx.workspaceBridge!.resolve = async () => {
+      throw new Error("revoked");
+    };
+    expect(await read(paths, true)).toMatchObject({ reason: "unauthorized" });
+    toolCtx.workspaceBridge!.resolve = async () => ({ cwd: root, projectTrusted: true });
+    expect(await read([join(root, "..", "outside")], false)).toMatchObject({ reason: "outside" });
+    expect(probes).toBe(0);
+    expect(await read(paths, false)).toMatchObject({ reason: "unverified" });
+    expect(probes).toBe(1);
+    toolCtx.workspaceBridge!.resolve = () => new Promise(() => {});
+    expect(await read(paths, true)).toMatchObject({ reason: "unverified" });
+    expect(probes).toBe(1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

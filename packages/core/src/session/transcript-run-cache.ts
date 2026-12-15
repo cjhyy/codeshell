@@ -1,14 +1,8 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  type BigIntStats,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, type BigIntStats } from "node:fs";
 import { open, lstat } from "node:fs/promises";
 import type { TranscriptEvent } from "../types.js";
+import { readDescriptorInto, readHandleInto } from "../utils/bounded-file.js";
+import { transcriptAuditStamp as stamp } from "./transcript-archive-audit.js";
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
@@ -19,10 +13,6 @@ const MAX_BACKGROUND_APPEND = 256 * 1024;
 // is reusable only if the original inspection already saw a settled file.
 const SETTLE_MS = 2_000;
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-
-function stamp(stat: BigIntStats): string {
-  return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
-}
 
 function settled(stat: BigIntStats): boolean {
   const cutoff = BigInt(Date.now() - SETTLE_MS) * 1_000_000n;
@@ -71,12 +61,7 @@ export class TranscriptRunCache {
         return old.events;
       }
       const bytes = Buffer.allocUnsafe(Number(before.size));
-      let offset = 0;
-      while (offset < bytes.length) {
-        const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-        if (!count) return;
-        offset += count;
-      }
+      if (readDescriptorInto(fd, bytes, 0) !== bytes.length) return;
       if (
         stamp(fstatSync(fd, { bigint: true })) !== key ||
         stamp(lstatSync(path, { bigint: true })) !== key
@@ -116,12 +101,7 @@ export class TranscriptRunCache {
       )
         return;
       const bytes = Buffer.allocUnsafe(Number(before.size));
-      let offset = 0;
-      while (offset < bytes.length) {
-        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
-        if (!bytesRead) return;
-        offset += bytesRead;
-      }
+      if ((await readHandleInto(file, bytes, 0)) !== bytes.length) return;
       if (
         this.entries.get(path) !== old ||
         stamp(await file.stat({ bigint: true })) !== key ||

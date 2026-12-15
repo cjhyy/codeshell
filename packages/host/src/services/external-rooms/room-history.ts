@@ -7,11 +7,11 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   readdirSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
   type Stats,
@@ -50,6 +50,69 @@ function assertRegular(stat: Stats): Stats {
 function stamp(stat: Stats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 }
+/** The device/inode of a file this call created, read from its own descriptor. */
+export interface StagedIdentity {
+  dev: number;
+  ino: number;
+}
+
+export function stagedIdentity(fd: number): StagedIdentity {
+  const { dev, ino } = fstatSync(fd);
+  return { dev, ino };
+}
+
+function namesStaged(path: string, identity: StagedIdentity): boolean {
+  const info = lstatSync(path);
+  return info.isFile() && info.dev === identity.dev && info.ino === identity.ino;
+}
+
+/** Throws unless `path` still names the staged file. A check before rename, not an atomic CAS. */
+export function assertStagedSync(path: string, identity: StagedIdentity): void {
+  if (!namesStaged(path, identity)) throw new Error("staged room file was replaced before commit");
+}
+
+/** Failure cleanup: unlink `path` only while it still names the staged file. Never throws. */
+export function discardStagedSync(path: string, identity: StagedIdentity | undefined): void {
+  if (!identity) return;
+  try {
+    if (namesStaged(path, identity)) unlinkSync(path);
+  } catch {
+    /* the failure already being reported wins */
+  }
+}
+
+/** Writes, flushes and closes `fd`; the first failure is the one thrown. */
+export function writeFlushClose(fd: number, text: string): void {
+  let failure: { error: unknown } | undefined;
+  try {
+    writeFileSync(fd, text, "utf8");
+    fsyncSync(fd);
+  } catch (error) {
+    failure = { error };
+  }
+  try {
+    closeSync(fd);
+  } catch (error) {
+    failure ??= { error };
+  }
+  if (failure) throw failure.error;
+}
+
+/** Reads an open regular file, never allocating or reading past `maxBytes + 1`. */
+export function readBoundedUtf8Fd(fd: number, maxBytes: number): string {
+  const stat = fstatSync(fd);
+  if (!stat.isFile() || stat.size > maxBytes) throw new Error("file exceeds the size limit");
+  const buffer = Buffer.allocUnsafe(maxBytes + 1);
+  let total = 0;
+  while (total < buffer.byteLength) {
+    const count = readSync(fd, buffer, total, buffer.byteLength - total, total);
+    if (count === 0) break;
+    total += count;
+  }
+  if (total > maxBytes) throw new Error("file exceeds the size limit");
+  return buffer.subarray(0, total).toString("utf8");
+}
+
 function openRegular(path: string): number {
   const before = regular(path);
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -354,7 +417,7 @@ export function readRoomHistoryPage<T extends { seq: number }>(
     try {
       const before = fstatSync(metaFd);
       if (before.size > 512 * 1024) throw new Error("invalid history manifest");
-      manifest = JSON.parse(readFileSync(metaFd, "utf8"));
+      manifest = JSON.parse(readBoundedUtf8Fd(metaFd, 512 * 1024));
       if (stamp(before) !== stamp(fstatSync(metaFd)) || stamp(before) !== stamp(regular(path)))
         throw new Error("room history manifest changed while reading");
     } finally {
@@ -371,8 +434,23 @@ export function readRoomHistoryPage<T extends { seq: number }>(
     const file = join(directory, `${snapshotId}.jsonl`);
     const input = openRegular(source);
     let output: number | undefined;
+    // Failure cleanup may only remove entries this freeze created, by identity.
+    const created: { data?: StagedIdentity; manifest?: StagedIdentity; published?: boolean } = {};
+    const temporary = join(directory, `${snapshotId}.tmp`);
+    const closeDescriptors = () => {
+      let failure: { error: unknown } | undefined;
+      for (const fd of output === undefined ? [input] : [input, output]) {
+        try {
+          closeSync(fd);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      return failure;
+    };
     try {
       output = openSync(file, "wx", 0o600);
+      created.data = stagedIdentity(output);
       const before = fstatSync(input);
       if (before.size > MAX_BYTES)
         throw new Error("room history exceeds 256 MiB; archive it before continuing");
@@ -404,16 +482,23 @@ export function readRoomHistoryPage<T extends { seq: number }>(
         stamp: stamp(fstatSync(output)),
         hashes,
       };
-      const temporary = join(directory, `${snapshotId}.tmp`);
-      writeFileSync(temporary, JSON.stringify(manifest), { flag: "wx", mode: 0o600 });
-      const metaFd = openRegular(temporary);
+      const metaFd = openSync(temporary, "wx", 0o600);
       try {
-        fsyncSync(metaFd);
-      } finally {
-        closeSync(metaFd);
+        created.manifest = stagedIdentity(metaFd);
+      } catch (error) {
+        try {
+          closeSync(metaFd);
+        } catch {
+          /* the identity failure is the one reported */
+        }
+        throw error;
       }
+      writeFlushClose(metaFd, JSON.stringify(manifest));
       assertDirectory();
+      assertStagedSync(file, created.data);
+      assertStagedSync(temporary, created.manifest);
       renameSync(temporary, join(directory, `${snapshotId}.json`));
+      created.published = true;
       syncDirectory(directory);
       cursor = { snapshotId, offset: 0, afterSeq: 0 };
       // Old cursors fail explicitly when their retained copy expires. Never
@@ -435,14 +520,19 @@ export function readRoomHistoryPage<T extends { seq: number }>(
     } catch (error) {
       // Remove the publication marker before its data on an unpublished/failed
       // freeze. Retention failures are isolated after successful publication.
-      rmSync(join(directory, `${snapshotId}.json`), { force: true });
-      rmSync(join(directory, `${snapshotId}.tmp`), { force: true });
-      rmSync(file, { force: true });
+      // A cleanup failure must not replace the freeze failure being reported.
+      // An unpublished leftover is never served: it has no manifest.
+      discardStagedSync(
+        created.published ? join(directory, `${snapshotId}.json`) : temporary,
+        created.manifest,
+      );
+      discardStagedSync(file, created.data);
+      // Close errors never replace the freeze failure being reported.
+      closeDescriptors();
       throw error;
-    } finally {
-      closeSync(input);
-      if (output !== undefined) closeSync(output);
     }
+    const closeFailure = closeDescriptors();
+    if (closeFailure) throw closeFailure.error;
   }
   if (
     manifest.version !== 1 ||

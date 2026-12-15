@@ -43,6 +43,7 @@ import {
   type SerialTaskQueue,
 } from "../queuedInput";
 import { goalReplyKey } from "../../shared/goal-questions";
+import { readRunDelivery, reconcileRunDelivery } from "./runDeliveryReconcile";
 import { goalQuestionOf } from "../goalClock";
 import { resolveStopBucket } from "../stopRouting";
 import { runAfterModelSwitch } from "../modelSwitchRun";
@@ -58,7 +59,6 @@ import { approvalKey } from "../approvals/approvalRecords";
 import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload/types";
 import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
-import { NO_REPO_KEY } from "../transcripts";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import { sessionProfileRunFields } from "../sessionProfileChoice";
 import {
@@ -196,7 +196,8 @@ export function useRunController({
   const approvalSubmissionsRef = useRef(
     new Map<string, { signature: string; promise: Promise<void> }>(),
   );
-  const acknowledgedApprovalIdsRef = useRef(new Set<string>());
+  // Request identities (`approvalKey`), like the keys of approvalBucketsRef.
+  const acknowledgedApprovalKeysRef = useRef(new Set<string>());
   const retiredApprovalKeysRef = useRef(new Set<string>());
   const retiredQuestionKeysRef = useRef(new Set<string>());
   // Project the legacy focused approval from the committed queue. Queue
@@ -212,21 +213,48 @@ export function useRunController({
       }
       return liveQueue[0] ?? null;
     });
-    for (const requestId of acknowledgedApprovalIdsRef.current) {
-      if (!approvalQueue.some((entry) => entry.requestId === requestId)) {
-        approvalBucketsRef.current.delete(requestId);
-        acknowledgedApprovalIdsRef.current.delete(requestId);
+    for (const key of acknowledgedApprovalKeysRef.current) {
+      if (!approvalQueue.some((entry) => approvalKey(entry) === key)) {
+        approvalBucketsRef.current.delete(key);
+        acknowledgedApprovalKeysRef.current.delete(key);
       }
     }
   }, [approvalQueue, setApproval, approvalBucketsRef]);
   const pendingLaunchesRef = useRef(new Map<string, { cancelled: boolean; followUps: Set<string> }>());
   const launchVersionsRef = useRef(new Map<string, symbol>());
+  const stopping = useRef(new Map<string, { launch?: symbol; startedAt?: number; relay: boolean }>());
+  // A refused interrupt leaves the draft queued for the next turn. It must
+  // not immediately become a steer into the very run the user tried to stop.
+  const failedRelay = useRef(new Set<string>());
   // Retire delivery authority synchronously, before the recovery RPC can run.
   // Held payloads are separate from the steer queue so late acknowledgements
   // cannot delete them or turn them into an automatic resend.
   const recoveryBlocksRef = useRef(new Set<string>());
   const recoveryGenerationsRef = useRef(new Map<string, number>());
-  const inFlightInputsRef = useRef(new Map<symbol, { bucket: string; item: RecoveryHeldInput }>());
+  const inFlightInputsRef = useRef(
+    new Map<
+      symbol,
+      {
+        bucket: string;
+        item: RecoveryHeldInput;
+        engineSessionId: string;
+        external: boolean;
+        startedAt: number | undefined;
+      }
+    >(),
+  );
+  // Changing the model selects the next turn. Host completion can retire the
+  // current turn before its send promise settles, even in the same bucket.
+  const executingTurn = useCallback(
+    (bucket: string) => {
+      const version = launchVersionsRef.current.get(bucket);
+      const turn = version && inFlightInputsRef.current.get(version);
+      return turn?.bucket === bucket && turn.startedAt === busySinceRef.current.get(bucket)
+        ? turn
+        : undefined;
+    },
+    [busySinceRef],
+  );
   const [heldRecoveryInputs, setHeldRecoveryInputs] = useState<RecoveryHeldState>({});
   const heldRecoveryInputsRef = useRef<RecoveryHeldState>({});
   const cachedRecoveryIntentsRef = useRef(new Map<string, UserMessage[]>());
@@ -255,11 +283,14 @@ export function useRunController({
         ),
       );
     }
+    stopping.current.delete(bucket);
+    failedRelay.current.delete(bucket);
     recoveryBlocksRef.current.add(bucket);
     recoveryGenerationsRef.current.set(
       bucket,
       (recoveryGenerationsRef.current.get(bucket) ?? 0) + 1,
     );
+    const engineId = resolveEngineSessionIdForBucket(bucket);
     launchVersionsRef.current.delete(bucket);
     const pending = pendingLaunchesRef.current.get(bucket);
     if (pending) pending.cancelled = true;
@@ -286,12 +317,11 @@ export function useRunController({
       next.delete(bucket);
       return next;
     });
-    const engineId = resolveEngineSessionIdForBucket(bucket);
     if (engineId) forgetExternalRuntimeSession(engineId);
     const belongs = (entry: ApprovalRequestEnvelope) =>
       engineId && entry.sessionId
         ? entry.sessionId === engineId
-        : approvalBucketsRef.current.get(entry.requestId) === bucket;
+        : approvalBucketsRef.current.get(approvalKey(entry)) === bucket;
     for (const entry of approvalQueue)
       if (belongs(entry)) retiredApprovalKeysRef.current.add(approvalKey(entry));
     for (const message of transcriptsRef.current[bucket]?.messages ?? [])
@@ -479,6 +509,9 @@ export function useRunController({
     // Captured before the draft bucket migrates: the source basis of a first run's model.
     const draftRoute = workbenchModelRoute(sendOpts.bucket ?? activeBucket);
     const modelSource = "source" in draftRoute ? draftRoute.source : undefined;
+    // An explicit effort travels with its own model only; it is never dropped.
+    const sendEffort =
+      "key" in draftRoute && draftRoute.key === sendModelKey ? draftRoute.effort : undefined;
     const targetProjectId = parsedBucket ? parsedBucket.projectId : activeProjectId;
     const targetSessionId = parsedBucket ? parsedBucket.sessionId : activeSessionId;
     const wasDraft = targetSessionId === null;
@@ -578,7 +611,6 @@ export function useRunController({
       goalReplyKey: sendOpts.goalReplyKey,
       attachments: sendOpts.attachments,
     };
-    inFlightInputsRef.current.set(launchVersion, { bucket, item: inFlightItem });
 
     // A draft has no sessionId, so its permission/goal overrides were keyed
     // under the SHARED per-repo "_none_" bucket (bucketKey collapses every
@@ -622,6 +654,13 @@ export function useRunController({
       clientMessageId,
     });
     setBusyForKey(bucket, true);
+    inFlightInputsRef.current.set(launchVersion, {
+      bucket,
+      item: inFlightItem,
+      engineSessionId,
+      external: !!externalRuntime,
+      startedAt: busySinceRef.current.get(bucket),
+    });
     runningBucketRef.current = bucket;
     // Register the route NOW so concurrent sends can each find their own
     // bucket. session_started will reinforce this with the same value (or
@@ -655,6 +694,7 @@ export function useRunController({
       attachments?: InputAttachmentMeta[];
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
+      effort?: string;
       sessionBrief?: string;
       sessionMessageTargets?: Array<{
         sessionId: string;
@@ -668,6 +708,7 @@ export function useRunController({
       browserPartition: browserPartitionForBucket(bucket),
       clientMessageId,
       ...sessionProfileRunFields(summary),
+      ...(sendEffort ? { effort: sendEffort } : {}),
       // Standing team brief travels with every run, exactly like the profile
       // binding: a planned Session has no engine state yet, and the brief must
       // still be in the prompt on the very first turn.
@@ -754,6 +795,10 @@ export function useRunController({
     const verifyTarget = () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) throw new Error("Launch cancelled");
       const current = workbenchModelRoute(bucket);
+      // The visible Session's pending external handoff outranks both pins
+      // below: its transcript is not ready, so nothing is sent to it yet.
+      const handoffWaiting =
+        bucket === handoffRef.current.activeBucket && handoffRef.current.externalHandoffPending;
       // Materializing a new session pins its first choice as part of the
       // launch. Its own identity lookup may still be pending before this turn.
       const pinnedFirstRun =
@@ -761,8 +806,18 @@ export function useRunController({
         "reason" in current &&
         current.reason === "loading" &&
         (sendModelKey === null || hasDesktopModelChoice(bucket, sendModelKey)) &&
-        !(bucket === handoffRef.current.activeBucket && handoffRef.current.externalHandoffPending);
-      const valid = pinnedFirstRun || stillConfirmed(bucket);
+        !handoffWaiting;
+      // A bound turn whose effort was resolved at capture keeps it when the
+      // view moves on and that bucket's list is no longer the proven one.
+      const heldBound =
+        !firstRun &&
+        !handoffWaiting &&
+        "key" in draftRoute &&
+        "reason" in current &&
+        current.reason === "loading" &&
+        current.held?.key === sendModelKey &&
+        current.held.confirmation === draftRoute.confirmation;
+      const valid = pinnedFirstRun || heldBound || stillConfirmed(bucket);
       if (valid) return;
       routeRevoked = true;
       throw new Error(t("misc.app.reselectSessionModel"));
@@ -823,6 +878,9 @@ export function useRunController({
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return null;
       directorySaved = true;
       verifyTarget();
+      // External runtimes have no effort channel yet: refuse with the exact reason.
+      if (externalRuntime && sendModelKey !== null && sendEffort)
+        throw new Error(t("misc.app.effortUnsupported", { effort: sendEffort }));
       return externalRuntime && sendModelKey !== null
         ? runExternalRuntimeTurn({
             sessionId: engineSessionId,
@@ -943,13 +1001,24 @@ export function useRunController({
           playThemeSound("error");
         }
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;
         if (pendingLaunchesRef.current.get(bucket) === pendingLaunch) {
           pendingLaunchesRef.current.delete(bucket);
         }
         // Put the confirmed unsent head back before the queue can observe idle.
         if (routeRevoked || startupFailed) restoreUnsentInput();
+        const delivery = inputSubmitted && !externalRuntime && readRunDelivery(err, clientMessageId);
+        if (delivery) {
+          const scope = {
+            delivery, bucket, sessionId: engineSessionId, clientMessageId, previousRunIds,
+            current: () => !pendingLaunch.cancelled && ownsCurrentLaunch(),
+            streamedTerminal: hasStreamedTerminal, transcript: () => transcriptsRef.current[bucket],
+            setBusyForKey, runningBucketRef, dispatch, toast, t,
+          };
+          if ((await reconcileRunDelivery(scope)) && restoreUnsentGoalReply()) throw err;
+          return;
+        }
         // Server crashed / RPC rejected / non-abort error. Without this
         // the run promise silently rejects, busy never clears, and the
         // composer stays disabled until the user reloads. Cancellation
@@ -1238,10 +1307,20 @@ export function useRunController({
     if (busy) {
       // A relay (打断重发) was requested for this bucket: don't steer — the abort
       // is in flight and the !busy branch will drain+re-send once it lands.
-      if (relayingBuckets.has(activeBucket) || modelQueueRecovery.current.has(activeBucket)) return;
+      if (
+        relayingBuckets.has(activeBucket) ||
+        failedRelay.current.has(activeBucket) ||
+        modelQueueRecovery.current.has(activeBucket)
+      )
+        return;
       // External runtimes yield at a provider-turn boundary (handled for all buckets below).
       const route = workbenchModelRoute(activeBucket);
-      if ("reason" in route || parseExternalRuntimeModelKey(route.key)) return;
+      if (
+        "reason" in route ||
+        parseExternalRuntimeModelKey(route.key) ||
+        executingTurn(activeBucket)?.external
+      )
+        return;
       // Step-gap steering (默认, 不打断): hand each not-yet-sent queued draft to
       // the engine, which splices it into the running turn at its NEXT step
       // boundary. The item STAYS in the panel (visible + revocable) — it's only
@@ -1346,6 +1425,9 @@ export function useRunController({
   ]);
 
   useEffect(() => {
+    for (const bucket of failedRelay.current) {
+      if (!busyKeys.has(bucket) || !queuedInputs[bucket]?.length) failedRelay.current.delete(bucket);
+    }
     for (const bucket of modelQueueRecovery.current.keys()) {
       if (!queuedInputs[bucket]?.length && !busyKeys.has(bucket) && !pendingLaunchesRef.current.has(bucket))
         modelQueueRecovery.current.delete(bucket);
@@ -1462,11 +1544,10 @@ export function useRunController({
     const pending = pendingLaunchesRef.current.get(activeBucket);
     ids.forEach((id) => {
       pending?.followUps.delete(id);
-      steeredIdsRef.current.delete(id);
+      const steered = steeredIdsRef.current.delete(id);
       injectedSteerIdsRef.current.delete(id);
-      // Best-effort revoke any that were already steered; consumed ones are a
-      // no-op (removed=false) and will still arrive as bubbles.
-      if (engineSessionId) void window.codeshell.unsteer(engineSessionId, id);
+      // As for single-item removal, drafts held for compaction are local.
+      if (steered && engineSessionId) void window.codeshell.unsteer(engineSessionId, id);
     });
     dispatch({ type: "remove_pending_steers", bucket: activeBucket, steerIds: ids });
   };
@@ -1533,54 +1614,90 @@ export function useRunController({
     // opts.relay = 引导打断 (handoff to a queued re-send). The compact stopped
     // status preserves the interrupted turn's elapsed time and expanded output;
     // the relayingBuckets marker set by the caller keeps
-    // liveTurnActive lit across the cancel→re-send gap. relay does not change
-    // the turn_end dispatch; it keeps an external Goal active through the cancel.
+    // liveTurnActive lit across the cancel→re-send gap. Keep an external
+    // Goal active through the interrupt.
     // The composer Stop button belongs to the VIEWED conversation (its
     // visibility is busy=busyKeys.has(activeBucket)), so default to activeBucket
     // — NOT the global runningBucket ref, which points at whichever conversation
     // sent last and would abort the wrong one when two run concurrently.
     const bucket = resolveStopBucket(override, activeBucket, runningBucketRef.current);
     if (!bucket) return;
-    // A stopped run's eventual RPC resolve/reject cannot finish a successor.
-    launchVersionsRef.current.set(bucket, Symbol());
+    const startedAt = busySinceRef.current.get(bucket);
+    const launch = launchVersionsRef.current.get(bucket);
+    const previous = stopping.current.get(bucket);
+    if (previous && previous.launch === launch && previous.startedAt === startedAt) {
+      if (opts?.relay) previous.relay = true;
+      return;
+    }
     const pendingLaunch = pendingLaunchesRef.current.get(bucket);
     if (pendingLaunch) {
+      // Neither runtime has received this input. Its final pre-send check
+      // observes cancelled, so no Session-wide cancellation is needed.
       pendingLaunch.cancelled = true;
       pendingLaunchesRef.current.delete(bucket);
+      launchVersionsRef.current.delete(bucket);
+      setBusyForKey(bucket, false);
+      if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+      return;
     }
-    const sep = bucket.indexOf("::");
-    const uiSessionId = sep > 0 ? bucket.slice(sep + 2) : null;
-    const projectBucketSegment = sep > 0 ? bucket.slice(0, sep) : null;
-    const projectId =
-      projectBucketSegment === NO_REPO_KEY || projectBucketSegment === null
-        ? null
-        : projectBucketSegment;
-    const summary =
-      uiSessionId && uiSessionId !== "_none_"
-        ? (sessionIndices[projectBucketSegment ?? NO_REPO_KEY]?.sessions.find(
-            (s) => s.id === uiSessionId,
-          ) ?? loadSessionIndex(projectId).sessions.find((s) => s.id === uiSessionId))
-        : undefined;
-    const engineSessionId = summary?.engineSessionId ?? uiSessionId ?? undefined;
+    const engineSessionId = resolveEngineSessionIdForBucket(bucket);
     window.codeshell.log("stop.click", { bucket, engineSessionId });
-    // Show Stop immediately while retaining the Session route. Late output and
-    // usage still belong to this run; run identities keep them out of a relay
-    // successor. Capture elapsed time before setBusyForKey clears the clock.
-    const startedAt = busySinceRef.current.get(bucket);
-    const elapsedMs = startedAt !== undefined ? Date.now() - startedAt : undefined;
-    setBusyForKey(bucket, false);
-    if (runningBucketRef.current === bucket) runningBucketRef.current = null;
-    // Always mark the interrupted turn — even on the relay (引导接力) path. The
-    // stopped status gives the elapsed time and tags the turn as stopped,
-    // which makes its TurnProcessGroup show its produced content flat (stopped →
-    // itemsVisible) instead of collapsing behind the fold header. relay still
-    // re-sends the queued input on the next busy=false tick; the turn_end just
-    // closes out the killed turn (and clears the streaming pointers, which the
-    // relay handoff needs anyway — see appendTurnEndMessage).
-    dispatch({ type: "turn_end", bucket, reason: "stopped", elapsedMs });
-    // 打断发送 redirects a Goal rather than stopping it: an external runtime
-    // would otherwise pause the Goal and rebuild itself for the re-send.
-    void window.codeshell.cancel(engineSessionId, opts?.relay ? { keepGoal: true } : undefined);
+    const attempt = { launch, startedAt, relay: !!opts?.relay };
+    stopping.current.set(bucket, attempt);
+    const snapshot = transcriptsRef.current[bucket];
+    const runKey = snapshot?.activeStreamRunKey;
+    const run = runKey ? snapshot?.streamRuns?.[runKey] : undefined;
+    const stillCurrent = () => {
+      if (
+        stopping.current.get(bucket) !== attempt ||
+        launchVersionsRef.current.get(bucket) !== launch ||
+        busySinceRef.current.get(bucket) !== startedAt
+      )
+        return false;
+      const current = transcriptsRef.current[bucket];
+      if (!runKey || !run || run.completed || run.stopped) return true;
+      const latest = current?.streamRuns?.[runKey];
+      return current?.activeStreamRunKey === runKey && !!latest && !latest.completed && !latest.stopped;
+    };
+    const cancel = async () => {
+      try {
+        if (!engineSessionId) throw new Error("Missing Session for Stop");
+        const reply = await window.codeshell.cancel(
+          engineSessionId,
+          opts?.relay ? { keepGoal: true } : undefined,
+        );
+        // Preload returns undefined only when the external Host handled
+        // the interrupt. Native cancellation returns a JSON-RPC envelope.
+        if (reply !== undefined) {
+          const result = reply.result as { ok?: boolean; stopped?: boolean } | undefined;
+          if (reply.error || result?.ok !== true || result.stopped === false)
+            throw new Error("Stop was not confirmed");
+        }
+      } catch {
+        if (!stillCurrent()) return;
+        if (attempt.relay) {
+          failedRelay.current.add(bucket);
+          setRelayingBuckets((prev) => {
+            const next = new Set(prev);
+            next.delete(bucket);
+            return next;
+          });
+        }
+        toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
+        return;
+      }
+      if (!stillCurrent()) return;
+      // Only a confirmed Stop retires the launch. Keep the route so its
+      // final usage and delayed output can still reach the original turn.
+      launchVersionsRef.current.delete(bucket);
+      const elapsedMs = startedAt !== undefined ? Date.now() - startedAt : undefined;
+      setBusyForKey(bucket, false);
+      if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+      dispatch({ type: "turn_end", bucket, reason: "stopped", elapsedMs });
+    };
+    void cancel().finally(() => {
+      if (stopping.current.get(bucket) === attempt) stopping.current.delete(bucket);
+    });
   };
 
   // A Panel App submission may replace a session's external runtime from main.
@@ -1599,6 +1716,12 @@ export function useRunController({
     (bucket: string): string | undefined => {
       const quickChatSessionId = quickChatSessionIdFromBucket(bucket);
       if (quickChatSessionId) return quickChatSessionId;
+      const turn = executingTurn(bucket);
+      if (turn) {
+        return engineToBucketRef.current.get(turn.engineSessionId) === bucket
+          ? turn.engineSessionId
+          : undefined;
+      }
       const { projectBucketSegment, projectId, sessionId: uiSessionId } = parsePanelBucket(bucket);
       const route = workbenchModelRoute(bucket);
       // Provider thread ids are resume keys, never CodeShell session ids. This
@@ -1612,7 +1735,7 @@ export function useRunController({
         : undefined;
       return summary?.engineSessionId ?? uiSessionId ?? undefined;
     },
-    [workbenchModelRoute, sessionIndices],
+    [workbenchModelRoute, sessionIndices, executingTurn, engineToBucketRef],
   );
 
   // A queued answer still asks its original provider to yield when the user
@@ -1620,9 +1743,19 @@ export function useRunController({
   // splice input into its active turn; releaseIdle also wakes a lingering CLI.
   useEffect(() => {
     for (const bucket of busyKeys) {
-      if (recoveryBlocksRef.current.has(bucket) || !queuedInputs[bucket]?.length) continue;
+      if (
+        recoveryBlocksRef.current.has(bucket) ||
+        relayingBuckets.has(bucket) ||
+        failedRelay.current.has(bucket) ||
+        !queuedInputs[bucket]?.length
+      )
+        continue;
       const route = workbenchModelRoute(bucket);
-      if (modelErrorFor(bucket, route) || "reason" in route || !parseExternalRuntimeModelKey(route.key))
+      if (
+        modelErrorFor(bucket, route) ||
+        "reason" in route ||
+        !(executingTurn(bucket)?.external ?? parseExternalRuntimeModelKey(route.key))
+      )
         continue;
       const fresh = queuedInputs[bucket]!.filter((item) => !goalYieldIdsRef.current.has(item.id));
       const engineSessionId = resolveEngineSessionIdForBucket(bucket);
@@ -1635,8 +1768,10 @@ export function useRunController({
   }, [
     busyKeys,
     queuedInputs,
+    relayingBuckets,
     modelOverrides,
     sessionModelError,
+    executingTurn,
     resolveEngineSessionIdForBucket,
   ]);
 
@@ -1739,7 +1874,7 @@ export function useRunController({
   ): Promise<void> => {
     const bucket =
       (env.sessionId ? engineToBucketRef.current.get(env.sessionId) : undefined) ??
-      approvalBucketsRef.current.get(env.requestId);
+      approvalBucketsRef.current.get(approvalKey(env));
     const generation = bucket ? recoveryGenerationsRef.current.get(bucket) : undefined;
     const key = approvalKey(env);
     const isCurrent = () =>
@@ -1776,7 +1911,7 @@ export function useRunController({
       if (response?.error) throw new Error(response.error.message);
       // The Host logs the accepted decision; the approvals page reads it from there.
       timePhase("approval.decide", () => {
-        acknowledgedApprovalIdsRef.current.add(env.requestId);
+        acknowledgedApprovalKeysRef.current.add(key);
         setApprovalQueue((current) => current.filter((entry) => approvalKey(entry) !== key));
       });
       // Mirroring is best-effort after acceptance; a disconnected mobile peer
@@ -1827,7 +1962,7 @@ export function useRunController({
     approvalQueue.find(
       (env) =>
         !retiredApprovalKeysRef.current.has(approvalKey(env)) &&
-        approvalBucketsRef.current.get(env.requestId) === bucket,
+        approvalBucketsRef.current.get(approvalKey(env)) === bucket,
     ) ?? null;
   // Settings reads can finish out of order across Sessions. A different
   // Session's earlier queue entry must not hide this conversation's approval.

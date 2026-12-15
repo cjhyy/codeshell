@@ -1,4 +1,10 @@
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import {
+  expandComposerCommand,
+  nativeComposerScope,
+  verifyGoalInput,
+  verifyTurnModel,
+} from "./composer.js";
 import { randomUUID } from "node:crypto";
 import {
   dispatchMobileChatTurn,
@@ -13,7 +19,10 @@ import type { MobileAttachmentSummary, MobileRemotePermissionMode } from "@cjhyy
 import type { AgentBridge } from "../agent-bridge.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import type { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
-import { persistMobileNativeModel, prepareMobileNativeModel } from "./native-model.js";
+import {
+  persistMobileNativeModel,
+  prepareMobileNativeModel,
+} from "./native-model.js";
 import type { MobileNativeSubmissions } from "./native-submissions.js";
 import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
 import { captureMobileRunAdmission } from "./run-admission.js";
@@ -32,6 +41,11 @@ export interface SelectedSessionInput {
 }
 
 export interface SessionInputDispatchContext {
+  readColdGoal?(
+    sessionId: string,
+  ): Promise<
+    import("../../shared/goal-recovery.js").GoalRecoveryOperations["goals/read"]["result"]
+  >;
   remote: object;
   getBridge(): AgentBridge | null;
   uploads: MobileUploadService;
@@ -40,6 +54,7 @@ export interface SessionInputDispatchContext {
   prepareNativeModel?: typeof prepareMobileNativeModel;
   persistNativeModel?: typeof persistMobileNativeModel;
   mobileSessionCwds: Map<string, string | null>;
+  requireModeReceipt?: boolean;
   mobilePermissionModes: Map<string, PermissionMode>;
   resolveSessionWorkspaceRoot(sessionId: string, fallbackCwd: string): Promise<string>;
   broadcastDesktopSessionSettings(params: {
@@ -106,8 +121,19 @@ export async function dispatchSessionInput(
   const legacyAdmission = reserved ? undefined : captureMobileRunAdmission(ctx.remote, sessionId);
   const allowRuntimeTransition = { allowUnownedWindow: true } as const;
   let switchedToNative = false;
+  const authorizedMode = () => ctx.mobilePermissionModes.get(sessionId) ?? "default";
+  const permissionMode =
+    input.permissionMode ??
+    (ctx.requireModeReceipt
+      ? authorizedMode()
+      : (ctx.mobilePermissionModes.get(sessionId) ?? selection.permissionMode ?? "default"));
+  const assertMode = () => {
+    if (ctx.requireModeReceipt && permissionMode !== authorizedMode())
+      throw Error("会话批准方式已改变，请在电脑确认后重新发送。");
+  };
   const assertSubmissionCurrent = (options?: { allowUnownedWindow: true }) => {
     ctx.beforePhysicalSubmit?.();
+    assertMode();
     reserved?.authority.assertCurrent(
       options ?? (switchedToNative ? allowRuntimeTransition : undefined),
     );
@@ -130,20 +156,54 @@ export async function dispatchSessionInput(
     } catch (error) {
       return reject(errorMessage(error, "会话选择不可用。"));
     }
+    let commandPrompt: (() => string) | undefined;
+    let checkTurnModel: (() => ReturnType<typeof verifyTurnModel>) | undefined;
+    const choice = input.turnModel && { ...input.turnModel };
+    if (input.command || choice) {
+      if (
+        !reserved ||
+        !deviceId ||
+        !viewerId ||
+        input.modelKey ||
+        (choice && input.nativeConnectionId)
+      )
+        return reject("所选指令或强度需要原生工作会话。");
+      try {
+        const scope = await nativeComposerScope(ctx, { viewerId, deviceId, sessionId });
+        if (scope.cwd !== reserved.authority.cwd) return reject("指令工作区已改变。");
+        const intent = input.command;
+        if (intent) commandPrompt = () => expandComposerCommand(scope, intent, input.text.trim());
+        if (choice) {
+          checkTurnModel = () => verifyTurnModel(scope, sessionId, choice);
+          checkTurnModel();
+        }
+      } catch {
+        return reject("指令、模型或推理强度已不可用，请重新选择。");
+      }
+    }
     const requestedRuntime = input.modelKey ? parseExternalRuntimeModelKey(input.modelKey) : null;
     if ((input.modelKey && !requestedRuntime) || (input.modelKey && input.nativeConnectionId))
       return reject("请选择有效的外部运行时模型。");
 
-    // Keep this request's choice across later configuration reads.
-    const permissionMode =
-      input.permissionMode ??
-      ctx.mobilePermissionModes.get(sessionId) ??
-      selection.permissionMode ??
-      "default";
     const externalCommands = ctx.externalCommands;
     let external =
       !!requestedRuntime ||
       (externalCommands?.isExternal(sessionId, viewerId, selection.freshNative) ?? false);
+    if (external && (choice || input.command)) return reject("会话已切换至外部运行时。");
+    const goal = input.goalInput;
+    const checkGoal =
+      goal && viewerId && deviceId && reserved
+        ? () => verifyGoalInput(ctx, { viewerId, deviceId, sessionId }, goal, external)
+        : undefined;
+    if (goal) {
+      if (!checkGoal) return reject("目标需要已授权的工作会话。");
+      try {
+        await checkGoal();
+        assertSubmissionCurrent();
+      } catch (error) {
+        return reject(errorMessage(error, "请重新查看当前目标。"));
+      }
+    }
     if (external && input.nativeConnectionId && !requestedRuntime && externalCommands) {
       const connectionId = input.nativeConnectionId;
       try {
@@ -211,6 +271,7 @@ export async function dispatchSessionInput(
         if (!externalCommands) throw new Error("无法启动桌面的外部运行时。请重新选择会话。");
         externalTarget = await externalCommands.prepare(viewerId, deviceId, sessionId, {
           modelKey: input.modelKey,
+          ...(checkGoal && { checkGoal }),
           permissionMode,
           // The existing runtime controller verifies its owner window while it
           // replaces a runtime. Its owner registration can be momentarily clear.
@@ -238,6 +299,7 @@ export async function dispatchSessionInput(
     }
     const fallbackCwd = pinned?.cwd ?? chosen?.cwd ?? selection.fallbackCwd();
     const unassigned = pinned?.projectId === unassignedSessionProject;
+    assertMode();
     ctx.mobilePermissionModes.set(sessionId, permissionMode);
     ctx.broadcastDesktopSessionSettings({ sessionId, permissionMode });
     const text = typeof input.text === "string" ? input.text.trim() : "";
@@ -253,6 +315,7 @@ export async function dispatchSessionInput(
       rootId:
         unassigned ? undefined : pinned?.rootId ?? (nativeTarget ? (nativeTarget.rootId ?? undefined) : selection.rootId),
       text,
+      commandPrompt,
       attachments: input.attachments,
       uploadOwner: reserved?.uploadOwner,
       clientMessageId,
@@ -268,13 +331,34 @@ export async function dispatchSessionInput(
       uploads: ctx.uploads,
       resolveWorkspace:
         pinned || chosen ? async () => fallbackCwd : ctx.resolveSessionWorkspaceRoot,
-      submit: (request) => {
+      submit: async (request) => {
         try {
+          if (goal && checkGoal) {
+            await checkGoal();
+            if (goal.action === "continue")
+              request.params.goalContinuation = {
+                goalId: goal.expectedGoalId,
+                revision: goal.expectedRevision,
+              };
+            else {
+              request.params.goal = text;
+              request.params.mobileGoalBase =
+                goal.action === "create"
+                  ? null
+                  : { goalId: goal.expectedGoalId, revision: goal.expectedRevision };
+            }
+          }
           assertSubmissionCurrent();
           if (reserved && !external && ctx.getBridge() !== bridge)
             throw new Error("会话运行环境已改变，请重新选择会话。");
           if (nativeTarget && (ctx.getBridge() !== bridge || bridge.isSessionRunning?.(sessionId)))
             throw new Error("请等待当前任务完成后再使用所选模型发送。");
+          if (input.command?.name === "/loop") {
+            if (bridge.isSessionRunning?.(sessionId) !== false)
+              throw Error("请等当前轮次结束后再执行 /loop。");
+            request.params.disableGoal = true;
+          }
+          if (checkTurnModel) request.params.turnModel = checkTurnModel();
           nativeTarget?.assertCurrent();
         } catch (error) {
           return Promise.resolve({

@@ -1,3 +1,4 @@
+import { readTurnSource, type TurnReviewCapture } from "../../shared/turn-diff-source";
 import type { FileRevealRequest } from "../chat/fileReveal";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
@@ -38,6 +39,7 @@ import {
 import type { TranscriptsAction } from "../transcriptsReducer";
 import type { ApprovalState } from "../types";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
+import { approvalKey } from "../approvals/approvalRecords";
 import { isHtmlPreviewPath } from "../../shared/html-preview";
 import { fileUrlForPath, resolveLocalPath } from "../browser/localPage";
 import type { PanelTab, ViewMode } from "../view";
@@ -518,21 +520,22 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     if (stale.length === 0) return;
 
     const staleBuckets = new Set(stale.map(([, session]) => session.bucket));
-    const staleApprovalIds = new Set(
+    // Routes are keyed by request identity: another session may reuse the id.
+    const staleApprovalKeys = new Set(
       [...approvalBucketsRef.current.entries()]
         .filter(([, bucket]) => staleBuckets.has(bucket))
-        .map(([requestId]) => requestId),
+        .map(([key]) => key),
     );
-    if (staleApprovalIds.size > 0) {
+    if (staleApprovalKeys.size > 0) {
       setApprovalQueue((prev) => {
-        const remaining = prev.filter((env) => !staleApprovalIds.has(env.requestId));
+        const remaining = prev.filter((env) => !staleApprovalKeys.has(approvalKey(env)));
         if (remaining.length === prev.length) return prev;
         setApproval((cur) =>
-          cur && staleApprovalIds.has(cur.requestId) ? (remaining[0] ?? null) : cur,
+          cur && staleApprovalKeys.has(approvalKey(cur)) ? (remaining[0] ?? null) : cur,
         );
         return remaining;
       });
-      for (const requestId of staleApprovalIds) approvalBucketsRef.current.delete(requestId);
+      for (const key of staleApprovalKeys) approvalBucketsRef.current.delete(key);
     }
 
     const nextQuickChatSessions = { ...quickChatSessionsRef.current };
@@ -834,14 +837,28 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
   // review panel in the dock, focused on those files.
   useEffect(() => {
     const onReview = (e: Event): void => {
-      const detail = (e as CustomEvent<{ files?: string[]; diff?: string }>).detail;
+      const detail = (
+        e as CustomEvent<{ files?: string[]; diff?: string; capture?: TurnReviewCapture }>
+      ).detail;
       const files = detail?.files;
+      const capture = detail?.capture;
       if (!gitReviewAvailableRef.current && typeof detail?.diff !== "string") return;
       updatePanelBucket(activeBucketRef.current, (state) => ({
         ...state,
         open: true,
         reviewFiles: Array.isArray(files) && files.length > 0 ? files : undefined,
         reviewDiff: typeof detail?.diff === "string" ? detail.diff : undefined,
+        reviewCapture:
+          typeof detail?.diff === "string" &&
+          typeof capture?.cwd === "string" &&
+          Array.isArray(files)
+            ? {
+                cwd: capture.cwd,
+                complete: capture.complete === true,
+                capturedAt: capture.capturedAt,
+                captureSource: readTurnSource(capture.captureSource, capture.cwd, files),
+              }
+            : undefined,
         requestNonce: state.requestNonce + 1,
         requestKind: "review",
       }));

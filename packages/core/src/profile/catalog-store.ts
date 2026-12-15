@@ -11,20 +11,8 @@
  * 旧版本用有歧义的 `owner-repo` 作 key，那些缓存仍可读（见 legacyRepoDirFor），
  * 下次更新时迁入新布局，删除时只删能确认属于该仓库的那一份。
  */
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { codeShellHome } from "../utils/paths.js";
@@ -81,10 +69,9 @@ function normalizeRepo(repo: string): string {
 function cloneOriginRepo(dir: string): string | null {
   try {
     const path = join(dir, ".git", "config");
-    const metadata = lstatSync(path);
-    if (!metadata.isFile() || metadata.size > MAX_GIT_CONFIG_BYTES) return null;
+    const config = readBoundedRegularFile(path, MAX_GIT_CONFIG_BYTES);
     let inOrigin = false;
-    for (const line of readFileSync(path, "utf-8").split("\n")) {
+    for (const line of config.toString("utf8").split("\n")) {
       const trimmed = line.trim();
       if (trimmed.startsWith("[")) {
         inOrigin = trimmed === '[remote "origin"]';
@@ -134,29 +121,13 @@ function adoptLegacyRepoDir(repo: string, registered: readonly RegisteredHumanRe
 }
 
 export function listHumanRepos(): RegisteredHumanRepo[] {
-  let descriptor: number | undefined;
   try {
-    // Missing or corrupt registry reads as "no repos" — never fatal.
-    const path = registryPath();
-    const metadata = lstatSync(path);
-    if (
-      metadata.isSymbolicLink() ||
-      !metadata.isFile() ||
-      metadata.size > MAX_REPO_REGISTRY_BYTES
-    ) {
-      throw new Error("invalid digital-human repo registry");
-    }
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_REPO_REGISTRY_BYTES) {
-      throw new Error("invalid digital-human repo registry");
-    }
-    return parseRegistry(readFileSync(descriptor, "utf-8"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return parseRegistry(
+      readBoundedRegularFile(registryPath(), MAX_REPO_REGISTRY_BYTES).toString("utf8"),
+    );
+  } catch {
+    // Missing or corrupt registry reads as "no repos".
     return [];
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 
@@ -231,9 +202,7 @@ function withHumanRepoLock<T>(repo: string, run: () => T): T {
  * one of the entries silently disappeared. The single-window UI operation lock
  * did not help, because it does not span processes.
  */
-function updateRegistry(
-  change: (repos: RegisteredHumanRepo[]) => RegisteredHumanRepo[],
-): void {
+function updateRegistry(change: (repos: RegisteredHumanRepo[]) => RegisteredHumanRepo[]): void {
   mkdirSync(codeShellHome(), { recursive: true });
   mutateJsonFile<RegisteredHumanRepo[]>(registryPath(), {
     parse: parseRegistry,

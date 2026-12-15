@@ -7,6 +7,7 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import { act } from "react";
 import { MobileMessageDraft } from "../../../../apps/mobile/src/message-draft";
+import { saveUILanguage, setRuntimeUILanguage } from "../lib/uiLanguage";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
 import { useRemoteGoalControls } from "./useRemoteGoalControls";
@@ -1998,6 +1999,46 @@ describe("selected Desktop management workspace", () => {
 });
 
 describe("useRemoteApp notice lifetime", () => {
+  test("local notices follow the phone language without replacing the timer or translating identical Host text", async () => {
+    setupBrowser();
+    const timers = trackNoticeTimers();
+    const hook = await renderHook(() => useRemoteApp({ workSessionV2: true }));
+    const ws = FakeWebSocket.instances[0]!;
+    const zh = "请从电脑已登记的项目列表中选择工作区。";
+    const en = "Choose a workspace from the projects registered on your computer.";
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok" });
+        await flushMicrotasks();
+      });
+      const before = [...ws.sent];
+      await act(async () => {
+        expect(hook.result.current.newSession("/not-registered")).toBe(false);
+      });
+      expect(hook.result.current.notice).toBe(zh);
+      const timer = timers.records.at(-1)!;
+      await act(async () => setRuntimeUILanguage("en"));
+      expect(hook.result.current.notice).toBe(en);
+      expect(timers.records.at(-1)).toBe(timer);
+      expect(timer.cancelled).toBe(false);
+      // Same rendered text, different source. Even a later locale change must keep it literal.
+      await act(async () => ws.message({ type: "error", message: en }));
+      await act(async () => setRuntimeUILanguage("zh"));
+      expect(hook.result.current.notice).toBe(en);
+      await act(async () => ws.message({ type: "queue.error", message: zh }));
+      await act(async () => setRuntimeUILanguage("en"));
+      expect(hook.result.current.notice).toBe(zh);
+      expect(FakeWebSocket.instances).toEqual([ws]);
+      expect(ws.sent).toEqual(before);
+      expect(hook.result.current.sessionCreationFailures).toBe(0);
+    } finally {
+      await hook.unmount();
+      setRuntimeUILanguage(undefined);
+      timers.restore();
+    }
+  });
+
   function trackNoticeTimers() {
     const originalSet = globalThis.setTimeout;
     const originalClear = globalThis.clearTimeout;
@@ -2119,6 +2160,39 @@ describe("useRemoteApp notice lifetime", () => {
           fixture?.restoreFetch();
           timers.restore();
         }
+      }
+    });
+  }
+
+  for (const source of ["client", "Host"] as const) {
+    test(`local notices keep the source of an identical ${source} upload error`, async () => {
+      const { hook, ws, restoreFetch, fetches } = await connectNoticeFixture();
+      const timers = capturedTimers([10_000]);
+      const message = "请求附件上传凭证超时。";
+      try {
+        const file = new File([new Uint8Array(256 * 1024 + 1)], "test.png", { type: "image/png" });
+        await act(async () => {
+          const sent = hook.result.current.sendChat({
+            text: "",
+            attachments: [{ clientId: "picture", file }],
+          });
+          await flushMicrotasks();
+          if (source === "client") timers.last(10_000)!();
+          else ws.message({ type: "attachment.upload.failed", clientId: "picture", message });
+          expect(await sent).toBe(false);
+        });
+        expect(hook.result.current.notice).toBe("附件发送失败：" + message);
+        const frames = [...ws.sent];
+        await act(async () => setRuntimeUILanguage("en"));
+        const detail = source === "client" ? "Attachment upload ticket timed out" : message;
+        expect(hook.result.current.notice).toBe("Could not send attachments: " + detail);
+        expect(ws.sent).toEqual(frames);
+        expect(fetches()).toBe(0);
+      } finally {
+        await hook.unmount();
+        setRuntimeUILanguage(undefined);
+        timers.restore();
+        restoreFetch();
       }
     });
   }
@@ -3313,6 +3387,38 @@ describe("confirmed empty draft reconnect", () => {
       }
     });
   }
+  test("local notices relabel a replacement timeout and a failed manual retry without another create", async () => {
+    const { hook, first } = await draft();
+    const timers = capturedTimers([30_000]);
+    try {
+      const next = await reconnect(first);
+      const before = [...next.sent];
+      expect(hook.result.current.emptySessionReplacement?.status).toBe("pending");
+      await act(async () => setRuntimeUILanguage("en"));
+      await act(async () => timers.last(30_000)!());
+      expect(hook.result.current.notice).toContain("Recreating the empty session timed out");
+      await act(async () => setRuntimeUILanguage("zh"));
+      expect(hook.result.current.notice).toBe("重新建立空白会话超时，输入内容已保留，请重试。");
+      expect(hook.result.current.emptySessionReplacement?.status).toBe("failed");
+      // The transport closes before the close event reaches the app.
+      next.readyState = FakeWebSocket.CLOSED;
+      await act(async () => {
+        await hook.result.current.retryEmptySessionReplacement?.();
+      });
+      expect(hook.result.current.notice).toBe("连接已变化，输入内容已保留，请重试建立会话。");
+      await act(async () => setRuntimeUILanguage("en"));
+      expect(hook.result.current.notice).toContain("The connection changed. Your draft is saved.");
+      expect(hook.result.current.activeSessionId).toBe("empty-old");
+      expect(hook.result.current.emptySessionReplacement?.status).toBe("failed");
+      expect(next.sent).toEqual(before);
+      expect(FakeWebSocket.instances).toEqual([first, next]);
+    } finally {
+      await hook.unmount();
+      setRuntimeUILanguage(undefined);
+      timers.restore();
+    }
+  });
+
   test("failed replacement remains blocked and retries explicitly; a later navigation retires both acknowledgements", async () => {
     const { hook, first } = await draft();
     try {
@@ -4227,6 +4333,19 @@ describe("useRemoteApp model questions", () => {
         connectionId: "worker",
         generation: 2,
       });
+      // A different conversation can reuse the request ID without acknowledging this one.
+      let confirmed = false;
+      void keeping!.then(() => {
+        confirmed = true;
+      });
+      await act(async () => {
+        ws.message({
+          method: "agent/approvalRequest",
+          params: { ...route, sessionId: "s2", request },
+        });
+        await flushMicrotasks();
+      });
+      expect(confirmed).toBe(false);
       // Core republishes the same request without a deadline.
       const { keepWaitable: _k, ...kept } = request.args;
       await act(async () => {
@@ -5062,8 +5181,14 @@ describe("useRemoteApp cc transcript streaming", () => {
         expect(hook.result.current.loading.roomHistory).toBe(false);
         expect(hook.result.current.notice).not.toContain("stale-error");
         expect(hook.result.current.notice).toContain(
+          failure === "recovery" ? "requires recovery" : "积压的消息过多",
+        );
+        const before = [...ws.sent];
+        await act(async () => saveUILanguage("en"));
+        expect(hook.result.current.notice).toContain(
           failure === "recovery" ? "requires recovery" : "exceeds its limit",
         );
+        expect(ws.sent).toEqual(before);
       } finally {
         await hook.unmount();
       }
@@ -5391,6 +5516,68 @@ describe("ordinary v2 selection during session creation", () => {
     event.type === "attachment.upload.begin" || event.method === submitMethod ||
     event.method === mobilePrepareInputAttachments;
 
+  for (const status of ["missing", "rejected"] as const) {
+    test(`local notices distinguish a ${status} V2 receipt from identical Host text without resending`, async () => {
+      const { hook, ws, events, requests, reply } = await connect();
+      const draft = new MobileMessageDraft();
+      draft.edit("keep this draft");
+      const zh = "电脑未找到这条输入。已保留草稿，请确认后手动重发。";
+      try {
+        await act(async () => {
+          hook.result.current.newSession({ projectId });
+          const sending = draft.send(hook.result.current.sendChat, undefined, () => {});
+          const create = events().find((event) => event.type === "session.create");
+          ws.message({
+            type: "chat.accepted",
+            clientRequestId: create.clientRequestId,
+            sessionId: "assigned",
+            ...projectRoot,
+          });
+          await settle();
+          reply(requests(resolveMethod)[0], { kind: "fresh", projectId });
+          await settle();
+          const submit = requests(submitMethod)[0];
+          const { input: _input, channel: _channel, ...scope } = submit.params;
+          reply(submit, { receipt: { ...scope, status: "unknown" } });
+          await sending;
+        });
+        expect(draft.deliveryUncertain).toBe(true);
+        await act(async () => setRuntimeUILanguage("en"));
+        expect(hook.result.current.notice).toContain("Delivery is unconfirmed");
+        const method = "session-v2/sessions/getInputReceipt";
+        await act(async () => {
+          const checking = draft.verify(
+            hook.result.current.checkDelivery,
+            "session",
+            "assigned",
+            () => {},
+          );
+          await settle();
+          const check = requests(method)[0];
+          reply(check, { ...check.params, status, ...(status === "rejected" && { message: zh }) });
+          await checking;
+        });
+        const frames = [...ws.sent];
+        const en =
+          "Your computer could not find this message. Your draft is saved. Check before resending it manually.";
+        expect(hook.result.current.notice).toBe(status === "missing" ? en : zh);
+        await act(async () => setRuntimeUILanguage("zh"));
+        expect(hook.result.current.notice).toBe(zh);
+        await act(async () => setRuntimeUILanguage("en"));
+        expect(hook.result.current.notice).toBe(status === "missing" ? en : zh);
+        expect(draft.text).toBe("keep this draft");
+        expect(draft.deliveryUncertain).toBe(false);
+        expect(requests(method)).toHaveLength(1);
+        expect(requests(submitMethod)).toHaveLength(1);
+        expect(ws.sent).toEqual(frames);
+        expect(FakeWebSocket.instances).toEqual([ws]);
+      } finally {
+        await hook.unmount();
+        setRuntimeUILanguage(undefined);
+      }
+    });
+  }
+
   for (const [label, target, fields, readHost] of [
     ["missing project", { projectId }, { ...projectRoot, projectId: undefined }, hostId],
     ["missing root", { projectId }, { ...projectRoot, rootId: undefined }, hostId],
@@ -5650,6 +5837,12 @@ describe("ordinary v2 selection during session creation", () => {
         sessionId: "legacy", phase: "legacy",
       });
       expect(hook.result.current.notice).toContain("此旧会话仅供查看。请新建会话继续发送。");
+      const before = events();
+      await act(async () => saveUILanguage("en"));
+      expect(hook.result.current.notice).toBe(
+        "This older session is read-only. Start a new session to send messages.",
+      );
+      expect(events()).toEqual(before);
       expect(requests(submitMethod)).toEqual([]);
       expect(events().filter((event) => event.type === "chat.send")).toEqual([]);
     } finally {
@@ -7459,6 +7652,40 @@ describe("useRemoteApp CLI room controls", () => {
     }
   });
 
+  test("local notices for missing CLI model confirmations follow the current language without reopening", async () => {
+    const { hook, ws, sent } = await openRoom(true);
+    try {
+      await act(async () => {
+        ws.message({
+          type: "runtime.models.ok",
+          models: [{ key: "claude-code/model", kind: "claude-code", label: "Model" }],
+        });
+      });
+      await act(async () => hook.result.current.setCcRoomModel!("claude-code/model"));
+      const request = sent().findLast((frame) => frame.type === "ccRoom.openSession");
+      expect(request.modelKey).toBe("claude-code/model");
+      await act(async () => saveUILanguage("en"));
+      await act(async () => {
+        ws.message({
+          type: "ccRoom.opened",
+          roomId: room.id,
+          sessionId: request.sessionId,
+          requestId: request.requestId,
+          status: "running",
+        });
+      });
+      expect(hook.result.current.notice).toContain("did not confirm the CLI model");
+      const frames = [...ws.sent];
+      await act(async () => saveUILanguage("zh"));
+      expect(hook.result.current.notice).toBe("此电脑未确认 CLI 模型设置，请更新桌面端后重试。");
+      expect(ws.sent).toEqual(frames);
+      expect(FakeWebSocket.instances).toEqual([ws]);
+      expect(hook.result.current.activeRoom?.modelKey).toBeUndefined();
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("CLI model switching preserves transcript and accepts only the exact Host selection acknowledgement", async () => {
     const { hook, ws, sent } = await openRoom(true);
     try {
@@ -7554,6 +7781,99 @@ describe("useRemoteApp CLI room controls", () => {
       expect(hook.result.current.activeRoom?.modelKey).toBeNull();
       expect(hook.result.current.chat).toBe(transcript);
       expect(sent().filter((event) => event.type === "ccRoom.subscribeTranscript")).toHaveLength(1);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("an interrupted three-image input can only be checked by its original phone after reconnect", async () => {
+    const { hook, ws, sent } = await openRoom(true);
+    const auth = {
+      type: "auth.ok",
+      device: { id: "device-1", name: "Phone" },
+      host: { environmentId: "computer" },
+      capabilities: { turnQueue: 1, roomRecovery: 1 },
+    };
+    const thread = { ...room, sessionId: "thread-cli" };
+    const input = {
+      expectedRoomId: room.id,
+      text: "same",
+      attachments: ["r", "g", "b"].map((clientId) => ({
+        clientId,
+        file: new File([clientId], clientId + ".png", { type: "image/png" }),
+      })),
+    };
+    let original!: Promise<boolean>;
+    let uncertain = "";
+    try {
+      await act(async () => {
+        ws.message(auth);
+        ws.message({ type: "room.list.ok", rooms: [thread] });
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        original = hook.result.current.sendChat({
+          ...input,
+          onUncertain: (id) => {
+            uncertain = id;
+          },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      });
+      const first = sent().find((e) => e.type === "room.send");
+      expect(first?.attachments).toHaveLength(3);
+      expect(first.expectedSessionId).toBe(thread.sessionId);
+      const authority = hook.result.current.roomDraftAuthority;
+      await act(async () => {
+        ws.close();
+        await flushMicrotasks();
+      });
+      expect(await original).toBe(false);
+      expect(uncertain).toBe(first.clientMessageId);
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+        await flushMicrotasks();
+      });
+      const next = FakeWebSocket.instances.at(-1)!;
+      const frames = () => next.sent.map((line) => JSON.parse(line));
+      await act(async () => {
+        next.open();
+        next.message({ ...auth, device: { id: "device-2" } });
+        next.message({ type: "room.list.ok", rooms: [thread] });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.roomDraftAuthority).not.toBe(authority);
+      expect(await hook.result.current.checkDelivery!("room", room.id, uncertain)).toBe("unknown");
+      expect(frames().some((e) => e.type === "room.check")).toBe(false);
+      await act(async () => {
+        next.message(auth);
+        next.message({ type: "room.list.ok", rooms: [thread] });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.roomDraftAuthority).toBe(authority);
+      await act(async () => {
+        const read = hook.result.current.checkDelivery!("room", room.id, uncertain);
+        await flushMicrotasks();
+        const request = frames().findLast((e) => e.type === "room.check");
+        expect(request.input).toEqual({
+          clientMessageId: uncertain,
+          text: "same",
+          attachments: first.attachments,
+        });
+        next.message({
+          type: "room.checked",
+          requestId: request.requestId,
+          roomId: room.id,
+          sessionId: thread.sessionId,
+          writer: "clear",
+          clientMessageId: uncertain,
+          delivery: "accepted",
+        });
+        expect(await read).toBe("accepted");
+      });
+      expect(
+        frames().some((e) => e.type === "room.send" || e.type === "attachment.upload.begin"),
+      ).toBe(false);
     } finally {
       await hook.unmount();
     }
@@ -7722,6 +8042,7 @@ describe("useRemoteApp CLI room controls", () => {
         await flushMicrotasks();
       });
       expect(requests()).toBe(before + 1);
+      expect(sent().filter((event) => event.type === "room.send")).toHaveLength(1);
       expect(sent().filter((event) => event.type === "attachment.upload.begin")).toHaveLength(1);
     } finally {
       await hook.unmount();
@@ -8949,6 +9270,183 @@ describe("remote subagents", () => {
     return { hook, ws, sent };
   }
 
+  test("a denied child refresh retires the last catalog, transcript and controls", async () => {
+    const { hook, ws, sent } = await parentWithChild();
+    try {
+      const agents = () => hook.result.current.subagents!;
+      const read = async (error?: string) => {
+        await act(async () => {
+          if (error) agents().refresh();
+          else agents().open("parent", "child");
+          await flushMicrotasks();
+        });
+        await act(async () => {
+          ws.message({
+            type: "session.subagents.ok",
+            requestId: sent().findLast((event) => event.type === "session.subagents")!.requestId,
+            sessionId: "parent",
+            agents: error ? [] : [{ sessionId: "child", title: "Explorer", status: "active" }],
+            error,
+          });
+          ws.message({
+            type: "session.subagentTranscript.ok",
+            requestId: sent().findLast((event) => event.type === "session.subagentTranscript")!
+              .requestId,
+            parentSessionId: "parent",
+            sessionId: "child",
+            events: error ? [] : [{ type: "text_delta", text: "child prose" }],
+            control: { attempt: "f5f38948-7855-47ac-9b65-a4d7b5c5f19d", canGuide: true },
+            error,
+          });
+          await flushMicrotasks();
+        });
+      };
+      await read();
+      expect(agents().view).toMatchObject({
+        catalog: [{ title: "Explorer", sessionId: "child", status: "active" }],
+        control: { canGuide: true },
+        transcript: expect.anything(),
+      });
+      await read("Access denied");
+      expect(agents().view).toMatchObject({
+        catalog: [],
+        transcript: undefined,
+        control: undefined,
+      });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a refused child catalog invalidates the parallel transcript and its controls", async () => {
+    const { hook, ws, sent } = await parentWithChild();
+    try {
+      const agents = () => hook.result.current.subagents!;
+      await act(async () => {
+        agents().open("parent", "child");
+        await flushMicrotasks();
+      });
+      const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
+      const reply = () => ({
+        type: "session.subagentTranscript.ok",
+        requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!.requestId,
+        sessionId: "child",
+        parentSessionId: "parent",
+        events: [{ type: "text_delta", text: "old text" }],
+        control: { attempt, canGuide: true },
+      });
+      await act(async () => {
+        ws.message(reply());
+        await flushMicrotasks();
+        agents().refresh();
+        await flushMicrotasks();
+      });
+      expect(agents().view).toMatchObject({ control: { attempt } });
+      await act(async () => {
+        ws.message({
+          type: "session.subagents.ok",
+          requestId: sent().findLast((e) => e.type === "session.subagents")!.requestId,
+          sessionId: "parent",
+          error: "denied",
+          agents: [],
+        });
+        ws.message(reply());
+        await flushMicrotasks();
+      });
+      expect(agents().view).toMatchObject({ transcript: undefined, control: undefined });
+      expect(agents().act(attempt, "stop")).toBe(false);
+      expect(agents().act(attempt, "guide", "old")).toBe(false);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test.each(["catalog", "transcript"])(
+    "a refused %s retires the pending child action before a late acknowledgement",
+    async (source) => {
+      const { hook, ws, sent } = await parentWithChild();
+      try {
+        const agents = () => hook.result.current.subagents!;
+        const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
+        await act(async () => {
+          agents().open("parent", "child");
+          await flushMicrotasks();
+          ws.message({
+            type: "session.subagentTranscript.ok",
+            parentSessionId: "parent",
+            sessionId: "child",
+            requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!.requestId,
+            events: [],
+            control: { attempt, canGuide: true },
+          });
+          await flushMicrotasks();
+          expect(agents().act(attempt, "stop")).toBe(true);
+          await flushMicrotasks();
+        });
+        expect(agents().view).toMatchObject({ controlStatus: "pending" });
+        await act(async () => {
+          agents().refresh();
+          await flushMicrotasks();
+        });
+        const before = sent().length;
+        await act(async () => {
+          ws.message(
+            source === "transcript"
+              ? {
+                  type: "session.subagentTranscript.ok",
+                  parentSessionId: "parent",
+                  sessionId: "child",
+                  requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!
+                    .requestId,
+                  events: [],
+                  error: "revoked",
+                }
+              : {
+                  type: "session.subagents.ok",
+                  requestId: sent().findLast((e) => e.type === "session.subagents")!.requestId,
+                  sessionId: "parent",
+                  agents: [],
+                  error: "revoked",
+                },
+          );
+          ws.message({
+            type: "session.subagentControl.ok",
+            parentSessionId: "parent",
+            sessionId: "child",
+            requestId: sent().findLast((e) => e.type === "session.subagentControl")!.requestId,
+            status: "stopping",
+          });
+          // Retired slots must not match an empty or omitted request identity.
+          ws.message({
+            type: "session.subagentTranscript.ok",
+            parentSessionId: "parent",
+            sessionId: "child",
+            requestId: "",
+            events: [],
+            control: { attempt, canGuide: true },
+          });
+          ws.message({
+            type: "session.subagentControl.ok",
+            parentSessionId: "parent",
+            sessionId: "child",
+            status: "stopping",
+          });
+          await flushMicrotasks();
+        });
+        expect(sent().slice(before)).toEqual([]);
+        expect(agents().view).toMatchObject({
+          pendingControl: undefined,
+          control: undefined,
+          controlNotice: undefined,
+          controlStatus: undefined,
+          transcriptError: "revoked",
+        });
+      } finally {
+        await hook.unmount();
+      }
+    },
+  );
+
   test("child controls track the current attempt and wait for its own acknowledgement", async () => {
     const { hook, ws, sent } = await parentWithChild();
     try {
@@ -9001,6 +9499,7 @@ describe("remote subagents", () => {
       });
       expect(agents().view).toMatchObject({
         pendingControl: undefined,
+        controlStatus: "queued",
         controlNotice: expect.stringContaining("引导已提交"),
       });
     } finally {
@@ -9830,22 +10329,50 @@ describe("useRemoteApp host-internal requests and approval badges", () => {
   });
 });
 
+function capturedTimers(delays: number[]) {
+  const originalSet = globalThis.setTimeout;
+  const fired = new Map<number, Array<() => void>>();
+  const restore = defineTestProperty(globalThis, "setTimeout", {
+    value: (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      if (delay !== undefined && delays.includes(delay)) {
+        const list = fired.get(delay) ?? [];
+        list.push(() => callback(...args));
+        fired.set(delay, list);
+      }
+      return originalSet(callback, delay, ...args);
+    },
+  });
+  return { last: (delay: number) => fired.get(delay)?.at(-1), restore };
+}
+
 describe("useRemoteApp new-session failures the phone used to swallow", () => {
-  function capturedTimers(delays: number[]) {
-    const originalSet = globalThis.setTimeout;
-    const fired = new Map<number, Array<() => void>>();
-    const restore = defineTestProperty(globalThis, "setTimeout", {
-      value: (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-        if (delay !== undefined && delays.includes(delay)) {
-          const list = fired.get(delay) ?? [];
-          list.push(() => callback(...args));
-          fired.set(delay, list);
-        }
-        return originalSet(callback, delay, ...args);
-      },
-    });
-    return { last: (delay: number) => fired.get(delay)?.at(-1), restore };
-  }
+  test("local notices use the Web language at timeout and relabel without retrying creation", async () => {
+    setupBrowser();
+    const timers = capturedTimers([30_000]);
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok" });
+        await flushMicrotasks();
+        hook.result.current.newSession({ projectId: null });
+      });
+      const frames = [...ws.sent];
+      const expire = timers.last(30_000)!;
+      await act(async () => saveUILanguage("en"));
+      await act(async () => expire());
+      expect(hook.result.current.notice).toBe("Session creation timed out. Try again.");
+      await act(async () => saveUILanguage("zh"));
+      expect(hook.result.current.notice).toBe("创建会话超时，请重试。");
+      expect(hook.result.current.sessionCreationFailures).toBe(1);
+      expect(ws.sent).toEqual(frames);
+      expect(FakeWebSocket.instances).toEqual([ws]);
+    } finally {
+      await hook.unmount();
+      timers.restore();
+    }
+  });
 
   test("a dropped connection during creation says the session was not created", async () => {
     setupBrowser();
@@ -10025,4 +10552,45 @@ describe("useRemoteApp new-session failures the phone used to swallow", () => {
       await hook.unmount();
     }
   });
+});
+
+test("a persisted work revision after input acceptance reads the durable Goal without replaying the input", async () => {
+  setupBrowser();
+  const sent: any[] = [];
+  const options = {
+    sessionId: "work",
+    epoch: 2,
+    loading: false,
+    blocked: false,
+    outputRevision: 12,
+    selection: () => ({ sessionId: "work", epoch: 2 }),
+    chat: { run: "idle" } as any,
+    send: (e: unknown) => {
+      sent.push(e);
+      return true;
+    },
+    publish() {},
+    notice() {},
+  };
+  const hook = await renderHook(() => useRemoteGoalControls(options));
+  try {
+    await act(async () => {
+      hook.result.current.handle({ type: "auth.ok", capabilities: { goalControls: 1 } } as any);
+    });
+    await act(async () => {
+      hook.result.current.handle({
+        type: "goal.state",
+        sessionId: "work",
+        requestId: sent.at(-1).requestId,
+        ok: true,
+        goal: null,
+      });
+    });
+    options.outputRevision++;
+    await hook.rerender();
+    await hook.rerender();
+    expect(sent.map((event) => event.type)).toEqual(["goal.get", "goal.get"]);
+  } finally {
+    await hook.unmount();
+  }
 });

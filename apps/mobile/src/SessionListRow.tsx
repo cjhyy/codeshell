@@ -1,5 +1,6 @@
+import { usePhoneLanguage } from "./phone-language";
 import { memo } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { avatarColors, avatarLabel } from "./session-avatar";
 import { colors, ui } from "./theme";
 
@@ -9,15 +10,10 @@ export const providerNames: Record<SessionSource, string> = {
   codex: "Codex",
   claude: "Claude Code",
 };
-const externalIcons: Record<Exclude<SessionSource, "codeshell">, number> = {
-  codex: require("../assets/providers/codex.png"),
-  claude: require("../assets/providers/claude-code.png"),
-};
-
 /**
  * One conversation in the phone session list: project avatar, the title with
  * the time on the right and up to two lines of the newest message underneath. A session
- * started outside CodeShell carries "外部" and its CLI's mark in the
+ * started outside CodeShell carries "外部" and its CLI name in the
  * bottom-right corner; CodeShell's own sessions carry nothing there, whatever
  * runs them.
  */
@@ -33,6 +29,7 @@ export const SessionListRow = memo(function SessionListRow({
   selected,
   disabled,
   nested,
+  detailed,
   onPress,
 }: {
   title: string;
@@ -47,8 +44,10 @@ export const SessionListRow = memo(function SessionListRow({
   selected?: boolean;
   disabled?: boolean;
   nested?: boolean;
+  detailed?: boolean;
   onPress: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const palette = avatarKey ? avatarColors(avatarKey) : undefined;
   return (
     <Pressable
@@ -56,12 +55,22 @@ export const SessionListRow = memo(function SessionListRow({
       // The name is the bare title, like the drawer rows before the redesign:
       // assistive tech and tests find a conversation by what it is called.
       accessibilityLabel={title}
+      accessibilityHint={[
+        unread && t("unread"),
+        awaitingApproval && t("pendingBadge"),
+        source === "codeshell" ? "CodeShell" : t("external") + " " + providerNames[source],
+        preview,
+        time,
+      ]
+        .filter(Boolean)
+        .join("，")}
       accessibilityState={{ selected: !!selected, disabled: !!disabled }}
       disabled={disabled}
       style={({ pressed }) => [
         styles.row,
         nested && styles.nested,
         selected && styles.selected,
+        disabled && { opacity: 0.68 },
         pressed && { backgroundColor: colors.panelAlt },
       ]}
       onPress={onPress}
@@ -77,43 +86,52 @@ export const SessionListRow = memo(function SessionListRow({
       <View style={styles.body}>
         <View style={styles.line}>
           {!palette && unread && <View style={styles.dot} />}
-          <Text numberOfLines={1} style={styles.title}>
+          <Text numberOfLines={detailed ? 2 : 1} style={styles.title}>
             {title}
           </Text>
-          <Text style={[styles.time, unread && styles.timeUnread]}>{time}</Text>
+          {!detailed && <Text style={[styles.time, unread && styles.timeUnread]}>{time}</Text>}
         </View>
-        <View style={styles.previewLine}>
-          <Text numberOfLines={2} style={styles.preview}>
+        <View
+          style={[
+            styles.previewLine,
+            awaitingApproval && source !== "codeshell" && styles.withStatus,
+          ]}
+        >
+          <Text
+            numberOfLines={2}
+            style={[
+              styles.preview,
+              awaitingApproval && source !== "codeshell" && { flexBasis: "100%" },
+            ]}
+          >
             {preview}
           </Text>
           {awaitingApproval && (
             <View style={styles.badge}>
-              <Text style={styles.badgeText}>待审批</Text>
+              <Text style={styles.badgeText}>{t("pendingBadge")}</Text>
             </View>
           )}
           {source !== "codeshell" && (
             <View style={styles.external}>
-              <Text style={styles.externalText}>外部</Text>
-              <Image
-                source={externalIcons[source]}
-                style={styles.provider}
-                accessibilityIgnoresInvertColors
-              />
+              <Text style={styles.externalText}>
+                {t("externalPrefix")} {providerNames[source]}
+              </Text>
             </View>
           )}
         </View>
+        {detailed && <Text style={styles.time}>{time}</Text>}
       </View>
     </Pressable>
   );
 });
 
-const AVATAR = 48;
+const AVATAR = 40;
 const styles = StyleSheet.create({
   row: {
     ...ui.row,
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
+    gap: 11,
+    paddingHorizontal: 10,
+    paddingVertical: 13,
     marginHorizontal: 6,
     borderRadius: 12,
   },
@@ -130,11 +148,11 @@ const styles = StyleSheet.create({
   avatar: {
     width: AVATAR,
     height: AVATAR,
-    borderRadius: 16,
+    borderRadius: 13,
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarText: { fontSize: 15, fontWeight: "700", letterSpacing: 0.2 },
+  avatarText: { fontSize: 13, fontWeight: "600", letterSpacing: 0.2 },
   avatarDot: {
     position: "absolute",
     top: -2,
@@ -146,30 +164,33 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: colors.bg,
   },
-  body: { flex: 1, minWidth: 0, gap: 4 },
+  body: { flex: 1, minWidth: 0, gap: 5 },
   line: { ...ui.row, gap: 6 },
+
   previewLine: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
+  withStatus: { flexWrap: "wrap" },
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.link },
   title: { ...ui.text, flex: 1, fontSize: 16, fontWeight: "600" },
   time: { color: colors.muted, fontSize: 12 },
   timeUnread: { color: colors.link },
-  preview: { flex: 1, color: colors.muted, fontSize: 14, lineHeight: 19 },
+  preview: { flex: 1, color: colors.muted, fontSize: 14, lineHeight: 20 },
   badge: {
     borderRadius: 6,
     paddingHorizontal: 5,
     paddingVertical: 1,
     backgroundColor: "rgba(245,165,36,0.16)",
   },
-  badgeText: { color: colors.warn, fontSize: 11, fontWeight: "600" },
-  provider: { width: 16, height: 16 },
+  badgeText: { color: colors.warn, fontSize: 12, fontWeight: "600" },
+
   external: {
     ...ui.row,
+    maxWidth: "60%",
     gap: 4,
     borderRadius: 6,
     paddingLeft: 5,
-    paddingRight: 2,
+    paddingRight: 5,
     paddingVertical: 1,
     backgroundColor: colors.panelAlt,
   },
-  externalText: { color: colors.muted, fontSize: 11, fontWeight: "600" },
+  externalText: { flexShrink: 1, color: colors.accent, fontSize: 12, fontWeight: "600" },
 });

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import type { AgentBridge } from "../agent-bridge.js";
 import { SessionSnapshotStore } from "../SessionSnapshotStore.js";
@@ -1935,6 +1937,42 @@ describe("remote subagent reads", () => {
     expect(calls).toBe(1);
   });
 
+  test("a lost workspace during a child read drops both the page and live controls", async () => {
+    const h = subagentHarness();
+    let current = true;
+    Object.assign(h.deps, {
+      authorizeSession: async () => ({
+        assertCurrent() {
+          if (!current) throw new Error("workspace changed");
+        },
+      }),
+      control: async () => ({ control: { attempt: "old", canGuide: true } }),
+      readTranscript: async () => {
+        current = false;
+        return [{ type: "text_delta", text: "old transcript" }];
+      },
+    });
+    const list = h.deps.listChildren;
+    h.deps.listChildren = async (...args) => {
+      const result = await list(...args);
+      current = false;
+      return result;
+    };
+    await h.send({ type: "session.subagents", requestId: "list", sessionId: "top" });
+    current = true;
+    await h.send({
+      type: "session.subagentTranscript",
+      requestId: "detail",
+      parentSessionId: "top",
+      sessionId: "child",
+    });
+    expect(h.viewer).toMatchObject([
+      { agents: [], error: expect.any(String) },
+      { events: [], error: expect.any(String) },
+    ]);
+    expect(h.viewer[1]).not.toHaveProperty("control");
+  });
+
   test("lists only direct children of a readable Session, one bounded page", async () => {
     const h = subagentHarness();
     await h.send({ type: "session.subagents", requestId: "r1", sessionId: "top" });
@@ -2097,4 +2135,721 @@ test("native model catalogs only read the selected Session's configuration", asy
   await answerMobileModelCatalog(h.ctx, { ...event, requestId: "list-2" }, read);
   expect(h.replies.at(-1)).toEqual({ type: "runtime.models.ok", requestId: "list-2", models: [] });
   expect(reads).toEqual(["/worktree"]);
+});
+
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { submitPhoneSessionInput } from "./session-v2-input.js";
+import type { MobileComposerCatalog } from "@cjhyy/code-shell-core";
+
+function composerHarness(cwd: string) {
+  const h = createHarness({
+    requestedWorkspaceRoot: cwd,
+    lookupSession: () => ({
+      sessionId: "s",
+      cwd,
+      workspaceRoot: cwd,
+      status: "confirmed",
+    }),
+  });
+  const viewer = { viewerId: "tab", deviceId: "phone" };
+  const selected = { key: "selection", cwd, stamp: "source", assertCurrent() {} };
+  const catalogs: MobileComposerCatalog[] = [];
+  h.ctx.remote.hasAuthenticatedViewer = () => true;
+  h.ctx.remote.sendToViewer = (_, event) => {
+    if (event.type === "composer.result") catalogs.push(event.catalog);
+  };
+  h.ctx.externalCommands = {
+    isExternal: () => false,
+    observe: async () => {},
+    authorizeNative: async () => selected,
+    captureSelectedAuthority: () => selected,
+  } as unknown as MobileExternalRuntimeCommands;
+  const read = async () => {
+    await handleClientEvent(h.ctx, {
+      ...viewer,
+      type: "composer.read",
+      requestId: "read",
+      target: { kind: "work", id: "s" },
+    });
+    return catalogs.at(-1)!;
+  };
+  let nextInput = 0;
+  const submit = (input: Record<string, unknown>, deviceId = viewer.deviceId) => {
+    const key = {
+      hostId: "host",
+      projectId: "session-v2:unassigned",
+      sessionId: "s",
+      operationId: "op" + nextInput,
+      inputId: "input" + nextInput++,
+    };
+    let status = "missing";
+    const execute = () =>
+      submitPhoneSessionInput(
+        {
+          lookup: async () => ({
+            result: {
+              ...key,
+              status,
+              ...(status === "accepted"
+                ? { turnId: "turn" }
+                : status === "rejected"
+                  ? { message: "denied" }
+                  : {}),
+            },
+          }),
+          reserve: async () => ({ token: "reserved" }),
+          reject: async () => {
+            status = "rejected";
+          },
+          capture: async () => ({
+            cwd,
+            projectId: key.projectId,
+            assertCurrent() {},
+            release() {},
+          }),
+          dispatch: async (cmd, token, authority) => {
+            const result = await dispatchSessionInput(h.ctx, {
+              ...viewer,
+              deviceId,
+              sessionId: "s",
+              clientMessageId: key.inputId,
+              input: cmd.input,
+              selection: { fallbackCwd: () => cwd },
+              reserved: { token, authority, uploadOwner: { ...key, viewerId: viewer.viewerId } },
+            });
+            status = result.status;
+            return result;
+          },
+        },
+        { ...viewer, deviceId, params: { ...key, channel: "mobile", input } },
+        new AbortController().signal,
+      );
+    return execute;
+  };
+  return { ...h, viewer, selected, read, submit };
+}
+
+test("discovered project command executes only on explicit V2 submission with the same live authority", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "composer-")));
+  try {
+    const dir = join(cwd, ".code-shell", "skills", "check");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "SKILL.md");
+    writeFileSync(file, "---\ndescription: Check locally\n---\nPrivate template $ARGUMENTS");
+    const h = composerHarness(cwd);
+    const catalog = await h.read();
+    expect(JSON.stringify(catalog)).not.toContain("Private template");
+    expect(JSON.stringify(catalog)).not.toContain(cwd);
+    const item = catalog.commands!.find((c) => c.command === "/check")!;
+    expect(item.description).toBe("Check locally");
+    const input = { text: "/check book", command: { name: item.command, revision: item.revision } };
+    const submit = h.submit(input);
+    const accepted = { result: { receipt: { status: "accepted" } } };
+    const rejected = { result: { receipt: { status: "rejected" } } };
+    expect(await submit()).toMatchObject(accepted);
+    expect(h.preparedRuns[0]).toMatchObject({
+      task: "Private template book",
+      displayText: input.text,
+      sessionInputToken: "reserved",
+    });
+    expect(await h.submit(input, "other")()).toMatchObject(rejected);
+    h.selected.key = "reconnected";
+    expect(await h.submit(input)()).toMatchObject(rejected);
+    h.selected.key = "selection";
+    rmSync(file);
+    expect(await h.submit(input)()).toMatchObject(rejected);
+    expect(await submit()).toMatchObject(accepted);
+    expect(h.preparedRuns).toHaveLength(1);
+    expect(await h.submit({ text: input.text })()).toMatchObject(accepted);
+    expect(h.preparedRuns.at(-1)?.task).toBe(input.text);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("work approval is one-use and rechecks authority, busy, approvals and the desktop decision", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "modes-")));
+  try {
+    const h = composerHarness(cwd);
+    const { ctx } = h;
+    let writes = 0,
+      busy = false,
+      pending = false,
+      trusted = true;
+    ctx.getBridge()!.isSessionRunning = () => busy;
+    ctx.pendingApprovals.pendingSessions = () => (pending ? ["s"] : []);
+    ctx.canChangeComposerMode = () => trusted;
+    ctx.confirmComposerMode = async () => true;
+    ctx.broadcastDesktopSessionSettings = () => {
+      writes++;
+    };
+    const change = async (catalog: MobileComposerCatalog) =>
+      handleClientEvent(ctx, {
+        ...h.viewer,
+        type: "composer.setMode",
+        target: catalog.target,
+        requestId: "change",
+        revision: catalog.approval!.revision,
+        mode: "bypassPermissions",
+        confirmed: true,
+      });
+    const initial = await h.read();
+    expect(initial.approval?.current).toBe("default");
+    busy = true;
+    await change(initial);
+    expect((await h.read()).approval).toBeUndefined();
+    busy = false;
+    const before = await h.read();
+    pending = true;
+    await change(before);
+    expect((await h.read()).approval).toBeUndefined();
+    pending = false;
+    ctx.confirmComposerMode = async () => false;
+    await change(await h.read());
+    ctx.confirmComposerMode = async () => {
+      trusted = false;
+      return true;
+    };
+    await change(await h.read());
+    trusted = true;
+    ctx.confirmComposerMode = async () => {
+      h.selected.key = "replacement";
+      return true;
+    };
+    await change(await h.read());
+    expect(writes).toBe(0);
+    ctx.confirmComposerMode = async () => true;
+    const allowed = await h.read();
+    await Promise.all([change(allowed), change(allowed)]);
+    expect(writes).toBe(1);
+    expect(ctx.mobilePermissionModes.get("s")).toBe("bypassPermissions");
+    expect((await h.read()).approval?.current).toBe("bypassPermissions");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("receipt-aware hosts cannot raise work permissions through older send or preset frames", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "mode-denied-")));
+  try {
+    const h = composerHarness(cwd);
+    h.ctx.requireModeReceipt = true;
+    await handleClientEvent(h.ctx, {
+      ...h.viewer,
+      type: "permission.setMode",
+      mode: "bypassPermissions",
+      sessionId: "s",
+    });
+    expect(h.ctx.mobilePermissionModes.get("s")).toBeUndefined();
+    expect(await h.submit({ text: "hello", permissionMode: "acceptEdits" })()).toMatchObject({
+      result: { receipt: { status: "rejected" } },
+    });
+    expect(h.preparedRuns).toHaveLength(0);
+    expect(await h.submit({ text: "hello" })()).toMatchObject({
+      result: { receipt: { status: "accepted" } },
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("turn model uses workspace text catalog, rejects drift and hands separate busy runs to agent/run", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "turn-model-")));
+  try {
+    mkdirSync(join(cwd, ".code-shell"));
+    const settings = join(cwd, ".code-shell", "settings.json");
+    const save = (model: string, initial = "plain") =>
+      writeFileSync(
+        settings,
+        JSON.stringify({
+          credentials: [{ id: "stub", catalogId: "openai", apiKey: "fixture-only" }],
+          modelConnections: [
+            { id: "thinking", catalogId: "openai", credentialId: "stub", tag: "text", model },
+            {
+              id: "plain",
+              catalogId: "openai",
+              credentialId: "stub",
+              tag: "text",
+              model: "gpt-4o",
+            },
+            { id: "incomplete", catalogId: "openai", tag: "text", model: "gpt-5.5" },
+          ],
+          defaults: { text: initial },
+        }),
+      );
+    const h = composerHarness(cwd);
+    save("gpt-5.5", "incomplete");
+    expect((await h.read()).models ?? []).toEqual([]);
+    save("gpt-5.5");
+    // Tool-bearing chat completions on this route suppress explicit effort.
+    expect((await h.read()).models ?? []).toEqual([]);
+    save("gpt-5.4");
+    h.ctx.getBridge()!.isSessionRunning = () => true;
+    const catalog = await h.read();
+    expect(JSON.stringify(catalog)).not.toContain("fixture-only");
+    expect(catalog.models?.map((model) => model.id)).toEqual(["thinking"]);
+    const { id, revision, efforts } = catalog.models![0]!;
+    expect(efforts).toEqual(["minimal", "low", "medium", "high"]);
+    const run = (effort: string, device?: string) =>
+      h.submit({ text: effort, turnModel: { id, revision, effort } }, device);
+    const first = run("low");
+    const accepted = { result: { receipt: { status: "accepted" } } };
+    const rejected = { result: { receipt: { status: "rejected" } } };
+    expect(await first()).toMatchObject(accepted);
+    expect(await run("high")()).toMatchObject(accepted);
+    expect(await run("xhigh")()).toMatchObject(rejected);
+    expect(await run("low", "other")()).toMatchObject(rejected);
+    save("gpt-4o");
+    expect(await run("high")()).toMatchObject(rejected);
+    expect(await first()).toMatchObject(accepted);
+    expect((await h.read()).models ?? []).toEqual([]);
+    expect(
+      h.preparedRuns.map(({ turnModel, model, effort, configuredModel }) => {
+        expect([model, effort, configuredModel]).toEqual([undefined, undefined, undefined]);
+        return turnModel;
+      }),
+    ).toEqual([
+      {
+        id: "thinking",
+        effort: "low",
+        expectedFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+      {
+        id: "thinking",
+        effort: "high",
+        expectedFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    ]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+import {
+  AgentClient,
+  AgentServer,
+  ChatSessionManager,
+  createInProcessTransport,
+  Engine,
+} from "@cjhyy/code-shell-core";
+test("skill placeholders are literal, private and bounded, and a retired read returns no inventory", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "skill-body-")));
+  try {
+    const dir = join(cwd, ".code-shell", "skills", "inspect");
+    mkdirSync(dir, { recursive: true });
+    const skill = join(dir, "SKILL.md");
+    writeFileSync(
+      skill,
+      "---\ndescription: local\n---\n$1 $$ ${CODESHELL_SKILL_DIR} {args} $ARGUMENTS",
+    );
+    const h = composerHarness(cwd);
+    const item = (await h.read()).commands!.find((row) => row.command === "/inspect")!;
+    const command = { name: item.command, revision: item.revision };
+    const text = "/inspect cost $1";
+    await h.submit({ text, command })();
+    expect(h.preparedRuns[0]).toMatchObject({
+      task: "$1 $$ " + dir + " cost $1 cost $1",
+      displayText: text,
+    });
+    writeFileSync(skill, "$ARGUMENTS".repeat(1024));
+    const newer = (await h.read()).commands!.find((row) => row.command === "/inspect")!;
+    expect(
+      await h.submit({
+        text: "/inspect " + "x".repeat(1024),
+        command: { name: newer.command, revision: newer.revision },
+      })(),
+    ).toMatchObject({ result: { receipt: { status: "rejected" } } });
+    expect(h.preparedRuns).toHaveLength(1);
+    let live = true;
+    h.selected.assertCurrent = () => {
+      if (!live) throw Error("retired");
+    };
+    h.ctx.pendingApprovals.pendingSessions = () => {
+      live = false;
+      return [];
+    };
+    expect((await h.read()).commands).toBeUndefined();
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+import { readFileSync } from "node:fs";
+import { withoutMiniDom } from "../../renderer/test-utils/renderHook";
+async function phoneEffortScopedToClaim() {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "turn-model-scope-")));
+  const config = join(cwd, ".code-shell", "settings.json");
+  const sessionId = "s";
+  const state = () => JSON.parse(readFileSync(join(cwd, "sessions/s/state.json"), "utf8"));
+  const calls: string[] = [];
+  const gate = () => ({
+    started: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  });
+  let wait: ReturnType<typeof gate> | undefined;
+  let fail = false;
+  mkdirSync(join(cwd, ".code-shell"));
+  const save = (endpoint = "thinking", effort = "medium") =>
+    writeFileSync(
+      config,
+      JSON.stringify({
+        defaults: { text: "normal" },
+        credentials: [{ id: "fixture", catalogId: "openai", apiKey: "fixture-only" }],
+        modelConnections: ["normal", "thinking", "later"].map((id) => ({
+          id,
+          tag: "text",
+          catalogId: "openai",
+          credentialId: "fixture",
+          model: "gpt-5.4",
+          baseUrl: "http://" + (id === "thinking" ? endpoint : id) + ".invalid/v1",
+          paramValues: { reasoning: effort },
+        })),
+      }),
+    );
+  save();
+  const worker = (modelKey?: string) => {
+    const engine = new Engine({
+      cwd,
+      sessionStorageDir: join(cwd, "sessions"),
+      headless: true,
+      llm: { provider: "openai", model: "seed", modelKey },
+      settingsScope: "project",
+      enabledBuiltinTools: [],
+      maxTurns: 2,
+      clientDefaults: {
+        retryMaxAttempts: 1,
+        fetch: async (input, init) => {
+          const url = new URL(String(input));
+          if (!/^(normal|thinking|later|changed)\.invalid$/.test(url.host))
+            throw Error("Unexpected test endpoint");
+          const body = JSON.parse(String(init?.body));
+          if (body.tools?.length)
+            calls.push(url.hostname.split(".")[0] + "/" + body.reasoning_effort);
+          const pending = wait;
+          if (pending && body.tools?.length) {
+            pending.started.resolve();
+            await pending.release.promise;
+          }
+          if (fail) throw Error("fixture-only failure");
+          return new Response(
+            'data: {"choices":[{"index":0,"delta":{"content":"fixture response"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      },
+    });
+    (engine as any).hooks.clear();
+    const manager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+      sessionStorageDir: join(cwd, "sessions"),
+    });
+    const [a, b] = createInProcessTransport();
+    const server = new AgentServer({ transport: b, chatManager: manager });
+    const client = new AgentClient({ transport: a });
+    return {
+      manager,
+      client,
+      close: async () => {
+        client.close();
+        await server.close();
+        await manager.closeAllAsync();
+      },
+    };
+  };
+  let current = worker();
+  const h = composerHarness(cwd);
+  const phone = async (effort: string) => {
+    const { id, revision } = (await h.read()).models!.find((m) => m.id === "thinking")!;
+    await h.submit({ text: "phone request", turnModel: { id, effort, revision } })();
+    const params = h.preparedRuns.at(-1)!;
+    expect(JSON.stringify(params)).not.toContain("fixture-only");
+    return params as Parameters<AgentClient["run"]>[0];
+  };
+  const desktop = (task: string, model?: string) =>
+    current.client.run({
+      sessionId,
+      cwd,
+      task,
+      clientMessageId: task,
+      model,
+      projectTrusted: true,
+    });
+  const start = async (params: Parameters<AgentClient["run"]>[0]) => {
+    const pending = (wait = gate());
+    const done = current.client.run(params);
+    await Promise.race([
+      pending.started.promise,
+      done.then((x) => {
+        throw Error(JSON.stringify(x));
+      }),
+    ]);
+    return {
+      done,
+      release: () => {
+        wait = undefined;
+        pending.release.resolve();
+      },
+    };
+  };
+  try {
+    await desktop("initial", "normal");
+    expect(calls.at(-1)).toBe("normal/medium");
+    const models = (await h.read()).models!;
+    expect(models.find((m) => m.id === "normal")?.sessionEffort).toBe("medium");
+    expect(models.find((m) => m.id === "thinking")?.sessionEffort).toBeUndefined();
+    const high = await phone("high");
+    const first = await start(high);
+    expect(calls.at(-1)).toBe("thinking/high");
+    const activeDefault = state().modelConnectionId;
+    first.release();
+    await first.done;
+    await desktop("ordinary desktop");
+    expect(calls.at(-1)).toBe("normal/medium");
+    expect(activeDefault).toBe("normal");
+    const n = calls.length;
+    await current.client.run(high);
+    expect(calls.length).toBe(n);
+    const hold = await start(await phone("low"));
+    const fifo = [];
+    for (const effort of ["high", "low", undefined]) {
+      if (!effort) await h.submit({ text: "plain" })();
+      const params = effort ? await phone(effort) : h.preparedRuns.at(-1)!;
+      fifo.push(current.client.run(params as Parameters<AgentClient["run"]>[0]));
+      for (let i = 0; i < 200 && current.manager.get(sessionId)!.queueDepth() < fifo.length; i++)
+        await Bun.sleep(5);
+      expect(current.manager.get(sessionId)!.queueDepth()).toBe(fifo.length);
+    }
+    save("thinking", "low");
+    hold.release();
+    await Promise.all([hold.done, ...fifo]);
+    expect(calls.slice(-3)).toEqual(["thinking/high", "thinking/low", "normal/low"]);
+    save();
+    fail = true;
+    expect((await current.client.run(await phone("low"))).reason).toBe("model_error");
+    fail = false;
+    await desktop("after failure");
+    expect(calls.at(-1)).toBe("normal/medium");
+    await current.client.run({
+      sessionId,
+      cwd,
+      task: "explicit",
+      clientMessageId: "sticky",
+      model: "normal",
+      effort: "low",
+      projectTrusted: true,
+    });
+    await current.client.run(await phone("high"));
+    await desktop("after one-off");
+    expect(calls.at(-1)).toBe("normal/low");
+    const running = await start(await phone("high"));
+    const session = current.manager.get(sessionId)!;
+    session.requestModelSwitch("later");
+    const queued = current.client.run(await phone("low")).then(
+      () => "ran",
+      () => "refused",
+    );
+    for (let i = 0; i < 200 && !session.queueDepth(); i++) await Bun.sleep(5);
+    expect(session.queueDepth()).toBe(1);
+    save("changed");
+    running.release();
+    await running.done;
+    expect(await queued).toBe("refused");
+    expect(calls.some((c) => c.startsWith("changed/"))).toBe(false);
+    await desktop("after user change");
+    expect(calls.at(-1)).toBe("later/medium");
+    save();
+    const last = await start(await phone("low"));
+    session.cancel();
+    last.release();
+    await last.done;
+    expect(state().modelConnectionId).toBe("later");
+    await current.close();
+    current = worker();
+    await desktop("after restart");
+    expect(calls.at(-1)).toBe("later/medium");
+    await current.close();
+    current = worker("normal");
+    await current.client.run(await phone("high"));
+    expect(calls.at(-1)).toBe("thinking/high");
+    expect(state().modelConnectionId).toBe("later");
+    await desktop("desktop follows a cold phone turn");
+    expect(calls.at(-1)).toBe("later/medium");
+    await current.close();
+    const runFresh = (input: object) =>
+      execFileSync(
+        process.execPath,
+        [
+          fileURLToPath(
+            new URL("../../../../../tests/fixtures/mobile-turn-worker.ts", import.meta.url),
+          ),
+        ],
+        { cwd, input: JSON.stringify({ ...input, cwd }), encoding: "utf8", timeout: 10000 },
+      );
+    expect(runFresh(await phone("low"))).toContain('fixture-calls=["thinking/low"]');
+    expect(state().modelConnectionId).toBe("later");
+    expect(
+      runFresh({
+        sessionId,
+        task: "separate process",
+        clientMessageId: "process",
+        projectTrusted: true,
+      }),
+    ).toContain('fixture-calls=["later/medium"]');
+    expect(JSON.parse(readFileSync(config, "utf8")).defaults.text).toBe("normal");
+    current = worker("normal");
+    h.ctx.readColdGoal = async () => ({
+      external: false,
+      goal: { ok: true, goal: null, paused: false },
+    });
+    const goalInput = { action: "create", revision: (await h.read()).goalInput!.revision };
+    const objective = "Use the fixture and verify the result";
+    await h.submit({ text: objective, goalInput })();
+    const params = h.preparedRuns.at(-1)! as Parameters<AgentClient["run"]>[0];
+    const working = await start(params);
+    const persisted = state().goalLifecycle;
+    current.manager.get(sessionId)!.cancel();
+    working.release();
+    await working.done;
+    expect(persisted).toMatchObject({ config: { objective }, phase: "active", revision: 1 });
+    expect(persisted.goalId).toBeTruthy();
+  } finally {
+    wait?.release.resolve();
+    await current.close();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+// This drives the main-process Engine through the real OpenAI client, which
+// refuses to construct one when `window.document` exists ("browser-like
+// environment"). Renderer suites earlier in the same Bun process may leave the
+// mini DOM installed; the main process has none. The whole case, setup and
+// teardown included, runs without it, and it is restored afterwards.
+test(
+  "a phone effort is scoped to its claim across desktop sends, failures, cancellation and a cold worker",
+  () => withoutMiniDom(phoneEffortScopedToClaim),
+  20000,
+);
+
+test("a selected project /loop is idle-only and cannot inherit an active Goal", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "loop-command-")));
+  try {
+    const dir = join(cwd, ".code-shell", "skills", "loop-mode");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "SKILL.md"),
+      "---\ndescription: Loop\n---\nLoop instructions $ARGUMENTS",
+    );
+    const h = composerHarness(cwd);
+    const item = (await h.read()).commands!.find((entry) => entry.command === "/loop")!;
+    const command = { name: item.command, revision: item.revision };
+    h.ctx.getBridge()!.isSessionRunning = () => true;
+    await h.submit({ text: "/loop check", command })();
+    expect(h.preparedRuns).toHaveLength(0);
+    h.ctx.getBridge()!.isSessionRunning = () => false;
+    const send = h.submit({ text: "/loop check", command });
+    await send();
+    await send();
+    expect(h.preparedRuns).toHaveLength(1);
+    expect(h.preparedRuns[0]).toMatchObject({ disableGoal: true, displayText: "/loop check" });
+    await h.submit({ text: "/loop check" })();
+    expect(h.preparedRuns.at(-1)?.task).toBe("/loop check");
+    expect(h.preparedRuns.at(-1)?.disableGoal).toBeUndefined();
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("V2 Goal belongs to one selected input and a single observed Goal version", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "goal-input-")));
+  try {
+    const h = composerHarness(cwd);
+    let goal: any = { ok: true, goal: null, paused: false };
+    h.ctx.readColdGoal = async () => ({ external: false, goal });
+    const target = (await h.read()).goalInput;
+    expect(target).toMatchObject({ runtime: "native", current: null });
+    const create = { action: "create", revision: target!.revision };
+    const input = { text: "整理报告，验收要求通过三项检查", goalInput: create };
+    const send = h.submit(input);
+    expect(await h.submit(input, "other")()).toMatchObject({
+      result: { receipt: { status: "rejected" } },
+    });
+    for (const bad of [
+      { ...create, goalId: "inject" },
+      { ...create, action: "replace" },
+      { ...create, maxTurns: 9999 },
+    ])
+      expect(await h.submit({ ...input, goalInput: bad })()).toMatchObject({
+        error: { code: -32602 },
+      });
+    expect(await send()).toMatchObject({ result: { receipt: { status: "accepted" } } });
+    goal = { ok: true, goal: input.text, goalId: "real-1", revision: 1, paused: false };
+    await send();
+    expect(h.preparedRuns).toHaveLength(1);
+    expect(h.preparedRuns[0]).toMatchObject({
+      task: input.text,
+      goal: input.text,
+      sessionInputToken: "reserved",
+    });
+    await h.submit({ text: "普通补充" })();
+    expect(h.preparedRuns[1]).not.toHaveProperty("goal");
+    expect(await h.submit(input)()).toMatchObject({ result: { receipt: { status: "rejected" } } });
+    const read = await h.read();
+    const next = {
+      revision: read.goalInput!.revision,
+      expectedGoalId: "real-1",
+      expectedRevision: 1,
+    };
+    await h.submit({ text: "继续", goalInput: { ...next, action: "continue" } })();
+    expect(h.preparedRuns[2]).toMatchObject({
+      goalContinuation: { goalId: "real-1", revision: 1 },
+    });
+    const replace = { text: "改成月报", goalInput: { ...next, action: "replace" } };
+    await h.submit(replace)();
+    expect(h.preparedRuns[3]).toMatchObject({ goal: replace.text });
+    goal = { ...goal, revision: 2 };
+    expect(await h.submit(replace)()).toMatchObject({
+      result: { receipt: { status: "rejected" } },
+    });
+    expect(h.preparedRuns).toHaveLength(4);
+    h.selected.stamp = "changed";
+    expect(
+      await h.submit({ ...replace, goalInput: { ...replace.goalInput, expectedRevision: 2 } })(),
+    ).toMatchObject({ result: { receipt: { status: "rejected" } } });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("an external selection without a capable owner reports unsupported on background Goal reads", async () => {
+  const replies: unknown[] = [];
+  const ctx = {
+    getBridge: () => ({ getLastRunContext: () => ({}) }),
+    deviceState: () => ({ selectedSessionId: "managed" }),
+    externalCommands: {
+      observe() {},
+      isExternal: () => true,
+      captureSelectedAuthority: () => ({ assertCurrent() {} }),
+      async goalControl() {
+        throw Error("External Goal tools unavailable");
+      },
+    },
+    remote: { sendToDevice: (_id: string, reply: unknown) => replies.push(reply) },
+  } as unknown as OrchestratorCtx;
+  await handleClientEvent(ctx, {
+    type: "goal.get",
+    deviceId: "phone",
+    viewerId: "tab",
+    sessionId: "managed",
+    requestId: "read",
+  });
+  expect(replies).toEqual([
+    expect.objectContaining({
+      type: "goal.state",
+      sessionId: "managed",
+      requestId: "read",
+      ok: false,
+      unsupported: true,
+    }),
+  ]);
 });

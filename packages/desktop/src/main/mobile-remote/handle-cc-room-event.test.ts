@@ -554,3 +554,68 @@ test("an open without transcriptLimit (desktop-style / mode switch) does not sub
   expect(subscribes).toBe(0);
   expect(f.opens[0]).not.toHaveProperty("view");
 });
+
+test("unopened CLI approval reads and decisions stay in their room after reconnect, resolution and expiry", async () => {
+  const f = harness();
+  const resolved: string[] = [];
+  const bridge = new ApprovalBridge({
+    timeoutMs: 60,
+    onPush: () => {},
+    onResolve: (room, id, decision) => resolved.push([room, id, decision.behavior].join("/")),
+  });
+  f.ctx.approvalBridge = bridge;
+  f.ctx.roomManager = { isOpen: () => true };
+  const scope = { viewerId: "reconnected", deviceId: "phone", requestId: "same" };
+  const inspect = (roomId: string) =>
+    handleCcRoomEvent(f.ctx, {
+      ...scope,
+      type: "ccRoom.inspectApproval",
+      roomId,
+      readId: "check",
+    });
+  const respond = (roomId: string) =>
+    handleCcRoomEvent(f.ctx, {
+      ...scope,
+      type: "ccRoom.respondApproval",
+      roomId,
+      decision: { behavior: "deny", message: "no" },
+    });
+  f.setOnline(false);
+  const issue = (roomId: string) =>
+    bridge.request(roomId, scope.requestId, { toolName: "Read", input: { roomId } });
+  const a = issue("a"),
+    b = issue("b");
+  await inspect("a");
+  expect(f.viewers).toHaveLength(0);
+  f.setOnline(true);
+  await inspect("b");
+  expect(f.viewers.pop()).toEqual([
+    "reconnected",
+    expect.objectContaining({
+      type: "ccRoom.inspectedApproval",
+      roomId: "b",
+      readId: "check",
+      req: { requestId: "same", toolName: "Read", input: { roomId: "b" } },
+    }),
+  ]);
+  await respond("b");
+  expect((await b).behavior).toBe("deny");
+  expect(bridge.respond("a", "same", { behavior: "allow" })).toBe(true);
+  expect((await a).behavior).toBe("allow");
+  expect((await issue("expired")).behavior).toBe("deny");
+  for (const roomId of ["b", "a", "expired"]) {
+    await inspect(roomId);
+    expect(f.viewers.pop()?.[1].req).toBeUndefined();
+    await respond(roomId);
+    expect(f.viewers.pop()).toEqual([
+      "reconnected",
+      expect.objectContaining({
+        type: "room.error",
+        roomId,
+        approvalRequestId: "same",
+        message: expect.stringContaining("已处理"),
+      }),
+    ]);
+  }
+  expect(resolved).toEqual(["b/same/deny", "a/same/allow", "expired/same/deny"]);
+});

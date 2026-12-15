@@ -446,6 +446,11 @@ try {
       parentSessionId: null,
       status: "completed",
       startedAt: Date.now(),
+      // A completed Session records the connection its turn ran on; without
+      // it the composer holds the submit until a model is chosen again.
+      model: "gpt-4o",
+      provider: "openai",
+      modelConnectionId: "owned-ui-model",
     }),
     { mode: 0o600 },
   );

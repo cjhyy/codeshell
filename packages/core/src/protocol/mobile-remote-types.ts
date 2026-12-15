@@ -134,7 +134,66 @@ export interface BrowserActivityPage {
   thumbnail?: string;
 }
 
+/** Opaque revisions bind Host discovery to the selected viewer and workspace. */
+export type MobileComposerTarget =
+  | { kind: "work"; id: string }
+  | { kind: "claude-code" | "codex"; id: string; sessionId: string };
+export type MobileComposerApproval = {
+  current: PermissionMode;
+  revision: string;
+  options: Array<{
+    value: PermissionMode;
+    label: string;
+    description: string;
+    risk: "normal" | "elevated" | "high";
+  }>;
+};
+export type MobileCommandIntent = { name: string; revision: string };
+/** Only the authenticated, selected work session can issue an input revision. */
+export type MobileGoalInput = { revision: string } & (
+  | { action: "create" }
+  | { action: "continue" | "replace"; expectedGoalId: string; expectedRevision: number }
+);
+export type MobileTurnModel = {
+  id: string;
+  revision: string;
+  effort: import("../llm/capabilities/types.js").ReasoningEffort;
+};
+export type MobileComposerCatalog = {
+  goalInput?: {
+    runtime: "native" | "external";
+    revision: string;
+    current: { objective: string; goalId: string; revision: number; paused: boolean } | null;
+  };
+  models?: Array<
+    Pick<MobileTurnModel, "id" | "revision"> & {
+      label: string;
+      efforts: MobileTurnModel["effort"][];
+      /** Only an explicit setting on the session's verified connection. */
+      sessionEffort?: MobileTurnModel["effort"];
+    }
+  >;
+  target: MobileComposerTarget;
+  approval?: MobileComposerApproval;
+  commands?: Array<{
+    command: string;
+    name: string;
+    description: string;
+    source: string;
+    revision: string;
+  }>;
+};
+
 export type MobileClientEvent =
+  | {
+      type: "composer.setMode";
+      requestId: string;
+      target: MobileComposerTarget;
+      revision: string;
+      mode: PermissionMode;
+      confirmed?: true;
+    }
+  | { type: "composer.read"; requestId: string; target: MobileComposerTarget }
   | {
       type: "session.v2.read";
       requestId: string;
@@ -168,6 +227,7 @@ export type MobileClientEvent =
     }
   | {
       type: "attachment.upload.begin";
+      roomInput?: { roomId: string; sessionId?: string; inputId: string };
       clientId: string;
       name: string;
       mime: string;
@@ -356,7 +416,16 @@ export type MobileClientEvent =
   | { type: "room.open"; roomId: string }
   | { type: "room.close"; roomId: string }
   | {
+      /** Read-only ownership probe. A receipt lookup never submits the supplied intent. */
+      type: "room.check";
+      requestId: string;
+      roomId: string;
+      sessionId?: string;
+      input?: { clientMessageId: string; text: string; attachments?: MobileAttachment[] };
+    }
+  | {
       type: "room.send";
+      expectedSessionId?: string;
       roomId: string;
       text: string;
       clientMessageId?: string;
@@ -533,7 +602,7 @@ export interface CcTranscriptSnapshot {
   /** Transcript index of messages[0] (pages back via ccRoom.readHistory.before). */
   startIndex?: number;
   roomCursor: number;
-  /** Host-only Claude notices/errors and refused Codex turns, in room sequence order. */
+  /** Host notices, refused turns and verified attachment rows, in room sequence order. */
   roomActivity?: {
     seq: number;
     ts: number;
@@ -542,11 +611,14 @@ export interface CcTranscriptSnapshot {
     text?: string;
     summary?: string;
     reason?: "thread_occupied";
-    attachments?: Array<{ name: string; mime?: string; size: number; path: string }>;
+    attachments?: Array<
+      import("./mobile-history-view-types.js").MobileHistoryAttachment & { path: string }
+    >;
   }[];
 }
 
 export type MobileServerEvent =
+  | { type: "composer.result"; requestId: string; catalog: MobileComposerCatalog; error?: string }
   | ({
       type: "session.v2.reply";
       requestId: string;
@@ -579,9 +651,12 @@ export type MobileServerEvent =
       /** Durable session service identity, offered only by the authenticated Host. */
       sessionReadHostId?: string;
       workAttachmentUploads?: 1;
+      workFilePreview?: 1;
       device: TrustedDevicePublic;
       capabilities?: {
         fileAttachments?: 1;
+        composer?: 1;
+        roomRecovery?: 1;
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };
@@ -619,6 +694,8 @@ export type MobileServerEvent =
       device: TrustedDevicePublic;
       capabilities?: {
         fileAttachments?: 1;
+        composer?: 1;
+        roomRecovery?: 1;
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };
@@ -646,6 +723,16 @@ export type MobileServerEvent =
       rootId?: string;
       clientMessageId?: string;
       attachments?: MobileAttachmentSummary[];
+    }
+  | {
+      type: "room.checked";
+      requestId: string;
+      roomId: string;
+      sessionId?: string;
+      writer: "occupied" | "busy" | "clear" | "unknown";
+      diagnostic?: string;
+      clientMessageId?: string;
+      delivery?: "accepted" | "unknown";
     }
   | { type: "room.accepted"; roomId: string; clientMessageId: string }
   | {
@@ -881,6 +968,10 @@ export type MobileServerEvent =
   | { type: "room.recovery"; roomId: string; message: string }
   | {
       type: "room.error";
+      reason?: "writer_occupied";
+      diagnostic?: string;
+      sessionId?: string;
+      delivery?: "rejected" | "unknown";
       roomId?: string;
       message: string;
       clientMessageId?: string;
@@ -1049,6 +1140,8 @@ export interface RoomPublic {
 
 /** A desktop session the phone can see + drive (from listDiskSessions). */
 export interface MobileSessionMeta {
+  projectId?: string;
+  activity?: NonNullable<import("./session-v2.js").MobileActivity["sessions"]>[number];
   /** The full approval is replayed by the Host on session selection. */
   awaitingApproval?: boolean;
   /** Durable activity clock. Legacy sessions can supply only their creation time. */

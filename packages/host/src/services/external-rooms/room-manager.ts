@@ -12,13 +12,17 @@ import {
   realpathSync,
   readdirSync,
   renameSync,
-  writeFileSync,
   appendFileSync,
   rmSync,
 } from "node:fs";
 import {
+  assertStagedSync,
+  discardStagedSync,
   scanRoomHistory,
   scanRoomHistoryAsync,
+  stagedIdentity,
+  writeFlushClose,
+  type StagedIdentity,
 } from "./room-history.js";
 export type { RoomHistoryPage, RoomHistoryRequest } from "./room-history.js";
 import { randomUUID } from "node:crypto";
@@ -28,9 +32,12 @@ import {
   UncertainRoomInput,
 } from "./room-input-reservation.js";
 import { resolve } from "node:path";
-import type { InputAttachmentMeta } from "@cjhyy/code-shell-core/internal";
+import type { MobileRoomAttachmentParams } from "@cjhyy/code-shell-core/session-v2";
+import { previewKind, readSessionAttachment } from "../session-attachment.js";
+import { historyAttachmentInput, type InputAttachmentMeta } from "@cjhyy/code-shell-core/internal";
 import type { RoomAgentEvent } from "./room-agent-event.js";
 import {
+  roomAttachmentScope,
   RoomHistoryReader,
   isValidRoomId,
   defaultRoomName,
@@ -311,7 +318,10 @@ export interface RoomMessage {
   detail?: RoomItemDetailRef;
   /** Durable external transcript provenance, scoped to its actual file incarnation. */
   transcriptSource?: string;
-  attachments?: Array<{ name: string; mime?: string; size: number; path: string }>;
+  attachments?: Array<
+    import("@cjhyy/code-shell-core").MobileHistoryAttachment & { path: string; sha256?: string }
+  >;
+  attachmentScope?: string;
   /** Exact mobile intent receipt, durable alongside its accepted user turn. */
   clientMessageId?: string;
   clientDeviceId?: string;
@@ -334,13 +344,24 @@ const ROOM_ATTACHMENT_END = "</codeshell-image-attachments>";
 
 function roomAttachmentSummary(
   attachments: RoomAttachment[],
+  roomId: string,
 ): NonNullable<RoomMessage["attachments"]> {
-  return attachments.map((attachment) => ({
-    name: attachment.originalName ?? attachment.relPath ?? attachment.path,
-    mime: attachment.mime,
-    size: attachment.size,
-    path: attachment.relPath ?? attachment.path,
-  }));
+  const stored = historyAttachmentInput(attachments as InputAttachmentMeta[], roomId, "");
+  return attachments.map((attachment) => {
+    const file = stored?.files.find((candidate) => candidate.attachmentId === attachment.id);
+    return {
+      name: attachment.originalName ?? attachment.relPath ?? attachment.path,
+      mime: attachment.mime,
+      size: attachment.size,
+      path: attachment.relPath ?? attachment.path,
+      ...(file && {
+        attachmentId: file.attachmentId,
+        sha256: file.sha256,
+        preview: previewKind(file),
+        ...(file.width && file.height && { width: file.width, height: file.height }),
+      }),
+    };
+  });
 }
 
 export function roomTurnText(text: string, attachments: RoomAttachment[]): string {
@@ -380,6 +401,8 @@ export interface RoomAgent {
   /** Async providers must report delivery explicitly and publish through the attempt's sink. */
   submitTurn?(input: RoomTurnInput, context: RoomTurnContext): Promise<RoomTurnDelivery>;
   isRunning(): boolean;
+  /** Lazy room processes can be logically open before their first thread/resume. */
+  hasConnectedThread?(thread: string): boolean;
   stop(): void;
   /** Stop, then resolve true only after the process has really exited. A
    * replacement for the same external session must not start before that. */
@@ -571,31 +594,40 @@ export class RoomManager extends RoomHistoryReader {
   private writeRoomMeta(id: string, meta: RoomMeta): void {
     const target = this.metaPath(id);
     const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+    // Exclusive create, then identity: never adopt, publish or remove another writer's file.
+    const fd = openSync(temporary, "wx", 0o600);
+    let identity: StagedIdentity | undefined;
+    let published = false;
     try {
-      writeFileSync(temporary, `${JSON.stringify(meta, null, 2)}\n`, {
-        encoding: "utf-8",
-        mode: 0o600,
-      });
-      const fd = openSync(temporary, "r+");
       try {
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+        identity = stagedIdentity(fd);
+      } catch (error) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* the identity failure is the one reported */
+        }
+        throw error;
       }
+      writeFlushClose(fd, `${JSON.stringify(meta, null, 2)}\n`);
+      assertStagedSync(temporary, identity);
       renameSync(temporary, target);
+      published = true;
       syncRoomDirectory(this.roomDir(id));
     } finally {
-      try {
-        rmSync(temporary, { force: true });
-      } catch {
-        // Preserve the original metadata persistence error.
-      }
+      // Preserve the original metadata persistence error.
+      if (!published) discardStagedSync(temporary, identity);
     }
+  }
+
+  // The Server history entry only projects metadata. The room owner supplies the byte reader.
+  readHistoryAttachment(ref: Omit<MobileRoomAttachmentParams, "hostId">, signal: AbortSignal) {
+    return this.withHistoryAttachment(readSessionAttachment, ref, signal);
   }
 
   private appendRoomMessage(id: string, msg: RoomMessage): void {
     const target = this.msgPath(id);
-    const serialized = JSON.stringify(msg);
+    let serialized = JSON.stringify(msg);
     if (Buffer.byteLength(serialized, "utf8") > MAX_ROOM_MESSAGE_BYTES) {
       throw new Error("room message exceeds the size limit");
     }
@@ -609,6 +641,16 @@ export class RoomManager extends RoomHistoryReader {
         const lastByte = Buffer.allocUnsafe(1);
         readSync(fd, lastByte, 0, 1, size - 1);
         if (lastByte[0] !== 0x0a) prefix = "\n";
+      }
+      if (msg.attachments?.some((file) => file.attachmentId)) {
+        const room = this.getRoom(id);
+        if (!room) throw new RoomStateChangedError();
+        msg.attachmentScope = roomAttachmentScope(room);
+        for (const file of msg.attachments)
+          if (file.attachmentId) file.offset = size + prefix.length;
+        serialized = JSON.stringify(msg);
+        if (Buffer.byteLength(serialized) > MAX_ROOM_MESSAGE_BYTES)
+          throw new Error("room message exceeds the size limit");
       }
       appendFileSync(fd, `${prefix}${serialized}\n`, "utf-8");
       fsyncSync(fd);
@@ -2067,7 +2109,7 @@ export class RoomManager extends RoomHistoryReader {
         try {
           if (this.agents.get(id) === agent) this.turnCounts.set(id, (this.turnCounts.get(id) ?? 0) + 1);
           this.recordAcceptedInput(id, meta, agent, displayText, displayText,
-            roomAttachmentSummary(files), [], inputReceipt, true);
+            roomAttachmentSummary(files, id), [], inputReceipt, true);
           release();
           committed = true;
           // matches() held above: this is still the generation that took the input.
@@ -2118,7 +2160,7 @@ export class RoomManager extends RoomHistoryReader {
     attachments: RoomAttachment[],
     receipt?: RoomInputReceipt,
   ): boolean {
-    const summaries = roomAttachmentSummary(attachments);
+    const summaries = roomAttachmentSummary(attachments, id);
     const agentText = roomTurnText(displayText, attachments);
     // A resident may emit synchronously from send. Let its user row lead the reply.
     const finish = receipt
@@ -2297,6 +2339,12 @@ export class RoomManager extends RoomHistoryReader {
     this.transcriptFollowedRooms.clear();
     this.turnStreams.clear();
     if (firstError) throw firstError;
+  }
+
+  /** A logical room can start before an external session has been acquired. */
+  hasConnectedThread(id: string, thread: string): boolean {
+    const agent = this.agents.get(id);
+    return !!agent?.isRunning() && agent.hasConnectedThread?.(thread) === true;
   }
 
   /** True while the room's process runs, or a retired one is not yet proven

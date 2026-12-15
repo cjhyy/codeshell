@@ -175,12 +175,26 @@ test("native, Claude Code and Codex keep their reviewed exposure fingerprints", 
         ),
       )
       .digest("hex");
+  // 0.14 lets a native CronCreate name its execution target: two optional
+  // string inputs. They must stay present and must never become required.
+  const cronCreate = native.find(({ name }) => name === "CronCreate");
+  expect(cronCreate?.inputSchema.required).toEqual(["name", "schedule", "prompt"]);
+  // Plain reads only: Bun's toMatchObject with asymmetric matchers rewrites the
+  // received object, which would change the fingerprint below.
+  const { workspaceProfile, modelKey } = (cronCreate?.inputSchema.properties ?? {}) as Record<
+    string,
+    { type?: unknown; description?: unknown } | undefined
+  >;
+  expect(workspaceProfile?.type).toBe("string");
+  expect(String(workspaceProfile?.description)).toContain("saved digital human (profile name)");
+  expect(modelKey?.type).toBe("string");
+  expect(String(modelKey?.description)).toContain("explicit model key for every run");
   expect({
     native: fingerprint(native),
     claudeCode: fingerprint(claude.listTools()),
     codex: fingerprint(codex.listTools()),
   }).toEqual({
-    native: "90a7cfa04e6cdb44c22c43e060ec1d82f62bdd7bd8a06fda8598355ecd101e3d",
+    native: "58c5816d0495c0ca2aef98a4bfa13a3f7e9ed9560dfbd7cbdd5dcc144f35ae08",
     claudeCode: "322a8c6c86a1af18f04ed70d65753398a533be36f6663050ad839fad314e966c",
     codex: "322a8c6c86a1af18f04ed70d65753398a533be36f6663050ad839fad314e966c",
   });
@@ -1033,4 +1047,39 @@ input.on("line", (line) => {
       expect(new RegExp(`options\\.${field}\\s*(\\?\\?|\\|\\|)`).test(body)).toBe(false);
     }
   });
+});
+
+test("provider wait evidence belongs only to the current Claude process", async () => {
+  const fake = fakeClaudeCli(`
+const task = { task_id: "a", task_type: "local_agent" };
+const snapshot = (tasks, fields = {}) => send({ type: "system", subtype: "background_tasks_changed", tasks, ...fields });
+send({ type: "stream_event", event: { type: "message_start" } });
+snapshot([task], { session_id: "foreign" });
+snapshot([task], { parent_tool_use_id: "nested" });
+send({ type: "system", subtype: "task_started", ...task, is_backgrounded: true });
+snapshot([]);
+snapshot([{ ...task, task_type: "local_bash" }]);
+if (!argv.includes("--resume")) snapshot([task]);
+`);
+  const session = await startExternalRuntimeSession({
+    ...BASE,
+    kind: "claude-code",
+    registry: registry(),
+    claudeCommand: fake.command,
+  });
+  sessions.push(session);
+  const observed: boolean[] = [];
+  const turn = await session.send({ text: "delegate" }, (event) => {
+    if (event.type === "runtime_background_tasks" && !event.waiting)
+      observed.push(session.hasLiveBackgroundTask === true);
+  });
+  await turn.done;
+  expect(observed).toEqual([true, false, true, true]);
+  expect(session.hasLiveBackgroundTask).toBe(false);
+  const resumed = await session.send({ text: "continue" }, (event) => {
+    if (event.type === "stream_request_start") observed.push(session.hasLiveBackgroundTask === true);
+  });
+  await resumed.done;
+  expect(readCaptures(fake.capture)[1]!.argv).toContain("--resume");
+  expect(observed).toEqual([true, false, true, true, false]);
 });

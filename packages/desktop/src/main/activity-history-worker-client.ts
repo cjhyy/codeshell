@@ -53,7 +53,8 @@ export interface ActivityHistoryWorkerReply {
   value?: unknown;
   error?: string;
 }
-type HistoryWorker = Pick<Worker, "on" | "postMessage" | "ref" | "unref" | "terminate">;
+type HistoryWorker = Pick<Worker, "postMessage" | "ref" | "unref" | "terminate"> &
+  Pick<NodeJS.EventEmitter, "on">;
 
 /** The production worker thread (also used by tests that must reap it on failure). */
 export function createActivityHistoryWorker(options: ActivityHistoryWorkerOptions): Worker {
@@ -76,6 +77,7 @@ export class ActivityHistoryWorker {
   private startupQueue?: ActivityHistoryWorkerRequest[] = [];
   private nextId = 0;
   private failure?: Error;
+  private projectCwds?: string[];
   private closing?: Promise<void>;
   private readonly pending = new Map<
     number,
@@ -147,8 +149,9 @@ export class ActivityHistoryWorker {
   /** On-demand session excerpts for one Focus organize run. */
   focusDigests(
     input: import("../host/composition/mimi-external-activity.js").FocusDigestWork,
+    permit?: Int32Array,
   ): Promise<import("../shared/focus-log.js").FocusDigests> {
-    return this.request("focusDigests", input);
+    return this.request("focusDigests", input, permit);
   }
 
   roomHistory<K extends keyof import("../shared/room-history.js").RoomHistoryOperations>(
@@ -226,6 +229,8 @@ export class ActivityHistoryWorker {
       .finally(async () => {
         const worker = this.worker;
         this.worker = undefined;
+        // Read-only scans run outside the write/maintenance barrier.
+        this.rejectPending(new Error("activity history is closed"));
         if (worker) await worker.terminate();
       });
     return this.closing;
@@ -237,9 +242,13 @@ export class ActivityHistoryWorker {
     permit?: Int32Array,
   ): Promise<T> {
     if (this.closing) return Promise.reject(new Error("activity history is closed"));
-    if (this.failure) return Promise.reject(this.failure);
-    // A stalled reader must not retain an unbounded number of renderer requests.
-    if (method !== "flush" && this.pending.size >= 64)
+    // The projection serializes root changes. Reserve one control slot so a
+    // full read queue cannot leave later scans under an obsolete scope.
+    const roots =
+      method === "mimiExternalActivity"
+        ? (input as { projectCwds?: string[] }).projectCwds
+        : undefined;
+    if (method !== "flush" && this.pending.size >= (roots ? 65 : 64))
       return Promise.reject(new Error("Too many pending history requests"));
     return new Promise<T>((resolve, reject) => {
       try {
@@ -253,6 +262,10 @@ export class ActivityHistoryWorker {
       } catch (error) {
         this.fail(error instanceof Error ? error : new Error(String(error)));
         reject(this.failure!);
+      } finally {
+        // Registration is a committed scope, even if this reader failed to
+        // start. Its successor must install the latest roots before reading.
+        if (roots) this.projectCwds = [...roots];
       }
     });
   }
@@ -261,9 +274,16 @@ export class ActivityHistoryWorker {
     if (this.worker) return this.worker;
     const worker = this.createWorker(this.options);
     this.worker = worker;
+    this.failure = undefined;
+    // Re-establish visibility before the first new read. Never replay a
+    // failed request (it might have committed just before the worker died).
+    this.startupQueue = this.projectCwds
+      ? [{ id: 0, method: "mimiExternalActivity", input: { projectCwds: this.projectCwds } }]
+      : [];
     worker.on(
       "message",
       (reply: ActivityHistoryWorkerReply | { type: "ready" | "mimi-external-changed" }) => {
+        if (this.worker !== worker) return;
         if ("type" in reply) {
           if (reply.type === "ready") {
             const queued = this.startupQueue;
@@ -284,7 +304,9 @@ export class ActivityHistoryWorker {
         if (!this.pending.size) worker.unref();
       },
     );
-    worker.on("error", (error: Error) => this.fail(error));
+    worker.on("error", (error: Error) => {
+      if (this.worker === worker) this.fail(error);
+    });
     worker.on("exit", (code: number) => {
       if (this.worker === worker) this.fail(new Error(`activity history worker exited (${code})`));
     });
@@ -293,13 +315,15 @@ export class ActivityHistoryWorker {
   }
 
   private fail(error: Error): void {
-    if (!this.failure) {
-      this.failure = error;
-      if (!this.closing) this.onExternalActivityChanged?.();
-    }
+    // Detach first: a late exit, ready or reply cannot touch the successor.
+    // Only a new consumer request starts it, even on a repeated startup fault.
+    const worker = this.worker;
+    this.worker = undefined;
+    this.failure = error;
     this.startupQueue = undefined;
-    this.rejectPending(this.failure);
-    this.worker?.unref();
+    this.rejectPending(error);
+    worker?.unref();
+    void worker?.terminate().catch(() => {});
   }
 
   private rejectPending(error: Error): void {

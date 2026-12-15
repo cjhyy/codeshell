@@ -22,10 +22,11 @@
  *     parallel Read results), persist the largest ones first until under.
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import type { ContentBlock, Message } from "../types.js";
+import { replacePrivateFile } from "../utils/file-mutex.js";
 import { logger } from "../logging/logger.js";
 import { estimateStringTokens } from "./token-counter.js";
 import { toolSchemaResultIds } from "./tool-schema-results.js";
@@ -232,13 +233,7 @@ function saveReplacement(filepath: string, content: string, saved: SavedReplacem
     // Missing or interrupted previews are replaced below.
   }
   const temporaryPath = `${previewPath}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporaryPath, record, { flag: "wx", mode: 0o600 });
-    // Commit the complete record at once, also repairing a corrupt sidecar.
-    renameSync(temporaryPath, previewPath);
-  } finally {
-    rmSync(temporaryPath, { force: true });
-  }
+  replacePrivateFile(previewPath, temporaryPath, record);
 }
 
 function readSavedReplacement(

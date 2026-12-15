@@ -1,3 +1,4 @@
+import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-turn.js";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { assertDesktopSessionId } from "./session-validation.js";
@@ -61,14 +62,12 @@ import {
   startExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type {
-  ExternalRuntimeTurnInput,
   ExternalRuntimeKind,
   ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   SessionManager,
   sessionsRoot,
-  type GoalConfig,
   type PermissionMode,
   type StreamEvent,
   type TerminalReason,
@@ -158,7 +157,6 @@ import { ExternalRuntimeWorkspaceGate } from "./external-runtime-workspace-gate.
 import {
   assertExternalSubmission,
   ExternalRunEnvelope,
-  type SessionRunTrigger,
 } from "./external-runtime-run-envelope.js";
 
 export type {
@@ -173,27 +171,7 @@ export type {
 export const EXTERNAL_RUNTIME_CONFIGURATION_LOCKED = "EXTERNAL_RUNTIME_CONFIGURATION_LOCKED";
 export { EXTERNAL_RUNTIME_TARGET_CHANGED, EXTERNAL_RUNTIME_SUBMISSION_STOPPED };
 
-export type DesktopExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
-  /** Logical target returned by ensure; unchanged by compatible process replacements. */
-  submissionTarget?: string;
-  /** Private ingress alias for the existing host-supplied client message ID. */
-  operationId?: string;
-  sessionInputToken?: string;
-  goal?: string | GoalConfig;
-  disableGoal?: boolean;
-  goalReplyKey?: string;
-  /** Authenticated mobile device supplied by Main for parked consent. */
-  goalConsentDeviceId?: string;
-  /** Trusted host projection of materialized attachments; never vendor input. */
-  transcriptContent?: string;
-  /** Host observation label; never forwarded into vendor CLI input. */
-  modelTraceSource?: string;
-  /**
-   * Why it runs (`session_started.trigger`); defaults to "user" unless
-   * `injected`. A "host_message" (Mimi, another Session) needs `displayText`.
-   */
-  trigger?: SessionRunTrigger;
-};
+export type { DesktopExternalRuntimeTurnInput } from "./external-runtime-turn.js";
 
 export interface ExternalRuntimeStartRequest {
   kind: ExternalRuntimeKind;
@@ -1263,8 +1241,7 @@ export class ExternalRuntimeLifecycle {
     };
     for (const { definition, exposure: toolExposure } of EXTERNAL_GOAL_TOOL_CATALOG) {
       const name = definition.name;
-      // Replace the native acknowledgement-only executors and their static
-      // hasGoal guards with this provider's live, version-checked controller.
+      // Replace static Goal guards with this provider's live, version-checked controller.
       registry.unregisterTool(name);
       registry.registerTool(
         definition,
@@ -1273,11 +1250,11 @@ export class ExternalRuntimeLifecycle {
           if (name === "complete_goal" && operations.current?.hasUnverifiedWrites())
             return JSON.stringify({ ok: false, error: EXTERNAL_UNVERIFIED_WRITE_NOTICE });
           const entry = this.sessions.get(request.sessionId);
-          const pausedGoal =
+          const live =
             entry?.lifecycle === lifecycle &&
             lifecycle.turnActive &&
             entry.toolTurnAbort?.signal.aborted === false
-              ? entry.pausedGoalForTurn
+              ? entry
               : undefined;
           const operation = () =>
             runExternalGoalTool(
@@ -1286,7 +1263,8 @@ export class ExternalRuntimeLifecycle {
               name,
               args,
               () => this.awaitsBackground(request.sessionId),
-              pausedGoal,
+              live?.pausedGoalForTurn,
+              live?.session,
             );
           return context?.streamCallback
             ? this.withGoalOutput(
@@ -1677,6 +1655,15 @@ export class ExternalRuntimeLifecycle {
     hooks?: ExternalRuntimeSubmissionHooks,
   ): Promise<ExternalRuntimeTurnOutcome> {
     const { turnInput, submissionTarget } = normalizeExternalSubmission(input);
+    if (expectedGoal) expectedGoal = { ...expectedGoal };
+    if (turnInput.mobileGoalBase) turnInput.mobileGoalBase = { ...turnInput.mobileGoalBase };
+    const base = turnInput.mobileGoalBase;
+    const goalWrite =
+      base !== undefined
+        ? this.goals.captureWrite(sessionId, base)
+        : expectedGoal && turnInput.sessionInputToken && !turnInput.goalReplyKey
+          ? this.goals.captureWrite(sessionId, expectedGoal)
+          : undefined;
     let replay: QueuedSubmissionReplay | undefined;
     if (hooks && submissionTarget !== undefined && turnInput.clientMessageId) {
       const operationId = turnInput.clientMessageId;
@@ -1737,6 +1724,7 @@ export class ExternalRuntimeLifecycle {
       undefined,
       submissionTarget,
       replay,
+      goalWrite,
     );
   }
 
@@ -1755,6 +1743,7 @@ export class ExternalRuntimeLifecycle {
     onQueued?: () => void,
     expectedTarget?: string,
     replay?: QueuedSubmissionReplay,
+    goalWrite?: ReturnType<ExternalRuntimeGoals["captureWrite"]>,
   ): Promise<ExternalRuntimeTurnOutcome> {
     if (expectedTarget !== undefined && !this.sessions.has(sessionId))
       await this.lifecycleTails.get(sessionId);
@@ -1798,6 +1787,7 @@ export class ExternalRuntimeLifecycle {
           undefined,
           expectedTarget,
           replay,
+          goalWrite,
         );
       throw Object.assign(
         new Error(`external runtime session was replaced before its queued turn: ${sessionId}`),
@@ -1815,6 +1805,7 @@ export class ExternalRuntimeLifecycle {
           entry,
           callerWebContentsId,
           expectedGoal,
+          goalWrite,
           hooks,
           initialBackground,
           acceptedGeneration,

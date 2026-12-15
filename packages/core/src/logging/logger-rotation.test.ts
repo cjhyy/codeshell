@@ -1,3 +1,4 @@
+import { checkLoggerAfterSuite } from "../../tests/logger-isolation.fixture.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,8 +13,10 @@ function lastDays(n: number): string[] {
 }
 
 let dir: string | undefined;
+let previous: string | null | undefined;
 afterEach(() => {
-  setLogsDir(null);
+  if (previous !== undefined) setLogsDir(previous);
+  previous = undefined;
   if (dir) rmSync(dir, { recursive: true, force: true });
   dir = undefined;
 });
@@ -21,7 +24,7 @@ afterEach(() => {
 describe("rotateLogs", () => {
   it("keeps the newest days of every bucket instead of trimming by file-name prefix", () => {
     dir = mkdtempSync(join(tmpdir(), "cs-log-rotation-"));
-    setLogsDir(dir);
+    previous = setLogsDir(dir);
     const days = lastDays(9);
     for (const day of days) {
       writeFileSync(join(dir, `engine-${day}.log`), "e\n");
@@ -36,3 +39,5 @@ describe("rotateLogs", () => {
     );
   });
 });
+
+checkLoggerAfterSuite("logger-rotation");

@@ -9,7 +9,12 @@ import { colors, ui } from "./theme";
 
 const STREAM_PARSE_LIMIT = 24_000;
 const TABLE_CELL_WIDTH = 156;
-type Definitions = ReadonlyMap<string, string>;
+type Definitions = {
+  urls: ReadonlyMap<string, string>;
+  files: ReadonlySet<string>;
+  onFile?: (target: string) => void;
+  textOnly?: boolean;
+};
 
 function phrases(
   children: PhrasingContent[],
@@ -40,19 +45,22 @@ function phrases(
       case "link":
       case "linkReference": {
         const href = phoneMarkdownLink(
-          node.type === "link" ? node.url : definitions.get(node.identifier),
+          node.type === "link" ? node.url : definitions.urls.get(node.identifier),
         );
+        const file = node.type === "link" && definitions.files.has(node.url) ? node.url : undefined;
         return (
           <Text
             key={index}
-            style={href ? styles.link : undefined}
-            accessibilityRole={href ? "link" : undefined}
+            style={href || file ? styles.link : undefined}
+            accessibilityRole={href || file ? "link" : undefined}
             onPress={
               href
                 ? () => {
                     void Linking.openURL(href).catch(() => {});
                   }
-                : undefined
+                : file
+                  ? () => definitions.onFile?.(file)
+                  : undefined
             }
           >
             {phrases(node.children, definitions, t)}
@@ -91,8 +99,8 @@ function blocks(children: RootContent[], definitions: Definitions, t: PhoneTrans
             words.push(child);
             continue;
           }
-          const url = part.type === "image" ? part.url : definitions.get(part.identifier);
-          if (!url) {
+          const url = part.type === "image" ? part.url : definitions.urls.get(part.identifier);
+          if (!url || definitions.textOnly) {
             words.push(child);
             continue;
           }
@@ -234,7 +242,11 @@ function blocks(children: RootContent[], definitions: Definitions, t: PhoneTrans
 export const MarkdownBody = memo(function MarkdownBody({
   text,
   done,
+  onFile,
+  textOnly,
 }: {
+  onFile?: (target: string) => void;
+  textOnly?: boolean;
   text: string;
   done: boolean;
 }) {
@@ -242,9 +254,11 @@ export const MarkdownBody = memo(function MarkdownBody({
   const deferred = useDeferredValue(text);
   const source = done ? text : deferred;
   // Long live output stays readable without reparsing its entire prefix on each frame.
+  const allowFiles = !!onFile;
   const document = useMemo(
-    () => (done || source.length <= STREAM_PARSE_LIMIT ? parsePhoneMarkdown(source) : null),
-    [done, source],
+    () =>
+      done || source.length <= STREAM_PARSE_LIMIT ? parsePhoneMarkdown(source, allowFiles) : null,
+    [done, source, allowFiles],
   );
   if (!document)
     return (
@@ -253,7 +267,13 @@ export const MarkdownBody = memo(function MarkdownBody({
       </Text>
     );
   return (
-    <View style={styles.blocks}>{blocks(document.root.children, document.definitions, t)}</View>
+    <View style={styles.blocks}>
+      {blocks(
+        document.root.children,
+        { urls: document.definitions, files: document.files, onFile, textOnly },
+        t,
+      )}
+    </View>
   );
 });
 

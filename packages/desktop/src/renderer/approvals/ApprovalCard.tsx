@@ -42,6 +42,8 @@ interface Props {
   envelope: ApprovalRequestEnvelope;
   /** Remote transport supports explicit decisions for this request only. */
   allowScopes?: boolean;
+  /** Past its deadline: shown, but no decision is offered or sent. */
+  expired?: boolean;
   /**
    * `scope` is the approve range (once/session/project) and `pathScope` the
    * optional path narrowing (file/dir/tool, file tools only); both omitted on
@@ -74,7 +76,7 @@ export function ApprovalCard(props: Props) {
   return <ApprovalCardBody key={approvalKey(props.envelope)} {...props} />;
 }
 
-function ApprovalCardBody({ envelope, onDecide, allowScopes = true }: Props) {
+function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = false }: Props) {
   const { t } = useT();
   const { request } = envelope;
   const [showRaw, setShowRaw] = useState(false);
@@ -122,7 +124,7 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true }: Props) {
     label?: string,
   ): Promise<void> => {
     // The ref also blocks a second click before React has committed the first.
-    if (decided || submittingRef.current) return;
+    if (decided || expired || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -198,6 +200,10 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true }: Props) {
           <LoaderCircle size={15} className="animate-spin" aria-hidden />
           <span>{t("activityApprovals.submitting")}</span>
         </div>
+      ) : expired && !decided ? (
+        <p role="status" className="mt-3 text-sm text-muted-foreground">
+          {t("activityApprovals.expired")}
+        </p>
       ) : decided ? (
         <div
           className={

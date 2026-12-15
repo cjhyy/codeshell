@@ -470,3 +470,70 @@ test("cancelling during continuation dispatch closes the late handle without ado
   expect(f.closes).toBe(1);
   expect(f.store.list()).toEqual([]);
 });
+
+/** A status read entered before the callback; the callback commits during that read. */
+function readBeforeCallback(f: ReturnType<typeof fixture>, job: { id: string }) {
+  const connected = { ...(job as object), state: "connected" as const, step: undefined };
+  const read = { entered: deferred<void>(), release: deferred<void>() };
+  const revoke = deferred<void>();
+  const committed = deferred<void>();
+  const original = f.service.authorization.bind(f.service);
+  let adopted = false;
+  f.service.authorization = async (context, id) => {
+    read.entered.resolve();
+    // Stands in for the read's own asynchronous authorization check.
+    await read.release.promise;
+    return adopted ? structuredClone(connected) : original(context, id);
+  };
+  f.service.completeRemoteAuth = async (context) => {
+    adopted = true;
+    committed.resolve();
+    // The previous grant is still being revoked after the new one committed.
+    await revoke.promise;
+    // The service ends with its own authorization check of the callback context.
+    if (!(await context.authorize())) throw new Error("login_required");
+    return structuredClone(connected) as Awaited<ReturnType<typeof original>>;
+  };
+  return { read, revoke, committed };
+}
+
+test("a status read that started before the callback does not settle the flow under it", async () => {
+  let focuses = 0;
+  const f = fixture({
+    onConnected: () => {
+      focuses++;
+    },
+  });
+  const job = await f.manager.start(f.context, randomUUID(), input, "remote-link");
+  const gates = readBeforeCallback(f, job);
+  const status = f.manager.get(f.context, job.id);
+  await gates.read.entered.promise;
+  const callback = f.opened.onCallback("synthetic callback");
+  await gates.committed.promise;
+  gates.read.release.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  // The read saw the committed connection; the callback still owns the flow.
+  expect(f.closes).toBe(0);
+  gates.revoke.resolve();
+  expect(await callback).toBe(true);
+  expect((await status).state).toBe("connected");
+  expect(focuses).toBe(1);
+  expect(f.closes).toBe(1);
+});
+
+test("cancelling releases a status read that waits for an in-flight callback", async () => {
+  const f = fixture();
+  const job = await f.manager.start(f.context, randomUUID(), input, "remote-link");
+  const gates = readBeforeCallback(f, job);
+  const status = f.manager.get(f.context, job.id);
+  await gates.read.entered.promise;
+  const callback = f.opened.onCallback("synthetic callback");
+  await gates.committed.promise;
+  gates.read.release.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await f.manager.cancel(f.context, job.id);
+  expect((await status).state).toBe("connected");
+  gates.revoke.resolve();
+  expect(await callback).toBe(false);
+  expect(f.closes).toBe(1);
+});

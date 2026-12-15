@@ -12,11 +12,11 @@ const source = "mobile-test-source";
 const child = "mobile-test-child";
 const routed: DirectionEnvelopeDraft[] = [];
 let stops = 0;
-function register() {
+function register(agentId = "runtime-agent", childId = child) {
   asyncAgentRegistry.register({
-    agentId: "runtime-agent",
+    agentId,
     sessionId: source,
-    childSessionId: child,
+    childSessionId: childId,
     description: "Reading notes",
     startedAt: 12,
     status: "running",
@@ -24,13 +24,13 @@ function register() {
       stops++;
     },
   });
-  const generation = asyncAgentRegistry.get("runtime-agent")!.runtimeGeneration!;
-  const lease = asyncAgentRegistry.acquireWriterLease(child, generation, "only-inside-worker")!;
+  const generation = asyncAgentRegistry.get(agentId)!.runtimeGeneration!;
+  const lease = asyncAgentRegistry.acquireWriterLease(childId, generation, "only-inside-worker")!;
   expect(
     asyncAgentRegistry.bindLiveControl(
-      "runtime-agent",
+      agentId,
       {
-        childSessionId: child,
+        childSessionId: childId,
         runtimeGeneration: generation,
         getState: () => "safe-point",
         routeDirection: (draft) => {
@@ -107,4 +107,20 @@ test("inspects one child, queues a user direction only once and stops only the i
     (await request("guide", { attempt: next.attempt, prompt: "Late reply" })).result?.status,
   ).toBe("stale");
   expect(routed).toHaveLength(1);
+});
+
+test("a sibling cannot consume the selected child's attempt or receive its direction or stop", async () => {
+  register();
+  register("other-runtime", "sibling");
+  const sibling = { childSessionId: "sibling" };
+  const other = (await request("inspect", sibling)).result!.control!;
+  const { attempt } = (await request("inspect")).result!.control!;
+  expect((await request("stop", { ...sibling, attempt })).result?.status).toBe("stale");
+  expect((await request("guide", { attempt, prompt: "Continue" })).result?.status).toBe("queued");
+  expect(routed.map((d) => d.to.sessionId)).toEqual([child]);
+  const current = (await request("inspect")).result!.control!;
+  expect((await request("stop", current)).result?.status).toBe("stopping");
+  expect((await request("stop", current)).result?.status).toBe("stale");
+  expect(stops).toBe(1);
+  expect((await request("inspect", sibling)).result?.control).toEqual(other);
 });

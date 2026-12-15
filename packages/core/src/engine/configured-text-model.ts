@@ -7,6 +7,8 @@ import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
 import { readSessionProfileChoice, type ProfileChoice } from "../session/profile-choice.js";
 import { modelEntriesFromConnections } from "./model-connections-pool.js";
 import { ModelPool, type ModelEntry } from "../llm/model-pool.js";
+import { withReasoningEffort } from "../llm/reasoning-effort.js";
+import { capabilitiesForConfig } from "../llm/capabilities/index.js";
 import { ConfigError } from "../exceptions.js";
 
 /** Register catalog-backed text connections without selecting a shared pool entry. */
@@ -62,6 +64,20 @@ export interface ConfiguredTextModelIntent {
   id: string;
   expectedFingerprint: string;
 }
+export interface TurnModelIntent extends ConfiguredTextModelIntent {
+  effort: string;
+}
+
+// Only ChatSession can create a scoped binding. Never trust a wire-supplied
+// return connection, or let a normal configured selection acquire this scope.
+export const turnScope = Symbol("turn model");
+export interface ScopedModelIntent extends ConfiguredTextModelIntent {
+  [turnScope]?: {
+    effort: string;
+    activeKey?: string;
+    baseline?: { model: string; provider: string; modelConnectionId: string };
+  };
+}
 export function isConfiguredTextModelIntent(value: unknown): value is ConfiguredTextModelIntent {
   if (!value || typeof value !== "object") return false;
   const v = value as ConfiguredTextModelIntent;
@@ -81,7 +97,12 @@ export function readConfiguredTextModelSource(cwd: string, selection?: string | 
   return {
     settings: manager.get(),
     sessionProfile,
-    profile: resolveActiveWorkspaceProfileSelection({ cwd, sessionProfile, profileChoice, settings: manager }),
+    profile: resolveActiveWorkspaceProfileSelection({
+      cwd,
+      sessionProfile,
+      profileChoice,
+      settings: manager,
+    }),
     catalog: getMergedCatalog(),
   };
 }
@@ -110,7 +131,30 @@ export function configuredTextModelSnapshot(
   const llm = new ModelPool([model]).toLLMConfig(model);
   // A child inheriting this snapshot must not reinterpret this id in a different shared pool.
   delete llm.modelKey;
+  const { reasoning: _default, ...identity } = model;
+  const shape = capabilitiesForConfig(llm).reasoning;
   return {
+    // A later change of the configured effort cannot replace an explicit one.
+    // Credential, endpoint, protocol, model, other request fields and profile
+    // must still describe the same connection at the physical claim.
+    turnFingerprint: createHash("sha256")
+      .update(
+        JSON.stringify([
+          connection.catalogId,
+          connection.credentialId,
+          identity,
+          profile,
+          settings.profile,
+        ]),
+      )
+      .digest("hex"),
+    supportsTurnEffort:
+      !(
+        shape.kind === "openai-effort" &&
+        shape.noEffortWithTools &&
+        llm.openaiApi !== "responses"
+      ) &&
+      (shape.kind === "openai-effort" || shape.kind === "openrouter-reasoning"),
     llm,
     workspaceProfile: profile.name,
     fingerprint: createHash("sha256")
@@ -118,7 +162,11 @@ export function configuredTextModelSnapshot(
       .digest("hex"),
   };
 }
-export function resolveConfiguredTextModel(cwd: string, id: string, selection?: string | ProfileChoice) {
+export function resolveConfiguredTextModel(
+  cwd: string,
+  id: string,
+  selection?: string | ProfileChoice,
+) {
   return configuredTextModelSnapshot(id, readConfiguredTextModelSource(cwd, selection));
 }
 
@@ -176,7 +224,7 @@ export class ConfiguredTextModelBinding {
     llm?: import("../types.js").LLMConfig;
     assertCurrent?: () => void;
   } {
-    const configured = options.configuredModel;
+    const configured: ScopedModelIntent | undefined = options.configuredModel;
     if (configured && !isConfiguredTextModelIntent(configured))
       throw new Error("Invalid configured text intent");
     // Existing accepted input takes precedence over configuration changes, with no model side effect.
@@ -190,13 +238,17 @@ export class ConfiguredTextModelBinding {
       if (accepted.transcript.hasClientMessageId(options.clientMessageId)) {
         const saved = accepted.transcript.findRunResultByClientMessageId(options.clientMessageId);
         return {
-          replayed: saved ? { ...saved, replayed: true } : {
-            reason: "replay_incomplete",
-            text: "This input was already accepted; reload its saved result before sending again.",
-            sessionId: options.sessionId,
-            turnCount: accepted.state.turnCount ?? 0,
-            usage: accepted.state.tokenUsage,
-          },
+          replayed: saved
+            ? { ...saved, replayed: true }
+            : {
+                reason: "replay_incomplete",
+                text: "This input was already accepted; reload its saved result before sending again.",
+                sessionId: options.sessionId,
+                // Match ordinary duplicate admission. No receipt can attribute
+                // session totals to this input, even on a model-specific retry.
+                turnCount: 0,
+                usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+              },
         };
       }
     }
@@ -213,6 +265,52 @@ export class ConfiguredTextModelBinding {
       ? manager.readSessionProfileChoice(options.sessionId)
       : undefined;
     const fresh = resolveConfiguredTextModel(cwd, id, profileChoice);
+    const scope = configured?.[turnScope];
+    if (scope && configured) {
+      if (!fresh.supportsTurnEffort || fresh.turnFingerprint !== configured.expectedFingerprint)
+        throw new Error("Turn model connection changed before execution");
+      const llm = withReasoningEffort(fresh.llm, scope.effort);
+      const state = options.sessionId ? manager.readSessionState(options.sessionId) : undefined;
+      const source = readConfiguredTextModelSource(cwd, profileChoice);
+      // Like an ordinary cold run, prefer the resumed session over the
+      // worker's boot model. A real switch calls clear(), retiring persistedId.
+      const key =
+        persistedId ??
+        scope.activeKey ??
+        this.id ??
+        state?.modelConnectionId ??
+        source.settings.defaults?.text;
+      if (!key) throw new Error("Cannot determine the session model");
+      const base = configuredTextModelSnapshot(key, source);
+      scope.baseline = {
+        model: base.llm.model,
+        provider: base.llm.provider,
+        modelConnectionId: key,
+      };
+      // Keep the session binding even if restoring live metadata later fails.
+      this.id = key;
+      this.restored = true;
+      return {
+        llm,
+        assertCurrent: () => {
+          const current = options.sessionId
+            ? manager.readSessionState(options.sessionId)
+            : undefined;
+          if (
+            current?.modelConnectionId !== state?.modelConnectionId ||
+            current?.model !== state?.model ||
+            current?.provider !== state?.provider ||
+            !isDeepStrictEqual(
+              options.sessionId ? manager.readSessionProfileChoice(options.sessionId) : undefined,
+              profileAtPreparation,
+            ) ||
+            resolveConfiguredTextModel(cwd, id, profileChoice).turnFingerprint !==
+              configured.expectedFingerprint
+          )
+            throw new Error("Session or turn model changed before execution");
+        },
+      };
+    }
     if (configured && fresh.fingerprint !== configured.expectedFingerprint)
       throw new Error("Configured text connection changed before execution");
     this.id = id;

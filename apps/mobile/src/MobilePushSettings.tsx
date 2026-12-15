@@ -3,6 +3,7 @@ import { AppState, Platform, Pressable, Text, View } from "react-native";
 import * as Notifications from "expo-notifications";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { usePhoneLanguage } from "./phone-language";
+import { ReminderOpens, type Reminder } from "./reminder-open";
 import { ui } from "./theme";
 
 const native = Platform.OS === "ios" || Platform.OS === "android";
@@ -19,10 +20,15 @@ type PushError =
 export type PushNoticeKind = "approval" | "reminder" | "mimiReply" | "mimiFailed";
 const NOTICE_KINDS = new Set<string>(["approval", "reminder", "mimiReply", "mimiFailed"]);
 
+const reminders = new ReminderOpens();
+
 export function useNotificationOpen(
   reconnect: () => void,
+  reminder: { owner?: string; receive: (value: Reminder) => void },
   opened?: (kind: PushNoticeKind | undefined) => void,
 ) {
+  const current = useRef(reminder);
+  current.current = reminder;
   const resume = useRef(reconnect);
   resume.current = reconnect;
   const show = useRef(opened);
@@ -31,8 +37,18 @@ export function useNotificationOpen(
     if (!native) return;
     function open(response: Notifications.NotificationResponse) {
       Notifications.clearLastNotificationResponse();
-      resume.current();
       const kind = response.notification.request.content.data?.kind;
+      if (kind === "reminder") {
+        const event = reminders.accept(
+          response.notification.request.identifier,
+          response.notification.date,
+          Date.now(),
+          current.current.owner,
+        );
+        if (event) current.current.receive(event);
+        return;
+      }
+      resume.current();
       show.current?.(
         typeof kind === "string" && NOTICE_KINDS.has(kind) ? (kind as PushNoticeKind) : undefined,
       );

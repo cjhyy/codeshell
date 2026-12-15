@@ -101,6 +101,8 @@ export function focusFailureText(t: TFunction, failed: FocusFailedRun): string {
       return t("focus.failure.busy");
     case "full":
       return t("focus.failure.full");
+    case "settings-unreadable":
+      return t("focus.failure.settingsUnreadable");
     case "no-model":
       return t("focus.failure.noModel");
     case "model-unavailable":
@@ -303,6 +305,8 @@ function weekProviderText(t: TFunction, failed: FocusFailedWeek): string {
 export function focusWeekFailureText(t: TFunction, failed: FocusFailedWeek): string {
   const noFallback = failed.by === "external" ? t("focus.failure.noFallback") : "";
   switch (failed.code) {
+    case "settings-unreadable":
+      return t("focus.failure.settingsUnreadable");
     case "no-model":
       return t("focus.week.failure.noModel");
     case "model-unavailable":

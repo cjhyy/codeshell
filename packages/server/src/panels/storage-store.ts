@@ -1,7 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, renameSync } from "node:fs";
-import { chmod, lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { readBoundedFile } from "./bounded-file-read.js";
+import {
+  assertStaged,
+  assertStagedSync,
+  discardStaged,
+  stagedIdentity,
+  type StagedIdentity,
+} from "./staged-file.js";
 
 /** Matches the existing Desktop namespace, so its remote Web shares saved panel state. */
 export function panelAppStoragePath(dataDir: string, appId: string, projectPath: string): string {
@@ -167,7 +175,9 @@ export async function readPanelAppStorage(
     if (!opened.isFile() || opened.size > quota) {
       throw new Error("Panel App storage must be a bounded regular file");
     }
-    const parsed = JSON.parse(await handle.readFile("utf8")) as unknown;
+    const bytes = await readBoundedFile(handle, quota);
+    if (!bytes) throw new Error("Panel App storage must be a bounded regular file");
+    const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("Panel App storage root must be an object");
     }
@@ -212,22 +222,35 @@ export async function writePanelAppStorage(
   }
   await preparePanelAppStorage(file);
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  // Only a temporary file this call created exclusively may be removed below.
+  const staged = await open(temporary, "wx", 0o600);
+  let identity: StagedIdentity | undefined;
+  let published = false;
   try {
-    await writeFile(temporary, serialized, {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    });
+    try {
+      identity = stagedIdentity(await staged.stat());
+      await staged.writeFile(serialized, "utf8");
+    } catch (error) {
+      await staged.close().catch(() => undefined);
+      throw error;
+    }
+    await staged.close();
     // A remote owner can disconnect or lose its binding while staging bytes.
     // Recheck both authorization and the target after staging, before publishing.
     await beforeCommit?.();
     await preparePanelAppStorage(file);
     if (finalCommitFence) {
+      // Synchronous from the identity check through the rename: no await between.
+      assertStagedSync(temporary, identity);
       finalCommitFence();
       renameSync(temporary, file);
-    } else await rename(temporary, file);
+    } else {
+      await assertStaged(temporary, identity);
+      await rename(temporary, file);
+    }
+    published = true;
     if (process.platform !== "win32") await chmod(file, 0o600);
   } finally {
-    await rm(temporary, { force: true }).catch(() => undefined);
+    if (!published) await discardStaged(temporary, identity);
   }
 }

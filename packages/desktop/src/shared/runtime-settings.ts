@@ -11,6 +11,7 @@ export type RuntimeAvailability =
   | "flag-off"
   | "acp-isolation"
   | "acp-version-probe"
+  | "acp-launch-unsupported"
   | "credentials"
   | "executable-missing"
   | "version-unchecked"
@@ -47,6 +48,16 @@ export type RuntimeSettingsRow =
       availability: RuntimeAvailability;
       token: string;
       check?: "preflight" | "discovery" | "failed";
+      /** ACP only: state of the Host process boundary. */
+      isolation?:
+        | "absent"
+        | "unsupported-platform"
+        | "sandbox-unavailable"
+        | "self-check-failed"
+        | "unverified"
+        | "verified";
+      /** ACP only, when the description asks for it: the separately approved question grant. */
+      structuredQuestions?: "approval-required" | "granted";
     };
 
 export interface RuntimeSettingsSnapshot {

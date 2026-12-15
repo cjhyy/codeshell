@@ -34,6 +34,7 @@ import {
 import { cn } from "@/lib/utils";
 import { fmtRelative } from "./relativeTime";
 import { AutomationExecutionSettings } from "./AutomationExecutionSettings";
+import { AutomationTargetSettings, useAutomationProfiles } from "./AutomationTargetSettings";
 import { buildAutomationConversations, type AutomationConversation } from "./sessionOptions";
 import { isCaseInsensitivePlatform } from "./pathMatch";
 import { useT, type TFunction } from "../i18n/I18nProvider";
@@ -246,6 +247,8 @@ export function automationSessionLinks(
   });
 }
 
+type ActionErrorSlot = "general" | "binding" | "target";
+
 export function AutomationView({
   initialAutomationId,
   onCreateConversational,
@@ -254,6 +257,7 @@ export function AutomationView({
   onOpenSession,
   sessionIndices,
   projects,
+  modelOptions = [],
 }: {
   initialAutomationId?: string | null;
   onCreateConversational: () => void;
@@ -262,6 +266,8 @@ export function AutomationView({
   onOpenSession: (projectId: string | null, sessionId: string) => void;
   sessionIndices: Record<string, SessionIndex>;
   projects: TrackedProject[];
+  /** The model picker's current directory, for a task's optional model override. */
+  modelOptions?: ReadonlyArray<{ key: string; label: string }>;
 }) {
   const { t } = useT();
   const detailId = useId();
@@ -276,8 +282,10 @@ export function AutomationView({
     if (initialAutomationId) setSelected(initialAutomationId);
   }, [initialAutomationId]);
   const [error, setError] = useState<string | null>(null);
+  // One failed action is reported in exactly one place: beside the controls
+  // that sent it (conversation binding, digital human/model), else above the detail.
   const [actionErrors, setActionErrors] = useState<
-    Record<string, { general?: string; binding?: string }>
+    Record<string, Partial<Record<ActionErrorSlot, string>>>
   >({});
   /** Per-action in-flight flags, keyed by "<action>:<jobId>". */
   const [pending, setPending] = useState<Record<string, boolean>>({});
@@ -358,7 +366,12 @@ export function AutomationView({
   // a quick double-click on 立即运行 submit multiple runs), while distinct
   // actions/jobs stay independent. The finally always clears the key so a
   // failed request can't leave a button stuck disabled.
-  const act = async (jobId: string, key: string, fn: () => Promise<unknown>, binding = false) => {
+  const act = async (
+    jobId: string,
+    key: string,
+    fn: () => Promise<unknown>,
+    slot: ActionErrorSlot = "general",
+  ) => {
     if (pendingKeys.current.has(key)) return;
     pendingKeys.current.add(key);
     setPending((p) => ({ ...p, [key]: true }));
@@ -371,7 +384,7 @@ export function AutomationView({
       const message = String(e instanceof Error ? e.message : e);
       setActionErrors((previous) => ({
         ...previous,
-        [jobId]: { ...previous[jobId], [binding ? "binding" : "general"]: message },
+        [jobId]: { ...previous[jobId], [slot]: message },
       }));
     } finally {
       pendingKeys.current.delete(key);
@@ -525,6 +538,7 @@ export function AutomationView({
                 sessions={automationSessionLinks(detail, sessionIndices, runs, diskSessions)}
                 conversations={conversations}
                 bindingError={detailErrors?.binding}
+                targetError={detailErrors?.target}
                 onClearBindingError={() =>
                   setActionErrors((previous) => ({
                     ...previous,
@@ -558,9 +572,14 @@ export function AutomationView({
                     detail.id,
                     "save:" + detail.id,
                     () => window.codeshell.updateAutomation(detail.id, patch),
-                    patch.resumeSessionId !== undefined,
+                    patch.resumeSessionId !== undefined
+                      ? "binding"
+                      : patch.workspaceProfile !== undefined || patch.modelKey !== undefined
+                        ? "target"
+                        : "general",
                   )
                 }
+                modelOptions={modelOptions}
                 runNowBusy={!!pending["runNow:" + detail.id]}
                 deleteBusy={!!pending["delete:" + detail.id]}
                 toggleBusy={!!pending["toggle:" + detail.id]}
@@ -614,11 +633,16 @@ export function AutomationDetail(props: {
     permissionLevel?: AutomationPermissionLevel;
     browser?: boolean;
     resumeSessionId?: string | null;
+    workspaceProfile?: string | null;
+    modelKey?: string | null;
   }) => void | Promise<unknown>;
+  modelOptions?: ReadonlyArray<{ key: string; label: string }>;
   sessions: AutomationSessionLink[];
   conversations?: AutomationConversation[];
   bindingError?: string | null;
   onClearBindingError?: () => void;
+  /** A rejected digital-human/model save; shown only in that section. */
+  targetError?: string | null;
   conversationsLoading?: boolean;
   onRefreshConversations?: () => void;
   onLoadMoreConversations?: () => void;
@@ -953,6 +977,15 @@ export function AutomationDetail(props: {
         }}
       />
 
+      <AutomationTargetSettingsForJob
+        job={job}
+        modelOptions={props.modelOptions ?? []}
+        busy={props.saveBusy || props.runNowBusy}
+        error={props.targetError}
+        t={t}
+        onSave={props.onSave}
+      />
+
       <div className="min-w-0 rounded-2xl border border-border/70 bg-card p-4">
         <h3 className="mb-1 text-sm font-semibold text-foreground">
           {t("auto.detail.configSection")}
@@ -1283,4 +1316,13 @@ export function AutomationDetail(props: {
       )}
     </div>
   );
+}
+
+function AutomationTargetSettingsForJob(
+  props: Omit<React.ComponentProps<typeof AutomationTargetSettings>, "profiles"> & {
+    job: AutomationSummary;
+  },
+) {
+  const profiles = useAutomationProfiles(props.job.projectId);
+  return <AutomationTargetSettings key={props.job.id} {...props} profiles={profiles} />;
 }

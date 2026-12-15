@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { translate, type TFunction } from "../i18n";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { useSessionUiAuthority } from "../sessionUiAuthority";
 import { ToastProvider } from "../ui/ToastProvider";
 import type {
   SessionWorkspace,
@@ -1927,7 +1928,7 @@ describe("WorkspaceIndicator", () => {
     (window as unknown as { codeshell: Record<string, unknown> }).codeshell = {
       getSessionWorkspaceAuthority: () => {
         authorityCalls += 1;
-        return authorityCalls === 1
+        return authorityCalls !== 2
           ? Promise.resolve(
               sessionAuthority("session", initialWorkspace, {
                 mainRoot: "/repo",
@@ -1949,7 +1950,12 @@ describe("WorkspaceIndicator", () => {
 
     await act(async () => {
       root?.render(
-        <WorkspaceIndicator sessionId="session" projectPath="/repo" projectName="repo" />,
+        <WorkspaceIndicator
+          sessionId="session"
+          projectPath="/repo"
+          projectName="repo"
+          sharedProfileLabel="Old profile"
+        />,
       );
       await flushMicrotasks();
     });
@@ -1967,6 +1973,8 @@ describe("WorkspaceIndicator", () => {
     });
     expect(textOf(container)).not.toMatch(/主目录已移除|Root removed/);
     expect(textOf(container)).not.toContain("authority offline");
+    expect(textOf(container)).not.toContain("main");
+    expect(textOf(container)).not.toContain("Old profile");
     expect(
       findElement(container, (node) =>
         Boolean(
@@ -1976,6 +1984,16 @@ describe("WorkspaceIndicator", () => {
         ),
       ),
     ).toBeNull();
+    const retry = findElement(container, (node) => node.tagName === "BUTTON");
+    expect(textOf(container)).toContain("工作区状态不可用");
+    expect(textOf(retry)).toContain("重试");
+    await act(async () => {
+      clickHostNode(retry);
+      await flushMicrotasks();
+    });
+    expect(authorityCalls).toBe(3);
+    expect(textOf(container)).toContain("main");
+    expect(textOf(container)).not.toContain("重试");
   });
 
   test("authority identity changes clear rows and invalidate old diffs", async () => {
@@ -2101,6 +2119,110 @@ describe("WorkspaceIndicator", () => {
 });
 
 describe("TopBar workspace label", () => {
+  test("shows a retry for the parent authority failure with no path, then restores the switcher", async () => {
+    ensureMiniDom();
+    const request = deferred<SessionWorkspaceAuthority>();
+    const lookups: string[] = [];
+    const probes: string[] = [];
+    (window as unknown as { codeshell: Record<string, unknown> }).codeshell = {
+      getSessionWorkspaceAuthority: async (id: string) => {
+        lookups.push(id);
+        return lookups.length === 1
+          ? request.promise
+          : sessionAuthority(id, { root: "/bound", kind: "main" }, { mainRoot: "/bound" });
+      },
+      getSessionGitBranches: async (id: string) => {
+        probes.push(id);
+        return { isRepo: true, current: "recovered", branches: ["recovered"] };
+      },
+    };
+    const noop = () => {};
+    function Header() {
+      const authority = useSessionUiAuthority({
+        sessionId: "engine-a",
+        projectId: "project-1",
+        projectPrimaryRoot: "/not-the-binding",
+        projectPrimaryRootId: "primary",
+        projectAuthorityVersion: "v1",
+        noRepoCwd: null,
+        allowProjectFallback: false,
+      });
+      return (
+        <TopBar
+          projectName="Project"
+          projectPath={authority.mainRoot}
+          workspaceAuthority={authority}
+          sessionId="engine-a"
+          sessionTitle={null}
+          busy={false}
+          sidebarCollapsed={false}
+          onToggleSidebar={noop}
+          panelOpen={false}
+          onTogglePanel={noop}
+          isMac={false}
+          isFullscreen={false}
+        />
+      );
+    }
+    const container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(<Header />);
+      await flushMicrotasks();
+    });
+    expect(textOf(container)).not.toContain("重试");
+    await act(async () => {
+      request.reject(new Error("private IPC detail"));
+      await flushMicrotasks();
+    });
+    expect(lookups).toEqual(["engine-a"]);
+    expect(probes).toEqual([]);
+    expect(textOf(container)).not.toMatch(/private IPC detail|主目录已移除|目录缺失/);
+    const retry = findElement(
+      container,
+      (node) => node.tagName === "BUTTON" && textOf(node).includes("重试"),
+    );
+    expect(retry).not.toBeNull();
+    expect(textOf(retry)).toContain("工作区状态不可用");
+    expect(t("topbar.workspace.authorityUnavailable")).toContain("Retry");
+    await act(async () => {
+      clickHostNode(retry);
+      await flushMicrotasks();
+    });
+    expect(textOf(container)).not.toContain("重试");
+    expect(lookups.every((id) => id === "engine-a")).toBe(true);
+    expect(probes).toEqual(["engine-a"]);
+    expect(
+      findElement(container, (node) => reactPropsOf(node).title === "⑃ recovered"),
+    ).not.toBeNull();
+  });
+
+  test.each([
+    ["dir_missing", "目录缺失"],
+    ["root_removed", "主目录已移除"],
+    ["root_replaced", "目录身份已变更"],
+  ] as const)("distinguishes a confirmed %s from a lookup failure", (rootStatus, label) => {
+    const html = renderToStaticMarkup(
+      <TopBar
+        projectName="Project"
+        projectPath={null}
+        sessionId="engine-a"
+        workspaceAuthority={{ rootStatus }}
+        sessionTitle={null}
+        busy={false}
+        sidebarCollapsed={false}
+        onToggleSidebar={() => {}}
+        panelOpen={false}
+        onTogglePanel={() => {}}
+        isMac={false}
+        isFullscreen={false}
+      />,
+    );
+    expect(html).toContain(label);
+    expect(html).toContain(`data-session-root-status="${rootStatus}"`);
+    expect(html).not.toContain("重试");
+  });
+
   test("does not repeat the project name in the adjacent workspace chip", () => {
     // The TopBar chip renders WorkspaceIndicator, which now hides itself until
     // an async git-repo probe resolves — so static markup can't exercise the

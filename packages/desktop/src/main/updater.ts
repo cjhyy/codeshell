@@ -48,8 +48,9 @@ export type UpdaterStatus =
 
 let lastStatus: UpdaterStatus = { kind: "idle" };
 let configured = false;
+let loggedProgress = -1;
 let macManualInstallRequired: boolean | undefined;
-let downloadInFlight = false;
+let downloadInFlight: symbol | undefined;
 let activeDownloadVersion: string | null = null;
 let downloadedVersion: string | null = null;
 let installInFlight = false;
@@ -68,7 +69,14 @@ function set(status: UpdaterStatus): void {
   // probe, including checking/error states that do not carry a version.
   availabilityGeneration++;
   lastStatus = status;
-  dlog("main", "updater.status", status as unknown as Record<string, unknown>);
+  // Only log forward 10% milestones, even if the provider repeats or revises
+  // its estimate. Every lifecycle transition and every UI sample still flows.
+  const milestone =
+    status.kind === "downloading" ? Math.min(10, Math.floor(status.percent / 10)) : -1;
+  if (status.kind !== "downloading" || milestone > loggedProgress) {
+    loggedProgress = milestone;
+    dlog("main", "updater.status", status);
+  }
   broadcast();
 }
 
@@ -100,7 +108,7 @@ function handleUpdaterError(error: unknown): void {
       downloadedVersion ??
       activeDownloadVersion ??
       app.getVersion();
-    downloadInFlight = false;
+    downloadInFlight = undefined;
     activeDownloadVersion = null;
     installInFlight = false;
     set(manualRequiredStatus(version, "mac-readonly-volume"));
@@ -114,7 +122,7 @@ function handleUpdaterError(error: unknown): void {
     set({ kind: "not-available", version: app.getVersion() });
     return;
   }
-  downloadInFlight = false;
+  downloadInFlight = undefined;
   activeDownloadVersion = null;
   installInFlight = false;
   set(updaterErrorStatus(message));
@@ -320,7 +328,7 @@ export function initUpdater(): void {
   });
   autoUpdater.on("update-downloaded", (info) => {
     const version = String((info as { version?: string }).version ?? activeDownloadVersion ?? "");
-    downloadInFlight = false;
+    downloadInFlight = undefined;
     activeDownloadVersion = null;
     downloadedVersion = version || downloadedVersion;
     set({ kind: "downloaded", version });
@@ -376,15 +384,15 @@ export async function downloadUpdate(): Promise<void> {
   )
     return;
   if (lastStatus.kind !== "available") return;
-  downloadInFlight = true;
+  const attempt = Symbol();
+  downloadInFlight = attempt;
   activeDownloadVersion = lastStatus.version;
   try {
     set({ kind: "downloading", percent: 0, transferred: 0, total: 0 });
     await autoUpdater.downloadUpdate();
   } catch (e) {
-    downloadInFlight = false;
-    activeDownloadVersion = null;
-    set(updaterErrorStatus((e as Error).message));
+    // The error event may already have ended this attempt and allowed a retry.
+    if (downloadInFlight === attempt) handleUpdaterError(e);
   }
 }
 

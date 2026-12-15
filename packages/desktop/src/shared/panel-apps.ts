@@ -97,6 +97,11 @@ export interface PanelAppAgentToolInvocation {
   toolName: string;
   arguments: Record<string, unknown>;
   nativePlugin?: NativePluginPanelInvocation;
+  /**
+   * The declaration the user approved for this one call. When present, Main
+   * runs the tool only if the loaded panel still declares exactly this.
+   */
+  approvedDeclaration?: unknown;
 }
 
 /** Conditional project-binding state; revision is distinct from the guest package revision. */

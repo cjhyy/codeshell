@@ -19,6 +19,7 @@ import {
   assistantMessageToText,
   findThinkingFromEnd,
   freshId,
+  sealStreamSegment,
   sealStreamingThinking,
   withTurnTiming,
 } from "./helpers";
@@ -62,7 +63,7 @@ export function applySessionUserMessage(
   // A Goal answer joins the run that asked: shown, and it answers the open
   // question, but the run's later output stays in the same turn.
   const withinRun = !hidden && event.withinRun === true;
-  return appendUserMessage(
+  const next = appendUserMessage(
     state,
     hidden ? "" : event.text,
     now(),
@@ -74,6 +75,46 @@ export function applySessionUserMessage(
     hidden ? undefined : outputUserAttachments(state, event),
     undefined,
     withinRun || undefined,
+  );
+  const key = state.activeStreamRunKey;
+  const run = key && state.streamRuns?.[key];
+  // Only a fresh visible answer can move the live display boundary. A delayed
+  // echo, an injected continuation or a later submission must not move it.
+  if (
+    hidden ||
+    // A marked answer names its run by construction; one recorded before
+    // run ids existed still belongs to the run that is live.
+    (!event.runId && !withinRun) ||
+    !key ||
+    !run ||
+    (event.runId && run.runId !== event.runId) ||
+    run.completed ||
+    run.stopped ||
+    (event.sessionId && state.sessionId && event.sessionId !== state.sessionId) ||
+    next.messages.length === state.messages.length
+  )
+    return next;
+  const previous = state.messages
+    .slice()
+    .reverse()
+    .find((message) => message.kind === "user" && !message.injected && !message.pending);
+  const answer = next.messages.at(-1);
+  if (previous?.id !== run.userMessageId || answer?.kind !== "user" || answer.pending) return next;
+  // A marked answer stays inside its run: the run keeps its user anchor, its
+  // identity and its usage. Only the visible segment closes, so one provider
+  // stream continues below the answer instead of above it.
+  if (withinRun) return sealStreamSegment(next, now());
+  // The run's original clientMessageId and accumulated usage still belong
+  // to it. Only its visible user anchor moves to the answer.
+  return sealStreamSegment(
+    {
+      ...next,
+      streamRuns: { ...state.streamRuns, [key]: { ...run, userMessageId: answer.id } },
+      singleTurnPromptTokens: state.singleTurnPromptTokens,
+      singleTurnCacheReadTokens: state.singleTurnCacheReadTokens,
+      singleTurnCacheCreationTokens: state.singleTurnCacheCreationTokens,
+    },
+    now(),
   );
 }
 

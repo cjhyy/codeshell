@@ -1,3 +1,10 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Engine as NativeEngine } from "../engine/engine.js";
+import { LLMClientBase } from "../llm/client-base.js";
+import { registerProvider } from "../llm/client-factory.js";
+import { SessionManager } from "../session/session-manager.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import { describe, it, expect } from "bun:test";
 import { ChatSession } from "./chat-session.js";
@@ -154,4 +161,243 @@ describe("ChatSession.requestModelSwitch", () => {
 
     expect(settled).toBe(true);
   });
+});
+
+it("a queued mobile Goal cannot replace the newer desktop version", async () => {
+  const { engine, release, runStarted } = fakeEngine();
+  let revision = 1;
+  engine.getGoal = () => ({ objective: "desktop", goalId: "g", revision });
+  const session = new ChatSession({ id: "s", engine });
+  const first = session.enqueueTurn("block", {});
+  await runStarted;
+  const second = session.enqueueTurn("new", {
+    goal: "new",
+    mobileGoalBase: { goalId: "g", revision },
+  });
+  revision++;
+  release();
+  await first;
+  await expect(second).rejects.toThrow(/Goal/);
+});
+
+const provider = "mobile-goal-write-test";
+let calls = 0;
+const prompts: string[] = [];
+class GoalClient extends LLMClientBase {
+  protected initClient() {}
+  async createMessage(request: any) {
+    calls++;
+    prompts.push(JSON.stringify(request.messages));
+    return {
+      text: "done",
+      toolCalls: [],
+      stopReason: "stop" as const,
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+    };
+  }
+}
+registerProvider(provider, GoalClient);
+
+it.each(["create", "edit", "replace", "clear", "complete", "continue"])(
+  "native mobile Goal loses to desktop %s after the last check",
+  async (action) => {
+    const cwd = mkdtempSync(join(tmpdir(), "goal-submit-"));
+    const storage = join(cwd, "sessions");
+    const engine = new NativeEngine({
+      cwd,
+      sessionStorageDir: storage,
+      headless: true,
+      maxTurns: 1,
+      llm: { provider, model: "fixture", apiKey: "fixture" } as never,
+    });
+    try {
+      const id = "native";
+      const manager = engine.getSessionManager();
+      const { state } = manager.create(cwd, "fixture", provider, id);
+      const base = { goalId: "original", revision: 1 };
+      const old = { ...base, objective: "before" };
+      const desktop = new SessionManager(storage);
+      if (action !== "create") expect(manager.saveActiveGoal(state, old)).toBe(true);
+      const updated = { ...base, goalId: "new", objective: "desktop" };
+      let winner: typeof state.goalLifecycle;
+      // Write through another manager after Engine's last read. For a create,
+      // interleave earlier, while the engine yields after the queue-head check.
+      const write = () => {
+        const fresh = desktop.readSessionState(id)!;
+        if (action === "clear") expect(desktop.clearActiveGoal(id, base)).toBe(true);
+        else if (action === "complete")
+          expect(desktop.saveGoalTerminal(fresh, old, "completed")).toBe(true);
+        else if (action === "edit" || action === "continue")
+          expect(
+            desktop.updateActiveGoal(id, {
+              objective: "edited",
+              expectedGoalId: base.goalId,
+              expectedRevision: 1,
+            }),
+          ).toBeDefined();
+        else expect(desktop.saveActiveGoal(fresh, updated, { replaceCurrent: true })).toBe(true);
+        winner = desktop.readSessionState(id)!.goalLifecycle;
+      };
+      const save = manager.saveActiveGoal.bind(manager);
+      manager.saveActiveGoal = (...args) => {
+        if (!winner) write();
+        return save(...args);
+      };
+      calls = 0;
+      const events: string[] = [];
+      const session = new ChatSession({ id, engine });
+      const turn = session.enqueueTurn("phone", {
+        clientMessageId: "operation",
+        sessionInputToken: "reservation",
+        ...(action === "continue"
+          ? { goalContinuation: base }
+          : { goal: "phone", mobileGoalBase: action === "create" ? null : base }),
+        onStream: (event) => events.push(event.type),
+      });
+      if (action === "create") write();
+      const result = await turn;
+      expect(winner).toBeDefined();
+      expect(new SessionManager(storage).readSessionState(id)!.goalLifecycle).toEqual(winner!);
+      expect(result).toMatchObject({ reason: "model_error", turnCount: 0 });
+      expect(result.text).toContain("Goal");
+      const replay = await session.enqueueTurn("phone", { clientMessageId: "operation" });
+      expect(replay.replayed).toBe(true);
+      expect(events).not.toContain("goal_set");
+      expect(calls).toBe(0);
+    } finally {
+      await engine.dispose();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["create", "continue", "replace"])(
+  "admits a matching native mobile Goal exactly once for %s",
+  async (action) => {
+    const cwd = mkdtempSync(join(tmpdir(), "goal-admit-"));
+    const storage = join(cwd, "sessions");
+    const engine = new NativeEngine({
+      cwd,
+      sessionStorageDir: storage,
+      headless: true,
+      maxTurns: 1,
+      llm: { provider, model: "fixture", apiKey: "fixture" } as never,
+    });
+    try {
+      const id = "native";
+      const base = { goalId: "old", revision: 1 };
+      const manager = engine.getSessionManager();
+      if (action !== "create") {
+        const { state } = manager.create(cwd, "fixture", provider, id);
+        expect(manager.saveActiveGoal(state, { ...base, objective: "old" })).toBe(true);
+      }
+      const chat = new ChatSession({ id, engine });
+      calls = 0;
+      const options = {
+        sessionInputToken: "reserved",
+        clientMessageId: "operation",
+        ...(action === "continue"
+          ? { goalContinuation: base }
+          : { goal: "phone", mobileGoalBase: action === "create" ? null : base }),
+      };
+      await chat.enqueueTurn("phone", options);
+      const count = calls;
+      expect(count).toBeGreaterThan(0);
+      const cold = new SessionManager(storage);
+      const saved = cold.readSessionState(id)!.goalLifecycle!;
+      expect(saved.config.objective).toBe(action === "continue" ? "old" : "phone");
+      expect(saved.goalId === base.goalId).toBe(action === "continue");
+      const replay = await chat.enqueueTurn("phone", { clientMessageId: "operation" });
+      expect(replay.replayed).toBe(true);
+      expect(calls).toBe(count);
+      expect(cold.readSessionState(id)?.goalLifecycle).toEqual(saved);
+      expect(
+        cold
+          .resume(id)
+          .transcript.getEvents("message")
+          .filter((row) => row.data.clientMessageId === "operation"),
+      ).toHaveLength(1);
+    } finally {
+      await engine.dispose();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+it("a failed conditional Goal does not borrow prior turns or enter the next model prompt", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "goal-retry-"));
+  const storage = join(cwd, "sessions");
+  const id = "existing";
+  const engine = new NativeEngine({
+    cwd,
+    sessionStorageDir: storage,
+    headless: true,
+    maxTurns: 1,
+    llm: { provider, model: "fixture", apiKey: "fixture" } as never,
+  });
+  try {
+    const session = new ChatSession({ id, engine });
+    const previous = await session.enqueueTurn("previous ordinary user input", {});
+    expect(previous.turnCount).toBe(1);
+    const desktop = new SessionManager(storage);
+    const manager = engine.getSessionManager();
+    const save = manager.saveActiveGoal.bind(manager);
+    manager.saveActiveGoal = (...args) => {
+      manager.saveActiveGoal = save;
+      expect(
+        desktop.saveActiveGoal(desktop.readSessionState(id)!, {
+          objective: "desktop",
+          goalId: "other",
+          revision: 1,
+          paused: true,
+        }),
+      ).toBe(true);
+      return save(...args);
+    };
+    const totals = desktop.readSessionState(id)!.tokenUsage;
+    expect(totals.totalTokens).toBeGreaterThan(0);
+    const text = "UNAPPLIED_GOAL_SENTINEL";
+    prompts.length = calls = 0;
+    const failed = await session.enqueueTurn(text, {
+      goal: text,
+      mobileGoalBase: null,
+      clientMessageId: "loser",
+      sessionInputToken: "token",
+    });
+    const replay = await session.enqueueTurn(text, { clientMessageId: "loser" });
+    expect(calls).toBe(0);
+    expect(replay).toMatchObject({ ...failed, replayed: true });
+    expect(failed.usage.totalTokens).toBe(0);
+    expect(replay.usage.totalTokens).toBe(0);
+    expect(desktop.readSessionState(id)!.tokenUsage).toEqual(totals);
+    expect(desktop.readActiveGoal(id)?.goalId).toBe("other");
+    await session.enqueueTurn("unrelated next input", { clientMessageId: "next" });
+    expect(prompts.length).toBeGreaterThan(0);
+    const cold = new SessionManager(storage).resume(id).transcript;
+    expect(cold.hasClientMessageId("loser")).toBe(true);
+    expect({
+      turns: failed.turnCount,
+      receipt: cold.findRunResultByClientMessageId("loser")?.turnCount,
+      leaked: prompts.some((p) => p.includes(text)),
+      cold: JSON.stringify(cold.toMessages()).includes(text),
+    }).toEqual({ turns: 0, receipt: 0, leaked: false, cold: false });
+    expect(failed.reason).toBe("model_error");
+    const retry = await session.enqueueTurn(text, {
+      goal: text,
+      mobileGoalBase: { goalId: "other", revision: 1 },
+      clientMessageId: "new-intent",
+      sessionInputToken: "fresh",
+    });
+    expect(retry.turnCount).toBe(1);
+    expect(desktop.readSessionState(id)?.goalLifecycle?.config.objective).toBe(text);
+    expect(
+      desktop
+        .resume(id)
+        .transcript.toMessages()
+        .filter((m) => m.content === text),
+    ).toHaveLength(1);
+  } finally {
+    await engine.dispose();
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

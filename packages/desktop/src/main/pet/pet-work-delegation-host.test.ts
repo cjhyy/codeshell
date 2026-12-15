@@ -690,3 +690,14 @@ describe("PetWorkDelegationHost", () => {
     expect(fake.reserved).toEqual([]);
   });
 });
+
+test("never substitutes the default executor or reuses another target's operation receipt", async () => {
+  const fake = fakeBridge();
+  const host = new PetWorkDelegationHost({ bridge: fake.bridge, noWorkspaceCwd: "/unused" });
+  const request = { clientMessageId: "one", workspacePath: "/work", task: "summarize" };
+  const selected = { ...request, executionTarget: { kind: "runtime", id: "codex" } as const };
+  await host.start(request);
+  await expect(host.start(selected)).rejects.toThrow("different");
+  await expect(host.start({ ...selected, clientMessageId: "two" })).rejects.toThrow();
+  expect(fake.lines).toHaveLength(1);
+});

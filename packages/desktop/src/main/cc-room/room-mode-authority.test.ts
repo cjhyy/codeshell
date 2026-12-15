@@ -697,3 +697,56 @@ test("model changes validate the Host catalog and re-check authorization after t
   expect(f.manager.getRoom(room.roomId)?.modelKey).toBe("codex/fixture-model");
   expect(f.starts).toHaveLength(2);
 });
+
+import { roomPhoneActions } from "../../host/rooms/phone.js";
+import type { MobileServerEvent } from "@cjhyy/code-shell-core";
+for (const kind of ["claude-code", "codex"] as const) {
+  test(kind + " phone change uses the live room manager and Host decision", async () => {
+    const f = fixture();
+    const opened = await f.open("default", kind);
+    const replies: Extract<MobileServerEvent, { type: "composer.result" }>[] = [];
+    const phone = roomPhoneActions(
+      {
+        manager: f.manager,
+        modes: f.authority,
+        changed() {},
+        approvals: { pendingRequests: () => [] },
+      } as unknown as Parameters<typeof roomPhoneActions>[0],
+      {
+        authorize: async () => {},
+        send: (_scope: string, _id: string, event: MobileServerEvent) => {
+          if (event.type === "composer.result") replies.push(event);
+        },
+      } as unknown as Parameters<typeof roomPhoneActions>[1],
+    );
+    const envelope = {
+      viewerId: "viewer",
+      deviceId: "phone",
+      target: { kind, id: opened.roomId, sessionId: "thread-1" },
+    };
+    const signal = new AbortController().signal;
+    const attempt = async () => {
+      await phone.handle({ ...envelope, type: "composer.read", requestId: "read" }, signal);
+      const revision = replies.at(-1)!.catalog.approval!.revision;
+      await phone.handle(
+        {
+          ...envelope,
+          type: "composer.setMode",
+          requestId: "change",
+          mode: "bypassPermissions",
+          revision,
+          confirmed: true,
+        },
+        signal,
+      );
+      return replies.at(-1)!;
+    };
+    f.setDecide(async () => ({ approved: false }));
+    expect((await attempt()).error).toBeTruthy();
+    expect(f.manager.effectiveMode(opened.roomId)).toBe("default");
+    f.setDecide(async () => ({ approved: true }));
+    expect((await attempt()).catalog.approval?.current).toBe("bypassPermissions");
+    expect(f.approvals).toHaveLength(2);
+    expect(f.starts.map((s) => s.mode)).toEqual(["default", "bypassPermissions"]);
+  });
+}

@@ -13,6 +13,8 @@ export interface SessionUiAuthority {
   projectId: string | null;
   rootStatus: SessionWorkspaceAuthority["rootStatus"] | "loading" | "unavailable";
   rootStatusMessage?: string;
+  /** Only a failed Session lookup has a target to retry. */
+  retryWorkspaceAuthority?: () => Promise<void>;
 }
 
 interface Params {
@@ -198,7 +200,10 @@ export function useSessionUiAuthority({
         loaded.error ===
           `Error invoking remote method 'workspace:authority': Error: ${missingSession}`;
       if ((allowProjectFallback || pendingFirstRun) && confirmedAbsent) return projectFallback();
-      return unavailableSessionAuthority(sessionId, "unavailable", loaded.error);
+      return {
+        ...unavailableSessionAuthority(sessionId, "unavailable", loaded.error),
+        retryWorkspaceAuthority: refresh,
+      };
     }
     const authority = loaded.authority;
     if (authority.rootStatus !== "ok") {
@@ -232,6 +237,7 @@ export function useSessionUiAuthority({
     projectPrimaryRoot,
     projectPrimaryRootId,
     requestKey,
+    refresh,
     sessionId,
   ]);
 }

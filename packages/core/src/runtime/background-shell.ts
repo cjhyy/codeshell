@@ -1,3 +1,8 @@
+import type {
+  ShellAttempt,
+  ShellDeliveryRef,
+  PrepareShellTask,
+} from "./background-shell-delivery.js";
 import { reportBackgroundWorkChange } from "./background-work-lifecycle.js";
 import { backgroundWaitRef, type BackgroundWaitSnapshot } from "./background-wait.js";
 import { randomUUID } from "node:crypto";
@@ -109,6 +114,7 @@ interface PidfileRecord {
 }
 
 export interface BgShell {
+  shellDelivery?: ShellDeliveryRef;
   shellId: string;
   sessionId: string;
   command: string;
@@ -164,7 +170,21 @@ export type KillResult =
 
 // `totalBytes` is a derived public-snapshot field (computed from `ring` in
 // toPublic), so the internal record omits it rather than storing a stale copy.
+type Reservation = {
+  owner: string;
+  done: Promise<void>;
+  settle(): void;
+};
+type ShellTask = {
+  reservation: Reservation;
+  attempt: ShellAttempt;
+  lease: Awaited<ReturnType<PrepareShellTask>>;
+  abort: AbortController;
+};
 interface InternalShell extends Omit<BgShell, "totalBytes"> {
+  task?: ShellTask;
+  taskRef?: string;
+  finishing?: boolean;
   child: ChildProcess | null;
   ring: RingFile;
   pidfilePath: string;
@@ -220,7 +240,69 @@ function detectPort(text: string): number | undefined {
 export class BackgroundShellManager {
   private shells = new Map<string, InternalShell>();
 
+  private readonly preparing = new Map<AbortController, Reservation>();
+
+  async spawnTask(
+    opts: SpawnBackgroundOptions,
+    prepare: PrepareShellTask,
+    signal?: AbortSignal,
+  ): Promise<SpawnResult> {
+    const owner = opts.sessionId;
+    const active = this.listForSession(owner).filter((sh) => isLiveStatus(sh.status)).length;
+    if (
+      active + [...this.preparing.values()].filter((entry) => entry.owner === owner).length >=
+      MAX_SHELLS_PER_SESSION
+    )
+      return { ok: false, error: "Too many background shells for this session" };
+    const shellId = nextShellId();
+    const identity = { sessionId: owner, shellId, startedAt: Date.now() };
+    const attempt = Object.freeze({
+      ...identity,
+      workRef: backgroundWaitRef("shell", shellId, identity),
+    });
+    const abort = new AbortController();
+    // One barrier follows this attempt from preparation through release.
+    // Repeated shutdowns must join it even after status becomes "killed".
+    let settle!: () => void;
+    const done = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const reservation = { owner, done, settle };
+    this.preparing.set(abort, reservation);
+    let transferred = false;
+    let lease: ShellTask["lease"] | undefined;
+    try {
+      const starting = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+      lease = await prepare(attempt, starting);
+      starting.throwIfAborted();
+      if (!lease.current()) throw new Error("Shell Session changed before spawn");
+      const result = this.spawn(
+        { ...opts, cwd: lease.cwd, sandbox: lease.sandbox },
+        { attempt, lease, abort, reservation },
+      );
+      transferred = result.ok; // The close handler now owns a successful launch.
+      return result;
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    } finally {
+      if (!transferred) {
+        try {
+          await lease?.release();
+        } catch {
+          logger.warn("bg_shell.release_failed", { shellId });
+        } finally {
+          settle();
+        }
+      }
+      this.preparing.delete(abort);
+    }
+  }
+
   spawnBackground(opts: SpawnBackgroundOptions): SpawnResult {
+    return this.spawn(opts);
+  }
+
+  private spawn(opts: SpawnBackgroundOptions, task?: ShellTask): SpawnResult {
     if (opts.servicePort !== undefined) {
       if (!opts.observeOnly || !isServicePort(opts.servicePort)) {
         return {
@@ -347,7 +429,7 @@ export class BackgroundShellManager {
       return { ok: false, error: "Failed to spawn background shell: no pid" };
     }
 
-    const shellId = nextShellId();
+    const shellId = task?.attempt.shellId ?? nextShellId();
     const pgid = child.pid; // detached ⇒ pgid == pid
     const dir = join(bgShellsRoot(), opts.sessionId);
     const pidfilePath = join(dir, `${shellId}.json`);
@@ -362,7 +444,7 @@ export class BackgroundShellManager {
       ring = new RingFile(join(dir, `${shellId}.log`), DISK_CAP_BYTES);
     }
 
-    const startedAt = Date.now();
+    const startedAt = task?.attempt.startedAt ?? Date.now();
     const rec: PidfileRecord = {
       shellId,
       pgid,
@@ -377,6 +459,8 @@ export class BackgroundShellManager {
     }
 
     const sh: InternalShell = {
+      task,
+      taskRef: task?.attempt.workRef,
       shellId,
       sessionId: opts.sessionId,
       command: opts.command,
@@ -421,7 +505,7 @@ export class BackgroundShellManager {
     child.stderr?.on("data", onData);
 
     child.on("exit", (code, sig) => {
-      if (sh.observeOnly) {
+      if (sh.observeOnly || sh.task) {
         sh.exitCode = code;
         sh.signal = sig;
         return;
@@ -437,6 +521,12 @@ export class BackgroundShellManager {
     });
     child.once("close", (code, sig) => {
       sh.stdioClosed = true;
+      if (sh.task) {
+        sh.exitCode = code;
+        sh.signal = sig;
+        void this.finishTask(sh);
+        return;
+      }
       if (sh.observeOnly && sh.exitedAt === undefined) {
         if (sh.status !== "killed") sh.status = "exited";
         this.finalize(sh, code, sig);
@@ -447,6 +537,51 @@ export class BackgroundShellManager {
     return { ok: true, shellId };
   }
 
+  /** Both notification policies wait for closed pipes and one terminal publication. */
+  private async finishTask(sh: InternalShell): Promise<void> {
+    const task = sh.task;
+    if (!task || sh.finishing || !sh.stdioClosed || (sh.status === "killed" && !sh.killSettled))
+      return;
+    sh.finishing = true;
+    const { attempt, lease, abort } = task;
+    const owned = () =>
+      this.shells.get(sh.shellId) === sh &&
+      sh.task === task &&
+      attempt.sessionId === sh.sessionId &&
+      attempt.shellId === sh.shellId &&
+      attempt.startedAt === sh.startedAt &&
+      !sh.suppressReceipt &&
+      !abort.signal.aborted &&
+      sh.status === "running";
+    try {
+      if (owned() && sh.exitCode === 0 && !sh.signal && !groupAlive(sh.pgid)) {
+        const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]);
+        const delivery = await lease.capture(signal);
+        if (delivery && !signal.aborted && owned() && lease.current() && !groupAlive(sh.pgid))
+          sh.shellDelivery = lease.publish(delivery);
+      }
+    } catch {
+      // Losing authority or storage must never manufacture a successful delivery.
+      logger.warn("bg_shell.delivery_unavailable", { shellId: sh.shellId });
+    } finally {
+      try {
+        await lease.release();
+      } catch {
+        logger.warn("bg_shell.release_failed", { shellId: sh.shellId });
+      } finally {
+        task.reservation.settle();
+      }
+    }
+    // Do not retain the owning Engine and sandbox via a completed task.
+    sh.task = undefined;
+    if (this.shells.get(sh.shellId) !== sh) return;
+    if (sh.status !== "killed") sh.status = "exited";
+    this.finalize(sh, sh.exitCode, sh.signal);
+    this.settleWait(sh);
+    if (!sh.observeOnly && !sh.suppressReceipt && sh.status !== "killed")
+      this.enqueueExitNotification(sh);
+  }
+
   private settleWait(sh: InternalShell): void {
     if (sh.waitOutcome || !sh.stdioClosed || (sh.status === "killed" && !sh.killSettled)) return;
     if (groupAlive(sh.pgid)) sh.waitOutcome = "unavailable";
@@ -454,7 +589,7 @@ export class BackgroundShellManager {
     else sh.waitOutcome = sh.exitCode === 0 ? "completed" : "failed";
     reportBackgroundWorkChange("shell", sh.shellId, sh);
     if (sh.observeOnly && !sh.suppressReceipt && sh.waitOutcome !== "unavailable")
-      this.enqueueExitNotification(sh, backgroundWaitRef("shell", sh.shellId, sh));
+      this.enqueueExitNotification(sh, sh.taskRef ?? backgroundWaitRef("shell", sh.shellId, sh));
   }
 
   private finalize(sh: InternalShell, code: number | null, sig: NodeJS.Signals | null): void {
@@ -492,6 +627,9 @@ export class BackgroundShellManager {
           : `Background shell exited (${exitDesc}): ${sh.command}`,
         status: cancelled ? "cancelled" : ok ? "completed" : "failed",
         ...(workRef ? { delivery: "observe-only" as const, workRef } : {}),
+        ...(sh.shellDelivery
+          ? { workRef: sh.shellDelivery.workRef, shellDelivery: { ...sh.shellDelivery } }
+          : {}),
         workKind: "shell",
         command: sh.command,
         cwd: sh.cwd,
@@ -533,7 +671,10 @@ export class BackgroundShellManager {
     if (!shell || shell.sessionId !== sessionId) return;
     const status = shell.waitOutcome ?? (shell.status === "orphaned" ? "unavailable" : "running");
     return {
-      work_ref: backgroundWaitRef("shell", shellId, shell),
+      work_ref: shell.taskRef ?? backgroundWaitRef("shell", shellId, shell),
+      ...(status === "completed" && shell.shellDelivery
+        ? { shell_delivery: { ...shell.shellDelivery } }
+        : {}),
       status,
       ...(status !== "running" && shell.exitCode !== null ? { exit_code: shell.exitCode } : {}),
       ...(status !== "running" && shell.signal !== null ? { signal: shell.signal } : {}),
@@ -582,7 +723,7 @@ export class BackgroundShellManager {
     return (
       entry?.observeOnly === true &&
       entry.sessionId === sessionId &&
-      backgroundWaitRef("shell", shellId, entry) === reference
+      (entry.taskRef ?? backgroundWaitRef("shell", shellId, entry)) === reference
     );
   }
 
@@ -740,11 +881,29 @@ export class BackgroundShellManager {
     if (expectSessionId !== undefined && sh.sessionId !== expectSessionId) {
       return { ok: false, error: `Unknown shell_id: ${shellId}` };
     }
-    if (sh.status === "exited" || sh.status === "killed") {
-      return { ok: true, alreadyExited: true, status: sh.status };
+    const pending = sh.task?.reservation.done;
+    if (sh.status === "exited" || sh.status === "killed" || sh.shellDelivery) {
+      if (pending) await pending;
+      return {
+        ok: true,
+        alreadyExited: true,
+        status: sh.status === "killed" ? "killed" : "exited",
+      };
     }
     sh.status = "killed";
+    sh.task?.abort.abort();
+    if (sh.finishing) {
+      sh.killSettled = true;
+      await pending;
+      return { ok: true, status: "killed" };
+    }
     await killProcessGroup(sh.pgid, { graceMs: KILL_GRACE_MS });
+    if (sh.task) {
+      sh.killSettled = true;
+      await this.finishTask(sh);
+      await pending;
+      return { ok: true, status: "killed" };
+    }
     // The 'exit' handler runs finalize(); if the child already detached/died
     // without firing it, finalize defensively.
     if (sh.exitedAt === undefined && (!sh.observeOnly || sh.stdioClosed || !sh.child)) {
@@ -761,22 +920,34 @@ export class BackgroundShellManager {
    * way), so the session-close barrier must include it.
    */
   async killSession(sessionId: string): Promise<void> {
+    const preparing = this.cancelPreparing(sessionId);
     const ids: string[] = [];
     for (const shell of this.shells.values()) {
       if (shell.sessionId !== sessionId) continue;
       // A late close event must not recreate notification files after Session deletion.
       shell.suppressReceipt = true;
-      if (isLiveStatus(shell.status)) ids.push(shell.shellId);
+      if (shell.task || isLiveStatus(shell.status)) ids.push(shell.shellId);
     }
-    await Promise.all(ids.map((id) => this.kill(id)));
+    await Promise.all([...preparing, ...ids.map((id) => this.kill(id))]);
   }
 
   /** Kill every background shell (app/worker exit), including recovered orphans. */
   async killAll(): Promise<void> {
+    const preparing = this.cancelPreparing();
     const ids = [...this.shells.values()]
-      .filter((s) => isLiveStatus(s.status))
+      .filter((s) => s.task || isLiveStatus(s.status))
       .map((s) => s.shellId);
-    await Promise.all(ids.map((id) => this.kill(id)));
+    await Promise.all([...preparing, ...ids.map((id) => this.kill(id))]);
+  }
+
+  private cancelPreparing(sessionId?: string) {
+    const pending: Promise<void>[] = [];
+    for (const [abort, reservation] of this.preparing) {
+      if (sessionId !== undefined && reservation.owner !== sessionId) continue;
+      pending.push(reservation.done);
+      abort.abort();
+    }
+    return pending;
   }
 
   /**
@@ -880,6 +1051,7 @@ export class BackgroundShellManager {
 
   private toPublic(s: InternalShell): BgShell {
     return {
+      ...(s.shellDelivery ? { shellDelivery: { ...s.shellDelivery } } : {}),
       shellId: s.shellId,
       sessionId: s.sessionId,
       command: s.command,

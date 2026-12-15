@@ -11,14 +11,14 @@
 
 | 原项 | 0.12 已有入口 | 剩余交付与验收 |
 | --- | --- | --- |
-| 8b、11 输出与协议 | 工作台已用 journal cursor 补输出、epoch 与 stateVersion 补待审批。Hub 有独立的回放缓存。[Desktop 输出](../../packages/desktop/src/main/desktop-host/output-methods.ts) · [Hub 回放](../../packages/server/src/hub/run-replay.ts) | 两种续传分别测试。对齐 Hub 的 cursor 和快照回退，补通用 AgentServer、TUI 的版本协商与 v1 兼容；沿用工作台现有协议。 |
+| 8b、11 输出与协议 | 工作台已用 journal cursor 补输出、epoch 与 stateVersion 补待审批。Hub 记录流游标和各会话的输出覆盖状态，保留缺口和发布顺序，不保存事件副本。[Desktop 输出](../../packages/desktop/src/main/desktop-host/output-methods.ts) · [Hub 输出覆盖](../../packages/server/src/hub/stream-coverage.ts) | 两种续传分别测试。对齐 Hub 的 cursor 和快照回退，补通用 AgentServer、TUI 的版本协商与 v1 兼容；沿用工作台现有协议。 |
 | 9 凭据、MCP OAuth | 两个宿主共用 skills、MCP 探测与 Session 文件服务。[共享服务](../../packages/host/src/services) | 核对凭据与 OAuth 的存储、加密与刷新归属，分别验证 Desktop 和 serve 的账号隔离。 |
 | 10 单一调度者 | HO-7 已合入定时任务 worker 和共享调度。Node 与 Bun 选出同一执行者，接管后原任务只执行一次。[共享调度 #549](https://github.com/cjhyy/codeshell/pull/549) | 从平台待建清单移除。正式候选沿用 HO-7 的双宿主验收。 |
 | 12、13、S2-B 权限与执行 | Core 工具、浏览器和受约束的原生进程各有权限入口。[工具执行器](../../packages/core/src/tool-system/executor.ts) · [浏览器策略](../../packages/desktop/src/main/browser-driver/policy.ts) | 逐入口对齐授权、拒绝和取消。report-only 把静态预检、单次实际观察和结果未知分开记录，再验收 enforce。 |
 | 14 兼容矩阵 | CI 已运行多个 Node 版本、Windows 及独立包契约。[CI](../../.github/workflows/ci.yml) | 补宿主、客户端、扩展的跨版本组合，覆盖 v1 回退、失效 cursor 和权限撤销。 |
 | S2-A、S3-B 桌面与 Panel | 主进程已有分域 shell，外部运行时已由 Host 承载。[Shell](../../packages/desktop/src/main/shell) · [外部运行时迁移](external-runtime-host-migration-20261203.md) | 跟踪 HO-8 尚存的主进程调用，分别验收 Web、手机、Panel 的真实客户端。复用现有 Host 域与 Panel 能力声明。 |
-| S2-C、S2-D 多端在线 | 关闭最后窗口后的常驻交给第 17 章。手机沿用 RN/Expo。账号中继、可信设备及原生客户端已有入口。[中继权限](../../packages/server/src/mobile-remote/account-relay-access.ts) · [手机](../../apps/mobile) | 补已连接设备的防休眠；按 FE-10 用真机验证派活、审批、断网恢复和 Panel 操作，按 MO/RL 验收实际推送和签名包。Capacitor 从待建清单移除。 |
-| S3-A、C、D 生态与运行环境 | 插件系统已有宿主生命周期；D2 已将云端交付限定为账号对话与一次性任务。[平台架构](../architecture/16-platform-consolidation.md) | 补扩展签名与兼容验收、一次性容器取消和资源销毁，分别记录 Linux 与云资源实测。本机独立守护进程仍需评估开机自启和原生打包。 |
+| S2-C、S2-D 多端在线 | 关闭最后窗口后的常驻交给第 17 章。手机沿用 RN/Expo。账号中继、可信设备及原生客户端已有入口。[中继权限](../../packages/server/src/mobile-remote/account-relay-access.ts) · [手机](../../apps/mobile) | 已连接设备的防休眠已随 #631 实现，远程服务停止时的释放由 FE-10 补齐，推送经账号服务发出，不设独立网关。按 FE-10 用真机验证派活、审批、断网恢复和 Panel 操作，按 MO/RL 验收实际推送和签名包。Capacitor 从待建清单移除。 |
+| S3-A、C、D 生态与运行环境 | 插件系统已有宿主生命周期；D2 已将云端交付限定为账号对话与一次性任务。[平台架构](../architecture/16-platform-consolidation.md) | 补扩展签名与兼容验收。一次性容器的取消、资源销毁、结果保存与本地回放已由 FE-10 用受控替身验证，远端对象存储仍未实现。Linux 与云资源实测分别记录。本机独立守护进程仍需评估开机自启和原生打包。 |
 
 ## S1 已合批：3–7（PR189 已审查、CI/宿主验证后合入）
 
@@ -50,14 +50,14 @@ S1 出口：Desktop/serve 共用会话、凭据、automation；TUI 在 v2 生产
 
 - [ ] S2-A：1.6 拆 Desktop index 为领域注册模块，下调 index 预算至 1500；Desktop renderer 与 Web 真切 v2，手机编排 1.5 依赖两类续传和 client/*，验收旧 UI 行为及重连。
 - [ ] S2-B：ExecutionService enforce，验证工具/浏览器/process.native 权限、取消与沙箱结果，不扩权降级。
-- [ ] S2-C：保持在线与轻量常驻、薄云端票据中继/配对设备表/独立推送网关、RN/Expo 手机端。第 17 章 L2 负责 macOS、Windows、Linux 关闭最后窗口后保留 App 与 Host、新窗口重新握手、显式退出清理。连接时阻止睡眠以及中继、网关、移动端交付仍由本项实施与验收。
-- [ ] S2-D：手机派任务、审批、断网恢复、电脑 Panel 操作端到端验收；services/panel 跨仓业务与推送证书、签名 App、真机、Linux 目标分别列出代码 fixture 和真实环境验收，未具备真实条件不得标完成。
+- [ ] S2-C：保持在线与轻量常驻、账号中继和配对设备表、RN/Expo 手机端。推送经电脑登录的账号服务发出，不另建独立网关。第 17 章 L2 负责 macOS、Windows、Linux 关闭最后窗口后保留 App 与 Host、新窗口重新握手、显式退出清理。连接时阻止睡眠已随 #631（`4eb8accbb`）实现，远程服务停止时释放的问题由 FE-10 补齐。本地证据见 [FE-10](post-014-fe10.md)，真机不睡眠的验收归 RL-7。
+- [ ] S2-D：手机派任务、审批、断网恢复、电脑 Panel 操作端到端验收。四项本地证据已由 B04 和目标与状态核查给出，汇总见 [FE-10](post-014-fe10.md)，源码不再欠工作。真机、推送证书和签名 App 归 RL-7 和 RL-8，services 与 Panel 跨仓业务、Linux 目标另列，未具备真实条件不得标完成。
 
 ## S3 生态与沙箱批次
 
 - [ ] S3-A：统一扩展清单、签名与兼容审核；真实发布/安装与 fixture 分开验收。
 - [ ] S3-B：Browser Panel runtime，迁移其余 HostService（pet/task-inbox/im-gateway/cc-room/external-runtime/operation batch）；按 capability 声明不可用项。
-- [ ] S3-C：一任务一容器 runner，最少凭据、分支/PR、journal/附件上传、取消销毁与本地 fork；薄云端不承载常驻工作区。容器 fixture、Linux 目标与真实云资源验收分别记录。
+- [ ] S3-C：一任务一容器 runner，最少凭据、分支/PR、journal/附件上传、取消销毁与本地 fork；薄云端不承载常驻工作区。容器 fixture、Linux 目标与真实云资源验收分别记录。启动、失败退出、重复取消、资源回收、跨用户隔离、重启回收和桌面 fork 已在 `OneShotTasks` 实现，并由 FE-10 用受控 `docker` 子进程验证，见 [FE-10](post-014-fe10.md)。正文、分支、工具步骤和 64 KiB 内联附件存放在本地回执里，Web 可以分别回放和下载；远端对象存储仍未实现，后续方案见 FE-10，按 1.0 草案保留。真实 Docker smoke、Linux 与云资源未跑。
 - [ ] S3-D：评估 Desktop 本机守护进程（原生依赖打包、开机自启权限），不以评估替代默认内嵌宿主实现。
 
 ## 本批证据

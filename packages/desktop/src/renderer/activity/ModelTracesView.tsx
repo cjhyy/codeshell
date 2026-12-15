@@ -461,8 +461,8 @@ export function ModelTracesView({
           api={window.codeshell.modelTraces}
           lang={lang}
           revision={revision}
-          sessionId={initialSessionId ?? undefined}
-          initialTraceId={initialTraceId ?? undefined}
+          sessionId={query.sessionId}
+          initialTraceId={query.traceId}
         />
       </div>
       <div className="shrink-0 space-y-3 px-4 pb-4 sm:px-6">

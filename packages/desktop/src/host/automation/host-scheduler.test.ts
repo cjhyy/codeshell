@@ -1,11 +1,20 @@
 import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
-import { sessionsRoot } from "@cjhyy/code-shell-core";
-import { CronStore } from "@cjhyy/code-shell-core/internal";
+import {
+  approvePlugin,
+  reviewNativePlugin,
+  sessionsRoot,
+  setNativePluginHostCapability,
+} from "@cjhyy/code-shell-core";
+import { CronStore, installPluginFromPath } from "@cjhyy/code-shell-core/internal";
 import { AUTOMATION_ARCHIVED_SESSION_REASON } from "../../main/automation-authority.js";
+import { resolveNoRepoCwd } from "../../main/no-repo-cwd.js";
+import { __resetProjectStoreForTest } from "../../main/project-store.js";
 import { HostScheduler } from "./host-scheduler.js";
 import { CronPeer, nodeCronPort } from "./peer.js";
 import { attachCronStorage } from "./storage-owner.js";
@@ -17,6 +26,123 @@ const engines = {
   },
 };
 const permit = () => new Int32Array(new SharedArrayBuffer(4));
+
+test("native plugin schedules use the Host store and recheck the live worker and grant", async () => {
+  const home = await mkdtemp(join(tmpdir(), "cron-plugin-"));
+  const previous = process.env.HOME;
+  const previousStore = process.env.CODE_SHELL_HOME;
+  const file = join(home, "cron.json");
+  const channel = new MessageChannel();
+  const owner = attachCronStorage(channel.port2, file);
+  const scheduler = new HostScheduler(channel.port1, engines);
+  const link = new MessageChannel();
+  const installKey = "fixture-job@local";
+  let current = true;
+  let revoke = false;
+  let lockUntil = 0;
+  let unlocked: Promise<number | null> | undefined;
+  const native = new CronPeer(nodeCronPort(link.port2), (method, input) => {
+    if (method !== "authorize") return;
+    if (lockUntil) {
+      // Hold the same directory lock as another CronStore writer until the request expires.
+      mkdirSync(home + ".lock");
+      const child = spawn(process.execPath, [
+        "-e",
+        'setTimeout(() => require("node:fs").rmdirSync(process.argv[1]), Number(process.argv[2]) - Date.now())',
+        home + ".lock",
+        String(lockUntil),
+      ]);
+      unlocked = new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", resolve);
+      });
+      lockUntil = 0;
+    }
+    if (revoke) setNativePluginHostCapability(installKey, "automations", false);
+    return input === "live-worker" && current;
+  });
+  const sessionId = "s-native-plugin-schedule";
+  try {
+    process.env.HOME = home;
+    process.env.CODE_SHELL_HOME = join(home, "data");
+    __resetProjectStoreForTest();
+    const dir = join(sessionsRoot(), sessionId);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, "state.json"),
+      JSON.stringify({ sessionId, cwd: resolveNoRepoCwd() }),
+    );
+    const source = join(home, "source");
+    await mkdir(join(source, ".codeshell-plugin"), { recursive: true });
+    await writeFile(
+      join(source, ".codeshell-plugin/plugin.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        apiVersion: 1,
+        main: "./index.mjs",
+        hostCapabilities: ["automations"],
+      }),
+    );
+    await writeFile(join(source, "index.mjs"), "export default { setup() {} }");
+    await installPluginFromPath(source, "fixture-job", "1.0.0");
+    approvePlugin(installKey);
+    setNativePluginHostCapability(installKey, "automations", true);
+    const digest = reviewNativePlugin(installKey)[0]!.capabilityGrantDigest!;
+    scheduler.bind(nodeCronPort(link.port1), "");
+    const invoke = (requestId: string, expiresAtMs = Date.now() + 4000) =>
+      scheduler.command(
+        {
+          method: "nativePlugin",
+          input: {
+            installKey,
+            digest,
+            expiresAtMs,
+            requestId,
+            grantId: "live-worker",
+            sessionId,
+            operation:
+              requestId === "list"
+                ? { method: "list" }
+                : {
+                    method: "create",
+                    input: { name: requestId, schedule: "1h", prompt: "local fixture" },
+                  },
+          },
+        },
+        permit(),
+        new AbortController().signal,
+      );
+    const first = await invoke("first");
+    expect(first).toMatchObject({ name: "first" });
+    expect(first).not.toHaveProperty("prompt");
+    expect(await invoke("first")).toEqual(first);
+    expect(await invoke("list")).toEqual([first]);
+    const failure = (error: Error) => error.message;
+    expect(await invoke("late", Date.now() - 1).catch(failure)).toBe("TIMEOUT");
+    lockUntil = Date.now() + 500;
+    const delayed = await invoke("blocked", lockUntil - 100).catch(failure);
+    expect(await unlocked).toBe(0);
+    expect(delayed).toBe("TIMEOUT");
+    current = false;
+    expect(await invoke("replaced").catch(failure)).toBe("CANCELLED");
+    current = true;
+    revoke = true;
+    expect(await invoke("revoked").catch(failure)).toBe("PERMISSION_DENIED");
+    expect(new CronStore(file).load()).toMatchObject([
+      { name: "first", permissionLevel: "read-only" },
+    ]);
+  } finally {
+    await scheduler.close();
+    native.close();
+    owner.close();
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+    if (previousStore === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = previousStore;
+    __resetProjectStoreForTest();
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("commands before native binding await the loaded store and keep their originating document grant", async () => {
   const root = await mkdtemp(join(tmpdir(), "cron-cold-start-"));

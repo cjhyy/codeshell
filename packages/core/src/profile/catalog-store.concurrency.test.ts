@@ -1,3 +1,4 @@
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
 // Repo-level publish safety for digital-human repos.
 //
 // Three review findings, all rooted in "the slow clone and the fast publish were
@@ -151,3 +152,13 @@ async function importInternals(): Promise<{ reclaimForTest: (dir: string) => voi
   if (!reclaim) throw new Error("catalog-store must expose __testables for crash-recovery tests");
   return { reclaimForTest: reclaim };
 }
+
+test("repository registry growth at open cannot bypass its byte budget", () => {
+  const path = join(home, "human-repos.json");
+  writeFileSync(
+    path,
+    JSON.stringify({ repos: [{ repo: "owner/project", addedAt: 1 }] }).padEnd(256 * 1024),
+  );
+  expect(listHumanRepos()).toHaveLength(1);
+  expect(growAtOpen(path, listHumanRepos)).toEqual([]);
+});

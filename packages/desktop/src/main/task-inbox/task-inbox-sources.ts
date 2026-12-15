@@ -37,6 +37,7 @@ export type TaskInboxBackgroundEntry = {
       kind: "shell";
       shell: {
         shellId: string;
+        shellDelivery?: import("../../shared/review.js").ShellDeliverySelector;
         sessionId: string;
         command: string;
         cwd: string;

@@ -120,8 +120,31 @@ export interface CapabilityToolSelectionContext {
 }
 
 export interface SessionWorkspaceCapability {
+  /** Optional, observational only. Paths describe the scope, never additional read roots. */
+  readTurnDiffSource?(
+    cwd: string,
+    paths: readonly string[],
+    signal: AbortSignal,
+  ): Promise<import("../session/turn-diff-types.js").TurnDiffSource>;
   validateRoot(root: string): Promise<boolean>;
   branchExists(mainRoot: string, branch: string): Promise<boolean>;
+  /** Creates an exclusive checkout for exactly one admitted background execution. */
+  createShellWorkspace?(
+    cwd: string,
+    attempt: Readonly<import("../runtime/background-shell-delivery.js").ShellAttempt>,
+    signal: AbortSignal,
+  ): Promise<{
+    root: string;
+    writableRoots: string[];
+    verifyStart(signal: AbortSignal, authorize: () => Promise<void>): Promise<void>;
+    capture(
+      signal: AbortSignal,
+      authorize: () => Promise<void>,
+    ): Promise<
+      import("../tool-system/builtin/background-jobs.js").BackgroundWorktreeDelivery | undefined
+    >;
+    release(): Promise<void>;
+  }>;
   subAgentWorktree?: {
     create(
       cwd: string,

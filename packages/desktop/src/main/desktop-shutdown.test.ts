@@ -233,6 +233,10 @@ test("the external runtime pilot retains first-window start and the existing shu
   expect(cleanup.match(/desktopModules\.dispose\(\)/g)).toHaveLength(1);
   // Host owns room subprocesses and transcript watchers. Start its disposal
   // before disposing captured local runtimes, then wait for its completion.
+  expect(source).toContain(
+    "stopHostTimers: [() => taskInboxService.dispose(), () => nativeMimiScheduler.stop()]",
+  );
+  expect(cleanup).toContain("stopHostTimers: options.stopHostTimers");
   const stopHost = cleanup.indexOf("const desktopHostShutdown = desktopHost.dispose()");
   expect(stopHost).toBeGreaterThanOrEqual(0);
   expect(stopHost).toBeLessThan(cleanup.indexOf("desktopModules.dispose()"));
@@ -587,4 +591,257 @@ test("native quit wiring uses phase-aware dialogs without restoring disposed ser
   owned = false;
   listeners.get("activate")!();
   expect(calls).not.toContain("restore");
+});
+
+test("quit drains both Host timer owners, retries only failures and leaves a cancelled save live", async () => {
+  const calls: string[] = [];
+  const stopped = Promise.withResolvers<void>();
+  let cancel = true;
+  let attempts = 0;
+  const handler = createDesktopShutdownHandler({
+    ownsInstance: () => true,
+    flushRenderers: async () => {
+      if (cancel) throw Error("save");
+    },
+    disposeOperationResolution: async () => {},
+    stopHostTimers: [
+      async () => {
+        calls.push("inbox");
+        if (++attempts === 1) throw Error("offline");
+      },
+      async () => {
+        calls.push("mimi");
+        await stopped.promise;
+      },
+    ],
+    cleanup: async () => {
+      calls.push("host");
+    },
+    quit: () => calls.push("quit"),
+    cancelQuit: () => calls.push("cancel"),
+    onError: (phase) => calls.push(phase),
+    resolveFailure: async (_, error, { canCancel }) => {
+      if (!canCancel && error instanceof AggregateError) calls.push(error.errors[0].message);
+      return canCancel ? "cancel" : "retry";
+    },
+  });
+  const event = { preventDefault() {} };
+  handler(event);
+  await settle();
+  expect(calls).toEqual(["session.quit_save_failed", "cancel"]);
+  cancel = false;
+  handler(event);
+  handler(event);
+  await settle();
+  expect(calls.slice(2)).toEqual(["inbox", "mimi"]);
+  stopped.resolve();
+  await settle();
+  expect(calls.slice(2)).toEqual([
+    "inbox",
+    "mimi",
+    "desktop.stop_timers_failed",
+    "offline",
+    "inbox",
+    "host",
+    "quit",
+  ]);
+});
+
+test("the inbox drains its reader and never publishes or schedules again after shutdown", async () => {
+  const { createHostedTaskInboxService } = await import("./task-inbox/host-task-inbox-service.js");
+  const calls: string[] = [];
+  const entered = Promise.withResolvers<void>();
+  const reader = Promise.withResolvers<void>();
+  const errors: unknown[] = [];
+  let due!: () => void;
+  const inbox = createHostedTaskInboxService({
+    command: async <T>(name: string, payload: any) => {
+      const type = payload?.type ?? name;
+      calls.push(type);
+      if (type === "claim") return { token: "t", sources: [{ source: "session" }] } as T;
+      return true as T;
+    },
+    onRefreshDue: (callback) => {
+      due = callback;
+      return () => calls.push("detached");
+    },
+    readers: [
+      {
+        source: "session",
+        async read() {
+          entered.resolve();
+          await reader.promise;
+          return [];
+        },
+      },
+    ],
+    adapters: [],
+    onError: (e) => errors.push(e),
+  });
+  inbox.start();
+  inbox.start();
+  await entered.promise;
+  const closing = inbox.dispose();
+  due();
+  inbox.hostRestarted();
+  inbox.scheduleRefresh();
+  inbox.start();
+  await settle();
+  const beforeRelease = [...calls];
+  reader.resolve();
+  await closing;
+  await settle();
+  expect(beforeRelease).toEqual(["activate", "claim", "detached"]);
+  expect(calls).toEqual([...beforeRelease, "stop"]);
+  expect(errors).toEqual([]);
+});
+
+test("inbox stop rejection is retryable without duplicate subscriptions", async () => {
+  const { createHostedTaskInboxService } = await import("./task-inbox/host-task-inbox-service.js");
+  let stops = 0;
+  const inbox = createHostedTaskInboxService({
+    command: async <T>(_: string, payload: any) => {
+      if (payload.type === "stop" && ++stops === 1) return null;
+      return true as T;
+    },
+    readers: [],
+    adapters: [],
+  });
+  inbox.start();
+  await expect(Promise.resolve(inbox.dispose())).rejects.toThrow("reconnecting");
+  await Promise.all([inbox.dispose(), inbox.dispose()]);
+  expect(stops).toBe(2);
+});
+
+test("Mimi detaches power events, waits for pending calls and retries a failed stop", async () => {
+  const { NativeMimiScheduler } = await import("./desktop-host/mimi-scheduler-client.js");
+  const { EventEmitter } = await import("node:events");
+  const power = new EventEmitter();
+  const pending = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let stops = 0;
+  const native = new NativeMimiScheduler(
+    async (_method, command: any) => {
+      calls.push(command);
+      if (command === "reconcile") await pending.promise;
+      if (command === "stop" && ++stops === 1) throw Error("stop failed");
+    },
+    power,
+    (error) => calls.push(String(error)),
+  );
+  const lifecycle = native.configure(async () => ({ status: "notified", detail: "ok" }));
+  await Promise.all([lifecycle.start(), lifecycle.start()]);
+  power.emit("resume");
+  const closing = Promise.resolve(lifecycle.stop());
+  power.emit("unlock-screen");
+  native.reconnect();
+  await lifecycle.start();
+  await settle();
+  const beforeRelease = [...calls];
+  pending.resolve();
+  await expect(closing).rejects.toThrow("stop failed");
+  await Promise.all([lifecycle.stop(), lifecycle.stop()]);
+  expect(beforeRelease).toEqual(["start", "reconcile"]);
+  expect(calls).toEqual(["start", "reconcile", "stop", "stop"]);
+  expect(power.listenerCount("resume")).toBe(0);
+  expect(power.listenerCount("unlock-screen")).toBe(0);
+});
+
+test("Mimi reconnects once per pending start and late startup cannot outrun shutdown", async () => {
+  const { NativeMimiScheduler } = await import("./desktop-host/mimi-scheduler-client.js");
+  const { EventEmitter } = await import("node:events");
+  const power = new EventEmitter();
+  const pending = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const native = new NativeMimiScheduler(
+    async (_method, command: any) => {
+      calls.push(command);
+      if (command === "start" && calls.length > 1) await pending.promise;
+    },
+    power,
+    (error) => calls.push(String(error)),
+  );
+  const lifecycle = native.configure(async () => ({ status: "notified", detail: "ok" }));
+  await lifecycle.start();
+  native.reconnect();
+  native.reconnect();
+  expect(power.listenerCount("resume")).toBe(1);
+  const stopped = lifecycle.stop();
+  await settle();
+  const opening = [...calls];
+  pending.resolve();
+  await stopped;
+  expect(opening).toEqual(["start", "start"]);
+  expect(calls).toEqual(["start", "start", "stop"]);
+});
+
+test("a failed inbox read still drains the simultaneous disk observation before stop", async () => {
+  const { createHostedTaskInboxService } = await import("./task-inbox/host-task-inbox-service.js");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const inbox = createHostedTaskInboxService({
+    command: async <T>(_: string, payload: any) => {
+      calls.push(payload.type);
+      if (payload.type === "claim") return { token: "t", sources: [{ source: "session" }] } as T;
+      return true as T;
+    },
+    readers: [
+      {
+        source: "session",
+        read: async () => {
+          throw Error("source unavailable");
+        },
+        observeDiskSessions: async () => {
+          entered.resolve();
+          await release.promise;
+          calls.push("observed");
+          return [];
+        },
+      },
+    ],
+    adapters: [],
+    onError: (error) => calls.push(String(error)),
+  });
+  const refreshing = inbox.reconcile();
+  await entered.promise;
+  const stopping = inbox.dispose();
+  await settle();
+  release.resolve();
+  await Promise.all([refreshing, stopping]);
+  expect(calls).toEqual(["claim", "observed", "Error: source unavailable", "stop"]);
+});
+
+test("an interrupted keyed refresh reports failures even when its batch is withdrawn", async () => {
+  const { createHostedTaskInboxService } = await import("./task-inbox/host-task-inbox-service.js");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const inbox = createHostedTaskInboxService({
+    command: async <T>(_: string, payload: any) => {
+      calls.push(payload.type);
+      if (payload.type === "claim")
+        return { token: "t", sources: [{ source: "session", keys: [["id", []]] }] } as T;
+      return true as T;
+    },
+    readers: [
+      {
+        source: "session",
+        read: () => [],
+        async readOne() {
+          entered.resolve();
+          await release.promise;
+          throw Error("key unavailable");
+        },
+      },
+    ],
+    adapters: [],
+    onError: (error) => calls.push(String(error)),
+  });
+  const refreshing = inbox.reconcile();
+  await entered.promise;
+  const stopping = inbox.dispose();
+  release.resolve();
+  await Promise.all([refreshing, stopping]);
+  expect(calls).toEqual(["claim", "Error: key unavailable", "stop"]);
 });

@@ -124,6 +124,7 @@ export class RemoteTerminals {
     reply: (event: MobileServerEvent) => void,
   ): void {
     const { requestId } = event;
+    const [viewerId, deviceId] = splitKey(key);
     const fail = (code: "not_found" | "failed", message: string) =>
       reply({ type: "terminal.error", requestId, code, message });
     let terminalId = event.terminalId;
@@ -155,6 +156,7 @@ export class RemoteTerminals {
         onData: (data) => this.queue(key, id, data),
         onExit: (exitCode, signal) => {
           this.flush(key, id);
+          if (!this.enabled || !this.deps.remote.hasAuthenticatedViewer(viewerId, deviceId)) return;
           reply({
             type: "terminal.exit",
             terminalId: id,

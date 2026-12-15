@@ -8,5 +8,11 @@ import type { SessionWorkspace } from "../types.js";
  * non-desktop contexts.
  */
 export interface WorkspaceBridge {
+  /** Re-read this Session's live Host grant without switching it. */
+  resolve?(): Promise<{
+    cwd: string;
+    projectTrusted: boolean;
+    workspaceContext?: import("../workspace/workspace-context.js").WorkspaceContext;
+  }>;
   switch(target: string): Promise<SessionWorkspace>;
 }

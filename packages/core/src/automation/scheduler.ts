@@ -12,6 +12,7 @@ import type { CronTrigger } from "./trigger-journal.js";
 import type { CronStoreOwner } from "./store-owner.js";
 import { logger } from "../logging/logger.js";
 import { isCronExpression, parseCronExpression, nextCronTime } from "./cron-expr.js";
+import { applyJobPatch, creationDefinition, validateJobFields } from "./job-definition.js";
 
 /**
  * How late a cron-expression timer may fire and still be considered "on time".
@@ -124,6 +125,10 @@ export interface CronJob {
   creationKey?: string;
   /** Immutable Panel package identity chosen by a project Host at creation. */
   panelSource?: { appId: string; revision: string };
+  /** Saved digital human this task runs as. Unset = the project's default behaviour. */
+  workspaceProfile?: string;
+  /** Explicit model key override for each run. Unset = profile preference / default. */
+  modelKey?: string;
 }
 
 /**
@@ -169,6 +174,8 @@ export interface CreateJobOptions {
   /** Host-namespaced creation identity, unique among retained jobs. Immutable on update. */
   creationKey?: string;
   panelSource?: CronJob["panelSource"];
+  workspaceProfile?: string;
+  modelKey?: string;
 }
 
 /** Fields editable via update(). Any omitted field is left unchanged. */
@@ -187,97 +194,9 @@ export interface UpdateJobPatch {
   browser?: boolean;
   /** Existing Session to resume; null returns the job to standalone execution. */
   resumeSessionId?: string | null;
-}
-
-const MAX_JOB_NAME_CHARS = 512;
-const MAX_JOB_SCHEDULE_CHARS = 512;
-const MAX_JOB_PROMPT_CHARS = 1024 * 1024;
-const MAX_JOB_CWD_CHARS = 32_768;
-const MAX_JOB_TIMEZONE_CHARS = 128;
-const MAX_JOB_BINDING_ID_CHARS = 512;
-
-function validateJobFields(input: {
-  name?: unknown;
-  schedule?: unknown;
-  prompt?: unknown;
-  cwd?: unknown;
-  projectId?: unknown;
-  rootId?: unknown;
-  resumeSessionId?: unknown;
-  timezone?: unknown;
-  permissionLevel?: unknown;
-  browser?: unknown;
-}): void {
-  if (
-    input.name !== undefined &&
-    (typeof input.name !== "string" ||
-      !input.name.trim() ||
-      input.name.length > MAX_JOB_NAME_CHARS ||
-      input.name.includes("\0"))
-  ) {
-    throw new Error("automation name must be a bounded non-empty string");
-  }
-  if (
-    input.schedule !== undefined &&
-    (typeof input.schedule !== "string" ||
-      !input.schedule.trim() ||
-      input.schedule.length > MAX_JOB_SCHEDULE_CHARS ||
-      input.schedule.includes("\0"))
-  ) {
-    throw new Error("automation schedule must be a bounded non-empty string");
-  }
-  if (
-    input.prompt !== undefined &&
-    (typeof input.prompt !== "string" ||
-      !input.prompt.trim() ||
-      input.prompt.length > MAX_JOB_PROMPT_CHARS ||
-      input.prompt.includes("\0"))
-  ) {
-    throw new Error("automation prompt must be a bounded non-empty string");
-  }
-  if (
-    input.cwd !== undefined &&
-    (typeof input.cwd !== "string" ||
-      input.cwd.length > MAX_JOB_CWD_CHARS ||
-      input.cwd.includes("\0"))
-  ) {
-    throw new Error("automation cwd must be a bounded string");
-  }
-  for (const [field, value] of [
-    ["projectId", input.projectId],
-    ["rootId", input.rootId],
-    ["resumeSessionId", input.resumeSessionId],
-  ] as const) {
-    if (
-      value !== undefined &&
-      value !== null &&
-      (typeof value !== "string" ||
-        !value ||
-        value.length > MAX_JOB_BINDING_ID_CHARS ||
-        value.includes("\0"))
-    ) {
-      throw new Error(`automation ${field} must be a bounded non-empty string`);
-    }
-  }
-  if (
-    input.timezone !== undefined &&
-    (typeof input.timezone !== "string" ||
-      input.timezone.length > MAX_JOB_TIMEZONE_CHARS ||
-      input.timezone.includes("\0"))
-  ) {
-    throw new Error("automation timezone must be a bounded string");
-  }
-  if (
-    input.permissionLevel !== undefined &&
-    input.permissionLevel !== "read-only" &&
-    input.permissionLevel !== "workspace-write" &&
-    input.permissionLevel !== "full"
-  ) {
-    throw new Error("invalid automation permission level");
-  }
-  if (input.browser !== undefined && typeof input.browser !== "boolean") {
-    throw new Error("automation browser must be a boolean");
-  }
+  /** Omitted keeps the saved digital human / model; null clears it. */
+  workspaceProfile?: string | null;
+  modelKey?: string | null;
 }
 
 export class CronScheduler {
@@ -655,29 +574,7 @@ export class CronScheduler {
         throw new Error("automation creationKey has duplicate persisted jobs");
       const existing = matches[0];
       if (!existing) return undefined;
-      const definition = (job: Partial<CronJob>) =>
-        JSON.stringify([
-          job.name,
-          job.schedule,
-          job.runAt ?? null,
-          job.missedPolicy ?? "skip",
-          job.catchUpUntil ?? null,
-          job.prompt,
-          job.cwd ?? null,
-          job.projectId ?? null,
-          job.rootId ?? null,
-          job.timezone ?? "UTC",
-          job.permissionLevel ?? "read-only",
-          job.once === true,
-          job.resumeSessionId ?? null,
-          job.templateSource?.installKey ?? null,
-          job.templateSource?.templateId ?? null,
-          job.templateSource?.revision ?? null,
-          job.templateSource?.pluginVersion ?? null,
-          job.panelSource?.appId ?? null,
-          job.panelSource?.revision ?? null,
-        ]);
-      if (definition(existing) !== definition({ ...opts, name, schedule, prompt }))
+      if (creationDefinition(existing) !== creationDefinition({ ...opts, name, schedule, prompt }))
         throw new Error(
           "automation creationKey already belongs to a different definition; reload before updating",
         );
@@ -709,6 +606,14 @@ export class CronScheduler {
           ...(opts?.browser === true ? { browser: true } : {}),
           ...(opts?.once === true ? { once: true } : {}),
           ...(opts?.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
+          ...(opts?.workspaceProfile !== undefined
+            ? { workspaceProfile: opts.workspaceProfile }
+            : {}),
+          ...(opts?.modelKey !== undefined ? { modelKey: opts.modelKey } : {}),
+          ...(opts?.workspaceProfile !== undefined
+            ? { workspaceProfile: opts.workspaceProfile }
+            : {}),
+          ...(opts?.modelKey !== undefined ? { modelKey: opts.modelKey } : {}),
           ...(opts?.templateSource !== undefined ? { templateSource: opts.templateSource } : {}),
           ...(opts?.creationKey !== undefined ? { creationKey: opts.creationKey } : {}),
           ...(opts?.panelSource !== undefined ? { panelSource: { ...opts.panelSource } } : {}),
@@ -743,6 +648,8 @@ export class CronScheduler {
       ...(opts?.browser === true ? { browser: true } : {}),
       ...(opts?.once === true ? { once: true } : {}),
       ...(opts?.resumeSessionId !== undefined ? { resumeSessionId: opts.resumeSessionId } : {}),
+      ...(opts?.workspaceProfile !== undefined ? { workspaceProfile: opts.workspaceProfile } : {}),
+      ...(opts?.modelKey !== undefined ? { modelKey: opts.modelKey } : {}),
       ...(opts?.templateSource !== undefined ? { templateSource: opts.templateSource } : {}),
       ...(opts?.creationKey !== undefined ? { creationKey: opts.creationKey } : {}),
       ...(opts?.panelSource !== undefined ? { panelSource: { ...opts.panelSource } } : {}),
@@ -825,6 +732,24 @@ export class CronScheduler {
    * Mirrors `pause` but also stamps `disabledReason`. Idempotent-safe: a
    * subsequent `resume()` clears the reason.
    */
+  /**
+   * Capture the definition a run starts from (call before awaiting the run;
+   * the live job object is updated in place). The returned stop permanently
+   * disables the job only while that definition is still current: a stop that
+   * arrives after the job was rebound, retargeted or narrowed belongs to the
+   * old definition and must not disable the new one.
+   */
+  definitionStop(job: Readonly<CronJob>): (reason: string) => boolean {
+    const id = job.id;
+    const definition = cronDefinitionKey(job as CronJob);
+    return (reason) =>
+      this.disableWithReason(
+        id,
+        reason,
+        (current) => cronDefinitionKey(current as CronJob) === definition,
+      );
+  }
+
   disableWithReason(
     id: string,
     reason: string,
@@ -917,23 +842,7 @@ export class CronScheduler {
           validateJobTiming({ ...job, ...patch });
           const scheduleChanged = this.jobDefinitionChanged(job, { ...job, ...patch } as CronJob);
 
-          if (patch.name !== undefined) job.name = patch.name;
-          if (patch.prompt !== undefined) job.prompt = patch.prompt;
-          if (patch.schedule !== undefined) job.schedule = patch.schedule;
-          if (patch.runAt !== undefined) job.runAt = patch.runAt;
-          if (patch.missedPolicy !== undefined) job.missedPolicy = patch.missedPolicy;
-          if (patch.catchUpUntil !== undefined) job.catchUpUntil = patch.catchUpUntil;
-          if (patch.timezone !== undefined) job.timezone = patch.timezone;
-          if (patch.cwd !== undefined) job.cwd = patch.cwd;
-          if (patch.projectId === null) delete job.projectId;
-          else if (patch.projectId !== undefined) job.projectId = patch.projectId;
-          if (patch.rootId === null) delete job.rootId;
-          else if (patch.rootId !== undefined) job.rootId = patch.rootId;
-          if (patch.resumeSessionId === null) delete job.resumeSessionId;
-          else if (patch.resumeSessionId !== undefined) job.resumeSessionId = patch.resumeSessionId;
-          if (patch.permissionLevel !== undefined) job.permissionLevel = patch.permissionLevel;
-          if (patch.browser === true) job.browser = true;
-          else if (patch.browser === false) delete job.browser;
+          applyJobPatch(job, patch);
           if (scheduleChanged) this.refreshNextRunForDisplay(job);
           updated = job;
           return job;
@@ -954,23 +863,7 @@ export class CronScheduler {
     validateJobTiming({ ...job, ...patch });
     const scheduleChanged = this.jobDefinitionChanged(job, { ...job, ...patch } as CronJob);
 
-    if (patch.name !== undefined) job.name = patch.name;
-    if (patch.prompt !== undefined) job.prompt = patch.prompt;
-    if (patch.schedule !== undefined) job.schedule = patch.schedule;
-    if (patch.runAt !== undefined) job.runAt = patch.runAt;
-    if (patch.missedPolicy !== undefined) job.missedPolicy = patch.missedPolicy;
-    if (patch.catchUpUntil !== undefined) job.catchUpUntil = patch.catchUpUntil;
-    if (patch.timezone !== undefined) job.timezone = patch.timezone;
-    if (patch.cwd !== undefined) job.cwd = patch.cwd;
-    if (patch.projectId === null) delete job.projectId;
-    else if (patch.projectId !== undefined) job.projectId = patch.projectId;
-    if (patch.rootId === null) delete job.rootId;
-    else if (patch.rootId !== undefined) job.rootId = patch.rootId;
-    if (patch.resumeSessionId === null) delete job.resumeSessionId;
-    else if (patch.resumeSessionId !== undefined) job.resumeSessionId = patch.resumeSessionId;
-    if (patch.permissionLevel !== undefined) job.permissionLevel = patch.permissionLevel;
-    if (patch.browser === true) job.browser = true;
-    else if (patch.browser === false) delete job.browser;
+    applyJobPatch(job, patch);
 
     // Re-arm only when the schedule definition changed, or when an enabled job
     // has no live timer to preserve. Ordinary field edits keep the absolute
@@ -992,7 +885,10 @@ export class CronScheduler {
         (patch.resumeSessionId ?? null) !== (job.resumeSessionId ?? null)) ||
       (patch.cwd !== undefined && patch.cwd !== job.cwd) ||
       (patch.projectId !== undefined && (patch.projectId ?? null) !== (job.projectId ?? null)) ||
-      (patch.rootId !== undefined && (patch.rootId ?? null) !== (job.rootId ?? null));
+      (patch.rootId !== undefined && (patch.rootId ?? null) !== (job.rootId ?? null)) ||
+      (patch.workspaceProfile !== undefined &&
+        (patch.workspaceProfile ?? null) !== (job.workspaceProfile ?? null)) ||
+      (patch.modelKey !== undefined && (patch.modelKey ?? null) !== (job.modelKey ?? null));
     if (bindingChanged && this.running.has(job.id)) {
       throw new Error(
         "automation is running; wait for it to finish before changing its Session or workspace binding",

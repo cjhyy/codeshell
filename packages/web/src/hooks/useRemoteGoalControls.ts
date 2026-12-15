@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import type { ChatState } from "../lib/streamReducer.js";
+import { notifyFailure, notifyLocal } from "./useRemoteNotice.js";
 
 type Pending = {
   legacy?: boolean;
-  unavailable?: string;
+  unavailable?: { message?: string };
   kind?: "extend" | "clear" | "resume";
   id: string;
   sessionId: string;
@@ -18,6 +19,8 @@ export function useRemoteGoalControls(options: {
   sessionId?: string;
   epoch: number;
   selection(): { sessionId?: string; epoch: number };
+  /** A submit receipt can precede the worker's durable Goal write. */
+  outputRevision?: number;
   loading: boolean;
   blocked: boolean;
   chat: ChatState;
@@ -74,10 +77,7 @@ export function useRemoteGoalControls(options: {
       action.current = undefined;
       clearTimeout(timer.current);
       setBusy(false);
-      if (owns(pending))
-        current.current.notice(
-          "目标操作结果未确认，主机可能仍在处理；正在刷新状态，请确认后再操作。",
-        );
+      if (owns(pending)) notifyLocal(current.current.notice, "mobile.notice.goalUnconfirmed");
     }
   }, [connection]);
   useEffect(() => {
@@ -87,6 +87,7 @@ export function useRemoteGoalControls(options: {
     connection,
     options.sessionId,
     options.epoch,
+    options.outputRevision,
     options.loading,
     options.blocked,
     refresh,
@@ -125,7 +126,8 @@ export function useRemoteGoalControls(options: {
       action.current = undefined;
       clearTimeout(timer.current);
       setBusy(false);
-      if (!event.ok) current.current.notice(event.message || "目标操作失败");
+      if (!event.ok)
+        notifyFailure(current.current.notice, event.message, "mobile.notice.goalFailed");
       return true;
     }
     if (
@@ -137,15 +139,14 @@ export function useRemoteGoalControls(options: {
     ) {
       // Legacy hosts cannot correlate success, but their failure still needs a visible explanation.
       if (!event.requestId && event.sessionId === current.current.sessionId && !event.ok)
-        current.current.notice(event.message || "目标操作失败");
+        notifyFailure(current.current.notice, event.message, "mobile.notice.goalFailed");
       return true;
     }
     if (event.type === "goal.state") {
       // Failed/lost reads keep stale revisions fenced; an explicit click can
       // request another snapshot without resending the mutation.
       if (event.ok) read.current = undefined;
-      else if (event.unsupported)
-        pending.unavailable = event.message || "当前会话不支持目标操作，请在所属主机中操作。";
+      else if (event.unsupported) pending.unavailable = { message: event.message };
     } else {
       action.current = undefined;
       clearTimeout(timer.current);
@@ -153,7 +154,7 @@ export function useRemoteGoalControls(options: {
     }
     if (!event.ok) {
       if (event.type !== "goal.state" || !event.unsupported)
-        current.current.notice(event.message || "目标操作失败");
+        notifyFailure(current.current.notice, event.message, "mobile.notice.goalFailed");
       // CAS refusal and timeout both require authoritative state, never a
       // replay of the mutation using the captured, potentially stale revision.
       if (event.type !== "goal.state" && !pending.legacy) refresh();
@@ -185,20 +186,21 @@ export function useRemoteGoalControls(options: {
       if (supported && read.current) {
         const unavailable = read.current.unavailable;
         refresh();
-        o.notice(unavailable || "正在刷新目标状态，请确认后再操作。");
+        if (unavailable) notifyFailure(o.notice, unavailable.message, "mobile.notice.goalHostOnly");
+        else notifyLocal(o.notice, "mobile.notice.goalRefreshing");
         return;
       }
       if (o.loading) {
-        o.notice("目标状态尚未就绪，请稍后重试。");
+        notifyLocal(o.notice, "mobile.notice.goalPending");
         return;
       }
       const extend = !clear && o.chat.run === "running" && !o.chat.goalPaused;
       if (!clear && !extend && !supported) {
-        o.notice("当前主机不支持恢复目标，请升级主机后重试。");
+        notifyLocal(o.notice, "mobile.notice.resumeUnsupported");
         return;
       }
       if (!extend && (supported || !clear) && (!o.chat.goalId || !o.chat.goalRevision)) {
-        o.notice("目标状态尚未就绪，请刷新后重试。");
+        notifyLocal(o.notice, "mobile.notice.goalRefreshRequired");
         return;
       }
       const pending = capture()!;
@@ -234,9 +236,7 @@ export function useRemoteGoalControls(options: {
         action.current = undefined;
         setBusy(false);
         if (owns(pending)) {
-          current.current.notice(
-            "目标操作结果未确认，主机可能仍在处理；正在刷新状态，请确认后再操作。",
-          );
+          notifyLocal(current.current.notice, "mobile.notice.goalUnconfirmed");
           if (!pending.legacy) refresh();
         }
       };
@@ -247,6 +247,7 @@ export function useRemoteGoalControls(options: {
   );
   return {
     handle,
+    refresh,
     busy,
     continueGoal: (id: string) => control(id, false),
     clearGoal: (id: string) => control(id, true),

@@ -1,4 +1,5 @@
 /** Trusted local/admin recovery only. Never expose this through generic config RPC or a Panel. */
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import {
   closeSync,
   constants,
@@ -7,7 +8,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -65,19 +65,16 @@ function readBytes(path: string, max = MAX_BYTES): Buffer | null {
     const entry = lstatSync(path);
     if (!entry.isFile() || entry.isSymbolicLink() || entry.size > max)
       throw recoveryError("expected a bounded regular file");
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > max || info.ino !== entry.ino || info.dev !== entry.dev)
       throw recoveryError("file changed while opening");
     // Bound the read even if another writer grows the file after fstat.
     const bytes = Buffer.alloc(max + 1);
-    let length = 0;
-    // readFileSync(fd) is intentionally avoided: its allocation is not bounded.
-    while (length <= max) {
-      const count = readSync(fd, bytes, length, max + 1 - length, null);
-      if (!count) break;
-      length += count;
-    }
+    const length = readDescriptorInto(fd, bytes);
     if (length > max) throw recoveryError("file exceeds recovery size limit");
     return bytes.subarray(0, length);
   } catch (error) {

@@ -29,7 +29,11 @@ import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
 import { getSessionCwdIndex } from "../session-cwd-index.js";
 import { wirePetNotices, type PetNoticeWiring } from "../pet/pet-notice-wiring.js";
 import { createExternalSessionCatalog } from "../pet/pet-notice-external-sessions.js";
-import { sendExternalSessionProjects } from "../pet/external-session-visibility.js";
+import { getProjectStore } from "../project-store.js";
+import {
+  sendExternalSessionProjects,
+  watchExternalSessionProjects,
+} from "../pet/external-session-visibility.js";
 import { hostedExternalGoalNoticeSource } from "../pet/pet-notice-goal-reconcile.js";
 import { createPetNoticeControls, type PetNoticeControls } from "../pet/pet-notice-ipc.js";
 import { wireMimiNoticeTools } from "../pet/pet-mimi-notice-tools.js";
@@ -56,7 +60,6 @@ import {
 import {
   petMemoryAutoExtractFromSettings,
   petMemoryAutoExtractSettingsPatch,
-  resolvePetDelegatedPermissionMode,
 } from "../../shared/pet-settings.js";
 import {
   focusOrganizeSettingsPatch,
@@ -64,15 +67,17 @@ import {
 } from "../../shared/focus-settings.js";
 import { createFocusOrganizeSettings } from "../focus/focus-organize-settings.js";
 import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
-import { createExternalRuntimeHostSubmission } from "../external-runtime-host-submission.js";
+import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
+import { mimiWorkSubmission } from "../pet/mimi-work-submission.js";
+import { mimiDelegatedPermission, mimiExecutionDirectory } from "./mimi-targets.js";
 import {
-  persistedExternalRuntimeModelKey,
+  persistedWorkbenchModelKey,
+  parseExternalRuntimeModelKey,
   isPersistedExternalRuntime,
-} from "../mobile-remote/external-runtime-commands.js";
+} from "../../shared/external-runtime-models.js";
 import { createPetExternalReplyModel } from "../pet/pet-external-reply-model.js";
 import { dlog } from "../desktop-logger.js";
 import { readSettings } from "../settings-service.js";
-import { getTrustCachedSync } from "../trust-store.js";
 import { runPetAutoArchive } from "./mimi-archive.js";
 import { closePetTasksForArchivedSession } from "../pet/pet-session-archive.js";
 /** Native window, IM and worker adapters share one process-wide Mimi lifecycle. */
@@ -124,7 +129,13 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     const sessionStore = new SessionManager();
     const lastUserMessage = (sessionId: string) =>
       desktopHost.callBusiness("transcripts/context", { sessionId, kind: "lastUserMessage" });
-    const imExternalSubmissions = createExternalRuntimeHostSubmission({
+    const directory = mimiExecutionDirectory(
+      desktopHost,
+      sessionStore,
+      () => mobileOrchestrator.projectList(),
+      resolveNoRepoCwd(),
+    );
+    const imExternalSubmissions = mimiWorkSubmission({
       initialContext: (sessionId) =>
         desktopHost.callBusiness("transcripts/context", { sessionId, kind: "handoff" }),
       control: () => externalRuntime.control,
@@ -139,19 +150,35 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       },
     });
     const petWorkDelegationHost = new PetWorkDelegationHost({
+      directory,
       bridge,
       noWorkspaceCwd: resolveNoRepoCwd(),
       external: {
         modelKey: async ({ sessionId, cwd, reused }) => {
           const state = sessionStore.readSessionState(sessionId);
           if (reused || state) {
-            if (!state) throw new Error("原工作会话不可用，未创建替代会话。");
+            if (
+              !reused ||
+              !state ||
+              state.sessionId !== sessionId ||
+              state.origin !== "desktop" ||
+              (state.kind !== undefined && state.kind !== "work") ||
+              state.archivedAt !== undefined ||
+              (state.workspace?.root ?? state.cwd) !== cwd
+            )
+              throw new Error("原工作会话不可用，未创建替代会话。");
+            const model = persistedWorkbenchModelKey(state);
             if (isPersistedExternalRuntime(state)) {
-              const model = persistedExternalRuntimeModelKey(state);
-              if (!model) throw new Error("外部会话模型不可用，未切换到 API 模型。");
+              if (
+                !model ||
+                state.modelConnectionId ||
+                parseExternalRuntimeModelKey(model)?.kind !== state.provider
+              )
+                throw new Error("外部会话模型不可用，未切换到 API 模型。");
               return model;
             }
-            return state.modelConnectionId ?? null;
+            if (state.modelConnectionId && !model) throw Error("原会话的模型连接无法核验。");
+            return model;
           }
           return sessionModelKeyFromSettings(new SettingsManager(cwd, "full").get());
         },
@@ -162,17 +189,22 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       // unreadable settings file falls back to asking.
       permissionMode: async ({ cwd }) => {
         try {
-          const user = await readSettings("user");
-          const trusted = getTrustCachedSync(cwd) === "trusted";
-          const project = trusted ? await readSettings("project", cwd) : null;
-          return resolvePetDelegatedPermissionMode({ user, project });
+          return await mimiDelegatedPermission(cwd);
         } catch {
           return "default";
         }
       },
-      resolveSessionCwd: async (sessionId) => {
+      resolveSessionCwd: async (sessionId, workspacePath) => {
+        const authority = await resolveExternalRuntimeStartWorkspace(
+          sessionId,
+          workspacePath ?? resolveNoRepoCwd(),
+          { sessions: sessionStore },
+        );
         const entry = await getSessionCwdIndex().refresh(sessionId);
-        return entry?.status === "confirmed" ? (entry.workspaceRoot ?? entry.cwd) : undefined;
+        authority.assertStartAuthority();
+        return entry?.status === "confirmed" && (entry.workspaceRoot ?? entry.cwd) === authority.cwd
+          ? authority.cwd
+          : undefined;
       },
       channelLabel: (channel) =>
         imGatewayService.ownerChannels().find((entry) => entry.id === channel)?.label,
@@ -186,6 +218,14 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         (projectCwds) => aggregator.sources(projectCwds),
       );
     reconcileExternalAdapters = reconcileSources;
+    subscriptions.push(
+      watchExternalSessionProjects(
+        (listener) => getProjectStore().onChanged(listener),
+        desktopHost.projectRegistryListeners,
+        reconcileSources,
+        () => dlog("main", "pet.external.projects_failed", {}),
+      ),
+    );
 
     // The topic-segment controller is created inside petInitialization once the
     // durable pet session id is known; until then the dispatch service holds a
@@ -294,7 +334,10 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     // reads as the defaults, as theirs does); written like them. Any settings
     // change main hears of drops the kept read, and so does every write here.
     const focusSettings = createFocusOrganizeSettings({
-      readSettings: () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user"),
+      readSettings: () =>
+        new SettingsManager(resolveNoRepoCwd(), "full").getRawForScope("user", undefined, {
+          strict: true,
+        }),
       now: Date.now,
       log: (event, data) => dlog("main", event, data),
     });
@@ -474,6 +517,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     });
     const sessionRoutesReady = sessionBridge.recoverOnStartup().catch(() => undefined);
     petDispatchService = connectMimiDispatch({
+      listExecutionTargets: () => directory.options(),
       desktopHost,
       bridge,
       sessionStore,
@@ -657,7 +701,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     petStateAggregator = null;
     reconcileExternalAdapters = null;
     petDispatchService = null;
-    petRuleScheduler?.stop();
+    // Native shutdown has already stopped the scheduler while Host was available.
     petRuleScheduler = null;
     petImDecisions?.stop();
     petImDecisions = null;

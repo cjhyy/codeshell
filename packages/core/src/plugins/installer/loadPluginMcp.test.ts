@@ -2,7 +2,8 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { mergePluginMcpServers } from "./loadPluginMcp.js";
+import { mergePluginMcpServers, readPluginMcp } from "./loadPluginMcp.js";
+import { growPastLimitAfterStat } from "../../../../../tests/helpers/grow-open-file.js";
 import { appendInstallEntry, pluginInstallKey } from "../installedPlugins.js";
 import { approvePluginMcp } from "../pluginMcpApproval.js";
 
@@ -268,4 +269,67 @@ describe("mergePluginMcpServers", () => {
       expect(merged["gh:server"]).toBeUndefined();
     });
   });
+});
+
+describe("readPluginMcp bounded reads", () => {
+  const LIMIT = 1024 * 1024;
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "cs-pm-bounded-"));
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const cases = [
+    {
+      file: "mcp-servers.json",
+      body: { "demo:fs": { command: "f", name: "demo:fs" } },
+    },
+    { file: ".mcp.json", body: { mcpServers: { fs: { command: "f" } } } },
+  ] as const;
+
+  /** Valid JSON padded with trailing spaces to exactly `size` bytes. */
+  function writePadded(file: string, body: unknown, size: number): void {
+    const text = JSON.stringify(body);
+    writeFileSync(join(root, file), text + " ".repeat(size - Buffer.byteLength(text)));
+  }
+
+  for (const { file, body } of cases) {
+    test(`${file}: normal, exact-limit and over-limit files`, () => {
+      writeFileSync(join(root, file), JSON.stringify(body));
+      expect(readPluginMcp(root, "demo")["demo:fs"]).toMatchObject({ command: "f" });
+      writePadded(file, body, LIMIT);
+      expect(readPluginMcp(root, "demo")["demo:fs"]).toMatchObject({ command: "f" });
+      writePadded(file, body, LIMIT + 1);
+      expect(readPluginMcp(root, "demo")).toEqual({});
+    });
+
+    test(`${file}: growth after the size check is read only to the limit`, async () => {
+      const isTarget = (path: string) => path.endsWith(`/${file}`);
+      writeFileSync(join(root, file), JSON.stringify(body));
+      const within = await growPastLimitAfterStat(
+        isTarget,
+        64,
+        1,
+        () => readPluginMcp(root, "demo"),
+        ["statSync", "fstatSync"],
+      );
+      expect(within["demo:fs"]).toMatchObject({ command: "f" });
+
+      writeFileSync(join(root, file), JSON.stringify(body));
+      const meter = { readBytes: 0 };
+      const grown = await growPastLimitAfterStat(
+        isTarget,
+        LIMIT + 1,
+        1,
+        () => readPluginMcp(root, "demo"),
+        ["statSync", "fstatSync"],
+        meter,
+      );
+      expect(grown).toEqual({});
+      expect(meter.readBytes).toBeGreaterThan(0);
+      expect(meter.readBytes).toBeLessThanOrEqual(LIMIT + 1);
+    });
+  }
 });

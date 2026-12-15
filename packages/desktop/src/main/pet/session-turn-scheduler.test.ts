@@ -52,6 +52,20 @@ describe("resolveSteerOutcome", () => {
     expect(await resolveSteerOutcome(unsteerFailed)).toBe("not-consumed");
   });
 
+  test("an injection observed during withdrawal survives a lost withdrawal reply", async () => {
+    let injected = false;
+    const result = await resolveSteerOutcome(
+      probe({
+        wasInjected: () => injected,
+        unsteer: async () => {
+          injected = true;
+          throw Error("reply lost");
+        },
+      }),
+    );
+    expect(result).toBe("consumed");
+  });
+
   test("waits for the run to settle before judging injection", async () => {
     // Checking too early would unsteer an entry the loop was about to take.
     let settled = false;

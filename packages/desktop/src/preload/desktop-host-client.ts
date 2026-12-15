@@ -6,7 +6,7 @@ import {
   type SessionInputKey,
   type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionV2Reader } from "@cjhyy/code-shell-web/session-v2";
+import { SessionHostConnectionError, SessionV2Reader } from "@cjhyy/code-shell-web/session-v2";
 import {
   memorySessionInputAttempts,
   sameSessionInputKey,
@@ -18,8 +18,15 @@ import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
 import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {
+  agentDeliveryMessage,
+  SESSION_INPUT_NOT_POSTED,
+  SESSION_INPUT_PORT_CHANGED,
+  sessionInputAwaitingConfirmation,
+} from "../shared/agent-delivery.js";
+import {
   DesktopHostErrors,
   isRpcResponse,
+  type DesktopHostDelivery,
   type RpcRequest,
   type RpcResponse,
 } from "../shared/desktop-host-protocol";
@@ -86,9 +93,23 @@ function rpcError(code: number, message: string): Error {
   return Object.assign(new Error(`${message} (${code})`), { code });
 }
 
+/** The caller sees which side of the post a failed agent command ended on. */
+function agentDeliveryError(
+  method: string,
+  cause: { code?: unknown; message?: unknown },
+  delivery: DesktopHostDelivery,
+): Error {
+  const code = typeof cause.code === "number" ? cause.code : DesktopHostErrors.reconnecting;
+  // rpcError appends "(code)"; keep one copy of it.
+  const detail = String(cause.message ?? "").replace(/ \(-?\d+\)$/, "");
+  // The window reads this text back: see shared/agent-delivery.
+  const message = agentDeliveryMessage(method, delivery, detail);
+  return Object.assign(rpcError(code, message), { data: { delivery } });
+}
+
 class SessionInputNotSent extends Error {
   constructor(cause: unknown) {
-    super("Session input could not be posted to the Host", { cause });
+    super(SESSION_INPUT_NOT_POSTED, { cause });
   }
 }
 
@@ -561,11 +582,20 @@ export class DesktopHostClient {
       params.ephemeral !== undefined;
     if (usesLegacyInput && !prior) return legacy();
 
+    // A disconnected reader alone cannot tell whether this input was posted.
+    // Only a fresh lookup or our own preflight can establish non-delivery.
+    const inputError = (error: unknown, delivery: DesktopHostDelivery) =>
+      channel === "native" && error instanceof SessionHostConnectionError
+        ? agentDeliveryError("agent/run", error, delivery)
+        : error;
+
     // A saved input keeps its Host and project. The receipt endpoint checks
     // that scope even when another window owns the live session.
     const key = prior
       ? { ...prior.key, sessionId, operationId: clientMessageId, inputId: clientMessageId }
-      : await this.workInputKey(sessionId, clientMessageId);
+      : await this.workInputKey(sessionId, clientMessageId).catch((error) => {
+          throw inputError(error, "not_sent");
+        });
     if (!key) return legacy();
     const port = this.port;
     if (params.projectId !== undefined && params.projectId !== key.projectId)
@@ -606,7 +636,7 @@ export class DesktopHostClient {
         throw new Error(receipt.message);
       }
       if (digestChanged) throw conflict();
-      throw new Error(`Session input ${key.inputId} is awaiting confirmation. Check its receipt.`);
+      throw new Error(sessionInputAwaitingConfirmation(key.inputId));
     };
 
     // Even a full profile can look up an operation that already has a receipt.
@@ -616,14 +646,14 @@ export class DesktopHostClient {
       receipt = await this.sessionV2.getInputReceipt(lookupKey);
     } catch (error) {
       if (ownsClaim) await retire(); // This call has only sent a read.
-      throw error;
+      throw inputError(error, ownsClaim ? "not_sent" : "unknown");
     }
     if (receipt.status !== "missing") return settle(receipt);
     if (claim?.status === "full") throw new Error("Too many Session inputs await confirmation");
     if (!ownsClaim) return settle(receipt);
     if (this.port !== port) {
       await retire();
-      throw rpcError(DesktopHostErrors.revoked, "Session connection changed before send");
+      throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
     }
 
     let result: Awaited<ReturnType<SessionV2Reader["submitInput"]>>;
@@ -641,7 +671,7 @@ export class DesktopHostClient {
       // Invalid params can also come from downstream of the reservation.
       // Release the claim only if the digest-scoped read proves no reservation.
       if (code === -32602 && recovered?.status === "missing") await retire();
-      throw error;
+      throw inputError(error, "unknown");
     }
     return settle(result.receipt, result.execution);
   }
@@ -680,15 +710,33 @@ export class DesktopHostClient {
     responseId: string,
     sendIpc: () => Promise<AgentResponse>,
   ): Promise<AgentResponse> {
-    const port = await this.workbenchPort(method);
+    let port: MessagePort | undefined;
+    try {
+      port = await this.workbenchPort(method);
+    } catch (error) {
+      throw agentDeliveryError(method, error as Error, "not_sent");
+    }
     if (!port) return sendIpc();
-    const response = await this.exchange(port, method, params, timeoutMs);
+    // Never resent: once posted, only the session itself can tell what happened.
+    const posted = { value: false };
+    let response: RpcResponse;
+    try {
+      response = await this.exchange(port, method, params, timeoutMs, posted);
+    } catch (error) {
+      throw agentDeliveryError(method, error as Error, posted.value ? "unknown" : "not_sent");
+    }
     const error = response.error;
     if (
       error &&
       (error.code === DesktopHostErrors.revoked || error.code === DesktopHostErrors.reconnecting)
-    )
-      throw rpcError(error.code, error.message);
+    ) {
+      const data = error.data as { delivery?: unknown } | undefined;
+      throw agentDeliveryError(
+        method,
+        error,
+        data?.delivery === "not_sent" ? "not_sent" : "unknown",
+      );
+    }
     return { ...response, id: responseId };
   }
 
@@ -863,6 +911,7 @@ export class DesktopHostClient {
     method: string,
     params: Record<string, unknown> | undefined,
     timeoutMs: number,
+    posted?: { value: boolean },
   ): Promise<RpcResponse> {
     const id = ++this.nextId;
     const request: RpcRequest = { jsonrpc: "2.0", id, method, ...(params && { params }) };
@@ -882,6 +931,7 @@ export class DesktopHostClient {
       this.pending.set(id, { method, startedAt: performance.now(), resolve, reject, timeout });
       try {
         port.postMessage(request);
+        if (posted) posted.value = true;
       } catch (error) {
         this.pending.delete(id);
         clearTimeout(timeout);

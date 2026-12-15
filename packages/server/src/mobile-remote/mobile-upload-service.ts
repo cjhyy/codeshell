@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
-import type { MobileAttachment, MobileAttachmentSummary } from "./types.js";
+import type { MobileAttachment, MobileAttachmentSummary, MobileClientEvent } from "./types.js";
 import {
   MAX_MOBILE_ATTACHMENTS,
   MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
@@ -20,6 +20,18 @@ export const MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE = 16;
 /** Upper bound for an image waiting behind a long turn in the Host FIFO. */
 export const MOBILE_UPLOAD_QUEUE_RETENTION_MS = 12 * 60 * 60 * 1000;
 export const MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS = 3;
+
+type RoomInput = Extract<MobileClientEvent, { type: "attachment.upload.begin" }>["roomInput"];
+
+function matchesRoom(record: UploadRecord, input: RoomInput) {
+  const owner = record.roomInput;
+  return (
+    !owner ||
+    (owner.roomId === input?.roomId &&
+      owner.inputId === input.inputId &&
+      owner.sessionId === input.sessionId)
+  );
+}
 
 type UploadStatus = "pending" | "uploading" | "ready" | "claimed";
 
@@ -45,11 +57,13 @@ interface UploadRecord extends MobileAttachmentSummary {
   deviceId: string;
   expiresAt: number;
   status: UploadStatus;
-  path?: string;
+  readonly partPath: string;
+  readonly finalPath: string;
   sha256?: string;
   claimId?: string;
   claimAttempts: number;
   owner?: MobileWorkUploadOwner;
+  roomInput?: RoomInput;
 }
 
 export interface MobileUploadServiceOptions {
@@ -121,6 +135,7 @@ export class MobileUploadService {
   begin(
     deviceId: string,
     metadata: MobileAttachmentSummary,
+    roomInput?: RoomInput,
   ): {
     clientId: string;
     uploadId: string;
@@ -132,7 +147,7 @@ export class MobileUploadService {
     void this.cleanupExpired().catch(() => undefined);
     const normalized = this.validateMetadata(deviceId, metadata);
     this.assertCapacity(deviceId, 1);
-    return this.issue(deviceId, normalized);
+    return this.issue(deviceId, normalized, undefined, roomInput);
   }
 
   /** Issue the whole batch synchronously, after the caller has authorized the work selection. */
@@ -167,7 +182,7 @@ export class MobileUploadService {
     if (!metadata.name?.trim()) throw new Error("attachment name is required");
     if (!validMobileUpload(mime, metadata.size))
       throw new Error("attachment MIME or size is outside the allowed range");
-    return { ...metadata, mime };
+    return { clientId: metadata.clientId, name: metadata.name, mime, size: metadata.size };
   }
 
   private assertCapacity(deviceId: string, count: number): void {
@@ -183,12 +198,17 @@ export class MobileUploadService {
     deviceId: string,
     metadata: MobileAttachmentSummary,
     owner?: MobileWorkUploadOwner,
+    roomInput?: RoomInput,
   ) {
     const uploadId = randomBytes(24).toString("base64url");
     const expiresAt = this.now() + this.uploadTtlMs;
+    // Only the server-generated ticket chooses filenames. Request IDs are lookup keys.
     this.uploads.set(uploadId, {
       ...metadata,
+      partPath: join(this.opts.rootDir, `${uploadId}.part`),
+      finalPath: join(this.opts.rootDir, `${uploadId}.upload`),
       owner,
+      roomInput: roomInput && { ...roomInput },
       uploadId,
       deviceId,
       expiresAt,
@@ -252,7 +272,7 @@ export class MobileUploadService {
     controller.signal.addEventListener("abort", abortRequest, { once: true });
     // Track preparation, transfer, rename and cleanup as one operation. A
     // revocation must not finish while filesystem work can still create a spool.
-    const done = this.receivePut(uploadId, record, req, res, controller);
+    const done = this.receivePut(record, req, res, controller);
     this.activeTransfers.set(uploadId, { controller, done });
     try {
       await done;
@@ -263,12 +283,12 @@ export class MobileUploadService {
   }
 
   private async receivePut(
-    uploadId: string,
     record: UploadRecord,
     req: IncomingMessage,
     res: ServerResponse,
     controller: AbortController,
   ): Promise<void> {
+    const { uploadId, partPath, finalPath } = record;
     try {
       await this.ensurePrivateRoot();
     } catch {
@@ -282,8 +302,6 @@ export class MobileUploadService {
       reply(res, 404, "upload ticket was revoked or expired");
       return;
     }
-    const partPath = join(this.opts.rootDir, `${uploadId}.part`);
-    const finalPath = join(this.opts.rootDir, `${uploadId}.upload`);
     const hash = createHash("sha256");
     let received = 0;
     let deadlineExpired = false;
@@ -351,7 +369,6 @@ export class MobileUploadService {
         return;
       }
       record.status = "ready";
-      record.path = finalPath;
       record.sha256 = hash.digest("hex");
       reply(res, 201, "uploaded");
     } catch (error) {
@@ -372,7 +389,12 @@ export class MobileUploadService {
   }
 
   /** Atomically move a ready upload into a request-owned lease. */
-  claim(deviceId: string, uploadId: string, owner?: MobileWorkUploadOwner): ClaimedMobileUpload {
+  claim(
+    deviceId: string,
+    uploadId: string,
+    owner?: MobileWorkUploadOwner,
+    roomInput?: RoomInput,
+  ): ClaimedMobileUpload {
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     const record = this.uploads.get(uploadId);
     if (!record || record.expiresAt <= this.now()) {
@@ -382,6 +404,7 @@ export class MobileUploadService {
     if (record.deviceId !== deviceId) throw new Error("upload belongs to another device");
     if (record.owner && (!owner || !sameInput(record.owner, owner)))
       throw new Error("upload belongs to another work input");
+    if (!matchesRoom(record, roomInput)) throw new Error("upload belongs to another room input");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
     if (record.claimAttempts >= MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS) {
       void this.expire(uploadId, record);
@@ -398,7 +421,7 @@ export class MobileUploadService {
       name: record.name,
       mime: record.mime,
       size: record.size,
-      path: record.path!,
+      path: record.finalPath,
       sha256: record.sha256!,
     };
   }
@@ -407,11 +430,17 @@ export class MobileUploadService {
    * Keep a ready upload alive for a Host-queued turn that has not run yet. The
    * extension is bounded; the per-device ticket cap still limits retained files.
    */
-  retain(deviceId: string, uploadId: string, durationMs = MOBILE_UPLOAD_QUEUE_RETENTION_MS): void {
+  retain(
+    deviceId: string,
+    uploadId: string,
+    durationMs = MOBILE_UPLOAD_QUEUE_RETENTION_MS,
+    roomInput?: RoomInput,
+  ): void {
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     const record = this.uploads.get(uploadId);
     if (!record || record.expiresAt <= this.now() || record.deviceId !== deviceId)
       throw new Error("upload is not ready or no longer exists");
+    if (!matchesRoom(record, roomInput)) throw new Error("upload belongs to another room input");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
     if (record.owner) throw new Error("upload belongs to a work input");
     const until = this.now() + Math.min(durationMs, MOBILE_UPLOAD_QUEUE_RETENTION_MS);
@@ -419,9 +448,15 @@ export class MobileUploadService {
   }
 
   /** Drop an unclaimed upload of a cancelled queued turn immediately. */
-  async discard(deviceId: string, uploadId: string): Promise<void> {
+  async discard(deviceId: string, uploadId: string, roomInput?: RoomInput): Promise<void> {
     const record = this.uploads.get(uploadId);
-    if (!record || record.deviceId !== deviceId || record.owner || record.status === "claimed")
+    if (
+      !record ||
+      record.deviceId !== deviceId ||
+      record.owner ||
+      !matchesRoom(record, roomInput) ||
+      record.status === "claimed"
+    )
       return;
     await this.expire(uploadId, record);
   }
@@ -462,7 +497,7 @@ export class MobileUploadService {
       record.claimAttempts >= MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS
     ) {
       this.uploads.delete(uploadId);
-      if (record.path) await rm(record.path, { force: true }).catch(() => undefined);
+      await rm(record.finalPath, { force: true }).catch(() => undefined);
       return;
     }
     record.status = "ready";
@@ -472,7 +507,7 @@ export class MobileUploadService {
   async finalize(deviceId: string, uploadId: string, claimId: string): Promise<void> {
     const record = this.assertClaimOwner(deviceId, uploadId, claimId);
     this.uploads.delete(uploadId);
-    if (record.path) await rm(record.path, { force: true }).catch(() => undefined);
+    await rm(record.finalPath, { force: true }).catch(() => undefined);
   }
 
   async cleanupExpired(): Promise<void> {
@@ -501,9 +536,7 @@ export class MobileUploadService {
     // the promise also lets stop/dispose await (and report) failed unlinks.
     const cleanup = Promise.resolve().then(async () => {
       await Promise.allSettled(transfers.map((transfer) => transfer.done));
-      await awaitCleanup(
-        records.map(([uploadId, record]) => this.cleanupRecordFiles(uploadId, record, true)),
-      );
+      await awaitCleanup(records.map(([, record]) => this.cleanupRecordFiles(record, true)));
     });
     this.revokedDevices.set(deviceId, cleanup);
     for (const [uploadId] of records) this.uploads.delete(uploadId);
@@ -522,7 +555,7 @@ export class MobileUploadService {
     await Promise.allSettled([...this.activeTransfers.values()].map((item) => item.done));
     await awaitCleanup([
       ...this.revokedDevices.values(),
-      ...records.map(([uploadId, record]) => this.cleanupRecordFiles(uploadId, record)),
+      ...records.map(([, record]) => this.cleanupRecordFiles(record)),
     ]);
   }
 
@@ -545,19 +578,11 @@ export class MobileUploadService {
       active.controller.abort(new Error("upload ticket expired"));
       await active.done.catch(() => undefined);
     }
-    await this.cleanupRecordFiles(uploadId, record);
+    await this.cleanupRecordFiles(record);
   }
 
-  private async cleanupRecordFiles(
-    uploadId: string,
-    record?: UploadRecord,
-    strict = false,
-  ): Promise<void> {
-    const removals = [
-      rm(join(this.opts.rootDir, `${uploadId}.part`), { force: true }),
-      rm(join(this.opts.rootDir, `${uploadId}.upload`), { force: true }),
-      ...(record?.path ? [rm(record.path, { force: true })] : []),
-    ];
+  private async cleanupRecordFiles(record: UploadRecord, strict = false): Promise<void> {
+    const removals = [rm(record.partPath, { force: true }), rm(record.finalPath, { force: true })];
     if (strict) await awaitCleanup(removals);
     else await Promise.allSettled(removals);
   }

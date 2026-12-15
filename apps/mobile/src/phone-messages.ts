@@ -1,7 +1,9 @@
-import type { UILanguage } from "@codeshell/web/lib/uiLanguage";
+import { workbenchMessages } from "./phone-workbench-messages";
+import { loadUILanguage, type UILanguage } from "@codeshell/web/lib/uiLanguage";
 import { formatRemaining } from "@codeshell/web/approvalDeadline";
 
 const messages = {
+  ...workbenchMessages,
   viewImage: ["查看图片 {name}", "View image {name}"],
   closeImage: ["关闭图片", "Close image"],
   imageUnavailable: ["暂时无法读取这张图片。", "This picture is unavailable."],
@@ -11,6 +13,14 @@ const messages = {
     "Allow camera access in Settings or choose a photo from your library.",
   ],
   conversationPlugins: ["插件", "Plugins"],
+  pursueGoal: ["追求目标", "Pursue goal"],
+  goalContinue: ["继续当前目标", "Continue current goal"],
+  goalReplace: ["替换当前目标", "Replace current goal"],
+  goalPrompt: [
+    "写下目标与完成条件，发送后生效",
+    "Describe the goal and completion criteria, then send",
+  ],
+  goalChanged: ["目标已变化，请取消后重新选择", "Goal changed. Cancel and select again"],
   currentGoal: ["当前目标", "Current goal"],
   goalConsent: ["目标请求确认", "Goal consent request"],
   goalAgree: ["同意", "Agree"],
@@ -40,6 +50,21 @@ const messages = {
   errorDetails: ["查看错误详情", "Show error details"],
   hideErrorDetails: ["收起错误详情", "Hide error details"],
   skipLogin: ["跳过登录，扫码直连", "Skip sign-in and pair by QR code"],
+  loginUsername: ["用户名", "Username"],
+  loginPassword: ["密码", "Password"],
+  loginNewPassword: ["设置密码（至少 12 位）", "Set a password (at least 12 characters)"],
+  loginInvite: ["邀请码", "Invitation code"],
+  loginInviteHint: ["邀请码（CS-…）", "Invitation code (CS-…)"],
+  loginSubmitting: ["正在提交…", "Submitting…"],
+  loginCreate: ["创建账号", "Create account"],
+  loginSubmit: ["登录", "Sign in"],
+  loginCheck: ["重新检查注册方式", "Check registration options again"],
+  loginExisting: ["使用已有账号登录", "Sign in with an existing account"],
+  loginRegister: ["注册新账号", "Create a new account"],
+  loginUnavailable: [
+    "无法连接账号服务或核对登录状态，请检查网络后重试。",
+    "Cannot reach the account service or verify your session. Check your connection and try again.",
+  ],
   loginHeading: ["账号登录", "Sign in to CodeShell"],
   addDirect: ["扫码或添加直连电脑", "Scan or add a direct connection"],
   signInAccount: ["登录账号", "Sign in"],
@@ -59,8 +84,52 @@ const messages = {
     "无法读取二维码，请选取清晰的原图或使用相机扫码。",
     "Choose a clearer image or scan the code with your camera.",
   ],
+  sessionsTab: ["会话", "Sessions"],
+  settingsTab: ["设置", "Settings"],
+  projectSettings: ["项目设置", "Project settings"],
+  computerSettings: ["电脑设置", "Computer settings"],
+  accountSettings: ["账号设置", "Account settings"],
+  backSettings: ["返回上一级设置", "Back to settings"],
+  sessionsProjects: ["会话与项目", "Sessions and projects"],
+  chatSettings: ["对话设置", "Chat settings"],
+  createSession: ["新建会话", "New session"],
+  freshSession: ["新会话", "New session"],
+  switchWorkspace: ["切换工作区", "Switch workspace"],
+  openDot: ["打开 Dot", "Open Dot"],
+  backDot: ["返回 Dot", "Back to Dot"],
+  closePanel: ["关闭面板", "Close panel"],
+  originalProject: ["原项目", "Original project"],
+  loadLatest: ["加载最新内容", "Load latest"],
+  panelWaiting: [
+    "正在等待电脑重连，连接恢复后将加载面板。",
+    "Panels will load when the computer reconnects.",
+  ],
+  reloadPanels: ["重新加载面板", "Reload panels"],
+  noPanels: ["这台电脑还没有安装面板。", "No panels are installed on this computer."],
+  openPanel: ["打开面板", "Open panel"],
+  panelDisabled: ["已停用", "Disabled"],
+  panelUnsupported: ["当前设备不支持", "Unsupported on this device"],
+  panelUnbound: ["尚未绑定当前工作区", "Not linked to this workspace"],
+  managePanels: ["管理面板", "Manage panels"],
+  managePanelDetail: ["安装、更新或绑定到当前工作区", "Install, update or link panels"],
+  openSessionPanel: ["在当前会话中打开面板", "Open a panel in this session"],
+  terminal: ["终端", "Terminal"],
+  terminalCount: ["{count} 个运行中的终端", "Running terminals: {count}"],
+  terminalOff: ["电脑尚未开启远程终端", "Remote terminal is off"],
+  terminalSharing: ["查看桌面终端共享状态", "Check sharing status"],
+  terminalProjectUnavailable: [
+    "当前项目不可用，请重新核对项目。",
+    "This project is unavailable. Check the selected project.",
+  ],
   phoneSettings: ["手机设置", "Phone settings"],
   desktopConnections: ["桌面模型连接", "Desktop model connections"],
+  closeActions: ["关闭更多操作", "Close actions"],
+  sendingMessage: ["正在发送…", "Sending…"],
+  sendingFiles: ["正在发送附件…", "Sending attachments…"],
+  oldSession: [
+    "此旧会话仅供查看，请新建会话继续发送。",
+    "This earlier session is read-only. Start a new session to send messages.",
+  ],
   addAttachment: ["添加附件", "Add attachment"],
   conversationDetails: ["会话设置", "Session settings"],
   changeHost: ["切换电脑", "Switch computer"],
@@ -330,6 +399,7 @@ const messages = {
     "只有电脑上已信任的目录才能直接跳过确认，否则电脑会拒绝。",
     "Only folders trusted on the computer can skip confirmations; others are refused.",
   ],
+  awaitMode: ["等待电脑确认", "Awaiting host"],
   confirmEach: ["逐次确认", "Ask every time"],
   allowEdits: ["允许编辑", "Allow edits"],
   skipConfirmation: ["跳过确认", "Skip confirmations"],
@@ -340,6 +410,10 @@ const messages = {
   cliDefaultModel: ["CLI 默认模型", "CLI default model"],
   sessionModel: ["会话模型", "Session model"],
   modelAndPermission: ["模型和权限", "Model and permissions"],
+  connectionEffort: [
+    "推理强度来自电脑上的连接配置。切换连接会使用该连接的全部设置。",
+    "Effort comes from the computer’s connection settings. Switching connections applies all of that connection’s settings.",
+  ],
   nextModel: ["下条消息的模型", "Model for next message"],
   settingsWhenIdle: [
     "连接就绪且当前任务和待确认消息处理完毕后可调整。",
@@ -349,11 +423,24 @@ const messages = {
     "此电脑尚未支持切换外部会话的模型。",
     "This computer cannot change the model for external sessions yet.",
   ],
+  turnEffort: ["本轮模型与推理强度", "Model and reasoning effort for this turn"],
   useSessionModel: ["沿用会话模型", "Use session model"],
   newDefaultModelSession: ["新建默认模型会话", "Start a session with the default model"],
   loadingModels: ["正在读取模型…", "Loading models…"],
   refreshModels: ["刷新模型", "Refresh models"],
   permissionMode: ["权限模式", "Permission mode"],
+  workBypassCaution: [
+    "电脑确认后，此会话将跳过工具审批。工具可能修改文件或执行命令。",
+    "Once approved on your computer, this session will skip tool approvals. Tools may change files or run commands.",
+  ],
+  codexBypassCaution: [
+    "Codex 将关闭沙箱并跳过批准。命令可能影响工作区以外的文件。",
+    "Codex will disable its sandbox and skip approvals. Commands may affect files outside the workspace.",
+  ],
+  claudeBypassCaution: [
+    "Claude Code 将重启并跳过工具审批。工具可能修改文件或执行命令。",
+    "Claude Code will restart and skip tool approvals. Tools may change files or run commands.",
+  ],
   bypassCaution: [
     "自动批准工具操作。Codex 完全访问还会关闭沙箱。",
     "Tool actions will be approved automatically. Codex full access also disables its sandbox.",
@@ -400,9 +487,18 @@ const messages = {
   roomQueueWaiting: ["等待发送条件", "Waiting to send"],
   roomQueueDispatching: ["正在交接", "Submitting"],
   roomQueueFailed: ["提交失败", "Submission failed"],
-  roomQueueStopped: ["队列已暂停。确认后继续整个队列。", "The queue is paused. Continue when you’re ready."],
-  roomQueueFailedPause: ["有消息提交失败。继续会重试失败项并处理整个队列。", "A submission failed. Continuing retries failed entries and resumes the queue."],
-  roomQueueCheckHistory: ["有消息无法确认是否执行。请先核对会话记录，决定是否仅移除该项。", "Delivery is unknown. Check the conversation history before deciding whether to remove that item."],
+  roomQueueStopped: [
+    "队列已暂停。确认后继续整个队列。",
+    "The queue is paused. Continue when you’re ready.",
+  ],
+  roomQueueFailedPause: [
+    "有消息提交失败。继续会重试失败项并处理整个队列。",
+    "A submission failed. Continuing retries failed entries and resumes the queue.",
+  ],
+  roomQueueCheckHistory: [
+    "有消息无法确认是否执行。请先核对会话记录，决定是否仅移除该项。",
+    "Delivery is unknown. Check the conversation history before deciding whether to remove that item.",
+  ],
   roomQueueResume: ["继续整个队列", "Continue queue"],
   roomQueueRetryAndResume: ["重试失败项并继续队列", "Retry failed entries and continue queue"],
   roomQueueCancelOne: ["仅移除这条", "Remove this item"],
@@ -410,8 +506,15 @@ const messages = {
   roomQueueItemState: ["第 {number} 条 · {state}", "Item {number} · {state}"],
   roomQueueAttachments: ["{count} 个附件", "Attachments: {count}"],
   roomQueueConfirming: ["等待电脑确认…", "Waiting for the host…"],
-  roomQueueChanged: ["队列或连接已经变化。请核对当前队列后再试。", "The queue or connection changed. Check the queue before trying again."],
-  roomQueueUnconfirmed: ["电脑尚未确认操作。请核对当前队列后再试。", "The host hasn’t confirmed the action. Check the queue before trying again."],
+  roomQueueChanged: [
+    "队列或连接已经变化。请核对当前队列后再试。",
+    "The queue or connection changed. Check the queue before trying again.",
+  ],
+  roomQueueUnconfirmed: [
+    "电脑尚未确认操作。请核对当前队列后再试。",
+    "The host hasn’t confirmed the action. Check the queue before trying again.",
+  ],
+  verifyDelivery: ["核对送达记录", "Verify delivery"],
   checkingDelivery: ["等待核对送达记录", "Waiting to verify delivery"],
   retrySend: ["重新发送", "Send again"],
   observeMode: ["查看模式", "Read-only view"],
@@ -424,6 +527,32 @@ const messages = {
   observingExternal: [
     "正在只读查看外部会话。",
     "You are viewing an external session in read-only mode.",
+  ],
+  checkWriter: ["重新检查", "Check again"],
+  checkingWriter: ["正在检查…", "Checking…"],
+  writerOccupied: [
+    "会话正在使用中。可在原窗口继续，或等释放后重新检查。",
+    "Session in use. Continue in the original window or check again after release.",
+  ],
+  writerRefusal: [
+    "消息未发送，草稿已保留。请在原窗口继续，或等释放后重新检查。",
+    "Message not sent. Draft kept. Continue in the original window or check again after release.",
+  ],
+  writerBusy: [
+    "电脑正在处理此会话，请等待本轮结束。",
+    "Wait for the current turn on your computer to finish.",
+  ],
+  writerClear: [
+    "电脑未发现受管进程占用。继续时会再次检查。",
+    "No managed writer detected. Your computer will check again when you continue.",
+  ],
+  writerUnknown: [
+    "暂时无法确认占用状态，请在原窗口核对。",
+    "Unable to verify ownership. Check the original window.",
+  ],
+  takeoverCodex: [
+    "电脑会用 Codex 默认的只读沙箱接续，必要时请求批准。若仍被占用，接管会失败。",
+    "Your computer will resume in the default read-only Codex sandbox and request approval as needed. Takeover fails while another writer holds the session.",
   ],
   takeoverDetails: [
     "电脑会用逐次确认权限接管。若会话正在被其他进程使用，电脑会拒绝接管。",
@@ -524,3 +653,6 @@ export function phoneAutoResolveText(
     ? t("autoChooseIn", { time, choice: recommended })
     : t("autoSkipIn", { time });
 }
+
+/** For locally produced messages outside React, resolve when the event happens. */
+export const phoneText: PhoneTranslate = (key, args) => phoneTranslate(loadUILanguage(), key, args);

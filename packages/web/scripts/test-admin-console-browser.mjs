@@ -8,6 +8,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Published `cloud.chat` parameters; the website opens account chat only when they are offered.
+const chatParams = {
+  streaming: true,
+  stop: true,
+  attachments: {
+    maxFiles: 4,
+    maxBytes: 512 * 1024,
+    maxTextBytes: 48 * 1024,
+    textTypes: ["text/plain", "text/markdown"],
+    imageTypes: ["image/png", "image/jpeg"],
+    imageProviders: ["openai", "openrouter"],
+  },
+};
+
 assert.equal(process.env.NODE_ENV, "test", "Use the isolated smoke runner");
 assert.equal(process.env.CODE_SHELL_TEST_HOME, path.join(process.env.HOME, ".code-shell"));
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -62,6 +76,7 @@ async function mount({ width = 1440, theme = "light", role = "admin" } = {}) {
   const account = { id: administratorId, username: "site-admin", displayName: "站点管理员", role };
   const features = {
     "cloud.projects": { version: 1, enabled: true, params: { cloudOrigin: origin } },
+    "cloud.chat": { version: 1, enabled: true, params: chatParams },
   };
   const state = {
     confirm: false,

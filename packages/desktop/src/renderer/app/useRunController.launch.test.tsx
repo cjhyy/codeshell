@@ -27,6 +27,10 @@ afterEach(async () => {
 });
 
 test.each([
+  "before-submit",
+  "terminal-before-stop",
+  "late-stop",
+  "failed-stop",
   "old-resolve",
   "old-reject",
   "current-reject",
@@ -145,11 +149,50 @@ test.each([
   cleanup = hook.unmount;
   let oldRun!: Promise<void>;
   let newRun!: Promise<void>;
+  let cancels = 0;
+  if (settlement === "before-submit")
+    window.codeshell.cancel = async () => {
+      cancels++;
+    };
   await act(async () => {
     oldRun = hook.result.current.send("old");
+    if (settlement === "before-submit") hook.result.current.stop();
     await flushMicrotasks();
   });
+  if (settlement === "before-submit") {
+    await oldRun;
+    expect(calls).toBe(0);
+    expect(cancels).toBe(0);
+    expect(busy).toBe(false);
+    expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
+    return;
+  }
   expect(calls).toBe(1);
+  if (settlement === "terminal-before-stop") {
+    const cancel = Promise.withResolvers<undefined>();
+    window.codeshell.cancel = () => cancel.promise;
+    const ids = { runId: "first-run", clientMessageId };
+    await act(async () => {
+      params.transcript.dispatch({
+        type: "stream",
+        bucket,
+        event: { type: "session_started", sessionId: "session", promptTokens: 0, ...ids },
+      });
+      hook.result.current.stop();
+      params.transcript.dispatch({
+        type: "stream",
+        bucket,
+        event: { type: "turn_complete", reason: "completed", ...ids },
+      });
+      cancel.resolve(undefined);
+      await flushMicrotasks();
+      first.resolve({ reason: "completed" });
+      await oldRun;
+    });
+    expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
+    expect(busy).toBe(false);
+    return;
+  }
   if (["stream-error", "remote-abort", "next-reject"].includes(settlement)) {
     for (const event of [
       { type: "session_started", sessionId: "session", promptTokens: 0 },
@@ -185,6 +228,41 @@ test.each([
       expect.objectContaining({ type: "turn_end", bucket, detail: "next RPC failure" }),
     );
     expect(toasts).toHaveLength(1);
+    return;
+  }
+  if (settlement === "late-stop" || settlement === "failed-stop") {
+    const cancel = Promise.withResolvers<undefined>();
+    window.codeshell.cancel = () => cancel.promise;
+    await act(async () => {
+      hook.result.current.stop();
+      await flushMicrotasks();
+    });
+    if (settlement === "failed-stop") {
+      await act(async () => {
+        cancel.reject(new Error("revoked"));
+        await flushMicrotasks();
+        first.reject(new Error("run failed after cancellation was refused"));
+        await oldRun;
+      });
+      expect(busy).toBe(false);
+      expect(actions.filter((action: any) => action.type === "turn_end")).toMatchObject([
+        { reason: "error", detail: "run failed after cancellation was refused" },
+      ]);
+      return;
+    }
+    await act(async () => {
+      first.resolve({ reason: "completed" });
+      await oldRun;
+      newRun = hook.result.current.send("next");
+      await flushMicrotasks();
+      cancel.resolve(undefined);
+      await flushMicrotasks();
+    });
+    expect(calls).toBe(2);
+    expect(busy).toBe(true);
+    expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
+    second.resolve({ reason: "completed" });
+    await newRun;
     return;
   }
   if (settlement === "current-reject") {

@@ -438,7 +438,7 @@ try {
   const approvalsPage = win.locator("[data-approvals-page]");
   await approvalsPage.getByRole("heading", { name: "审批记录", level: 1, exact: true }).waitFor();
   await approvalsPage
-    .getByRole("region", { name: /^待批准/ })
+    .getByRole("region", { name: /^等你处理/ })
     .getByRole("listitem")
     .filter({ hasText: manualCommand })
     .getByRole("button", { name: "仅本次批准", exact: true })

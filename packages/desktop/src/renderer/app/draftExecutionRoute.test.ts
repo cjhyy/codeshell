@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { draftExecutionRoute } from "./draftExecutionRoute";
+import { boundExecutionRoute, draftExecutionRoute } from "./draftExecutionRoute";
 import { profileRoutingForBucket } from "./useSessionWorkspaceProfiles";
 
 const profiles = [{ name: "writer", active: true, runtime: { id: "codex", model: "gpt-5" } }];
@@ -171,5 +171,117 @@ describe("draftExecutionRoute", () => {
     });
     const noBridge = { status: "unavailable" as const, everywhere: true as const };
     expect(profileRoutingForBucket(noBridge, "a::s", "b::s")).toBe(noBridge);
+  });
+});
+
+describe("draftExecutionRoute effort", () => {
+  const withEffort = [
+    {
+      name: "writer",
+      active: true,
+      runtime: { id: "codex", model: "gpt-5", effort: "high" as const },
+    },
+  ];
+  test("a profile-sourced route carries the profile effort to the run", () => {
+    expect(
+      draftExecutionRoute({
+        ...base,
+        profiles: { status: "ready", profiles: withEffort },
+        override: undefined,
+        fallback: "claude-sonnet",
+        choice: undefined,
+        explicit: () => false,
+      }),
+    ).toEqual({ key: "codex/gpt-5", source: "profile", effort: "high" });
+  });
+  test("an explicit Session model wins and carries no profile effort", () => {
+    expect(
+      draftExecutionRoute({
+        ...base,
+        profiles: { status: "ready", profiles: withEffort },
+        override: "claude-sonnet",
+        fallback: "claude-sonnet",
+        choice: undefined,
+        explicit: () => true,
+      }),
+    ).toEqual({ key: "claude-sonnet", source: "session" });
+  });
+});
+
+describe("boundExecutionRoute", () => {
+  const confirmation = {};
+  const effortProfiles = [
+    { name: "writer", active: true, runtime: { id: "codex", model: "gpt-5", effort: "high" } },
+  ];
+  const bound = { key: "codex/gpt-5", confirmation };
+  const input = {
+    bucket: "p::s",
+    bound,
+    override: "codex/gpt-5",
+    modelSource: "profile" as const,
+    choice: undefined,
+    profiles: { status: "ready" as const, profiles: effortProfiles },
+    availableKeys,
+    explicit: () => false,
+    messages: { loading: "loading text", failed: "failed text" },
+  };
+
+  test("a ready list adds the profile effort to the same bound model", () => {
+    expect(boundExecutionRoute(input)).toEqual({ ...bound, effort: "high" });
+  });
+
+  test("loading waits and failed asks, both holding the settled model", () => {
+    expect(boundExecutionRoute({ ...input, profiles: { status: "loading" } })).toEqual({
+      reason: "loading",
+      message: "loading text",
+      held: bound,
+    });
+    expect(
+      boundExecutionRoute({ ...input, profiles: { status: "failed", message: "boom" } }),
+    ).toEqual({ reason: "reselect", message: "failed text", held: bound });
+  });
+
+  test("another bucket's list is not proof: it waits", () => {
+    const route = boundExecutionRoute({
+      ...input,
+      profiles: profileRoutingForBucket(input.profiles, "p::other", "p::s"),
+    });
+    expect(route).toMatchObject({ reason: "loading", held: bound });
+  });
+
+  test("paths that never depend on the list keep the bound route unchanged", () => {
+    const loading = { status: "loading" as const };
+    for (const variant of [
+      { modelSource: "session" as const },
+      { modelSource: undefined },
+      { choice: { kind: "none" as const } },
+      { explicit: () => true },
+      { bound: { reason: "loading" as const } },
+      { bound: { key: null } },
+    ]) {
+      const value = { ...input, profiles: loading, ...variant };
+      expect(boundExecutionRoute(value)).toBe(value.bound);
+    }
+    expect(
+      boundExecutionRoute({ ...input, profiles: { status: "unavailable", everywhere: true } }),
+    ).toBe(bound);
+  });
+
+  test("a ready list without an effort, or whose model moved, adds none", () => {
+    expect(
+      boundExecutionRoute({
+        ...input,
+        profiles: {
+          status: "ready",
+          profiles: [{ ...effortProfiles[0]!, runtime: { id: "codex", model: "gpt-5" } }],
+        },
+      }),
+    ).toBe(bound);
+    expect(
+      boundExecutionRoute({ ...input, bound: { key: "claude-sonnet", confirmation } }),
+    ).toEqual({
+      key: "claude-sonnet",
+      confirmation,
+    });
   });
 });

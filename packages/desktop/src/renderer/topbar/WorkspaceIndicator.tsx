@@ -19,6 +19,7 @@ import { Input } from "../components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
 import { useT, type TFunction } from "../i18n";
+import type { SessionUiAuthority } from "../sessionUiAuthority";
 import { useToast } from "../ui/ToastProvider";
 import { cn } from "@/lib/utils";
 import { WorkspaceDiffLoader, type WorkspaceDiffState } from "./workspace-diff-loader";
@@ -154,6 +155,47 @@ export function workspaceCleanupActionState(
     detachDisabled: row.diff?.hasUncommittedChanges === true || reason !== null,
     discardDisabled: reason !== null,
   };
+}
+
+export type WorkspaceAuthorityNoticeProps = Pick<
+  SessionUiAuthority,
+  "rootStatus" | "rootStatusMessage" | "retryWorkspaceAuthority"
+>;
+
+export function WorkspaceAuthorityNotice({
+  rootStatus,
+  rootStatusMessage,
+  retryWorkspaceAuthority,
+}: WorkspaceAuthorityNoticeProps) {
+  const { t } = useT();
+  if (rootStatus === "loading" || rootStatus === "ok") return null;
+  const className =
+    "no-drag ml-1 inline-flex h-7 shrink-0 items-center rounded-sm bg-destructive/10 px-2 text-xs font-medium text-destructive";
+  if (rootStatus === "unavailable") {
+    // Never expose the raw IPC failure or imply that a directory was removed.
+    if (!retryWorkspaceAuthority) return null;
+    return (
+      <button
+        type="button"
+        className={cn(className, "hover:bg-destructive/20")}
+        style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+        onClick={() => void retryWorkspaceAuthority()}
+      >
+        {t("topbar.workspace.authorityUnavailable")}
+      </button>
+    );
+  }
+  return (
+    <span data-session-root-status={rootStatus} title={rootStatusMessage} className={className}>
+      {t(
+        rootStatus === "dir_missing"
+          ? "sidebar.sessionRootDirMissing"
+          : rootStatus === "root_replaced"
+            ? "topbar.workspace.rootReplaced"
+            : "sidebar.sessionRootRemoved",
+      )}
+    </span>
+  );
 }
 
 export function WorkspaceIndicator({
@@ -592,18 +634,16 @@ export function WorkspaceIndicator({
     };
   }, [authority?.mainRoot, diffLoader, refreshGitProbe, projectPath]);
 
+  const refresh = useCallback(async () => {
+    if (requestTargetKeyRef.current !== requestTargetKey || !(await refreshCurrent())) return;
+    void refreshGitProbeRef.current();
+    if (openRef.current) void refreshListRef.current(true);
+  }, [refreshCurrent, requestTargetKey]);
+
   useEffect(() => {
     if (!sessionId) return;
-    const refresh = () => {
-      if (requestTargetKeyRef.current !== requestTargetKey) return;
-      void refreshCurrent().then((ready) => {
-        if (!ready) return;
-        void refreshGitProbeRef.current();
-        if (openRef.current) void refreshListRef.current(true);
-      });
-    };
     const offWorkspace = window.codeshell.onWorkspaceChanged?.((event) => {
-      if (event.sessionId === sessionId) refresh();
+      if (event.sessionId === sessionId) void refresh();
     });
     // The first lookup can precede Session persistence. Busy already became
     // true before that lookup, so refresh when the worker confirms startup
@@ -614,14 +654,14 @@ export function WorkspaceIndicator({
         event.type === "session_started" &&
         event.sessionId === sessionId
       ) {
-        refresh();
+        void refresh();
       }
     });
     return () => {
       offWorkspace?.();
       offStream?.();
     };
-  }, [refreshCurrent, requestTargetKey, sessionId]);
+  }, [refresh, sessionId]);
 
   const onOpenChange = (next: boolean) => {
     openRef.current = next;
@@ -761,31 +801,16 @@ export function WorkspaceIndicator({
   };
 
   if (!canLoad) return null;
-  const unavailable = visibleAuthorityState?.status === "unavailable";
-  // A freshly-created UI conversation can exist briefly before Main has
-  // materialized its Session state. Authority lookup is then unavailable,
-  // which is not evidence that a directory was removed. Keep the control
-  // fail-closed without presenting a destructive, false diagnosis; a real
-  // root_removed/dir_missing status still renders the repair badge below.
-  if (unavailable) return profileBadge;
-  const failedRootStatus =
-    authority?.rootStatus !== undefined && authority.rootStatus !== "ok"
-      ? authority.rootStatus
-      : null;
-  if (failedRootStatus) {
+  if (visibleAuthorityState?.status === "unavailable") {
+    return <WorkspaceAuthorityNotice rootStatus="unavailable" retryWorkspaceAuthority={refresh} />;
+  }
+  if (authority && authority.rootStatus !== "ok") {
     return (
       <>
-        <span
-          data-session-root-status={failedRootStatus}
-          title={authority?.rootStatusMessage}
-          className="no-drag ml-1 inline-flex h-7 items-center rounded-sm bg-destructive/10 px-2 text-xs font-medium text-destructive"
-        >
-          {t(
-            failedRootStatus === "dir_missing"
-              ? "sidebar.sessionRootDirMissing"
-              : "sidebar.sessionRootRemoved",
-          )}
-        </span>
+        <WorkspaceAuthorityNotice
+          rootStatus={authority.rootStatus}
+          rootStatusMessage={authority.rootStatusMessage}
+        />
         {profileBadge}
       </>
     );

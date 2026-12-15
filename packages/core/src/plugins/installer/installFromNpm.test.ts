@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 import { installPluginFromNpm, resolveNpmPlugin } from "./installFromNpm.js";
 import { parseNpmPluginSource } from "./parseSource.js";
 import { readInstalledPlugins } from "../installedPlugins.js";
+import { growPastLimitAfterStat } from "../../../../../tests/helpers/grow-open-file.js";
 
 const STAMP = "2026-07-17T02:00:00.000Z";
 
@@ -179,6 +180,21 @@ describe("public npm plugin install Phase A", () => {
     await expect(
       installPluginFromNpm(parsed, undefined, STAMP, { fetch: registryFetch(wrongIdentity) }),
     ).rejects.toThrow(/identity/);
+    expect(existsSync(join(home, ".code-shell", "plugins", "safe-plugin"))).toBe(false);
+  });
+
+  test("refuses an extracted package.json that grows past its limit after the size check", async () => {
+    const parsed = parseNpmPluginSource("npm:@acme/safe-plugin@1.2.3");
+    const tarball = pluginTarball();
+    await expect(
+      growPastLimitAfterStat(
+        (path) => path.includes("cs-tmp-npm-") && path.endsWith("/extract/package/package.json"),
+        1024 * 1024 + 1,
+        1,
+        () => installPluginFromNpm(parsed, undefined, STAMP, { fetch: registryFetch(tarball) }),
+        ["stat", "handle"],
+      ),
+    ).rejects.toThrow(/npm package.json is not a bounded regular file/);
     expect(existsSync(join(home, ".code-shell", "plugins", "safe-plugin"))).toBe(false);
   });
 

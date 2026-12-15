@@ -1,12 +1,13 @@
 import { Brand } from "./WorkspaceArt";
-import { ChatImage } from "./ChatImage";
+import { HistoryAttachment } from "./WorkSessionAttachment";
+import { ChatImage, useChatScope } from "./ChatImage";
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
 import { memo, useContext, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import type { MobileHistoryDetail } from "@cjhyy/code-shell-core";
-import type { ChatItem } from "@codeshell/web/lib/streamReducer";
+import type { ChatItem, UserAttachmentSummary } from "@codeshell/web/lib/streamReducer";
 import { colors, ui } from "./theme";
 import { MarkdownBody } from "./MarkdownBody";
 import {
@@ -60,6 +61,7 @@ function Detail({
   load?: Loader;
   children: (value?: MobileHistoryDetail) => React.ReactNode;
 }) {
+  const { t } = usePhoneLanguage();
   const [detail, setDetail] = useState<MobileHistoryDetail>();
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
@@ -71,7 +73,7 @@ function Detail({
     void Promise.resolve()
       .then(() => {
         if (!active) return;
-        if (!load) throw new Error("当前连接无法读取详情。");
+        if (!load) throw new Error(t("detailsUnsupported"));
         return load(reference);
       })
       .then(
@@ -79,7 +81,7 @@ function Detail({
           if (active && v) setDetail(v);
         },
         (e) => {
-          if (active) setError(e instanceof Error ? e.message : "读取详情失败。");
+          if (active) setError(e instanceof Error ? e.message : t("couldNotLoadDetails"));
         },
       );
     return () => {
@@ -92,13 +94,13 @@ function Detail({
       <View>
         <Text style={ui.muted}>{error}</Text>
         <Pressable accessibilityRole="button" onPress={() => retry((n) => n + 1)}>
-          <Text style={styles.action}>重试读取详情</Text>
+          <Text style={styles.action}>{t("retryLoadingDetails")}</Text>
         </Pressable>
       </View>
     );
   return (
     <Text style={ui.muted} accessibilityLiveRegion="polite">
-      正在读取详情…
+      {t("loadingDetails")}
     </Text>
   );
 }
@@ -112,19 +114,20 @@ function LongText({
   code?: boolean;
   markdown?: boolean;
 }) {
+  const { t } = usePhoneLanguage();
   const [length, setLength] = useState(4800);
   return (
     <>
       {markdown !== undefined ? (
         <MarkdownBody text={text.slice(0, length)} done={markdown} />
       ) : (
-        <Text selectable style={code ? styles.toolResult : ui.text}>
+        <Text selectable style={code ? styles.toolResult : ui.chatText}>
           {text.slice(0, length)}
         </Text>
       )}
       {text.length > length && (
         <Pressable accessibilityRole="button" onPress={() => setLength((n) => n + 4800)}>
-          <Text style={styles.action}>显示更多</Text>
+          <Text style={styles.action}>{t("showMore")}</Text>
         </Pressable>
       )}
     </>
@@ -188,7 +191,7 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
         <View style={{ gap: 6, paddingBottom: 8 }}>
           {item.args && Object.keys(item.args).length > 0 && (
             <>
-              <Text style={ui.muted}>参数</Text>
+              <Text style={ui.muted}>{t("arguments")}</Text>
               <LongText text={JSON.stringify(item.args, null, 2)} code />
             </>
           )}
@@ -204,12 +207,15 @@ function ToolCard({ item, load }: { item: Extract<ChatItem, { kind: "tool" }>; l
               <View style={{ gap: 6, paddingBottom: 8 }}>
                 {args && Object.keys(args).length > 0 && (
                   <>
-                    <Text style={ui.muted}>参数</Text>
+                    <Text style={ui.muted}>{t("arguments")}</Text>
                     <LongText text={JSON.stringify(args, null, 2)} code />
                   </>
                 )}
-                <Text style={ui.muted}>结果</Text>
-                <LongText code text={result || (item.done ? "无文本输出" : "等待工具返回…")} />
+                <Text style={ui.muted}>{t("result")}</Text>
+                <LongText
+                  code
+                  text={result || (item.done ? t("noTextOutput") : t("waitingForTheTool"))}
+                />
               </View>
             );
           }}
@@ -460,19 +466,57 @@ type AttachmentPreview = { name: string; uri?: string; fullImage?: () => Promise
 export function ChatAttachments({
   attachments,
   previews,
+  visible,
 }: {
-  attachments: readonly { name: string; mime?: string; path?: string; absPath?: string }[];
+  attachments: readonly (Partial<UserAttachmentSummary> & { name: string })[];
   previews?: AttachmentPreview[];
+  visible?: boolean;
 }) {
+  const { t } = usePhoneLanguage();
+  const scope = useChatScope();
   return (
     <View style={styles.attachments}>
       {attachments.map((attachment, index) => {
         const preview = previews?.[index];
         const local = preview?.name === attachment.name ? preview : undefined;
         const path = attachment.path ?? attachment.absPath;
+        const { roomSeq, offset, attachmentId, mime, preview: kind } = attachment;
+        if (
+          scope?.roomThread !== undefined &&
+          mime &&
+          attachmentId &&
+          roomSeq &&
+          offset !== undefined &&
+          scope.roomHost &&
+          scope.cwd
+        )
+          return (
+            <HistoryAttachment
+              key={attachmentId}
+              name={attachment.name}
+              mime={mime}
+              visible={!!visible}
+              media={kind && { preview: kind, width: attachment.width, height: attachment.height }}
+              reference={{
+                hostId: scope.roomHost,
+                roomId: scope.id,
+                workspace: scope.cwd,
+                thread: scope.roomThread,
+                seq: roomSeq,
+                offset,
+                attachmentId,
+              }}
+            />
+          );
+        if (scope?.roomThread !== undefined && /^image\//.test(mime ?? ""))
+          return (
+            <Text key={index} style={ui.muted}>
+              {attachment.name} {t("roomAttachmentUnverified")}
+            </Text>
+          );
         return local?.uri ||
           /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
-          /\.(png|jpe?g|gif|webp)$/i.test(attachment.name) ? (
+          (!mime && /\.(png|jpe?g|gif|webp)$/i.test(attachment.name)) ? (
           <ChatImage
             key={JSON.stringify([index, attachment.name, path])}
             name={attachment.name}
@@ -498,11 +542,15 @@ export const ChatItemView = memo(function ChatItemView({
   load,
   observedQuestionHint,
   previews,
+  hideBrand,
+  visible,
 }: {
+  visible?: boolean;
   item: TranscriptRow;
   load?: Loader;
   observedQuestionHint?: ObservedQuestionHint;
   previews?: AttachmentPreview[];
+  hideBrand?: boolean;
 }) {
   const { t } = usePhoneLanguage();
   switch (item.kind) {
@@ -516,7 +564,11 @@ export const ChatItemView = memo(function ChatItemView({
               <CollapsedText text={item.text} reference={item.textDetailRef} load={load} />
             ) : null}
             {!!item.attachments?.length && (
-              <ChatAttachments attachments={item.attachments} previews={previews} />
+              <ChatAttachments
+                attachments={item.attachments}
+                previews={previews}
+                visible={visible}
+              />
             )}
           </View>
         </View>
@@ -529,7 +581,7 @@ export const ChatItemView = memo(function ChatItemView({
         <View style={styles.block}>
           {item.agentId ? (
             <Text style={styles.agentTag}>{t("subtask")}</Text>
-          ) : (
+          ) : hideBrand ? null : (
             <View style={{ marginBottom: 8 }}>
               <Brand compact />
             </View>
@@ -592,7 +644,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 6,
     paddingHorizontal: 15,
     paddingVertical: 10,
-    maxWidth: "85%",
+    maxWidth: "90%",
     gap: 6,
   },
   // Tool calls read as quiet activity lines, not cards, so the answer text

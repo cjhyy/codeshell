@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
+  fstatSync,
   fsyncSync,
   mkdirSync,
-  lstatSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -13,6 +14,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readBoundedFileSync } from "./bounded-file-read.js";
+import {
+  assertStagedSync,
+  discardStagedSync,
+  stagedIdentity,
+  type StagedIdentity,
+} from "./staged-file.js";
 import { hostname } from "node:os";
 import { execFileSync } from "node:child_process";
 
@@ -355,10 +363,19 @@ function syncDirectory(path: string): void {
 }
 function readLockOwner(path: string): ServiceProcessIdentity {
   try {
-    const info = lstatSync(path);
-    if (!info.isFile() || info.size === 0 || info.size > 8192)
-      throw new Error("owner is not a bounded regular file");
-    const value = JSON.parse(readFileSync(path, "utf8"));
+    // Size and content come from the same opened regular file, never the path twice.
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    let bytes: Buffer | null;
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size === 0 || info.size > 8192)
+        throw new Error("owner is not a bounded regular file");
+      bytes = readBoundedFileSync(fd, 8192);
+    } finally {
+      closeSync(fd);
+    }
+    if (!bytes) throw new Error("owner is not a bounded regular file");
+    const value = JSON.parse(bytes.toString("utf8"));
     if (
       !value ||
       !Number.isSafeInteger(value.pid) ||
@@ -512,8 +529,14 @@ export class BackgroundServiceStore<T extends { format: string }> {
   }
   read(key: string): T | undefined {
     try {
-      const bytes = readFileSync(join(this.root, `${key}.json`));
-      if (bytes.length > 5 * 1024 * 1024) throw new Error("SERVICE_RECORD_TOO_LARGE");
+      const file = openSync(join(this.root, `${key}.json`), "r");
+      let bytes: Buffer | null;
+      try {
+        bytes = readBoundedFileSync(file, 5 * 1024 * 1024);
+      } finally {
+        closeSync(file);
+      }
+      if (!bytes) throw new Error("SERVICE_RECORD_TOO_LARGE");
       const record = JSON.parse(bytes.toString());
       if (!backgroundServiceReadFormats.has(record.format))
         throw new Error("SERVICE_FORMAT_UNSUPPORTED");
@@ -536,15 +559,20 @@ export class BackgroundServiceStore<T extends { format: string }> {
     if (Buffer.byteLength(data) > 5 * 1024 * 1024) throw new Error("SERVICE_RECORD_TOO_LARGE");
     const temp = join(this.root, `.${key}-${randomUUID()}.tmp`);
     let file: number | undefined;
+    // Only the temporary file this commit created, by identity, may be removed.
+    let staged: StagedIdentity | undefined;
     try {
       file = openSync(temp, "wx", 0o600);
+      staged = stagedIdentity(fstatSync(file));
       writeFileSync(file, data);
       this.fault?.("write");
       fsyncSync(file);
       this.fault?.("file-fsync");
       closeSync(file);
       file = undefined;
+      assertStagedSync(temp, staged);
       renameSync(temp, join(this.root, `${key}.json`));
+      staged = undefined;
       this.fault?.("rename");
       const directory = openSync(this.root, "r");
       try {
@@ -558,12 +586,14 @@ export class BackgroundServiceStore<T extends { format: string }> {
       this.poisoned = true;
       throw error;
     } finally {
-      if (file !== undefined) closeSync(file);
+      // Cleanup failures must not replace the failure already being reported.
       try {
-        unlinkSync(temp);
+        if (file !== undefined) closeSync(file);
       } catch {
-        /* rename consumed the temporary file */
+        /* the descriptor is released with the failed commit */
       }
+      // A leftover temporary file is ignored by readers and swept on acquire.
+      discardStagedSync(temp, staged);
     }
   }
 }

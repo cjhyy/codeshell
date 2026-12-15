@@ -113,3 +113,20 @@ test("external handoff excludes rewritten NewContext snapshots", () => {
   expect(handoff).toContain(PUBLIC_ANSWER);
   expect(JSON.stringify(bundle.transcript.toMessages())).toContain(`${CONTEXT_CANARY}:rewrite`);
 });
+
+test("a runtime change forwards only Goal attempts with their own admission", () => {
+  const held = event("user", "hold", { pendingRunInput: true, injected: true });
+  const accepted = event("user", "hold", { pendingRunInput: true, injected: true });
+  const rejected = event("user", "conditional loser", { pendingRunInput: true });
+  const marker = {
+    ...event("system", ""),
+    type: "run_input_admitted",
+    data: { inputEventId: accepted.id },
+  };
+  const handoff = buildExternalRuntimeHandoffFromEvents([
+    held, accepted, marker, rejected, event("user", "hold"),
+  ]);
+  expect(handoff?.match(/SYSTEM NOTE: hold/g)).toHaveLength(1);
+  expect(handoff).toContain("USER: hold");
+  expect(handoff).not.toContain("conditional loser");
+});

@@ -1,3 +1,5 @@
+import { needsInputAdmission } from "../session/run-input-admission.js";
+import { runWithTurnModel } from "./turn-model.js";
 import { randomUUID } from "node:crypto";
 import type { Engine, EngineResult } from "../engine/engine.js";
 import type { ModelEntry } from "../llm/model-pool.js";
@@ -34,10 +36,18 @@ export interface TurnOpts {
   captureSessionV2Creation?: boolean;
   /** Private Host reservation linked to the canonical input record. */
   sessionInputToken?: string;
+  /** Host-attested connection for one reserved input only. */
+  turnModel?: import("../engine/configured-text-model.js").TurnModelIntent;
   registeredRunTools?: readonly import("../engine/run-types.js").RunToolRegistration[];
   onSteerReady?: () => void;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
+  /**
+   * This queued run's own model-pool key and explicit effort. Applied when the
+   * entry reaches the head of the queue; a selection the model cannot take
+   * rejects only this entry with ModelSelectionError and never runs it.
+   */
+  modelSelection?: { key: string; effort?: string };
   /** Working directory override for this turn. If omitted, Engine uses its
    *  configured cwd. */
   cwd?: string;
@@ -51,6 +61,8 @@ export interface TurnOpts {
    *  String objective or full GoalConfig (objective + optional budgets). */
   goal?: string | import("../goal/lifecycle.js").GoalConfig;
   goalContinuation?: import("../goal/lifecycle.js").GoalContinuation;
+  /** Reserved mobile input only. Null requires the absence of a current Goal. */
+  mobileGoalBase?: import("../goal/lifecycle.js").GoalContinuation | null;
   /** Disable all Goal resolution for this standalone turn. */
   disableGoal?: boolean;
   /** Marks this turn as a synthetic system-reminder injection (background-job
@@ -101,6 +113,7 @@ export interface TurnOpts {
   /** Digital human to bind durably to this Work Session. */
   workspaceProfile?: string;
   profileChoice?: EngineRunOptions["profileChoice"];
+  permissionCeiling?: EngineRunOptions["permissionCeiling"];
   /** Closed same-project Session catalog available to SendMessageToSession. */
   sessionMessageTargets?: readonly SessionMessageTarget[];
   /** @deprecated Compat alias for `profileParams.runtimeContext`. */
@@ -130,6 +143,11 @@ export function withRunTrigger(
     !("agentId" in event && event.agentId !== undefined)
     ? { ...event, trigger }
     : withOutcomeTrigger(event, trigger);
+}
+
+/** A queued run's own model/effort selection could not be applied; it never ran. */
+export class ModelSelectionError extends Error {
+  override readonly name = "ModelSelectionError";
 }
 
 interface QueuedTurn {
@@ -177,7 +195,7 @@ export class ChatSession {
    * we never swap the model out from under a running LLM client — the bug the
    * session-isolation research flagged. null = nothing pending.
    */
-  private pendingModel: string | null = null;
+  private pendingModel: { key: string; effort?: string } | null = null;
   /**
    * Set by cancel() so the in-flight turn's abort error resolves as a clean
    * "cancelled" result instead of rejecting (which the RPC layer would surface
@@ -249,6 +267,10 @@ export class ChatSession {
         opts: {
           ...opts,
           ...(opts.configuredModel ? { configuredModel: { ...opts.configuredModel } } : {}),
+          ...(opts.goalContinuation && { goalContinuation: { ...opts.goalContinuation } }),
+          ...(opts.mobileGoalBase && { mobileGoalBase: { ...opts.mobileGoalBase } }),
+          ...(opts.turnModel && { turnModel: { ...opts.turnModel } }),
+          ...(opts.modelSelection ? { modelSelection: { ...opts.modelSelection } } : {}),
           ...(opts.toolAllowlist !== undefined ? { toolAllowlist: [...opts.toolAllowlist] } : {}),
           ...(opts.skillAllowlist !== undefined
             ? { skillAllowlist: [...opts.skillAllowlist] }
@@ -562,14 +584,56 @@ export class ChatSession {
    * turn is in flight so a hot switch never mutates the model under a
    * running LLM client.
    */
-  requestModelSwitch(key: string): ModelEntry {
+  requestModelSwitch(key: string, effort?: string): ModelEntry {
     if (this.isBusy()) {
       const entry = this.engine.resolveModelEntry(key);
       if (!entry) throw new Error(`Model not found: ${key}`);
-      this.pendingModel = key;
+      this.pendingModel = { key, ...(effort !== undefined ? { effort } : {}) };
       return entry;
     }
-    return this.applyModelSwitch(key);
+    return this.applyModelSwitch(key, effort);
+  }
+
+  /**
+   * Model selection carried by one agent/run. An idle session with nothing
+   * queued switches now, exactly like requestModelSwitch (errors throw to the
+   * caller). Otherwise this run's choice is returned for its own queue entry,
+   * so a later request cannot overwrite it and an earlier queued run does not
+   * start with it. The separate deferred requestModelSwitch slot is untouched.
+   */
+  selectRunModel(key: string, effort?: string): TurnOpts["modelSelection"] {
+    if (!this.isBusy() && this.queue.length === 0) {
+      this.applyModelSwitch(key, effort);
+      return undefined;
+    }
+    if (!this.engine.resolveModelEntry(key)) throw new Error(`Model not found: ${key}`);
+    return { key, ...(effort !== undefined ? { effort } : {}) };
+  }
+
+  /**
+   * Apply a queued run's own selection right before it starts. A refused
+   * switch changes nothing in the Engine and rejects only that run.
+   */
+  private applyRunModelSelection(selection: TurnOpts["modelSelection"]): void {
+    if (!selection) return;
+    try {
+      this.engine.switchModel(selection.key, {
+        persist: false,
+        ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
+      });
+    } catch (error) {
+      throw new ModelSelectionError(error instanceof Error ? error.message : String(error));
+    }
+    // The model is already switched for this run; a usage-window reset failure
+    // must not reject it and leave its selection behind for a later run.
+    try {
+      this.engine.resetSessionUsage(this.id);
+    } catch (error) {
+      logger.warn("chat_session.model_usage_reset_failed", {
+        sessionId: this.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -580,22 +644,25 @@ export class ChatSession {
    * renderer-initiated), so no stream event is needed here. Shared by the idle
    * path and the deferred run-boundary path.
    */
-  private applyModelSwitch(key: string): ModelEntry {
+  private applyModelSwitch(key: string, effort?: string): ModelEntry {
     // persist: false — a per-session switch must not become the global boot
     // default (settings.defaults.text); only explicit default-model changes
     // (legacy single-engine path, TUI /model) persist.
-    const entry = this.engine.switchModel(key, { persist: false });
+    const entry = this.engine.switchModel(key, {
+      persist: false,
+      ...(effort !== undefined ? { effort } : {}),
+    });
     this.engine.resetSessionUsage(this.id);
     return entry;
   }
 
   /** Apply and clear a deferred switch before another run may start. */
   private applyPendingModelSwitchAtRunBoundary(): void {
-    const key = this.pendingModel;
+    const pending = this.pendingModel;
     this.pendingModel = null;
-    if (key === null) return;
+    if (pending === null) return;
     try {
-      this.applyModelSwitch(key);
+      this.applyModelSwitch(pending.key, pending.effort);
     } catch {
       // requestModelSwitch already returned when the switch was queued. A
       // run-boundary persistence failure must not become an unhandled pump
@@ -620,6 +687,17 @@ export class ChatSession {
       if (allowed) {
         try {
           next.opts.assertCanStart?.();
+          const base = next.opts.mobileGoalBase;
+          if (base !== undefined) {
+            const goal = this.getGoal();
+            if (
+              base === null
+                ? !!goal
+                : goal?.goalId !== base.goalId || goal.revision !== base.revision
+            )
+              throw Error("Goal changed before this mobile input reached the queue head");
+          }
+          this.applyRunModelSelection(next.opts.modelSelection);
           break;
         } catch (error) {
           next.reject(error);
@@ -646,7 +724,9 @@ export class ChatSession {
       const onStream = next.opts.onStream ?? this.defaultOnStream;
       // Capture identity per queued run, including automatic background wakeups.
       // A late callback must never borrow the identity of this.active's next run.
-      let echoDisplayText = next.opts.echoDisplayTextOnStart ? next.opts.displayText : undefined;
+      const deferredEcho = next.opts.echoDisplayTextOnStart && needsInputAdmission(next.opts);
+      let echoDisplayText =
+        next.opts.echoDisplayTextOnStart && !deferredEcho ? next.opts.displayText : undefined;
       let runId: string | undefined;
       let clientMessageId = next.opts.clientMessageId;
       const trigger = next.opts.trigger;
@@ -692,10 +772,12 @@ export class ChatSession {
         sessionInputToken: next.opts.sessionInputToken,
         sessionId: this.id,
         displayText: next.opts.displayText,
+        ...(deferredEcho && { echoOnAdmission: true }),
         signal: this.controller.signal,
         onStream: stream,
         onSteerReady: next.opts.onSteerReady,
         goal: next.opts.goal,
+        mobileGoalBase: next.opts.mobileGoalBase,
         goalContinuation: next.opts.goalContinuation,
         disableGoal: next.opts.disableGoal,
         injected: next.opts.injected,
@@ -719,6 +801,7 @@ export class ChatSession {
         profileParams: next.opts.profileParams,
         workspaceProfile: next.opts.workspaceProfile,
         profileChoice: next.opts.profileChoice,
+        permissionCeiling: next.opts.permissionCeiling,
         sessionMessageTargets: next.opts.sessionMessageTargets,
         petRuntimeContext: next.opts.petRuntimeContext,
         petWorkspaces: next.opts.petWorkspaces,
@@ -727,12 +810,21 @@ export class ChatSession {
         trigger: next.opts.trigger,
       } satisfies EngineRunOptions &
         Record<
-          keyof Omit<TurnOpts, "onStream" | "echoDisplayTextOnStart" | "assertCanStart">,
+          keyof Omit<
+            TurnOpts,
+            | "onStream"
+            | "echoDisplayTextOnStart"
+            | "assertCanStart"
+            | "modelSelection"
+            | "turnModel"
+          >,
           unknown
         >;
       const ownerEngine = this.engine;
       const stopEpoch = this.cancellationEpoch;
-      const result = await ownerEngine.run(next.task, runOptions);
+      const result = next.opts.turnModel
+        ? await runWithTurnModel(ownerEngine, next.task, runOptions, next.opts.turnModel)
+        : await ownerEngine.run(next.task, runOptions);
       this.lastActivityAt = Date.now();
       const retryGoalId = result.goalContinuationHeld?.retryGoalId;
       const resumeId = next.goalResumeId;

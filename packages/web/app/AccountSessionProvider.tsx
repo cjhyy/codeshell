@@ -46,6 +46,13 @@ interface AccountSessionContext {
   clearError: () => void;
   workspaceActive: (identity: string) => boolean;
   request: <T>(path: string, method?: string, body?: unknown, signal?: AbortSignal) => Promise<T>;
+  /** Server-sent events for account chat turns. */
+  requestStream?: <T>(
+    path: string,
+    body: unknown,
+    onEvent: (event: string, data: unknown) => void,
+    signal?: AbortSignal,
+  ) => Promise<T>;
 }
 const AccountContext = React.createContext<AccountSessionContext | null>(null);
 
@@ -530,6 +537,10 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     (...args) => api.request(...args),
     [api],
   );
+  const requestStream = React.useCallback<NonNullable<AccountSessionContext["requestStream"]>>(
+    (...args) => api.stream(...args),
+    [api],
+  );
   const offered = deployment ? readAccountFeatures(deployment) : undefined;
   const entitled =
     session?.authenticated && session.overview ? readAccountFeatures(session.overview) : undefined;
@@ -547,7 +558,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     deployment: window.location.origin === origin ? offered : undefined,
     account: entitled,
     signedIn: session?.authenticated === true,
-    supported: ["links.remote", "cloud.projects", "relay.phone", "devices.directory"],
+    supported: ["links.remote", "cloud.projects", "cloud.chat", "relay.phone", "devices.directory"],
     reachable: deploymentReachable && accountReachable,
   });
   return (
@@ -576,6 +587,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
             sessionRef.current?.authenticated === true &&
             `${sessionRef.current.account!.id}:${sessionRef.current.session!.id}` === identity,
           request,
+          requestStream,
         }}
       >
         {children}

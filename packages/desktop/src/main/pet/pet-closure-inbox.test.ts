@@ -36,7 +36,7 @@ afterEach(async () => {
   await Promise.all(rootDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
-async function fixture() {
+async function fixture(verified = false) {
   const dir = await mkdtemp(join(tmpdir(), "mimi-closure-"));
   rootDirs.push(dir);
   const path = join(dir, "tasks.json");
@@ -48,8 +48,18 @@ async function fixture() {
     workspacePath: "/original",
     originClientMessageId: "im:wechat:request",
     objective: "下载资料并核对",
+    ...(verified && {
+      executionTarget: { kind: "profile" as const, name: "editor" },
+      executionBinding: {
+        runtimeId: "codex",
+        modelKey: "codex/fast",
+        choice: "profile:editor",
+        basis: "a".repeat(64),
+      },
+    }),
     completionTarget: { ...source, replyAttachmentKinds: ["image"] },
   });
+  if (verified) await store.transition(id, { kind: "started", at: 1 });
   const task = await store.transition(id, { kind: "completed", at: 2, summary: "一张图片" });
   const calls: string[] = [];
   let owner = true;
@@ -65,6 +75,7 @@ async function fixture() {
         getSnapshot: () => ({
           sessions: [],
           pending: [],
+          workMemorySegments: [],
           generation: 1,
           version: 1,
           observedAt: 1,
@@ -293,4 +304,33 @@ test("a Host restart after claim and before a decision recovers the standalone r
   });
   expect(restart.get(id)?.closureClaim).toBeUndefined();
   expect(f.calls).toEqual(["report"]);
+});
+
+test("joint task reply preserves the verified selection after cold restart", async () => {
+  const f = await fixture(true);
+  const service = f.make(f.store, async () => ({
+    reason: "completed",
+    text: "ack",
+    extensions: {
+      pet: {
+        closureChoice: {
+          key: petLongTaskClosureKey(f.task),
+          action: "continue",
+          objective: "核对原文件",
+        },
+        hostActions: [{ kind: "gatewayReply", payload: { text: "正在核对。" } }],
+      },
+    },
+  }));
+  const report = service.reportLongTaskClosure(f.task);
+  await service.dispatch(message);
+  expect((await report).continued).toBe(true);
+  const cold = new PetLongTaskStore(f.path);
+  await cold.load();
+  expect(cold.get(id)?.closureDecision?.continuation).toMatchObject({
+    targetSessionId: f.task.sessionId,
+    executionTarget: f.task.executionTarget,
+    executionBinding: f.task.executionBinding,
+  });
+  expect(f.launches).toHaveLength(1);
 });

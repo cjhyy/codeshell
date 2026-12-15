@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readdir, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   parseCloudSandboxFork,
@@ -11,10 +12,25 @@ import type { OneShotGitHubConfig } from "./one-shot-github.js";
 import type { OneShotSchedule } from "./one-shot-scheduler.js";
 import type { OneShotRepositoryLease } from "./one-shot-git.js";
 import { ProjectRegistryError } from "./control-error.js";
+import { readBoundedFile } from "../panels/bounded-file-read.js";
+import {
+  assertStaged,
+  discardStaged,
+  stagedIdentity,
+  type StagedIdentity,
+} from "../panels/staged-file.js";
 
 const taskIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const namespaceLabel = "io.codeshell.one-shot.installation";
 const maxJournalBytes = 512 * 1024;
+/**
+ * Receipt files are read with this bound. The largest legitimate receipt is a
+ * 512 KiB journal whose every byte is a one-character model token: redaction
+ * turns it into "[redacted]", and a one-character git credential matching its
+ * "d" redacts that again, 28 bytes per journal byte (14 MiB). JSON escapes
+ * add at most 6 bytes per character, so 16 MiB keeps every existing receipt.
+ */
+const maxReceiptBytes = 16 * 1024 * 1024;
 
 type State = "running" | "succeeded" | "failed" | "cancelled";
 interface TaskReceipt {
@@ -178,22 +194,51 @@ export class OneShotTasks {
     await this.command(["rm", "-fv", id], 20_000);
   }
 
+  /** Publishes a receipt through a staging file this call created, checked by identity. */
   private async write(file: string, receipt: StoredReceipt): Promise<void> {
+    const text = JSON.stringify(receipt);
+    if (Buffer.byteLength(text) > maxReceiptBytes)
+      throw new Error("Task receipt exceeds its limit");
     const temp = file + "." + randomUUID() + ".tmp";
+    const handle = await open(temp, "wx", 0o600);
+    let identity: StagedIdentity | undefined;
+    let published = false;
     try {
-      await writeFile(temp, JSON.stringify(receipt), { mode: 0o600, flag: "wx" });
+      let failure: { error: unknown } | undefined;
+      try {
+        identity = stagedIdentity(await handle.stat());
+        await handle.writeFile(text);
+      } catch (error) {
+        failure = { error };
+      }
+      await handle.close().catch((error: unknown) => {
+        failure ??= { error };
+      });
+      if (failure) throw failure.error;
+      await assertStaged(temp, identity!);
       await rename(temp, file);
+      published = true;
     } finally {
-      await unlink(temp).catch(() => {});
+      if (!published) await discardStaged(temp, identity);
     }
   }
 
   private async read(file: string): Promise<StoredReceipt | undefined> {
+    let handle: Awaited<ReturnType<typeof open>>;
     try {
-      return JSON.parse(await readFile(file, "utf8")) as StoredReceipt;
+      handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
+    }
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > maxReceiptBytes) throw new Error("Invalid task receipt");
+      const bytes = await readBoundedFile(handle, maxReceiptBytes);
+      if (!bytes) throw new Error("Invalid task receipt");
+      return JSON.parse(bytes.toString("utf8")) as StoredReceipt;
+    } finally {
+      await handle.close();
     }
   }
 

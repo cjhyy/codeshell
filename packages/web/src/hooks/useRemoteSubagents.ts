@@ -105,7 +105,26 @@ export interface SubagentView {
   control?: MobileSubagentControl;
   pendingControl?: string;
   controlNotice?: string;
+  /** Machine-readable local notices for clients with their own language preference. */
+  controlStatus?:
+    | "pending"
+    | "unsent"
+    | "disconnected"
+    | "queued"
+    | "stopping"
+    | "stale"
+    | "unknown";
+  listOffline?: boolean;
+  transcriptOffline?: boolean;
 }
+
+// A refused read ends the pending attempt. A later control reply must neither
+// replace the refusal nor initiate another read on the withdrawn authority.
+const retiredAction = {
+  pendingControl: undefined,
+  controlNotice: undefined,
+  controlStatus: undefined,
+};
 
 export interface RoomAgentView {
   kind: "room";
@@ -162,9 +181,11 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
             ? previous.catalog
             : [],
         listLoading: listSent,
-        ...(listSent ? {} : { listError: offline }),
+        ...(listSent ? {} : { listOffline: true, listError: offline }),
         transcriptLoading: transcriptSent,
-        ...(next.selectedId && !transcriptSent ? { transcriptError: offline } : {}),
+        ...(next.selectedId && !transcriptSent
+          ? { transcriptOffline: true, transcriptError: offline }
+          : {}),
       });
     },
     [requestList, requestTranscript, setView],
@@ -235,6 +256,7 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
         ...current,
         control: undefined,
         pendingControl: requestId,
+        controlStatus: "pending",
         controlNotice: "正在等候桌面确认…",
       });
       const sent = send({
@@ -250,7 +272,12 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
         viewRef.current?.kind === "session" &&
         viewRef.current.pendingControl === requestId
       ) {
-        setView({ ...current, control: undefined, controlNotice: "连接已断开，操作未发出。" });
+        setView({
+          ...current,
+          control: undefined,
+          controlStatus: "unsent",
+          controlNotice: "连接已断开，操作未发出。",
+        });
       }
       return sent;
     },
@@ -272,6 +299,7 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
           pendingControl: undefined,
           listLoading: false,
           transcriptLoading: false,
+          controlStatus: current.pendingControl ? "disconnected" : current.controlStatus,
           controlNotice: current.pendingControl
             ? "连接已断开，操作结果未知。请先查看子代理记录。"
             : current.controlNotice,
@@ -288,6 +316,7 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
       if (current?.kind !== "session") return;
       if (event.type === "session.subagentControl.ok") {
         if (
+          !current.pendingControl ||
           event.requestId !== current.pendingControl ||
           event.parentSessionId !== current.parentSessionId ||
           event.sessionId !== current.selectedId
@@ -303,43 +332,66 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
           ...current,
           pendingControl: undefined,
           control: undefined,
+          controlStatus: event.status,
           controlNotice: notices[event.status],
         });
         requestTranscript(current.parentSessionId, event.sessionId);
         return;
       }
       if (event.type === "session.subagents.ok") {
-        if (event.requestId !== requests.current.list) return;
+        if (!requests.current.list || event.requestId !== requests.current.list) return;
         if (event.sessionId !== current.parentSessionId) return;
+        requests.current.list = "";
+        if (event.error) {
+          // A catalog and a selected transcript refresh together. Do not let
+          // a late success resurrect content or an attempt after a refusal.
+          requests.current.transcript = "";
+          setView({
+            ...current,
+            ...retiredAction,
+            catalog: [],
+            listLoading: false,
+            listOffline: false,
+            listError: event.error,
+            transcriptLoading: false,
+            transcriptOffline: false,
+            transcriptError: current.selectedId ? event.error : undefined,
+            transcript: undefined,
+            control: undefined,
+          });
+          return;
+        }
         const pages = ++requests.current.pages;
-        const more = !event.error && event.nextCursor && pages < MAX_CATALOG_PAGES;
+        const more = event.nextCursor && pages < MAX_CATALOG_PAGES;
         const first = pages === 1;
         setView({
           ...current,
-          catalog: event.error
-            ? current.catalog
-            : [...(first ? [] : current.catalog), ...event.agents],
+          catalog: [...(first ? [] : current.catalog), ...event.agents],
           listLoading: Boolean(more),
+          listOffline: false,
           listError: event.error,
         });
         if (more) requestList(current.parentSessionId, event.nextCursor);
         return;
       }
       if (event.type === "session.subagentTranscript.ok") {
-        if (event.requestId !== requests.current.transcript) return;
+        if (!requests.current.transcript || event.requestId !== requests.current.transcript) return;
         if (
           event.sessionId !== current.selectedId ||
           event.parentSessionId !== current.parentSessionId
         )
           return;
+        requests.current.transcript = "";
         setView({
           ...current,
           transcriptLoading: false,
+          transcriptOffline: false,
+          ...(event.error && retiredAction),
           transcriptError: event.error,
           control: current.pendingControl || event.error ? undefined : event.control,
-          ...(event.error
-            ? {}
-            : { transcript: event.events.reduce(reduceScopedStream, initialChatState()) }),
+          transcript: event.error
+            ? undefined
+            : event.events.reduce(reduceScopedStream, initialChatState()),
         });
       }
     },
@@ -357,18 +409,22 @@ export function useRemoteSubagents(send: (event: MobileClientEvent) => boolean) 
         ...current,
         control: undefined,
         pendingControl: undefined,
+        controlStatus: "unknown",
         controlNotice: "尚未确认操作结果，请先查看子代理记录。",
       });
       refresh();
     }, 12000);
     return () => clearTimeout(timeout);
   }, [pending, refresh, setView]);
-  const running = sessionView
-    ? sessionView.selectedId
-      ? sessionView.catalog.find((child) => child.sessionId === sessionView.selectedId)?.status ===
-          "active" || sessionView.transcript?.run === "running"
-      : sessionView.catalog.some((child) => child.status === "active")
-    : false;
+  // A still-active catalog entry does not grant access to a refused transcript.
+  // Wait for an explicit refresh or a new connection before reading it again.
+  const running =
+    sessionView && !sessionView.transcriptError
+      ? sessionView.selectedId
+        ? sessionView.catalog.find((child) => child.sessionId === sessionView.selectedId)
+            ?.status === "active" || sessionView.transcript?.run === "running"
+        : sessionView.catalog.some((child) => child.status === "active")
+      : false;
   // Desktop polls running children every 3s while its panel is visible.
   useEffect(() => {
     if (!running) return;

@@ -1,3 +1,7 @@
+import type { StreamEvent } from "@cjhyy/code-shell-core";
+import { createEventCoalescer } from "../renderer/streamCoalescer.js";
+import { applyTranscriptStreamEvent } from "../renderer/transcripts.js";
+import { INITIAL_STATE, type MessagesReducerState } from "../renderer/types.js";
 import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
@@ -213,5 +217,213 @@ test("recovery appends the snapshot's uncommitted live deltas exactly once", asy
     expect(recovered?.outputCursor).toBe(committed);
   } finally {
     rmSync(join(root, id), { recursive: true, force: true });
+  }
+});
+
+test("cold Desktop replay uses the owning frame of an older same-run Goal reply", async () => {
+  const root = sessionsRoot();
+  const id = `goal-replay-${crypto.randomUUID()}`;
+  const manager = new SessionManager(root);
+  const session = manager.create(root, "fixture", "fixture", id);
+  try {
+    const run = { runId: "run", clientMessageId: "input" };
+    manager.startSessionRun(session.state, run.runId);
+    const writer = new SessionOutputJournal(root, id, run.runId, session.transcript.lastEvent?.id);
+    writer.append({ type: "session_user_message", text: "start", clientMessageId: "input" });
+    writer.append({ type: "session_started", sessionId: id, promptTokens: 0, ...run });
+    writer.append({ type: "stream_request_start", turnNumber: 1, ...run });
+    writer.append({ type: "text_delta", text: "question", ...run });
+    writer.append({ type: "session_user_message", sessionId: id, text: "answer", clientMessageId: "reply" });
+    writer.append({ type: "text_delta", text: "next", ...run });
+    writer.append({ type: "turn_complete", reason: "completed", ...run });
+    const handlers = new Map<string, (...args: any[]) => any>();
+    registerSessionTranscriptIpc({ handle: (channel, listener) => handlers.set(channel, listener) });
+    const cold = new SessionSnapshotStore({ coverage: new SessionOutputCoverageStore(() => root) });
+    const recovered = await recoverDesktopOutputJournal({
+      read: (options) => handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames: 2 }),
+      snapshot: async () => cold.get(id) as any,
+      canContinue: () => true,
+      latestObservedCursor: () => undefined,
+    });
+    expect(recovered?.state.messages.filter((m) => m.kind === "user" || m.kind === "assistant"))
+      .toMatchObject([{ text: "start" }, { text: "question" }, { text: "answer" }, { text: "next" }]);
+  } finally {
+    rmSync(join(root, id), { recursive: true, force: true });
+  }
+});
+
+test.each(["native", "external"])("live and paged %s output keep the same boundaries", async (source) => {
+  const root = sessionsRoot();
+  const id = `paged-${crypto.randomUUID()}`;
+  const manager = new SessionManager(root);
+  const session = manager.create(root, "fixture", "fixture", id);
+  const run = { runId: "run", clientMessageId: "input" };
+  manager.startSessionRun(session.state, run.runId);
+  const writer = new SessionOutputJournal(root, id, run.runId, session.transcript.lastEvent?.id);
+  const handlers = new Map<string, (...args: any[]) => any>();
+  registerSessionTranscriptIpc({ handle: (channel, listener) => handlers.set(channel, listener) });
+  const cold = new SessionSnapshotStore({ coverage: new SessionOutputCoverageStore(() => root) });
+  let live = INITIAL_STATE;
+  const coalescer = createEventCoalescer((events) => {
+    for (const event of events) live = applyTranscriptStreamEvent(live, event);
+  });
+  const send = (payload: StreamEvent, legacy = false) => {
+    const event = { ...run, ...payload };
+    const outputCursor = writer.append(legacy ? { ...event, runId: undefined } : event);
+    coalescer.push({ ...event, outputCursor });
+  };
+  const display = (state: MessagesReducerState) => state.messages.map((row) => {
+    switch (row.kind) {
+      case "assistant":
+      case "thinking":
+        return [row.kind, row.text, row.done];
+      case "user":
+        return [row.kind, row.text, row.injected];
+      case "tool":
+        return [row.kind, row.id, row.status, row.result];
+      case "turn_usage":
+        return [row.kind, row.promptTokens];
+      case "context_boundary":
+        return [row.kind, row.strategy, row.before, row.after];
+      default:
+        return [row.kind];
+    }
+  });
+  try {
+    send({ type: "session_user_message", text: "start" });
+    send({ type: "session_started", sessionId: id, promptTokens: 0 });
+    send({ type: "stream_request_start", turnNumber: 1, messageId: "m1" });
+    send({ type: "text_delta", text: "first" });
+    if (source === "external") {
+      for (const i of [1, 2]) {
+        send({ type: "session_user_message", sessionId: id, text: "choice " + i, clientMessageId: "choice-" + i }, i === 1);
+        send({ type: "thinking_delta", text: "consider" });
+        send({ type: "text_delta", text: "reply " });
+        send({ type: "text_delta", text: String(i) });
+      }
+    } else {
+      const progress = (attempt: number, phase: "started" | "completed" | "failed") =>
+        send({ type: "output_checkpoint", autoCompact: { sessionId: id, attempt, phase } });
+      progress(1, "started");
+      send({ type: "context_compact", strategy: "summary", before: 5000, after: 1000 });
+      progress(1, "completed");
+      progress(2, "started");
+      progress(2, "failed");
+      // A crash or Stop can leave a start without a matching finish in history.
+      progress(3, "started");
+      send({ type: "stream_request_start", turnNumber: 2, messageId: "m2" });
+    }
+    send({ type: "tool_use_start", toolCall: { id: "t", toolName: "Read", args: {} } });
+    send({ type: "tool_result", result: { id: "t", toolName: "Read", result: "ok" } });
+    if (source === "native") send({ type: "stream_request_start", turnNumber: 3, messageId: "m3" });
+    send({ type: "text_delta", text: "last" });
+    send({ type: "usage_update", promptTokens: 40, singleTurnPromptTokens: 40 });
+    send({ type: "turn_complete", reason: "completed" });
+    coalescer.flush();
+    expect(live.messages.filter((row) => row.kind === "context_boundary")).toHaveLength(source === "native" ? 1 : 0);
+    for (const maxFrames of [1, 2, 5]) {
+      const recovered = await recoverDesktopOutputJournal({
+        read: (options) => handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames }),
+        snapshot: async () => cold.get(id) as any,
+        canContinue: () => true,
+        latestObservedCursor: () => undefined,
+      });
+      expect(display(recovered!.state)).toEqual(display(live));
+      expect(recovered?.state.streamingAssistantId).toBeNull();
+      expect(recovered?.state.outputCursor).toBe(live.outputCursor);
+    }
+  } finally {
+    coalescer.discard();
+    rmSync(join(root, id), { recursive: true, force: true });
+  }
+});
+
+test("a native automatic summary reaches the live controller but never reopens on cold IPC recovery", async () => {
+  const { Engine, LLMClientBase, registerProvider } = await import("@cjhyy/code-shell-core");
+  const { advanceAutoCompaction } = await import("../renderer/app/autoCompaction.js");
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const cwd = mkdtempSync(join(tmpdir(), "live-compact-"));
+  const root = sessionsRoot();
+  const id = "compact-" + crypto.randomUUID();
+  const provider = "desktop-auto-summary-fixture";
+  let live: import("../renderer/app/autoCompaction.js").AutoCompaction = new Map();
+  const seen: boolean[] = [];
+  const progress: StreamEvent[] = [];
+  let round = 0;
+  class SummaryClient extends LLMClientBase {
+    protected initClient() {}
+    async createMessage(
+      options: import("@cjhyy/code-shell-core").CreateMessageOptions,
+    ): Promise<import("@cjhyy/code-shell-core").LLMResponse> {
+      const usage = { promptTokens: 5000, completionTokens: 1, totalTokens: 5001 };
+      if (options.systemPrompt.includes("conversation summarizer")) {
+        seen.push(live.get(id)?.active === true);
+        return { text: "condensed context ".repeat(12), toolCalls: [], stopReason: "stop", usage };
+      }
+      if (options.systemPrompt.includes("Working directory:") && ++round <= 10)
+        return {
+          text: "large assistant history payload ".repeat(220),
+          toolCalls: [{ id: "t" + round, toolName: "MissingTool", args: {} }],
+          stopReason: "tool_use",
+          usage,
+        };
+      return { text: "done", toolCalls: [], stopReason: "stop", usage };
+    }
+  }
+  registerProvider(provider, SummaryClient);
+  mkdirSync(join(cwd, ".code-shell"));
+  writeFileSync(
+    join(cwd, ".code-shell", "settings.json"),
+    JSON.stringify({
+      context: { compactAtRatio: 0.28, summarizeAtRatio: 0.99, microcompactFloorRatio: 0.28 },
+    }),
+  );
+  const engine = new Engine({
+    cwd,
+    sessionStorageDir: root,
+    enabledBuiltinTools: [],
+    headless: true,
+    preset: "general",
+    maxContextTokens: 10_000,
+    llm: { provider, model: "fixture", apiKey: "fixture" } as never,
+  });
+  try {
+    const result = await engine.run("finish this long task", {
+      sessionId: id,
+      cwd,
+      onStream(event) {
+        live = advanceAutoCompaction(live, id, { sessionId: id, event });
+        if (event.type === "output_checkpoint" && event.autoCompact) progress.push(event);
+      },
+    });
+    expect(result.reason).toBe("completed");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(Boolean)).toBe(true);
+    expect(progress).toHaveLength(seen.length * 2);
+    expect(progress.every((event) => !!event.outputCursor)).toBe(true);
+    expect(live.has(id)).toBe(false);
+    const handlers = new Map<string, (...args: any[]) => any>();
+    registerSessionTranscriptIpc({
+      handle: (channel, listener) => handlers.set(channel, listener),
+    });
+    const cold = new SessionSnapshotStore({ coverage: new SessionOutputCoverageStore(() => root) });
+    const recovered = await recoverDesktopOutputJournal({
+      read: (options) =>
+        handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames: 5 }),
+      snapshot: async () => cold.get(id) as any,
+      canContinue: () => true,
+      latestObservedCursor: () => undefined,
+    });
+    expect(
+      recovered?.state.messages.filter(
+        (item) => item.kind === "context_boundary" && item.strategy === "summary",
+      ),
+    ).toHaveLength(seen.length);
+    expect(recovered?.state).not.toHaveProperty("autoCompact");
+  } finally {
+    await engine.dispose();
+    rmSync(join(root, id), { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
   }
 });

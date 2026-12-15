@@ -10,6 +10,16 @@ export function isSelectableChatEntry(entry: ChatEntry): boolean {
   return entry.type === "user" || entry.type === "assistant_text" || entry.type === "tool_result";
 }
 
+// The agent registry already supplies throttled snapshots through App.
+const ignoreMainChat = () => () => {};
+
+export function useVisibleEntryCount(agentEntries?: ChatEntry[]) {
+  return useSyncExternalStore(
+    agentEntries ? ignoreMainChat : chatStore.subscribe,
+    agentEntries ? () => agentEntries.length : chatStore.getEntryCount,
+  );
+}
+
 type ChatMessageListProps = Omit<
   VirtualMessageListProps,
   "entries" | "streamingEntryId" | "selectedEntryId"
@@ -20,7 +30,10 @@ type ChatMessageListProps = Omit<
 
 export const ChatMessageList = forwardRef<VirtualMessageListHandle, ChatMessageListProps>(
   function ChatMessageList({ agentEntries, cursorIndex, expanded, ...props }, ref) {
-    const chat = useSyncExternalStore(chatStore.subscribe, chatStore.getEntries);
+    const chat = useSyncExternalStore(
+      agentEntries ? ignoreMainChat : chatStore.subscribe,
+      agentEntries ? () => agentEntries : chatStore.getEntries,
+    );
     const selected = useMemo(
       () =>
         expanded && cursorIndex !== null
@@ -39,7 +52,7 @@ export const ChatMessageList = forwardRef<VirtualMessageListHandle, ChatMessageL
       <VirtualMessageList
         {...props}
         ref={ref}
-        entries={agentEntries ?? chat}
+        entries={chat}
         streamingEntryId={streaming}
         selectedEntryId={selected}
         expanded={expanded}

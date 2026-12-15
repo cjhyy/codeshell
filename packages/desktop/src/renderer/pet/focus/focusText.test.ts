@@ -86,6 +86,10 @@ describe("focus texts", () => {
 
   test("each failure reads as one sentence; an external model's says no API model stood in", () => {
     expect(focusFailureText(zh, failed({ code: "busy" }))).toBe("另一个窗口正在整理");
+    expect(focusFailureText(zh, failed({ code: "settings-unreadable" }))).toContain("无法读取设置");
+    expect(focusFailureText(en, failed({ code: "settings-unreadable" }))).toContain(
+      "read settings",
+    );
     expect(focusFailureText(zh, failed({ code: "no-model" }))).toBe("请先在设置里选择后台任务模型");
     expect(focusFailureText(zh, failed({ code: "model-unavailable" }))).toBe(
       "整理失败：选定的整理模型已不可用，没有换用其他模型。请到 Mimi 设置 › 记忆 里重新选择",
@@ -351,6 +355,8 @@ describe("week report text", () => {
       code: FocusFailedWeek["code"],
       extra: Pick<FocusFailedWeek, "detail" | "by" | "external"> = {},
     ): FocusFailedWeek => ({ status: "failed", at: NOW, week: "2026-12-07", code, ...extra });
+    expect(focusWeekFailureText(zh, failed("settings-unreadable"))).toContain("无法读取设置");
+    expect(focusWeekFailureText(en, failed("settings-unreadable"))).toContain("read settings");
     expect(focusWeekFailureText(zh, failed("no-model"))).toBe(
       "周报生成失败：请先在设置里选择后台任务模型",
     );

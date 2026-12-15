@@ -8,8 +8,19 @@
  */
 
 import { isTerminalTaskStatus } from "./long-task-context.js";
-export { buildPetLongTaskContext, petLongTaskResumePrompt, type PetLongTaskContext } from "./long-task-context.js";
-import { isPetEstimateMinutes, type PetWorkExecutionBackend } from "./delegation.js";
+export {
+  buildPetLongTaskContext,
+  petLongTaskResumePrompt,
+  type PetLongTaskContext,
+} from "./long-task-context.js";
+import {
+  isPetEstimateMinutes,
+  validPetExecutionBinding,
+  type PetExecutionBinding,
+  type PetExecutionTarget,
+  type PetWorkExecutionBackend,
+} from "./delegation.js";
+import { executionFields, parseTaskContinuation } from "./long-task-execution.js";
 
 export const PET_LONG_TASK_SCHEMA_VERSION = 1 as const;
 export const MAX_PET_LONG_TASK_EVENTS = 120;
@@ -106,6 +117,9 @@ export interface PetLongTask {
   estimatedMinutes?: number;
   schemaVersion: typeof PET_LONG_TASK_SCHEMA_VERSION;
   queuedInputVersion?: number;
+  submissionPending?: true;
+  /** Verified first submission, independent of later attempts on this Session. */
+  launchTurnId?: string;
   id: string;
   originClientMessageId: string;
   /** Canonical Host request digest for idempotent delegation launches. Older rows omit it. */
@@ -117,6 +131,8 @@ export interface PetLongTask {
   sessionId: string;
   /** Explicit external execution backend, when the user required one. */
   executionBackend?: PetWorkExecutionBackend;
+  executionTarget?: PetExecutionTarget;
+  executionBinding?: PetExecutionBinding;
   /** Ordinary final response, or persistent Goal verdict, required for closure. */
   verificationMode: PetLongTaskVerificationMode;
   completionTarget?: PetLongTaskCompletionTarget;
@@ -161,6 +177,8 @@ export interface PetLongTaskContinuationDecision {
   /** Host-bound original Session; historical decisions may omit it. */
   targetSessionId?: string;
   executionBackend?: PetWorkExecutionBackend;
+  executionTarget?: PetExecutionTarget;
+  executionBinding?: PetExecutionBinding;
 }
 
 export interface PetClosureClaim {
@@ -215,6 +233,8 @@ export interface CreatePetLongTaskInput {
   runId?: string;
   clientMessageId?: string;
   executionBackend?: PetWorkExecutionBackend;
+  executionTarget?: PetExecutionTarget;
+  executionBinding?: PetExecutionBinding;
   verificationMode?: PetLongTaskVerificationMode;
   completionTarget?: PetLongTaskCompletionTarget;
   continuationDepth?: number;
@@ -230,8 +250,9 @@ export type PetLongTaskTransition = {
 
 type PetLongTaskTransitionInput =
   | { kind: "queued-input-revised"; at: number; version: number; objective: string }
+  | { kind: "execution-bound"; at: number; binding: PetExecutionBinding }
   | { kind: "run-prepared"; at: number; clientMessageId?: string }
-  | { kind: "run-bound"; at: number; runId: string; previousRunId?: string }
+  | { kind: "run-bound"; at: number; runId: string; previousRunId?: string; launchTurnId?: string }
   | {
       kind: "result-updated";
       at: number;
@@ -240,7 +261,13 @@ type PetLongTaskTransitionInput =
       summary?: string;
       terminalStatus?: "completed" | "failed";
     }
-  | { kind: "started"; at: number; message?: string }
+  | {
+      kind: "started";
+      at: number;
+      message?: string;
+      sessionStartedAt?: number;
+      launchTurnId?: string;
+    }
   | { kind: "progress"; at: number; phase: PetLongTaskPhase; summary: string }
   | {
       kind: "waiting";
@@ -276,7 +303,7 @@ type PetLongTaskTransitionInput =
       claim: PetClosureClaim;
       expectedRevision?: number;
     }
-  | { kind: "interrupted"; at: number; reason: string }
+  | { kind: "interrupted"; at: number; reason: string; refused?: true }
   | {
       kind: "completed";
       at: number;
@@ -459,6 +486,8 @@ function appendEvent(
 }
 
 export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
+  const execution = executionFields(input);
+  if (!execution) throw Error("Invalid delegated execution identity");
   const id = bounded(input.id, 128);
   const originClientMessageId = bounded(input.originClientMessageId, 256);
   const objective = bounded(input.objective, 8_000);
@@ -497,7 +526,7 @@ export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
     ...(isPetEstimateMinutes(input.estimatedMinutes)
       ? { estimatedMinutes: input.estimatedMinutes }
       : {}),
-    ...(input.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
+    ...execution,
     verificationMode: input.verificationMode === "goal" ? "goal" : "turn",
     ...(completionTarget ? { completionTarget } : {}),
     ...(continuationDepth > 0 ? { continuationDepth } : {}),
@@ -658,7 +687,34 @@ export function transitionPetLongTask(
     events: current.events,
   };
   let event: Omit<PetLongTaskEvent, "id" | "sequence">;
+  if (transition.kind === "run-prepared" || transition.kind === "retrying")
+    next.submissionPending = true;
+  if (
+    transition.kind === "run-bound" ||
+    transition.kind === "started" ||
+    transition.kind === "failed"
+  )
+    delete next.submissionPending;
+  if (
+    (transition.kind === "started" || transition.kind === "run-bound") &&
+    transition.launchTurnId &&
+    current.attempt === 1 &&
+    current.executionBinding &&
+    !current.launchTurnId &&
+    transition.launchTurnId === (transition.kind === "started" ? current.runId : transition.runId)
+  )
+    next.launchTurnId = transition.launchTurnId;
   switch (transition.kind) {
+    case "execution-bound":
+      if (
+        !current.executionTarget ||
+        current.executionBinding ||
+        current.status !== "queued" ||
+        !validPetExecutionBinding(current.executionTarget, transition.binding)
+      )
+        throw Error("Invalid or stale delegation target");
+      next.executionBinding = transition.binding;
+      return next;
     case "queued-input-revised":
       if (
         !Number.isSafeInteger(transition.version) ||
@@ -731,6 +787,15 @@ export function transitionPetLongTask(
       break;
     }
     case "started":
+      if (
+        transition.sessionStartedAt &&
+        current.executionBinding &&
+        !current.executionBinding.sessionStartedAt
+      )
+        next.executionBinding = {
+          ...current.executionBinding,
+          sessionStartedAt: transition.sessionStartedAt,
+        };
       Object.assign(next, {
         status: "running",
         phase: "executing",
@@ -935,6 +1000,7 @@ export function transitionPetLongTask(
       };
       break;
     case "interrupted":
+      if (transition.refused) delete next.submissionPending;
       Object.assign(next, {
         status: "interrupted",
         phase: "waiting-worker",
@@ -1018,6 +1084,8 @@ export function transitionPetLongTask(
       const replyButton = normalizeReplyButton(transition.replyButton);
       if (transition.replyButton !== undefined && !replyButton) return current;
       const continuation = transition.continuation;
+      const execution = continuation && executionFields(continuation);
+      if (execution === null) throw Error("Invalid continuation target");
       const normalizedContinuation = continuation
         ? {
             clientMessageId: continuation.clientMessageId.slice(0, 256),
@@ -1029,9 +1097,7 @@ export function transitionPetLongTask(
             ...(continuation.targetSessionId
               ? { targetSessionId: continuation.targetSessionId }
               : {}),
-            ...(continuation.executionBackend === "codex"
-              ? { executionBackend: "codex" as const }
-              : {}),
+            ...execution,
           }
         : undefined;
       if (
@@ -1252,38 +1318,8 @@ function parseClosureDecision(value: unknown): PetLongTaskClosureDecision | unde
   if (record.replyButton !== undefined && !replyButton) return undefined;
   let continuation: PetLongTaskContinuationDecision | undefined;
   if (record.continuation !== undefined) {
-    if (
-      !record.continuation ||
-      typeof record.continuation !== "object" ||
-      Array.isArray(record.continuation)
-    ) {
-      return undefined;
-    }
-    const candidate = record.continuation as Record<string, unknown>;
-    if (
-      typeof candidate.clientMessageId !== "string" ||
-      !candidate.clientMessageId.trim() ||
-      typeof candidate.objective !== "string" ||
-      !candidate.objective.trim() ||
-      (candidate.workspacePath !== null && typeof candidate.workspacePath !== "string") ||
-      (candidate.targetSessionId !== undefined &&
-        (typeof candidate.targetSessionId !== "string" ||
-          !/^[A-Za-z0-9_-]{1,128}$/u.test(candidate.targetSessionId)))
-    ) {
-      return undefined;
-    }
-    continuation = {
-      clientMessageId: candidate.clientMessageId.slice(0, 256),
-      objective: candidate.objective.trim().slice(0, 8_000),
-      workspacePath:
-        typeof candidate.workspacePath === "string"
-          ? candidate.workspacePath.slice(0, 4_096)
-          : null,
-      ...(typeof candidate.targetSessionId === "string"
-        ? { targetSessionId: candidate.targetSessionId }
-        : {}),
-      ...(candidate.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
-    };
+    continuation = parseTaskContinuation(record.continuation);
+    if (!continuation) return undefined;
   }
   let launch: PetLongTaskClosureDecision["launch"];
   if (record.launch !== undefined) {
@@ -1373,6 +1409,9 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
       ? record.continuationDepth
       : 0;
   const closureDecision = parseClosureDecision(record.closureDecision);
+  const execution = executionFields(record);
+  if (!execution || (record.submissionPending !== undefined && record.submissionPending !== true))
+    return null;
   return {
     ...(record.status === "waiting" &&
     record.phase === "waiting-user" &&
@@ -1398,7 +1437,8 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     ...(isPetEstimateMinutes(record.estimatedMinutes)
       ? { estimatedMinutes: record.estimatedMinutes }
       : {}),
-    ...(record.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
+    ...execution,
+    ...(record.submissionPending === true && { submissionPending: true as const }),
     // Rows written before verificationMode existed were all launched with a
     // forced Goal. Preserve that meaning while new rows default to turn mode.
     verificationMode: record.verificationMode === "turn" ? "turn" : "goal",
@@ -1407,6 +1447,10 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     status: record.status,
     phase: record.phase,
     attempt: record.attempt,
+    ...(execution.executionBinding &&
+      typeof record.launchTurnId === "string" &&
+      record.launchTurnId.trim() &&
+      record.launchTurnId.length <= 256 && { launchTurnId: record.launchTurnId }),
     ...(typeof record.runId === "string" && record.runId.length > 0 && record.runId.length <= 256
       ? { runId: record.runId }
       : {}),

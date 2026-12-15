@@ -281,7 +281,7 @@ async function withRendered(
   }
 }
 
-test("actual Card row clicks retain both external targets and the relative parent target", async () => {
+test("the separate source icons retain both external targets and the relative parent target", async () => {
   let state: MessagesReducerState = { ...INITIAL_STATE, messages: [user, edit("src/a.ts")] };
   state = complete(state, "/owned/one");
   state = complete(state, "/owned/two");
@@ -548,4 +548,85 @@ test("browser guard matches core validation on damaged journal inputs", () => {
   ]) {
     expect(browserSanitize(value, ["file"])).toEqual(coreSanitize(value, ["file"]));
   }
+});
+
+test("file names open only their recorded turn diff, never the file or a completion preview", async () => {
+  const a = "/owned/one/src/a.ts";
+  const b = "/owned/two/src/a.ts";
+  const missing = "/owned/three/src/a.ts";
+  const summary = aggregateFileChangeSummary([
+    user,
+    edit(a),
+    edit(b),
+    external("/owned/one"),
+    external("/owned/two"),
+    external("/owned/three"),
+  ])!;
+  const message: FilesChangedSummaryMessage = {
+    kind: "files_changed",
+    id: "partial",
+    totalAdded: 2,
+    totalRemoved: 2,
+    ...summary,
+  };
+  await withRendered(
+    <FilesChangedCard message={message} cwd="/parent" sessionId="owner" isLatest={false} />,
+    async (container, internal, externalOpens) => {
+      const events: { files: string[]; diff: string }[] = [];
+      const onReview = (event: Event) => events.push((event as CustomEvent).detail);
+      window.addEventListener("codeshell:review-files", onReview);
+      try {
+        await click(
+          descendants(container).find((node) => propsOf(node)["aria-expanded"] === false),
+        );
+        const row = (path: string) =>
+          descendants(container).find((node) => propsOf(node)["data-review-turn-file"] === path);
+        for (const path of [a, b]) {
+          expect(row(path)).toBeDefined();
+          await click(row(path));
+          expect(events.at(-1)?.files).toEqual([path]);
+          expect(parseUnifiedDiff(events.at(-1)!.diff).map((file) => file.newPath)).toEqual([path]);
+        }
+        expect(propsOf(row(missing)).disabled).toBe(true);
+        const rendered = descendants(container)
+          .map((node) => node.nodeValue ?? node.textContent ?? "")
+          .join("");
+        expect(rendered).toContain("本轮快照");
+        expect(rendered).toContain("2 / 3");
+        expect(rendered).toContain("Shell");
+        expect(internal).toEqual([]);
+        expect(externalOpens).toEqual([]);
+        expect(events).toHaveLength(2);
+      } finally {
+        window.removeEventListener("codeshell:review-files", onReview);
+      }
+    },
+  );
+});
+
+test("the card preserves a known capture omission even when every listed path has a patch", async () => {
+  const diff = syntheticSnippetDiff("src/a.ts", "before", "after");
+  const state = applyStreamEvent(
+    { ...INITIAL_STATE, messages: [{ ...user, sourceEventId: "turn-1" }] },
+    {
+      type: "turn_diff",
+      turnId: "turn-1",
+      cwd: "/recorded",
+      complete: false,
+      files: [{ path: "src/a.ts", status: "modified", added: 1, removed: 1, diff }],
+      trackedPaths: ["src/a.ts", "b.txt"],
+      toolCallIds: [],
+      omissions: [{ path: "b.txt", reason: "capture limit" }],
+    },
+  );
+  await withRendered(
+    <FilesChangedCard message={card(state)} cwd="/parent" sessionId={null} isLatest={false} />,
+    async (container) => {
+      const rendered = descendants(container)
+        .map((node) => node.nodeValue ?? node.textContent ?? "")
+        .join("");
+      expect(rendered).toContain("覆盖不完整");
+      expect(rendered).toContain("/recorded");
+    },
+  );
 });

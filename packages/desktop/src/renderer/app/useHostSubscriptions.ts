@@ -1,3 +1,4 @@
+import { advanceAutoCompaction, type AutoCompaction } from "./autoCompaction";
 import { noteDesktopModelChoice } from "./useSessionModelReconcile";
 import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
@@ -29,6 +30,7 @@ import { findAskUserOrigin, resolveBucket } from "../streamRouting";
 import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
 import { createEventCoalescer } from "../streamCoalescer";
 import { subscribeSessionPersistenceFlush } from "../sessionPersistence";
+import { logChangedFiles } from "../messages-reducer/helpers";
 import { hasTranscriptRecovery } from "../transcriptHydration";
 import type { PermissionMode } from "../chat/PermissionPill";
 import {
@@ -49,6 +51,13 @@ import { browserPartitionForBucket, fromMobilePermissionMode, stablePromptHash }
 import { titleFromWire } from "../chat/attachments";
 import { normalizeExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import { readApprovalPermission } from "./approvalPermission";
+import {
+  questionOrigin,
+  syncQuestionCards,
+  type PendingQuestion,
+  type QuestionProjection,
+} from "./questionCards";
+import { approvalIdentity, approvalIdentityParts, approvalKey } from "../approvals/approvalRecords";
 import { revealSidebarProject } from "../sidebarSessionVisibility";
 import { useToast } from "../ui/ToastProvider";
 import { useT, type TFunction } from "../i18n/I18nProvider";
@@ -86,6 +95,8 @@ interface Params {
     setApprovalQueue: Dispatch<SetStateAction<ApprovalRequestEnvelope[]>>;
     setApproval: Dispatch<SetStateAction<ApprovalState>>;
     setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
+    /** Questions still waiting for a person, for the "needs you" page and badges. */
+    setPendingQuestions?: Dispatch<SetStateAction<PendingQuestion[]>>;
   };
   sessions: {
     setQueuedInputs: Dispatch<SetStateAction<QueuedInputState>>;
@@ -104,8 +115,6 @@ interface Params {
     setBusyKeys: Dispatch<SetStateAction<Set<string>>>;
   };
 }
-
-type QuestionProjection = Extract<TranscriptsAction, { type: "ask_user" }>;
 
 /** Record label for a question Core closed without a user answer. */
 export function serverResolvedQuestionLabel(
@@ -128,7 +137,8 @@ export function useHostSubscriptions({
   permissions,
   sessions,
   activity,
-}: Params): void {
+}: Params): AutoCompaction {
+  const [summaries, setSummaries] = useState<AutoCompaction>(() => new Map());
   const { toast, t, dispatch } = services;
   const {
     coalescersRef,
@@ -149,7 +159,9 @@ export function useHostSubscriptions({
     setApprovalQueue,
     setApproval,
     setPermissionOverrides,
+    setPendingQuestions,
   } = permissions;
+  const publishedQuestionsRef = useRef<PendingQuestion[]>([]);
   const {
     setQueuedInputs,
     setUnreadBuckets,
@@ -360,14 +372,43 @@ export function useHostSubscriptions({
       ) {
         // Commit terminal output before busy=false can send the next queued
         // user bubble. Otherwise the 50 ms stream batch lands in that new turn.
+        const before = transcriptsRef.current[target];
         flushSync(() => {
           coalescer.push(event, env.seq, env.epoch);
           coalescer.flush();
         });
+        const after = transcriptsRef.current[target];
+        if (event.type === "turn_complete" && after && after.messages !== before?.messages) {
+          // The snapshot may have already consumed this terminal. A surviving
+          // card is not a new aggregation, even when a later batch updates usage.
+          for (let index = after.messages.length - 1; index >= 0; index--) {
+            const card = after.messages[index]!;
+            if (card.kind !== "files_changed") continue;
+            if (before?.messages.includes(card)) break;
+            logChangedFiles("renderer.aggregated", {
+              sessionId: after.sessionId,
+              size: card.files.length,
+              totalAdded: card.totalAdded,
+              totalRemoved: card.totalRemoved,
+            });
+            break;
+          }
+        }
       } else {
         coalescer.push(event, env.seq, env.epoch);
       }
       const ownsCurrentTurn = isCurrentStreamRunEvent(transcriptsRef.current[target], event);
+
+      if (
+        (ownsCurrentTurn &&
+          (event.type === "session_started" ||
+            event.type === "turn_complete" ||
+            event.type === "error")) ||
+        (event.type === "output_checkpoint" && event.autoCompact) ||
+        event.outputRecovery === "incomplete"
+      ) {
+        setSummaries((state) => advanceAutoCompaction(state, target, env));
+      }
 
       // session_started carries the authoritative engine sessionId. Persist
       // the binding (engineSessionId == uiSessionId is the new normal, but
@@ -739,6 +780,15 @@ export function useHostSubscriptions({
       window.codeshell.onPetDelegationSession?.((meta) => {
         void announceHostSession(meta, "pet-delegation");
       }) ?? (() => undefined);
+    // Every map and set below is keyed by request identity (`approvalKey`):
+    // two sessions may reuse one request id. A resolution that names no
+    // session leaves a session-less key, which matches that id in any session.
+    const keyOf = approvalIdentity;
+    const settledBy = (
+      settled: { has(key: string): boolean },
+      sessionId: string | undefined,
+      requestId: string,
+    ) => settled.has(keyOf(sessionId, requestId)) || settled.has(keyOf(undefined, requestId));
     let approvalRestoreActive = true;
     let approvalHandlingActive = true;
     const approvalRequests = new Map<string, object>();
@@ -756,39 +806,36 @@ export function useHostSubscriptions({
     // client can answer in the same IPC batch as the original request.
     const pendingQuestionBuckets = new Map<string, string>();
     const handleApproval = (env: ApprovalRequestEnvelope, fromSnapshot = false): void => {
+      const key = approvalKey(env);
+      const identity = approvalIdentityParts(key);
       if (env.expiresAt !== undefined && env.expiresAt <= Date.now()) {
-        questionsRef.current.resolved.set(env.requestId, { requestId: env.requestId });
+        questionsRef.current.resolved.set(key, identity);
         return;
       }
-      if (resolvedDuringRestore.has(env.requestId)) return;
-      if (restoringApprovals && !fromSnapshot) liveDuringRestore.add(env.requestId);
+      if (settledBy(resolvedDuringRestore, env.sessionId, env.requestId)) return;
+      if (restoringApprovals && !fromSnapshot) liveDuringRestore.add(key);
       if (env.expiresAt !== undefined) {
-        const previous = approvalDeadlines.get(env.requestId);
+        const previous = approvalDeadlines.get(key);
         if (previous !== undefined) clearTimeout(previous);
         const expire = () => {
           const remaining = env.expiresAt! - Date.now();
           if (remaining > 0) {
-            approvalDeadlines.set(
-              env.requestId,
-              setTimeout(expire, Math.min(2_147_483_647, remaining)),
-            );
-          } else handleApprovalResolved({ requestId: env.requestId });
+            approvalDeadlines.set(key, setTimeout(expire, Math.min(2_147_483_647, remaining)));
+          } else retireApproval(key, identity);
         };
         approvalDeadlines.set(
-          env.requestId,
+          key,
           setTimeout(expire, Math.min(2_147_483_647, Math.max(0, env.expiresAt - Date.now()))),
         );
       } else {
         // Republished without a deadline (the user chose to keep waiting).
-        const previous = approvalDeadlines.get(env.requestId);
+        const previous = approvalDeadlines.get(key);
         if (previous !== undefined) clearTimeout(previous);
-        approvalDeadlines.delete(env.requestId);
+        approvalDeadlines.delete(key);
       }
       const republishedQuestion =
-        env.request.toolName === "__ask_user__"
-          ? questionsRef.current.pending.get(env.requestId)
-          : undefined;
-      if (republishedQuestion && pendingApprovalIdsRef.current.has(env.requestId)) {
+        env.request.toolName === "__ask_user__" ? questionsRef.current.pending.get(key) : undefined;
+      if (republishedQuestion && pendingApprovalIdsRef.current.has(key)) {
         // Same requestId: refresh only the deadline; no second card or sound.
         // Snapshot replays of an unchanged question are no-ops.
         const args = env.request.args as Record<string, unknown> | undefined;
@@ -803,22 +850,22 @@ export function useHostSubscriptions({
           expiresAt: env.expiresAt,
           keepWaitable,
         };
-        questionsRef.current.pending.set(env.requestId, updated);
+        questionsRef.current.pending.set(key, updated);
         dispatch(updated);
         return;
       }
       if (env.source === "external-runtime") {
-        if (externalApprovalsRef.current.resolved.has(env.requestId)) return;
-        externalApprovalsRef.current.pending.add(env.requestId);
-        if (restoringApprovals && !fromSnapshot) externalRequestsDuringRestore.add(env.requestId);
+        if (settledBy(externalApprovalsRef.current.resolved, env.sessionId, env.requestId)) return;
+        externalApprovalsRef.current.pending.add(key);
+        if (restoringApprovals && !fromSnapshot) externalRequestsDuringRestore.add(key);
       }
       if (
-        pendingApprovalIdsRef.current.has(env.requestId) ||
-        resolvedDuringRestore.has(env.requestId)
+        pendingApprovalIdsRef.current.has(key) ||
+        settledBy(resolvedDuringRestore, env.sessionId, env.requestId)
       )
         return;
-      pendingApprovalIdsRef.current.add(env.requestId);
-      if (env.source !== "external-runtime") coreApprovalIdsRef.current.add(env.requestId);
+      pendingApprovalIdsRef.current.add(key);
+      if (env.source !== "external-runtime") coreApprovalIdsRef.current.add(key);
       window.codeshell.log("approval.request", {
         requestId: env.requestId,
         toolName: env.request.toolName,
@@ -911,7 +958,7 @@ export function useHostSubscriptions({
           );
         }
         const bucket = resolved ?? activeBucketRef.current;
-        pendingQuestionBuckets.set(env.requestId, bucket);
+        pendingQuestionBuckets.set(key, bucket);
         if (!fromSnapshot) playThemeSound("approval", env.requestId);
         const projection: QuestionProjection = {
           type: "ask_user",
@@ -938,10 +985,10 @@ export function useHostSubscriptions({
           expiresAt: env.expiresAt,
         };
         const questions = questionsRef.current;
-        questions.pending.set(env.requestId, projection);
-        questions.resolved.delete(env.requestId);
-        questions.projectedInto.set(env.requestId, transcriptsRef.current);
-        if (restoringApprovals && !fromSnapshot) questionsDuringRestore.add(env.requestId);
+        questions.pending.set(key, projection);
+        questions.resolved.delete(key);
+        questions.projectedInto.set(key, transcriptsRef.current);
+        if (restoringApprovals && !fromSnapshot) questionsDuringRestore.add(key);
         dispatch(projection);
         return;
       }
@@ -953,10 +1000,10 @@ export function useHostSubscriptions({
       }
       const displayBucket = resolved ?? activeBucketRef.current;
       const token = {};
-      approvalRequests.set(env.requestId, token);
+      approvalRequests.set(key, token);
       const isCurrent = () =>
         approvalHandlingActive &&
-        approvalRequests.get(env.requestId) === token &&
+        approvalRequests.get(key) === token &&
         (env.expiresAt === undefined || env.expiresAt > Date.now());
       // Display may fall back to the active tab for an unknown route. Authority
       // must not: only an exact route can supply a per-session UI override.
@@ -987,10 +1034,10 @@ export function useHostSubscriptions({
       const showApproval = () => {
         if (!isCurrent()) return;
         if (!fromSnapshot) playThemeSound("approval", env.requestId);
-        pendingApprovalDecisions.delete(env.requestId);
-        approvalBucketsRef.current.set(env.requestId, currentRoute() ?? displayBucket);
+        pendingApprovalDecisions.delete(key);
+        approvalBucketsRef.current.set(key, currentRoute() ?? displayBucket);
         setApprovalQueue((q) =>
-          q.some((queued) => queued.requestId === env.requestId) ? q : [...q, env],
+          q.some((queued) => approvalKey(queued) === key) ? q : [...q, env],
         );
         setApproval((cur) => cur ?? env);
       };
@@ -1007,7 +1054,7 @@ export function useHostSubscriptions({
           showApproval();
           return;
         }
-        pendingApprovalDecisions.add(env.requestId);
+        pendingApprovalDecisions.add(key);
         const approved = env.sessionId
           ? window.codeshell.approve(env.sessionId, env.requestId, "approve")
           : window.codeshell.approve(env.requestId, "approve");
@@ -1018,7 +1065,7 @@ export function useHostSubscriptions({
             const error = (response as { error?: { message?: string } } | undefined)?.error;
             if (error) throw new Error(error.message || "Approval rejected by worker");
             if (!isCurrent()) return;
-            pendingApprovalDecisions.delete(env.requestId);
+            pendingApprovalDecisions.delete(key);
             // Native Core publishes the accepted route identity itself. The
             // legacy mirror lacks that identity and is only needed externally.
             if (env.source !== "external-runtime") return;
@@ -1049,7 +1096,7 @@ export function useHostSubscriptions({
       if (override !== null) {
         applyPermission(override, "session-override");
       } else if (env.sessionId) {
-        pendingApprovalDecisions.add(env.requestId);
+        pendingApprovalDecisions.add(key);
         void readApprovalPermission(env.sessionId).then(
           (mode) => {
             // A permission choice made while IPC was in flight takes effect
@@ -1076,59 +1123,96 @@ export function useHostSubscriptions({
       }
     };
     const offApproval = window.codeshell.onApprovalRequest(handleApproval);
-    const handleApprovalResolved = (env: ApprovalResolvedEnvelope): void => {
-      if (!env.requestId) return;
-      const deadline = approvalDeadlines.get(env.requestId);
+    // Live requests with this id, in any session.
+    const liveKeysFor = (requestId: string): string[] => {
+      const live = new Set<string>([
+        ...pendingApprovalIdsRef.current,
+        ...questionsRef.current.pending.keys(),
+        ...externalApprovalsRef.current.pending,
+        ...approvalDeadlines.keys(),
+        ...pendingQuestionBuckets.keys(),
+      ]);
+      return [...live].filter((key) => approvalIdentityParts(key).requestId === requestId);
+    };
+    // Which live request a resolution settles. A named session settles its
+    // own request (or that id's session-less request from an older sender).
+    // An unnamed one settles its only match; with several it settles none.
+    const resolutionKeys = (env: ApprovalResolvedEnvelope): string[] | "ambiguous" => {
+      const live = liveKeysFor(env.requestId);
+      if (env.sessionId) {
+        const own = keyOf(env.sessionId, env.requestId);
+        const unnamed = keyOf(undefined, env.requestId);
+        return [live.includes(own) || !live.includes(unnamed) ? own : unnamed];
+      }
+      if (live.length > 1) return "ambiguous";
+      return live.length === 1 ? live : [keyOf(undefined, env.requestId)];
+    };
+    const retireApproval = (key: string, env: ApprovalResolvedEnvelope): void => {
+      const { sessionId, requestId } = approvalIdentityParts(key);
+      const deadline = approvalDeadlines.get(key);
       if (deadline !== undefined) clearTimeout(deadline);
-      approvalDeadlines.delete(env.requestId);
+      approvalDeadlines.delete(key);
       const questions = questionsRef.current;
-      questions.pending.delete(env.requestId);
-      questions.projectedInto.delete(env.requestId);
-      questionsDuringRestore.delete(env.requestId);
-      questions.resolved.set(env.requestId, env);
+      questions.pending.delete(key);
+      questions.projectedInto.delete(key);
+      questionsDuringRestore.delete(key);
+      questions.resolved.set(key, env);
       if (questions.resolved.size > 2_048)
         questions.resolved.delete(questions.resolved.keys().next().value!);
       if (
-        env.requestId.startsWith("external-approval-") ||
-        externalApprovalsRef.current.pending.has(env.requestId)
+        requestId.startsWith("external-approval-") ||
+        externalApprovalsRef.current.pending.has(key)
       ) {
-        externalApprovalsRef.current.pending.delete(env.requestId);
-        externalRequestsDuringRestore.delete(env.requestId);
+        externalApprovalsRef.current.pending.delete(key);
+        externalRequestsDuringRestore.delete(key);
         const resolved = externalApprovalsRef.current.resolved;
-        resolved.set(env.requestId, env);
+        resolved.set(key, env);
         if (resolved.size > 2_048) resolved.delete(resolved.keys().next().value!);
         refreshExternalApprovals((version) => version + 1);
       }
-      approvalRequests.delete(env.requestId);
-      pendingApprovalDecisions.delete(env.requestId);
-      pendingApprovalIdsRef.current.delete(env.requestId);
-      coreApprovalIdsRef.current.delete(env.requestId);
-      if (restoringApprovals) resolvedDuringRestore.add(env.requestId);
+      approvalRequests.delete(key);
+      pendingApprovalDecisions.delete(key);
+      pendingApprovalIdsRef.current.delete(key);
+      coreApprovalIdsRef.current.delete(key);
+      if (restoringApprovals) resolvedDuringRestore.add(key);
       // A server-initiated resolve (e.g. a goal-mode AskUserQuestion that timed
       // out with nobody answering) must also retire the inline ask_user card,
       // which lives in the transcript — not just the approval modal queue below.
       // A user-driven answer already marks it via handleAskUserAnswer, so only
       // touch a card that's still unanswered here.
-      const origin = findAskUserOrigin(transcriptsRef.current, env.requestId);
-      const questionBucket = origin?.bucket ?? pendingQuestionBuckets.get(env.requestId);
+      const routed = pendingQuestionBuckets.get(key);
+      const origin = questionOrigin(transcriptsRef.current, sessionId, requestId, routed);
+      const questionBucket = origin?.bucket ?? routed;
       if (questionBucket && origin?.answer === undefined) {
         dispatch({
           type: "ask_user_answered",
           bucket: questionBucket,
-          requestId: env.requestId,
+          requestId,
           answer: env.answer ?? serverResolvedQuestionLabel(origin, env, t),
         });
       }
-      pendingQuestionBuckets.delete(env.requestId);
-      approvalBucketsRef.current.delete(env.requestId);
+      pendingQuestionBuckets.delete(key);
+      approvalBucketsRef.current.delete(key);
       setApprovalQueue((prev) => {
-        const remaining = prev.filter((e) => e.requestId !== env.requestId);
+        const remaining = prev.filter((e) => approvalKey(e) !== key);
         setApproval((cur) => {
-          if (!cur || cur.requestId === env.requestId) return remaining[0] ?? null;
+          if (!cur || approvalKey(cur) === key) return remaining[0] ?? null;
           return cur;
         });
         return remaining;
       });
+    };
+    const handleApprovalResolved = (env: ApprovalResolvedEnvelope): void => {
+      if (!env.requestId) return;
+      const keys = resolutionKeys(env);
+      if (keys === "ambiguous") {
+        // Several sessions wait on this id and the sender did not say which.
+        // Settle none on a guess: the Host's pending list decides.
+        window.codeshell.log("approval.resolved_ambiguous", { requestId: env.requestId });
+        restoreApprovals();
+        return;
+      }
+      for (const key of keys) retireApproval(key, env);
     };
     const offApprovalResolved = window.codeshell.onApprovalResolved(handleApprovalResolved);
     // Subscribe first so a decision made while the read is in flight wins over
@@ -1149,12 +1233,9 @@ export function useHostSubscriptions({
             const external = externalApprovalsRef.current;
             external.pending = new Set(externalRequestsDuringRestore);
             const pendingQuestions = new Set(questionsDuringRestore);
-            const authoritative = new Set([
-              ...liveDuringRestore,
-              ...pending.map((env) => env.requestId),
-            ]);
-            for (const id of [...pendingApprovalIdsRef.current]) {
-              if (!authoritative.has(id)) handleApprovalResolved({ requestId: id });
+            const authoritative = new Set([...liveDuringRestore, ...pending.map(approvalKey)]);
+            for (const key of [...pendingApprovalIdsRef.current]) {
+              if (!authoritative.has(key)) retireApproval(key, approvalIdentityParts(key));
             }
             for (const env of pending) {
               // A Core worker exit invalidates only its own snapshot entries.
@@ -1162,15 +1243,15 @@ export function useHostSubscriptions({
                 handleApproval(env, true);
                 if (
                   env.request.toolName === "__ask_user__" &&
-                  !resolvedDuringRestore.has(env.requestId)
+                  !settledBy(resolvedDuringRestore, env.sessionId, env.requestId)
                 )
-                  pendingQuestions.add(env.requestId);
+                  pendingQuestions.add(approvalKey(env));
               }
             }
-            for (const requestId of questionsRef.current.pending.keys()) {
-              if (!pendingQuestions.has(requestId)) {
-                questionsRef.current.pending.delete(requestId);
-                questionsRef.current.projectedInto.delete(requestId);
+            for (const key of questionsRef.current.pending.keys()) {
+              if (!pendingQuestions.has(key)) {
+                questionsRef.current.pending.delete(key);
+                questionsRef.current.projectedInto.delete(key);
               }
             }
             questionsRef.current.ready = true;
@@ -1286,8 +1367,8 @@ export function useHostSubscriptions({
       if (evt.type === "exited" || evt.type === "gave_up") {
         // A snapshot from the old worker cannot restore actionable requests.
         approvalRestoreActive = false;
-        for (const requestId of [...coreApprovalIdsRef.current])
-          handleApprovalResolved({ requestId });
+        for (const key of [...coreApprovalIdsRef.current])
+          retireApproval(key, approvalIdentityParts(key));
         // Main knows the exact in-flight worker owners. Shared routes also
         // contain independent Main and external runs, which survive this exit.
         // Older bridges lack the list; retain their native cleanup while
@@ -1307,6 +1388,16 @@ export function useHostSubscriptions({
           );
           if (bucket) affected.add(bucket);
         }
+        // A crash may leave a start without a finish. The next submit sets
+        // busy before its own session_started, so hiding the old hint is insufficient.
+        setSummaries((current) => {
+          const next = new Map(current);
+          for (const bucket of affected) {
+            const summary = current.get(bucket);
+            if (summary && sessionIds.includes(summary.sessionId)) next.delete(bucket);
+          }
+          return next.size === current.size ? current : next;
+        });
         for (const bucket of affected) setBusyForKey(bucket, false);
         if (runningBucketRef.current && affected.has(runningBucketRef.current))
           runningBucketRef.current = null;
@@ -1339,9 +1430,9 @@ export function useHostSubscriptions({
       approvalDeadlines.clear();
       // A language change re-registers these listeners. Let the new listener's
       // snapshot recover requests whose permission lookup or approval RPC was still in flight.
-      for (const requestId of pendingApprovalDecisions) {
-        pendingApprovalIdsRef.current.delete(requestId);
-        coreApprovalIdsRef.current.delete(requestId);
+      for (const key of pendingApprovalDecisions) {
+        pendingApprovalIdsRef.current.delete(key);
+        coreApprovalIdsRef.current.delete(key);
       }
       pendingApprovalDecisions.clear();
       offStream();
@@ -1360,61 +1451,18 @@ export function useHostSubscriptions({
     // so listing it here does not re-register these long-lived IPC listeners.
   }, [t, toast]);
 
-  // Transcript hydration can finish after the authoritative pending snapshot.
-  // Recreate pending cards by request identity, and retire cached cards that
-  // another device resolved. Never infer actionable authority from the cache.
-  // Inspect refs after App's transcript effect has committed the latest map.
+  // Recreate and retire question cards, and publish the live questions (see
+  // syncQuestionCards). Inspect refs after App's transcript effect committed.
   useEffect(() => {
-    const questions = questionsRef.current;
-    if (!questions.ready) return;
-    let nextDeadline = Infinity;
-    for (const [requestId, projection] of questions.pending) {
-      if (projection.expiresAt !== undefined) {
-        if (projection.expiresAt <= Date.now()) {
-          questions.pending.delete(requestId);
-          questions.projectedInto.delete(requestId);
-          questions.resolved.set(requestId, { requestId });
-          continue;
-        }
-        nextDeadline = Math.min(nextDeadline, projection.expiresAt);
-      }
-      const map = transcriptsRef.current;
-      if (
-        hasTranscriptRecovery(map, projection.bucket) ||
-        findAskUserOrigin(map, requestId) ||
-        questions.projectedInto.get(requestId) === map
-      )
-        continue;
-      questions.projectedInto.set(requestId, map);
-      dispatch(projection);
-    }
-    for (const [bucket, transcript] of Object.entries(transcriptsRef.current)) {
-      for (const message of transcript.messages) {
-        if (
-          message.kind !== "ask_user" ||
-          message.answer !== undefined ||
-          questions.pending.has(message.requestId) ||
-          retiredQuestionsRef.current.has(message)
-        )
-          continue;
-        const resolution = questions.resolved.get(message.requestId);
-        retiredQuestionsRef.current.add(message);
-        dispatch({
-          type: "ask_user_answered",
-          bucket,
-          requestId: message.requestId,
-          answer:
-            resolution?.answer ??
-            t(
-              resolution &&
-                (resolution.status === "expired" ||
-                  (resolution.status === undefined && resolution.approved !== false))
-                ? "msg.ask.timedOut"
-                : "msg.ask.cancelled",
-            ),
-        });
-      }
-    }
+    const nextDeadline = syncQuestionCards({
+      questions: questionsRef.current,
+      map: transcriptsRef.current,
+      retired: retiredQuestionsRef.current,
+      dispatch,
+      t,
+      published: publishedQuestionsRef,
+      publish: setPendingQuestions,
+    });
     if (Number.isFinite(nextDeadline)) {
       const timer = setTimeout(
         () => refreshExternalApprovals((version) => version + 1),
@@ -1435,4 +1483,5 @@ export function useHostSubscriptions({
     });
     return off;
   }, [toast, t]);
+  return summaries;
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { StreamEvent } from "@cjhyy/code-shell-core";
+import type { StreamEvent, GoalConfig } from "@cjhyy/code-shell-core";
 import type { BackgroundResultDelivery, HistoryAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import {
   UnknownExternalRuntimeDelivery,
@@ -14,7 +14,6 @@ import { dlog } from "./desktop-logger.js";
 import type { ExternalRuntimeAuthority } from "./external-runtime-authority.js";
 import { goalReplyQuestionDigest } from "./external-runtime-goal-attention.js";
 import type { ExternalGoalRun, ExternalRuntimeGoals } from "./external-runtime-goals.js";
-import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-lifecycle.js";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import {
   ExternalAccountingOwnershipError,
@@ -26,7 +25,11 @@ import {
   runningGoalReplyDigest,
   type ExternalRuntimeTurnOutcome,
 } from "./external-runtime-receipt.js";
-import { announcesUserMessage, externalRunTrigger } from "./external-runtime-run-envelope.js";
+import {
+  announcesUserMessage,
+  externalRunTrigger,
+  type SessionRunTrigger,
+} from "./external-runtime-run-envelope.js";
 import type { ExternalRuntimeLifecycleDeps } from "./external-runtime-service-deps.js";
 import { createExternalRuntimeSourceContext } from "./external-runtime-source-context.js";
 import {
@@ -40,6 +43,30 @@ import type { ExternalRuntimeToolPresets } from "./external-runtime-tool-presets
 import { startExternalRuntimeTrace } from "./external-runtime-tracing.js";
 import { persistedExternalRuntimeProfile } from "./external-runtime-profile.js";
 
+export type DesktopExternalRuntimeTurnInput = ExternalRuntimeTurnInput & {
+  /** Logical target returned by ensure; unchanged by compatible process replacements. */
+  submissionTarget?: string;
+  /** Private ingress alias for the existing host-supplied client message ID. */
+  operationId?: string;
+  sessionInputToken?: string;
+  goal?: string | GoalConfig;
+  /** Reserved mobile creation (null) or replacement. Never provider input. */
+  mobileGoalBase?: { goalId: string; revision: number } | null;
+  disableGoal?: boolean;
+  goalReplyKey?: string;
+  /** Authenticated mobile device supplied by Main for parked consent. */
+  goalConsentDeviceId?: string;
+  /** Trusted host projection of materialized attachments; never vendor input. */
+  transcriptContent?: string;
+  /** Host observation label; never forwarded into vendor CLI input. */
+  modelTraceSource?: string;
+  /**
+   * Why it runs (`session_started.trigger`); defaults to "user" unless
+   * `injected`. A "host_message" (Mimi, another Session) needs `displayText`.
+   */
+  trigger?: SessionRunTrigger;
+};
+
 /** Main's staging proof only travels to the first durable user record. */
 export type ExternalRuntimeInputWithHistory = DesktopExternalRuntimeTurnInput & {
   historyAttachments?: HistoryAttachmentInput;
@@ -52,6 +79,7 @@ interface ExternalRuntimeTurnAdmission {
   entry: ExternalRuntimeLiveSession;
   callerWebContentsId?: number;
   expectedGoal?: { goalId: string; revision: number };
+  goalWrite?: ReturnType<ExternalRuntimeGoals["captureWrite"]>;
   hooks?: ExternalRuntimeSubmissionHooks;
   initialBackground?: () => BackgroundResultDelivery | undefined;
   acceptedGeneration: number;
@@ -97,6 +125,7 @@ export async function runTurnExclusive({
   entry,
   callerWebContentsId,
   expectedGoal,
+  goalWrite,
   hooks,
   initialBackground,
   acceptedGeneration,
@@ -200,11 +229,12 @@ export async function runTurnExclusive({
   const expectedGoalMatches = () => {
     if (!expectedGoal) return true;
     const current = goals.read(sessionId);
-    return (
+    const matches =
       !current?.paused &&
       current?.goalId === expectedGoal.goalId &&
-      current?.revision === expectedGoal.revision
-    );
+      current?.revision === expectedGoal.revision;
+    if (!matches && goalWrite) throw Error("Goal changed. Refresh the session.");
+    return matches;
   };
   if (!expectedGoalMatches()) return { ok: true, reason: "completed", streamed: true };
   if (entry.recorder.outputFailed) return entry.recorder.finishIfMissing();
@@ -237,6 +267,7 @@ export async function runTurnExclusive({
   const originalGoal = inputGoal();
   let { inheritedGoal } = originalGoal;
   const { replyKey } = originalGoal;
+  if (goalWrite && originalGoal.openReplyKey) throw Error("Goal changed. Refresh the session.");
   const questionDigest = originalGoal.openReplyKey
     ? goalReplyQuestionDigest(originalGoal.openReplyKey)
     : undefined;
@@ -330,7 +361,7 @@ export async function runTurnExclusive({
   const initialGoalEvents: StreamEvent[] = [];
   const startGoal = (publish: (event: StreamEvent) => void) =>
     withGoalOutput(sessionId, publish, () =>
-      goals.start(sessionId, turnInput.goal, turnInput.disableGoal, resumes),
+      goals.start(sessionId, turnInput.goal, turnInput.disableGoal, resumes, goalWrite),
     );
   // A reply must first be journaled, then close the question, then resume
   // the Goal. Other turns retain their ordinary Goal initialization.
@@ -384,6 +415,7 @@ export async function runTurnExclusive({
     sessionInputToken: _sessionInputToken,
     historyAttachments,
     goal: _goal,
+    mobileGoalBase: _mobileGoalBase,
     disableGoal: _disableGoal,
     goalReplyKey: _goalReplyKey,
     goalConsentDeviceId: _goalConsentDeviceId,

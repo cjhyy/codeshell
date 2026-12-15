@@ -26,6 +26,7 @@ import {
   delegateWorkAvailability,
   delegateWorkTool,
   delegateWorkToolDef,
+  delegateWorkDefinition,
 } from "./delegate-work.js";
 import {
   mobileRemoteAvailability,
@@ -228,7 +229,12 @@ function mimiPreset(
 }
 
 export function createPetModule(): AgentModule {
-  const legacy = buildPetParts();
+  // Only the Desktop stdio worker consumes the new native schema. The
+  // separately reviewed external-manager catalog remains closed until Core
+  // has approved an expanded declaration. Neither flag authorizes a target.
+  const desktop =
+    process.env.CODESHELL_AGENT_STDIO === "1" && process.env.CODE_SHELL_WORKSPACE_ACCESS === "host";
+  const legacy = buildPetParts(undefined, desktop);
   const catalogTools = legacy.catalogTools ?? [];
   return {
     id: legacy.id,
@@ -270,6 +276,7 @@ interface PetParts {
 
 function buildPetParts(
   externalNoticeReader?: (ctx?: ToolContext) => NoticeRuleHostRequester | undefined,
+  withDirectory = false,
 ): PetParts {
   const reporters = new Map<ProtocolObserverHost, PetReportToMimiSink>();
   const attached = new Map<ProtocolObserverHost, Set<string>>();
@@ -425,7 +432,7 @@ function buildPetParts(
       },
       {
         definition: {
-          ...delegateWorkToolDef,
+          ...delegateWorkDefinition(withDirectory),
           source: "builtin",
           permissionDefault: "allow",
           isReadOnly: false,

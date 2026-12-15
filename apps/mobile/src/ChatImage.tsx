@@ -7,11 +7,31 @@ import { chatAttachmentPath } from "./chat-image-source";
 import { usePhoneLanguage } from "./phone-language";
 import { colors, ui } from "./theme";
 
-type Scope = { api: WorkbenchApi; cwd?: string; id: string };
+type Scope = {
+  api: WorkbenchApi;
+  cwd?: string;
+  id: string;
+  roomHost?: string;
+  roomThread?: string;
+};
 const ImageContext = createContext<Scope | undefined>(undefined);
-export function ChatImageScope({ api, cwd, id, children }: Scope & { children: ReactNode }) {
-  const scope = useMemo(() => ({ api, cwd, id }), [api, cwd, id]);
+export function ChatImageScope({
+  api,
+  cwd,
+  id,
+  roomHost,
+  roomThread,
+  children,
+}: Scope & { children: ReactNode }) {
+  const scope = useMemo(
+    () => ({ api, cwd, id, roomHost, roomThread }),
+    [api, cwd, id, roomHost, roomThread],
+  );
   return <ImageContext.Provider value={scope}>{children}</ImageContext.Provider>;
+}
+
+export function useChatScope() {
+  return useContext(ImageContext);
 }
 
 export function useChatWorkbenchApi() {
@@ -37,7 +57,11 @@ export function ChatImage({
 }) {
   const { t } = usePhoneLanguage();
   const scope = useContext(ImageContext);
-  const relative = scope && chatAttachmentPath(path, scope.cwd, scope.id);
+  const relative =
+    scope &&
+    scope.roomThread === undefined &&
+    !markdown &&
+    chatAttachmentPath(path, scope.cwd, scope.id);
   const [requested, setRequested] = useState(false);
   const workspace = scope?.cwd?.replace(/\\/g, "/").replace(/\/$/, "");
   const normalized = path?.replace(/\\/g, "/");
@@ -54,12 +78,21 @@ export function ChatImage({
     /\.(png|jpe?g|gif|webp)$/i.test(markdownPath)
       ? markdownPath
       : undefined;
-  const sourcePath = relative ?? (requested ? projectImage : undefined);
+  const sourcePath = requested ? relative || projectImage : undefined;
   const [attempt, retry] = useState(0);
   const [loaded, setLoaded] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const [reason, setReason] = useState("");
   const [open, setOpen] = useState(false);
   const insets = useSafeAreaInsets();
+  useEffect(
+    () =>
+      scope?.api.onAccessLost(() => {
+        setOpen(false);
+        setLoaded(undefined);
+      }),
+    [scope],
+  );
   const getOriginal = open && !!fullImage;
   const getHostImage = !!sourcePath && (!preview || open);
   useEffect(() => {
@@ -67,6 +100,7 @@ export function ChatImage({
     const controller = new AbortController();
     setLoaded(undefined);
     setFailed(false);
+    setReason("");
     const request = getOriginal
       ? fullImage?.(controller.signal)
       : getHostImage && sourcePath && scope?.cwd
@@ -77,8 +111,11 @@ export function ChatImage({
         (uri) => {
           if (active) setLoaded(uri);
         },
-        () => {
-          if (active) setFailed(true);
+        (error) => {
+          if (active) {
+            setFailed(true);
+            if (getOriginal && error instanceof Error) setReason(error.message);
+          }
         },
       );
     return () => {
@@ -153,7 +190,7 @@ export function ChatImage({
                 onError={() => setFailed(true)}
               />
             ) : viewerUnavailable || (!(scope?.cwd && sourcePath) && !remoteUrl && !fullImage) ? (
-              <Text style={styles.status}>{t("imageUnavailable")}</Text>
+              <Text style={styles.status}>{reason || t("imageUnavailable")}</Text>
             ) : (
               <ActivityIndicator style={{ flex: 1 }} color={colors.chatAccent} />
             )}

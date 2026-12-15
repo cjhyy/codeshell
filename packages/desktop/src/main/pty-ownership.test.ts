@@ -314,6 +314,49 @@ describe("RemoteTerminals (phone protocol)", () => {
   }
   const from = { deviceId: "d1", viewerId: "v1" };
 
+  test("a reconnect replays one PTY, then an explicit end flushes and retires every attached view once", () => {
+    const pty = makePty();
+    _setPtyForTest({ spawn: () => pty });
+    const { terminals, sent, online } = setup(true);
+    const open = { type: "terminal.open" as const, cols: 80, rows: 24 };
+    terminals.handle({ ...open, ...from, projectId: "p1", requestId: "first" });
+    const terminalId = (sent[0].event.terminal as { id: string }).id;
+    pty.emit("before");
+    terminals.releaseViewer(from.viewerId);
+    online.delete(from.viewerId);
+    pty.emit("offline");
+    const next = { ...from, viewerId: "v2" };
+    online.add(next.viewerId);
+    terminals.handle({ ...open, ...next, terminalId, requestId: "resume" });
+    expect(sent[1].event).toMatchObject({ type: "terminal.opened", replay: "beforeoffline" });
+    terminals.handle({ type: "terminal.input", ...from, terminalId, data: "old" });
+    terminals.handle({ type: "terminal.input", ...next, terminalId, data: "new" });
+    const desktop: Array<[string, unknown]> = [];
+    const owner = makeWebContents(2, desktop);
+    const sessionId = "term:shared:live";
+    expect(
+      attachDesktopToRemote(owner, {
+        sessionId,
+        remoteId: terminalId,
+        cwd: realpathSync.native(process.cwd()),
+        cols: 80,
+        rows: 24,
+      }),
+    ).toEqual({ ok: true, live: true });
+    ptyWrite(owner, sessionId, "desk");
+    pty.emit("last");
+    terminals.handle({ type: "terminal.kill", ...next, terminalId });
+    pty.exit(0);
+    ptyWrite(owner, sessionId, "late");
+    expect(pty.writes).toEqual(["new", "desk"]);
+    expect(pty.kills).toBe(1);
+    expect(desktop.filter(([name]) => name === "pty:exit")).toHaveLength(1);
+    expect(sent.slice(2)).toMatchObject([
+      { viewerId: "v2", event: { type: "terminal.data", terminalId, data: "last" } },
+      { viewerId: "v2", event: { type: "terminal.exit", terminalId } },
+    ]);
+  });
+
   test("everything but the list is refused while the Desktop switch is off", () => {
     const { terminals, sent } = setup(false);
     terminals.handle({ type: "terminal.list", ...from });

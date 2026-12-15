@@ -179,6 +179,13 @@ export class PetRuleScheduler {
     this.repairTimer = undefined;
   }
 
+  async stopAndDrain(): Promise<void> {
+    this.stop();
+    // Callers of prepare/reconcile already own and report their failures.
+    await Promise.allSettled([this.preparation, this.reconcileTail]);
+    await this.idle();
+  }
+
   /** Occurrences being carried out right now (tests and shutdown wait on them). */
   async idle(): Promise<void> {
     while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
@@ -256,7 +263,12 @@ export class PetRuleScheduler {
       if (isLegacyJob(job)) return;
       throw new Error("invalid schedule rule wake identity");
     }
+    // Host cron can deliver before the first start. After stop, leave the
+    // occurrence unclaimed until the next start reconciles the durable rules.
+    if (this.lifecycle > 0 && !this.started) return;
+    const lifecycle = this.lifecycle;
     await this.prepare();
+    if (lifecycle !== this.lifecycle) return;
     const handling = this.handleDue(parsed[1]!, Number(parsed[2]), Number(parsed[3]));
     this.track(handling);
     await handling;

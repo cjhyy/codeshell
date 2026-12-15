@@ -4,11 +4,15 @@ import {
   ArrowUpRight,
   Files,
   FileText,
+  ExternalLink,
   LoaderCircle,
   RotateCcw,
   RotateCw,
   X,
 } from "lucide-react";
+import type { TurnReviewCapture } from "../../shared/turn-diff-source";
+import { TurnSnapshotOrigin } from "../diff/TurnSnapshotOrigin";
+import type { TurnReviewPatch } from "./fileChangeAggregator";
 import type { FilesChangedSummaryMessage } from "../types";
 import type { TurnUndoResult } from "../../preload/types";
 import { basename } from "../tool-cards/utils";
@@ -37,6 +41,15 @@ interface Props {
 
 const INITIAL_VISIBLE = 3;
 
+// Never attribute previews or a different checkout to the selected patch.
+function captureFor(entries: TurnReviewPatch[]): TurnReviewCapture | undefined {
+  const capture = entries[0]?.capture;
+  if (!capture) return;
+  const key = JSON.stringify(capture);
+  if (entries.some((entry) => JSON.stringify(entry.capture) !== key)) return;
+  return capture;
+}
+
 function ChangeCounts({ added, removed }: { added: number; removed: number }) {
   if (!added && !removed) return null;
   return (
@@ -52,8 +65,7 @@ function ChangeCounts({ added, removed }: { added: number; removed: number }) {
  * default; expanding shows each file path with its +/- counts.
  *
  * Header actions:
- *   - 审核 (Review) → opens a modal showing the working-tree diff scoped to
- *     this card's files.
+ *   - 审核 (Review) → opens only this turn’s captured patches.
  *   - 撤销 / 重新应用 (Undo / Redo) → turn-level, via core FileHistory snapshots
  *     (NOT git): undo reverts this turn's edits to their pre-turn state (and
  *     deletes files the turn created); redo re-applies them. Only the LATEST
@@ -61,11 +73,16 @@ function ChangeCounts({ added, removed }: { added: number; removed: number }) {
  *     button flips to 重新应用; redo stays available until a new user turn.
  */
 function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const zh = lang === "zh";
   const localActions = useLocalRuntimeActions();
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const [reviewOpen, setReviewOpen] = useState(false);
+  const [modal, setModal] = useState<{
+    files: string[];
+    diff: string;
+    capture?: TurnReviewCapture;
+  }>();
   const [undoing, setUndoing] = useState(false);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [undoStatus, setUndoStatus] = useState<string | null>(null);
@@ -99,14 +116,50 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
   const visible = showAll ? files : files.slice(0, INITIAL_VISIBLE);
   const remaining = files.length - visible.length;
 
-  const sessionDiffText = useMemo(
-    () =>
-      message.sessionDiffs === undefined
-        ? undefined
-        : groupReviewSnapshot(message.sessionDiffs.map((d) => d.diff).join("\n")),
-    [message.sessionDiffs],
-  );
-  const canReview = files.length > 0 && ((localActions && !!cwd) || !!sessionDiffText);
+  // The authoritative association is the card's file identity. An execution
+  // patch can have a relative Git header even when its card path is absolute.
+  const { patches, incomplete, roots, hasPreview, entries, capture } = useMemo(() => {
+    const byPath = new Map<string, string[]>();
+    const roots = new Set<string>();
+    const entries: TurnReviewPatch[] = message.sessionDiffs ?? [];
+    let incomplete = false;
+    let hasPreview = false;
+    for (const entry of entries) {
+      if (entry.capture) {
+        if (!entry.capture.complete) incomplete = true;
+        if (entry.capture.cwd !== cwd) roots.add(entry.capture.cwd);
+      } else {
+        hasPreview = true;
+      }
+      if (!entry.diff.trim()) continue;
+      const chunks = byPath.get(entry.path) ?? [];
+      chunks.push(entry.diff);
+      byPath.set(entry.path, chunks);
+    }
+    return {
+      patches: byPath,
+      incomplete,
+      roots: [...roots],
+      hasPreview,
+      entries,
+      capture: captureFor(entries),
+    };
+  }, [message.sessionDiffs, cwd]);
+  const covered = files.filter((file) => patches.has(file.path)).length;
+  const canReview = covered > 0;
+  const openReview = (path?: string) => {
+    const paths = path === undefined ? files.map((file) => file.path) : [path];
+    const diff = groupReviewSnapshot(paths.flatMap((name) => patches.get(name) ?? []).join("\n"));
+    if (!diff) return;
+    const selected =
+      path === undefined ? capture : captureFor(entries.filter((entry) => entry.path === path));
+    const detail = { files: paths, diff, ...(selected ? { capture: selected } : {}) };
+    if (localActions && cwd) {
+      window.dispatchEvent(new CustomEvent("codeshell:review-files", { detail }));
+    } else {
+      setModal(detail);
+    }
+  };
   // Undo/redo needs the session's FileHistory; only the latest turn is peelable.
   const canUndo = localActions && !!sessionId && files.length > 0 && isLatest;
 
@@ -196,24 +249,7 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
                     variant="secondary"
                     size="sm"
                     className="h-7 gap-1 border-transparent bg-muted px-2.5 text-xs hover:border-border [&_svg]:size-3"
-                    onClick={() => {
-                      // Open the docked review panel focused on this card's files
-                      // (App listens for this). Fall back to the inline modal if
-                      // there's no repo cwd (panel can't run git diff then).
-                      if (localActions && cwd) {
-                        window.dispatchEvent(
-                          new CustomEvent("codeshell:review-files", {
-                            // Carry the turn's own diff SNAPSHOT (sessionDiffText)
-                            // so the panel can show what THIS turn changed even
-                            // after the edits are later committed — git status
-                            // alone would lose them (TODO 2.3a).
-                            detail: { files: files.map((f) => f.path), diff: sessionDiffText },
-                          }),
-                        );
-                      } else {
-                        setReviewOpen(true);
-                      }
-                    }}
+                    onClick={() => openReview()}
                     aria-label={t("msg.files.reviewAria")}
                     title={t("msg.files.reviewTitle")}
                   >
@@ -242,6 +278,22 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
               </div>
             )}
           </div>
+          <p className="px-3 pb-2 text-xs text-muted-foreground">
+            {zh ? "本轮快照" : "Turn snapshot"} · {covered} / {files.length}
+            {(incomplete || covered < files.length) && (zh ? " · 覆盖不完整" : " · Incomplete")}
+            {hasPreview && (zh ? " · 含工具预览" : " · Includes tool previews")}
+            {" · "}
+            {zh
+              ? "仅含已记录的改动，可能遗漏 Shell 或后台任务。"
+              : "Recorded changes only. Shell or background edits may be missing."}
+            <TurnSnapshotOrigin capture={capture} cwd={cwd} />
+            {!capture &&
+              roots.map((root) => (
+                <span key={root} className="block break-all">
+                  {zh ? "快照目录" : "Snapshot folder"} · {root}
+                </span>
+              ))}
+          </p>
           {undoStatus && (
             <div
               role="status"
@@ -257,21 +309,30 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
                   key={f.path}
                   className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 px-3 py-2 text-xs"
                 >
-                  <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
                   {localActions ? (
                     <a
                       href="#"
-                      className="truncate font-mono hover:underline underline-offset-2 focus-visible:outline-ring"
+                      className="rounded text-muted-foreground hover:text-foreground focus-visible:outline-ring"
                       title={f.path}
+                      aria-label={t("panels.diff.openFile") + " · " + f.path}
                       onClick={(e) => openFileTarget(e, { path: f.path, cwd, reference: f.origin })}
                     >
-                      {basename(f.path)}
+                      <ExternalLink size={14} aria-hidden="true" />
                     </a>
                   ) : (
-                    <span className="truncate font-mono" title={f.path}>
-                      {basename(f.path)}
-                    </span>
+                    <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
                   )}
+                  <button
+                    type="button"
+                    data-review-turn-file={f.path}
+                    className="truncate text-left font-mono enabled:hover:underline underline-offset-2 focus-visible:outline-ring disabled:text-muted-foreground"
+                    title={f.path}
+                    disabled={!patches.has(f.path)}
+                    onClick={() => openReview(f.path)}
+                  >
+                    {basename(f.path)}
+                    {!patches.has(f.path) && (zh ? " · 无本轮快照" : " · No turn patch")}
+                  </button>
                   <ChangeCounts added={f.added} removed={f.removed} />
                   {f.origin && (
                     <span
@@ -323,12 +384,13 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
           onConfirm={onUndoConfirmed}
         />
       )}
-      {reviewOpen && canReview && (
+      {modal && (
         <ReviewModal
           cwd={cwd ?? ""}
-          files={files.map((f) => f.path)}
-          diffText={sessionDiffText}
-          onClose={() => setReviewOpen(false)}
+          files={modal.files}
+          diffText={modal.diff}
+          capture={modal.capture}
+          onClose={() => setModal(undefined)}
         />
       )}
     </>
@@ -393,11 +455,13 @@ function ReviewModal({
   cwd,
   files,
   diffText,
+  capture,
   onClose,
 }: {
   cwd: string;
   files: string[];
-  diffText?: string;
+  diffText: string;
+  capture?: TurnReviewCapture;
   onClose: () => void;
 }) {
   const { t } = useT();
@@ -406,10 +470,6 @@ function ReviewModal({
       ? document.activeElement
       : null,
   );
-  // When the card carries session-scoped diffs, render those directly
-  // instead of asking Git for the whole worktree. The scopedFile fallback
-  // keeps older persisted messages working.
-  const scopedFile = files.length === 1 ? files[0]! : undefined;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
@@ -437,12 +497,8 @@ function ReviewModal({
           </Button>
         </div>
         <div className="flex min-h-0 flex-col p-4">
-          <UnifiedDiffViewer
-            cwd={cwd}
-            file={scopedFile}
-            diffText={diffText}
-            scrollClassName="max-h-[70dvh]"
-          />
+          <TurnSnapshotOrigin capture={capture} cwd={cwd} />
+          <UnifiedDiffViewer cwd={cwd} diffText={diffText} scrollClassName="max-h-[70dvh]" />
         </div>
       </DialogContent>
     </Dialog>

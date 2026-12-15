@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionCatalogStore } from "./session-catalog-store";
 import type { SessionSummary } from "../shared/session-catalog";
+import {
+  FIXED_UUID,
+  swapStagedFileAfterWrite,
+  withFixedUuid,
+} from "../../../../tests/helpers/staged-file-faults.js";
 
 // v0.12 readers reject any row carrying these fields; see session-catalog-store.ts.
 const NEW_FIELD_CASES: Array<[string, Partial<SessionSummary>]> = [
@@ -320,5 +325,71 @@ describe("SessionCatalogStore v0.12-readable snapshot", () => {
     const [snapshot, ...extra] = snapshots(directory);
     expect(extra).toEqual([]);
     expect(readFileSync(join(directory, snapshot))).toEqual(original);
+  });
+});
+
+describe("v0.12-readable snapshot staging", () => {
+  const isStaged = (path: string) =>
+    path.includes(`/${SNAPSHOT_PREFIX}`) && path.endsWith(`.${FIXED_UUID}.tmp`);
+
+  test("a snapshot staged file replaced before linking is neither kept nor deleted", async () => {
+    const { directory, file } = fixture();
+    const before = writeOldInstallation(file);
+    const store = new SessionCatalogStore({ file, now: () => 1000 });
+    let stagedName: string | undefined;
+    const outcome = await withFixedUuid(() =>
+      swapStagedFileAfterWrite(
+        (path) => {
+          if (!isStaged(path)) return false;
+          stagedName = path;
+          return true;
+        },
+        "foreign",
+        () =>
+          store.apply({
+            projectKey: "changed",
+            upserts: [{ id: "changed", values: { modelSource: "default" } }],
+          }),
+      ),
+    );
+    expect(outcome.swapped).toBe(true);
+    expect(String(outcome.error)).toMatch(/staged file was replaced/);
+    expect(snapshots(directory).filter((name) => name.endsWith(".json"))).toEqual([]);
+    expect(readFileSync(stagedName!, "utf8")).toBe("foreign");
+    expect(readFileSync(file)).toEqual(before);
+  });
+
+  test("an occupied snapshot temporary name fails without deleting it", async () => {
+    const { directory, file } = fixture();
+    const before = writeOldInstallation(file);
+    const store = new SessionCatalogStore({ file, now: () => 1000 });
+    // Learn the deterministic staged name from a first, swapped-free attempt.
+    let stagedName: string | undefined;
+    const original = fs.openSync;
+    const probe = spyOn(fs, "openSync").mockImplementation(((
+      path: fs.PathLike,
+      ...rest: never[]
+    ) => {
+      if (isStaged(String(path)) && stagedName === undefined) {
+        stagedName = String(path);
+        writeFileSync(stagedName, "foreign");
+      }
+      return original(path, ...rest);
+    }) as typeof fs.openSync);
+    try {
+      await expect(
+        withFixedUuid(() =>
+          store.apply({
+            projectKey: "changed",
+            upserts: [{ id: "changed", values: { modelSource: "default" } }],
+          }),
+        ),
+      ).rejects.toThrow(/EEXIST|exists/);
+    } finally {
+      probe.mockRestore();
+    }
+    expect(readFileSync(stagedName!, "utf8")).toBe("foreign");
+    expect(snapshots(directory).filter((name) => name.endsWith(".json"))).toEqual([]);
+    expect(readFileSync(file)).toEqual(before);
   });
 });

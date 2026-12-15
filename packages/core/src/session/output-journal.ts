@@ -15,6 +15,8 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join } from "node:path";
+import { readDescriptorInto } from "../utils/bounded-file.js";
+import { isDeepStrictEqual } from "node:util";
 import type { StreamEvent, TranscriptEvent } from "../types.js";
 import { lockSyncWithBoundedRetry } from "../utils/lockfile.js";
 import {
@@ -38,7 +40,9 @@ import {
   admitPersistentOutputStorage,
   initializeOutputStorage,
   isOutputStorageBarrier,
+  releaseOutputResources,
   rotateOutputStorage,
+  OutputAppendFiles,
   SegmentedOutputFile,
   shouldSegmentOutput,
   type OutputStoragePin,
@@ -52,7 +56,7 @@ import {
 import { capturePersistentFileIdentity } from "./persistent-file-identity.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
 import { restoreOutputUserMessages } from "./output-history-events.js";
-import { replaceFileAtomically } from "../utils/file-mutex.js";
+import { isStagedFile, replaceFileAtomically } from "../utils/file-mutex.js";
 import { stampOutputDescriptor, stampOutputFileStats } from "./output-journal-file-stamp.js";
 
 const MAX_JOURNAL_BYTES = 128 * 1024 * 1024;
@@ -265,23 +269,28 @@ function openRegular(path: string, flags: number): number {
     flags | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
     0o600,
   );
-  if (!fstatSync(fd).isFile()) {
+  try {
+    if (!fstatSync(fd).isFile())
+      throw new JournalError("unavailable", "Output journal is not a regular file");
+    return fd;
+  } catch (error) {
     closeSync(fd);
-    throw new JournalError("unavailable", "Output journal is not a regular file");
+    throw error;
   }
-  return fd;
 }
-function readBounded(fd: number, size: number): string {
-  if (fstatSync(fd).size > size)
+function readBounded(fd: number, path: string, size: number): string {
+  // Allocate exactly the size we checked. A second stat before allocating
+  // would allow concurrent growth to bypass the metadata budget.
+  const opened = fstatSync(fd, { bigint: true });
+  if (opened.size > BigInt(size))
     throw new JournalError("incomplete", "Session metadata exceeds its bound");
-  const buffer = Buffer.alloc(fstatSync(fd).size);
-  let offset = 0;
-  while (offset < buffer.length) {
-    const n = readSync(fd, buffer, offset, buffer.length - offset, offset);
-    if (!n) break;
-    offset += n;
-  }
-  if (offset !== buffer.length) invalid("Session metadata changed");
+  const length = Number(opened.size);
+  const buffer = Buffer.alloc(length);
+  if (
+    readDescriptorInto(fd, buffer, 0) !== length ||
+    metadataStamp(path) !== stampOutputFileStats(opened)
+  )
+    invalid("Session metadata changed");
   return buffer.toString("utf8");
 }
 function sessionLocation(root: string, sessionId: string) {
@@ -306,7 +315,7 @@ function sessionLocation(root: string, sessionId: string) {
     outputJournalBinding?: OutputJournalBinding;
   };
   try {
-    state = JSON.parse(readBounded(stateFd, 1024 * 1024));
+    state = JSON.parse(readBounded(stateFd, statePath, 1024 * 1024));
   } finally {
     closeSync(stateFd);
   }
@@ -1125,7 +1134,11 @@ function readOutputJournalAttempt(
       finalLocation.stat.dev !== location.stat.dev ||
       finalLocation.stat.ino !== location.stat.ino ||
       finalLocation.state.startedAt !== location.state.startedAt ||
-      finalLocation.state.outputJournalIdentity !== start.hash
+      finalLocation.state.outputJournalIdentity !== start.hash ||
+      !isDeepStrictEqual(
+        finalLocation.state.outputJournalBinding,
+        location.state.outputJournalBinding,
+      )
     )
       invalid("Session was replaced during recovery");
     if (finalLocation.state.outputRecoveryIncomplete)
@@ -1209,9 +1222,13 @@ function readOutputJournalAttempt(
         : {}),
     };
   } finally {
-    refreshedStorage?.close();
-    storage?.close();
-    if (fd !== undefined) closeSync(fd);
+    releaseOutputResources(
+      () => refreshedStorage?.close(),
+      () => storage?.close(),
+      () => {
+        if (fd !== undefined) closeSync(fd);
+      },
+    );
   }
 }
 
@@ -1220,8 +1237,11 @@ export class SessionOutputJournal {
   private readonly location: ReturnType<typeof sessionLocation>;
   private readonly identity: string;
   private position: Position;
-  private readonly fileIdentity: { dev: number; ino: number };
+  private readonly fileIdentity: { dev: bigint; ino: bigint };
   private verifiedStamp: string;
+  /** The last watermark read under the state lock can be ahead of our own position. */
+  private observedHead?: Position;
+  private readonly burst = new OutputAppendFiles();
   /** Last full owner verification and the metadata identity it was proved against. */
   private ownerMemo?: { key: OwnerKey; current: ReturnType<typeof sessionLocation> };
   /** Header proof of the anchor file, valid while its stamp and the owner proof hold. */
@@ -1300,7 +1320,12 @@ export class SessionOutputJournal {
           }
         }
       }
-      if (process.platform !== "win32") fchmodSync(fd, 0o600);
+      if (process.platform !== "win32") {
+        // A redundant chmod can advance ctime and discard the entire verified
+        // prefix on every writer restart. Keep the ownership check for other UIDs.
+        const at = fstatSync(fd);
+        if ((at.mode & 0o7777) !== 0o600 || at.uid !== process.geteuid?.()) fchmodSync(fd, 0o600);
+      }
       const loaded = readHeader(fd, this.location);
       this.identity = loaded.identity;
       this.identityPin = loaded.start.hash;
@@ -1398,7 +1423,7 @@ export class SessionOutputJournal {
             ...this.position,
           });
       }
-      this.fileIdentity = fstatSync(fd);
+      this.fileIdentity = fstatSync(fd, { bigint: true });
       this.verifiedStamp = fileStamp(output);
       // First admission is made only after the existing physical pins and the
       // complete retained hash chain have passed their original checks. A
@@ -1419,10 +1444,16 @@ export class SessionOutputJournal {
         this.verifiedStamp = fileStamp(output);
       }
     } finally {
-      storage?.close();
-      if (fd !== undefined) closeSync(fd);
-      if (base) closeSync(base.fd);
-      release?.();
+      releaseOutputResources(
+        () => storage?.close(),
+        () => {
+          if (fd !== undefined) closeSync(fd);
+        },
+        () => {
+          if (base) closeSync(base.fd);
+        },
+        () => release?.(),
+      );
     }
   }
   private assertOwner(allowUnpinned = false): ReturnType<typeof sessionLocation> {
@@ -1438,11 +1469,6 @@ export class SessionOutputJournal {
     // An unpinned admission proof says nothing about a later pinned watermark.
     if (!allowUnpinned && this.position !== undefined) this.ownerMemo = { key, current };
     return current;
-  }
-  /** Our own watermark write moved the head file; the rest of the proof is unchanged. */
-  private ownerHeadWritten(current: ReturnType<typeof sessionLocation>): void {
-    if (this.ownerMemo?.current === current)
-      this.ownerMemo.key = { ...this.ownerMemo.key, head: headStamp(this.location, current.state) };
   }
   private verifyOwner(allowUnpinned: boolean): ReturnType<typeof sessionLocation> {
     const current = sessionLocation(this.location.root, this.location.state.sessionId!);
@@ -1465,8 +1491,17 @@ export class SessionOutputJournal {
     )
       invalid("Output journal identity pin was removed or replaced");
     if (!allowUnpinned && this.position !== undefined) {
+      if (
+        !isDeepStrictEqual(
+          current.state.outputJournalBinding,
+          this.location.state.outputJournalBinding,
+        )
+      )
+        invalid("Output journal Session binding changed");
       const pin = current.state.outputJournalHead;
-      if (!pin)
+      // The head block can advance. Its admission pin cannot. A state-only
+      // rewrite does not change the payload stamp or force another scan.
+      if (!pin || !isDeepStrictEqual(pin, this.location.state.outputJournalHead))
         throw new JournalError("incomplete", "Published output watermark was removed or replaced");
       const head = readPublishedOutputHead(current.directory, pin);
       const position = cursor(
@@ -1476,9 +1511,11 @@ export class SessionOutputJournal {
       if (
         position.sequence < this.position.sequence ||
         position.offset < this.position.offset ||
-        (position.sequence === this.position.sequence && position.hash !== this.position.hash)
+        (position.sequence === this.position.sequence &&
+          (position.offset !== this.position.offset || position.hash !== this.position.hash))
       )
         throw new JournalError("incomplete", "Published output watermark was removed or replaced");
+      this.observedHead = position;
     }
     return current;
   }
@@ -1496,8 +1533,10 @@ export class SessionOutputJournal {
     const head = { version: 1 as const, identity: this.identity, ...position };
     const pin = current.state.outputJournalHead;
     if (pin?.version === 2 || pin?.version === 3) {
-      updatePublishedOutputHead(current.directory, pin, head);
-      this.ownerHeadWritten(current);
+      const written = updatePublishedOutputHead(current.directory, pin, head);
+      this.observedHead = position;
+      if (this.ownerMemo?.current === current)
+        this.ownerMemo.key = { ...this.ownerMemo.key, head: written };
     } else {
       const next = initializePublishedOutputHead(current.directory, head);
       const patch = {
@@ -1510,18 +1549,26 @@ export class SessionOutputJournal {
     }
   }
   private persistProof(patch: Partial<ReturnType<typeof sessionLocation>["state"]>): void {
+    const proof = ownerKey(this.location, this.location.state);
     const current = this.assertOwner(true);
     this.ownerMemo = undefined;
     this.headerMemo = undefined;
     const temporary = join(this.location.directory, `.output-pin-${randomUUID()}.tmp`);
-    let fd: number | undefined;
+    const fd = openRegular(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
+    let staged: BigIntStats | undefined;
     try {
-      fd = openRegular(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
-      this.write(fd, JSON.stringify({ ...current.state, ...patch }) + "\n", 0);
-      fsyncSync(fd);
-      closeSync(fd);
-      fd = undefined;
-      replaceFileAtomically(temporary, this.location.statePath);
+      try {
+        staged = fstatSync(fd, { bigint: true });
+        this.write(fd, JSON.stringify({ ...current.state, ...patch }) + "\n", 0);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      // A late failure receipt or a replaced Session must survive a pin flush.
+      if (!isDeepStrictEqual(proof, ownerKey(this.location, this.location.state)))
+        invalid("Output owner changed while staging the proof");
+      replaceFileAtomically(temporary, this.location.statePath, staged);
+      staged = undefined;
       if (process.platform !== "win32") {
         const dir = openSync(this.location.directory, constants.O_RDONLY);
         try {
@@ -1531,9 +1578,8 @@ export class SessionOutputJournal {
         }
       }
     } finally {
-      if (fd !== undefined) closeSync(fd);
       try {
-        unlinkSync(temporary);
+        if (staged && isStagedFile(temporary, staged)) unlinkSync(temporary);
       } catch {
         // Preserve the primary pin/flush failure. Any leftover bounded private
         // temporary file remains inside this Session's deletion boundary.
@@ -1595,21 +1641,26 @@ export class SessionOutputJournal {
     let fd: number | undefined;
     let storage: SegmentedOutputFile | undefined;
     let activeFd: number | undefined;
+    let targetPath = this.location.file;
+    let committed = false;
     try {
       const current = this.assertOwner();
-      fd = openRegular(this.location.file, constants.O_RDWR);
-      const stat = fstatSync(fd);
+      fd = this.burst.borrow(targetPath, true) ?? openRegular(targetPath, constants.O_RDWR);
+      const stat = fstatSync(fd, { bigint: true });
       if (
         stat.dev !== this.fileIdentity.dev ||
         stat.ino !== this.fileIdentity.ino ||
         (!current.state.outputJournalStorage && stat.size < this.position.offset)
       )
         invalid("Output journal changed under its owner");
-      const anchorStamp = fileStamp(fd);
-      const loaded =
+      // One descriptor observation supplies identity, length and stamp when
+      // no header I/O or segment admission intervenes.
+      const anchorStamp = stampOutputFileStats(stat);
+      const cached =
         this.headerMemo?.stamp === anchorStamp && this.ownerMemo?.current === current
           ? this.headerMemo.loaded
-          : readHeader(fd, current);
+          : undefined;
+      const loaded = cached ?? readHeader(fd, current);
       if (current.state.outputJournalStorage)
         storage = new SegmentedOutputFile(
           fd,
@@ -1618,11 +1669,19 @@ export class SessionOutputJournal {
           loaded.start.offset,
           current.state.outputJournalStorage,
           loaded.identity,
+          this.burst,
         );
       const output = storage ?? fd;
-      const size = outputSize(output);
-      const stamp = fileStamp(output);
-      if (stamp !== this.verifiedStamp || size !== this.position.offset) {
+      const size = cached && !storage ? Number(stat.size) : outputSize(output);
+      // Record the exact stamps used to verify the prefix, before rotation
+      // can replace the view, seal its last segment and move the floor.
+      let prior = storage ? new Map<string, string>() : undefined;
+      const stamp = storage ? storage.stamp(prior) : cached ? anchorStamp : fileStamp(fd);
+      if (
+        stamp !== this.verifiedStamp ||
+        size !== this.position.offset ||
+        this.observedHead?.sequence !== this.position.sequence
+      ) {
         // A local tool may have changed committed bytes without changing inode
         // or length. Ordinary owned appends carry their own completed stamp
         // forward, so only an unexpected stamp change requires a prefix scan.
@@ -1674,6 +1733,17 @@ export class SessionOutputJournal {
           headPin,
           (pin) => this.persistProof({ outputJournalStorage: pin }),
         );
+        // The first format barrier changes the anchor stamp itself. Re-prove
+        // its bounded historical prefix once before trusting that new stamp.
+        const migrated = fileStamp(fd);
+        const header = readHeader(fd, current);
+        if (
+          header.identity !== this.identity ||
+          header.start.hash !== this.identityPin ||
+          !isDeepStrictEqual(scan(fd, header.start, this.position.offset), this.position)
+        )
+          invalid("Output prefix changed during migration");
+        prior = new Map([[current.file, migrated]]);
         storage = new SegmentedOutputFile(
           fd,
           current.directory,
@@ -1681,6 +1751,7 @@ export class SessionOutputJournal {
           loaded.start.offset,
           pin,
           this.identity,
+          this.burst,
         );
       } else if (
         storage &&
@@ -1703,20 +1774,42 @@ export class SessionOutputJournal {
           loaded.start.offset,
           pin,
           this.identity,
+          this.burst,
         );
       }
       let target = fd,
         offset = this.position.offset;
       if (storage) {
+        targetPath = join(current.directory, storage.manifest.segments.at(-1)!.name);
         const active = storage.active();
         activeFd = target = active.fd;
         offset -= active.start.offset;
       }
       this.write(target, linesToWrite.join(""), offset);
+      // Only the bytes and names we wrote can extend the verified prefix. A
+      // later stamp might instead belong to a replacement or a damaged prefix.
+      const written = fileStamp(storage ?? fd);
+      if (storage && prior) storage.assertRetained(prior);
+      const checkPayload = () => {
+        if (storage) storage.assertNamed();
+        if ((storage ? storage.stamp() : metadataStamp(targetPath)) !== written)
+          invalid("Output payload changed during publication");
+      };
       // Every published cursor covers fsync-completed records; terminal events
       // receive the same guarantee, rather than relying on eventual close.
       fsyncSync(target);
-      this.persistHead(next, undefined, this.assertOwner());
+      const owner = this.assertOwner();
+      if (
+        this.observedHead?.sequence !== this.position.sequence ||
+        !isDeepStrictEqual(storage?.pin, owner.state.outputJournalStorage)
+      )
+        invalid("Output publication changed during append");
+      checkPayload();
+      this.persistHead(next, undefined, owner);
+      checkPayload();
+      // The head flush can race a replacement, a repair or a failure receipt.
+      // Do not return a cursor or extend either cache under a different proof.
+      if (this.assertOwner() !== owner) invalid("Output owner changed during publication");
       for (const event of events)
         if (
           event.type === "session_user_message" &&
@@ -1739,15 +1832,27 @@ export class SessionOutputJournal {
       // under this lock just before our write.
       const previous = this.position;
       this.position = next;
-      this.verifiedStamp = fileStamp(storage ?? fd);
-      if (this.ownerMemo?.current === current) this.headerMemo = { stamp: fileStamp(fd), loaded };
+      this.verifiedStamp = written;
+      if (this.ownerMemo?.current === current)
+        this.headerMemo = { stamp: storage ? fileStamp(fd) : written, loaded };
       extendVerifiedFile(this.location.file, stamp, previous, next, this.verifiedStamp, reshaped);
+      this.burst.retain(targetPath, target);
+      committed = true;
       return cursors;
     } finally {
-      if (activeFd !== undefined) closeSync(activeFd);
-      storage?.close();
-      if (fd !== undefined) closeSync(fd);
-      release();
+      releaseOutputResources(
+        () => {
+          if (activeFd !== undefined) this.burst.release(targetPath, activeFd);
+        },
+        () => storage?.close(),
+        () => {
+          if (fd !== undefined) this.burst.release(this.location.file, fd);
+        },
+        () => {
+          if (!committed) this.burst.clear();
+        },
+        release,
+      );
     }
   }
 }

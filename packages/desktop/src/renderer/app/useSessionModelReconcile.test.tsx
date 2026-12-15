@@ -4,6 +4,7 @@ import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import {
   markDesktopModelChoiceSent,
   noteDesktopModelChoice,
+  panelBindingModelKey,
   SESSION_MODEL_RESELECT,
   reconcileModelOverride,
   useSessionModelReconcile,
@@ -83,6 +84,20 @@ describe("reconcileModelOverride", () => {
         new Map([["p::s", "conn-b"]]),
       ),
     ).toEqual({ "p::s": "codex/x" });
+  });
+});
+
+describe("panelBindingModelKey", () => {
+  test("a Session awaiting reselection binds Panel Apps without a model", () => {
+    // Main accepts an absent model or a non-empty key; the marker is neither.
+    expect(panelBindingModelKey(SESSION_MODEL_RESELECT, "default-model")).toBeNull();
+    expect(panelBindingModelKey(SESSION_MODEL_RESELECT, null)).toBeNull();
+  });
+
+  test("a recorded Session model wins, and an unopened Session uses the default", () => {
+    expect(panelBindingModelKey("codex/gpt", "default-model")).toBe("codex/gpt");
+    expect(panelBindingModelKey(undefined, "default-model")).toBe("default-model");
+    expect(panelBindingModelKey(undefined, null)).toBeNull();
   });
 });
 

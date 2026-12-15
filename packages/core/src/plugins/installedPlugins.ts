@@ -4,15 +4,8 @@
  * fields on each install entry.
  */
 
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-} from "node:fs";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type {
@@ -182,7 +175,9 @@ function nativeSurfaceOf(value: unknown): StoredNativePluginSurface | undefined 
       !items.every(
         (item) =>
           boundedString(item, 64) !== undefined ||
-          (list === "hostCapabilities" && typeof item === "string" && isNativePanelCapability(item)),
+          (list === "hostCapabilities" &&
+            typeof item === "string" &&
+            isNativePanelCapability(item)),
       )
     )
       return undefined;
@@ -231,27 +226,12 @@ function registryOf(value: unknown): InstalledPluginsV2 | undefined {
 
 export function readInstalledPlugins(): InstalledPluginsV2 {
   const path = installedPluginsPath();
-  let descriptor: number | undefined;
   try {
-    const metadata = lstatSync(path);
-    if (
-      metadata.isSymbolicLink() ||
-      !metadata.isFile() ||
-      metadata.size > MAX_INSTALLED_PLUGINS_FILE_BYTES
-    ) {
-      return { version: 2, plugins: {} };
-    }
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_INSTALLED_PLUGINS_FILE_BYTES) {
-      return { version: 2, plugins: {} };
-    }
-    const parsed = registryOf(JSON.parse(readFileSync(descriptor, "utf-8")));
+    const bytes = readBoundedRegularFile(path, MAX_INSTALLED_PLUGINS_FILE_BYTES);
+    const parsed = registryOf(JSON.parse(bytes.toString("utf8")));
     if (parsed) return parsed;
   } catch {
     // Corrupt — treat as empty so the user can re-install.
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
   return { version: 2, plugins: {} };
 }

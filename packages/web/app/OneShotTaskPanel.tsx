@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./auth.js";
 
 const endpoint = "/api/v1/one-shot-tasks";
@@ -17,12 +17,32 @@ const stateLabel: Record<State, string> = {
   cancelled: "已取消",
 };
 
+interface TaskStep {
+  tool: string;
+  outcome: "completed" | "error";
+}
+
+/** The runner's result line. Anything else is shown verbatim as a legacy text journal. */
 function taskOutput(journal: string | undefined) {
   try {
     const value = JSON.parse(journal ?? "");
     if (value?.type !== "result" || typeof value.text !== "string") return undefined;
+    // Steps are plain data: only bounded tool names with a known outcome, in runner order.
+    const steps: TaskStep[] = Array.isArray(value.journal)
+      ? value.journal
+          .filter(
+            (step: unknown): step is TaskStep =>
+              typeof (step as TaskStep)?.tool === "string" &&
+              (step as TaskStep).tool.length > 0 &&
+              (step as TaskStep).tool.length <= 128 &&
+              ((step as TaskStep).outcome === "completed" ||
+                (step as TaskStep).outcome === "error"),
+          )
+          .slice(0, 100)
+      : [];
     return {
       text: value.text,
+      steps,
       branch: typeof value.branch?.branch === "string" ? value.branch.branch : undefined,
       attachment:
         value.attachment?.name === "output.txt" && typeof value.attachment?.text === "string"
@@ -52,6 +72,8 @@ export function OneShotTaskPanel() {
   const [error, setError] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
   const [selected, setSelected] = useState<Task>();
+  // Only the latest "view" request may fill the result; switching or closing retires older replies.
+  const viewRequest = useRef(0);
   // Reuse the same ID if the POST reached the controller but its reply was lost.
   const [draft, setDraft] = useState<{ id: string; body: string }>();
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -90,7 +112,14 @@ export function OneShotTaskPanel() {
     <details
       className="project-card"
       open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+      onToggle={(event) => {
+        const next = event.currentTarget.open;
+        if (!next) {
+          viewRequest.current++;
+          setSelected(undefined);
+        }
+        setOpen(next);
+      }}
     >
       <summary>一次性沙箱任务</summary>
       {open && (
@@ -172,12 +201,14 @@ export function OneShotTaskPanel() {
                   <button
                     className="library-button"
                     disabled={busy}
-                    onClick={() =>
+                    onClick={() => {
+                      const request = ++viewRequest.current;
+                      setSelected(undefined);
                       void update(async () => {
                         const result = await api<{ task: Task }>(endpoint + "/" + task.id);
-                        setSelected(result.task);
-                      })
-                    }
+                        if (request === viewRequest.current) setSelected(result.task);
+                      });
+                    }}
                   >
                     查看任务日志
                   </button>
@@ -185,26 +216,36 @@ export function OneShotTaskPanel() {
               </li>
             ))}
           </ul>
-          {selected && (
-            <>
-              {output?.branch && (
-                <p>
-                  分支 <code>{output.branch}</code>
-                </p>
-              )}
-              {output?.attachment !== undefined && (
-                <button
-                  className="library-button"
-                  onClick={() => downloadAttachment(output.attachment!)}
-                >
-                  下载附件
-                </button>
-              )}
-              <pre aria-label="任务日志">
-                {output?.text || selected.journal || "没有可用的任务日志"}
-              </pre>
-            </>
-          )}
+          {selected &&
+            (output ? (
+              <>
+                {output.branch && (
+                  <p>
+                    分支 <code>{output.branch}</code>
+                  </p>
+                )}
+                {output.steps.length > 0 && (
+                  <ol aria-label="操作记录">
+                    {output.steps.map((step, index) => (
+                      <li key={index}>
+                        {step.tool} · {step.outcome === "error" ? "失败" : "完成"}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {output.attachment !== undefined && (
+                  <button
+                    className="library-button"
+                    onClick={() => downloadAttachment(output.attachment!)}
+                  >
+                    下载附件
+                  </button>
+                )}
+                <pre aria-label="任务正文">{output.text || "没有正文"}</pre>
+              </>
+            ) : (
+              <pre aria-label="任务日志">{selected.journal || "没有可用的任务日志"}</pre>
+            ))}
         </>
       )}
     </details>

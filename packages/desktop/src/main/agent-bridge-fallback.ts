@@ -283,8 +283,22 @@ export function buildNoChildFallbackReply(
     case "agent/goalClear": {
       const sid = parsed.params?.sessionId;
       if (typeof sid !== "string" || !sid) return null;
+      const { expectedGoalId, expectedRevision } = parsed.params ?? {};
+      const conditional = expectedGoalId !== undefined || expectedRevision !== undefined;
+      if (
+        conditional &&
+        (typeof expectedGoalId !== "string" ||
+          !expectedGoalId ||
+          typeof expectedRevision !== "number" ||
+          !Number.isInteger(expectedRevision) ||
+          expectedRevision < 1)
+      )
+        return respond({ ok: true, cleared: false });
       if (cannotClaim()) return revoked();
-      const cleared = sessions.clearActiveGoal(sid);
+      const cleared = sessions.clearActiveGoal(
+        sid,
+        conditional ? { goalId: expectedGoalId, revision: expectedRevision } : undefined,
+      );
       return respond({ ok: true, cleared });
     }
     default:

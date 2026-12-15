@@ -46,6 +46,9 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
   const nativeSteers: string[] = [];
   const cancels: Array<{ sessionId?: string; options?: { keepGoal?: boolean } }> = [];
   const noop = () => {};
+  const actions: unknown[] = [];
+  const toasts: unknown[] = [];
+  const busyChanges: Array<[string, boolean]> = [];
   Object.assign(window, {
     codeshell: {
       log: noop,
@@ -74,7 +77,12 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
   };
   saveSessionIndex(null, index);
   const params: Parameters<typeof useRunController>[0] = {
-    shell: { t: ((key: string) => key) as any, lang: "en", toast: noop, setView: noop },
+    shell: {
+      t: ((key: string) => key) as any,
+      lang: "en",
+      toast: (value) => toasts.push(value),
+      setView: noop,
+    },
     session: {
       activeProjectId: null,
       activeSessionId: "A",
@@ -100,7 +108,7 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       externalHandoffPending: false,
     },
     runtime: {
-      setBusyForKey: noop,
+      setBusyForKey: (key, busy) => busyChanges.push([key, busy]),
       runningBucketRef: { current: A },
       engineToBucketRef: { current: new Map() },
       noRepoCwdRef: { current: "/tmp" },
@@ -113,7 +121,10 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       busy: true,
       busyKeys: new Set([A]),
       relayingBuckets: new Set(),
-      setRelayingBuckets: noop,
+      setRelayingBuckets: (update) => {
+        params.runtime.relayingBuckets =
+          typeof update === "function" ? update(params.runtime.relayingBuckets) : update;
+      },
       steeredIdsRef: { current: new Set() },
       injectedSteerIdsRef: { current: new Set() },
       downgradeRunQueueRef: { current: Promise.resolve() } as any,
@@ -123,7 +134,7 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
       setCompactingBuckets: noop,
     },
     transcript: {
-      dispatch: noop,
+      dispatch: (action) => actions.push(action),
       state: { ...INITIAL_STATE, activeGoal: goal },
       transcriptsRef: { current: {} },
     },
@@ -140,7 +151,7 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
   await act(async () => {
     await flushMicrotasks();
   });
-  return { hook, params, yields, cancels, nativeSteers };
+  return { hook, params, yields, cancels, nativeSteers, actions, toasts, busyChanges };
 }
 
 test("a follow-up behind a running external Goal stays queued and never steers the native engine", async () => {
@@ -419,5 +430,179 @@ test.each([
       expect(current.waitingForUser).toBe(outcome === "new-question" ? "新的问题" : undefined);
       if (outcome === "changed-goal") expect(current.revision).toBe(2);
     }
+  },
+);
+
+test.each(["rejected", "rpc-error", "not-stopped", "invalid"] as const)(
+  "Stop keeps the launch live when cancellation is unconfirmed (%s)",
+  async (failure) => {
+    const { hook, params, actions, busyChanges, toasts } = await mountBusyExternal(
+      runningGoal,
+      false,
+    );
+    const startedAt = Date.now() - 4000;
+    params.runtime.busySinceRef.current.set(A, startedAt);
+    const cancel = Promise.withResolvers<Awaited<ReturnType<typeof window.codeshell.cancel>>>();
+    let calls = 0;
+    window.codeshell.cancel = () => {
+      calls++;
+      return cancel.promise;
+    };
+    await act(async () => {
+      hook.result.current.stop();
+      hook.result.current.stop();
+      await flushMicrotasks();
+      const rpc = { jsonrpc: "2.0", id: "stop" } as const;
+      if (failure === "rejected") cancel.reject(new Error("revoked"));
+      else if (failure === "rpc-error")
+        cancel.resolve({ ...rpc, error: { code: -32001, message: "worker offline" } });
+      else if (failure === "not-stopped")
+        cancel.resolve({ ...rpc, result: { ok: true, stopped: false } });
+      else cancel.resolve({ ...rpc, result: {} });
+      await flushMicrotasks();
+    });
+    expect(calls).toBe(1);
+    expect(busyChanges).toEqual([]);
+    expect(actions).toEqual([]);
+    expect(params.runtime.runningBucketRef.current).toBe(A);
+    expect(params.runtime.busySinceRef.current.get(A)).toBe(startedAt);
+    expect(toasts).toMatchObject([{ variant: "error" }]);
+    window.codeshell.cancel = async () => ({ jsonrpc: "2.0", id: "retry", result: { ok: true } });
+    await act(async () => {
+      hook.result.current.stop();
+      await flushMicrotasks();
+    });
+    expect(busyChanges).toEqual([[A, false]]);
+    expect(actions).toMatchObject([{ type: "turn_end", reason: "stopped", bucket: A }]);
+  },
+);
+
+test("Stop waits for the external Host and only settles the clicked Session after switching", async () => {
+  const { hook, params, actions, busyChanges } = await mountBusyExternal(runningGoal, false);
+  const cancel = Promise.withResolvers<undefined>();
+  const targets: Array<string | undefined> = [];
+  window.codeshell.cancel = (id) => {
+    targets.push(id);
+    return cancel.promise;
+  };
+  params.session.sessionIndices[NO_REPO_KEY]!.sessions[0]!.engineSessionId = "provider-thread";
+  await act(async () => {
+    hook.result.current.stop();
+    params.session.activeBucket = B;
+    params.session.activeSessionId = "B";
+    params.runtime.runningBucketRef.current = B;
+    await hook.rerender();
+  });
+  expect(actions).toEqual([]);
+  expect(busyChanges).toEqual([]);
+  expect(targets).toEqual(["A"]);
+  await act(async () => {
+    cancel.resolve(undefined);
+    await flushMicrotasks();
+  });
+  expect(busyChanges).toEqual([[A, false]]);
+  expect(params.runtime.runningBucketRef.current).toBe(B);
+  expect(actions).toMatchObject([{ type: "turn_end", reason: "stopped", bucket: A }]);
+});
+
+test.each(["external", "native", "already-stopping"])(
+  "failed interrupt-and-send retains the queued draft without steering (%s)",
+  async (mode) => {
+    const { hook, params, actions, busyChanges, toasts, yields, nativeSteers } =
+      await mountBusyExternal(runningGoal, false);
+    if (mode === "native") params.preferences.modelOverrides = {};
+    window.codeshell.cancel = async () => {
+      throw new Error("unavailable");
+    };
+    await act(async () => {
+      if (mode === "already-stopping") hook.result.current.stop();
+      hook.result.current.forceSend("keep this draft");
+      await flushMicrotasks();
+      await hook.rerender();
+    });
+    expect(busyChanges).toEqual([]);
+    expect(actions).toEqual([]);
+    expect(params.runtime.queuedInputs[A]?.map((item) => item.text)).toEqual(["keep this draft"]);
+    expect(params.runtime.relayingBuckets.has(A)).toBe(false);
+    expect(toasts).toHaveLength(1);
+    expect(yields).toEqual([]);
+    expect(nativeSteers).toEqual([]);
+    params.runtime.queuedInputs = {};
+    await hook.rerender();
+    params.runtime.queuedInputs = { [A]: [{ id: "fresh", clientMessageId: "new", text: "new" }] };
+    await hook.rerender();
+    expect(mode === "native" ? nativeSteers : yields).toEqual(["A"]);
+  },
+);
+
+test.each(["native", "external", "native-complete"] as const)(
+  "a live %s turn keeps its submitted identity across a model and tab change",
+  async (runtime) => {
+    const { hook, params, cancels, yields } = await mountBusyExternal(null, false);
+    const native = runtime !== "external";
+    const external = "codex/gpt-test";
+    params.runtime.setBusyForKey = (bucket, active) => {
+      const starts = params.runtime.busySinceRef.current;
+      if (active) starts.set(bucket, 123);
+      else starts.delete(bucket);
+    };
+    const sessions = params.session.sessionIndices[NO_REPO_KEY]!.sessions;
+    sessions[0]!.engineSessionId = native ? "engine-A" : "provider-thread";
+    sessions[1]!.engineSessionId = "engine-B";
+    params.preferences.modelOverrides = native ? {} : { [A]: external };
+    params.runtime.busy = false;
+    params.runtime.busyKeys = new Set();
+    const submitted: string[] = [];
+    const turn = Promise.withResolvers<void>();
+    window.codeshell.run = (async (_text, options) => {
+      submitted.push(options!.sessionId!);
+      await turn.promise;
+      return {};
+    }) as typeof window.codeshell.run;
+    window.codeshell.externalRuntime!.start = async () => ({ ok: true }) as never;
+    window.codeshell.externalRuntime!.send = async (request) => {
+      submitted.push(request.sessionId);
+      await turn.promise;
+      return { ok: true } as never;
+    };
+    await hook.rerender();
+    let sending!: Promise<void>;
+    await act(async () => {
+      sending = hook.result.current.send("first");
+      await flushMicrotasks();
+    });
+    const owner = native ? "engine-A" : "A";
+    expect(submitted).toEqual([owner]);
+
+    params.preferences.modelOverrides = native ? { [A]: external } : {};
+    params.session.activeBucket = B;
+    params.session.activeSessionId = "B";
+    params.runtime.runningBucketRef.current = B;
+    params.runtime.busyKeys = new Set([A, B]);
+    params.runtime.busy = true;
+    params.runtime.queuedInputs = { [A]: [{ id: "q", clientMessageId: "q", text: "later" }] };
+    await hook.rerender();
+    expect(hook.result.current.resolveEngineSessionIdForBucket(B)).toBe("engine-B");
+    expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe(owner);
+    expect(yields).toEqual(native ? [] : ["A"]);
+    if (runtime === "native-complete") {
+      params.runtime.engineToBucketRef.current.set(owner, B);
+      expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBeUndefined();
+      params.runtime.engineToBucketRef.current.set(owner, A);
+      // Host turn_complete can clear busy before the original send promise settles.
+      params.runtime.setBusyForKey(A, false);
+      expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe("A");
+    } else {
+      await act(async () => {
+        hook.result.current.stop(A);
+        await flushMicrotasks();
+      });
+      expect(cancels.map((call) => call.sessionId)).toEqual([owner]);
+    }
+    await act(async () => {
+      turn.resolve();
+      await sending;
+    });
+    if (native) expect(hook.result.current.resolveEngineSessionIdForBucket(A)).toBe("A");
   },
 );

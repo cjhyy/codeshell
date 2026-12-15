@@ -8,6 +8,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Published `cloud.chat` parameters; the website opens account chat only when they are offered.
+const chatParams = {
+  streaming: true,
+  stop: true,
+  attachments: {
+    maxFiles: 4,
+    maxBytes: 512 * 1024,
+    maxTextBytes: 48 * 1024,
+    textTypes: ["text/plain", "text/markdown"],
+    imageTypes: ["image/png", "image/jpeg"],
+    imageProviders: ["openai", "openrouter"],
+  },
+};
+
 assert.equal(process.env.NODE_ENV, "test", "Use the isolated smoke runner");
 assert.equal(process.env.CODE_SHELL_TEST_HOME, path.join(process.env.HOME, ".code-shell"));
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -18,6 +32,8 @@ const output = await mkdtemp(path.join(tmpdir(), "codeshell-website-onboarding-"
 const bundle = await build({
   stdin: {
     contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';
+      // As main.tsx: apply the stored appearance before the first render.
+      import {initThemePreference} from './theme.js';initThemePreference();
       import {ProtocolClient} from './protocol.js';
       // Whether this Web build reads authoritative run-status snapshots from the Hub.
       window.hubRunStatusClient=typeof ProtocolClient.prototype.sessionRunStatus==='function';
@@ -82,6 +98,7 @@ const account = {
 };
 const features = {
   "cloud.projects": { version: 1, enabled: true, params: { cloudOrigin: origin } },
+  "cloud.chat": { version: 1, enabled: true, params: chatParams },
 };
 const errors = [],
   blocked = [],
@@ -113,6 +130,8 @@ async function mount(width, theme) {
     dialogsById: new Map(),
     tasksById: new Map(),
     chatModel: null,
+    chatProvider: null,
+    chatPosts: [],
     configuration: {
       workspace: { path: "/owned", settingsScope: "local", skillDirectories: [] },
       defaults: {},
@@ -213,17 +232,18 @@ async function mount(width, theme) {
       assert.equal(request.method(), "PUT");
       const body = request.postDataJSON();
       assert.equal(body.model, "fixture-model");
-      assert.equal(body.provider, "deepseek");
+      assert.ok(["deepseek", "openai"].includes(body.provider));
       assert.equal(body.key, "sk-isolated-browser-fixture");
       state.chatModel = body.model;
-      return json({ model: state.chatModel, provider: "deepseek" });
+      state.chatProvider = body.provider;
+      return json({ model: state.chatModel, provider: state.chatProvider });
     }
     const isTask = pathname.startsWith("/api/v1/account/web/chat/tasks");
     const threads = isTask ? state.tasksById : state.dialogsById;
     if (pathname === "/api/v1/account/web/chat" || pathname === "/api/v1/account/web/chat/tasks")
       return json({
         model: state.chatModel,
-        provider: state.chatModel ? "deepseek" : null,
+        provider: state.chatModel ? state.chatProvider : null,
         tasksAvailable: true,
         dialogs: [...threads].map(([id, turns]) => ({
           id,
@@ -240,13 +260,24 @@ async function mount(width, theme) {
         const body = request.postDataJSON();
         assert.equal(state.chatModel, "fixture-model");
         assert.equal(body.key, undefined);
+        state.chatPosts.push({ provider: state.chatProvider, body });
         const turns = threads.get(id) ?? [];
+        const attachments = body.attachments?.map(({ name, mime, content }) => ({
+          name,
+          mime,
+          size: Buffer.from(content, "base64").length,
+        }));
         turns.push({
           id: body.turnId,
           seq: turns.length + 1,
           prompt: body.text,
-          reply: isTask ? "计算结果为 42。" : "这是一条普通云端回复。",
+          reply: isTask
+            ? "计算结果为 42。"
+            : attachments
+              ? "已查看图片。"
+              : "这是一条普通云端回复。",
           ...(isTask ? { sandboxUsed: true } : {}),
+          ...(attachments ? { attachments } : {}),
         });
         threads.set(id, turns);
         return json({ turns });
@@ -332,6 +363,123 @@ async function mount(width, theme) {
   });
   return { page, calls, state };
 }
+/** Actual rendered homepage colours: page background, text, controls and the example area. */
+async function homeTheme(page) {
+  await page.evaluate(() =>
+    Promise.all(globalThis.document.getAnimations().map((animation) => animation.finished)),
+  );
+  return page.evaluate(() => {
+    const doc = globalThis.document;
+    const canvas = doc.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const rgba = (value) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = "#000";
+      ctx.fillStyle = value;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+      return { r, g, b, a: a / 255 };
+    };
+    const luminance = ({ r, g, b }) => {
+      const channel = (v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    };
+    const backdrop = (node) => {
+      for (let current = node; current; current = current.parentElement) {
+        const color = rgba(globalThis.getComputedStyle(current).backgroundColor);
+        if (color.a > 0.95) return color;
+      }
+      return rgba(globalThis.getComputedStyle(doc.documentElement).backgroundColor);
+    };
+    const contrast = (node) => {
+      const fg = luminance(rgba(globalThis.getComputedStyle(node).color));
+      const bg = luminance(backdrop(node));
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    };
+    const visible = (selector) =>
+      [...doc.querySelectorAll(selector)].filter((node) => node.getClientRects().length > 0);
+    const sample = {
+      title: visible("#public-title"),
+      lead: visible(".public-lead"),
+      eyebrow: visible(".public-eyebrow"),
+      muted: visible(".public-surfaces p, .public-footer p"),
+      buttons: visible(".public-actions a, .public-nav-action"),
+      themeToggle: visible(".theme-toggle button"),
+      demo: visible(".public-demo-question, .public-demo-workspace-name"),
+    };
+    const site = doc.querySelector(".public-site");
+    return {
+      attribute: doc.documentElement.dataset.theme ?? null,
+      pageLuminance: luminance(backdrop(site)),
+      overflow: doc.documentElement.scrollWidth - globalThis.innerWidth,
+      pressed: visible('.theme-toggle button[aria-pressed="true"]').map((node) =>
+        node.getAttribute("aria-label"),
+      ),
+      minimum: Object.fromEntries(
+        Object.entries(sample).map(([name, nodes]) => [
+          name,
+          nodes.length ? Math.min(...nodes.map(contrast)) : null,
+        ]),
+      ),
+    };
+  });
+}
+async function assertHomeTheme(page, expected, label) {
+  const report = await homeTheme(page);
+  const dark = report.pageLuminance < 0.1;
+  assert.equal(dark ? "dark" : "light", expected, `${label}: rendered page background`);
+  assert.ok(report.overflow <= 0, `${label}: horizontal overflow ${report.overflow}`);
+  for (const [name, ratio] of Object.entries(report.minimum)) {
+    assert.ok(ratio !== null, `${label}: ${name} is visible`);
+    // Text needs 4.5:1; buttons and the theme switch icons need at least 3:1.
+    const floor = name === "buttons" || name === "themeToggle" ? 3 : 4.5;
+    assert.ok(ratio >= floor, `${label}: ${name} contrast ${ratio.toFixed(2)} < ${floor}`);
+  }
+  return report;
+}
+const themeReports = [];
+async function checkHomeAppearance(page, width, system, prefix) {
+  const opposite = system === "dark" ? "light" : "dark";
+  const names = { system: "跟随系统", light: "浅色", dark: "深色" };
+  const choose = (value) =>
+    page
+      .locator(".theme-toggle:visible")
+      .first()
+      .getByRole("button", { name: names[value] })
+      .click();
+  const record = async (expected, step) => {
+    const report = await assertHomeTheme(page, expected, `${width} ${step}`);
+    themeReports.push({ width, system, step, ...report });
+    return report;
+  };
+  assert.equal((await record(system, "system")).attribute, null);
+  await choose(opposite);
+  assert.deepEqual((await record(opposite, "manual opposite")).pressed, [names[opposite]]);
+  await shot(page, `${prefix}-home-manual-${opposite}`);
+  await page.reload();
+  await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
+  assert.equal((await record(opposite, "manual after reload")).attribute, opposite);
+  // A manual choice ignores later system changes.
+  await page.emulateMedia({ colorScheme: opposite });
+  await record(opposite, "manual, system switched");
+  await page.emulateMedia({ colorScheme: system });
+  await record(opposite, "manual, system restored");
+  // Following the system again tracks each system change without a reload.
+  await choose("system");
+  assert.equal((await record(system, "follow system")).attribute, null);
+  await page.emulateMedia({ colorScheme: opposite });
+  await record(opposite, "follow, system switched");
+  await shot(page, `${prefix}-home-follow-${opposite}`);
+  await page.emulateMedia({ colorScheme: system });
+  await record(system, "follow, system restored");
+  await page.reload();
+  await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
+  await record(system, "follow after reload");
+}
 async function shot(page, name) {
   assert.ok(
     await page.evaluate(
@@ -362,6 +510,8 @@ try {
     const filing = page.getByRole("link", { name: "沪公网安备31011502408442号", exact: true });
     await filing.locator("img").evaluate((img) => img.decode());
     await shot(page, `${prefix}-00-home`);
+    await checkHomeAppearance(page, width, theme, prefix);
+    await filing.locator("img").evaluate((img) => img.decode());
     await page.screenshot({ path: path.join(output, `${prefix}-first-screen.png`) });
     assert.equal(
       await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
@@ -437,6 +587,48 @@ try {
       .click();
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    // An image added under an image-capable model is checked again before submit.
+    const saveChatModel = async (provider) => {
+      await page.locator(".cloud-model-button").click();
+      const dialog = page.getByRole("dialog", { name: "连接模型服务" });
+      await dialog.getByLabel("模型服务", { exact: true }).selectOption(provider);
+      await dialog.getByLabel("模型名称", { exact: true }).fill("fixture-model");
+      await dialog.getByLabel("API Key", { exact: true }).fill("sk-isolated-browser-fixture");
+      await dialog.getByRole("button", { name: "保存模型", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(state.chatProvider, provider);
+    };
+    const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(2048, 7)]);
+    await saveChatModel("openai");
+    await page.locator('.composer input[type="file"]').first().setInputFiles({
+      name: "shot.png",
+      mimeType: "image/png",
+      buffer: png,
+    });
+    const imageChip = page.getByRole("button", { name: "移除 shot.png", exact: true });
+    await imageChip.waitFor();
+    await saveChatModel("deepseek");
+    const postsBefore = state.chatPosts.length;
+    await page.getByLabel("任务内容", { exact: true }).fill("看看这张图");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    // The error banner also holds its close control, so match the message within it.
+    await page.getByText("当前模型不支持图片，请更换模型或移除图片。").waitFor();
+    assert.equal(state.chatPosts.length, postsBefore);
+    assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "看看这张图");
+    assert.equal(await imageChip.count(), 1);
+    await shot(page, `${prefix}-chat-image-model-check`);
+    await saveChatModel("openai");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByText("已查看图片。", { exact: true }).waitFor();
+    assert.equal(state.chatPosts.length, postsBefore + 1);
+    const imagePost = state.chatPosts.at(-1);
+    assert.equal(imagePost.provider, "openai");
+    assert.equal(imagePost.body.text, "看看这张图");
+    assert.deepEqual(imagePost.body.attachments, [
+      { name: "shot.png", mime: "image/png", content: png.toString("base64") },
+    ]);
+    assert.equal(await imageChip.count(), 0);
+    assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "");
     assert.ok(
       !calls.some(
         (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
@@ -680,9 +872,22 @@ try {
         results: [
           "register → ordinary chat → lazy cloud task → restore task history without project startup → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
           "desktop light and mobile dark fit the viewport",
+          "homepage system / manual opposite / reload / system change keeps readable colours at 390 and 1440",
         ],
         errors,
         blocked,
+        themeReports: themeReports.map(
+          ({ width, system, step, attribute, pageLuminance, minimum }) => ({
+            width,
+            system,
+            step,
+            attribute,
+            pageLuminance: Number(pageLuminance.toFixed(3)),
+            minimum: Object.fromEntries(
+              Object.entries(minimum).map(([name, ratio]) => [name, Number(ratio.toFixed(2))]),
+            ),
+          }),
+        ),
         screenshots,
       },
       null,

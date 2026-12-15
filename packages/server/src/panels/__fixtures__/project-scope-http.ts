@@ -28,6 +28,7 @@ assert.throws(() => fetch("https://scope.invalid/"), /non-fixture/);
 assert.throws(() => http.get("http://127.0.0.1:9/"), /non-fixture/);
 const { mock } = await import("bun:test");
 const storage = await import("../storage-store.js");
+const stagedFile = await import("../staged-file.js");
 const fs = await import("node:fs/promises");
 const { renameSync: publishStorage } = await import("node:fs");
 const { randomUUID } = await import("node:crypto");
@@ -47,6 +48,8 @@ const compiledWriter = ts.transpileModule(writer.getText(parsedStorage).replace(
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 let pauseStorage: (() => Promise<void>) | undefined;
+// The HTTP surface answers a generic failure; keep the held writer's own first error.
+let storageWriterFailure: unknown;
 const originalStorageWriter = storage.writePanelAppStorage;
 mock.module("../storage-store.js", () => ({
   ...storage,
@@ -55,6 +58,7 @@ mock.module("../storage-store.js", () => ({
     let prepares = 0;
     return runInNewContext(`${compiledWriter}\nwritePanelAppStorage`, {
       ...fs,
+      ...stagedFile,
       renameSync: publishStorage,
       randomUUID,
       Buffer,
@@ -66,7 +70,10 @@ mock.module("../storage-store.js", () => ({
         await storage.preparePanelAppStorage(file);
         if (++prepares === 2) await pauseStorage?.();
       },
-    })(...args);
+    })(...args).catch((error: unknown) => {
+      storageWriterFailure ??= error;
+      throw error;
+    });
   },
 }));
 const { createPanelRuntime } = await import("../runtime.js");
@@ -204,7 +211,9 @@ try {
   const blocked = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let reachedFinalPrepare = false;
   pauseStorage = async () => {
+    reachedFinalPrepare = true;
     entered();
     await blocked;
   };
@@ -212,7 +221,16 @@ try {
     method: "storage.set",
     params: { key: "value", value: "revoked" },
   });
-  await staged;
+  // A write that settles without reaching the held prepare never exercised the
+  // fence: report what it answered instead of waiting for a pause that cannot come.
+  const settledEarly = pendingStorage.then(async (response) => {
+    if (!reachedFinalPrepare)
+      throw new Error(
+        `storage.set settled before its final prepare: ${response.status} ${await response.clone().text()}`,
+        { cause: storageWriterFailure },
+      );
+  });
+  await Promise.race([staged, settledEarly]);
   renameSync(cwd, cwd + "-second-old");
   mkdirSync(cwd);
   release();

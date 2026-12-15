@@ -67,6 +67,7 @@ import type {
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 import type { TaskInboxApi } from "./task-inbox-api";
 import type { QuotaApi } from "./quota-api";
+import type { PendingNoticesApi } from "./pending-notices-api";
 import type {
   AutomationPermissionLevel,
   AutomationSummary,
@@ -330,6 +331,7 @@ export interface SessionTranscriptPage {
  */
 /** One background shell surfaced to the dock panel (TODO 3.2). */
 export interface BackgroundShellInfo {
+  shellDelivery?: import("../shared/review").ShellDeliverySelector;
   shellId: string;
   sessionId: string;
   command: string;
@@ -1221,7 +1223,10 @@ export interface CodeshellApi
   listBackgroundWork(
     sessionId: string,
     opts?: { scope?: "session" | "all" },
-  ): Promise<{ items: BackgroundWorkInfo[] }>;
+  ): Promise<{
+    items: BackgroundWorkInfo[];
+    shellDeliveries?: import("../shared/review").ShellDeliverySummary[];
+  }>;
   cancelBackgroundJob(
     sessionId: string,
     jobId: string,
@@ -2665,6 +2670,9 @@ export interface CodeshellApi
 
   /** Local provider discovery and explicit, provider-specific quota queries. */
   quota: QuotaApi;
+
+  /** Read-only lists of requests handled where they live (browser handoffs, Panel confirmations). */
+  pendingNotices?: PendingNoticesApi;
 }
 
 export interface MobileProjectMeta {

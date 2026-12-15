@@ -68,6 +68,7 @@ import { createSessionTranscriptApi } from "./session-transcript-api";
 import { createBackgroundWorkApi, type BackgroundJobProgress } from "./background-work-api";
 import { createModelTraceApi } from "./model-trace-api";
 import { createQuotaApi } from "./quota-api";
+import { createPendingNoticesApi } from "./pending-notices-api";
 import { createProfilePluginExportApi } from "./profile-plugin-export-api";
 import { createProfileMemoryPromotionApi } from "./profile-memory-promotion-api";
 import { createPetApi } from "./pet-api";
@@ -115,6 +116,7 @@ type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>[
 /** One background shell as surfaced to the dock panel (TODO 3.2). Mirrors core
  *  BgShell's public shape; renderer-local since the renderer can't import core. */
 export interface BackgroundShellInfo {
+  shellDelivery?: import("../shared/review").ShellDeliverySelector;
   shellId: string;
   sessionId: string;
   command: string;
@@ -1255,10 +1257,10 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("digital-human-teams:save", team),
   deleteDigitalHumanTeam: (id: string) => ipcRenderer.invoke("digital-human-teams:delete", id),
   uninstallPlugin: (pluginName: string, marketplaceName: string) =>
-    ipcRenderer.invoke("plugins:uninstall", pluginName, marketplaceName),
-  uninstallLocalPlugin: (name: string) => ipcRenderer.invoke("plugins:uninstallLocal", name),
-  updatePlugin: (installKey: string) => ipcRenderer.invoke("plugins:update", installKey),
-  checkPluginUpdate: (name: string) => ipcRenderer.invoke("plugins:checkUpdate", name),
+    writeWorkbench("marketplace/uninstall", { pluginName, marketplaceName }, () => ipcRenderer.invoke("plugins:uninstall", pluginName, marketplaceName)),
+  uninstallLocalPlugin: (name: string) => writeWorkbench("plugins/uninstallLocal", { name }, () => ipcRenderer.invoke("plugins:uninstallLocal", name)),
+  updatePlugin: (installKey: string) => writeWorkbench("marketplace/updatePlugin", { installKey }, () => ipcRenderer.invoke("plugins:update", installKey)),
+  checkPluginUpdate: (name: string) => writeWorkbench("plugins/checkUpdate", { name }, () => ipcRenderer.invoke("plugins:checkUpdate", name)),
   // Theme packs (installable pet/color/wallpaper packs).
   listInstalledThemes: () => ipcRenderer.invoke("themes:list") as Promise<InstalledThemePack[]>,
   pickAndPreviewTheme: (kind?: ThemeImportKind) =>
@@ -1294,19 +1296,19 @@ contextBridge.exposeInMainWorld("codeshell", {
     reusedCredentialCatalogId?: string;
   }> => ipcRenderer.invoke("stt:describe", cwd),
   ensureMicAccess: (): Promise<{ granted: boolean }> => ipcRenderer.invoke("stt:ensureMicAccess"),
-  addMarketplace: (input: string) => ipcRenderer.invoke("marketplace:add", input),
-  addRecommendedMarketplace: (id: string) => ipcRenderer.invoke("marketplace:addRecommended", id),
-  removeMarketplace: (name: string) => ipcRenderer.invoke("marketplace:remove", name),
+  addMarketplace: (input: string) => writeWorkbench("marketplace/add", { source: input }, () => ipcRenderer.invoke("marketplace:add", input)),
+  addRecommendedMarketplace: (id: string) => writeWorkbench("marketplace/addRecommended", { id }, () => ipcRenderer.invoke("marketplace:addRecommended", id)),
+  removeMarketplace: (name: string) => writeWorkbench("marketplace/remove", { name }, () => ipcRenderer.invoke("marketplace:remove", name)),
   refreshMarketplace: (name: string): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke("marketplace:refresh", name),
+    writeWorkbench("marketplace/refresh", { name }, () => ipcRenderer.invoke("marketplace:refresh", name)),
   onPluginInstallJobsChanged: (cb: (jobs: import("./types").PluginInstallJob[]) => void) => {
     const h = (_e: IpcRendererEvent, jobs: import("./types").PluginInstallJob[]) => cb(jobs);
     ipcRenderer.on("plugins:installJobsChanged", h);
     return () => ipcRenderer.removeListener("plugins:installJobsChanged", h);
   },
   installPlugin: (pluginName: string, marketplaceName: string) =>
-    ipcRenderer.invoke("plugins:install", pluginName, marketplaceName),
-  retryPluginInstallJob: (id: string) => ipcRenderer.invoke("plugins:retryInstallJob", id),
+    writeWorkbench("marketplace/install", { pluginName, marketplaceName }, () => ipcRenderer.invoke("plugins:install", pluginName, marketplaceName)),
+  retryPluginInstallJob: (id: string) => writeWorkbench("marketplace/retry", { id }, () => ipcRenderer.invoke("plugins:retryInstallJob", id)),
   pickPluginSource: (
     kind: "dir" | "zip",
   ): Promise<{ kind: "dir" | "zip"; path: string; name: string } | null> =>
@@ -1941,6 +1943,7 @@ contextBridge.exposeInMainWorld("codeshell", {
 
   // ── Provider discovery and subscription quota ──
   quota: createQuotaApi(ipcRenderer),
+  pendingNotices: createPendingNoticesApi(ipcRenderer),
 } satisfies CodeshellApi);
 
 // Only the registered main workbench windows receive this private request. Return tab kinds, never tab contents.

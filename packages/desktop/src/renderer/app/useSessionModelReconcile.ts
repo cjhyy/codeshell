@@ -4,6 +4,20 @@ import { persistedWorkbenchModelKey } from "../../shared/external-runtime-models
 export const SESSION_MODEL_RESELECT = "";
 
 /**
+ * The model a Session hands to a Panel App binding. The reselect marker is
+ * renderer presentation state: it says the Session has no model on record, so
+ * the binding states none rather than the marker or a default the Session
+ * never ran on.
+ */
+export function panelBindingModelKey(
+  override: string | undefined,
+  fallback: string | null,
+): string | null {
+  if (override === SESSION_MODEL_RESELECT) return null;
+  return override ?? fallback;
+}
+
+/**
  * Model choices the Desktop user made in this renderer, per bucket. Such a
  * choice is a next-turn intent the disk cannot know yet, so opening the
  * Session must not replace it with the model its last run used.
@@ -32,9 +46,19 @@ export type WorkbenchModelRoute =
       confirmation?: object;
       /** Where a not-yet-run Session's model came from (session / profile / default). */
       source?: import("../../shared/session-execution-model").ExecutionModelSource;
+      /** Explicit reasoning effort that must reach the run (profile preference). */
+      effort?: string;
     }
   /** `message` carries a specific, user-facing reason (e.g. an unavailable profile base). */
-  | { reason: "loading" | "reselect"; message?: string };
+  | {
+      reason: "loading" | "reselect";
+      message?: string;
+      /**
+       * A settled model whose next turn still waits on its profile's effort:
+       * shown as the current model, and an already captured launch keeps it.
+       */
+      held?: { key: string; confirmation?: object };
+    };
 
 type Activation = {
   bucket: string;

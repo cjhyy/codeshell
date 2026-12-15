@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
+import { publishOwnerFile, readHandleTextWithin } from "./owner-file.js";
 
 const EVENT_KEY_PATTERN = /^[a-f0-9]{32}:\d{1,16}$/u;
 const TARGET_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
@@ -63,8 +64,9 @@ export class FileNotificationDeliveryProgressStore implements NotificationDelive
       if (!openedInfo.isFile() || openedInfo.size > MAX_PROGRESS_FILE_BYTES) {
         throw new Error(`Notification progress is not a bounded regular file: ${this.path}`);
       }
-      const raw = await handle.readFile("utf-8");
-      if (Buffer.byteLength(raw, "utf-8") > MAX_PROGRESS_FILE_BYTES) {
+      // Read at most the limit plus one byte, even if the file grows now.
+      const raw = await readHandleTextWithin(handle, openedInfo.size, MAX_PROGRESS_FILE_BYTES);
+      if (raw === undefined) {
         throw new Error(`Notification progress is too large: ${this.path}`);
       }
       return parseNotificationDeliveryProgress(raw, this.path);
@@ -85,19 +87,8 @@ export class FileNotificationDeliveryProgressStore implements NotificationDelive
       throw new Error(`Notification progress parent is not a regular directory: ${parent}`);
     }
     await chmod(parent, 0o700).catch(() => undefined);
-    const temporary = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, `${JSON.stringify(validated)}\n`, {
-        encoding: "utf-8",
-        mode: 0o600,
-        flag: "wx",
-      });
-      await rename(temporary, this.path);
-      await chmod(this.path, 0o600).catch(() => undefined);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await publishOwnerFile(this.path, `${JSON.stringify(validated)}\n`);
+    await chmod(this.path, 0o600).catch(() => undefined);
   }
 }
 

@@ -106,6 +106,8 @@ export function createNativeExternalRuntime(deps: {
         services,
         (id) => !!interactiveBrowserBridgeForSession(id),
         deps.goalRead,
+        (sessionId, panelId, toolName, signal) =>
+          externalBridge.panelToolDeclarationForSession(sessionId, panelId, toolName, signal),
       ),
     };
   });

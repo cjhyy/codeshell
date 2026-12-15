@@ -9,9 +9,6 @@ import {
   mkdirSync,
   openSync,
   readSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
@@ -20,6 +17,7 @@ import type {
   CloudProjectBinding,
   ProjectRuntimeSelection,
 } from "../shared/project-runtime.js";
+import { stageFileSync } from "./staged-file.js";
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_BINDINGS = 5_000;
@@ -345,16 +343,12 @@ function readSnapshot(filePath: string): RuntimeSnapshot {
 function writeSnapshot(filePath: string, snapshot: RuntimeSnapshot): void {
   const contents = `${JSON.stringify(snapshot, null, 2)}\n`;
   if (Buffer.byteLength(contents, "utf8") > MAX_BYTES) throw new Error("项目运行位置存储过大。");
-  const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const staged = stageFileSync(`${filePath}.${process.pid}.${randomUUID()}.tmp`, contents, {
+    mode: 0o600,
+    fsync: true,
+  });
   try {
-    const descriptor = openSync(temporary, "wx", 0o600);
-    try {
-      writeFileSync(descriptor, contents, "utf8");
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
-    renameSync(temporary, filePath);
+    staged.publish(filePath);
     if (process.platform !== "win32") {
       const directory = openSync(dirname(filePath), constants.O_RDONLY);
       try {
@@ -364,6 +358,6 @@ function writeSnapshot(filePath: string, snapshot: RuntimeSnapshot): void {
       }
     }
   } finally {
-    rmSync(temporary, { force: true });
+    staged.discard();
   }
 }

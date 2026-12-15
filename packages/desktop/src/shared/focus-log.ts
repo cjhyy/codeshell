@@ -333,6 +333,7 @@ export type FocusOrganizeFailure =
   | "full"
   /** Mimi uses an API model and none is configured. */
   | "no-model"
+  | "settings-unreadable"
   /** The model chosen for Focus no longer resolves; no other model was asked instead. */
   | "model-unavailable"
   /** The sessions could not be read; `detail` is what the reader reported. */

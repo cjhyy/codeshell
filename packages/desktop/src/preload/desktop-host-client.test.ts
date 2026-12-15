@@ -334,6 +334,90 @@ test("a retiring reader cannot remove a newer claim for the same input", async (
   expect(await attempts.get(slot)).toEqual(replacement.attempt);
 });
 
+test("offline native input is unsent and external errors stay unchanged", async () => {
+  const { client } = clientWithStatus();
+  client.disconnect("reconnecting");
+  const send = (channel: "native" | "external") =>
+    client.submitWorkInput(
+      channel,
+      { sessionId: "session", clientMessageId: "input", task: "sample" },
+      () => Promise.reject(new Error("Unexpected legacy submission")),
+    );
+  await expect(send("native")).rejects.toThrow(/^agent\/run was not sent:/);
+  await expect(send("external")).rejects.toThrow(/^Session Host is disconnected$/);
+});
+
+test("ordinary Host errors with connection-like text retain their original meaning", async () => {
+  const { client, send } = upgradeInputClient(memorySessionInputAttempts());
+  const rejection = new Error("Session Host connection changed");
+  client.sessionV2.resolveSession = async () => {
+    throw rejection;
+  };
+  await expect(send("input")).rejects.toBe(rejection);
+});
+
+for (const lostAt of [
+  "session-v2/resolve",
+  "session-v2/sessions/getInputReceipt",
+  "session-v2/sessions/submitInput",
+]) {
+  test(`native input delivery when the port closes during ${lostAt}`, async () => {
+    const attempts = memorySessionInputAttempts();
+    const client = new DesktopHostClient(1_000, undefined, attempts);
+    cleanups.push(() => client.disconnect("unavailable"));
+    const host = await attach(client);
+    const key = {
+      hostId: "fixture",
+      projectId: "project",
+      sessionId: "session",
+      inputId: "input",
+      operationId: "input",
+    };
+    const slot = JSON.stringify([key.sessionId, key.inputId]);
+    const send = () =>
+      client.submitWorkInput(
+        "native",
+        { sessionId: key.sessionId, clientMessageId: key.inputId, task: "sample" },
+        () => Promise.reject(new Error("Unexpected legacy submission")),
+      );
+    const replies: Record<string, unknown> = {
+      initialize: {
+        hostId: key.hostId,
+        sessionVersion: 2,
+        capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
+      },
+      "session-v2/resolve": { kind: "v2", projectId: key.projectId },
+      "session-v2/sessions/getInputReceipt": { ...key, status: "missing" },
+    };
+    const posted = lostAt === "session-v2/sessions/submitInput";
+    const unknown = /^agent\/run delivery is unknown/;
+    const first = nextRequest(host);
+    const result = send().catch((error: Error) => error);
+    let request = await first;
+    for (const [method, reply] of Object.entries(replies)) {
+      if (method === lostAt) break;
+      expect(request.method).toBe(method);
+      const next = nextRequest(host);
+      host.postMessage({ jsonrpc: "2.0", id: request.id, result: reply });
+      request = await next;
+    }
+    expect(request.method).toBe(lostAt);
+    client.disconnect("reconnecting");
+    const failure = await result;
+    assert(failure instanceof Error);
+    expect(failure.message).toMatch(posted ? unknown : /^agent\/run was not sent:/);
+    const attempt = await attempts.get(slot);
+    if (posted) {
+      expect(attempt?.key).toEqual(key);
+      // A second attempt with the same ID can only read the outstanding receipt.
+      await expect(send()).rejects.toThrow(unknown);
+      expect(await attempts.get(slot)).toEqual(attempt);
+    } else {
+      expect(attempt).toBeUndefined();
+    }
+  });
+}
+
 test("a local MessagePort post failure releases the input claim before a manual retry", async () => {
   const attempts = memorySessionInputAttempts();
   const client = new DesktopHostClient(500, undefined, attempts);
@@ -1110,4 +1194,159 @@ test("output frames are acknowledged in batches and a Host resync reaches its li
   expect(acks).toEqual([{ received: 256 }, { received: 3 }]);
   expect(resyncs).toEqual([["s"]]);
   off();
+});
+
+test("HO-8: an agent command reports not sent or unknown delivery and is never resent", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "agent/run", "agent/cancel", "agent/steer"],
+  });
+  const requests: string[] = [];
+  host.addEventListener("message", ({ data }: MessageEvent<RpcRequest>) =>
+    requests.push(data.method),
+  );
+  let fallbacks = 0;
+  const ipc = async () => {
+    fallbacks++;
+    return { jsonrpc: "2.0" as const, id: "legacy", result: null };
+  };
+  const failure = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (error) => ({ code: error.code, message: error.message as string, data: error.data }),
+    );
+
+  // Host answers with its own delivery marker; the caller learns which it was.
+  const notSent = failure(client.agentCommand("agent/cancel", { sessionId: "s" }, 1000, "a", ipc));
+  const first = await nextRequest(host);
+  host.postMessage({
+    jsonrpc: "2.0",
+    id: first.id,
+    error: {
+      code: DesktopHostErrors.revoked,
+      message: "revoked; the command was not sent",
+      data: { delivery: "not_sent" },
+    },
+  });
+  expect(await notSent).toMatchObject({
+    code: DesktopHostErrors.revoked,
+    message: expect.stringContaining("agent/cancel was not sent"),
+    data: { delivery: "not_sent" },
+  });
+  // An old Host gives no marker: treat it as possibly delivered.
+  const unmarked = failure(client.agentCommand("agent/steer", { sessionId: "s" }, 1000, "b", ipc));
+  const second = await nextRequest(host);
+  host.postMessage({
+    jsonrpc: "2.0",
+    id: second.id,
+    error: { code: DesktopHostErrors.revoked, message: "Desktop Host authority was revoked" },
+  });
+  expect(await unmarked).toMatchObject({
+    message: expect.stringContaining("agent/steer delivery is unknown"),
+    data: { delivery: "unknown" },
+  });
+
+  // Posted, then the reply is lost to a deadline or a disconnect.
+  const late = failure(client.agentCommand("agent/cancel", { sessionId: "s" }, 5, "c", ipc));
+  await nextRequest(host);
+  expect(await late).toMatchObject({
+    code: DesktopHostErrors.reconnecting,
+    message: expect.stringContaining("agent/cancel delivery is unknown"),
+    data: { delivery: "unknown" },
+  });
+  const run = failure(client.agentCommand("agent/run", { sessionId: "s" }, 0, "d", ipc));
+  await nextRequest(host);
+  client.disconnect("reconnecting");
+  expect(await run).toMatchObject({
+    code: DesktopHostErrors.reconnecting,
+    message: expect.stringContaining("agent/run delivery is unknown"),
+    data: { delivery: "unknown" },
+  });
+
+  // Unreachable before posting: not sent, no IPC downgrade, nothing replayed.
+  expect(
+    await failure(client.agentCommand("agent/run", { sessionId: "s" }, 0, "e", ipc)),
+  ).toMatchObject({
+    code: DesktopHostErrors.reconnecting,
+    message: expect.stringContaining("agent/run was not sent"),
+    data: { delivery: "not_sent" },
+  });
+  expect(requests).toEqual(["agent/cancel", "agent/steer", "agent/cancel", "agent/run"]);
+  expect(fallbacks).toBe(0);
+});
+
+test("HO-8: a command whose post throws was not sent", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "agent/cancel"],
+  });
+  void host;
+  const original = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function () {
+    throw new Error("DataCloneError");
+  };
+  try {
+    const error = await client
+      .agentCommand("agent/cancel", { sessionId: "s", bad: 1 }, 100, "x", async () => {
+        throw new Error("unexpected fallback");
+      })
+      .catch((reason) => reason);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("agent/cancel was not sent"),
+      data: { delivery: "not_sent" },
+    });
+  } finally {
+    MessagePort.prototype.postMessage = original;
+  }
+});
+
+test("HO-8: plugin operations use the port once negotiated and never fall back or resend", async () => {
+  const { client } = clientWithStatus();
+  const sent: string[] = [];
+  const legacy = async () => {
+    sent.push("ipc");
+    return { ok: true };
+  };
+  const plugin = { pluginName: "p", marketplaceName: "m" };
+  await attach(client);
+  // An old Host keeps the original IPC channel.
+  expect(await client.writeWorkbench("marketplace/install", plugin, legacy)).toEqual({ ok: true });
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "marketplace/install", "marketplace/add"],
+  });
+  const installed = client.writeWorkbench("marketplace/install", plugin, legacy);
+  const request = await nextRequest(host);
+  expect([request.method, request.params]).toEqual(["marketplace/install", plugin]);
+  host.postMessage({ jsonrpc: "2.0", id: request.id, result: { ok: true, error: "queued" } });
+  expect(await installed).toEqual({ ok: true, error: "queued" });
+  const failed = client.writeWorkbench("marketplace/add", { source: "bad" }, legacy);
+  const rejected = await nextRequest(host);
+  host.postMessage({
+    jsonrpc: "2.0",
+    id: rejected.id,
+    error: { code: -32603, message: "Fixture source is invalid" },
+  });
+  await expect(failed).rejects.toThrow("Fixture source is invalid");
+  const revokedWrite = client.writeWorkbench("marketplace/add", { source: "a" }, legacy);
+  const revokedRequest = await nextRequest(host);
+  host.postMessage({
+    jsonrpc: "2.0",
+    id: revokedRequest.id,
+    error: { code: DesktopHostErrors.revoked, message: "revoked" },
+  });
+  await expect(revokedWrite).rejects.toThrow("Plugin operation delivery is unknown");
+  const first = client.writeWorkbench("marketplace/add", { source: "one" }, legacy);
+  await nextRequest(host);
+  // A write still waiting for its port when the port drops was never posted.
+  const second = client.writeWorkbench("marketplace/install", plugin, legacy).catch((e) => e);
+  client.disconnect("reconnecting");
+  await expect(first).rejects.toThrow("Plugin operation delivery is unknown");
+  expect((await second).message).toContain("Plugin operation was not sent");
+  await expect(client.writeWorkbench("marketplace/add", { source: "x" }, legacy)).rejects.toThrow(
+    "Plugin operation was not sent",
+  );
+  expect(sent).toEqual(["ipc"]);
 });

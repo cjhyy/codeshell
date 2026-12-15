@@ -22,9 +22,54 @@ export const unassignedSessionProject = "session-v2:unassigned";
 
 /** Mobile transport routing. The Host alone decides if a Session has a v2 registration. */
 export const mobilePrepareInputAttachments = "session-v2/sessions/prepareAttachments";
-export type MobileSessionReadMethod = SessionV2Method | typeof mobilePrepareInputAttachments;
+export const mobileReadWorkspaceFile = "session-v2/sessions/readWorkspaceFile";
+export type MobileHostReadMethod = SessionV2Method | typeof mobileReadWorkspaceFile;
+export type MobileSessionReadMethod = MobileHostReadMethod | typeof mobilePrepareInputAttachments;
+// Optional metadata on the phone transport envelope only. The strict method
+// results and their published Session v2 schema remain byte-compatible.
+export const mobileActivity = z.strictObject({
+  sessions: z
+    .array(
+      z.strictObject({
+        sessionId: z.string().min(1).max(128),
+        origin: z.enum(["desktop", "automation"]).optional(),
+        runtime: z.enum(["codex", "claude-code", "acp"]).optional(),
+        status: z.enum(["active", "paused", "completed", "failed", "stopped", "unknown"]),
+        updatedAt: z.number().int().nonnegative().optional(),
+        live: z.boolean().optional(),
+      }),
+    )
+    .max(64)
+    .optional(),
+  media: z
+    .array(
+      z.strictObject({
+        itemId: z.string().min(1).max(256),
+        attachmentId: z.string().min(1).max(128).optional(),
+        name: z.string().max(512).optional(),
+        width: z.number().int().positive().optional(),
+        height: z.number().int().positive().optional(),
+        preview: z.enum(["thumbnail", "original", "file", "unavailable"]),
+      }),
+    )
+    .max(768)
+    .optional(),
+  steps: z
+    .array(
+      z.strictObject({
+        itemId: z.string().min(1).max(256),
+        stepId: z.string().length(64),
+        name: z.string().min(1).max(128),
+        status: z.enum(["started", "succeeded", "failed"]),
+      }),
+    )
+    .max(64)
+    .optional(),
+  live: z.boolean().optional(),
+});
+export type MobileActivity = z.infer<typeof mobileActivity>;
 export type MobileSessionReadReply =
-  | { result: unknown }
+  | { result: unknown; activity?: MobileActivity }
   | { error: { code: number; message: string } };
 
 const id = z.string().min(1).max(256);
@@ -48,6 +93,20 @@ const outputPosition = {
   through: cursor.optional(),
 };
 const attachmentId = z.string().regex(/^att_[0-9a-f]{16}_[0-9a-f-]{36}$/);
+export const mobileRoomAttachmentParams = z.strictObject({
+  hostId: id,
+  roomId: z
+    .string()
+    .regex(/^room_[a-z0-9]+_[a-z0-9]+$/)
+    .max(128),
+  thread: z.string().max(4096),
+  workspace: z.string().min(1).max(4096),
+  seq: z.coerce.number().int().positive(),
+  offset: z.coerce.number().int().nonnegative(),
+  attachmentId,
+});
+export type MobileRoomAttachmentParams = z.infer<typeof mobileRoomAttachmentParams>;
+
 export const sessionAttachmentParams = z.strictObject({
   ...scope,
   after: cursor,
@@ -62,6 +121,55 @@ const sessionAttachment = z.strictObject({
   size: revision,
 });
 const scopedItem = z.strictObject({ ...scope, after: cursor, itemId: id });
+export const mobileWorkspaceFile = scopedItem.extend({
+  workspace: z.string().min(1).max(32768),
+  target: z.string().min(1).max(4096),
+});
+export const mobileFilePreview = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("ok"), text: z.string().max(524288) }),
+  z.strictObject({ status: z.enum(["missing", "denied", "binary", "too-large", "unavailable"]) }),
+]);
+export type MobileFilePreview = z.infer<typeof mobileFilePreview>;
+
+/** Parse only an explicit link destination. Containment is checked on the Host. */
+export function workspaceFileLink(target: string) {
+  if (!target || target.length > 4096 || /%(?:2f|5c)/i.test(target)) return;
+  let value: string;
+  try {
+    value = decodeURIComponent(target).replace(/\\/g, "/");
+  } catch {
+    return;
+  }
+  if (
+    value !== value.trim() ||
+    /[\u0000-\u001f\u007f<>?"|*]/u.test(value) ||
+    value.startsWith("//")
+  )
+    return;
+  const suffix = /(?::|#L)([1-9]\d{0,8})$/.exec(value);
+  const path = suffix ? value.slice(0, suffix.index) : value;
+  if (/[#:]/.test(path.replace(/^[a-z]:\//i, "")) || path.split("/").includes("..")) return;
+  if (
+    !/\.(?:md|markdown|mdx|txt|rst|[cm]?[jt]sx?|jsonc?|css|scss|html?|xml|ya?ml|toml|ini|sql|py|rb|rs|go|java|kt|swift|c|cpp|cc|h|hpp|cs|sh|vue|svelte|diff|patch|csv)$/i.test(
+      path,
+    )
+  )
+    return;
+  return { path, line: suffix ? Number(suffix[1]) : undefined };
+}
+
+/** Only literal inline links are eligible. Skip images, escapes and code examples. */
+export function* messageFileLinks(text: string) {
+  const pattern =
+    /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`|\[([^[\]\n]{1,512})\]\((?:<([^<>\n]{1,4096})>|([^()\n]{1,4096}))\)/g;
+  for (const match of text.matchAll(pattern)) {
+    const target = match[2] ?? match[3];
+    if (!target || /[!\\]/.test(text[match.index! - 1] ?? "") || !workspaceFileLink(target))
+      continue;
+    yield { label: match[1]!, target, index: match.index!, length: match[0].length };
+  }
+}
+
 const operationKey = z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/);
 const inputIds = { operationId: operationKey, inputId: operationKey };
 const receiptScope = { ...scope, ...inputIds };

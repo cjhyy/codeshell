@@ -1,3 +1,4 @@
+import { phoneText, type PhoneTranslate } from "./phone-messages";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { connectionLabel, type HostConfiguration } from "./host-configuration";
 
@@ -33,17 +34,21 @@ export function modelPublisher(adapterKind: string, model: string): string | und
   return publisherNames.get(match[1]) ?? match[1];
 }
 
-export function contextSize(tokens?: number) {
+export function contextSize(tokens?: number, t: PhoneTranslate = phoneText) {
   if (!tokens) return undefined;
-  return tokens >= 1_000_000
-    ? `${+(tokens / 1_000_000).toFixed(1)}M 上下文`
-    : `${Math.round(tokens / 1000)}K 上下文`;
+  return t("modelContext", {
+    size:
+      tokens >= 1_000_000
+        ? `${+(tokens / 1_000_000).toFixed(1)}M`
+        : `${Math.round(tokens / 1000)}K`,
+  });
 }
 
 export function modelOptions(
   config: HostConfiguration | null,
   runtimes: RemoteApp["runtimeModels"] = [],
   nativePrefix = "",
+  t: PhoneTranslate = phoneText,
 ): ModelOption[] {
   const native = (config?.connections ?? [])
     .filter((c) => c.tag === "text")
@@ -56,9 +61,9 @@ export function modelOptions(
         label: preset?.label ?? c.model,
         detail: [
           c.id,
-          preset?.supportsVision ? "支持图片" : undefined,
-          contextSize(preset?.maxContextTokens),
-          c.needsKey && !c.hasApiKey ? "缺少密钥" : undefined,
+          preset?.supportsVision ? t("imageSupport") : undefined,
+          contextSize(preset?.maxContextTokens, t),
+          c.needsKey && !c.hasApiKey ? t("missingKey") : undefined,
         ]
           .filter(Boolean)
           .join(" · "),
@@ -70,7 +75,7 @@ export function modelOptions(
       provider: m.kind === "codex" ? "Codex" : "Claude Code",
       value: m.key,
       label: m.label,
-      detail: [m.provider !== m.kind ? m.provider : undefined, contextSize(m.maxContextTokens)]
+      detail: [m.provider !== m.kind ? m.provider : undefined, contextSize(m.maxContextTokens, t)]
         .filter(Boolean)
         .join(" · "),
     })),

@@ -30,6 +30,7 @@ const [
   { LLMClientBase },
   { registerProvider },
   { readOutputJournal },
+  { AgentHeartbeatPinger },
   { asyncAgentRegistry },
   { buildNotificationMessage, notificationQueue },
   { initialToolsFixtureModule },
@@ -38,6 +39,7 @@ const [
   import("../llm/client-base.js"),
   import("../llm/client-factory.js"),
   import("../session/output-journal.js"),
+  import("../tool-system/builtin/agent-heartbeat.js"),
   import("../tool-system/builtin/agent-registry.js"),
   import("../tool-system/builtin/agent-notifications.js"),
   import("./initial-tools-preset.fixture.js"),
@@ -269,6 +271,22 @@ function harness(options: { explicit: boolean; foregroundSibling?: boolean }) {
 
 type Harness = ReturnType<typeof harness>;
 
+function waitForChildResult(h: Harness, sessionId: string, label: string) {
+  const agentId = h.childId();
+  return until(
+    () =>
+      notificationQueue
+        .getSnapshot(sessionId)
+        .some(
+          (item) =>
+            item.kind === "result" &&
+            item.delivery === "idle-drain" &&
+            item.from.agentId === agentId,
+        ),
+    label,
+  );
+}
+
 function assertLateOutput(h: Harness, sessionId: string, parentBoundary: string) {
   expect(h.state(sessionId)?.outputRecoveryIncomplete).not.toBe(true);
   const page = readOutputJournal(h.sessions, sessionId, { after: parentBoundary, maxFrames: 512 });
@@ -346,11 +364,23 @@ describe("real Engine child output after background handoff", () => {
         expect(asyncAgentRegistry.hasRunningForSession(initial.sessionId)).toBe(true);
 
         await h.childEntered.wait();
+        // The real child is still blocked in its first provider request.
+        const heartbeat = new AgentHeartbeatPinger({ intervalMs: 5 });
+        heartbeat.start();
+        try {
+          await until(
+            () => notificationQueue.getSnapshot(initial.sessionId).length > 0,
+            "child progress before completion",
+          );
+          expect(notificationQueue.getSnapshot(initial.sessionId)).toMatchObject([
+            { kind: "progress", from: { agentId: h.childId() } },
+          ]);
+          expect(notificationQueue.hasWakeableResults(initial.sessionId)).toBe(false);
+        } finally {
+          heartbeat.stop();
+        }
         h.childRelease.resolve();
-        await until(
-          () => notificationQueue.getSnapshot(initial.sessionId).length === 1,
-          "the completed child notification",
-        );
+        await waitForChildResult(h, initial.sessionId, "the completed child notification");
         assertLateOutput(h, initial.sessionId, boundary.outputCursor!);
         await resumeFromNotification(h, initial.sessionId);
         expect(h.parentRequests()).toBe(2);
@@ -374,8 +404,9 @@ describe("real Engine child output after background handoff", () => {
       expect(h.parentRequests()).toBe(1);
       await h.childEntered.wait();
       h.childRelease.resolve();
-      await until(
-        () => notificationQueue.getSnapshot(initial.sessionId).length === 1,
+      await waitForChildResult(
+        h,
+        initial.sessionId,
         "the child result after its foreground sibling",
       );
       assertLateOutput(h, initial.sessionId, boundary.outputCursor!);
@@ -404,8 +435,9 @@ describe("real Engine child output after background handoff", () => {
       expect(currentRunId).toEqual(expect.any(String));
       expect(currentRunId).not.toBe(originalRunId);
       h.childRelease.resolve();
-      await until(
-        () => notificationQueue.getSnapshot(initial.sessionId).length === 1,
+      await waitForChildResult(
+        h,
+        initial.sessionId,
         "old child completion during the newer parent run",
       );
       assertLateOutput(h, initial.sessionId, boundary.outputCursor!);

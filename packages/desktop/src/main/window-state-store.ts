@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 
 export interface WindowState {
@@ -62,20 +64,47 @@ export async function loadWindowState(): Promise<WindowState> {
   }
 }
 
+/** A failed write owns only the file it exclusively created, never a reused name. */
+async function discardWindowWrite(path: string, owned: BigIntStats): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const current = await fs.lstat(path, { bigint: true });
+      if (
+        !current.isFile() ||
+        current.dev !== owned.dev ||
+        current.ino !== owned.ino ||
+        current.birthtimeNs !== owned.birthtimeNs
+      )
+        return;
+      await fs.rm(path);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return;
+      if (attempt >= 2 || !["EBUSY", "EPERM", "EINTR"].includes(code ?? "")) throw error;
+      await delay(10 * (attempt + 1));
+    }
+  }
+}
+
 export async function saveWindowState(s: WindowState): Promise<void> {
   const target = file;
   const operation = writeQueue.then(async () => {
     const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    const handle = await fs.open(temporary, "wx", 0o600);
+    let owned: BigIntStats | undefined;
     try {
-      await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      await fs.writeFile(temporary, `${JSON.stringify(sanitizeWindowState(s), null, 2)}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-        flag: "wx",
-      });
+      try {
+        owned = await handle.stat({ bigint: true });
+        await handle.writeFile(`${JSON.stringify(sanitizeWindowState(s), null, 2)}\n`, "utf8");
+      } finally {
+        await handle.close();
+      }
       await fs.rename(temporary, target);
-    } finally {
-      await fs.rm(temporary, { force: true }).catch(() => undefined);
+    } catch (error) {
+      if (owned) await discardWindowWrite(temporary, owned);
+      throw error;
     }
   });
   // Window persistence stays best-effort, but its queue must recover so one

@@ -400,6 +400,8 @@ export function bindHostWorker(
       input: WorkbenchRequest,
       current: () => void,
       beforeDispatch = current,
+      /** Marks the command as possibly in effect; called once, right before that. */
+      sent: () => void = () => {},
     ): Promise<unknown> {
       const { request, manual } = withoutManualMarker(input);
       await hostRuntimePath.ready;
@@ -418,6 +420,8 @@ export function bindHostWorker(
           "agent/configure",
           "agent/query",
         ].includes(request.method);
+      // Main's admission already acts (stop signals, Goal control, run claims).
+      if (!local) sent();
       const admission: WorkbenchAdmission = local
         ? { type: "dispatch", id: request.id, generation }
         : await nativeAdmission(request);
@@ -451,6 +455,7 @@ export function bindHostWorker(
       try {
         const params = JSON.parse(normalized.outLine).params;
         if (registration && normalized.tentative) params.captureSessionV2Creation = true;
+        sent();
         outcome = await core.request(request.method, params, {
           id: admission.id,
           timeoutMs: request.method === "agent/run" ? 0 : 30_000,
@@ -480,7 +485,12 @@ export function bindHostWorker(
           ? outcome.error
           : outcome.status === "result"
             ? undefined
-            : { code: -32002, message: "Worker request ended: " + outcome.status };
+            : {
+                code: -32002,
+                message: "Worker request ended: " + outcome.status,
+                // The worker had the command; whether it acted is unknown.
+                data: { delivery: "unknown" },
+              };
       const response = {
         jsonrpc: "2.0",
         id: admission.id,

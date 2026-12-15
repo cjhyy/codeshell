@@ -1,9 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { trackRunStart } from "./run-start-claims.js";
+import type { ChatSessionManager } from "./chat-session-manager.js";
 import type { Transport } from "./transport.js";
 import type { RpcRequest } from "./types.js";
 
 type Claim = {
   token: string;
+  intent: string;
   expiresAtMs: number;
   requestId: RpcRequest["id"];
   method: string;
@@ -12,39 +15,74 @@ type Claim = {
 
 export type ClaimGoalControl = (claim: Claim) => Promise<boolean>;
 
-/** The Host must accept the exact request before Core enters any Goal mutation. */
-export async function admitGoalControl(req: RpcRequest, claim: ClaimGoalControl | undefined) {
-  const { goalControlMethod: method, goalControlAdmission, ...params } = req.params ?? {};
-  const { sessionId } = params;
-  if (
-    !claim ||
-    typeof method !== "string" ||
-    !["agent/goalUpdate", "agent/goalDelete", "agent/goalClear", "agent/goalExtend"].includes(
-      method,
-    ) ||
-    typeof sessionId !== "string" ||
-    !sessionId ||
-    !goalControlAdmission ||
-    typeof goalControlAdmission !== "object" ||
-    Array.isArray(goalControlAdmission)
-  )
-    return;
-  const { token, expiresAtMs } = goalControlAdmission as Partial<Claim>;
-  const now = Date.now();
-  if (
-    typeof token !== "string" ||
-    !/^[a-f0-9-]{36}$/.test(token) ||
-    typeof expiresAtMs !== "number" ||
-    !Number.isSafeInteger(expiresAtMs) ||
-    expiresAtMs <= now ||
-    expiresAtMs - now > 30_000
-  )
-    return;
-  if (
-    (await claim({ token, expiresAtMs, requestId: req.id, method, sessionId })) &&
-    Date.now() < expiresAtMs
+/** One private envelope per Host request. A second response (even a refusal)
+ * can steal the original caller's reply while its claim is in flight. */
+export class GoalControlAdmissions {
+  private readonly seen = new Map<string, number>();
+
+  async dispatch(
+    req: RpcRequest,
+    claim: ClaimGoalControl | undefined,
+    manager: ChatSessionManager | null,
+    dispatch: (request: RpcRequest) => void | Promise<void>,
+    refuse: () => void,
   ) {
-    return { ...req, method, params } satisfies RpcRequest;
+    const { goalControlMethod: method, goalControlAdmission, ...params } = req.params ?? {};
+    const { sessionId } = params;
+    if (
+      !claim ||
+      typeof method !== "string" ||
+      !["agent/goalUpdate", "agent/goalDelete", "agent/goalClear", "agent/goalExtend"].includes(
+        method,
+      ) ||
+      typeof sessionId !== "string" ||
+      !sessionId ||
+      !goalControlAdmission ||
+      typeof goalControlAdmission !== "object" ||
+      Array.isArray(goalControlAdmission)
+    )
+      return refuse();
+    const { token, expiresAtMs, intent } = goalControlAdmission as Partial<Claim>;
+    const now = Date.now();
+    const tick = performance.now();
+    if (
+      typeof token !== "string" ||
+      !/^[a-f0-9-]{36}$/.test(token) ||
+      typeof expiresAtMs !== "number" ||
+      !Number.isSafeInteger(expiresAtMs) ||
+      expiresAtMs - now > 30_000
+    )
+      return refuse();
+    for (const [key, until] of this.seen) if (until <= tick) this.seen.delete(key);
+    const key = JSON.stringify([token, req.id]);
+    if (this.seen.has(key)) return;
+    if (
+      expiresAtMs <= now ||
+      this.seen.size >= 1024 ||
+      intent !== createHash("sha256").update(JSON.stringify(params)).digest("hex")
+    )
+      return refuse();
+    const deadline = tick + expiresAtMs - now;
+    this.seen.set(key, deadline);
+    const start = new AbortController();
+    const release =
+      manager && method === "agent/goalUpdate" && params.paused === false
+        ? trackRunStart(manager, sessionId, start)
+        : undefined;
+    try {
+      if (
+        !(await claim({ token, expiresAtMs, intent, requestId: req.id, method, sessionId })) ||
+        start.signal.aborted ||
+        manager?.isUnavailable(sessionId) ||
+        Date.now() >= expiresAtMs ||
+        performance.now() >= deadline
+      )
+        return refuse();
+      // No await between this check and the original handler's synchronous CAS.
+      return dispatch({ ...req, method, params });
+    } finally {
+      release?.();
+    }
   }
 }
 

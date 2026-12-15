@@ -1,5 +1,6 @@
 import {
   mobilePrepareInputAttachments,
+  mobileReadWorkspaceFile,
   sessionInputMethods,
   sessionReadMethods,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -39,6 +40,7 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         (event.method === "initialize" ||
           event.method === "session-v2/resolve" ||
           event.method === mobilePrepareInputAttachments ||
+          event.method === mobileReadWorkspaceFile ||
           sessionReadMethods.some((method) => method === event.method) ||
           sessionInputMethods.some((method) => method === event.method)) &&
         isRecord(event.params) &&
@@ -70,8 +72,38 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedTrimmedString(event.name, MAX_NAME_LENGTH) &&
         boundedString(event.secretHash, 4096);
       break;
+    case "composer.setMode":
+    case "composer.read": {
+      const target = event.target;
+      const read = event.type === "composer.read";
+      valid =
+        boundedTrimmedString(event.requestId, MAX_ID_LENGTH) &&
+        isRecord(target) &&
+        boundedTrimmedString(target.id, MAX_ID_LENGTH) &&
+        (target.kind === "work"
+          ? Object.keys(target).length === 2
+          : member(target.kind, KINDS) &&
+            boundedTrimmedString(target.sessionId, MAX_ID_LENGTH) &&
+            Object.keys(target).length === 3) &&
+        (read
+          ? Object.keys(event).length === 3
+          : member(event.mode, PERMISSION_MODES) &&
+            typeof event.revision === "string" &&
+            /^[a-f0-9]{64}$/.test(event.revision) &&
+            (event.mode === "bypassPermissions"
+              ? event.confirmed === true && Object.keys(event).length === 6
+              : event.confirmed === undefined && Object.keys(event).length === 5));
+      break;
+    }
     case "chat.send":
       valid =
+        event.turnModel === undefined &&
+        event.goalInput === undefined &&
+        event.goal === undefined &&
+        event.goalContinuation === undefined &&
+        event.effort === undefined &&
+        event.reasoning_effort === undefined &&
+        event.command === undefined &&
         event.configuredModel === undefined &&
         event.model === undefined &&
         validMobileSessionInputFields(event) &&
@@ -83,7 +115,15 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       valid =
         boundedString(event.clientId, MAX_ID_LENGTH) &&
         boundedString(event.name, MAX_NAME_LENGTH) &&
-        validMobileUpload(event.mime, event.size);
+        validMobileUpload(event.mime, event.size) &&
+        (event.roomInput === undefined ||
+          (isRecord(event.roomInput) &&
+            Object.keys(event.roomInput).every((k) =>
+              ["roomId", "sessionId", "inputId"].includes(k),
+            ) &&
+            boundedString(event.roomInput.roomId, MAX_ID_LENGTH) &&
+            optionalBoundedString(event.roomInput.sessionId, MAX_ID_LENGTH) &&
+            boundedString(event.roomInput.inputId, 200)));
       break;
     case "session.select":
       valid =
@@ -294,8 +334,35 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
     case "room.close":
       valid = boundedString(event.roomId, MAX_ID_LENGTH);
       break;
+    case "room.check": {
+      const input = event.input;
+      valid =
+        Object.keys(event).every((k) =>
+          ["type", "requestId", "roomId", "sessionId", "input"].includes(k),
+        ) &&
+        boundedString(event.requestId, 128) &&
+        boundedString(event.roomId, MAX_ID_LENGTH) &&
+        optionalBoundedString(event.sessionId, MAX_ID_LENGTH) &&
+        (input === undefined ||
+          (isRecord(input) &&
+            Object.keys(input).every((k) =>
+              ["clientMessageId", "text", "attachments"].includes(k),
+            ) &&
+            boundedString(input.clientMessageId, 200) &&
+            boundedOptionalEmptyString(input.text, MAX_MESSAGE_LENGTH) &&
+            optionalMobileInputAttachments(input.attachments)));
+      break;
+    }
     case "room.send":
       valid =
+        optionalBoundedString(event.expectedSessionId, MAX_ID_LENGTH) &&
+        event.turnModel === undefined &&
+        event.goalInput === undefined &&
+        event.goal === undefined &&
+        event.goalContinuation === undefined &&
+        event.effort === undefined &&
+        event.reasoning_effort === undefined &&
+        event.command === undefined &&
         boundedString(event.roomId, MAX_ID_LENGTH) &&
         boundedOptionalEmptyString(event.text, MAX_MESSAGE_LENGTH) &&
         optionalBoundedString(event.clientMessageId, MAX_ID_LENGTH) &&

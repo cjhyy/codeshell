@@ -16,6 +16,7 @@ import { closeGoalQuestions } from "../goalClock";
 import {
   freshId,
   sealToolWithoutResult,
+  streamRunStart,
   validTime,
   withTurnTiming,
   withTurnUsage,
@@ -125,6 +126,7 @@ export function appendUserMessage(
           clientMessageId,
           attachments: attachments ?? m.attachments,
           ...(sourceEventId ? { sourceEventId } : {}),
+          ...(answersGoal ? { answersGoal } : {}),
         };
       }
       return m;
@@ -154,6 +156,7 @@ export function appendUserMessage(
         clientMessageId,
         attachments,
         ...(sourceEventId ? { sourceEventId } : {}),
+        ...(answersGoal ? { answersGoal } : {}),
       },
     ],
   };
@@ -206,6 +209,14 @@ export function appendTurnEndMessage(
       break;
     }
   }
+  const activeKey = state.activeStreamRunKey;
+  const activeRun = activeKey ? state.streamRuns?.[activeKey] : undefined;
+  const ownsLatest = activeRun && activeRun.userMessageId === state.messages[latestUserIndex]?.id;
+  const start = streamRunStart(
+    state.messages,
+    latestUserIndex,
+    ownsLatest ? activeRun.firstUserMessageId : undefined,
+  );
   const msgs = withTurnTiming(
     state.messages,
     {
@@ -215,7 +226,7 @@ export function appendTurnEndMessage(
     },
     stoppedAt,
   ).map((message, index) => {
-    if (index <= latestUserIndex) return message;
+    if (index <= start) return message;
     if (message.kind === "assistant" && !message.done) {
       return { ...message, done: true, doneAt: message.doneAt ?? stoppedAt };
     }
@@ -257,15 +268,9 @@ export function appendTurnEndMessage(
   // already started, extinguishing the "正在思考…" line. (interrupt-relay
   // missing thinking state)
   if (usage) msgs.push(usage);
-  const activeKey = state.activeStreamRunKey;
-  const activeRun = activeKey ? state.streamRuns?.[activeKey] : undefined;
-  const latestUser = state.messages
-    .slice()
-    .reverse()
-    .find((message) => message.kind === "user" && !message.injected && !message.pending);
   return {
     ...state,
-    ...(activeKey && activeRun && activeRun.userMessageId === latestUser?.id
+    ...(activeKey && ownsLatest
       ? {
           streamRuns: { ...state.streamRuns, [activeKey]: { ...activeRun, stopped: true } },
         }

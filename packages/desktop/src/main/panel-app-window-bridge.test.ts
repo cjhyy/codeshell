@@ -148,6 +148,8 @@ async function fixture() {
   bridge.resourceTransfers = new Map();
   bridge.pendingAgentToolCalls = new Map();
   bridge.modelTraces = { cancelOwner() {} };
+  const cancelledConfirmations: number[] = [];
+  bridge.confirmations = { cancelGuest: (id: number) => cancelledConfirmations.push(id) };
   bridge.processService = { revokeGuest: (id: number) => revoked.push(id) };
   bridge.agentTaskService = {
     rebind() {},
@@ -206,6 +208,7 @@ async function fixture() {
     target,
     resource,
     revoked,
+    cancelledConfirmations,
     gate,
     cancelledTasks,
     cancelledJobs,
@@ -461,6 +464,8 @@ describe("Panel App standalone window authority", () => {
     f.bridge.revokeGuest(f.detached.id);
     expect(f.bridge.guests.has(f.dock.id)).toBe(true);
     expect(revoked).toBe(0);
+    // A closed Panel's waiting native confirmations are cancelled with it.
+    expect(f.cancelledConfirmations).toEqual([f.detached.id]);
     f.bridge.registerGuest(f.detached, f.popup, f.resource, "/project");
     await f.bridge.bindWindowGuest(f.detached.id, f.dock.id);
     f.dock.destroyed = true;

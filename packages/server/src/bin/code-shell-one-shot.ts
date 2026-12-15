@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { seedSandboxForkSession } from "../project-runtime/one-shot-session.js";
 import { parseCloudSandboxFork } from "../account/cloud-sandbox-fork.js";
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { readOneShotAttachment } from "../project-runtime/one-shot-output.js";
 import {
   BUILTIN_TOOLS,
   DEFAULT_AGENT_PRESET,
@@ -128,24 +127,7 @@ async function run() {
     engineConfigOverrides: { settingsScope: "isolated", projectTrusted: false, isSubAgent: true },
   });
   const branch = result.reason === "completed" ? await publish?.() : undefined;
-  const attachment = await open(
-    workspace + "/output.txt",
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK,
-  ).then(
-    async (handle) => {
-      try {
-        const info = await handle.stat();
-        if (!info.isFile() || info.size > 64 * 1024) return undefined;
-        const buffer = Buffer.alloc(64 * 1024 + 1);
-        const { bytesRead } = await handle.read(buffer);
-        if (bytesRead <= 64 * 1024)
-          return { name: "output.txt", text: buffer.subarray(0, bytesRead).toString("utf8") };
-      } finally {
-        await handle.close();
-      }
-    },
-    () => undefined,
-  );
+  const attachment = await readOneShotAttachment(workspace + "/output.txt");
   process.stdout.write(
     JSON.stringify({
       type: "result",

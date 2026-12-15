@@ -1,6 +1,11 @@
+import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
+import { isOrdinaryWorkInput } from "./work-input-fields.js";
 import {
   encodeSessionInputIntent,
+  mobileReadWorkspaceFile,
+  mobileWorkspaceFile,
+  type MobileHostReadMethod,
   type SessionAttachmentParams,
   sessionAccessRevoked,
   sessionDirectoryChanged,
@@ -8,6 +13,7 @@ import {
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
+  type MobileActivity,
   type MobileSessionReadReply,
   type MobileSessionReadRoute,
   sessionReadMethods,
@@ -37,6 +43,7 @@ interface ReadWorkspace {
 }
 
 interface SessionReadAuthority {
+  activity?(value: MobileActivity): void;
   key: string | number;
   principal: string;
   assertCurrent(): void;
@@ -80,12 +87,15 @@ export interface SessionV2Storage {
   inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
   list(
     params: SessionV2Params<"session-v2/sessions/list">,
-    access: { rootIds: readonly string[]; scope: string },
-  ): Promise<SessionV2Result<"session-v2/sessions/list"> | null>;
+    access: { rootIds: readonly string[]; scope: string; mobile?: boolean },
+  ): Promise<(SessionV2Result<"session-v2/sessions/list"> & { activity?: MobileActivity }) | null>;
   output(
     params: SessionV2Params<"session-v2/sessions/readOutput">,
     rootIds: readonly string[],
-  ): Promise<SessionV2Result<"session-v2/sessions/readOutput"> | null>;
+    mobile?: boolean,
+  ): Promise<
+    (SessionV2Result<"session-v2/sessions/readOutput"> & { activity?: MobileActivity }) | null
+  >;
   attachment: (
     ...args: Parameters<SessionV2Directory["attachment"]>
   ) => Promise<ReturnType<SessionV2Directory["attachment"]>>;
@@ -268,18 +278,26 @@ export function sessionV2Methods(
     }),
     read("session-v2/sessions/list", async (input, ctx) => {
       const result = await projectRead(input, ctx, (rootIds, scope) =>
-        storage.list(input, { rootIds, scope }),
+        storage.list(input, { rootIds, scope, ...(ctx.activity && { mobile: true }) }),
       );
       if (!result) throw directoryChanged();
-      return {
-        ...result,
-        sessions: result.sessions.filter(({ sessionId }) => ctx.visible(sessionId)),
-      };
+      const { activity, ...page } = result;
+      const sessions = page.sessions.filter(({ sessionId }) => ctx.visible(sessionId));
+      const allowed = new Set(sessions.map((s) => s.sessionId));
+      if (activity?.sessions)
+        ctx.activity?.({ sessions: activity.sessions.filter((row) => allowed.has(row.sessionId)) });
+      return { ...page, sessions };
     }),
     read(
       "session-v2/sessions/readOutput",
-      (input, ctx) =>
-        projectRead(input, ctx, (roots) => requireSession(storage.output(input, roots))),
+      async (input, ctx) => {
+        const { activity, ...output } = await projectRead(input, ctx, (roots) =>
+          requireSession(storage.output(input, roots, !!ctx.activity)),
+        );
+        if (activity?.steps)
+          ctx.activity?.({ steps: activity.steps, ...(activity.media?.length && { media: activity.media }) });
+        return output;
+      },
       true,
     ),
     read(
@@ -405,26 +423,7 @@ export function sessionV2Methods(
       const { channel } = input;
       if (channel === "mobile" || !dispatchDesktop) throw new InvalidParams();
       const intent = input.input;
-      const allowed =
-        channel === "native"
-          ? [
-              "task",
-              "cwd",
-              "projectId",
-              "bucket",
-              "browserPartition",
-              "permissionMode",
-              "planMode",
-              "workspaceProfile",
-              "sessionBrief",
-              "sessionMessageTargets",
-              "attachments",
-              "model",
-              "displayText",
-              "disableGoal",
-            ]
-          : ["text", "submissionTarget", "attachments", "disableGoal"];
-      if (Object.keys(intent).some((key) => !allowed.includes(key)))
+      if (!isOrdinaryWorkInput(channel, intent))
         throw new InvalidParams("Expected ordinary work session input");
       const text = channel === "native" ? intent.task : intent.text;
       if (
@@ -480,19 +479,58 @@ export function sessionV2Methods(
   );
 
   async function mobileRead(
-    method: SessionV2Method,
+    method: MobileHostReadMethod,
     params: unknown,
     authority: SessionReadAuthority,
     draft?: MobileDraftRoot,
   ): Promise<MobileSessionReadReply> {
     try {
+      if (method === mobileReadWorkspaceFile) {
+        const parsed = mobileWorkspaceFile.safeParse(params);
+        if (!parsed.success) throw new InvalidParams();
+        const { target, workspace, ...detail } = parsed.data;
+        const result = await projectRead(
+          detail,
+          authority,
+          async (roots, _scope, session, current) => {
+            const check = () => {
+              current();
+              if (
+                detail.projectId === unassignedSessionProject ||
+                !authority.visible(detail.sessionId)
+              )
+                throw new HostRevokedError();
+            };
+            check();
+            if (!session || session.cwd !== workspace) throw new HostRevokedError();
+            const item = await requireSession(storage.item(detail, roots));
+            check();
+            if (item.status !== "ok" || !item.text) return { status: "denied" };
+            const file = await readLinkedText(session.cwd, item.text, target, check);
+            check();
+            return file;
+          },
+        );
+        authority.assertCurrent();
+        return { result };
+      }
       const run = handlers.get(method);
       if (!run) return { error: { code: -32601, message: "Session read method not found" } };
-      const result = method === "session-v2/sessions/getInputReceipt"
-        ? await getReceipt(authority, params, draft)
-        : await run(authority, params);
+      let activity: MobileActivity | undefined;
+      const result =
+        method === "session-v2/sessions/getInputReceipt"
+          ? await getReceipt(authority, params, draft)
+          : await run(
+              {
+                ...authority,
+                activity: (value) => {
+                  activity = value;
+                },
+              },
+              params,
+            );
       authority.assertCurrent();
-      return { result };
+      return { result, ...(activity && { activity }) };
     } catch (error) {
       return { error: mobileError(error) };
     }
@@ -536,11 +574,14 @@ export function sessionV2Methods(
   ) {
     try {
       return await projectRead(input, authority, async (roots, _scope, workspace, assertCurrent) => {
-        if (!workspace) throw new HostRevokedError();
+        if (!workspace || !authority.visible(input.sessionId)) throw new HostRevokedError();
         const resolved = await requireSession(storage.attachment(input, roots));
         assertCurrent();
         if (resolved.status !== "ok") return resolved;
-        return await readSessionAttachment(workspace.cwd, input.sessionId, resolved.file, signal);
+        const result = await readSessionAttachment(workspace.cwd, input.sessionId, resolved.file, signal);
+        assertCurrent();
+        if (!authority.visible(input.sessionId)) throw new HostRevokedError();
+        return result;
       });
     } catch (error) {
       if (error instanceof HostRevokedError) return { status: "denied" as const };

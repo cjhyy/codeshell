@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { createPetLongTask } from "@cjhyy/code-shell-pet";
 import {
   createPetApi,
   type PetApi,
@@ -197,6 +198,146 @@ describe("Mimi chat interactions", () => {
       await act(async () => propsOf(toggle).onKeyDown(enterEvent()));
     }
   }
+
+  test("the workbench and independent widget show one merged follower before and after reload", async () => {
+    const listeners = new Set<(event: PetChatEvent) => void>();
+    api.onChatEvent = (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    const mountWindows = async (key: string) => {
+      await act(async () => {
+        root.render(
+          <React.Fragment key={key}>
+            <section>
+              <PetStateProvider api={api}>
+                <PetChatHost
+                  defaultProjectPath={null}
+                  defaultModelKey={null}
+                  modelOptions={[]}
+                  onOpenSession={() => {}}
+                />
+              </PetStateProvider>
+            </section>
+            <section>
+              <PetStateProvider api={api}>
+                <PetDesktopWindow />
+              </PetStateProvider>
+            </section>
+          </React.Fragment>,
+        );
+        await flushMicrotasks();
+      });
+      const toggle = elements(container, "BUTTON").find(
+        (node) => node.getAttribute("data-pet-action") === "chat",
+      )!;
+      await act(async () => propsOf(toggle).onKeyDown(enterEvent()));
+      expect(listeners.size).toBe(2);
+    };
+    const send = async (...lines: MimiChatLine[]) => {
+      await act(async () => {
+        for (const receive of listeners)
+          receive({ kind: "chat-lines", petSessionId: "pet-input-test", lines });
+        await flushMicrotasks();
+      });
+    };
+    const check = (label: string) => {
+      expect(container.childNodes.length).toBe(2);
+      for (const surface of Array.from(container.childNodes)) {
+        const text = renderedText(surface);
+        expect(text.split("追加这一条")).toHaveLength(2);
+        expect(text.split(label)).toHaveLength(2);
+      }
+    };
+    await mountWindows("live");
+    const row = add({ id: "follow", who: "you", text: "追加这一条", input: "queued" });
+    await send(row);
+    check("已排队");
+    const seq = ++lineSeq;
+    const merged: MimiChatLine = {
+      seq,
+      op: "set",
+      id: "follow",
+      at: seq,
+      patch: { input: "merged" },
+    };
+    await send(merged, merged);
+    check("已合并到这次回复");
+    api.readChat = async () => ({
+      petSessionId: "pet-input-test",
+      entries: [{ ...mimiChatEntryFromAdd(row), rev: seq, input: "merged" }],
+      hasMore: false,
+    });
+    await mountWindows("reload");
+    await send(row, merged);
+    check("已合并到这次回复");
+    expect(renderedText(container)).not.toContain("已排队");
+  });
+
+  test("moving Mimi reports and opens the pending approval before its catalog row loads", async () => {
+    const snapshot = await api.getSnapshot();
+    snapshot.pending.push({
+      agentSessionId: "work",
+      requestId: "pending-read",
+      routeGeneration: 7,
+      workerGeneration: snapshot.generation,
+      kind: "tool_approval",
+      title: "允许读取",
+      toolName: "Read",
+      createdAt: 2,
+      status: "pending",
+    });
+    api.getSnapshot = async () => snapshot;
+    const task = createPetLongTask({
+      id: "work-task",
+      originClientMessageId: "mimi-input",
+      objective: "Review",
+      sessionId: "work",
+      workspacePath: null,
+      at: 1,
+    });
+    api.getLongTasks = async () => ({
+      revision: 1,
+      observedAt: 4,
+      tasks: [{ ...task, status: "running", updatedAt: 3 }],
+    });
+    api.onLongTasksChanged = () => () => {};
+    const counts: unknown[] = [];
+    api.reportBubbleAttention = (attention) => counts.push(attention);
+    let open!: Parameters<NonNullable<PetApi["onBubbleOpen"]>>[0];
+    api.onBubbleOpen = (listener) => {
+      open = listener;
+      return () => {};
+    };
+    const targets: unknown[] = [];
+    api.openWidgetOverview = async (target) => {
+      targets.push(target);
+      return { ok: true };
+    };
+    await act(async () => {
+      root.render(
+        <PetStateProvider api={api}>
+          <PetDesktopWindow variant="bubble" />
+        </PetStateProvider>,
+      );
+      await flushMicrotasks();
+    });
+    expect(counts.at(-1)).toEqual({ running: 0, needsAction: 1, unread: 0 });
+    await act(async () => open({ panel: "activity" }));
+    const item = elements(container, "BUTTON").find((node) =>
+      renderedText(node).includes("允许读取"),
+    );
+    await act(async () => propsOf(item!).onClick());
+    expect(targets).toEqual([
+      {
+        agentSessionId: "work",
+        snapshotVersion: snapshot.version,
+        generation: snapshot.generation,
+        requestId: "pending-read",
+        routeGeneration: 7,
+      },
+    ]);
+  });
 
   test("the header hint stays on one line while an unavailable model warning shows in full", async () => {
     const hint = () =>

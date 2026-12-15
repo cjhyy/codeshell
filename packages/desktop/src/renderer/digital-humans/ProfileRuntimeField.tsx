@@ -18,6 +18,8 @@ interface Props {
   onChange: (runtime: ProfileRuntimePreference | undefined) => void;
 }
 
+const RUNTIME_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+
 function runtimeName(runtime: ProfileRuntimePreference): string {
   return runtime.model ? `${runtime.id} / ${runtime.model}` : runtime.id;
 }
@@ -68,6 +70,23 @@ export function ProfileRuntimeField({ runtime, hint, bases, disabled = false, on
                 disabled: !model.available,
                 ...(model.reason ? { description: model.reason } : {}),
               })),
+          ]}
+        />
+      )}
+      {runtime && base && (
+        <SimpleSelect
+          ariaLabel={t("digitalHumans.editor.runtimeEffort")}
+          value={runtime.effort ?? ""}
+          disabled={disabled}
+          onChange={(effort) => {
+            const { effort: _previous, ...rest } = runtime;
+            onChange(
+              effort ? { ...rest, effort: effort as NonNullable<typeof runtime.effort> } : rest,
+            );
+          }}
+          options={[
+            { value: "", label: t("digitalHumans.editor.runtimeEffortDefault") },
+            ...RUNTIME_EFFORTS.map((effort) => ({ value: effort, label: effort })),
           ]}
         />
       )}

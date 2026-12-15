@@ -1,3 +1,7 @@
+import {
+  validShellDeliveryRef,
+  type ShellDeliveryRef,
+} from "../../runtime/background-shell-delivery.js";
 import type { Stats } from "node:fs";
 import {
   sanitizeExternalChangedFilesProvenance,
@@ -71,6 +75,7 @@ export interface ProgressPayload {
 export interface ResultPayload {
   workId: string;
   workRef?: string;
+  shellDelivery?: ShellDeliveryRef;
   name?: string;
   description: string;
   status: "completed" | "failed" | "cancelled";
@@ -258,6 +263,7 @@ export type NotificationItem = {
   status: "completed" | "failed" | "cancelled";
   delivery?: ResultDelivery;
   workRef?: string;
+  shellDelivery?: ShellDeliveryRef;
   workKind?: "agent" | "shell" | "video" | "cc";
   command?: string;
   exitCode?: number;
@@ -329,6 +335,17 @@ function isResultPayload(value: unknown): value is ResultPayload {
   }
   if (!Number.isFinite(value.finishedAt)) return false;
   if (value.workRef !== undefined && typeof value.workRef !== "string") return false;
+  if (
+    value.shellDelivery !== undefined &&
+    (value.workKind !== "shell" ||
+      value.status !== "completed" ||
+      value.exitCode !== 0 ||
+      value.signal !== undefined ||
+      !validShellDeliveryRef(value.shellDelivery, value.workId) ||
+      value.shellDelivery.workRef !== value.workRef ||
+      Object.keys(value.shellDelivery).length !== 2)
+  )
+    return false;
   if (
     !isOptionalString(value.name) ||
     !isOptionalString(value.finalText) ||
@@ -453,6 +470,7 @@ function legacyItemToDraft(item: NotificationItem, sessionId: string): ResultEnv
     payload: {
       workId: item.agentId,
       ...(item.workRef ? { workRef: item.workRef } : {}),
+      ...(item.shellDelivery ? { shellDelivery: item.shellDelivery } : {}),
       ...(item.name !== undefined ? { name: item.name } : {}),
       description: item.description,
       status: item.status,
@@ -667,6 +685,14 @@ export class NotificationQueue {
       logger.warn("notification_queue.invalid_source_session_id", { kind: draft.kind });
       return undefined;
     }
+    if (
+      draft.kind === "result" &&
+      draft.payload.shellDelivery !== undefined &&
+      (draft.from.authority !== "system" ||
+        draft.from.sessionId !== draft.to.sessionId ||
+        !isResultPayload(draft.payload))
+    )
+      return undefined;
     if (!isStrictDirectionDraft(draft)) {
       logger.warn("notification_queue.invalid_direction_draft");
       return undefined;

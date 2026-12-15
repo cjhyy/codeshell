@@ -57,7 +57,10 @@ export interface FocusOrganizeDeps {
    * an API one. "none": no API model is configured; "unavailable": the model
    * chosen for Focus no longer resolves (nothing else is asked instead).
    */
-  models(): { channel: FocusChannel | "none" | "unavailable"; models: readonly ReplyModel[] };
+  models(): {
+    channel: FocusChannel | "none" | "unavailable" | "settings-unreadable";
+    models: readonly ReplyModel[];
+  };
   /** Progress or stored results changed; windows read again. */
   changed(): void;
   /** For the log. */
@@ -266,6 +269,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     tally: Tally,
   ): Promise<Answered | Failure> {
     const { channel, models } = deps.models();
+    if (channel === "settings-unreadable") return { code: channel };
     if (channel === "none") return { code: "no-model" };
     if (channel === "unavailable") return { code: "model-unavailable" };
     tally.channel = channel;
@@ -318,7 +322,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
     plan: FocusPlan,
     segments: readonly FocusSegment[],
     tally: Tally,
-  ): Promise<Stored | Failure> {
+  ): Promise<(Stored & { missing: FocusSegment[] }) | Failure> {
     const first = await ask(plan, segments, FOCUS_LIMITS.newItemsPerRun, tally);
     if ("code" in first) return first;
     let { newItems, records, days, missing } = first.answer;
@@ -356,7 +360,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
           ),
       ];
     }
-    return { by: first.channel, newItems, records, days };
+    return { by: first.channel, newItems, records, days, missing };
   }
 
   function progress(trigger: FocusTrigger, startedAt: number, batch: number, batches: number) {
@@ -407,6 +411,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       if (plan.full && trigger === "schedule") return failed({ code: "full" });
       // Each question takes its own snapshot; this one only says whether there is a model at all.
       const channel = deps.models().channel;
+      if (channel === "settings-unreadable") return failed({ code: channel });
       if (channel === "none") return failed({ code: "no-model" });
       if (channel === "unavailable") return failed({ code: "model-unavailable" });
       let digests: FocusDigests;
@@ -452,6 +457,9 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
       const batches = cutBatches(usable.kept).slice(0, ORGANIZE_BATCHES_MAX);
       left = digests.left + usable.kept.length;
       const sessions = new Set<string>();
+      // One cursor per session: after an unanswered day, a later answer
+      // (even in another batch) must not make the gap unreachable.
+      const deferred = new Set<string>();
       /** Focuses the stored records went to. */
       const reached = new Set<string>();
       for (const [index, all] of batches.entries()) {
@@ -462,11 +470,10 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
         if (plan.busy) return failed({ code: "busy" });
         // A session ignored since the excerpts were read is not told to a model.
         const ignored = new Set(plan.ignored);
-        const segments = all.filter((segment) => !ignored.has(segment.session));
-        if (!segments.length) {
-          left -= all.length;
-          continue;
-        }
+        const eligible = all.filter((segment) => !ignored.has(segment.session));
+        left -= all.length - eligible.length;
+        const segments = eligible.filter((segment) => !deferred.has(segment.session));
+        if (!segments.length) continue;
         const tally: Tally = { questions: 0, answers: 0, rejected: [], missing: 0 };
         const batch = await organizeBatch(plan, segments, tally);
         const counted = {
@@ -481,18 +488,40 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
           trace({ ...counted, records: 0, newItems: 0, failure: batch.code });
           return failed(batch);
         }
+        const { missing, ...stored } = batch;
         const seen = new Map<string, number>();
-        for (const segment of segments)
+        const skipped = new Set<string>();
+        const deferredDays = new Set<string>();
+        let advanced = 0;
+        for (const segment of segments) {
+          if (deferred.has(segment.session)) {
+            skipped.add(focusRecordKey(segment.session, segment.day));
+            deferredDays.add(segment.day);
+            continue;
+          }
+          if (missing.includes(segment)) {
+            deferred.add(segment.session);
+            continue;
+          }
           seen.set(segment.session, Math.max(seen.get(segment.session) ?? 0, segment.to));
+          advanced++;
+        }
+        // A title can stand in for a missing answer, but it is not a receipt.
+        // Leave later records to the retry, including any new Focus they alone used.
+        stored.records = stored.records.filter(
+          (r) => !skipped.has(focusRecordKey(r.session, r.day)),
+        );
+        // A summary can describe the withheld rows. Keep the previous one until retry.
+        stored.days = stored.days.filter(({ day }) => !deferredDays.has(day));
         let saved: FocusRunReply;
         try {
           saved = await deps.log({
             type: "run",
             run: {
               trigger,
-              ...batch,
+              ...stored,
               seen: [...seen].map(([session, at]) => ({ session, at })),
-              left: left - all.length,
+              left: left - advanced,
             },
           });
         } catch (error) {
@@ -500,7 +529,7 @@ export function createFocusOrganizer(deps: FocusOrganizeDeps) {
           throw error;
         }
         trace({ ...counted, records: saved.records, newItems: saved.newItems });
-        left -= all.length;
+        left -= advanced;
         records += saved.records;
         newItems += saved.newItems;
         for (const item of saved.items) reached.add(item);

@@ -48,9 +48,11 @@ import { getSessionCwdIndex } from "./session-cwd-index.js";
 import { getTrustCachedSync, warmTrustCache } from "./trust-store.js";
 import {
   desktopAutomationAuthorityDeps,
+  readAutomationProfileView,
   validateAutomationResumeAuthority,
   type AutomationResumeAuthorityValidation,
 } from "./automation-authority.js";
+import { applyAutomationTarget, automationCeilingRefusal } from "./automation-target-run.js";
 
 export interface AutomationWorkspaceResolution {
   cwd: string;
@@ -354,6 +356,8 @@ export function buildDesktopAutomationRunner(
         appendAutomationMemory(req.job.id, summary),
       );
       engine.registerCustomTool(memoryTool.definition, memoryTool.execute);
+      // The task's digital human / model, re-decided against this Engine's directory.
+      const target = applyAutomationTarget(req.job, engine, readAutomationProfileView);
       const clientMessageId = `automation:${req.job.id}:${stablePromptHash(req.job.prompt)}`;
 
       // Key emitted events by the REAL engine sessionId (carried on the first
@@ -410,6 +414,7 @@ export function buildDesktopAutomationRunner(
           signal: req.signal,
           clientMessageId,
           pendingHostInput: pendingHostInput && ((signal) => pendingHostInput(onStream, signal)),
+          ...target.runOptions,
         });
         return { text: result.text, reason: result.reason };
       } catch (err) {
@@ -429,7 +434,7 @@ export function buildDesktopAutomationRunner(
             error: err instanceof Error ? err.message : String(err),
           });
         }
-        throw err;
+        throw automationCeilingRefusal(err) ?? err;
       }
     } finally {
       try {

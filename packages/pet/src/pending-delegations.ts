@@ -1,3 +1,4 @@
+import { samePetTarget } from "./delegation.js";
 import type { PetWorkDelegation, PetWorkDelegationDecision } from "./delegation.js";
 
 /** Hard cap shared with the host reader (readPetWorkDelegations). */
@@ -15,6 +16,7 @@ export function createDeferredDelegationList(options: {
         (entry) =>
           entry.workspaceId === delegation.workspaceId &&
           entry.reusableSessionId === delegation.reusableSessionId &&
+          samePetTarget(entry.executionTarget, delegation.executionTarget) &&
           entry.objective === delegation.objective,
       )
     ) {

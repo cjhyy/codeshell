@@ -74,6 +74,17 @@ export function createOwnedRooms(
     "room:" + room.id,
     ...(room.claudeSessionId ? [JSON.stringify([room.kind, room.claudeSessionId])] : []),
   ];
+  // Probe managed owners only. A clear result never reserves or starts a writer.
+  function checkWriter(room: Readonly<RoomMeta>) {
+    const thread = room.claudeSessionId;
+    if (thread) assertExternalSessionIdle(thread, room.kind);
+    if (thread && room.kind === "codex" && options.codexRoomLaunch) {
+      if (manager.hasConnectedThread(room.id, thread)) return;
+    } else if (manager.isOpen(room.id)) return;
+    assertRoomProcessAvailable(processDirectory, ownerKeys(room));
+    if (thread && room.kind === "codex")
+      options.codexThreadWriter?.().assertAvailable?.(thread, { cwd: room.cwd });
+  }
   const createAgent: AgentFactory = (room, onEvent) => {
     const createWriter = options.codexThreadWriter;
     const sharedRoomClaim = "codex-room:" + room.id;
@@ -209,5 +220,5 @@ export function createOwnedRooms(
       room.kind === kind
     );
   }
-  return { manager, modes, approvals, transcripts, publicRoom, changed, matches };
+  return { manager, modes, approvals, transcripts, publicRoom, changed, matches, checkWriter };
 }

@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 import type { WebsiteComputer } from "@codeshell/account-ui/website-devices";
 import type { HostTarget } from "./host-target";
 
@@ -36,7 +37,7 @@ export async function claimNativeRelay(
     ticket.href !== host.publicOrigin + "/__relay/claim" + ticket.hash ||
     !opaque(ticket.hash.slice(1))
   )
-    throw new RelayClaimError("电脑授权链接无效。");
+    throw new RelayClaimError(phoneText("invalidComputerAccessLink"));
   const post = async (path: string, body: object) => {
     const response = await request(path, {
       method: "POST",
@@ -47,12 +48,12 @@ export async function claimNativeRelay(
       body: JSON.stringify(body),
     });
     if (!response.ok)
-      throw new RelayClaimError("这台电脑的授权已失效，请重新验证。", response.status);
+      throw new RelayClaimError(phoneText("computerAccessExpired"), response.status);
     return response.json();
   };
   const claim = await post("/__relay/claim", { ticket: ticket.hash.slice(1), delivery: "cookie" });
   if (!opaque(claim?.handoff) || !shortLived(claim.expiresAt))
-    throw new RelayClaimError("电脑授权交接无效。");
+    throw new RelayClaimError(phoneText("invalidComputerGrant"));
   const grant = await post("/api/v1/relay/session", { handoff: claim.handoff });
   if (
     grant?.hostId !== host.hostId ||
@@ -62,7 +63,7 @@ export async function claimNativeRelay(
     !grant.deviceId ||
     !shortLived(grant.expiresAt)
   )
-    throw new RelayClaimError("返回的授权与所选电脑不匹配。");
+    throw new RelayClaimError(phoneText("wrongComputerGrant"));
   return {
     origin: host.publicOrigin,
     relay: { name: host.name, environmentId: host.environmentId },

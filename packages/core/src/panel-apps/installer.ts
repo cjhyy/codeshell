@@ -1,3 +1,4 @@
+import { readHandleInto } from "../utils/bounded-file.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import {
@@ -476,7 +477,10 @@ async function readBoundedPackageFile(
   if (physical !== root && !physical.startsWith(`${root}${sep}`)) {
     throw new PanelAppInstallError(`Panel App file escapes its package: ${relativePath}`);
   }
-  const handle = await open(candidate, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const handle = await open(
+    candidate,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
   try {
     const opened = await handle.stat();
     if (!opened.isFile() || opened.size > maxBytes) {
@@ -487,12 +491,7 @@ async function readBoundedPackageFile(
     // Reserve a bounded buffer before reading. A file growing after fstat must
     // not turn a small inspection batch into an unbounded allocation.
     const bytes = Buffer.allocUnsafe(opened.size + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (!bytesRead) break;
-      offset += bytesRead;
-    }
+    const offset = await readHandleInto(handle, bytes, 0);
     const after = await handle.stat();
     if (
       offset !== opened.size ||

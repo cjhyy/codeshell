@@ -2,6 +2,8 @@ import { ErrorCodes } from "@cjhyy/code-shell-core";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import { AUTOMATION_ARCHIVED_SESSION_REASON } from "./automation-authority.js";
+import type { AutomationResumePlan } from "../shared/automation-dispatch.js";
+import { refuseAutomationTarget } from "./automation-target-run.js";
 
 type WorkerOutcome = { ok: true; result: unknown } | { ok: false; message: string; code?: number };
 
@@ -18,6 +20,18 @@ export interface AutomationResumeBridge {
       meta: WorkerFrameMeta;
     },
   ): Promise<WorkerOutcome>;
+}
+
+/** The part of the external host submission a scheduled read-only turn uses. */
+export interface AutomationExternalResume {
+  runAutomation(
+    input: import("./external-runtime-host-submission.js").AutomationSubmission,
+  ): Promise<{ ok: boolean; message?: string; uncertain?: true; receipt?: unknown }>;
+}
+
+/** One stable identity per scheduled occurrence: a replay is recognised, a new trigger is not. */
+export function automationOccurrenceId(job: Pick<CronJob, "id" | "createdAt" | "runCount">) {
+  return `automation:${job.id}:${job.createdAt}:${job.runCount}`;
 }
 
 /**
@@ -45,6 +59,13 @@ const RESUME_META: WorkerFrameMeta = { origin: "host", producer: "automation-res
 export function createAutomationResumeTurn(deps: {
   bridge: () => AutomationResumeBridge | null | undefined;
   notifyMissingTarget: (job: CronJob | undefined) => Promise<void>;
+  /**
+   * Re-check a task's digital human / model against the Session right before
+   * admission. Without it, a task that names a target is refused (fail closed).
+   */
+  resumeTarget?: (job: CronJob) => AutomationResumePlan | Promise<AutomationResumePlan>;
+  /** The external Session's formal start entry; absent = targeted external resumes are refused. */
+  external?: AutomationExternalResume;
   admissionTimeoutMs?: number;
 }) {
   return async (
@@ -56,6 +77,36 @@ export function createAutomationResumeTurn(deps: {
     const bridge = deps.bridge();
     if (!bridge) throw new Error("agent bridge is not ready");
     signal?.throwIfAborted();
+    const hasTarget = Boolean(job?.workspaceProfile || job?.modelKey);
+    const plan: AutomationResumePlan =
+      job && deps.resumeTarget
+        ? await deps.resumeTarget(job)
+        : hasTarget
+          ? {
+              kind: "blocked",
+              code: "AUTOMATION_RESUME_CONFLICT",
+              reason: "这个宿主无法核对续接对话的数字人/模型，任务没有启动。",
+            }
+          : { kind: "legacy" };
+    if (plan.kind === "blocked") refuseAutomationTarget(plan.reason);
+    signal?.throwIfAborted();
+    if (plan.kind === "external") {
+      if (!deps.external || !job)
+        refuseAutomationTarget(
+          "这个宿主没有外部对话的正式发送入口；任务没有启动，也不会改用 CodeShell。",
+        );
+      const outcome = await deps.external.runAutomation({
+        sessionId,
+        text: prompt,
+        clientMessageId: automationOccurrenceId(job),
+        modelKey: plan.modelKey,
+        ...(signal ? { signal } : {}),
+      });
+      if (outcome.ok) return { text: outcome.message ?? "", reason: "completed" };
+      throw new Error(
+        `${outcome.message ?? "外部对话这一轮没有完成。"}${outcome.uncertain ? "（结果未确认，不会自动重发。）" : ""}`,
+      );
+    }
     // requireExisting: if the user deleted the target conversation, the worker
     // returns SessionNotFound instead of running the prompt against a blank
     // session. We turn that into a `stop` so the scheduler auto-disables this
@@ -69,6 +120,13 @@ export function createAutomationResumeTurn(deps: {
         requireExisting: true,
         requireUnarchived: true,
         trigger: "host_message",
+        // Narrow-only: the Session's own grants cannot lift the task's tier.
+        ...(plan.kind === "bound" && plan.permissionCeiling
+          ? { permissionCeiling: plan.permissionCeiling }
+          : {}),
+        ...(plan.kind === "bound" && plan.allowBackgroundShells === false
+          ? { allowBackgroundShells: false }
+          : {}),
         ...(job?.projectId ? { projectId: job.projectId } : {}),
         ...(job?.rootId ? { rootId: job.rootId } : {}),
       },

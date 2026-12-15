@@ -795,3 +795,61 @@ describe("terminal events", () => {
       expect(parseMobileClientEvent(event)).toBeUndefined();
   });
 });
+
+test("composer requests are scoped, structured commands cannot use legacy or room send", () => {
+  const read = { type: "composer.read", requestId: "req", target: { kind: "work", id: "s" } };
+  expect(parseMobileClientEvent(read)).toEqual(read);
+  for (const target of [{ kind: "work" }, { kind: "other", id: "s" }, { ...read.target, cwd: "/" }])
+    expect(parseMobileClientEvent({ ...read, target })).toBeUndefined();
+  for (const type of ["room.send", "chat.send"])
+    expect(
+      parseMobileClientEvent({ type, roomId: "r", text: "/test", command: {} }),
+    ).toBeUndefined();
+});
+
+test("mode proposals require the declared target and explicit high-risk confirmation", () => {
+  const change = {
+    type: "composer.setMode",
+    target: { kind: "codex", id: "room", sessionId: "thread" },
+    requestId: "proposal",
+    revision: "a".repeat(64),
+    mode: "bypassPermissions",
+    confirmed: true,
+  };
+  expect(parseMobileClientEvent(change)).toEqual(change);
+  for (const invalid of [
+    { confirmed: false },
+    { confirmed: undefined },
+    { revision: "old" },
+    { mode: "plan" },
+    { target: { kind: "codex", id: "room" } },
+    { deviceId: "forged" },
+  ])
+    expect(parseMobileClientEvent({ ...change, ...invalid })).toBeUndefined();
+});
+
+test("legacy and room senders refuse per-turn fields instead of silently dropping them", () => {
+  for (const frame of [
+    { type: "chat.send", text: "task" },
+    { type: "room.send", text: "task", roomId: "r" },
+  ]) {
+    for (const field of [
+      { turnModel: { id: "text", effort: "high", revision: "a".repeat(64) } },
+      { effort: "high" },
+      { reasoning_effort: "high" },
+    ])
+      expect(parseMobileClientEvent({ ...frame, ...field })).toBeUndefined();
+  }
+});
+
+test("a Goal cannot ride the legacy chat or room path", () => {
+  for (const target of [
+    { type: "room.send", roomId: "room" },
+    { type: "chat.send", sessionId: "work" },
+  ]) {
+    const frame = { ...target, text: "valid" };
+    expect(parseMobileClientEvent(frame)).toBeDefined();
+    for (const key of ["goal", "goalContinuation", "goalInput"])
+      expect(parseMobileClientEvent({ ...frame, [key]: { action: "create" } })).toBeUndefined();
+  }
+});

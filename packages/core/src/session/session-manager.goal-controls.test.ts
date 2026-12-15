@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "./session-manager.js";
@@ -15,6 +16,93 @@ describe("SessionManager goal controls", () => {
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a competing process can win between the Goal read and the state CAS", () => {
+    const id = "writer";
+    const { state } = manager.create(dir, "fixture", "fixture", id);
+    const base = { goalId: "old", revision: 1 };
+    expect(manager.saveActiveGoal(state, { ...base, objective: "old" })).toBe(true);
+    const condition = manager.captureGoalWrite(id, base);
+    const boundary = manager as any;
+    const commit = boundary.saveStateAttempt.bind(manager);
+    let writes = 0;
+    boundary.saveStateAttempt = (...args: unknown[]) => {
+      if (++writes === 1) {
+        execFileSync(process.execPath, [
+          "-e",
+          `
+          import { SessionManager } from ${JSON.stringify(new URL("./session-manager.ts", import.meta.url).href)};
+          const store = new SessionManager(${JSON.stringify(dir)});
+          if (!store.clearActiveGoal("writer", { goalId: "old", revision: 1 })) throw Error("clear failed");
+        `,
+        ]);
+      }
+      return commit(...args);
+    };
+    expect(
+      manager.saveActiveGoal(state, { objective: "stale" }, { condition, replaceCurrent: true }),
+    ).toBe(false);
+    expect(writes).toBe(1);
+    expect(new SessionManager(dir).readSessionState(id)?.goalLifecycle).toMatchObject({
+      ...base,
+      phase: "terminal",
+      terminal: { reason: "user_cleared" },
+    });
+  });
+
+  test("empty consent survives metadata, but not a new tombstone or copied directory", () => {
+    const id = "new";
+    const { state } = manager.create(dir, "model", "test", id);
+    const other = new SessionManager(dir);
+    const oldEmpty = manager.captureGoalWrite(id, null);
+    const first = { goalId: "first", revision: 1, objective: "first" };
+    other.updateSessionState(id, { title: "desktop title" });
+    expect(manager.saveActiveGoal(state, first, { condition: oldEmpty })).toBe(true);
+    expect(other.readSessionState(id)?.title).toBe("desktop title");
+    expect(other.clearActiveGoal(id, first)).toBe(true);
+    const next = { ...first, goalId: "next" };
+    expect(manager.saveActiveGoal(state, next, { condition: oldEmpty })).toBe(false);
+    const condition = manager.captureGoalWrite(id, null);
+    const path = join(dir, id);
+    renameSync(path, path + "-previous");
+    cpSync(path + "-previous", path, { recursive: true });
+    const before = readFileSync(join(path, "state.json"));
+    expect(manager.saveActiveGoal(state, next, { condition })).toBe(false);
+    expect(readFileSync(join(path, "state.json"))).toEqual(before);
+    expect(
+      manager.saveActiveGoal(state, next, { condition: other.captureGoalWrite(id, null) }),
+    ).toBe(true);
+    expect(new SessionManager(dir).readActiveGoal(id)?.goalId).toBe("next");
+  });
+
+  test("re-registering a session does not transfer an old operation to the new generation", () => {
+    const id = "reopened";
+    const { state } = manager.create(dir, "model", "test", id);
+    const condition = manager.captureGoalWrite(id, null);
+    new SessionManager(dir).incrementSessionGeneration(id);
+    manager.registerSessionGeneration(id);
+    expect(manager.saveActiveGoal(state, { objective: "stale" }, { condition })).toBe(false);
+    expect(new SessionManager(dir).readActiveGoal(id)).toBeUndefined();
+  });
+
+  test("a concurrent unrelated update is rebased without dropping the expected version", () => {
+    const id = "rebase";
+    const { state } = manager.create(dir, "model", "test", id);
+    const condition = manager.captureGoalWrite(id, null);
+    const boundary = manager as any;
+    const commit = boundary.saveStateAttempt.bind(manager);
+    let writes = 0;
+    boundary.saveStateAttempt = (...args: unknown[]) => {
+      if (++writes === 1) new SessionManager(dir).updateSessionState(id, { title: "desktop" });
+      return commit(...args);
+    };
+    expect(manager.saveActiveGoal(state, { objective: "phone" }, { condition })).toBe(true);
+    expect(writes).toBe(2);
+    expect(new SessionManager(dir).readSessionState(id)).toMatchObject({
+      title: "desktop",
+      goalLifecycle: { config: { objective: "phone" } },
+    });
   });
 
   function seedGoal(sessionId: string) {

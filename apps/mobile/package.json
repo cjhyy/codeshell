@@ -44,7 +44,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "bun test ./tests"
+    "test": "node ../../scripts/run-bun-test-shard.mjs ./tests"
   },
   "private": true,
   "overrides": {

@@ -21,6 +21,12 @@ import {
   type AutomationAuthorityDeps,
 } from "./automation-authority.js";
 import { assertDesktopSessionId } from "./session-validation.js";
+import { AutomationTargetError, validateAutomationTarget } from "../shared/automation-target.js";
+import {
+  planAutomationNewSession,
+  type AutomationNewSessionPlan,
+  type AutomationResumePlan,
+} from "../shared/automation-dispatch.js";
 import { isPetRuleScheduleJob } from "./pet/pet-rule-schedule.js";
 
 export interface AutomationSummary {
@@ -59,6 +65,12 @@ export interface AutomationSummary {
   resumeSessionId: string | null;
   /** Plugin template provenance; null for ordinary jobs. */
   templateSource: CronTemplateSource | null;
+  /** Saved digital human this task runs as; null = project default behaviour. */
+  workspaceProfile: string | null;
+  /** Explicit model key override; null = digital-human preference or default. */
+  modelKey: string | null;
+  /** Latest execution checkpoint (status, timing, reason) for the task list. */
+  lastExecution: CronJob["lastExecution"] | null;
 }
 
 export interface CreateAutomationInput {
@@ -78,11 +90,79 @@ export interface CreateAutomationInput {
   /** Host-namespaced identity for explicit duplicate-safe creation. */
   creationKey?: string;
   once?: boolean;
+  /** Saved digital human to run as; validated against the profile library. */
+  workspaceProfile?: string;
+  /** Explicit model key override for every run. */
+  modelKey?: string;
 }
 
 let scheduler: CronScheduler | null = null;
 
-/** Injected by main after startAutomation(). */
+type TargetDefinition = Pick<
+  CronJob,
+  "workspaceProfile" | "modelKey" | "permissionLevel" | "resumeSessionId" | "cwd"
+> &
+  Partial<Pick<CronJob, "id" | "projectId" | "rootId">>;
+
+/**
+ * A task that names a digital human / model is saved only when that target can
+ * run now: the digital human exists, the model is a usable connection of this
+ * project or a permitted external runtime that can be held to the task's tier,
+ * and a resumed Session is bound to exactly that target. A task without target
+ * fields is never checked here (it keeps its old behaviour).
+ */
+function assertAutomationTarget(definition: TargetDefinition, deps: AutomationAuthorityDeps): void {
+  if (definition.workspaceProfile == null && definition.modelKey == null) return;
+  const readProfile = (name: string) => {
+    if (!deps.readProfile) throw new Error("This Host cannot verify digital humans for tasks");
+    return deps.readProfile(name);
+  };
+  validateAutomationTarget(definition, readProfile);
+  const job = {
+    ...(definition.workspaceProfile != null && { workspaceProfile: definition.workspaceProfile }),
+    ...(definition.modelKey != null && { modelKey: definition.modelKey }),
+    ...(definition.permissionLevel !== undefined && {
+      permissionLevel: definition.permissionLevel,
+    }),
+  };
+  let plan: AutomationResumePlan | AutomationNewSessionPlan;
+  if (definition.resumeSessionId) {
+    if (!deps.resumeTarget)
+      throw new Error("This Host cannot verify a resumed Session's digital human / model");
+    plan = deps.resumeTarget({
+      id: definition.id ?? "",
+      name: "",
+      schedule: "",
+      prompt: "",
+      enabled: true,
+      runCount: 0,
+      createdAt: 0,
+      ...job,
+      resumeSessionId: definition.resumeSessionId,
+    });
+  } else {
+    if (!deps.targetCatalog) throw new Error("This Host cannot verify task models");
+    const catalog = deps.targetCatalog(definition.cwd ?? "");
+    plan = planAutomationNewSession(job, readProfile, catalog.modelKeys, catalog.externalRuntimes);
+  }
+  if (plan.kind === "blocked")
+    throw new AutomationTargetError(
+      "AUTOMATION_TARGET_UNAVAILABLE",
+      `按当前设置这个任务无法运行，没有保存。${plan.reason}`,
+    );
+}
+
+/** Fields whose change can make a saved target unrunnable; a schedule-only edit is not re-checked. */
+const TARGET_RELEVANT = [
+  "workspaceProfile",
+  "modelKey",
+  "permissionLevel",
+  "resumeSessionId",
+  "cwd",
+  "projectId",
+  "rootId",
+] as const;
+
 export function setAutomationScheduler(s: CronScheduler | null): void {
   scheduler = s;
 }
@@ -110,6 +190,9 @@ export function automationSummary(job: CronJob): AutomationSummary {
     once: job.once === true,
     resumeSessionId: job.resumeSessionId ?? null,
     templateSource: job.templateSource ?? null,
+    workspaceProfile: job.workspaceProfile ?? null,
+    modelKey: job.modelKey ?? null,
+    lastExecution: job.lastExecution ?? null,
   };
 }
 
@@ -165,6 +248,16 @@ export async function createAutomation(
 ): Promise<AutomationSummary> {
   if (input.resumeSessionId !== undefined) assertDesktopSessionId(input.resumeSessionId);
   const authority = await resolveAutomationCreateAuthority(input, authorityDeps);
+  assertAutomationTarget(
+    {
+      workspaceProfile: input.workspaceProfile,
+      modelKey: input.modelKey,
+      permissionLevel: input.permissionLevel,
+      resumeSessionId: input.resumeSessionId,
+      cwd: authority.cwd ?? input.cwd,
+    },
+    authorityDeps,
+  );
   const s = requireScheduler();
   syncFromStore();
   assertCurrent?.();
@@ -178,6 +271,8 @@ export async function createAutomation(
     ...(input.resumeSessionId !== undefined ? { resumeSessionId: input.resumeSessionId } : {}),
     ...(input.once === true ? { once: true } : {}),
     ...(input.creationKey !== undefined ? { creationKey: input.creationKey } : {}),
+    ...(input.workspaceProfile !== undefined ? { workspaceProfile: input.workspaceProfile } : {}),
+    ...(input.modelKey !== undefined ? { modelKey: input.modelKey } : {}),
   });
   return automationSummary(job);
 }
@@ -193,6 +288,10 @@ export interface UpdateAutomationInput {
   permissionLevel?: CronPermissionLevel;
   browser?: boolean;
   resumeSessionId?: string | null;
+  /** Omitted keeps the saved digital human; null clears it. */
+  workspaceProfile?: string | null;
+  /** Omitted keeps the saved model override; null clears it. */
+  modelKey?: string | null;
 }
 
 export async function updateAutomation(
@@ -238,6 +337,29 @@ export async function updateAutomation(
   ) {
     throw new Error("automation Session or workspace binding changed; reload and retry");
   }
+  // Validate the resulting target (saved values where the patch is silent). A
+  // schedule / name / prompt edit is not re-checked against the model directory
+  // or the Session (the trigger does that), so it is not refused for a model
+  // that is temporarily unavailable.
+  const pick = <K extends keyof UpdateAutomationInput & keyof CronJob>(key: K) =>
+    patch[key] !== undefined ? patch[key] : current[key];
+  const resulting = {
+    workspaceProfile: pick("workspaceProfile"),
+    modelKey: pick("modelKey"),
+    permissionLevel: pick("permissionLevel"),
+    resumeSessionId: pick("resumeSessionId"),
+    cwd: authority.cwd !== undefined ? authority.cwd : current.cwd,
+    id: current.id,
+  } as TargetDefinition;
+  if (TARGET_RELEVANT.some((key) => patch[key] !== undefined))
+    assertAutomationTarget(resulting, authorityDeps);
+  else if (resulting.workspaceProfile != null || resulting.modelKey != null)
+    // Definition-level check only (named digital human still exists, key well formed).
+    validateAutomationTarget(resulting, (name) => {
+      if (!authorityDeps.readProfile)
+        throw new Error("This Host cannot verify digital humans for tasks");
+      return authorityDeps.readProfile(name);
+    });
   const { cwd: _cwd, projectId: _projectId, rootId: _rootId, ...definition } = patch;
   const job = s.update(id, { ...definition, ...authority });
   return job ? automationSummary(job) : null;

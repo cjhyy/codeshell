@@ -1,4 +1,8 @@
-import { type PetReusableSessionOption, type PetWorkspaceOption } from "./delegation.js";
+import {
+  petExecutionOptions,
+  type PetReusableSessionOption,
+  type PetWorkspaceOption,
+} from "./delegation.js";
 import {
   isPetHostActionKind,
   type PetGatewayReplyCapability,
@@ -81,9 +85,12 @@ function parseWorkspaces(value: unknown): PetWorkspaceOption[] | undefined {
     const name = normalizedName(entry.name);
     const description = normalizedDescription(entry.description);
     if (!name || description === null) return undefined;
+    const executionTargets = petExecutionOptions(entry.executionTargets);
+    if (entry.executionTargets !== undefined && !executionTargets) return undefined;
     ids.add(entry.id);
     result.push({
       id: entry.id,
+      ...(executionTargets && { executionTargets: Object.freeze(executionTargets) }),
       name,
       ...(description ? { description } : {}),
     });

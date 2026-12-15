@@ -97,6 +97,7 @@ export interface RemoteHostStarted {
 export interface RemoteHostManagerOptions {
   sessionRead?: {
     workAttachmentUploads?: true;
+    workFilePreview?: true;
     hostId(): Promise<string>;
     read(
       input: {
@@ -119,6 +120,8 @@ export interface RemoteHostManagerOptions {
   /** Selected-session Host implements verified display views and bounded detail parts. */
   historyView?: boolean;
   /** The attached command Host resolves native text connections per authorized Session. */
+  composer?: boolean;
+  roomRecovery?: boolean;
   nativeModelSelection?: boolean;
   fileAttachments?: boolean;
   /** The attached Host supports guarded, catalog-validated CLI room model changes. */
@@ -895,6 +898,8 @@ export class RemoteHostManager extends EventEmitter {
         device,
         ...(this.opts.outputJournal ||
         this.opts.fileAttachments ||
+        this.opts.composer ||
+        this.opts.roomRecovery ||
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
         this.opts.roomCreate ||
@@ -913,6 +918,8 @@ export class RemoteHostManager extends EventEmitter {
                   : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
                 ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
+                ...(this.opts.composer ? { composer: 1 as const } : {}),
+                ...(this.opts.roomRecovery ? { roomRecovery: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
                 ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
@@ -948,11 +955,16 @@ export class RemoteHostManager extends EventEmitter {
         device,
         ...(this.hostIdentity ? { host: this.hostIdentity } : {}),
         ...(this.sessionReadHostId ? { sessionReadHostId: this.sessionReadHostId } : {}),
+        ...(this.sessionReadHostId && this.opts.sessionRead?.workFilePreview
+          ? { workFilePreview: 1 }
+          : {}),
         ...(this.sessionReadHostId && this.opts.sessionRead?.workAttachmentUploads
           ? { workAttachmentUploads: 1 }
           : {}),
         ...(this.opts.outputJournal ||
         this.opts.fileAttachments ||
+        this.opts.composer ||
+        this.opts.roomRecovery ||
         this.opts.nativeModelSelection ||
         this.opts.ccRoomModelSelection ||
         this.opts.roomCreate ||
@@ -971,6 +983,8 @@ export class RemoteHostManager extends EventEmitter {
                   : {}),
                 ...(this.opts.outputJournal ? { outputJournal: 1 as const } : {}),
                 ...(this.opts.fileAttachments ? { fileAttachments: 1 as const } : {}),
+                ...(this.opts.composer ? { composer: 1 as const } : {}),
+                ...(this.opts.roomRecovery ? { roomRecovery: 1 as const } : {}),
                 ...(this.opts.nativeModelSelection ? { nativeModelSelection: 1 as const } : {}),
                 ...(this.opts.ccRoomModelSelection ? { ccRoomModelSelection: 1 as const } : {}),
                 ...(this.opts.roomCreate ? { roomCreate: 1 as const } : {}),
@@ -1284,9 +1298,12 @@ export class RemoteHostManager extends EventEmitter {
     this.publicBaseUrl = undefined;
     this.passcode = undefined;
     // releaseSocket normally empties this map. Retain a defensive fallback for
-    // manually injected bookkeeping (tests / future non-WS transports).
-    for (const deviceId of this.onlineCounts.keys()) this.emit("device-offline", deviceId);
+    // manually injected bookkeeping (tests / future non-WS transports). Publish
+    // the empty set like markOffline, so presence holders such as keep-awake release.
+    const leftover = [...this.onlineCounts.keys()];
     this.onlineCounts.clear();
+    for (const deviceId of leftover) this.emit("device-offline", deviceId);
+    if (leftover.length) this.emit("online-change", this.onlineDeviceIds());
     // A failed service cleanup must not strand an unreachable HTTP listener or
     // prevent another service from releasing its uploads/resources.
     const cleanup = await Promise.allSettled([

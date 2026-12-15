@@ -314,6 +314,33 @@ describe("Focus in Main's composition", () => {
     expect(api).toEqual([]);
   });
 
+  test("a malformed user settings file cannot silently select defaults for Focus", async () => {
+    const f = setup();
+    recordThisWeek(f.store);
+    const path = join(process.env.CODE_SHELL_HOME!, "settings.json");
+    writeFileSync(path, "{");
+    for (const result of [
+      await f.focus.organizer.start("manual"),
+      await f.focus.weekly.start("this"),
+    ])
+      expect(result).toMatchObject({ status: "failed", code: "settings-unreadable" });
+    expect(f.starts).toEqual([]);
+    expect(readFileSync(path, "utf8")).toBe("{");
+  });
+
+  test("an unreadable organize setting fails before reading any sessions", async () => {
+    const f = setup({
+      readSettings: () => {
+        throw Error("cannot read");
+      },
+    });
+    expect(await f.focus.organizer.start("schedule")).toMatchObject({
+      status: "failed",
+      code: "settings-unreadable",
+    });
+    expect(f.steps).toEqual(["log:plan", "log:release"]);
+  });
+
   test("a week report reads the settings once: when that read fails, it asks no model, not even Mimi's", async () => {
     // Read again, the settings would name Codex for Focus and Claude Code for Mimi.
     let reads = 0;
@@ -333,7 +360,7 @@ describe("Focus in Main's composition", () => {
     recordThisWeek(f.store);
     expect(await f.focus.weekly.start("this")).toMatchObject({
       status: "failed",
-      code: "no-model",
+      code: "settings-unreadable",
     });
     expect(f.steps).toEqual(["log:read", "log:read"]);
     expect(reads).toBe(1);
@@ -496,7 +523,10 @@ describe("the model an organize asks", () => {
   test("existing unsupported Mimi and Focus choices require reselection without fallback", async () => {
     const orchard = "external-runtime/codex-app-server/orchard/spark";
     for (const key of [orchard, orchard + " ", "", 42]) {
-      for (const value of [settings({ modelKey: key }), settings(undefined, { chatModelKey: key })]) {
+      for (const value of [
+        settings({ modelKey: key }),
+        settings(undefined, { chatModelKey: key }),
+      ]) {
         const chosen = ask(value);
         expect(chosen.channel).toBe("unavailable");
         await expect(chosen.models[0]!(request())).rejects.toThrow("请重新选择模型");
@@ -535,7 +565,8 @@ describe("the model an organize asks", () => {
         throw new Error("Settings unavailable");
       },
     });
-    expect(chosen.channel).toBe("none");
+    expect(chosen.channel).toBe("settings-unreadable");
+    expect(chosen.models).toHaveLength(0);
   });
 
   test("a read that failed is not retried: no later read swaps the chosen model for Mimi's", async () => {
@@ -557,7 +588,8 @@ describe("the model an organize asks", () => {
         return "{}";
       },
     });
-    expect(chosen.channel).toBe("none");
+    expect(chosen.channel).toBe("settings-unreadable");
+    expect(chosen.models).toHaveLength(0);
     for (const model of chosen.models)
       await expect(model(request())).rejects.toThrow("Settings briefly unreadable");
     expect(asked).toEqual([]);

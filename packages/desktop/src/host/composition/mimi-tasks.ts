@@ -60,6 +60,7 @@ export class HostedMimiTasks {
       projection,
       externalWork,
       launcher: {
+        resolveTarget: (input) => this.native("resolveTarget", input),
         start: async (input) => {
           try {
             return await this.native<

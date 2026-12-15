@@ -8,6 +8,41 @@ breaking.
 
 ## [Unreleased]
 
+## [0.14.0-rc.1] - 2026-12-15
+
+**Before updating, save your drafts, quit CodeShell and back up the entire CodeShell data directory.** After you save a model or digital human choice, 0.12.0-rc.9 may be unable to open your session lists. Restore a separate copy of your pre-upgrade backup before returning to that version. See the installation notes below.
+
+### Added
+
+- Open an edited file from a conversation to see the patch recorded for that turn. Task review shows the actual worktree, branch and commit range when CodeShell can verify them. Older snapshots without this information are marked as unknown.
+- Find approvals, unanswered questions, browser handoffs and Panel confirmations together. Open the original conversation to answer a question or take over the browser. Expired requests no longer count towards the badge.
+- Background Panel confirmations wait in the window that owns the request. Open the confirmation there to review it in the native dialog.
+- On a compatible phone, inspect queued messages, check delivery after a disconnect, revisit images and jump to a source line from a file link. Supported work sessions also let you continue or replace a Goal and choose a model and reasoning effort for one message.
+- On servers with cloud chat enabled, the web client streams replies and accepts supported images and text files. One-shot task results show the recorded steps and downloadable attachments.
+
+### Fixed
+
+- Desktop distinguishes commands it could not send from commands whose result is unknown after a disconnect. It never resends either automatically.
+- Replies and tool calls after a Goal answer stay below that answer. Late output after Stop stays with the original turn, even if you send another message right away.
+- Desktop waits for confirmation before showing a run as stopped. If a web stop request fails, the reply can continue and you can try again.
+- A stale Goal edit can no longer overwrite a newer change from another device. If delivery is uncertain, check the receipt before resending.
+- Mimi keeps a pending approval visible when the task summary changes. Focus keeps unanswered questions available for the next scan.
+- Improved recovery of long conversations and reduced repeated log writes when reopening history.
+
+### Preview scope
+
+- This preview includes desktop installers and npm packages. Phone features require a compatible mobile build distributed separately. Update both ends before testing a paired session.
+- Web cloud chat and attachment limits depend on the connected service and selected model. One-shot results use local storage.
+
+### Panel source revisions
+
+| Panel | Version | Source commit |
+| --- | --- | --- |
+| `design-studio` | `0.23.0` | [`69e7596c561e3d8a2a0036e82ee681e16d675fff`](https://github.com/cjhyy/codeshell-panel-apps/tree/69e7596c561e3d8a2a0036e82ee681e16d675fff/apps/design-studio) |
+| `job-hunt-hq` | `5.1.0` | [`69e7596c561e3d8a2a0036e82ee681e16d675fff`](https://github.com/cjhyy/codeshell-panel-apps/tree/69e7596c561e3d8a2a0036e82ee681e16d675fff/apps/job-hunt-hq) |
+| `quant-lab` | `0.51.0` | [`69e7596c561e3d8a2a0036e82ee681e16d675fff`](https://github.com/cjhyy/codeshell-panel-apps/tree/69e7596c561e3d8a2a0036e82ee681e16d675fff/apps/quant-lab) |
+| `video-download` | `0.25.0` | [`69e7596c561e3d8a2a0036e82ee681e16d675fff`](https://github.com/cjhyy/codeshell-panel-apps/tree/69e7596c561e3d8a2a0036e82ee681e16d675fff/apps/video-download) |
+
 ## [0.13.0-rc.1] - 2026-12-14
 
 **Before updating, save drafts, quit CodeShell and back up the entire CodeShell data directory.** After this preview saves a model or digital human choice, 0.12.0-rc.9 may be unable to open the session list for any project. Keep the preview data separate and restore a copy of the pre-upgrade backup before opening the older version. See the installation notes below.

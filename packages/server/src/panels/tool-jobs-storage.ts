@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, readdir, rename, rm, rmdir, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { assertStaged, discardStaged, stagedIdentity, type StagedIdentity } from "./staged-file.js";
 
 export function toolJobJson<T>(value: T, limit: number): T {
   let text: string | undefined;
@@ -189,25 +190,49 @@ export class ToolJobStorage {
 
   async write(id: string, value: unknown, limit: number): Promise<void> {
     const directory = await this.directory(id, false, true);
-    const path = join(directory, "job.json");
+    const text = JSON.stringify(toolJobJson(value, limit));
+    await this.commit(directory, join(directory, "job.json"), text, () => this.directory(id));
+  }
+
+  /**
+   * Publishes one JSON record through a temporary file this call creates
+   * exclusively. Only that file is removed on failure, and the first failure
+   * is the one reported.
+   */
+  private async commit(
+    directory: string,
+    path: string,
+    text: string,
+    recheck: () => Promise<unknown>,
+  ): Promise<void> {
     const temporary = join(directory, `${randomUUID()}.tmp`);
     const file = await open(temporary, "wx", 0o600);
+    let identity: StagedIdentity | undefined;
+    let published = false;
     try {
-      await file.writeFile(JSON.stringify(toolJobJson(value, limit)));
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    try {
-      await this.directory(id);
+      let failure: { error: unknown } | undefined;
+      try {
+        identity = stagedIdentity(await file.stat());
+        await file.writeFile(text);
+        await file.sync();
+      } catch (error) {
+        failure = { error };
+      }
+      await file.close().catch((error: unknown) => {
+        failure ??= { error };
+      });
+      if (failure) throw failure.error;
+      await recheck();
+      await assertStaged(temporary, identity!);
       await rename(temporary, path);
-      const parent = await open(dirname(path), "r").catch(() => null);
+      published = true;
+      const parent = await open(directory, "r").catch(() => null);
       if (parent) {
         await parent.sync().catch(() => {});
         await parent.close();
       }
     } finally {
-      await rm(temporary, { force: true }).catch(() => {});
+      if (!published) await discardStaged(temporary, identity);
     }
   }
 
@@ -222,25 +247,8 @@ export class ToolJobStorage {
 
   async writeQueueCatalog(value: unknown, limit: number): Promise<void> {
     const directory = await this.directory();
-    const temporary = join(directory, `${randomUUID()}.tmp`);
-    try {
-      const file = await open(temporary, "wx", 0o600);
-      try {
-        await file.writeFile(JSON.stringify(toolJobJson(value, limit)));
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-      await this.directory();
-      await rename(temporary, join(directory, "queues.json"));
-      const parent = await open(directory, "r").catch(() => null);
-      if (parent) {
-        await parent.sync().catch(() => {});
-        await parent.close();
-      }
-    } finally {
-      await rm(temporary, { force: true }).catch(() => {});
-    }
+    const text = JSON.stringify(toolJobJson(value, limit));
+    await this.commit(directory, join(directory, "queues.json"), text, () => this.directory());
   }
 
   async close(): Promise<void> {

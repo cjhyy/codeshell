@@ -54,6 +54,12 @@ export interface ExternalRuntimeDescriptor {
   readonly nativeTools: "disabled" | "host-mapped";
   readonly instructions: "developer-per-thread" | "system-per-turn" | "unsupported";
   readonly capabilities: RuntimeCapabilities;
+  /**
+   * ACP only. The description asks the Host to offer interactive form
+   * questions. It is a request for review, never a grant: the Host issues
+   * `acpStructuredQuestions` only under an approval that recorded it.
+   */
+  readonly structuredQuestions?: true;
 }
 
 /** Only Host code supplies this to the session factory after local admission. */
@@ -188,6 +194,14 @@ export function parseExternalRuntimeDescriptor(value: unknown): ExternalRuntimeD
     if (typeof declared[key] !== "boolean") throw new Error(`Invalid capability ${key}`);
     capabilities[key] = declared[key];
   }
+  if (
+    raw.structuredQuestions !== undefined &&
+    raw.structuredQuestions !== true &&
+    raw.structuredQuestions !== false
+  )
+    throw new Error("Invalid structuredQuestions");
+  if (raw.structuredQuestions === true && protocol !== "acp")
+    throw new Error("Structured questions are only described for ACP");
   return Object.freeze({
     id,
     protocol,
@@ -202,5 +216,6 @@ export function parseExternalRuntimeDescriptor(value: unknown): ExternalRuntimeD
     nativeTools: "disabled",
     instructions,
     capabilities: Object.freeze(capabilities),
+    ...(raw.structuredQuestions === true ? { structuredQuestions: true as const } : {}),
   });
 }

@@ -1,6 +1,7 @@
 /** Protocol request routing and domain-neutral ingress validation. */
 import { isConfiguredTextModelIntent } from "../engine/configured-text-model.js";
 import { parseProfileChoice } from "../session/profile-choice.js";
+import { isPermissionMode } from "../permission-mode.js";
 import type { ExtensionQueryHandler } from "../tool-system/capability-module.js";
 import type { Transport } from "./transport.js";
 import { handleSubagentControl } from "./subagent-control.js";
@@ -103,6 +104,14 @@ export function runInputError(params: RunParams): string | null {
     (params.model !== undefined || !isConfiguredTextModelIntent(params.configuredModel))
   )
     return "configuredModel requires a valid exclusive configured text intent";
+  if (
+    params.turnModel !== undefined &&
+    (!isConfiguredTextModelIntent(params.turnModel) ||
+      typeof params.turnModel.effort !== "string" ||
+      !/^[a-z][a-z0-9-]{0,31}$/.test(params.turnModel.effort) ||
+      !params.sessionId || !params.clientMessageId || !params.sessionInputToken ||
+      params.configuredModel !== undefined || params.model !== undefined || params.effort !== undefined)
+  ) return "turnModel requires an exclusive reserved input and an explicit effort";
   if (typeof params.task !== "string") return "task must be a string";
   if (params.editableQueuedInput !== undefined) {
     const range = params.editableQueuedInput;
@@ -125,6 +134,8 @@ export function runInputError(params: RunParams): string | null {
   ) {
     return "requireUnarchived must be boolean and requires requireExisting";
   }
+  if (params.permissionCeiling !== undefined && !isPermissionMode(params.permissionCeiling))
+    return "permissionCeiling must be a permission mode";
   if (
     params.sandboxMode !== undefined &&
     !["off", "auto", "seatbelt", "bwrap"].includes(params.sandboxMode)

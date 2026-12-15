@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { growAtOpenAsync } from "../../../../tests/helpers/grow-open-file.js";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as crypto from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -556,4 +559,90 @@ describe("themesRoot refuses the real home from a test", () => {
     const { themesRoot } = await import("./paths.js");
     expect(themesRoot()).toContain(".code-shell");
   });
+});
+
+test("theme uninstall preserves another writer's staging file on collision", async () => {
+  await uninstallTheme("absent");
+  const path = themesRegistryPath();
+  const before = await readFile(path);
+  const id = crypto.randomUUID();
+  const temp = path + "." + process.pid + "." + id + ".tmp";
+  await writeFile(temp, "other");
+  const hook = spyOn(crypto, "randomUUID").mockReturnValue(id);
+  try {
+    await expect(uninstallTheme("absent")).rejects.toMatchObject({ code: "EEXIST" });
+  } finally {
+    hook.mockRestore();
+  }
+  expect(await readFile(temp, "utf8")).toBe("other");
+  expect(await readFile(path)).toEqual(before);
+});
+
+test.each(["rename", "chmod"] as const)(
+  "theme %s failure keeps the expected visible version",
+  async (op) => {
+    if (op === "chmod" && process.platform === "win32") return;
+    const path = themesRegistryPath();
+    const src = await writePack({
+      ".cs-theme.json": JSON.stringify({
+        schemaVersion: 1,
+        id: "rollback",
+        name: "Rollback",
+        version: "1",
+        colors: FULL_MANIFEST.colors,
+      }),
+    });
+    const preview = await previewLocalTheme(src);
+    await installReviewedLocalTheme(src, preview.reviewToken);
+    const before = await readFile(path);
+    const rename = fs.rename;
+    const probe = await fs.open(path, "r");
+    const prototype = Object.getPrototypeOf(probe) as fs.FileHandle;
+    await probe.close();
+    const hook =
+      op === "rename"
+        ? spyOn(fs, "rename").mockImplementation(async (from, to) => {
+            if (to === path) throw new Error("denied rename");
+            return rename(from, to);
+          })
+        : spyOn(prototype, "chmod").mockRejectedValue(new Error("denied chmod"));
+    try {
+      await expect(uninstallTheme("rollback")).rejects.toThrow("denied " + op);
+    } finally {
+      hook.mockRestore();
+    }
+    expect(await readFile(path)).toEqual(before);
+    expect((await listInstalledThemes()).map((theme) => theme.id)).toEqual(["rollback"]);
+    expect((await fs.readdir(join(path, ".."))).filter((name) => name.endsWith(".tmp"))).toEqual(
+      [],
+    );
+  },
+);
+
+test("theme registry mutation rejects a linked file and a linked parent", async () => {
+  const path = themesRegistryPath();
+  const dir = join(path, "..");
+  const outside = join(home, "elsewhere");
+  await mkdir(outside);
+  const target = join(outside, "installed.json");
+  const original = '{"version":1,"themes":[]}';
+  await writeFile(target, original);
+  await mkdir(dir, { recursive: true });
+  await symlink(target, path);
+  await expect(uninstallTheme("absent")).rejects.toThrow(/regular file/);
+  await rm(dir, { recursive: true });
+  await symlink(outside, dir, "junction");
+  await expect(uninstallTheme("absent")).rejects.toThrow(/real directory/);
+  expect(await readFile(target, "utf8")).toBe(original);
+});
+
+test("growth at open cannot authorize a theme registry rewrite", async () => {
+  await uninstallTheme("missing");
+  const path = themesRegistryPath();
+  const bytes = (await readFile(path, "utf8")).padEnd(1024 * 1024);
+  await writeFile(path, bytes);
+  await expect(growAtOpenAsync(path, () => uninstallTheme("missing"))).rejects.toThrow(
+    /bounded regular/,
+  );
+  expect((await readFile(path, "utf8")) === bytes + " ").toBe(true);
 });

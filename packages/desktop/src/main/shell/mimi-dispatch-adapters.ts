@@ -18,6 +18,7 @@ import type {
   MimiSegments,
 } from "./mimi-shell-types.js";
 export function connectMimiDispatch({
+  listExecutionTargets,
   desktopHost,
   bridge,
   options,
@@ -35,6 +36,7 @@ export function connectMimiDispatch({
   bridge: AgentBridge;
   options: MimiShellOptions;
   sessionStore: SessionManager;
+  listExecutionTargets: import("../pet/pet-dispatch-service.js").PetDispatchOptions["listExecutionTargets"];
   segments: MimiSegments;
   followUpRuntime: MimiFollowUps;
   mimiNoticeTools: ReturnType<typeof wireMimiNoticeTools>;
@@ -210,6 +212,7 @@ export function connectMimiDispatch({
       },
     },
     remoteContext: () => petRemoteMemoryContext(getMobileRemoteGatewayStatus()),
+    listExecutionTargets,
     listWorkspaces: () => mobileOrchestrator.projectList(),
     listFollowUps: (model) =>
       petFollowUps.listOpen({ allowGenerate: !parseExternalRuntimeModelKey(model) }),

@@ -20,7 +20,7 @@ const diskInfo = spyOn(childProcess, "execFileSync").mockImplementation((file, a
 
 // Electron and unrelated native services are fixture boundaries. The actual
 // AgentBridge ingress, metadata preparation, worker transport, mobile handler,
-// SessionManager and Web hook below are neither mocked nor rewritten.
+// SessionManager and Engine below are neither mocked nor rewritten.
 installNativeBridgeServices({ stubCredentials: true });
 
 const { AgentBridge } = await import("../agent-bridge.js");
@@ -97,13 +97,18 @@ try {
   delete bridge.handleWorkerLine;
   bridge.externalRunActive = undefined;
   const replies = [];
+  let revoked = false;
   const ctx = {
     getBridge: () => bridge,
     deviceState: () => ({ selectedSessionId: state.sessionId, selectedCwd: cwd }),
     externalCommands: {
       observe() {},
       isExternal: () => false,
-      authorizeNative: async () => ({ assertCurrent() {} }),
+      authorizeNative: async () => ({
+        assertCurrent() {
+          if (revoked) throw new Error("revoked");
+        },
+      }),
     },
     remote: {
       sendToViewer: (_id, event) => replies.push(event),
@@ -160,32 +165,39 @@ try {
     paused: true,
   };
   assert.equal(sessions.saveActiveGoal(state, goal), true);
-  const manager = new ChatSessionManager({
-    runtime: {},
-    sessionStorageDir: sessions.getStorageDir(),
-    engineFactory: () =>
-      new Engine({
-        cwd,
-        sessionStorageDir: sessions.getStorageDir(),
-        llm: {
-          provider: "openai",
-          providerKind: "openai",
-          model: "fixture",
-          apiKey: "fixture",
-          enableStreaming: false,
-        },
-        enabledBuiltinTools: [],
-        headless: false,
-        maxTurns: 1,
-      }),
-  });
+  const createManager = () =>
+    new ChatSessionManager({
+      runtime: {},
+      sessionStorageDir: sessions.getStorageDir(),
+      engineFactory: () =>
+        new Engine({
+          cwd,
+          sessionStorageDir: sessions.getStorageDir(),
+          llm: {
+            provider: "openai",
+            providerKind: "openai",
+            model: "fixture",
+            apiKey: "fixture",
+            enableStreaming: false,
+          },
+          enabledBuiltinTools: [],
+          headless: false,
+          maxTurns: 1,
+        }),
+    });
   const inbound = new Set();
   const deliver = (message) => {
     for (const callback of inbound) callback(message);
   };
+  const now = Date.now;
+  const lost = [];
+  let lostId;
+  let beforeSave;
+  let reads = 0;
   const transport = {
     send: (reply) => {
       const line = JSON.stringify(reply);
+      if (lostId && reply.id === lostId && reply.result) return lost.push(line);
       if (reply.method === "desktop/goalControlClaim") bridge.handleWorkerLine(line);
       else if (!bridge.core.settleMatchingRequest(line)) bridge.publishFallbackReply(line);
     },
@@ -194,14 +206,31 @@ try {
       inbound.clear();
     },
   };
-  const claims = createGoalControlClaimClient(transport);
-  const server = new AgentServer({
-    chatManager: manager,
-    readActiveGoalFromDisk: (id) => sessions.readActiveGoal(id),
-    updateActiveGoalOnDisk: (id, patch) => sessions.updateActiveGoal(id, patch)?.goal,
-    transport,
-    claimGoalControl: claims.claim,
-  });
+  const createWorker = () => {
+    const manager = createManager();
+    const claims = createGoalControlClaimClient(transport);
+    const server = new AgentServer({
+      chatManager: manager,
+      readActiveGoalFromDisk: (id) => sessions.readActiveGoal(id),
+      clearActiveGoalOnDisk: (id, expected) => sessions.clearActiveGoal(id, expected),
+      updateActiveGoalOnDisk: (id, patch) => {
+        beforeSave?.();
+        try {
+          return sessions.updateActiveGoal(id, patch)?.goal;
+        } finally {
+          Date.now = now;
+        }
+      },
+      transport,
+      claimGoalControl: claims.claim,
+    });
+    return async () => {
+      claims.dispose();
+      await server.close();
+      await manager.closeAllAsync();
+    };
+  };
+  let closeWorker = createWorker();
   let workerStarts = 0;
   let ready = false;
   const waitingInput = [];
@@ -212,11 +241,167 @@ try {
     bridge.core.child = {
       stdin: {
         destroyed: false,
-        write: (line) => (ready ? deliver(JSON.parse(line)) : waitingInput.push(line)),
+        write: (line) => {
+          if (JSON.parse(line).method === "agent/goalGet") reads++;
+          return ready ? deliver(JSON.parse(line)) : waitingInput.push(line);
+        },
       },
     };
   };
-  try {
+  const races = process.argv[2] === "races";
+  const runRaces = async () => {
+    const sid = state.sessionId;
+    const meta = { origin: "host", producer: "fixture" };
+    const send = (requestId, patch = {}) =>
+      handleClientEvent(ctx, {
+        type: "goal.update",
+        sessionId: sid,
+        viewerId: "viewer",
+        deviceId: "device",
+        requestId,
+        paused: false,
+        expectedGoalId: goal.goalId,
+        expectedRevision: 1,
+        ...patch,
+      });
+    const wait = () => new Promise((done) => setImmediate(done));
+    const stop = (params = {}) =>
+      bridge.injectWorkerMessage(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "stop",
+          method: "agent/cancel",
+          params: { sessionId: sid, ...params },
+        }),
+        meta,
+      );
+    const unchanged = (name) => {
+      assert.equal(replies.at(-1)?.ok, false, name);
+      assert.deepEqual(sessions.readActiveGoal(sid), goal, name);
+      assert.equal(calls, 0, name);
+    };
+    await workbenchGoal("stale-cold", "agent/goalClear", {
+      expectedGoalId: goal.goalId,
+      expectedRevision: 2,
+    });
+    assert.equal(workbenchReplies.at(-1)?.result?.cleared, false);
+    assert.deepEqual(sessions.readActiveGoal(sid), goal);
+    assert.equal(bridge.core.hasChild(), false);
+    for (const mode of [
+      "revision",
+      "body",
+      "legacy",
+      "revoked",
+      "before-stop",
+      "renderer-stop",
+      "restart",
+      "during-stop",
+      "late-claim",
+    ]) {
+      ready = false;
+      const pending = send(mode, mode === "revision" ? { expectedRevision: 8 } : {});
+      await wait();
+      assert.equal(waitingInput.length, 1);
+      const frame = JSON.parse(waitingInput.shift());
+      if (mode === "body") frame.params.objective = "other";
+      if (mode === "revision") frame.params.expectedRevision = 1;
+      if (mode === "legacy") delete frame.params.goalControlAdmission.intent;
+      ready = true;
+      if (mode === "revoked") revoked = true;
+      if (mode === "before-stop") stop();
+      if (mode === "renderer-stop") await workbenchGoal("cancel", "agent/cancel", {});
+      if (mode === "restart") {
+        await closeWorker();
+        assert.equal(inbound.size, 0);
+        bridge.core.generation++;
+        closeWorker = createWorker();
+      }
+      if (mode === "during-stop" || mode === "late-claim") {
+        const original = bridge.core.sendLine.bind(bridge.core);
+        bridge.core.sendLine = (line) => {
+          if (String(JSON.parse(line).id).startsWith("goal-control-claim-")) {
+            bridge.core.sendLine = original;
+            if (mode === "during-stop") stop();
+            else Date.now = () => now() + 11_000;
+          }
+          return original(line);
+        };
+      }
+      deliver(frame);
+      await pending;
+      Date.now = now;
+      revoked = false;
+      unchanged(mode);
+    }
+    await workbenchGoal("stale-clear", "agent/goalClear", {
+      expectedGoalId: goal.goalId,
+      expectedRevision: 2,
+    });
+    assert.equal(
+      workbenchReplies.at(-1)?.result?.cleared,
+      false,
+      JSON.stringify(workbenchReplies.at(-1)),
+    );
+    assert.deepEqual(sessions.readActiveGoal(sid), goal);
+    // Competing edit after Host acceptance and immediately before the real disk CAS.
+    beforeSave = () => {
+      beforeSave = undefined;
+      sessions.updateActiveGoal(sid, {
+        expectedGoalId: goal.goalId,
+        expectedRevision: 1,
+        objective: "other edit",
+      });
+    };
+    await send("conflict");
+    assert.equal(replies.at(-1)?.ok, false);
+    assert.equal(sessions.readActiveGoal(sid).revision, 2);
+    assert.equal(sessions.readActiveGoal(sid).paused, true);
+    assert.equal(calls, 0);
+    // The accepted save may finish after the deadline. Suppress its final reply,
+    // then replay the original stdin frame while the first caller is still waiting.
+    let saved = false;
+    beforeSave = () => {
+      beforeSave = undefined;
+      Date.now = () => now() + 11_000;
+      saved = true;
+    };
+    ready = false;
+    const result = send("lost-reply", { expectedRevision: 2 });
+    await wait();
+    assert.equal(waitingInput.length, 1);
+    const resume = JSON.parse(waitingInput.shift());
+    lostId = resume.id;
+    ready = true;
+    stop({ expectedClientMessageId: "previous-turn" });
+    deliver(resume);
+    deliver(resume);
+    await wait();
+    assert.equal(saved, true);
+    assert.equal(sessions.readActiveGoal(sid).revision, 3);
+    deliver(resume);
+    await result;
+    assert.equal(replies.at(-1)?.requestId, "lost-reply");
+    assert.match(replies.at(-1)?.message, /结果未确认/);
+    assert.equal(bridge.outboundTaps.size, 0);
+    assert.equal(lost.length, 1);
+    await modelEntered;
+    const completed = replies.length;
+    for (let i = 0; i < 2; i++) bridge.publishFallbackReply(lost[0]);
+    assert.equal(replies.length, completed);
+    await handleClientEvent(ctx, {
+      type: "goal.get",
+      requestId: "manual",
+      sessionId: sid,
+      viewerId: "viewer",
+      deviceId: "device",
+    });
+    assert.equal(replies.at(-1)?.goal?.revision, 3);
+    assert.equal(replies.at(-1)?.goal?.paused, false);
+    assert.equal(calls, 1);
+    assert.equal(workerStarts, 1);
+    assert.equal(reads, 1);
+  };
+  const runDelayed = async () => {
     await handleClientEvent(ctx, {
       type: "goal.update",
       sessionId: state.sessionId,
@@ -300,21 +485,28 @@ try {
     assert.equal(replies.at(-1)?.ok, true);
     assert.equal(replies.at(-1)?.cleared, true);
     assert.equal(sessions.readActiveGoal(state.sessionId), undefined);
+  };
+  try {
+    if (races) await runRaces();
+    else await runDelayed();
   } finally {
-    claims.dispose();
-    await server.close();
-    await manager.closeAllAsync();
+    Date.now = now;
+    await closeWorker();
     PROVIDER_REGISTRY.clear();
     for (const [name, provider] of savedProviders) PROVIDER_REGISTRY.set(name, provider);
   }
   process.stdout.write(
-    JSON.stringify({
-      cleared: true,
-      workerSpawned: false,
-      coldResume: true,
-      staleRejected: true,
-      delayedCommandRejected: true,
-    }),
+    JSON.stringify(
+      races
+        ? { fenced: true, calls, reads }
+        : {
+            cleared: true,
+            workerSpawned: false,
+            coldResume: true,
+            staleRejected: true,
+            delayedCommandRejected: true,
+          },
+    ),
   );
 } finally {
   network.restore();

@@ -607,7 +607,10 @@ export class PluginProcess {
               currentContext,
               lifetime.signal,
             );
-            const value = await host(action);
+            const value = await host(
+              action,
+              capability === "automations" ? lifetime.signal : undefined,
+            );
             if (capability === "automations") result = value;
           } else {
             throw new Error("NOT_SUPPORTED");

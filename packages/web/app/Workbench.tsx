@@ -133,8 +133,9 @@ export function Workbench({
   const sessionSidebar = useSessionSidebar(controller.workspaceKey, sessions, navigationSessions);
   const hub = controller.workspaceApi;
   const plainChat = controller.host === "cloud-chat";
+  const attachments = hub || controller.composerAttachments === true;
   const fileTransfer = useComposerFileTransfer(
-    hub && !controller.uploadBusy && connection === "open" && !controller.readOnly,
+    attachments && !controller.uploadBusy && connection === "open" && !controller.readOnly,
     controller.addFiles,
   );
   const currentController = React.useRef(controller);
@@ -1613,7 +1614,7 @@ export function Workbench({
                 {controller.composerControls ? (
                   <div className="composer-controls">{controller.composerControls}</div>
                 ) : null}
-                {hub ? (
+                {attachments ? (
                   <>
                     <input
                       hidden
@@ -1669,21 +1670,23 @@ export function Workbench({
                     ) : null}
                     {/* A runtime picker is the model control; a second button that
                         leaves the conversation for settings would only compete with it. */}
-                    {controller.modelSelector ?? (
-                      <button
-                        className="model-button model-settings-button"
-                        aria-label={translate("modelSettings")}
-                        title={translate("openModelSettings")}
-                        onClick={() => openSettings("models", "chat")}
-                      >
-                        <span>
-                          {defaultConnection
-                            ? connectionModelLabel(configuration, defaultConnection)
-                            : translate("configureModel")}
-                        </span>
-                        <WorkbenchIcon name="chevron" />
-                      </button>
-                    )}
+                    {!hub
+                      ? null
+                      : (controller.modelSelector ?? (
+                          <button
+                            className="model-button model-settings-button"
+                            aria-label={translate("modelSettings")}
+                            title={translate("openModelSettings")}
+                            onClick={() => openSettings("models", "chat")}
+                          >
+                            <span>
+                              {defaultConnection
+                                ? connectionModelLabel(configuration, defaultConnection)
+                                : translate("configureModel")}
+                            </span>
+                            <WorkbenchIcon name="chevron" />
+                          </button>
+                        ))}
                   </>
                 ) : null}
                 <span

@@ -99,6 +99,7 @@ describe("useSessionUiAuthority", () => {
       await flushMicrotasks();
     });
     expect(hook.result.current.configurationTarget).toEqual({ projectId: "project-1" });
+    expect(hook.result.current.retryWorkspaceAuthority).toBeUndefined();
     expect(hook.result.current.configurationAvailable).toBe(true);
     expect(hook.result.current.workspaceRoot).toBe("/current-primary");
 
@@ -260,6 +261,32 @@ describe("useSessionUiAuthority", () => {
     });
     expect(calls).toBe(1);
     expect(hook.result.current.workspaceRoot).toBe("/roots/session");
+  });
+
+  test("a retry cannot query or overwrite a different Session after switching", async () => {
+    ensureMiniDom();
+    const retried = deferred<SessionWorkspaceAuthority>();
+    const calls: string[] = [];
+    streamHost(async (id) => {
+      calls.push(id);
+      if (calls.length === 1) throw new Error("offline");
+      return id === "a" ? retried.promise : authority(id);
+    });
+    let id = "a";
+    const hook = await renderHook(() => useSessionUiAuthority(sessionParams(id)));
+    cleanup = hook.unmount;
+    const retry = hook.result.current.retryWorkspaceAuthority!;
+    const pending = retry();
+    id = "b";
+    await hook.rerender();
+    await act(async () => {
+      retried.resolve(authority("a"));
+      await pending;
+      await retry();
+    });
+    expect(calls).toEqual(["a", "a", "b"]);
+    expect(hook.result.current.workspaceRoot).toBe("/roots/b");
+    expect(hook.result.current.retryWorkspaceAuthority).toBeUndefined();
   });
 
   test("ignores an old subscription callback between a Session switch render and effect cleanup", async () => {

@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import Feather from "@expo/vector-icons/Feather";
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -23,7 +24,8 @@ export function Choice({
   return (
     <Pressable
       accessibilityRole="radio"
-      accessibilityState={{ selected, disabled }}
+      accessibilityState={{ checked: selected, disabled }}
+      aria-checked={selected}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -58,6 +60,7 @@ function GroupList<T>({
   currentLabel?: string;
   children: (items: T[]) => ReactNode;
 }) {
+  const { t } = usePhoneLanguage();
   const [expanded, setExpanded] = useState<string | null>(null);
   return groups.map((group) => {
     const open = expanded === group.provider;
@@ -76,7 +79,7 @@ function GroupList<T>({
             <Text style={[ui.text, { fontWeight: "600" }]}>{group.provider}</Text>
             {currentGroup === group.provider && (
               <Text numberOfLines={1} style={ui.muted}>
-                已选 · {currentLabel}
+                {t("selected")} {currentLabel}
               </Text>
             )}
           </View>
@@ -98,6 +101,7 @@ export function ModelGroups<T extends { provider: string; publisher?: string }>(
   selected?: ModelOption;
   children: (option: T) => ReactNode;
 }) {
+  const { t } = usePhoneLanguage();
   return (
     <GroupList
       groups={groupModelOptions(options)}
@@ -106,14 +110,14 @@ export function ModelGroups<T extends { provider: string; publisher?: string }>(
     >
       {(items) => {
         if (!items.some((item) => item.publisher)) return items.map(children);
-        const publishers = groupModelOptions(items, (item) => item.publisher ?? "其他模型");
+        const publishers = groupModelOptions(items, (item) => item.publisher ?? t("otherModels"));
         if (publishers.length === 1) return items.map(children);
         return (
           <GroupList
             groups={publishers}
             currentGroup={
               items[0].provider === selected?.provider
-                ? (selected.publisher ?? "其他模型")
+                ? (selected.publisher ?? t("otherModels"))
                 : undefined
             }
             currentLabel={selected?.label}

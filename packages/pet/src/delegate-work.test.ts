@@ -727,3 +727,43 @@ describe("DelegateWork pending delegations", () => {
     expect(pendingYields.size).toBe(0);
   });
 });
+
+test("DelegateWork accepts only the workspace's disclosed runtime or saved profile", async () => {
+  for (const [args, target] of [
+    [{ executor: "codex" }, { kind: "runtime", id: "codex" }],
+    [{ executor: "claude-code" }, { kind: "runtime", id: "claude-code" }],
+    [{ executor: "lab-three" }, { kind: "runtime", id: "lab-three" }],
+    [{ profile: "editor" }, { kind: "profile", name: "editor" }],
+    [{ executor: "disabled" }, null],
+    [{ profile: "editor", executor: "codeshell" }, null],
+    [{ profile: "../editor" }, null],
+    [{ executor: "codex", capabilities: {} }, null],
+  ] as const) {
+    const { ctx, recorded } = context();
+    Object.assign(ctx.runScopedServices!, {
+      petWorkspaces: [
+        {
+          ...WORKSPACES[0],
+          executionTargets: [
+            ...["codex", "claude-code", "lab-three"].map((id) => ({ kind: "runtime", id })),
+            { kind: "runtime", id: "disabled", unavailable: "unsupported" },
+            { kind: "profile", name: "editor" },
+          ],
+        },
+      ],
+    });
+    const reply = await delegateWorkTool(
+      { workspace_id: "workspace-a", objective: "work", ...args },
+      ctx,
+    );
+    if (target) {
+      expect(recorded).toEqual([
+        { workspaceId: "workspace-a", objective: "work", executionTarget: target },
+      ]);
+      expect(JSON.parse(reply)).toMatchObject({ launchStatus: "pending", executionTarget: target });
+    } else {
+      expect(reply).toStartWith("Error:");
+      expect(recorded).toEqual([]);
+    }
+  }
+});

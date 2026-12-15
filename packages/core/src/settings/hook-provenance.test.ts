@@ -1,5 +1,6 @@
+import * as fs from "node:fs";
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -338,6 +339,42 @@ describe("Settings executable Hook RAW provenance", () => {
     expect(manager.getHookOrigins()).toEqual([undefined]);
     expect(() => readSettingsHookSnapshot(path)).toThrow();
   });
+
+  test.each(["grow", "replace", "truncate"])(
+    "rejects a mid-read %s before issuing a Hook origin",
+    (mode) => {
+      const path = seed(cwd, "settings.json", { hooks: [hook("demo")] });
+      const inode = fs.statSync(path).ino;
+      const read = fs.readSync;
+      let changed = false;
+      const hookRead = spyOn(fs, "readSync").mockImplementation(((
+        fd: number,
+        buf: Buffer,
+        offset: number,
+        length: number,
+        position: number | null,
+      ) => {
+        if (changed || fs.fstatSync(fd).ino !== inode)
+          return read(fd, buf, offset, length, position);
+        const n = read(fd, buf, offset, 2, position);
+        changed = true;
+        if (mode === "grow") fs.appendFileSync(path, " ");
+        else if (mode === "truncate") fs.truncateSync(path, 2);
+        else {
+          writeFileSync(path + ".next", readFileSync(path));
+          renameSync(path, path + ".old");
+          renameSync(path + ".next", path);
+        }
+        return n;
+      }) as typeof fs.readSync);
+      try {
+        expect(() => readSettingsHookSnapshot(path)).toThrow(/changed during capture/);
+        expect(changed).toBe(true);
+      } finally {
+        hookRead.mockRestore();
+      }
+    },
+  );
 
   test("same-byte rename, chmod, symlinks, hardlinks and changed parent custody revoke", () => {
     for (const mutation of ["rename", "chmod", "symlink", "hardlink", "parent"] as const) {

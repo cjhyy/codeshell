@@ -1,4 +1,5 @@
 import { expireRunContextReminders } from "./context-reminders.js";
+import { keepExplicitEffort, withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
 import {
@@ -82,6 +83,7 @@ import {
 import { loadPluginHooks } from "../plugins/loadPluginHooks.js";
 import { pluginAgentDirs } from "../plugins/installer/loadPluginAgents.js";
 import { registerSettingsShellHooks } from "../hooks/register-configured-hooks.js";
+import { observeRunCompaction } from "./run-compaction.js";
 import { ContextManager, type CompactStrategy } from "../context/manager.js";
 import { SessionContextNotes } from "../context/notes.js";
 import {
@@ -188,6 +190,7 @@ import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
 import { withMemoryClosureLease } from "../services/memory-closure.js";
 import { MemorySegments } from "./memory-segments.js";
 import { PermissionController } from "./permission-controller.js";
+import { shellWorkspacePreparer } from "./background-shell-workspace.js";
 import { buildPromptComposerConfig, captureChildProfileScope, compatFileNamesFrom, isRunSourceProfileCurrent } from "./run-setup.js";
 import { resolveRunWorkspace } from "./run-workspace.js";
 import { openRunSession } from "./run-session-open.js";
@@ -219,6 +222,8 @@ import {
   type RunHookMessages,
 } from "./run-context-ledger.js";
 import {
+  captureRunGoalWrite,
+  commitRunInput,
   resolveRunGoal,
   armRunGoalHook,
   createGoalTerminationApplier,
@@ -1005,7 +1010,7 @@ export class Engine {
       throw new ConfigError(
         `Selected model connection "${key}" is unavailable (no longer configured in this workspace)`,
       );
-    this.config = { ...this.config, llm: this.modelPool.toLLMConfig(entry) };
+    this.config = { ...this.config, llm: keepExplicitEffort(this.config.llm, this.modelPool.toLLMConfig(entry)) };
   }
 
   /**
@@ -1416,6 +1421,7 @@ export class Engine {
       signal: options?.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal,
     };
     try {
+      options.goalWrite = captureRunGoalWrite(this.sessionManager, options);
       await this.ready();
       if (this.disposed) throw new Error("Engine has been disposed");
       if (!options?.configuredModel && (!this.configuredModels.id || this.pendingLlm))
@@ -2075,21 +2081,12 @@ export class Engine {
             instructionSnapshots: effectiveSnapshots,
           });
 
-          // 1. Context-compaction summary (setSummarizeFn) → PRIMARY model. This
-          //    condenses many rounds into the running summary that REPLACES the real
-          //    history; a dropped decision makes the conversation "forget" and poisons
-          //    every subsequent turn. It fires only near the compact ratio (~0.85), so
-          //    it's infrequent — quality far outweighs the occasional extra cost of a
-          //    primary-model call. (Manual /compact uses the primary for the same
-          //    reason; see forceCompact.)
-          //
-          // 2. Tool-use one-liner summaries (modelFacade.summarize below) → AUX model.
-          //    These are tiny throwaway outputs ("Wrote design doc") fired every turn;
-          //    that high-frequency, low-stakes chore is exactly what aux is for.
+          // Context replacement uses the primary model. Tool summaries use the auxiliary client.
           const auxSummaryClient = await this.resolveAuxClient(llmClient);
           // Auto-compaction starts after TurnLoop initializes its Goal tracker.
           const {
             turnLoop,
+            preparedGoal,
             applyGoalTermination,
             goalHookHandler,
             getRunUsage,
@@ -2126,8 +2123,11 @@ export class Engine {
             runStartMessage,
           });
           if (pendingRunInput) {
-            options?.signal?.throwIfAborted();
-            wrappedOnStream.admitRunInput(runId);
+            wrappedOnStream.admitRunInput(
+              runId,
+              () => commitRunInput(this.sessionManager, openedResult.opened, preparedGoal, options),
+              options.echoOnAdmission,
+            );
           }
           if (this.runningSession?.runId === runId) {
             this.runningSession.ownUsage = () =>
@@ -2802,6 +2802,14 @@ export class Engine {
       reportResult,
     });
 
+    toolCtx.prepareShellTask = shellWorkspacePreparer(toolCtx, {
+      capability: this.composition.engine.sessionWorkspaces[0]?.value,
+      sessions: this.sessionManager,
+      sandbox: sandboxConfig,
+      environment: this.runEnvironmentResolver,
+      config: this.config,
+      mode: () => this.permissionMode,
+    });
     toolCtx.runSandboxProfile = describeSandbox(sandboxPolicy, sandboxBackend.name);
     toolCtx.workspaceProfileName = args.workspaceProfileName;
     toolCtx.isSourceProfileCurrent = () =>
@@ -2853,6 +2861,7 @@ export class Engine {
     runStartMessage: Message | undefined;
   }): Promise<{
     turnLoop: TurnLoop;
+    preparedGoal: SessionBundle["state"]["goalLifecycle"];
     applyGoalTermination: ReturnType<typeof createGoalTerminationApplier>;
     goalHookHandler: import("./run-goal.js").GoalStopHookHandler | null;
     fileHistoryHook: ReturnType<typeof registerFileHistoryHook>;
@@ -2955,8 +2964,6 @@ export class Engine {
     // it (see foldRunUsage). Snapshot now, before any turn boundary fires.
     const usageBaseline: TokenUsage = { ...session.state.tokenUsage };
 
-    // A logical user turn can span injected continuation runs. Keep its original
-    // file baseline in execution, rather than composing tool payloads in clients.
     const diffTurn = session.transcript
       .getEvents("message")
       .reverse()
@@ -2971,6 +2978,8 @@ export class Engine {
       observeCompletion: (observer) => toolExecutor.observeCompletion(observer),
       turnDiff: {
         turnId: diffTurn?.id ?? sourceRunId ?? sid,
+        readSource: this.composition.engine.sessionWorkspaces[0]?.value.readTurnDiffSource,
+        authority: { toolCtx, sessions: this.sessionManager, config: this.config, session },
         onUpdate: async (snapshot) => {
           const event = { type: "turn_diff" as const, ...snapshot, runId: sourceRunId };
           session.transcript.append("turn_diff", { ...event });
@@ -2998,24 +3007,7 @@ export class Engine {
     // send doesn't inherit a stale goal. The judge runs on the primary
     // session client; auxSummaryClient remains dedicated to low-consequence
     // summaries/titles and retains defaults.auxText routing/fallback behavior.
-    // Normalize the raw goal (string | GoalConfig) once at the run boundary;
-    // everything inward uses the GoalConfig. normalizeGoal() returns undefined
-    // when there's effectively no goal (empty objective).
-    //
-    // PERSISTENT GOAL (CC /goal style): a goal set on one send survives across
-    // later sends and manual interrupts until met or cleared. Goal completion
-    // is a high-consequence decision, so V1 routes it to the primary session
-    // client, which is the model expected to interpret the supplied execution
-    // evidence. defaults.auxText remains in force for summaries, titles and
-    // other auxiliary work through auxSummaryClient.
-    // Resolution:
-    //   1. options.goal — this send explicitly sets/replaces the goal.
-    //   2. session.state.goalLifecycle — a goal set on an earlier send.
-    //   3. config.goal — engine-level default (rare; e.g. headless).
-    // When (1) supplies a goal that differs from the stored one we REPLACE the
-    // persisted active goal (one active goal per session) and announce it. A
-    // bare send with no options.goal inherits the stored active goal so the
-    // model keeps working toward it — that's what makes it persistent.
+    // resolveRunGoal owns precedence and the conditional write before arming.
     const goalSlots = this.goalControl.slots();
     const { normalizedGoal, persistedRunGoal } = resolveRunGoal({
       options,
@@ -3026,6 +3018,7 @@ export class Engine {
       sid,
       onStream: options?.onStream,
     });
+    const preparedGoal = session.state.goalLifecycle;
     if (this.config.isSubAgent !== true)
       this.goalControl.meter = createRunGoalProgressMeter(
         this.sessionManager,
@@ -3117,6 +3110,7 @@ export class Engine {
 
     return {
       turnLoop,
+      preparedGoal,
       applyGoalTermination,
       goalHookHandler,
       fileHistoryHook,
@@ -3575,6 +3569,8 @@ export class Engine {
     // know about HookRegistry — the buffer is the seam).
     let pendingCompactInfo: { strategy: string; before: number; after: number } | null = null;
     this.unpersistedCompactions.delete(sid);
+    if (!this.config.isSubAgent)
+      observeRunCompaction(contextManager, sid, session.state.runId, options?.onStream);
     contextManager.setOnCompact((info) => {
       if (isUnpersistedHistoryCompaction(info)) this.unpersistedCompactions.set(sid, info.strategy);
       if (isToolCacheCompaction(info)) {
@@ -3853,7 +3849,7 @@ export class Engine {
    * only live in memory and every restart reverts to the previously persisted
    * defaults.text.
    */
-  switchModel(key: string, opts?: { persist?: boolean }): ModelEntry {
+  switchModel(key: string, opts?: { persist?: boolean; effort?: string }): ModelEntry {
     const perSession = opts?.persist === false;
     const entry = this.resolveModelEntry(key);
     if (!entry) {
@@ -3863,11 +3859,10 @@ export class Engine {
         .join(", ");
       throw new Error(`Model "${key}" not found. Available: ${available}`);
     }
+    // Rotate the identity wholesale (clientDefaults knobs survive). An explicit
+    // effort the model cannot take throws here, before anything is switched.
+    const nextLlm = withReasoningEffort(this.modelPool.toLLMConfig(entry), opts?.effort);
     if (!perSession && this.modelPool.has(key)) this.modelPool.switch(key);
-    // LLMConfig is pure model identity now — rotate it wholesale. Cross-model
-    // runtime knobs (temperature/timeout/retryMaxAttempts/imageDetail) live on
-    // this.config.clientDefaults and survive the switch untouched.
-    const nextLlm = this.modelPool.toLLMConfig(entry);
     if (this.runInProgress) this.pendingLlm = nextLlm;
     else {
       this.configuredModels.clear();
@@ -3875,9 +3870,7 @@ export class Engine {
       this.boundModelKey = entry.key;
       this.config = { ...this.config, llm: nextLlm };
     }
-    // persist: false is the per-session path (ChatSession) — switching one
-    // session's model must not rewrite settings.defaults.text, the boot
-    // default every future session inherits.
+    // persist:false = per-session (ChatSession); never rewrites the boot default.
     if (!perSession) persistActiveModel(entry, this.getSettingsManager());
     return entry;
   }

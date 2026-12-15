@@ -294,6 +294,20 @@ export class RoomModeAuthority {
     return typeof located === "string" ? located : input.cwd;
   }
 
+  /** Verify an existing binding without starting or replacing any process. */
+  async inspect(input: { roomId: string; sessionId: string; cwd: string; kind: RoomKind }) {
+    const cwd = await this.deps.requireProjectPath(this.sessionDirectory(input));
+    this.requireSessionIdentity(input, cwd);
+    const plan = this.deps.roomManager.planSessionOpen({ ...input, cwd, view: true });
+    if (
+      plan.observing ||
+      plan.created ||
+      plan.roomId !== input.roomId ||
+      canonical(input.cwd) !== cwd
+    )
+      throw Error("仅支持已绑定的可写房间。");
+  }
+
   /** Open (or switch) the room bound to an external CLI session under `mode`. */
   async openSession(input: {
     roomId?: string;
@@ -306,6 +320,8 @@ export class RoomModeAuthority {
     /** View-only open: never starts or replaces a CLI process (see planSessionOpen). */
     view?: boolean;
     requester: RoomModeRequester;
+    expectedRevision?: number;
+    recheckViewer?: () => Promise<void>;
   }): Promise<RoomModeOpenResult> {
     const { requester } = input;
     // A newer request from the same view supersedes any card still waiting.
@@ -357,6 +373,14 @@ export class RoomModeAuthority {
         ...(recorded ? { inheritedMode: recorded } : {}),
         ...(input.view ? { view: true } : {}),
       });
+      if (
+        input.expectedRevision !== undefined &&
+        (plan.observing ||
+          plan.created ||
+          plan.revision !== input.expectedRevision ||
+          plan.roomId !== input.roomId)
+      )
+        throw Error("房间已变化，请刷新后重试。");
       const bypass = !plan.observing && plan.toMode === "bypassPermissions";
       // The grant table as this decision saw it; every later write is a CAS
       // against exactly this object.
@@ -379,6 +403,7 @@ export class RoomModeAuthority {
           minted = true;
         }
       }
+      if (input.recheckViewer) await input.recheckViewer();
       // Re-validate every fact the decision used after the asynchronous gap.
       if ((await this.deps.requireProjectPath(input.cwd)) !== cwd)
         throw new RoomModeAuthorizationError("项目目录授权已变化，权限模式未更改。", "cancelled");
@@ -408,6 +433,7 @@ export class RoomModeAuthority {
           // Project authorization is asynchronous, so it is re-checked after
           // each wait for the old process, inside the manager's handoff.
           revalidate: async () => {
+            if (input.recheckViewer) await input.recheckViewer();
             if ((await this.deps.requireProjectPath(input.cwd)) !== cwd)
               throw new RoomModeAuthorizationError(
                 "项目目录授权已变化，权限模式未更改。",

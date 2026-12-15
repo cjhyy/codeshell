@@ -147,6 +147,9 @@ export interface ManageOptions {
   /** Caller-owned retroactive rewrite that joins the batched cleanups (rewrite-gate.ts). */
   externalRewrite?: ExternalRewritePlanner;
 }
+type SummaryAttempt = (
+  signal?: AbortSignal,
+) => (outcome: "completed" | "failed" | "cancelled") => void;
 type SummaryCompactLogEvent = "context.summary_compact" | "context.force_summary_compact";
 type SummaryCompactResult = {
   messages: Message[];
@@ -185,6 +188,11 @@ export class ContextManager {
   private promptPrefixScope: string | undefined;
   /** Notified whenever any compaction tier fires, including microcompact. */
   private onCompact: OnCompactFn | undefined;
+  private onSummaryAttempt?: SummaryAttempt;
+
+  setOnSummaryAttempt(begin: SummaryAttempt): void {
+    this.onSummaryAttempt = begin;
+  }
   /**
    * Tool-result persistence state. Created lazily once we know where to
    * write files (i.e. once setTranscriptPath has been called).
@@ -389,6 +397,8 @@ export class ContextManager {
       return { messages, tokens: before, compacted: false, noProgress: false };
     }
 
+    let finish: ReturnType<SummaryAttempt> | undefined;
+    let completed = false;
     try {
       const keepRecentN = Math.max(8, Math.floor(messages.length * 0.3));
       const messagesToSummarize = messages.slice(1, -keepRecentN); // skip first (userContext) and recent
@@ -408,7 +418,13 @@ export class ContextManager {
         withoutContextMessages(messagesToSummarize),
         priorSummary,
       );
+      if (this.onSummaryAttempt && signal?.aborted)
+        return { messages, tokens: before, compacted: false, noProgress: false };
+      finish = this.onSummaryAttempt?.(signal);
       const summary = await this.summarizeFn(prompt, signal);
+      // A provider can return a late success after Stop. Don't commit a boundary.
+      if (this.onSummaryAttempt && signal?.aborted)
+        return { messages, tokens: before, compacted: false, noProgress: false };
 
       if (!summary || summary.length <= 50) {
         this.consecutiveSummaryFailures++;
@@ -444,6 +460,7 @@ export class ContextManager {
         rolling: priorSummary !== undefined,
       });
       this.reportCompact({ strategy: "summary", before, after, historyChanged: true });
+      completed = true;
       return { messages: compacted, tokens: after, compacted: true, noProgress: false };
     } catch (err) {
       this.consecutiveSummaryFailures++;
@@ -452,6 +469,8 @@ export class ContextManager {
         error: (err as Error).message,
       });
       return { messages, tokens: before, compacted: false, noProgress: false };
+    } finally {
+      finish?.(completed ? "completed" : signal?.aborted ? "cancelled" : "failed");
     }
   }
 

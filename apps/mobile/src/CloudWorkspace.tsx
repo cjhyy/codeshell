@@ -1,3 +1,5 @@
+import { phoneText } from "./phone-messages";
+import { usePhoneLanguage } from "./phone-language";
 import { Brand, DuskBanner } from "./WorkspaceArt";
 import type { ReactNode } from "react";
 import { EdgeBack } from "./EdgeBack";
@@ -35,7 +37,7 @@ interface Selection {
 }
 type PendingTurn = { turnId: string; after: number; text: string };
 type CloudList = Awaited<ReturnType<typeof listCloudDialogs>>;
-const problem = (e: unknown) => (e instanceof Error ? e.message : "暂时无法连接云端，请重试。");
+const problem = (e: unknown) => (e instanceof Error ? e.message : phoneText("cloudUnavailable"));
 
 function Button({
   title,
@@ -91,6 +93,7 @@ export function CloudWorkspace({
   busy: boolean;
   accountError: string;
 }) {
+  const { t } = usePhoneLanguage();
   const [mode, setMode] = useState<CloudMode>("chat");
   const [list, setList] = useState<CloudList>();
   const [tasks, setTasks] = useState(false);
@@ -126,9 +129,13 @@ export function CloudWorkspace({
       });
     return () => op.abort();
   }, [api, mode, revision, chatEnabled]);
-  const noun = mode === "tasks" ? "任务" : "对话";
+  const isTasks = mode === "tasks";
   const open = (item?: CloudDialog) =>
-    select({ id: item?.id ?? newIds[mode], title: item?.title || "新" + noun, saved: !!item });
+    select({
+      id: item?.id ?? newIds[mode],
+      title: item?.title || (isTasks ? t("cloudTaskTitle") : t("cloudChatTitle")),
+      saved: !!item,
+    });
   if (projects && projectsEnabled)
     return <Projects api={api} session={session} onBack={() => setProjects(false)} />;
   if (chatEnabled && configure)
@@ -171,12 +178,12 @@ export function CloudWorkspace({
               {accountName}
             </Text>
             <Text accessibilityRole="header" style={styles.title}>
-              云端{noun}
+              {isTasks ? t("cloudTaskList") : t("cloudChatList")}
             </Text>
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="刷新"
+            accessibilityLabel={t("refresh")}
             onPress={() => refresh((n) => n + 1)}
             style={styles.refresh}
           >
@@ -184,7 +191,7 @@ export function CloudWorkspace({
           </Pressable>
         </View>
       </DuskBanner>
-      {projectsEnabled && <Button title="云端项目" onPress={() => setProjects(true)} />}
+      {projectsEnabled && <Button title={t("cloudProject")} onPress={() => setProjects(true)} />}
       {chatEnabled && (tasks || mode === "tasks") && (
         <View style={styles.segment}>
           {(["chat", "tasks"] as const).map((value) => (
@@ -201,7 +208,7 @@ export function CloudWorkspace({
               style={[styles.tab, mode === value && { backgroundColor: colors.userBubble }]}
             >
               <Text style={mode === value ? ui.buttonText : ui.muted}>
-                {value === "chat" ? "对话" : "沙箱任务"}
+                {value === "chat" ? t("chat") : t("sandboxTask")}
               </Text>
             </Pressable>
           ))}
@@ -210,11 +217,13 @@ export function CloudWorkspace({
       {chatEnabled && list && (
         <>
           <Button
-            title={"新建" + noun}
+            title={isTasks ? t("cloudNewTask") : t("cloudNewChat")}
             primary
             onPress={() => (list.model ? open() : setConfigure(true))}
           />
-          <Text style={styles.label}>最近{noun}</Text>
+          <Text style={styles.label}>
+            {isTasks ? t("cloudRecentTasks") : t("cloudRecentChats")}
+          </Text>
           {list.dialogs.length ? (
             list.dialogs.map((item) => (
               <Pressable
@@ -229,19 +238,21 @@ export function CloudWorkspace({
                   size={20}
                 />
                 <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={ui.title}>{item.title || "未命名" + noun}</Text>
+                  <Text style={ui.title}>
+                    {item.title || (isTasks ? t("cloudUntitledTask") : t("cloudUntitledChat"))}
+                  </Text>
                   <Text style={ui.muted}>
-                    {item.turnCount} 轮 · {new Date(item.updated).toLocaleDateString()}
+                    {item.turnCount} {t("turns")} {new Date(item.updated).toLocaleDateString()}
                   </Text>
                 </View>
                 <Feather name="chevron-right" color={colors.muted} size={17} />
               </Pressable>
             ))
           ) : (
-            <Text style={ui.muted}>还没有云端{noun}。</Text>
+            <Text style={ui.muted}>{isTasks ? t("cloudTasksEmpty") : t("cloudChatsEmpty")}</Text>
           )}
           <Button
-            title={list.model ? "模型 · " + list.model : "连接模型服务"}
+            title={list.model ? t("cloudModelPrefix") + " " + list.model : t("connectAModel")}
             onPress={() => setConfigure(true)}
           />
         </>
@@ -253,8 +264,8 @@ export function CloudWorkspace({
         </Text>
       )}
       <View style={styles.row}>
-        <Button title="返回电脑" onPress={onBack} />
-        <Button title="账号设置" onPress={onSettings} disabled={busy} />
+        <Button title={t("backToComputers")} onPress={onBack} />
+        <Button title={t("accountSettings")} onPress={onSettings} disabled={busy} />
       </View>
     </ScrollView>,
   );
@@ -269,6 +280,7 @@ function Projects({
   session: AccountWebSession;
   onBack: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [snapshot, setSnapshot] = useState<ProjectSnapshot>();
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
@@ -286,19 +298,19 @@ function Projects({
     return () => op.abort();
   }, [api, session, revision]);
   const status = {
-    stopped: "已停止",
-    starting: "启动中",
-    running: "运行中",
-    stopping: "停止中",
-    error: "异常",
+    stopped: t("stopped"),
+    starting: t("starting"),
+    running: t("running"),
+    stopping: t("stopping"),
+    error: t("error"),
   };
   return withEdgeBack(
     onBack,
     <ScrollView contentContainerStyle={styles.page}>
       <View style={styles.heading}>
-        <Button title="返回列表" onPress={onBack} />
-        <Text style={[ui.title, { flex: 1 }]}>云端项目</Text>
-        <Button title="刷新" onPress={() => refresh((n) => n + 1)} />
+        <Button title={t("backToList")} onPress={onBack} />
+        <Text style={[ui.title, { flex: 1 }]}>{t("cloudProject")}</Text>
+        <Button title={t("refresh")} onPress={() => refresh((n) => n + 1)} />
       </View>
       {snapshot?.projects.map((project) => (
         <View key={project.id} style={styles.card}>
@@ -310,10 +322,10 @@ function Projects({
         </View>
       ))}
       {snapshot?.available && !snapshot.projects.length && (
-        <Text style={ui.muted}>当前账号还没有云端项目。</Text>
+        <Text style={ui.muted}>{t("noCloudProjects")}</Text>
       )}
       {snapshot && !snapshot.available && (
-        <Text style={ui.muted}>{snapshot.error || "项目运行环境暂不可用。"}</Text>
+        <Text style={ui.muted}>{snapshot.error || t("projectEnvironmentUnavailable")}</Text>
       )}
       {!snapshot && !error && <ActivityIndicator color={colors.text} />}
       {!!error && (
@@ -344,6 +356,7 @@ function Conversation({
   onBack: () => void;
   onSaved: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [turns, setTurns] = useState<CloudTurn[]>();
   const [draft, setDraft] = useState(drafts.get(item.id) ?? "");
   const [error, setError] = useState("");
@@ -415,7 +428,7 @@ function Conversation({
       style={styles.flexPage}
     >
       <View style={styles.heading}>
-        <Button title="返回列表" disabled={sending} onPress={onBack} />
+        <Button title={t("backToList")} disabled={sending} onPress={onBack} />
         <Text style={[ui.title, { flex: 1 }]} numberOfLines={2}>
           {item.title}
         </Text>
@@ -433,7 +446,7 @@ function Conversation({
             </Text>
             <Brand compact />
             <MarkdownBody text={turn.reply} done />
-            {turn.sandboxUsed && <Text style={ui.muted}>已使用代码沙箱</Text>}
+            {turn.sandboxUsed && <Text style={ui.muted}>{t("codeSandboxUsed")}</Text>}
           </View>
         ))}
         {!turns && !error && <ActivityIndicator color={colors.text} />}
@@ -442,15 +455,17 @@ function Conversation({
             <Text accessibilityRole="alert" style={styles.error}>
               {error}
             </Text>
-            {saved.current && <Button title="刷新记录" onPress={() => refresh((n) => n + 1)} />}
+            {saved.current && (
+              <Button title={t("refreshHistory")} onPress={() => refresh((n) => n + 1)} />
+            )}
           </>
         )}
       </ScrollView>
-      {!model && <Text style={ui.muted}>返回列表连接模型后即可发送。</Text>}
+      {!model && <Text style={ui.muted}>{t("connectModelFirst")}</Text>}
       <View style={ui.composer}>
         <TextInput
-          accessibilityLabel="云端消息"
-          placeholder={mode === "tasks" ? "描述交给云端的任务" : "给云端发消息"}
+          accessibilityLabel={t("cloudMessage")}
+          placeholder={mode === "tasks" ? t("describeYourCloudTask") : t("messageTheCloud")}
           placeholderTextColor={colors.muted}
           multiline
           editable={!sending}
@@ -463,7 +478,7 @@ function Conversation({
         />
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={sending ? "等待服务器回复…" : "发送"}
+          accessibilityLabel={sending ? t("waitingForTheServer") : t("send")}
           accessibilityState={{ disabled: !canSend, busy: sending }}
           onPress={() => void send()}
           disabled={!canSend}
@@ -489,6 +504,7 @@ function CloudModel({
   onBack: () => void;
   onSaved: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [provider, setProvider] = useState("openai");
   const [model, setModel] = useState("");
   const [key, setKey] = useState("");
@@ -528,12 +544,12 @@ function CloudModel({
       contentContainerStyle={styles.page}
     >
       <View style={styles.heading}>
-        <Button title="返回列表" onPress={onBack} disabled={busy} />
+        <Button title={t("backToList")} onPress={onBack} disabled={busy} />
         <Text accessibilityRole="header" style={ui.title}>
-          连接云端模型
+          {t("connectACloudModel")}
         </Text>
       </View>
-      <Text style={ui.muted}>消息将发送给所选模型服务，API Key 由账号服务器加密保存。</Text>
+      <Text style={ui.muted}>{t("cloudProviderHint")}</Text>
       <View style={styles.row}>
         {["openai", "deepseek", "openrouter"].map((name) => (
           <Button
@@ -545,8 +561,8 @@ function CloudModel({
         ))}
       </View>
       <TextInput
-        accessibilityLabel="模型名称"
-        placeholder="模型名称"
+        accessibilityLabel={t("modelName")}
+        placeholder={t("modelName")}
         placeholderTextColor={colors.muted}
         style={ui.input}
         value={model}
@@ -570,7 +586,7 @@ function CloudModel({
       {!!error && <Text style={styles.error}>{error}</Text>}
       <Button
         primary
-        title={busy ? "正在保存…" : "保存模型"}
+        title={busy ? t("saving") : t("saveModel")}
         disabled={busy || !model.trim() || !key.trim()}
         onPress={() => void save()}
       />

@@ -1,3 +1,5 @@
+import { phoneText } from "./phone-messages";
+import { HostAccessLost } from "./display-state";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   EMPTY_MIMI_CHAT_STATE,
@@ -8,6 +10,7 @@ import {
   readMimiChatPage,
   receiveMimiChatChange,
   receiveMimiChatPage,
+  receiveLatestMimiChat,
   type MimiChatState,
 } from "./mimi-chat";
 import { WorkbenchCapabilityMissing, type WorkbenchApi } from "./workbench-api";
@@ -58,6 +61,20 @@ export function useMimiChat(
   const [unsupported, setUnsupported] = useState(false);
   const [older, setOlder] = useState<{ loading: boolean; error?: string }>({ loading: false });
   const [reads, reread] = useReducer((count: number) => count + 1, 0);
+  const version = useRef(0);
+  const latest = useRef<AbortController | null>(null);
+  const paging = useRef<AbortController | null>(null);
+  const [denied, setDenied] = useState(false);
+  const invalidate = useCallback(() => {
+    latest.current?.abort();
+    paging.current?.abort();
+    paging.current = null;
+    setState(EMPTY_MIMI_CHAT_STATE);
+    setOlder({ loading: false });
+    setLoaded(undefined);
+    setFailed(false);
+    setDenied(true);
+  }, []);
   const held = useRef(state.petSessionId);
   held.current = state.petSessionId;
 
@@ -65,13 +82,14 @@ export function useMimiChat(
     () =>
       pushes((params) => {
         const change = readMimiChatChange(params);
-        if (!change) return;
+        if (!change || denied) return;
+        version.current++;
         // Her Session was replaced: what it said before these lines is unread.
         if (held.current !== undefined && held.current !== change.petSessionId) reread();
         held.current = change.petSessionId;
         setState((current) => receiveMimiChatChange(current, change));
       }),
-    [pushes],
+    [pushes, denied],
   );
 
   // A reconnect may reach an updated desktop.
@@ -81,60 +99,93 @@ export function useMimiChat(
 
   useEffect(() => {
     if (!online || !visible || unsupported) return;
-    let active = true;
+    const controller = new AbortController();
+    latest.current = controller;
     let failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const read = () =>
-      void api.read(MIMI_CHAT_PATH).then(
+    const read = () => {
+      if (controller.signal.aborted) return;
+      const started = version.current;
+      void api.read(MIMI_CHAT_PATH, undefined, controller.signal).then(
         (value) => {
-          if (!active) return;
+          if (controller.signal.aborted) return;
           const page = readMimiChatPage(value);
           if (!page) return retry();
-          setState((current) => receiveMimiChatPage(current, page));
+          const pushed = started !== version.current;
+          if (pushed && held.current !== page.petSessionId) return reread();
+          if (!pushed && !page.entries.length && !page.hasMore) {
+            paging.current?.abort();
+            paging.current = null;
+            setOlder({ loading: false });
+          }
+          setDenied(false);
+          setState((current) => receiveLatestMimiChat(current, page, pushed));
           setLoaded(page.petSessionId);
           setFailed(false);
         },
         (error) => {
-          if (!active) return;
-          if (error instanceof WorkbenchCapabilityMissing) setUnsupported(true);
-          else retry();
+          if (controller.signal.aborted) return;
+          if (error instanceof HostAccessLost) {
+            invalidate();
+            if (error instanceof WorkbenchCapabilityMissing) setUnsupported(true);
+          } else retry();
         },
       );
+    };
     const retry = () => {
       setFailed(true);
       timer = setTimeout(read, mimiChatRetryDelay(++failures));
     };
     read();
     return () => {
-      active = false;
+      latest.current = null;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [api, online, visible, unsupported, reads]);
+  }, [api, online, visible, unsupported, reads, invalidate]);
 
   const { petSessionId, view } = state;
+  useEffect(() => {
+    setOlder({ loading: false });
+    return () => {
+      paging.current?.abort();
+      paging.current = null;
+    };
+  }, [api, online, petSessionId]);
   const loadOlder = useCallback(async () => {
-    if (view.oldestSeq === undefined || !view.hasMore) return;
+    const before = view.oldestSeq;
+    if (!online || denied || paging.current || before === undefined || !view.hasMore) return;
+    const controller = new AbortController();
+    paging.current = controller;
     setOlder({ loading: true });
     try {
       const page = readMimiChatPage(
-        await api.read(`${MIMI_CHAT_PATH}?beforeSeq=${view.oldestSeq}`),
+        await api.read(`${MIMI_CHAT_PATH}?beforeSeq=${before}`, undefined, controller.signal),
       );
-      if (!page) throw new Error("电脑返回的记录无法读取");
-      // Her Session may have been replaced while this page was on its way.
-      setState((current) =>
-        current.petSessionId === page.petSessionId ? receiveMimiChatPage(current, page) : current,
-      );
+      if (controller.signal.aborted) return;
+      if (!page || (page.hasMore && !page.entries.some((entry) => entry.seq < before)))
+        throw new Error(phoneText("historyReadFailed"));
+      setState((current) => receiveMimiChatPage(current, page, before));
       setOlder({ loading: false });
     } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof HostAccessLost) return invalidate();
       setOlder({
         loading: false,
-        error: error instanceof Error && error.message ? error.message : "没能加载更早的记录",
+        error:
+          error instanceof Error && error.message
+            ? error.message
+            : phoneText("earlierRecordsFailed"),
       });
+    } finally {
+      if (paging.current === controller) paging.current = null;
     }
-  }, [api, view.oldestSeq, view.hasMore]);
+  }, [api, view.oldestSeq, view.hasMore, online, denied, invalidate]);
 
   return {
     view,
+    petSessionId,
+    denied,
     /** Her latest rows have been read at least once (pushes alone may be partial). */
     loaded: loaded !== undefined && loaded === petSessionId,
     /** The last read failed; another one is on its way. */

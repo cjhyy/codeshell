@@ -350,7 +350,7 @@ test("the Main facade reads each dirty source ID once, serves repeat lists from 
     await act;
     expect(controls).toBe(0);
   } finally {
-    service.dispose();
+    await service.dispose();
   }
 });
 
@@ -432,7 +432,7 @@ test("completed session lifecycle commands record while the inbox is disabled an
     await service.sessionIntent({ type: "sessionDeleted", sessionId: "one" });
     expect({ reads, changes, failures }).toEqual({ reads: 0, changes: 0, failures: 1 });
   } finally {
-    service.dispose();
+    await service.dispose();
   }
 });
 

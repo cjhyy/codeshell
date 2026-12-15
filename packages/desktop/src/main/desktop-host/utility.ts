@@ -15,8 +15,8 @@ import { HostedExternalRuntimePorts } from "../../host/composition/external-runt
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
-import { listFocusNativeSessions } from "../../host/composition/focus-native-sessions.js";
-import { focusDigestRequest, type FocusLogReply } from "../../shared/focus-log.js";
+import { focusDigestOperation } from "../../host/composition/focus-native-sessions.js";
+import type { FocusLogReply } from "../../shared/focus-log.js";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
 import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
 import type { MimiRuleReply } from "../../shared/mimi-rules.js";
@@ -74,6 +74,7 @@ import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
 import { workspaceReads } from "./workspace-reads.js";
 import { HostAutomationRuns } from "../../host/composition/automation-run.js";
 import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
+import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-execution.js";
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
 import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
@@ -91,6 +92,10 @@ import { businessRead, noBusinessArguments } from "./business-read.js";
 import { externalRuntimeModelRead } from "./external-runtime-model-read.js";
 import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
 import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
+import {
+  pickPluginPackageWriters,
+  workbenchPluginLibrary,
+} from "../../host/composition/workbench-plugin-library.js";
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
@@ -242,8 +247,12 @@ void backfillUsageIndex(storage).catch((error) =>
   console.warn("[Desktop Host] usage index", error),
 );
 const roomReads = ccRoomReads(historyWorker);
-const runtimeDirectory = new ExternalRuntimeDirectory(codeShellHome(), process.env, undefined, () =>
-  parent.postMessage({ type: "external-runtime-catalog-changed" }),
+// ACP launches and version probes only run behind the Host's Seatbelt boundary.
+const runtimeDirectory = new ExternalRuntimeDirectory(
+  codeShellHome(),
+  process.env,
+  createSeatbeltAcpExecution(),
+  () => parent.postMessage({ type: "external-runtime-catalog-changed" }),
 );
 const runtimeCatalog = externalRuntimeCatalogOperations(runtimeDirectory);
 const mediaProtocol = hostedMediaProtocol();
@@ -269,9 +278,12 @@ const mimiTasks = new HostedMimiTasks(
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
 );
-const pluginCommandsChanged=(requestId:string)=>parent.postMessage({
-  type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
-});
+const pluginCommandsChanged=(requestId:string)=>{
+  pluginEdits.changed(requestId);
+  parent.postMessage({
+    type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
+  });
+};
 const startupMemory = new DeferredMemoryRecovery(new URL("./startup-memory-worker.mjs", import.meta.url));
 const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
@@ -365,6 +377,10 @@ const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestCon
   if (!server) throw new Error("Desktop Host unavailable");
   return server.reserveDocumentCommit(context.identity, context, abort);
 };
+const pluginEdits = workbenchPluginLibrary(
+  { ...marketplace.operations, ...pickPluginPackageWriters(skills.methods) },
+  reserveWorkbenchCommit,
+);
 const directSettings = workbenchSettings(
   storage,
   (options) => catalog.list(options),
@@ -447,7 +463,10 @@ const sessionReads = sessionV2Methods(
       session.assertCurrent();
       const db = await storage;
       session.assertCurrent();
-      return await db.request<boolean>("session-v2/recover", { sessionId, projectId: session.projectId })
+      return (await db.request<boolean>("session-v2/recover", {
+        sessionId,
+        projectId: session.projectId,
+      }))
         ? session.projectId
         : null;
     },
@@ -468,8 +487,8 @@ const sessionReads = sessionV2Methods(
     async list(input, access) {
       return (await storage).request("session-v2/list", [input, access]);
     },
-    async output(input, roots) {
-      return (await storage).request("session-v2/output", [input, roots]);
+    async output(input, roots, mobile) {
+      return (await storage).request("session-v2/output", [input, roots, undefined, mobile]);
     },
     async attachment(input, roots) {
       return (await storage).request("session-v2/attachment", [input, roots]);
@@ -624,12 +643,7 @@ const business = new HostBusinessCalls({
     if (!result) throw Error("Focus storage unavailable");
     return result;
   },
-  "focus/digests": async (input, grant) => {
-    const request = focusDigestRequest(input);
-    const native = await listFocusNativeSessions((options) => catalog.list(options), request);
-    grant.assertCurrent();
-    return historyWorker.focusDigests({ request, native });
-  },
+  "focus/digests": focusDigestOperation((options) => catalog.list(options), historyWorker),
   ...sessionFileOperations(
     storage,
     (id) => index.changed(id),
@@ -838,6 +852,7 @@ parent.on("message", ({ data, ports }) => {
     terminals.close();
     runKeys.close();
     directSettings.close();
+    pluginEdits.close();
     runOperations.close();
     attention.close();
     business.close();
@@ -892,6 +907,7 @@ parent.on("message", ({ data, ports }) => {
         ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
         ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
+        ...pluginEdits.methods,
         ...approvalLogWorkbench(storage, reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
@@ -964,14 +980,17 @@ parent.on("message", ({ data, ports }) => {
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
         businessRead("catalog/load", noBusinessArguments, catalogFiles["catalog/load"]),
         ...ingressMethods(
-          async (req, current, beforeDispatch) => {
+          async (req, current, beforeDispatch, sent) => {
             const connection = runtimeControl;
             const check = () => {
               beforeDispatch?.();
               current();
               if (connection !== runtimeControl) throw Error("Goal owner changed");
             };
-            const reply = await connection?.goal(req, req.identity.webContentsId, check);
+            // goal() declines synchronously; once it takes the call it may act.
+            const goal = connection?.goal(req, req.identity.webContentsId, check);
+            if (goal !== undefined) sent();
+            const reply = await goal;
             if (reply) {
               check();
               if (!isRpcResponse(reply)) throw Error("Invalid external Goal reply");
@@ -979,7 +998,7 @@ parent.on("message", ({ data, ports }) => {
               return reply.result;
             }
             if (!worker) throw new Error("Desktop worker is unavailable");
-            return worker.rendererCommand(req, current, beforeDispatch);
+            return worker.rendererCommand(req, current, beforeDispatch, sent);
           },
           async (id) => {
             if (await hostSessionVisible((options) => catalog.list(options), id))
@@ -1011,7 +1030,7 @@ parent.on("message", ({ data, ports }) => {
     return;
   }
 
-  if (runKeys.receive(data) || directSettings.receive(data)) return;
+  if (runKeys.receive(data) || pluginEdits.receive(data) || directSettings.receive(data)) return;
   if (
     isRpcRequest(data) &&
     data.method === "host/readOperationWrappedKey" &&

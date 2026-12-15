@@ -1,9 +1,10 @@
-import type { Stats } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { mkdtemp, mkdir, open, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, open, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { valid as validSemver } from "semver";
+import { readHandleTextWithin } from "../../utils/bounded-file.js";
 import { findPluginRoot, normalizePluginName } from "./installFromArchive.js";
 import { installPluginFromPath } from "./install.js";
 import { gunzipNpmTarball, extractNpmTar, MAX_NPM_TARBALL_BYTES } from "./npmTar.js";
@@ -105,10 +106,23 @@ async function verifyExtractedPackage(
   if (!manifestStat.isFile() || manifestStat.size > MAX_NPM_PACKAGE_JSON_BYTES) {
     throw new PluginInstallError("npm package.json is not a bounded regular file");
   }
+  const unbounded = () => new PluginInstallError("npm package.json is not a bounded regular file");
   let document: NpmVersionDocument;
   try {
-    document = JSON.parse(await readFile(manifestPath, "utf8")) as NpmVersionDocument;
+    // Re-check the opened file and read at most the limit plus one byte.
+    const handle = await open(manifestPath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    let text: string | undefined;
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.size > MAX_NPM_PACKAGE_JSON_BYTES) throw unbounded();
+      text = await readHandleTextWithin(handle, opened.size, MAX_NPM_PACKAGE_JSON_BYTES);
+    } finally {
+      await handle.close();
+    }
+    if (text === undefined) throw unbounded();
+    document = JSON.parse(text) as NpmVersionDocument;
   } catch (error) {
+    if (error instanceof PluginInstallError) throw error;
     throw new PluginInstallError(
       `npm tarball has malformed package.json: ${error instanceof Error ? error.message : String(error)}`,
     );

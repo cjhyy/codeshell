@@ -7,10 +7,10 @@
  * self-contained and static-only: a theme pack is a manifest + media, never
  * executable content, so there are no hooks/mcp/skills to approve.
  */
+import { readBoundedHandleText, readHandleInto } from "../utils/bounded-file.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
-  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -22,6 +22,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { publishRegistryFile } from "../utils/registry-file.js";
 import { detectThemeImage } from "./image.js";
 import { detectThemeWav, MAX_THEME_MUSIC_BYTES, MAX_THEME_SOUND_BYTES } from "./audio.js";
 import {
@@ -137,12 +138,7 @@ async function readAssetBytes(sourceDir: string, rel: string, maxBytes: number):
     // Read at most the reviewed size plus one byte, even if a source file is
     // concurrently enlarged after its metadata was checked.
     const buffer = Buffer.alloc(info.size + 1);
-    let total = 0;
-    while (total < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
-      if (!bytesRead) break;
-      total += bytesRead;
-    }
+    const total = await readHandleInto(handle, buffer);
     if (total !== info.size) throw new ThemeInstallError(`asset changed while reading: ${rel}`);
     return buffer.subarray(0, total);
   } finally {
@@ -243,13 +239,12 @@ async function readBoundedText(path: string, maxBytes: number): Promise<string> 
   if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > maxBytes) {
     throw new Error("state must be a bounded regular file");
   }
-  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const handle = await open(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
   try {
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.size > maxBytes) {
-      throw new Error("state must be a bounded regular file");
-    }
-    return await handle.readFile("utf8");
+    return await readBoundedHandleText(handle, maxBytes, "state must be a bounded regular file");
   } finally {
     await handle.close();
   }
@@ -565,14 +560,7 @@ async function writeRegistry(registry: Registry): Promise<void> {
   if (Buffer.byteLength(serialized, "utf8") > MAX_REGISTRY_BYTES) {
     throw new Error("theme registry is too large");
   }
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(tmp, serialized, { mode: 0o600, flag: "wx" });
-    if (process.platform !== "win32") await chmod(tmp, 0o600);
-    await rename(tmp, path);
-  } finally {
-    await rm(tmp, { force: true }).catch(() => undefined);
-  }
+  await publishRegistryFile(path, serialized, { chmod: "before", cleanup: "best-effort" });
 }
 
 async function withRegistryLock<T>(operation: (registry: Registry) => Promise<T> | T): Promise<T> {

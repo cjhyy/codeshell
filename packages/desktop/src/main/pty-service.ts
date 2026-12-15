@@ -428,17 +428,15 @@ function killSession(sessionId: string, history: "keep" | "forget" = "keep"): vo
       historyStore?.forget(s.historyKey);
   }
   s.closed = true;
+  // Retire before kill, which can itself report exit synchronously.
+  sessions.delete(sessionId);
   try {
     s.pty.kill();
   } catch {
     /* already gone */
   }
-  sessions.delete(sessionId);
-  if (!s.webContents) {
-    for (const viewer of [...s.remotes.values()])
-      if (viewer.key.startsWith("desktop-view:")) viewer.onExit(0);
-    remoteCatalogChanged();
-  }
+  for (const viewer of [...s.remotes.values()]) viewer.onExit(0);
+  if (!s.webContents) remoteCatalogChanged();
 }
 
 function ownerAlive(s: Session): s is Session & { webContents: PtyOwner } {

@@ -1,11 +1,16 @@
+import { usePhoneLanguage } from "./phone-language";
+import { SessionSearch } from "./SessionSearch";
+import { DirectoryStatus, ReadStatus } from "./ReadStatus";
 import { useMemo, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { FlatList, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import type { MimiRecentExternalSession } from "../../../packages/desktop/src/shared/mimi-recent-sessions";
 import { formatSessionListTime } from "./session-activity";
+import { RoomApprovalInbox } from "./RoomApprovalInbox";
+import { activityCaption } from "./work-activity";
 import { providerNames, SessionListRow, type SessionSource } from "./SessionListRow";
 import { useDrawerExternalSessions } from "./use-drawer-external-sessions";
 import type { WorkbenchApi } from "./workbench-api";
@@ -37,6 +42,7 @@ type ListRow = SessionRow | { kind: "group" | "more" | "empty"; key: string; gro
 const groupKey = (p?: MobileProjectMeta) => (p ? "project:" + (p.id ?? p.path) : "unassigned");
 
 export function SessionDrawer({
+  activity,
   app,
   api,
   options,
@@ -46,6 +52,7 @@ export function SessionDrawer({
   onExternal,
   onCreate,
 }: {
+  activity?: React.ReactNode;
   app: RemoteApp;
   api: WorkbenchApi;
   options: DrawerOptions;
@@ -55,6 +62,7 @@ export function SessionDrawer({
   onExternal: (s: MimiRecentExternalSession) => void;
   onCreate: (project?: MobileProjectMeta | null) => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     const s = app.sessions.find((s) => s.id === current);
@@ -70,24 +78,26 @@ export function SessionDrawer({
     options.provider === "codeshell" ? "all" : options.provider,
   );
   const rows = useMemo(() => {
-    const location = (cwd: string) => {
-      const project = projectForCwd(cwd, app.projects);
+    const location = (cwd: string, projectId?: string) => {
+      const project = projectId
+        ? app.projects.find((p) => p.id === projectId)
+        : projectForCwd(cwd, app.projects);
       return {
         project,
         projectKey: groupKey(project),
-        projectName: project?.name || project?.path || "无项目",
+        projectName: project?.name || project?.path || t("noProject"),
       };
     };
     const native = app.sessions.map(
       (s): SessionRow => ({
         kind: "session",
         key: "native:" + s.id,
-        title: s.title || "未命名会话",
-        at: s.lastActivityAt,
+        title: s.title || t("untitledSession"),
+        at: s.lastActivityAt ?? s.createdAt,
         preview: s.preview,
         source: "codeshell",
         session: s,
-        ...location(s.cwd),
+        ...location(s.cwd, s.projectId),
       }),
     );
     const cli = external.rows.map(
@@ -113,43 +123,51 @@ export function SessionDrawer({
             )),
       )
       .sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || a.key.localeCompare(b.key));
-  }, [app.sessions, app.projects, external.rows, options.provider, query]);
+  }, [app.sessions, app.projects, external.rows, options.provider, query, t]);
   const hasMore = app.sessionsHasMore || external.hasMore;
   const busy = app.loading.sessions || external.loading;
   const loadMore = () => {
     if (app.sessionsHasMore) app.loadMoreSessions?.();
     if (external.hasMore) external.loadMore();
   };
-  const items: ListRow[] = [];
-  if (options.mode === "time") items.push(...rows);
-  else {
-    const groups: Group[] = [
-      ...app.projects.map((project) => ({
-        key: groupKey(project),
-        name: project.name || project.path,
-        project,
-        rows: [] as SessionRow[],
-      })),
-      { key: groupKey(), name: "无项目", rows: [] },
-    ];
-    const byKey = new Map(groups.map((g) => [g.key, g]));
-    for (const row of rows) byKey.get(row.projectKey)?.rows.push(row);
-    const needle = query.trim().toLowerCase();
-    for (const group of groups) {
-      if (
-        !group.rows.length &&
-        (options.provider !== "all" || (needle && !group.name.toLowerCase().includes(needle)))
-      )
-        continue;
-      items.push({ kind: "group", key: group.key, group });
-      if (!(expanded[group.key] ?? !!needle)) continue;
-      const limit = limits[group.key] ?? previewSize;
-      items.push(...group.rows.slice(0, limit));
-      if (group.rows.length === 0) items.push({ kind: "empty", key: "empty:" + group.key, group });
-      if (group.rows.length > limit || hasMore)
-        items.push({ kind: "more", key: "more:" + group.key, group });
+  const items = useMemo(() => {
+    const items: ListRow[] = [];
+    if (options.mode === "time") items.push(...rows);
+    else {
+      const groups: Group[] = [
+        ...app.projects.map((project) => ({
+          key: groupKey(project),
+          name: project.name || project.path,
+          project,
+          rows: [] as SessionRow[],
+        })),
+        { key: groupKey(), name: t("noProject"), rows: [] },
+      ];
+      const byKey = new Map(groups.map((g) => [g.key, g]));
+      for (const row of rows) byKey.get(row.projectKey)?.rows.push(row);
+      const needle = query.trim().toLowerCase();
+      for (const group of groups) {
+        if (
+          !group.rows.length &&
+          (options.provider !== "all" || (needle && !group.name.toLowerCase().includes(needle)))
+        )
+          continue;
+        items.push({ kind: "group", key: group.key, group });
+        if (!(expanded[group.key] ?? !!needle)) continue;
+        const limit = limits[group.key] ?? previewSize;
+        items.push(...group.rows.slice(0, limit));
+        if (group.rows.length === 0)
+          items.push({ kind: "empty", key: "empty:" + group.key, group });
+        if (group.rows.length > limit || hasMore)
+          items.push({ kind: "more", key: "more:" + group.key, group });
+      }
     }
-  }
+    return items;
+  }, [rows, expanded, limits, options.mode, options.provider, app.projects, query, hasMore, t]);
+  const stale =
+    options.provider !== "codex" &&
+    options.provider !== "claude" &&
+    app.workSessionRead?.status === "error";
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.controls}>
@@ -159,19 +177,20 @@ export function SessionDrawer({
               <Pressable
                 key={mode}
                 accessibilityRole="tab"
+                aria-selected={options.mode === mode}
                 accessibilityState={{ selected: options.mode === mode }}
                 style={[styles.choice, options.mode === mode && styles.chosen]}
                 onPress={() => onChange({ ...options, mode })}
               >
                 <Text style={options.mode === mode ? ui.text : ui.muted}>
-                  {mode === "time" ? "时间" : "项目"}
+                  {mode === "time" ? t("time") : t("project")}
                 </Text>
               </Pressable>
             ))}
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="新建会话"
+            accessibilityLabel={t("createSession")}
             disabled={!online}
             style={styles.compose}
             onPress={() =>
@@ -182,27 +201,25 @@ export function SessionDrawer({
               )
             }
           >
-            <Feather name="edit" size={17} color={colors.text} />
-            <Text style={ui.ghostText}>新建</Text>
+            <Feather name="edit" size={17} color={colors.accentText} />
+            <Text style={ui.buttonText}>{t("newCliSession")}</Text>
           </Pressable>
         </View>
-        <View style={styles.search}>
-          <Feather name="search" size={15} color={colors.muted} />
-          <TextInput
-            style={[ui.text, { flex: 1, paddingVertical: 6 }]}
-            accessibilityLabel="搜索会话"
-            placeholder="搜索会话或项目"
-            placeholderTextColor={colors.muted}
-            value={query}
-            onChangeText={setQuery}
-          />
-        </View>
+        <SessionSearch value={query} onChange={setQuery} />
         <View style={styles.bar}>
-          <Text style={ui.muted}>外部会话</Text>
+          <Text style={ui.muted}>{t("showExternalSessions")}</Text>
           <Switch
-            accessibilityLabel="外部会话"
+            accessibilityLabel={t("externalSession")}
+            thumbColor={options.external ? colors.accent : colors.muted}
+            trackColor={{ true: colors.primary, false: colors.panelAlt }}
             value={options.external}
-            onValueChange={(v) => onChange({ ...options, external: v })}
+            onValueChange={(v) =>
+              onChange({
+                ...options,
+                external: v,
+                provider: !v && options.provider !== "codeshell" ? "all" : options.provider,
+              })
+            }
           />
         </View>
         <View style={styles.filters}>
@@ -210,8 +227,9 @@ export function SessionDrawer({
             <Pressable
               key={value}
               accessibilityRole="radio"
+              aria-checked={value === options.provider}
               accessibilityState={{ checked: value === options.provider }}
-              style={[styles.filter, options.provider === value && styles.chosen]}
+              style={[styles.filter, options.provider === value && styles.activeLine]}
               // External sessions are off by default; asking for one CLI's turns them on.
               onPress={() =>
                 onChange({
@@ -221,14 +239,31 @@ export function SessionDrawer({
                 })
               }
             >
-              <Text style={options.provider === value ? ui.text : ui.muted}>
-                {value === "all" ? "全部" : providerNames[value]}
+              <Text style={[styles.filterText, options.provider === value && styles.activeFilter]}>
+                {value === "all" ? t("all") : providerNames[value]}
               </Text>
             </Pressable>
           ))}
         </View>
       </View>
+      {options.provider !== "codex" && options.provider !== "claude" && (
+        <DirectoryStatus app={app} />
+      )}
+      {external.failure && (
+        <ReadStatus
+          text={external.failure}
+          busy={external.loading}
+          retry={external.retry}
+          label={t("retryExternalSessions")}
+        />
+      )}
       <FlatList
+        ListHeaderComponent={
+          <>
+            {activity}
+            <RoomApprovalInbox app={app} />
+          </>
+        }
         data={items}
         keyExtractor={(r) => r.key}
         keyboardShouldPersistTaps="handled"
@@ -265,7 +300,11 @@ export function SessionDrawer({
           if (item.kind === "empty")
             return (
               <Text style={[ui.muted, styles.indent]}>
-                {hasMore ? "尚未载入此项目的会话" : "暂无会话"}
+                {stale
+                  ? t("sessionSyncIncomplete")
+                  : hasMore
+                    ? t("projectSessionsPending")
+                    : t("emptySessions")}
               </Text>
             );
           if (item.kind === "more") {
@@ -274,7 +313,7 @@ export function SessionDrawer({
             return (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={g.name + "，加载更多"}
+                accessibilityLabel={g.name + t("loadMore")}
                 disabled={busy && g.rows.length <= limit}
                 style={styles.indent}
                 onPress={() => {
@@ -282,17 +321,23 @@ export function SessionDrawer({
                   setLimits((v) => ({ ...v, [g.key]: limit + previewSize }));
                 }}
               >
-                <Text style={ui.ghostText}>加载更多</Text>
+                <Text style={ui.ghostText}>{t("moreSessions")}</Text>
               </Pressable>
             );
           }
           if (item.kind !== "session") return null;
           const s = item.session;
+          const sourceSession = item.external;
+          const attention = sourceSession
+            ? app.roomAttention?.filter(
+                (room) =>
+                  room.kind === (sourceSession.source === "claude" ? "claude-code" : "codex") &&
+                  room.cwd === sourceSession.cwd &&
+                  room.sessionId === sourceSession.sessionId,
+              )
+            : undefined;
           const grouped = options.mode === "project";
-          const fallback =
-            [!grouped && item.projectName, item.external && "外部 " + providerNames[item.source]]
-              .filter(Boolean)
-              .join(" · ") || "还没有消息";
+          const fallback = !grouped ? item.projectName : s?.activity ? "" : t("noMessagesYet");
           return (
             <SessionListRow
               title={item.title}
@@ -300,20 +345,43 @@ export function SessionDrawer({
                 grouped ? undefined : item.projectKey === groupKey() ? item.key : item.projectKey
               }
               avatarName={item.project ? item.projectName : item.title}
-              preview={item.preview?.trim() || fallback}
-              time={formatSessionListTime(item.at)}
+              preview={[
+                online && !stale && activityCaption(s?.activity, t),
+                item.preview?.trim() || fallback,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              time={formatSessionListTime(item.at, undefined, t)}
               source={item.source}
-              unread={!!s && app.unreadSessionIds.has(s.id)}
-              awaitingApproval={!!s?.awaitingApproval}
+              unread={s ? app.unreadSessionIds.has(s.id) : attention?.some((room) => room.unread)}
+              awaitingApproval={
+                s ? s.awaitingApproval : attention?.some((room) => !!room.approvalIds.length)
+              }
               selected={!!s && s.id === current}
-              disabled={!online || (!!item.external && !!app.ccModeRequest)}
+              disabled={
+                !online ||
+                (item.external
+                  ? !!app.ccModeRequest || !external.verified(item.external.source)
+                  : stale)
+              }
               nested={grouped}
               onPress={() => (item.external ? onExternal(item.external) : s && onOpen(s.id))}
             />
           );
         }}
         ListEmptyComponent={
-          <Text style={[ui.muted, styles.entry]}>{busy ? "正在读取会话…" : "没有匹配的会话"}</Text>
+          stale || external.failure ? undefined : (
+            <ReadStatus
+              busy={busy}
+              text={
+                !online
+                  ? t("sessionsAfterConnect")
+                  : busy
+                    ? t("loadingSessions")
+                    : t("noMatchingSessions")
+              }
+            />
+          )
         }
         ListFooterComponent={
           <View style={{ paddingHorizontal: 12 }}>
@@ -329,7 +397,7 @@ export function SessionDrawer({
                 disabled={!online || busy}
                 onPress={loadMore}
               >
-                <Text style={ui.ghostText}>{busy ? "正在加载…" : "加载更多会话"}</Text>
+                <Text style={ui.ghostText}>{busy ? t("loadingPage") : t("loadMoreSessions")}</Text>
               </Pressable>
             )}
           </View>
@@ -341,17 +409,27 @@ export function SessionDrawer({
 const styles = StyleSheet.create({
   controls: {
     paddingHorizontal: 14,
-    paddingBottom: 10,
-    gap: 8,
+    paddingTop: 8,
+    gap: 5,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
   bar: { ...ui.row, justifyContent: "space-between", gap: 6 },
-  segment: { ...ui.row, backgroundColor: colors.panel, borderRadius: 14, padding: 3 },
-  choice: { paddingHorizontal: 16, minHeight: 40, justifyContent: "center", borderRadius: 11 },
-  chosen: { backgroundColor: colors.userBubble },
-  filters: { ...ui.row, gap: 6 },
-  filter: { borderRadius: 8, paddingHorizontal: 12, minHeight: 32, justifyContent: "center" },
+  segment: { ...ui.row, backgroundColor: colors.panelAlt, borderRadius: 14, padding: 2 },
+  choice: { paddingHorizontal: 16, minHeight: 44, justifyContent: "center", borderRadius: 11 },
+  chosen: { backgroundColor: colors.panel },
+  filters: { ...ui.row, justifyContent: "space-between", flexWrap: "wrap" },
+  filter: {
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 44,
+    minWidth: 44,
+    borderBottomWidth: 2,
+    borderBottomColor: "transparent",
+  },
+  filterText: { color: colors.muted, fontSize: 13, fontWeight: "500" },
+  activeFilter: { color: colors.accent, fontWeight: "700" },
+  activeLine: { borderBottomColor: colors.accent },
   compose: {
     ...ui.row,
     gap: 7,
@@ -359,14 +437,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 14,
     backgroundColor: colors.primary,
-  },
-  search: {
-    ...ui.row,
-    gap: 8,
-    backgroundColor: colors.panel,
-    paddingHorizontal: 12,
-    minHeight: 44,
-    borderRadius: 14,
   },
   folder: { ...ui.row, marginHorizontal: 8, marginTop: 4 },
   folderButton: {
@@ -379,6 +449,7 @@ const styles = StyleSheet.create({
   },
   entry: { paddingHorizontal: 16, paddingVertical: 9, gap: 3 },
   indent: {
+    minHeight: 44,
     marginLeft: 22,
     paddingVertical: 10,
     paddingHorizontal: 16,

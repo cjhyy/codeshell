@@ -121,6 +121,8 @@ export interface RunParams {
   captureSessionV2Creation?: boolean;
   /** Private Host reservation linked to the canonical input record. */
   sessionInputToken?: string;
+  /** Host-attested connection for one reserved input only. */
+  turnModel?: import("../engine/configured-text-model.js").TurnModelIntent;
   editableQueuedInput?: QueuedInputRange;
   /** Offered only for this turn, subject to a server-owned connection grant. */
   clientTools?: readonly import("./client-tool-contract.js").ClientToolDeclaration[];
@@ -183,6 +185,12 @@ export interface RunParams {
    * When omitted, the engine keeps its configured default.
    */
   permissionMode?: PermissionMode;
+  /**
+   * Host-imposed narrow-only ceiling for this turn's tool decisions (scheduled
+   * tasks resuming a Session). Intersected with the digital human's ceiling;
+   * never grants anything.
+   */
+  permissionCeiling?: PermissionMode;
   /** Host-selected sandbox mode for this turn only; other sandbox restrictions remain. */
   sandboxMode?: import("../tool-system/sandbox/index.js").SandboxMode;
   /** False narrows this turn's policy; true cannot relax an Engine-level prohibition. */
@@ -193,6 +201,8 @@ export interface RunParams {
    * request to a worker that has not been spawned yet.
    */
   model?: string;
+  /** Explicit reasoning effort for `model`; refused (never dropped) when unsupported. */
+  effort?: string;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
   /**
@@ -278,6 +288,8 @@ export interface RunParams {
    */
   goal?: string | import("../goal/lifecycle.js").GoalConfig;
   goalContinuation?: import("../goal/lifecycle.js").GoalContinuation;
+  /** Reserved mobile input only. Null requires the absence of a current Goal. */
+  mobileGoalBase?: import("../goal/lifecycle.js").GoalContinuation | null;
   /** Disable explicit, persisted, and configured Goal mode for this standalone turn. */
   disableGoal?: boolean;
 }

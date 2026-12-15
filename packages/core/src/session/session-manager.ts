@@ -1,3 +1,9 @@
+import {
+  armedGoalLifecycle,
+  captureGoalWrite,
+  matchesGoalWrite,
+  type GoalWriteCondition,
+} from "./goal-write.js";
 import { TranscriptRunCache } from "./transcript-run-cache.js";
 import { setTimeout as waitForRunStateLock } from "node:timers/promises";
 import { claimRootMigration } from "../storage/root-migration-permit.js";
@@ -90,6 +96,8 @@ import {
   type SessionRunProfileBinding,
 } from "./profile-choice.js";
 import type { SessionWorkspaceCapability } from "../capabilities/index.js";
+import { shellHistory, shellSummary } from "./shell-deliveries.js";
+import type { ShellDeliveryRef } from "../runtime/background-shell-delivery.js";
 import { assertSafeSessionId, sessionsRoot } from "./session-paths.js";
 import {
   isEphemeralSessionState,
@@ -747,6 +755,16 @@ export class SessionManager {
     } catch {
       return undefined;
     }
+  }
+
+  listShellDeliveries(sessionId: string) {
+    return shellHistory(sessionId, this).map(shellSummary);
+  }
+
+  readShellDelivery(sessionId: string, ref: ShellDeliveryRef) {
+    return shellHistory(sessionId, this).find(
+      (row) => row.workRef === ref.workRef && row.startedAt === ref.startedAt,
+    )?.delivery;
   }
 
   recordSubAgentDelivery(
@@ -1460,8 +1478,10 @@ export class SessionManager {
     sessionId: string,
     expectedRunId: string,
     update: (current: Readonly<SessionState>) => SessionStateFieldPatch,
+    /** Revalidate any physical ownership proof under the state lock before writing. */
+    beforeCommit?: () => void,
   ): number {
-    return this.mergeSessionState(sessionId, update, expectedRunId);
+    return this.mergeSessionState(sessionId, update, expectedRunId, beforeCommit);
   }
 
   private mergeSessionState(
@@ -1814,6 +1834,13 @@ export class SessionManager {
     return "failed";
   }
 
+  captureGoalWrite(sessionId: string, base: GoalWriteCondition["base"]): GoalWriteCondition {
+    const generation = this.registeredCloseEpochs.get(sessionId) ??
+      currentSessionCloseEpochs.get(this.generationKey(sessionId)) ?? 0;
+    const state = this.readSessionState(sessionId);
+    return captureGoalWrite(this.sessionsDir, sessionId, state, base, generation);
+  }
+
   /**
    * Arm or migrate one active goal as a Goal-domain update. The newest state is
    * always the write base, so unrelated fields written by another host survive.
@@ -1827,6 +1854,7 @@ export class SessionManager {
     goal: GoalConfig,
     options: {
       replaceCurrent?: boolean;
+      condition?: GoalWriteCondition;
       expectedGoalId?: string;
       expectedRevision?: number;
     } = {},
@@ -1856,28 +1884,9 @@ export class SessionManager {
         }
         if (current.phase !== "terminal" && !options.replaceCurrent && !sameIdentity) return false;
       }
-      if (
-        current?.phase === "waiting" &&
-        current.goalId === armedGoal.goalId &&
-        current.revision === (armedGoal.revision ?? 1)
-      ) {
-        latest.goalLifecycle = armGoalLifecycle(current) ?? current;
-      } else {
-        const next = carryGoalProgress(
-          createGoalLifecycle(armedGoal, armedGoal.paused === true ? "paused" : "active"),
-          current?.phase === "terminal" ? undefined : current,
-        );
-        // Re-arming the same active Goal keeps the question it still has open.
-        latest.goalLifecycle =
-          current?.phase === "active" &&
-          next.phase === "active" &&
-          current.goalId === armedGoal.goalId &&
-          current.revision === (armedGoal.revision ?? 1)
-            ? withGoalWaitDetail(next, { runId: current.runId, question: current.question })
-            : next;
-      }
+      latest.goalLifecycle = armedGoalLifecycle(current, armedGoal);
       hydrateGoalLifecycle(latest);
-      const result = this.saveStateAttempt(latest);
+      const result = this.saveStateAttempt(latest, options.condition);
       if (result.ok) {
         rebaseLiveState(state, latest);
         return true;
@@ -2103,7 +2112,7 @@ export class SessionManager {
 
   private saveStateAttempt(
     state: SessionState,
-    generation?: number,
+    owner?: number | GoalWriteCondition,
     beforeCommit?: () => void,
     durable = false,
     admission?: RunInputCommit,
@@ -2116,6 +2125,8 @@ export class SessionManager {
     } catch {
       return { ok: false, reason: "goal_schema_conflict" };
     }
+    const goalWrite = typeof owner === "object" ? owner : undefined;
+    const generation = typeof owner === "number" ? owner : goalWrite?.generation;
     const writerGeneration = generation ?? this.registeredCloseEpochs.get(state.sessionId);
     if (
       writerGeneration !== undefined &&
@@ -2126,6 +2137,7 @@ export class SessionManager {
 
     const processLocal = this.processLocalBundle(state.sessionId);
     if (processLocal) {
+      if (goalWrite) return { ok: false, reason: "generation_conflict" };
       const persisted = structuredClone(processLocal.state);
       const incomingKind = normalizedSessionKind(state.kind);
       const persistedKind = normalizedSessionKind(persisted.kind);
@@ -2176,6 +2188,8 @@ export class SessionManager {
         }
       }
 
+      if (goalWrite && !matchesGoalWrite(this.sessionsDir, persisted, goalWrite))
+        return { ok: false, reason: "generation_conflict" };
       const incomingKind = normalizedSessionKind(state.kind);
       const persistedKind = persisted ? normalizedSessionKind(persisted.kind) : incomingKind;
       if (persisted && incomingKind !== persistedKind) {

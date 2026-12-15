@@ -40,8 +40,8 @@ import { useOptionalConfirm } from "./ui/DialogProvider";
 import { useT } from "./i18n/I18nProvider";
 import { ensureDigitalHumanRequirements } from "./digital-humans/profileRequirements";
 import { switchSessionProfileChoice } from "./app/sessionProfileChoiceSwitch";
-import { draftExecutionRoute } from "./app/draftExecutionRoute";
-import { startSessionOnBase } from "./app/startSessionOnBase";
+import { boundExecutionRoute, draftExecutionRoute } from "./app/draftExecutionRoute";
+import { startOnBaseFromApp } from "./app/startSessionOnBase";
 import { runtimeBasesFromDirectory } from "../shared/profile-runtime-bases";
 import { sessionProfileChoice, type SessionProfileChoice } from "./sessionProfileChoice";
 import {
@@ -49,6 +49,7 @@ import {
   type ActiveGoal,
   type MessagesReducerState,
   type ApprovalState,
+  type AskUserAnswerHandler,
   type TaskListMessage,
 } from "./types";
 import { transcriptsReducer, type TranscriptsMap } from "./transcriptsReducer";
@@ -70,7 +71,11 @@ import {
 } from "./transcripts";
 import { resolveAttachmentSessionId } from "./attachmentSession";
 import { buildPathAttachment, sha256FromDataUrl, type ImageAttachment } from "./chat/attachments";
-import { findAskUserOrigin } from "./streamRouting";
+import { findAskUserOrigin, findOwnedAskUserOrigin } from "./streamRouting";
+import { approvalKey, waitingForYouCount } from "./approvals/approvalRecords";
+import { useNowAtDeadlines } from "./approvals/useNowAtDeadlines";
+import { usePendingNotices } from "./app/usePendingNotices";
+import type { PendingQuestion } from "./app/questionCards";
 import { statusForBucket, type SessionStatus } from "./sessionStatus";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
 import type {
@@ -120,6 +125,7 @@ import { defaultSessionModelKeyFromSettingsLayers } from "../shared/session-mode
 import type { SettingsModuleId } from "./settings/SettingsPage";
 import {
   agentPanelHostErrorResponse,
+  panelAppAgentToolInvocation,
   resolveAgentPanelHostRequest,
   shouldHandleAgentPanelHostRequest,
 } from "./panels/AgentPanelHost";
@@ -251,6 +257,15 @@ function App() {
   const [transcripts, dispatch] = useReducer(transcriptsReducer, {} as TranscriptsMap);
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
+  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
+  const waitingNow = useNowAtDeadlines(approvalQueue, pendingQuestions);
+  const pendingNotices = usePendingNotices();
+  const waitingForYou = waitingForYouCount(
+    approvalQueue,
+    pendingQuestions,
+    waitingNow,
+    pendingNotices.keys,
+  );
   const [lifecycle, setLifecycle] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
@@ -535,7 +550,20 @@ function App() {
         },
       });
     if (bucket === activeBucketRef.current && bucket !== activeBucket) return { reason: "loading" };
-    return readWorkbenchModel(bucket, summary?.engineSessionId ?? sessionId, override);
+    // The effort needs this bucket's proven list, never the display list.
+    return boundExecutionRoute({
+      bucket,
+      bound: readWorkbenchModel(bucket, summary?.engineSessionId ?? sessionId, override),
+      override,
+      modelSource: summary?.modelSource,
+      choice: sessionProfileChoice(summary),
+      profiles: profileRoutingForBucket(sessionProfileRouting, bucket, activeBucket),
+      availableKeys: modelOptions.map((option) => option.key),
+      messages: {
+        loading: t("misc.app.readingSessionProfiles"),
+        failed: t("misc.app.sessionProfilesFailed"),
+      },
+    });
   };
   const workbenchModelRouteRef = useRef(currentWorkbenchModelRoute);
   workbenchModelRouteRef.current = currentWorkbenchModelRoute;
@@ -544,8 +572,8 @@ function App() {
     [],
   );
   const modelRoute = currentWorkbenchModelRoute(activeBucket);
-  const activeModelKey = sessionUiAuthority.configurationAvailable && "key" in modelRoute
-    ? modelRoute.key
+  const activeModelKey = sessionUiAuthority.configurationAvailable
+    ? ("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null
     : null;
   const pendingModelReconcile = "reason" in modelRoute && modelRoute.reason === "loading";
   const sessionModelError = "reason" in modelRoute
@@ -862,7 +890,8 @@ function App() {
 
     const asking = new Set<string>();
     for (const env of approvalQueue) {
-      const routedBucket = approvalBucketsRef.current.get(env.requestId);
+      // Routes are keyed by request identity: another session may reuse the id.
+      const routedBucket = approvalBucketsRef.current.get(approvalKey(env));
       if (routedBucket) {
         asking.add(routedBucket);
         continue;
@@ -1153,7 +1182,7 @@ function App() {
     setProjects,
   });
 
-  useHostSubscriptions({
+  const autoCompaction = useHostSubscriptions({
     services: { toast, t, dispatch },
     routing: {
       coalescersRef,
@@ -1174,6 +1203,7 @@ function App() {
       setApprovalQueue,
       setApproval,
       setPermissionOverrides,
+      setPendingQuestions,
     },
     sessions: {
       setQueuedInputs,
@@ -1398,13 +1428,9 @@ function App() {
               }));
             },
             invoke: (panelId, toolName, args) =>
-              window.codeshell.invokePanelAppAgentTool({
-                appDescriptorId: panelId,
-                bucket: request.bucket,
-                toolName,
-                arguments: args,
-                ...(request.nativePlugin ? { nativePlugin: request.nativePlugin } : {}),
-              }),
+              window.codeshell.invokePanelAppAgentTool(
+                panelAppAgentToolInvocation(request, panelId, toolName, args),
+              ),
           });
           compatibilityApi.respondAgentPanelRequest?.(response);
         } catch (error) {
@@ -1769,8 +1795,8 @@ function App() {
   ]);
 
   useEffect(() => {
-    void window.codeshell.setBadgeCount(approvalQueue.length);
-  }, [approvalQueue.length]);
+    void window.codeshell.setBadgeCount(waitingForYou);
+  }, [waitingForYou]);
 
   const prevBusyRef = useRef(busy);
   useEffect(() => {
@@ -1784,27 +1810,33 @@ function App() {
     prevBusyRef.current = busy;
   }, [busy, activeProject]);
 
-  const handleAskUserAnswer = async (requestId: string, answer: string, skip?: boolean) => {
-    // Route the answer to the session that ORIGINATED the prompt. The prompt
-    // message carries engineSessionId (stamped at dispatch from env.sessionId),
-    // so we no longer assume "AskUser is always in the active bucket" — that
-    // misrouted answers when the prompt belonged to a background session (cold
-    // route table after a remount). Find the message by requestId to recover it.
-    const origin = findAskUserOrigin(transcripts, requestId);
-    if (origin?.answer !== undefined) return;
-    if (origin?.expiresAt !== undefined && origin.expiresAt <= Date.now())
-      throw new Error(t("msg.ask.timedOut"));
-    const originEngineSessionId = origin?.engineSessionId;
-    const originBucket = origin?.bucket;
-    const isCurrent = runController.captureApprovalFence(originBucket ?? activeBucket, requestId);
-    if (!isCurrent()) return;
-    // Fallback (legacy prompts with no stamped sessionId): derive from the
-    // active bucket, preserving the previous behavior.
-    let engineSessionId = originEngineSessionId;
+  // One delivery per question: the dock and the inline card can both submit it.
+  const askUserSubmissionsRef = useRef(new Map<string, Promise<void>>());
+  const handleAskUserAnswer: AskUserAnswerHandler = (requestId, answer, skip, owner) => {
+    // Route the answer to the session that ORIGINATED the prompt. Another
+    // session may reuse the request id, so the card is looked up where it is
+    // shown (owner.bucket) and by the session that asked; a caller naming
+    // neither is accepted only when exactly one such card exists.
+    const origin = findOwnedAskUserOrigin(transcripts, requestId, owner);
+    if (origin === "ambiguous" || !origin) {
+      window.codeshell.log("ask_user.answer_unowned", {
+        requestId,
+        bucket: owner?.bucket ?? null,
+        ambiguous: origin === "ambiguous",
+      });
+      toast({ message: t("msg.ask.ownerUnknown"), variant: "error" });
+      return Promise.reject(new Error(t("msg.ask.ownerUnknown")));
+    }
+    if (origin.answer !== undefined) return Promise.resolve();
+    if (origin.expiresAt !== undefined && origin.expiresAt <= Date.now())
+      return Promise.reject(new Error(t("msg.ask.timedOut")));
+    const originBucket = origin.bucket;
+    // Older prompts carry no session: the bucket holding the card names it.
+    let engineSessionId = origin.engineSessionId;
     if (!engineSessionId) {
-      const sep = activeBucket.indexOf("::");
-      const uiSessionId = sep > 0 ? activeBucket.slice(sep + 2) : null;
-      const projectBucketSegment = sep > 0 ? activeBucket.slice(0, sep) : null;
+      const sep = originBucket.indexOf("::");
+      const uiSessionId = sep > 0 ? originBucket.slice(sep + 2) : null;
+      const projectBucketSegment = sep > 0 ? originBucket.slice(0, sep) : null;
       const summary =
         uiSessionId && uiSessionId !== "_none_"
           ? sessionIndices[projectBucketSegment ?? GLOBAL_KEY]?.sessions.find(
@@ -1813,17 +1845,42 @@ function App() {
           : undefined;
       engineSessionId = summary?.engineSessionId ?? uiSessionId ?? undefined;
     }
+    const submissionKey = JSON.stringify([originBucket, requestId]);
+    const inFlight = askUserSubmissionsRef.current.get(submissionKey);
+    if (inFlight) return inFlight;
+    const submission = deliverAskUserAnswer(
+      origin,
+      originBucket,
+      engineSessionId,
+      requestId,
+      answer,
+      skip,
+    ).finally(() => askUserSubmissionsRef.current.delete(submissionKey));
+    askUserSubmissionsRef.current.set(submissionKey, submission);
+    return submission;
+  };
+
+  const deliverAskUserAnswer = async (
+    origin: NonNullable<ReturnType<typeof findAskUserOrigin>>,
+    originBucket: string,
+    engineSessionId: string | undefined,
+    requestId: string,
+    answer: string,
+    skip?: boolean,
+  ): Promise<void> => {
+    const isCurrent = runController.captureApprovalFence(originBucket, requestId);
+    if (!isCurrent()) return;
     if (!(await submitAskUserAnswer(engineSessionId, requestId, answer, isCurrent, skip))) return;
     dispatch({
       type: "ask_user_answered",
       // Mark answered in the bucket that actually holds the prompt (found above),
       // not blindly the active bucket — they differ for a background-session ask.
-      bucket: originBucket ?? activeBucket,
+      bucket: originBucket,
       requestId,
       answer,
     });
     // Native Core publishes the accepted decision with its exact route.
-    if (origin?.source !== "external-runtime") return;
+    if (origin.source !== "external-runtime") return;
     // The external worker accepted the answer. A mirror notification failure must
     // not turn a successful send into a retry that submits the answer twice.
     void window.codeshell.mobileRemote
@@ -2554,6 +2611,11 @@ function App() {
                 ? sessionUiAuthority.mainRoot
                 : null
             }
+            workspaceAuthority={
+              sessionChromeVisible && !cloudSelected && sessionDetailsReady && activeEngineSessionId
+                ? sessionUiAuthority
+                : undefined
+            }
             sessionId={sessionChromeVisible && !cloudSelected ? engineSessionIdForActive() : null}
             sessionTitle={
               sessionChromeVisible
@@ -2709,6 +2771,7 @@ function App() {
                     page={view.viewMode}
                     taskInboxEnabled={taskInboxEnabled}
                     onNavigate={navigateTo}
+                    counts={{ approvals: waitingForYou }}
                   />
                 ) : null
               }
@@ -2808,6 +2871,10 @@ function App() {
                 <React.Suspense fallback={<PageLoading label={t("ext.common.loading")} />}>
                   <ApprovalsView
                     queue={approvalQueue}
+                    questions={pendingQuestions}
+                    takeovers={pendingNotices.takeovers}
+                    panelConfirmations={pendingNotices.panelConfirmations}
+                    onRevealPanelConfirmation={pendingNotices.revealPanelConfirmation}
                     sessionIndices={sessionIndices}
                     projects={projects}
                     onDecide={decideEnvelope}
@@ -2845,22 +2912,24 @@ function App() {
                     }}
                     starterBases={activeProjectId ? starterBases : undefined}
                     onRefreshStarterBases={() => setStarterBasesRevision((value) => value + 1)}
-                    onStartWithBase={({ base, modelKey }) => {
-                      if (!activeProjectId) return;
-                      const started = startSessionOnBase({
-                        projectId: activeProjectId,
-                        title: base.label,
-                        modelKey,
-                      });
-                      locallyCreatedSessionIdsRef.current.add(started.sessionId);
-                      activeBucketRef.current = started.bucket;
-                      setModelOverrides((previous) => ({ ...previous, [started.bucket]: modelKey }));
-                      setSessionIndices((previous) => ({
-                        ...previous,
-                        [projectBucketSegmentFor(activeProjectId)]: started.index,
-                      }));
-                      toast({ message: t("digitalHumans.starter.started", { name: base.label }) });
-                      setViewMode("chat");
+                    onStartWithBase={(choice) => {
+                      startOnBaseFromApp(
+                        {
+                          projectId: activeProjectId,
+                          bucketSegment: projectBucketSegmentFor,
+                          markLocallyCreated: (id) => locallyCreatedSessionIdsRef.current.add(id),
+                          activate: (bucket) => {
+                            activeBucketRef.current = bucket;
+                          },
+                          setModelOverride: (bucket, key) =>
+                            setModelOverrides((previous) => ({ ...previous, [bucket]: key })),
+                          setSessionIndex: (segment, index) =>
+                            setSessionIndices((previous) => ({ ...previous, [segment]: index })),
+                          notify: (name) => toast({ message: t("digitalHumans.starter.started", { name }) }),
+                          showChat: () => setViewMode("chat"),
+                        },
+                        choice,
+                      );
                     }}
                     onUse={(selection, starterPrompt) => {
                       if (!activeProjectId || !activeProject) {
@@ -2966,6 +3035,7 @@ function App() {
                     onOpenSession={selectVisibleSession}
                     sessionIndices={sessionIndices}
                     projects={projects}
+                    modelOptions={modelOptions}
                   />
                 </React.Suspense>
               ) : !projectRuntime.ready ? (
@@ -3098,6 +3168,7 @@ function App() {
                     onStop={() => stop()}
                     busy={busy}
                     compacting={compacting}
+                    autoCompacting={busy && autoCompaction.get(activeBucket)?.active === true}
                     pendingGoalAnswer={queuedGoalAnswer}
                     onCancelGoalAnswer={() => {
                       if (queuedGoalAnswer) removeActiveQueuedInput(queuedGoalAnswer.id);

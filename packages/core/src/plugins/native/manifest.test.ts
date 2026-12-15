@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,6 +112,37 @@ describe("native plugin manifest", () => {
     write({ ...minimal, main: "./dist/linked.js" });
     const linked = readNativePluginManifest(root);
     expect(linked.kind === "invalid" ? linked.error : "").toContain("regular file");
+  });
+
+  test("a manifest growing beyond the byte limit cannot be approved from its valid prefix", () => {
+    const path = join(root, ".codeshell-plugin", "plugin.json");
+    writeFileSync(path, JSON.stringify(minimal).padEnd(1024 * 1024));
+    expect(readNativePluginManifest(root).kind).toBe("native");
+    const inode = fs.statSync(path).ino;
+    const original = fs.fstatSync;
+    let grew = false;
+    const hook = spyOn(fs, "fstatSync").mockImplementation(((
+      fd: number,
+      options?: { bigint?: boolean },
+    ) => {
+      const stat = original(fd, options as never);
+      if (!grew && Number(stat.ino) === inode) {
+        grew = true;
+        fs.appendFileSync(path, " ");
+      }
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const result = readNativePluginManifest(root);
+      expect(grew).toBe(true);
+      expect(result.kind).toBe("invalid");
+    } finally {
+      hook.mockRestore();
+    }
+    expect(readNativePluginManifest(root)).toMatchObject({
+      kind: "invalid",
+      error: expect.stringContaining("exceeds"),
+    });
   });
 
   test("a symlinked manifest and malformed JSON are invalid, not absent", () => {

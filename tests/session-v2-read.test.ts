@@ -61,8 +61,8 @@ async function temporaryHost() {
       inputReservation: async (...args) => directory.inputReservation(...args),
       inputEvidence: async () => null,
       list: async (params, access) => directory.list(params, access),
-      async output(params, roots) {
-        const page = directory.output(params, roots);
+      async output(params, roots, mobile) {
+        const page = directory.output(params, roots, undefined, mobile);
         await beforeRead?.();
         return page;
       },
@@ -106,12 +106,15 @@ async function temporaryHost() {
     );
     return port2;
   }
+  const workspaces = new Map<string, string>();
   function session(
     sessionId = fixture.session,
     projectId = fixture.projectA,
     rootId = "fixture-root",
+    cwd = base,
   ) {
-    const { state, transcript } = manager.create(base, "fixture", "fixture", sessionId);
+    workspaces.set(sessionId, cwd);
+    const { state, transcript } = manager.create(cwd, "fixture", "fixture", sessionId);
     manager.saveStateOrUpdateFields(state, { project: { projectId, mainRootId: rootId } });
     const runId = transcript.appendMessage("user", fixture.runText).id;
     manager.startSessionRun(state, runId);
@@ -138,6 +141,10 @@ async function temporaryHost() {
     server,
     connect,
     session,
+    methods,
+    get directory() {
+      return directory;
+    },
     get hostId() {
       return directory.hostId;
     },
@@ -157,6 +164,7 @@ async function temporaryHost() {
       method: import("@cjhyy/code-shell-core/session-v2").MobileSessionReadMethod,
       params: unknown,
       visible: boolean | readonly string[] = true,
+      withWorkspace = false,
     ) {
       return methods.mobileRead(method, params, {
         key: "fixture-phone",
@@ -167,6 +175,12 @@ async function temporaryHost() {
             ({ id }) => visible === true || (visible !== false && visible.includes(id)),
           ),
         visible: () => visible !== false,
+        ...((withWorkspace || method === "session-v2/sessions/readWorkspaceFile") && {
+          capture: async ({ sessionId }: { sessionId: string }) => ({
+            cwd: workspaces.get(sessionId)!,
+            assertCurrent() {},
+          }),
+        }),
       });
     },
     attachment(input: import("@cjhyy/code-shell-core/session-v2").SessionAttachmentParams) {
@@ -1354,4 +1368,748 @@ test("the phone reports an upgrade when Host input negotiation is unavailable", 
   await reader.refreshCatalog();
   expect(reader.getSnapshot().status).toBe("upgrade");
   await expect(reader.inputScope("work")).rejects.toThrow("升级");
+});
+
+test("mobile directory and process summaries use authorized V2 rows, distinct tool owners and live evidence", async () => {
+  offline();
+  const host = await temporaryHost();
+  const a = host.session("parallel-a");
+  const b = host.session("parallel-b");
+  expect(host.register(a.frame)).toBe(true);
+  expect(host.register(b.frame)).toBe(true);
+  host.manager.updateSessionState(b.sessionId, { origin: "automation", status: "model_error" });
+  const scope = { hostId: host.hostId, projectId: fixture.projectA };
+  const page = await host.mobile("session-v2/sessions/list", scope);
+  expect(page).toMatchObject({
+    activity: {
+      sessions: [
+        { sessionId: a.sessionId, status: "active" },
+        { sessionId: b.sessionId, origin: "automation", status: "failed", updatedAt: expect.any(Number) },
+      ],
+    },
+  });
+  if (!("result" in page)) throw Error("no page");
+  expect(sessionV2["session-v2/sessions/list"].result.safeParse(page.result).success).toBe(true);
+  for (const agentId of ["left", "right"])
+    a.journal.append({
+      type: "tool_use_start",
+      agentId,
+      toolCall: { id: "same", toolName: "Read", args: { path: "private-fixture" } },
+    });
+  for (const agentId of ["right", "left"])
+    a.journal.append({
+      type: "tool_result",
+      agentId,
+      result: {
+        id: "same",
+        toolName: "Read",
+        isError: agentId === "right",
+        result: "private-fixture",
+      },
+    });
+  a.journal.append({
+    type: "assistant_message",
+    message: { role: "assistant", content: "可读的最终答复" },
+  } as StreamEvent);
+  a.journal.append({ type: "turn_complete", reason: "completed", text: "可读的最终答复" });
+  const target = { ...scope, sessionId: a.sessionId };
+  host.reopen();
+  const read = await host.mobile("session-v2/sessions/readOutput", target);
+  if (!("result" in read)) throw Error("no output");
+  const parsed = sessionV2["session-v2/sessions/readOutput"].result.parse(read.result);
+  expect(read.activity?.steps).toHaveLength(4);
+  expect(JSON.stringify(read.activity)).not.toContain("private-fixture");
+  const { workSteps, activityLabel } = await import("../apps/mobile/src/work-activity.js");
+  const { MobileActivityCache } = await import("../packages/web/src/hooks/mobileActivity.js");
+  const activity = new MobileActivityCache();
+  const method = "session-v2/sessions/readOutput";
+  activity.observe(method, target, { ...read.activity, live: true });
+  expect(activity.output(parsed, parsed.items).live).toBe(true);
+  activity.reconnect();
+  expect(activity.output(parsed, parsed.items).live).toBeUndefined();
+  expect(activity.output({ ...parsed, projectId: "another" }, parsed.items).steps).toBeUndefined();
+  activity.observe(method, target, { steps: [], live: false });
+  const recovered = activity.output(parsed, parsed.items);
+  expect(recovered.live).toBe(false);
+  const rows = workSteps([...parsed.items, ...parsed.items], recovered.steps);
+  expect(
+    rows.filter((row) => row.step).map((row) => [row.item.source.agentId, row.step!.status]),
+  ).toEqual([
+    ["left", "succeeded"],
+    ["right", "failed"],
+  ]);
+  const reversed = workSteps([...parsed.items].reverse(), recovered.steps);
+  expect(reversed.filter((row) => row.step).map((row) => [
+    row.item.source.agentId, row.start?.source.agentId, row.start?.kind, row.step!.status,
+  ])).toEqual([
+    ["left", "left", "tool_use_start", "succeeded"],
+    ["right", "right", "tool_use_start", "failed"],
+  ]);
+  expect(rows.filter((row) => row.item.preview === "可读的最终答复")).toHaveLength(1);
+  expect(activityLabel({ status: "active" })).toBeUndefined();
+  expect(activityLabel({ status: "active", live: true })).toBe("运行中");
+  expect(activityLabel({ status: "failed" })).toBe("失败");
+  expect(activityLabel({ status: "unknown" })).toBeUndefined();
+  expect(await host.mobile("session-v2/sessions/readOutput", target, false)).not.toHaveProperty(
+    "activity",
+  );
+});
+
+test("authenticated phone Goal intent survives socket and directory restart exactly once", async () => {
+  const network = installFixtureNetworkGuard();
+  cleanups.push(network.restore);
+  const h = await temporaryHost();
+  const { RemoteHostManager, TrustedDeviceStore } =
+    await import("@cjhyy/code-shell-server/mobile-remote");
+  const { submitPhoneSessionInput } =
+    await import("../packages/desktop/src/main/mobile-remote/session-v2-input.js");
+  const devices = new TrustedDeviceStore(join(h.base, "phone-fixture.json"));
+  const phone = devices.addDevice({ name: "fixture", secretHash: "synthetic" });
+  const other = devices.addDevice({ name: "second", secretHash: "synthetic-2" });
+  const { frame, sessionId } = h.session("work-goal");
+  expect(h.register(frame)).toBe(true);
+  const scope = { hostId: h.hostId, projectId: fixture.projectA, sessionId };
+  const key = { ...scope, operationId: "once", inputId: "once" };
+  const input = {
+    text: "按章节核对出处",
+    goalInput: { action: "create", revision: "a".repeat(64) },
+  };
+  const intent = { ...key, channel: "mobile", input };
+  const submit = "session-v2/sessions/submitInput";
+  const dispatches: unknown[] = [];
+  const gateway = new RemoteHostManager({
+    devices,
+    onClientEvent() {
+      throw Error("no fallback");
+    },
+    sessionRead: {
+      hostId: async () => h.hostId,
+      read(request, signal) {
+        const { deviceId, method, params } = request;
+        const authority = {
+          key: deviceId,
+          principal: "mobile:" + deviceId,
+          assertCurrent() {
+            signal.throwIfAborted();
+          },
+          visible: () => true,
+          projects: async () => h.projects,
+        };
+        if (method !== submit) return h.methods.mobileRead(method, params, authority);
+        return submitPhoneSessionInput(
+          {
+            lookup: (_, query) =>
+              h.methods.mobileRead("session-v2/sessions/getInputReceipt", query, authority),
+            reserve: (_, value) => h.methods.mobileReserve(value, authority),
+            async capture() {
+              return {
+                cwd: h.base,
+                projectId: scope.projectId,
+                assertCurrent: authority.assertCurrent,
+                release() {},
+              };
+            },
+            async reject() {
+              throw Error("unexpected rejection");
+            },
+            async dispatch(command, token) {
+              dispatches.push([command.deviceId, command.input]);
+              // Only the physical producer is substituted. Store its turn through the real registry.
+              h.directory.rememberInput(command.key, token, "turn-1");
+              return {
+                status: "accepted",
+                cwd: h.base,
+                clientMessageId: key.inputId,
+                attachments: [],
+              };
+            },
+          },
+          request,
+          signal,
+        );
+      },
+    },
+  });
+  const { url } = await gateway.start({ host: "127.0.0.1", port: 0 });
+  cleanups.push(() => gateway.stop());
+  network.allowOrigin(url);
+  let sequence = 0;
+  async function connect(deviceId: string, secretHash: string) {
+    const ws = new WebSocket(url.replace(/^http:/, "ws:") + "/ws");
+    cleanups.push(() => ws.close());
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = reject;
+    });
+    const exchange = (event: unknown) =>
+      new Promise<Record<string, any>>((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error("no socket reply")), 3000);
+        ws.onmessage = (event) => {
+          clearTimeout(timer);
+          resolve(JSON.parse(String(event.data)));
+        };
+        ws.send(JSON.stringify(event));
+      });
+    expect(await exchange({ type: "auth.device", deviceId, secretHash })).toMatchObject({
+      type: "auth.ok",
+      sessionReadHostId: h.hostId,
+    });
+    const call = async (method: string, params: unknown) => {
+      const requestId = "read-" + ++sequence;
+      const reply = await exchange({ type: "session.v2.read", requestId, method, params });
+      expect(reply).toMatchObject({ type: "session.v2.reply", requestId });
+      return reply;
+    };
+    expect(
+      await call("initialize", { sessionVersions: [2], inputReceipts: true, ordinaryInput: true }),
+    ).toMatchObject({ result: { sessionVersion: 2 } });
+    return { call, close: () => ws.close() };
+  }
+  const a = await connect(phone.id, "synthetic");
+  const accepted = { result: { receipt: { ...key, status: "accepted", turnId: "turn-1" } } };
+  expect(await a.call(submit, intent)).toMatchObject(accepted);
+  a.close();
+  h.reopen();
+  const b = await connect(phone.id, "synthetic");
+  expect(await b.call("session-v2/sessions/getInputReceipt", key)).toMatchObject({
+    result: accepted.result.receipt,
+  });
+  expect(await b.call(submit, intent)).toMatchObject(accepted);
+  expect(await b.call(submit, { ...intent, input: { text: input.text } })).toHaveProperty("error");
+  expect(await b.call(submit, { ...intent, projectId: fixture.projectB })).toHaveProperty("error");
+  expect(
+    await b.call("session-v2/sessions/list", { hostId: h.hostId, projectId: fixture.projectA }),
+  ).toMatchObject({ activity: { sessions: [{ sessionId }] } });
+  const c = await connect(other.id, "synthetic-2");
+  expect(await c.call(submit, intent)).toHaveProperty("error");
+  expect(dispatches).toEqual([[phone.id, input]]);
+});
+
+test("one mixed turn survives cold storage and a second phone's local native relay", async () => {
+  const network = installFixtureNetworkGuard();
+  cleanups.push(network.restore);
+  const h = await temporaryHost();
+  const { historyAttachmentInput } = await import("@cjhyy/code-shell-core/internal");
+  const { stageImageBytes } =
+    await import("../packages/server/src/attachment-service.js");
+  const session = h.session("mixed-attachments");
+  const other = h.session("other-attachments");
+  expect(h.register(session.frame)).toBe(true);
+  expect(h.register(other.frame)).toBe(true);
+  const { sessionId } = session;
+  const scope = { hostId: h.hostId, projectId: fixture.projectA, sessionId };
+  const images = [
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC",
+  ].map((value) => Buffer.from(value, "base64"));
+  const files = [...images, Buffer.from("%PDF-1.4\n%%EOF\n")];
+  const metas: import("@cjhyy/code-shell-core/internal").InputAttachmentMeta[] = [];
+  const direct = await historyPhone(h, network, false, (batch) => {
+    metas.push(...batch);
+    session.journal.append({
+      type: "session_user_message",
+      text: "mixed",
+      historyAttachments: historyAttachmentInput(batch, sessionId, "mixed"),
+    });
+  });
+  const uploads = files.map((file, i) => ({
+    clientId: "upload-" + i,
+    name: i === 2 ? "notes.pdf" : "same.png",
+    mime: i === 2 ? "application/pdf" : "image/png",
+    size: file.length,
+  }));
+  const key = { ...scope, operationId: "mixed-input", inputId: "mixed-input" };
+  const prepared = await direct.command("prepareAttachments", { ...key, uploads });
+  expect(prepared.result).toHaveLength(3);
+  const attachments = await Promise.all(
+    uploads.map(async (file, i) => {
+      const { uploadId, putUrl } = prepared.result[i];
+      const result = await direct.visit(putUrl, files[i], file.mime);
+      expect(result.status).toBe(201);
+      return { ...file, transport: "upload", uploadId };
+    }),
+  );
+  const input = { ...key, channel: "mobile", input: { text: "mixed", attachments } };
+  for (let attempt = 0; attempt < 2; attempt++)
+    expect(await direct.command("submitInput", input)).toMatchObject({
+      result: { receipt: { status: "accepted", turnId: "mixed-turn" } },
+    });
+  expect(metas).toHaveLength(3);
+  const pasted = await stageImageBytes({
+    cwd: h.base,
+    sessionId,
+    name: "same.png",
+    origin: "paste",
+    mime: "image/png",
+    bytes: images[1],
+  });
+  session.journal.append({
+    type: "session_user_message",
+    text: "desktop",
+    historyAttachments: historyAttachmentInput([pasted], sessionId, "desktop"),
+  });
+  const initial = await direct.read(scope);
+  await direct.stop();
+  h.reopen();
+  const phone = await historyPhone(h, network, true);
+  expect(phone.id).not.toBe(direct.id);
+  const page = await phone.read(scope);
+  const mixed = page.result.items.find((item) => item.preview === "mixed");
+  const desktop = page.result.items.find((item) => item.preview === "desktop");
+  expect(mixed).toEqual(initial.result.items.find((item) => item.preview === "mixed"));
+  expect(new Set(mixed.attachments.map((a) => a.attachmentId)).size).toBe(3);
+  const fetchFile = (ref, thumbnail = false) =>
+    phone.visit(
+      "/api/v1/session-attachments/content?" +
+        new URLSearchParams(ref) +
+        (thumbnail ? "&variant=thumbnail" : ""),
+    );
+  for (const [i, a] of mixed.attachments.entries()) {
+    const ref = { ...mixed.detail, attachmentId: a.attachmentId };
+    expect(a.name).toBe(i === 2 ? "notes.pdf" : "same.png");
+    const thumb = await fetchFile(ref, true);
+    expect(thumb.status).toBe(i === 2 ? 410 : 200);
+    if (i !== 2) expect(thumb.bytes).toEqual(images[i]);
+    const original = await fetchFile(ref);
+    expect(original.status).toBe(200);
+    expect(original.bytes).toEqual(files[i]);
+    expect((await fetchFile({ ...ref, sessionId: other.sessionId })).status).not.toBe(200);
+    expect((await fetchFile({ ...ref, projectId: fixture.projectB })).status).toBe(403);
+    expect((await fetchFile({ ...desktop.detail, attachmentId: a.attachmentId })).status).toBe(410);
+  }
+  const ref = { ...desktop.detail, attachmentId: pasted.id };
+  expect((await fetchFile(ref)).bytes).toEqual(images[1]);
+  rmSync(pasted.absPath);
+  expect((await fetchFile(ref)).status).toBe(410);
+  phone.revoke();
+  expect((await fetchFile({ ...mixed.detail, attachmentId: metas[0]!.id })).status).not.toBe(200);
+  expect(page.activity?.media?.filter((m) => m.itemId === mixed.itemId)).toMatchObject([
+    { attachmentId: metas[0]!.id, width: 1, height: 1, preview: "thumbnail" },
+    { attachmentId: metas[1]!.id, width: 1, height: 1, preview: "thumbnail" },
+    { attachmentId: metas[2]!.id, preview: "file" },
+  ]);
+});
+
+async function historyPhone(
+  h: Awaited<ReturnType<typeof temporaryHost>>,
+  network: ReturnType<typeof installFixtureNetworkGuard>,
+  relay: boolean,
+  produce?: (files: import("@cjhyy/code-shell-core/internal").InputAttachmentMeta[]) => void,
+) {
+  const { RemoteHostManager, TrustedDeviceStore, MobileUploadService, materializeMobileAttachments } =
+    await import("@cjhyy/code-shell-server/mobile-remote");
+  const { preparePhoneInputAttachments, submitPhoneSessionInput } =
+    await import("../packages/desktop/src/main/mobile-remote/session-v2-input.js");
+  const uploads = new MobileUploadService({ rootDir: join(h.base, "spool"), cleanupIntervalMs: 0 });
+  await uploads.ready();
+  cleanups.push(() => uploads.dispose());
+  const { createDesktopWebApi } = await import("@cjhyy/code-shell-server/desktop-web");
+  const { request } = await import("node:http");
+  const devices = new TrustedDeviceStore(join(h.base, "phones.json"));
+  const webApi = createDesktopWebApi({
+    devices,
+    dataDir: h.base,
+    sessionRootDir: h.root,
+    isRunning: () => false,
+    onSessionsChanged() {},
+    withConfigurationMutation: async (_cwd, write) => write(),
+    resolveWorkspace: async (cwd) => (cwd === h.base ? cwd : undefined),
+    sessionAttachment: (deviceId, params, signal) =>
+      h.methods.mobileAttachment(
+        params,
+        {
+          key: deviceId,
+          principal: "mobile:" + deviceId,
+          assertCurrent: () => signal.throwIfAborted(),
+          projects: async () => h.projects,
+          visible: () => true,
+          capture: async () => ({ cwd: h.base, assertCurrent() {} }),
+        },
+        signal,
+      ),
+    // The synthetic images are already one pixel, matching the desktop no-resize case.
+    sessionAttachmentThumbnail: ({ bytes, mime }) => ({ bytes, mime }),
+  });
+  const host = new RemoteHostManager({
+    devices,
+    uploads,
+    webApi,
+    onClientEvent() {
+      throw Error("unexpected command");
+    },
+    sessionRead: {
+      workFilePreview: true,
+      hostId: async () => h.hostId,
+      workAttachmentUploads: true,
+      async read(request, signal) {
+        const { method, params, deviceId } = request;
+        if (
+          !produce ||
+          (method !== "session-v2/sessions/prepareAttachments" &&
+            method !== "session-v2/sessions/submitInput")
+        )
+          return h.mobile(method, params);
+        const authority = {
+          key: deviceId,
+          principal: "mobile:" + deviceId,
+          visible: () => true,
+          projects: async () => h.projects,
+          assertCurrent: () => signal.throwIfAborted(),
+        };
+        const common = {
+          uploads,
+          lookup: (_: string, value: unknown) =>
+            h.methods.mobileRead("session-v2/sessions/getInputReceipt", value, authority),
+          capture: async () => ({
+            cwd: h.base,
+            projectId: fixture.projectA,
+            assertCurrent: authority.assertCurrent,
+            release() {},
+          }),
+        };
+        if (method === "session-v2/sessions/prepareAttachments")
+          return preparePhoneInputAttachments(
+            { ...common, imagesOnly: () => false },
+            request,
+            signal,
+          );
+        return submitPhoneSessionInput(
+          {
+            ...common,
+            reserve: (_, value) => h.methods.mobileReserve(value, authority),
+            async reject() {
+              throw Error("unexpected rejection");
+            },
+            async dispatch({ input, viewerId, key }, token) {
+              const { metas, claims, summaries } = await materializeMobileAttachments({
+                uploads,
+                deviceId,
+                cwd: h.base,
+                sessionId: key.sessionId,
+                attachments: input.attachments,
+                uploadOwner: { ...key, viewerId },
+              });
+              // Substitute only the producer. Its durable event uses the production staging result.
+              produce(metas);
+              h.directory.rememberInput(key, token, "mixed-turn");
+              for (const claim of claims)
+                await uploads.finalize(deviceId, claim.uploadId, claim.claimId);
+              return {
+                status: "accepted",
+                cwd: h.base,
+                clientMessageId: key.inputId,
+                attachments: summaries,
+              };
+            },
+          },
+          request,
+          signal,
+        );
+      },
+    },
+  });
+  if (relay)
+    host.setAccountRelayAccess({
+      hostId: "fixture-host",
+      environmentId: "fixture-environment",
+      listProjects: async () => [],
+      redeem: async () => ({
+        authorizationKind: "passkey-remote",
+        clientKind: "native-app",
+        sourceKind: "browser",
+        authorizationId: "fixture-authorization",
+        accountId: "fixture-account",
+        rootSessionId: "fixture-root",
+        hostId: "fixture-host",
+        environmentId: "fixture-environment",
+        leaseId: "fixture-lease",
+        expiresAt: Date.now() + 60000,
+      }),
+    });
+  const { port, url } = await host.start({
+    host: "127.0.0.1",
+    port: 0,
+    ...(relay && { mode: "relay" as const }),
+  });
+  const stop = () => host.stop();
+  cleanups.push(stop);
+  network.allowOrigin(url);
+  const origin = relay ? "https://fixture.example" : url;
+  if (relay) host.setPublicBaseUrl(origin);
+  const headers: Record<string, string> = { Origin: origin, Host: new URL(origin).host };
+  function visit(path: string, body?: object, mime?: string) {
+    return new Promise<{
+      status: number;
+      bytes: Buffer;
+      headers: import("node:http").IncomingHttpHeaders;
+    }>((resolve, reject) => {
+      const req = request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path,
+          method: mime ? "PUT" : body ? "POST" : "GET",
+          headers: { ...headers, ...(body && { "content-type": mime ?? "application/json" }) },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("error", reject);
+          res.on("data", (b) => chunks.push(b));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode!,
+              headers: res.headers,
+              bytes: Buffer.concat(chunks),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end(Buffer.isBuffer(body) ? body : body && JSON.stringify(body));
+    });
+  }
+  const secretHash = "synthetic";
+  const phone = relay
+    ? JSON.parse(
+        (await visit("/api/v1/relay/session/native", { handoff: "H".repeat(43) })).bytes.toString(),
+      )
+    : { deviceId: devices.addDevice({ name: "fixture", secretHash }).id, secretHash };
+  if (relay) headers["x-codeshell-host-access"] = phone.hostAccessToken;
+  const { deviceId: id } = phone;
+  const login = await visit("/api/v1/desktop/session", {
+    deviceId: id,
+    secretHash: phone.secretHash,
+  });
+  expect(login.status).toBe(200);
+  if (relay)
+    headers["x-codeshell-desktop-session"] = JSON.parse(login.bytes.toString()).desktopSession;
+  else headers.Cookie = login.headers["set-cookie"]![0]!.split(";")[0]!;
+  const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws", { headers });
+  cleanups.push(() => ws.close());
+  await new Promise<void>((resolve, reject) => {
+    ws.onopen = () => resolve();
+    ws.onerror = reject;
+  });
+  const exchange = (message: object) =>
+    new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error("no reply")), 3000);
+      ws.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(JSON.parse(String(event.data)));
+      };
+      ws.send(JSON.stringify(message));
+    });
+  expect(
+    await exchange({ type: "auth.device", deviceId: id, secretHash: phone.secretHash }),
+  ).toMatchObject({ type: "auth.ok", sessionReadHostId: h.hostId, workFilePreview: 1 });
+  expect(
+    await exchange({
+      type: "session.v2.read",
+      requestId: "init",
+      method: "initialize",
+      params: { sessionVersions: [2], inputReceipts: true, ordinaryInput: true },
+    }),
+  ).toHaveProperty("result");
+  return {
+    id,
+    visit,
+    stop,
+    revoke: () => {
+      devices.revoke(id);
+      host.revokeDevice(id);
+    },
+    command: (name: string, params: object) =>
+      exchange({
+        type: "session.v2.read",
+        requestId: name,
+        method: "session-v2/sessions/" + name,
+        params,
+      }),
+    file: (params: object) =>
+      exchange({
+        type: "session.v2.read",
+        requestId: "file",
+        method: "session-v2/sessions/readWorkspaceFile",
+        params,
+      }),
+    read: (params: object) =>
+      exchange({
+        type: "session.v2.read",
+        requestId: "history",
+        method: "session-v2/sessions/readOutput",
+        params,
+      }),
+  };
+}
+
+test("message file links require the original item and current workspace on direct and local relay", async () => {
+  const network = installFixtureNetworkGuard();
+  cleanups.push(network.restore);
+  const h = await temporaryHost();
+  const cases = [fixture.projectA, fixture.projectB].map((projectId, index) => {
+    const cwd = join(h.base, "资料 " + index);
+    mkdirSync(cwd);
+    h.projects[index]!.roots = [{ id: "fixture-root", path: cwd, identity: String(index) }];
+    const row = h.session("link-" + index, projectId, "fixture-root", cwd);
+    expect(h.register(row.frame, projectId)).toBe(true);
+    const absolute = join(cwd, "新 方案.md").replaceAll("\\", "/");
+    const file = join(cwd, "TODO.md");
+    writeFileSync(file, "workspace " + index);
+    writeFileSync(absolute, "# 方案 " + index);
+    writeFileSync(join(cwd, "binary.txt"), new Uint8Array([0, 4]));
+    writeFileSync(join(cwd, "large.ts"), "x".repeat(600000));
+    writeFileSync(join(cwd, "plain.md"), "not linked");
+    writeFileSync(join(cwd, ".private.md"), "not public");
+    symlinkSync(join(h.base, "outside.md"), join(cwd, "link.md"));
+    const text = [
+      "[项目](TODO.md:35)",
+      "[中文](<" + absolute + ">)",
+      "[空格](./新%20方案.md)",
+      "[原文](新 方案.md)",
+      "[无效](binary.txt)",
+      "[大](large.ts)",
+      "[跳出](../outside.md)",
+      "[别名](link.md)",
+      "[私有](.private.md)",
+      "plain.md 第 2 行",
+      "[外部](https://example.invalid/TODO.md)",
+    ].join(" ");
+    row.journal.append({ type: "turn_complete", text, turnNumber: 1 });
+    return {
+      cwd,
+      file,
+      absolute,
+      index,
+      scope: { projectId, hostId: h.hostId, sessionId: row.sessionId },
+    };
+  });
+  writeFileSync(join(h.base, "outside.md"), "outside");
+  h.reopen();
+  for (const relay of [false, true]) {
+    const phone = await historyPhone(h, network, relay);
+    const refs = [];
+    for (const { cwd, scope, index, file, absolute } of cases) {
+      writeFileSync(file, "workspace " + index);
+      const { result } = await phone.read(scope);
+      const item = result.items.find((item) => item.kind === "turn_complete");
+      const ref = { ...item.detail, workspace: cwd };
+      refs.push(ref);
+      const read = (target: string) => phone.file({ ...ref, target });
+      expect(await read("TODO.md:35")).toMatchObject({
+        result: { status: "ok", text: "workspace " + index },
+      });
+      for (const path of [absolute, "./新%20方案.md", "新 方案.md"])
+        expect(await read(path)).toMatchObject({
+          result: { status: "ok", text: "# 方案 " + index },
+        });
+      for (const path of [
+        "plain.md",
+        "TODO.md",
+        "../outside.md",
+        "link.md",
+        ".private.md",
+        "https://example.invalid/TODO.md",
+      ])
+        expect(await read(path)).toMatchObject({ result: { status: "denied" } });
+      expect(await read("binary.txt")).toMatchObject({ result: { status: "binary" } });
+      expect(await read("large.ts")).toMatchObject({ result: { status: "too-large" } });
+      writeFileSync(file, "changed");
+      expect(await read("TODO.md:35")).toMatchObject({ result: { status: "ok", text: "changed" } });
+      rmSync(file);
+      expect(await read("TODO.md:35")).toMatchObject({ result: { status: "missing" } });
+    }
+    for (const patch of [
+      { workspace: cases[1]!.cwd },
+      { itemId: refs[1].itemId },
+      cases[1]!.scope,
+      { hostId: "wrong" },
+    ]) {
+      const reply = await phone.file({ ...refs[0], target: "large.ts", ...patch });
+      expect(reply.result ?? reply.error).toBeDefined();
+      expect(reply.error || reply.result?.status === "denied").toBeTruthy();
+    }
+    expect(
+      await h.mobile(
+        "session-v2/sessions/readWorkspaceFile",
+        { ...refs[0], target: "large.ts" },
+        false,
+      ),
+    ).toHaveProperty("error");
+    await phone.stop();
+  }
+});
+
+test("a phone drops delayed workspace bytes on a switch, disconnect or access loss and honors old Hosts", async () => {
+  offline();
+  const { MobileSessionReads } = await import("../packages/web/src/hooks/mobileSessionReads.js");
+  const h = await temporaryHost();
+  const first = h.session("first-link");
+  const second = h.session("second-link");
+  for (const row of [first, second]) {
+    expect(h.register(row.frame)).toBe(true);
+    row.journal.append({ type: "turn_complete", text: "[清单](TODO.md:35)", turnNumber: 1 });
+  }
+  writeFileSync(join(h.base, "TODO.md"), "original");
+  const reader = new MobileSessionReads(() => undefined);
+  let release: (() => void) | undefined;
+  let count = 0;
+  const connect = (supported: boolean) =>
+    reader.connect(
+      {
+        type: "auth.ok",
+        sessionReadHostId: h.hostId,
+        device: { id: "test-device", name: "fixture", createdAt: 1 },
+        ...(supported && { workFilePreview: 1 as const }),
+      },
+      (request) => {
+        if (request.type !== "session.v2.read") return false;
+        const { method, params, requestId } = request;
+        const send = async () => {
+          const result = await h.mobile(method, params, true, true);
+          reader.observe({ type: "session.v2.reply", requestId, ...result });
+        };
+        if (method === "session-v2/sessions/readWorkspaceFile") {
+          count++;
+          release = send;
+        } else void send();
+        return true;
+      },
+    );
+  const select = (id: string) =>
+    reader.select(
+      id,
+      () => {
+        throw Error("legacy");
+      },
+      () => {},
+    );
+  connect(false);
+  await select(first.sessionId);
+  const detail = reader.getSnapshot().selection!.output!.items.at(-1)!.detail;
+  const read = () => reader.readFile(detail, h.base, "TODO.md:35");
+  expect(await read()).toEqual({ status: "upgrade" });
+  expect(count).toBe(0);
+  reader.disconnect();
+  connect(true);
+  await reader.refresh();
+  const switched = read();
+  expect(count).toBe(1);
+  await select(second.sessionId);
+  await release!();
+  expect(await switched).toEqual({ status: "denied" });
+  expect(await read()).toEqual({ status: "denied" });
+  expect(count).toBe(1);
+  await select(first.sessionId);
+  const pending = read();
+  reader.disconnect();
+  await release!();
+  expect(await pending).toEqual({ status: "disconnected" });
+  connect(true);
+  await reader.refresh();
+  const revoked = read();
+  h.projects.splice(0, 1);
+  await release!();
+  expect(await revoked).toEqual({ status: "denied" });
+  expect(reader.getSnapshot().selection?.output).toBeUndefined();
+  reader.disconnect();
 });

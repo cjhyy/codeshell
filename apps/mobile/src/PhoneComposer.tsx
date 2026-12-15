@@ -1,22 +1,15 @@
+import type { CommandCatalog, ComposerTarget } from "./composer-options";
+import { CommandSuggestions } from "./SessionChatControls";
 import { ChatImage } from "./ChatImage";
 import { usePhoneLanguage } from "./phone-language";
 import { useEffect, useRef, useState } from "react";
 import Feather from "@expo/vector-icons/Feather";
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { MOBILE_MAX_ATTACHMENTS } from "@codeshell/web/lib/mobileAttachments";
 import { pickPhoneAttachments } from "./attachment-picker";
 import type { MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
-import { composerBottomPadding } from "./keyboard-layout";
-import { useKeyboardVisible } from "./KeyboardAvoidingBox";
+import { ComposerBar, type ComposerAction } from "./ComposerBar";
 
 export function PhoneComposer({
   draft,
@@ -26,11 +19,15 @@ export function PhoneComposer({
   onStop,
   canStop,
   onGoal,
+  goal,
   onPlugins,
   editable = true,
   attachments = true,
   placeholder,
   bottomInset,
+  controls,
+  commands,
+  target,
 }: {
   draft: MobileMessageDraft;
   online: boolean;
@@ -38,17 +35,18 @@ export function PhoneComposer({
   onSend: () => void;
   onStop: () => void;
   canStop: boolean;
+  goal?: import("@cjhyy/code-shell-core").MobileComposerCatalog["goalInput"];
   onGoal?: () => void;
   onPlugins?: () => void;
   editable?: boolean;
   attachments?: boolean;
   placeholder: string;
   bottomInset: number;
+  controls?: React.ReactNode;
+  commands?: CommandCatalog;
+  target?: ComposerTarget;
 }) {
   const { t } = usePhoneLanguage();
-  const keyboardVisible = useKeyboardVisible();
-  const [focused, setFocused] = useState(false);
-  const [sources, setSources] = useState(false);
   const mounted = useRef(false);
   const busy = useRef(false);
   const [picking, setPicking] = useState(false);
@@ -66,7 +64,7 @@ export function PhoneComposer({
   const mediaDisabled = disabled || limit === 0;
   const pick = async (kind: "camera" | "photos" | "files") => {
     if (mediaDisabled || busy.current) return;
-    setSources(false);
+
     busy.current = true;
     setPicking(true);
     setError(undefined);
@@ -86,16 +84,138 @@ export function PhoneComposer({
     }
   };
 
-  const sendDisabled = !online || !editable || draft.empty || draft.sending;
+  const actions: ComposerAction[] = [
+    {
+      title: t("takePhoto"),
+      icon: "camera",
+      disabled: mediaDisabled,
+      run: () => void pick("camera"),
+    },
+    {
+      title: t("photos"),
+      label: t("choosePhoto"),
+      icon: "image",
+      disabled: mediaDisabled,
+      run: () => void pick("photos"),
+    },
+    {
+      title: t("files"),
+      label: t("chooseFile"),
+      icon: "paperclip",
+      disabled: mediaDisabled,
+      run: () => void pick("files"),
+    },
+  ];
+  if (onPlugins) actions.push({ title: t("conversationPlugins"), icon: "package", run: onPlugins });
+  if (onGoal) actions.push({ title: t("currentGoal"), icon: "target", run: onGoal });
+  const intent = draft.goalInput;
+  const allowed = goal && (!draft.model || draft.model.kind === "turn") && !draft.command;
+  const stale = !!intent && (!allowed || goal?.revision !== intent.revision);
+  const goalTitle = (action: "continue" | "replace" | "create") =>
+    t(action === "continue" ? "goalContinue" : action === "replace" ? "goalReplace" : "pursueGoal");
+  if (goal && allowed && !intent && /^[a-f0-9]{64}$/.test(goal.revision)) {
+    const { current, revision } = goal;
+    const add = (choice: NonNullable<typeof draft.goalInput>) =>
+      actions.push({
+        title: goalTitle(choice.action),
+        icon: "target",
+        run: () => {
+          draft.setGoal(choice);
+          onChange();
+        },
+      });
+    if (current === null) add({ action: "create", revision });
+    else if (current?.goalId && current.revision > 0) {
+      const expected = {
+        revision,
+        expectedGoalId: current.goalId,
+        expectedRevision: current.revision,
+      };
+      if (!current.paused) add({ ...expected, action: "continue" });
+      add({ ...expected, action: "replace" });
+    }
+  }
   return (
-    <View
-      style={[
-        styles.container,
-        { paddingBottom: composerBottomPadding(bottomInset, keyboardVisible) },
-      ]}
+    <ComposerBar
+      label={t("messageInput")}
+      text={draft.text}
+      editable={
+        editable &&
+        !draft.deliveryUncertain &&
+        !(draft.sending && (draft.attachments.length > 0 || !!intent))
+      }
+      placeholder={
+        intent && intent.action !== "continue"
+          ? t("goalPrompt")
+          : canStop
+            ? t("followUp")
+            : placeholder
+      }
+      onEdit={(text) => {
+        draft.edit(text);
+        onChange();
+      }}
+      controls={controls}
+      bottomInset={bottomInset}
+      actions={attachments ? actions : undefined}
+      actionsDisabled={disabled}
+      picking={picking}
+      sendLabel={t(draft.deliveryUncertain ? "verifyDelivery" : "send")}
+      checking={draft.deliveryUncertain}
+      sending={draft.sending}
+      sendDisabled={
+        !online ||
+        !editable ||
+        draft.empty ||
+        draft.sending ||
+        picking ||
+        (!!intent && !draft.deliveryUncertain && (stale || !draft.text.trim()))
+      }
+      onSend={!canStop || !draft.empty ? onSend : undefined}
+      onStop={canStop ? onStop : undefined}
     >
+      {intent && (
+        <View style={[ui.row, { paddingHorizontal: 8 }]}>
+          <Text style={[ui.muted, { flex: 1, color: stale ? colors.warn : colors.chatAccent }]}>
+            {stale && !locked ? t("goalChanged") : goalTitle(intent.action)}
+            {!stale && goal?.current ? " · " + goal.current.objective.slice(0, 60) : ""}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("cancel")}
+            disabled={locked}
+            style={styles.remove}
+            onPress={() => {
+              draft.setGoal();
+              onChange();
+            }}
+          >
+            <Feather name="x" size={18} color={colors.text} />
+          </Pressable>
+        </View>
+      )}
+      {!disabled && !intent && commands && (
+        <CommandSuggestions target={target} catalog={commands} draft={draft} onChange={onChange} />
+      )}
+      {error && (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {error}
+        </Text>
+      )}
+      {(draft.deliveryUncertain || draft.sending) && (
+        <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state]}>
+          {t(
+            draft.deliveryUncertain
+              ? "checkingDelivery"
+              : draft.attachments.length
+                ? "sendingFiles"
+                : "sendingMessage",
+          )}
+        </Text>
+      )}
       {!!draft.attachments.length && (
         <ScrollView
+          style={{ flexGrow: 0 }}
           horizontal
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.previews}
@@ -137,179 +257,21 @@ export function PhoneComposer({
           ))}
         </ScrollView>
       )}
-      {attachments && sources && (
-        <View style={styles.menu}>
-          {(["camera", "photos", "files"] as const).map((kind) => (
-            <Pressable
-              key={kind}
-              accessibilityRole="button"
-              disabled={mediaDisabled}
-              accessibilityLabel={t(
-                kind === "camera" ? "takePhoto" : kind === "photos" ? "choosePhoto" : "chooseFile",
-              )}
-              onPress={() => void pick(kind)}
-              style={[styles.source, mediaDisabled && styles.dim]}
-            >
-              <Feather
-                name={kind === "camera" ? "camera" : kind === "photos" ? "image" : "paperclip"}
-                size={17}
-                color={colors.chatAccent}
-              />
-              <Text style={ui.ghostText}>{t(kind === "camera" ? "takePhoto" : kind)}</Text>
-            </Pressable>
-          ))}
-          {onPlugins && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("conversationPlugins")}
-              disabled={disabled}
-              style={styles.source}
-              onPress={() => {
-                setSources(false);
-                onPlugins();
-              }}
-            >
-              <Feather name="package" size={17} color={colors.chatAccent} />
-              <Text style={ui.ghostText}>{t("conversationPlugins")}</Text>
-            </Pressable>
-          )}
-          {onGoal && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("currentGoal")}
-              disabled={disabled}
-              style={styles.source}
-              onPress={() => {
-                setSources(false);
-                onGoal();
-              }}
-            >
-              <Feather name="target" size={17} color={colors.chatAccent} />
-              <Text style={ui.ghostText}>{t("currentGoal")}</Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-      {error && (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {error}
-        </Text>
-      )}
-      <View style={[ui.composer, focused && { borderColor: colors.accent }]}>
-        {attachments && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("addAttachment")}
-            accessibilityState={{ expanded: sources, disabled }}
-            disabled={disabled}
-            onPress={() => setSources(!sources)}
-            style={styles.attach}
-          >
-            {picking ? (
-              <ActivityIndicator
-                size="small"
-                color={colors.muted}
-                accessibilityLabel={t("preparingAttachments")}
-              />
-            ) : (
-              <Feather
-                name={sources ? "x" : "plus"}
-                size={21}
-                color={disabled ? colors.muted : colors.text}
-              />
-            )}
-          </Pressable>
-        )}
-        <TextInput
-          accessibilityLabel={t("messageInput")}
-          editable={editable}
-          multiline
-          style={[
-            ui.messageInput,
-            { outlineWidth: 0 },
-            !draft.text && { height: 44 },
-            !attachments && { marginLeft: 10 },
-          ]}
-          onFocus={() => {
-            setSources(false);
-            setFocused(true);
-          }}
-          onBlur={() => setFocused(false)}
-          placeholder={canStop ? t("followUp") : placeholder}
-          placeholderTextColor={colors.muted}
-          value={draft.text}
-          onChangeText={(text) => {
-            draft.edit(text);
-            onChange();
-          }}
-        />
-        {(!canStop || !draft.empty) && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("send")}
-            disabled={sendDisabled}
-            onPress={onSend}
-            style={[ui.send, sendDisabled && { backgroundColor: colors.panelAlt }]}
-          >
-            {draft.sending ? (
-              <ActivityIndicator size="small" color={colors.muted} />
-            ) : (
-              <Feather
-                name="arrow-up"
-                size={19}
-                color={sendDisabled ? colors.muted : colors.accentText}
-              />
-            )}
-          </Pressable>
-        )}
-        {canStop && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("stop")}
-            onPress={onStop}
-            style={[ui.send, { backgroundColor: colors.chatAccent }]}
-          >
-            <View style={styles.square} />
-          </Pressable>
-        )}
-      </View>
-    </View>
+    </ComposerBar>
   );
 }
 const styles = StyleSheet.create({
-  container: { paddingHorizontal: 12, paddingTop: 4, gap: 5 },
-  attach: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  square: { width: 12, height: 12, borderRadius: 2, backgroundColor: colors.bg },
-  menu: {
-    ...ui.row,
-    alignItems: "stretch",
-    flexWrap: "wrap",
-    gap: 6,
-    padding: 8,
-    backgroundColor: colors.panel,
-    borderRadius: 16,
-  },
-  previews: { gap: 6 },
-  dim: { opacity: 0.5 },
-  source: {
-    ...ui.row,
-    gap: 6,
-    minHeight: 44,
-    flexBasis: "30%",
-    flexGrow: 1,
-    paddingHorizontal: 8,
-    borderRadius: 12,
-    backgroundColor: colors.panelAlt,
-  },
+  state: { padding: 6 },
+  previews: { gap: 6, padding: 4, alignItems: "center" },
   image: {
     ...ui.row,
-    alignSelf: "flex-start",
+    minHeight: 44,
     backgroundColor: colors.panelAlt,
-    paddingLeft: 10,
-    gap: 8,
+    paddingLeft: 5,
+    gap: 5,
     borderRadius: 8,
   },
-  remove: { width: 34, height: 34, alignItems: "center", justifyContent: "center" },
-  name: { flexShrink: 1, minWidth: 0, maxWidth: 140 },
-  error: { color: colors.err },
+  remove: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  name: { flexShrink: 1, minWidth: 0, maxWidth: 76 },
+  error: { padding: 6, color: colors.err },
 });

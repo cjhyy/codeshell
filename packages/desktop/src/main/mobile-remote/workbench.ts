@@ -11,6 +11,12 @@ import type {
   MimiRecentSessionsSnapshot,
 } from "../../shared/mimi-recent-sessions.js";
 import type { MimiChatPage, MimiChatReadInput } from "../../shared/mimi-chat.js";
+import { MOBILE_QUICK_CHAT_PATH, type createMobileQuickChat } from "./quick-chat.js";
+import {
+  MOBILE_BACKGROUND_TASKS_PATH,
+  respondMobileBackgroundTasks,
+  type ReadMobileBackgroundTasks,
+} from "./background-tasks.js";
 import {
   mimiChatPageRequest,
   sendMobileMimiMessage,
@@ -42,6 +48,10 @@ export function mobileWorkbench(options: {
     outcome: "mimiReply" | "mimiFailed",
     clientMessageId: string,
   ) => void;
+  /** Read-only background work this device may see; "unavailable" until the Task inbox is ready. */
+  backgroundTasks?: ReadMobileBackgroundTasks;
+  /** Temporary text-only quick chat with this workspace's native text model; no Session. */
+  quickChat?: Pick<ReturnType<typeof createMobileQuickChat>, "respond">;
 }) {
   const mimiSessionId = async () => {
     try {
@@ -140,6 +150,36 @@ export function mobileWorkbench(options: {
           s ? [{ id: s.id, title: s.title, panels: live.get(s.id) }] : [],
         ),
       };
+    } else if (req.method === "GET" && url.pathname === MOBILE_BACKGROUND_TASKS_PATH) {
+      const reply = await respondMobileBackgroundTasks(
+        url.searchParams,
+        ctx,
+        options.backgroundTasks,
+      );
+      if (reply.status !== 200) return json(reply.status, reply.body);
+      result = reply.body;
+    } else if (
+      options.quickChat &&
+      url.pathname === MOBILE_QUICK_CHAT_PATH &&
+      (req.method === "GET" || req.method === "POST")
+    ) {
+      // The phone leaving cancels its question; a response already written is unaffected.
+      const controller = new AbortController();
+      const cancel = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.once("close", cancel);
+      let reply: Awaited<ReturnType<typeof options.quickChat.respond>>;
+      try {
+        reply = await options.quickChat.respond(
+          { method: req.method, body: req, signal: controller.signal },
+          ctx,
+        );
+      } finally {
+        res.off("close", cancel);
+      }
+      if (reply.status !== 200) return json(reply.status, reply.body);
+      result = reply.body;
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi") {
       const sessionId = await mimiSessionId();
       if (!sessionId) return json(503, { error: "Mimi 尚未就绪，请稍后重试" });

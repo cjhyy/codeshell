@@ -42,7 +42,7 @@ const CONTRACTS: Record<
   },
   wait_for_background: {
     description:
-      "Park the CodeShell goal until background work you started completes. Call it only when nothing is left to do that does not depend on that work; completion wakes the goal automatically, so never poll or sleep instead.",
+      "Wait only when no independent work remains. CodeShell work wakes the parked goal automatically. A live runtime task can deliver its result in this turn. Terminal listings alone cannot wake the goal. In all cases, never poll or sleep.",
     properties: {
       ...IDENTITY,
       reason: { type: "string", description: "Optional: what you are waiting for." },
@@ -90,6 +90,7 @@ export function runExternalGoalTool(
   args: Record<string, unknown>,
   backgroundRunning: () => boolean,
   pausedGoal?: GoalConfig,
+  provider?: { readonly hasLiveBackgroundTask?: boolean },
 ): string {
   const result = (): unknown => {
     const run = goals.running(sessionId);
@@ -111,7 +112,12 @@ export function runExternalGoalTool(
       case "wait_for_user":
         return goals.waitForUser(sessionId, args);
       case "wait_for_background":
-        return goals.waitForBackground(sessionId, args, backgroundRunning());
+        return goals.waitForBackground(
+          sessionId,
+          args,
+          backgroundRunning(),
+          provider?.hasLiveBackgroundTask === true,
+        );
       case "complete_goal":
         return goals.settle(sessionId, "completed", args, pausedGoal);
       default:

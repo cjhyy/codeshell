@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { PanelBridgeError } from "../../../server/src/panels/bridge-contract.js";
 import { taskCookieFromInput } from "../../../server/src/panels/task-cookies.js";
+import { PanelConfirmations } from "./panel-confirmations.js";
 
 // Compile only the consent methods from the production bridge so the test keeps
 // the real decision logic without importing Electron.
@@ -32,16 +33,34 @@ const input = {
   },
 };
 
+function ownerWindow() {
+  return {
+    isDestroyed: () => false,
+    isFocused: () => true,
+    isVisible: () => true,
+    isMinimized: () => false,
+    show() {},
+    restore() {},
+    focus() {},
+    once() {},
+    removeListener() {},
+    webContents: { id: 1, isDestroyed: () => false, send() {} },
+  };
+}
+
 function fixture(autoUseByAI: boolean | undefined, response = 1) {
   const prompts: string[] = [];
+  const signals: unknown[] = [];
+  const window = ownerWindow();
   const Bridge = runInNewContext(`${compiled}; Bridge`, {
     PanelBridgeError,
     taskCookieFromInput,
     URL,
-    BrowserWindow: { fromId: () => ({ isDestroyed: () => false }) },
+    BrowserWindow: { fromId: () => window },
     dialog: {
-      showMessageBox: async (_owner: unknown, options: { message: string }) => {
+      showMessageBox: async (_owner: unknown, options: { message: string; signal?: unknown }) => {
         prompts.push(options.message);
+        signals.push(options.signal);
         return { response };
       },
     },
@@ -62,6 +81,7 @@ function fixture(autoUseByAI: boolean | undefined, response = 1) {
     },
   };
   Object.assign(bridge, {
+    confirmations: new PanelConfirmations({ windowFromId: () => window }),
     guests: new Map([[7, binding]]),
     options: {
       isWorkspaceTrusted: () => true,
@@ -87,7 +107,7 @@ function fixture(autoUseByAI: boolean | undefined, response = 1) {
     trustedWorkspaceRoot: async () => "/project",
     assertProjectBinding() {},
   });
-  return { bridge, binding, prompts };
+  return { bridge, binding, prompts, signals };
 }
 
 test("a saved login set to AI auto-use starts background tasks without a prompt", async () => {
@@ -107,4 +127,6 @@ test("a saved login without AI auto-use still asks before each background task",
   const approved = fixture(false, 0);
   await approved.bridge.confirmTaskCookie(approved.binding, input, "yt-dlp");
   expect(approved.prompts).toHaveLength(1);
+  // The native dialog can be closed by its confirmation's lifecycle.
+  expect(approved.signals[0]).toBeInstanceOf(AbortSignal);
 });

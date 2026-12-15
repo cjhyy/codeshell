@@ -8,6 +8,7 @@
  * The link Message → event is kept outside the Message (a WeakMap) because
  * Message objects are serialized verbatim into provider requests.
  */
+import { isPendingRunInput, unadmittedRunInputIds } from "./run-input-admission.js";
 import { withoutReplayContent } from "../logging/sanitize-messages.js";
 import type { Message, TranscriptEvent } from "../types.js";
 
@@ -191,8 +192,15 @@ export function isContextEvent(event: unknown): boolean {
 
 /** `events` without engine context ({@link isContextEvent}), for remote clients and exports. */
 export function withoutContextEvents<T>(events: readonly T[]): T[] {
+  // Protocol details, exports and remote base snapshots must make the same
+  // consumption decision as Transcript.toMessages. Raw local events remain intact.
+  const pending = unadmittedRunInputIds(events);
   return events
-    .filter((event) => !isContextEvent(event))
+    .filter((event) => {
+      if (isContextEvent(event)) return false;
+      if (!isPendingRunInput(event)) return true;
+      return isRecord(event) && typeof event.id === "string" && !!event.id && !pending.has(event.id);
+    })
     .map((event) => {
       if (!isRecord(event) || event.type !== "message" || !isRecord(event.data)) return event;
       const content = withoutReplayContent(event.data.content);

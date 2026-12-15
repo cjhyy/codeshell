@@ -1,3 +1,4 @@
+import type { PanelConfirmations } from "./panel-confirmations.js";
 /**
  * Shared shapes for the Panel App bridge: the per-guest binding record, the
  * Host options Main injects, and the explicit internals the extracted
@@ -244,6 +245,7 @@ export interface PanelAppBridgeOptions {
  */
 export interface PanelAppBridgeInternals {
   readonly options: PanelAppBridgeOptions;
+  readonly confirmations: PanelConfirmations;
   readonly guests: ReadonlyMap<number, GuestBinding>;
   readonly processService: PanelAppProcessService;
   isResourceTransfersStopping(): boolean;

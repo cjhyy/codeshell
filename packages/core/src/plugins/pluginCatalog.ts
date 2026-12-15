@@ -1,12 +1,5 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-} from "node:fs";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
 import { readInstalledPlugins } from "./installedPlugins.js";
@@ -79,24 +72,11 @@ export function pluginAutomationTemplateRevision(
  */
 export function readCatalogPluginManifest(installPath: string): CanonicalPluginManifestData | null {
   const file = join(installPath, CANONICAL_PLUGIN_MANIFEST_FILE);
-  let descriptor: number | undefined;
   try {
-    const metadata = lstatSync(file);
-    if (
-      metadata.isSymbolicLink() ||
-      !metadata.isFile() ||
-      metadata.size > MAX_CANONICAL_MANIFEST_BYTES
-    ) {
-      return null;
-    }
-    descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_CANONICAL_MANIFEST_BYTES) return null;
-    return CanonicalPluginManifest.parse(JSON.parse(readFileSync(descriptor, "utf-8")));
+    const bytes = readBoundedRegularFile(file, MAX_CANONICAL_MANIFEST_BYTES);
+    return CanonicalPluginManifest.parse(JSON.parse(bytes.toString("utf8")));
   } catch {
     return null;
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 

@@ -25,6 +25,8 @@ export interface AgentPanelHostRequest {
   toolName?: string;
   arguments?: Record<string, unknown>;
   nativePlugin?: NativePluginPanelInvocation;
+  /** Set only by Main for an invoke whose approval named this declaration. */
+  approvedDeclaration?: AgentPanelToolDescriptorWire;
 }
 
 export type AgentPanelHostResult =

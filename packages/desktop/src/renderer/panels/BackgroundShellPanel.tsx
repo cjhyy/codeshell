@@ -17,6 +17,8 @@ import type {
 } from "../../preload/types";
 import { useT, type TFunction } from "../i18n/I18nProvider";
 import { driveAgentLinkDetail } from "../cc-room/driveAgentLink";
+import { TaskDeliveryReview } from "../messages/TaskDeliveryReview";
+import type { ShellDeliverySummary } from "../../shared/review";
 import { DriveAgentLinkButton } from "../cc-room/DriveAgentLinkButton";
 
 type AgentStatus = "running" | "completed" | "failed" | "cancelled";
@@ -53,7 +55,8 @@ export function BackgroundShellPanel({
   target?: { kind: string; id: string };
   active?: boolean;
 }) {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const [history, setHistory] = useState<{ sessionId: string; rows: ShellDeliverySummary[] }>();
   const [loadedItems, setItems] = useState<BackgroundWorkInfo[] | null>(null);
   const items = loadedItems ?? EMPTY_ITEMS;
   const [selected, setSelected] = useState<string | null>(null);
@@ -86,6 +89,7 @@ export function BackgroundShellPanel({
 
   useEffect(() => {
     setItems(null);
+    setHistory(undefined);
     setExpandedJobId(target?.kind === "job" ? target.id : null);
     setError(null);
     setRefreshing(false);
@@ -123,6 +127,21 @@ export function BackgroundShellPanel({
           })
         : rows;
       setItems(next);
+      const live = new Set(
+        next.flatMap((row) =>
+          row.kind === "shell" && row.shell.sessionId === sessionId && row.shell.shellDelivery
+            ? [row.shell.shellDelivery.workRef]
+            : [],
+        ),
+      );
+      setHistory({
+        sessionId,
+        rows: (res.shellDeliveries ?? []).filter(
+          (ref) =>
+            !live.has(ref.workRef) &&
+            (!target || (target.kind === "shell" && target.id === ref.shellId)),
+        ),
+      });
       // The selected shell may have vanished (worker recycled / shell reaped) —
       // drop its now-stale selection + output so the body doesn't keep showing a
       // frozen header next to a list that no longer contains it.
@@ -136,6 +155,7 @@ export function BackgroundShellPanel({
       // gone), in which case there genuinely is no background work to show. (#7)
       setItems([]);
       clearSelection();
+      setHistory(undefined);
       setError(String(e instanceof Error ? e.message : e));
     }
   }, [sessionId, clearSelection, target]);
@@ -312,7 +332,8 @@ export function BackgroundShellPanel({
     );
   }
 
-  const total = shells.length + agents.length + jobs.length;
+  const retained = history?.sessionId === sessionId ? history.rows : [];
+  const total = shells.length + agents.length + jobs.length + retained.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -352,6 +373,23 @@ export function BackgroundShellPanel({
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto">
+          {retained.length > 0 && (
+            <Section title={lang === "zh" ? "后台 Shell 提交记录" : "Background Shell deliveries"}>
+              <ul>
+                {retained.map((row) => (
+                  <li
+                    key={row.workRef}
+                    className="flex flex-wrap items-center justify-between gap-2 border-b px-2 py-1.5 text-xs"
+                  >
+                    <span>
+                      {row.shellId} · {new Date(row.startedAt).toLocaleString()}
+                    </span>
+                    <TaskDeliveryReview parentSessionId={sessionId} shell={row} />
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
           {/* Background commands (shells) — interactive: click to view output, stop to kill. */}
           {shells.length > 0 && (
             <Section title={t("panels.shells.sectionShells")}>
@@ -360,6 +398,7 @@ export function BackgroundShellPanel({
                   <ShellRow
                     key={shellItemKey(s)}
                     shell={s.shell}
+                    owner={sessionId}
                     source={s.sourceSession}
                     selected={selected === shellItemKey(s)}
                     loading={loading}
@@ -548,6 +587,7 @@ function SourceSessionBadge({ source, t }: { source: BackgroundWorkSourceSession
 /** One interactive shell row (click to view output, stop to kill). */
 function ShellRow({
   shell: s,
+  owner,
   source,
   selected,
   loading,
@@ -557,6 +597,7 @@ function ShellRow({
   t,
 }: {
   shell: BackgroundShellInfo;
+  owner: string;
   source: BackgroundWorkSourceSession;
   selected: boolean;
   loading: boolean;
@@ -595,6 +636,18 @@ function ShellRow({
           </span>
         )}
         <SourceSessionBadge source={source} t={t} />
+        {s.shellDelivery &&
+          s.status === "exited" &&
+          s.exitCode === 0 &&
+          s.sessionId === owner &&
+          source.sessionId === owner &&
+          s.shellDelivery.startedAt === s.startedAt && (
+            <TaskDeliveryReview
+              key={s.shellDelivery.workRef}
+              parentSessionId={owner}
+              shell={s.shellDelivery}
+            />
+          )}
         <span className="shrink-0 text-[10px] text-muted-foreground">
           {s.status === "running"
             ? t("panels.shells.running")

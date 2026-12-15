@@ -1,3 +1,10 @@
+/** Observational only. Attempts are numbered within one top-level run. */
+export interface AutoCompactProgress {
+  sessionId: string;
+  attempt: number;
+  phase: "started" | "completed" | "failed" | "cancelled";
+}
+
 export type StreamEventMetadata = {
   /** Source wall-clock time (Unix milliseconds), retained across durable replay. */
   timestamp?: number;

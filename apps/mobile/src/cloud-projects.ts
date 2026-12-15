@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 import {
   parseAccountSession,
   type AccountWebClient,
@@ -29,7 +30,7 @@ export async function listCloudProjects(
     !capability ||
     !matchesWebsiteTarget(capability, target, ACCOUNT_ORIGIN)
   )
-    throw new Error("当前账号的云端环境与服务器不一致。");
+    throw new Error(phoneText("wrongCloudEnvironment"));
   const accountId = owner.account.id;
   const ticket = await api.request<{
     ticket: string;
@@ -47,17 +48,17 @@ export async function listCloudProjects(
     ticket.accountOrigin !== target.accountOrigin ||
     ticket.installationId !== target.installationId
   )
-    throw new Error("云端项目授权无效，请重试。");
+    throw new Error(phoneText("invalidProjectGrant"));
   return mobileCookieLock(async () => {
     signal.throwIfAborted();
     const current = parseAccountSession(await api.request("/session", "GET", undefined, signal));
     if (current.account?.id !== accountId || current.session?.id !== owner.session?.id)
-      throw new Error("账号已切换，请重新登录。");
+      throw new Error(phoneText("accountChangedSignInAgain"));
     const previous = await cloudFetch("/api/v1/cloud-browser/status", {
       credentials: "include",
       signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
     });
-    if (!previous.ok) throw new Error("无法确认当前云端授权。");
+    if (!previous.ok) throw new Error(phoneText("couldNotVerifyCloudAccess"));
     const previousId = (await previous.json())?.session?.id;
     const exchange = await cloudFetch("/api/v1/cloud-browser/session", {
       method: "POST",
@@ -66,14 +67,14 @@ export async function listCloudProjects(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ticket: ticket.ticket }),
     });
-    if (!exchange.ok) throw new Error("无法取得云端项目授权。");
+    if (!exchange.ok) throw new Error(phoneText("cloudAuthorizationFailed"));
     const grant = parseWebsiteCloudSession(await exchange.json(), target, accountId);
     try {
       const response = await cloudFetch("/api/v1/projects", {
         credentials: "include",
         signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       });
-      if (!response.ok) throw new Error("无法读取云端项目，请刷新后重试。");
+      if (!response.ok) throw new Error(phoneText("cloudProjectsFailed"));
       return parseSnapshot(await response.json());
     } finally {
       if (previousId !== grant.id) {
@@ -86,7 +87,7 @@ export async function listCloudProjects(
           signal: AbortSignal.timeout(10000),
         });
         if (!response.ok && response.status !== 401)
-          throw new Error("未能确认云端项目授权已结束，请重试。");
+          throw new Error(phoneText("cloudSignOutUnconfirmed"));
       }
     }
   });

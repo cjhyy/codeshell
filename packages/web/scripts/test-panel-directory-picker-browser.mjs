@@ -277,7 +277,26 @@ async function open(mode = "normal") {
   const trigger = page.frameLocator("iframe").locator("#pick");
   await trigger.waitFor({ state: "visible" });
   await page.locator(".panel-host-loading").waitFor({ state: "hidden" });
-  await trigger.tap();
+  // The sandboxed guest renders out of process. Until the browser can hit-test
+  // it, a touch at its rectangle reaches the parent document instead, although
+  // Playwright already sees the button as actionable. A touch the guest gets
+  // never reaches the parent, so tap again only after the parent provably took
+  // it, then forget those stray touches for the later swipe evidence.
+  const parentTouches = () =>
+    page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      return window.touchEvidence.filter((event) => event.type === "touchstart").length;
+    });
+  for (let misrouted = await parentTouches(), attempt = 1; ; attempt++) {
+    await trigger.tap();
+    const touches = await parentTouches();
+    if (touches === misrouted) break;
+    assert.ok(attempt < 20, "The panel guest never received the tap");
+    misrouted = touches;
+  }
+  await page.evaluate(() => {
+    window.touchEvidence = [];
+  });
   await picker().waitFor();
   assert.equal(
     await page

@@ -188,6 +188,7 @@ describe("model trace observability", () => {
     sessionCalls = [];
     getCalls = [];
     api = {
+      executionEvents: async () => ({ items: [] }),
       sessions: async (query = {}) => {
         sessionCalls.push(query);
         return sessionPage(records, query);
@@ -257,6 +258,48 @@ describe("model trace observability", () => {
     else Reflect.deleteProperty(window, "codeshell");
     if (storageBefore) Object.defineProperty(globalThis, "localStorage", storageBefore);
     else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+
+  test("request-free timelines follow the active session and trace filters", async () => {
+    records = [];
+    const reads: Parameters<ModelTraceApi["executionEvents"]>[0][] = [];
+    api.executionEvents = async (query = {}) => {
+      reads.push(query);
+      return {
+        items: [
+          {
+            id: "lifecycle",
+            traceId: query.traceId ?? "cancelled-run",
+            sessionId: query.sessionId,
+            name: "execution",
+            kind: "lifecycle",
+            startedAt: 100,
+            endedAt: 117,
+            status: "cancelled",
+          },
+        ],
+      };
+    };
+    await render({ initialSessionId: "session-a" });
+    await click(button("执行生命周期"));
+    expect(textOf(container)).toContain("cancelled · 17 ms");
+    await click(button("execution · cancelled-run"));
+    expect(reads.at(-1)).toMatchObject({ sessionId: "session-a", traceId: "cancelled-run" });
+    const input = (value: string) =>
+      nodes(container).find(
+        (n) => n.tagName === "INPUT" && props(n).value === value,
+      ) as HTMLElement;
+    await change(input("session-a"), " session-b ");
+    expect(reads.at(-1)?.sessionId).toBe("session-b");
+    expect(reads.at(-1)?.traceId).toBeUndefined();
+    expect(textOf(container)).not.toContain("事件时间线 · cancelled-run");
+    const traceInput = nodes(container)
+      .filter((n) => n.tagName === "INPUT")
+      .at(-1) as HTMLElement;
+    await change(traceInput, "other-run");
+    expect(reads.at(-1)).toMatchObject({ sessionId: "session-b", traceId: "other-run" });
+    expect(textOf(container)).toContain("事件时间线 · other-run");
+    expect(getCalls).toEqual([]);
   });
 
   test("a session owns every execution and separates calls, provider retries and linked tools", async () => {

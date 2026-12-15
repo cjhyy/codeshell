@@ -1,4 +1,5 @@
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import { EventEmitter } from "node:events";
 import { expect, test } from "bun:test";
 import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
 import { HostSessionAuthority } from "./authority.js";
@@ -8,7 +9,8 @@ import {
   type RendererRunFacts,
 } from "./renderer-run-facts.js";
 import { ingressMethods } from "./ingress-methods.js";
-import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
+import { DesktopHostErrors, type DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
+import { DesktopHostServer, WorkerCommandError, type DesktopHostMethod } from "./server.js";
 
 test("Host rewrites workbench trust from native facts for this exact session and cwd", () => {
   const facts: RendererRunFacts = {};
@@ -175,4 +177,155 @@ test("a fork cannot cross recovery of its target while native admission is await
   ).rejects.toThrow("recovery");
   expect(sent).toBe(0);
   expect(() => fence.assertAvailable("source", 0)).not.toThrow();
+});
+
+// ── HO-8: a reply for a command that never left the Host differs from one
+// whose effect may already have happened.
+class TestPort extends EventEmitter {
+  messages: Array<{
+    id?: unknown;
+    result?: unknown;
+    error?: { code: number; message: string; data?: unknown };
+  }> = [];
+  start() {}
+  close() {
+    this.emit("close");
+  }
+  postMessage(message: (typeof this.messages)[number]) {
+    this.messages.push(message);
+  }
+  request(id: number, method: string, params?: Record<string, unknown>) {
+    this.emit("message", {
+      data: { jsonrpc: "2.0", id, method, ...(params && { params }) },
+      ports: [],
+    });
+  }
+  reply(id: number) {
+    return this.messages.find((message) => message.id === id);
+  }
+}
+
+function deliveryHost() {
+  const calls = new Map<
+    string,
+    { sent(): void; resolve(value: unknown): void; reject(error: unknown): void }
+  >();
+  const methods = ingressMethods(
+    (request, _current, _beforeDispatch, sent) =>
+      new Promise((resolve, reject) => {
+        calls.set(`${request.method}:${request.params.sessionId}`, { sent, resolve, reject });
+      }),
+    async () => "visible",
+  );
+  const server = new DesktopHostServer("test", methods);
+  const bind = (webContentsId: number, frameGeneration = 1) => {
+    const port = new TestPort();
+    server.bind(
+      {
+        webContentsId,
+        frameGeneration,
+        frameToken: `f${webContentsId}-${frameGeneration}`,
+        windowKind: "workbench",
+      },
+      port,
+    );
+    port.request(0, "initialize", { protocolVersions: ["2.0"] });
+    return port;
+  };
+  return { server, calls, bind };
+}
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("revocation tells an agent command never sent from one whose result is unknown", async () => {
+  const { server, calls, bind } = deliveryHost();
+  server.setOwner("a", 1);
+  server.setOwner("b", 1);
+  const port = bind(1);
+  port.request(1, "agent/cancel", { sessionId: "a" });
+  port.request(2, "agent/steer", { sessionId: "a", text: "x" });
+  port.request(3, "agent/cancel", { sessionId: "b" });
+  await settle();
+  // agent/steer reached its dispatch point; agent/cancel(a) is still waiting.
+  calls.get("agent/steer:a")!.sent();
+  server.setOwner("a", 2);
+  await settle();
+  expect(port.reply(1)?.error).toMatchObject({
+    code: DesktopHostErrors.revoked,
+    message: expect.stringContaining("was not sent"),
+    data: { delivery: "not_sent" },
+  });
+  expect(port.reply(2)?.error).toMatchObject({
+    code: DesktopHostErrors.revoked,
+    message: expect.stringContaining("result is unknown"),
+    data: { delivery: "unknown" },
+  });
+  // Another session's command is untouched and still answers normally.
+  expect(port.reply(3)).toBeUndefined();
+  calls.get("agent/cancel:b")!.sent();
+  calls.get("agent/cancel:b")!.resolve({ ok: true });
+  await settle();
+  expect(port.reply(3)).toMatchObject({ result: { ok: true } });
+  // A late result for a revoked request is never delivered as a second reply.
+  calls.get("agent/steer:a")!.resolve({ ok: true });
+  await settle();
+  expect(port.messages.filter((message) => message.id === 2)).toHaveLength(1);
+});
+
+test("a replaced document and a failed dispatch keep the same distinction", async () => {
+  const { server, calls, bind } = deliveryHost();
+  server.setOwner("a", 1);
+  const old = bind(1);
+  old.request(1, "agent/run", { sessionId: "a", task: "x" });
+  old.request(2, "agent/closeSession", { sessionId: "a" });
+  await settle();
+  calls.get("agent/run:a")!.sent();
+  bind(1, 2); // A reload replaces the document that owned these requests.
+  await settle();
+  expect(old.reply(1)?.error?.data).toEqual({ delivery: "unknown" });
+  expect(old.reply(2)?.error?.data).toEqual({ delivery: "not_sent" });
+
+  const port = bind(1, 3);
+  port.request(3, "agent/cancel", { sessionId: "a" });
+  port.request(4, "agent/steer", { sessionId: "a", text: "y" });
+  port.request(5, "agent/unsteer", { sessionId: "a" });
+  await settle();
+  calls.get("agent/cancel:a")!.reject(new Error("Agent admission is unavailable"));
+  calls.get("agent/steer:a")!.sent();
+  calls.get("agent/steer:a")!.reject(new Error("Agent admission timed out"));
+  // A definitive worker answer is a result, not a delivery question.
+  calls.get("agent/unsteer:a")!.sent();
+  calls
+    .get("agent/unsteer:a")!
+    .reject(new WorkerCommandError({ code: -32602, message: "Nothing to unsteer" }));
+  await settle();
+  expect(port.reply(3)?.error).toMatchObject({ code: -32603, data: { delivery: "not_sent" } });
+  expect(port.reply(4)?.error).toMatchObject({ code: -32603, data: { delivery: "unknown" } });
+  expect(port.reply(5)?.error).toEqual({ code: -32602, message: "Nothing to unsteer" });
+});
+
+test("non-command reads and session v2 input keep their existing revocation reply", async () => {
+  const hold = { sessionId: () => "a", run: () => new Promise(() => {}) };
+  const server = new DesktopHostServer(
+    "test",
+    new Map<string, DesktopHostMethod>([
+      ["agent/subscribe", hold],
+      ["session-v2/sessions/submitInput", { ...hold, admission: true }],
+    ]),
+  );
+  server.setOwner("a", 1);
+  const port = new TestPort();
+  server.bind(
+    { webContentsId: 1, frameGeneration: 1, frameToken: "f", windowKind: "workbench" },
+    port,
+  );
+  port.request(0, "initialize", { protocolVersions: ["2.0"] });
+  port.request(1, "agent/subscribe", { sessionId: "a" });
+  port.request(2, "session-v2/sessions/submitInput", { sessionId: "a" });
+  await settle();
+  server.setOwner("a", 2);
+  for (const id of [1, 2])
+    expect(port.reply(id)?.error).toEqual({
+      code: DesktopHostErrors.revoked,
+      message: "Desktop Host authority was revoked",
+    });
 });

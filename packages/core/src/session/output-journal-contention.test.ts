@@ -1,3 +1,4 @@
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
 import { expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -157,5 +158,110 @@ test("a local asynchronous state lease is never synchronously waited on", async 
   } finally {
     await completion;
     rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("admission cannot remove a pin staging file it failed to create", () => {
+  const f = fixture();
+  const before = fs.readFileSync(f.state);
+  const open = fs.openSync;
+  let collision = "";
+  const hook = spyOn(fs, "openSync").mockImplementation(((path: fs.PathLike, ...args: any[]) => {
+    if (!collision && basename(String(path)).startsWith(".output-pin-")) {
+      collision = String(path);
+      writeFileSync(collision, "other", { flag: "wx" });
+    }
+    return (open as any)(path, ...args);
+  }) as typeof fs.openSync);
+  try {
+    expect(() => new SessionOutputJournal(f.root, f.id, f.run)).toThrow(
+      expect.objectContaining({ code: "EEXIST" }),
+    );
+    expect(fs.readFileSync(f.state)).toEqual(before);
+    expect(fs.readFileSync(collision, "utf8")).toBe("other");
+  } finally {
+    hook.mockRestore();
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+for (const phase of ["flush failure", "publication", "sharing retry"])
+  test(`admission leaves a displaced pin alone at ${phase}`, () => {
+    const f = fixture();
+    const before = fs.readFileSync(f.state);
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const open = fs.openSync;
+    const sync = fs.fsyncSync;
+    const rename = fs.renameSync;
+    let pin = "";
+    let staged: number | undefined;
+    let displaced = false;
+    const displace = () => {
+      rename(pin, pin + ".original");
+      writeFileSync(pin, "other writer", { flag: "wx" });
+      displaced = true;
+    };
+    const opened = spyOn(fs, "openSync").mockImplementation(((...args: any[]) => {
+      const fd = (open as any)(...args);
+      if (!pin && basename(String(args[0])).startsWith(".output-pin-")) {
+        pin = String(args[0]);
+        staged = fd;
+      }
+      return fd;
+    }) as typeof fs.openSync);
+    const flushed = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+      sync(fd);
+      if (fd === staged && phase !== "sharing retry" && !displaced) {
+        displace();
+        if (phase === "flush failure") throw Error("pin flush failed");
+      }
+    });
+    const renamed = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (from === pin && phase === "sharing retry" && !displaced) {
+        displace();
+        Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+        throw Object.assign(Error("sharing violation"), { code: "EPERM" });
+      }
+      rename(from, to);
+    });
+    try {
+      expect(() => new SessionOutputJournal(f.root, f.id, f.run)).toThrow(
+        phase === "flush failure" ? "pin flush failed" : "staging file was replaced",
+      );
+      expect(displaced).toBe(true);
+      expect(fs.readFileSync(f.state)).toEqual(before);
+      expect(fs.readFileSync(pin, "utf8")).toBe("other writer");
+      expect(fs.existsSync(f.state + ".lock")).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      renamed.mockRestore();
+      flushed.mockRestore();
+      opened.mockRestore();
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  });
+
+test("journal metadata cannot allocate or read a new length beyond the checked bound", () => {
+  const f = fixture();
+  const limit = 1024 * 1024;
+  const before = fs.readFileSync(f.state);
+  fs.appendFileSync(f.state, Buffer.alloc(limit - before.length, 32));
+  const ino = fs.statSync(f.state).ino;
+  const read = fs.readSync;
+  let bytes = 0;
+  const hook = spyOn(fs, "readSync").mockImplementation(((...args: any[]) => {
+    const n = (read as any)(...args);
+    if (fs.fstatSync(args[0]).ino === ino) bytes += n;
+    return n;
+  }) as typeof fs.readSync);
+  try {
+    // The first fstat checks regularity. The next checks the 1 MiB limit.
+    const result = growAtOpen(f.state, () => readOutputJournal(f.root, f.id), " ".repeat(4096), 2);
+    expect(result.complete).toBe(false);
+    expect(bytes).toBeLessThanOrEqual(limit);
+    expect(fs.statSync(f.state).size).toBe(limit + 4096);
+  } finally {
+    hook.mockRestore();
+    fs.rmSync(f.root, { recursive: true, force: true });
   }
 });

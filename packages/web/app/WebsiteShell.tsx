@@ -40,6 +40,7 @@ import { WebsiteDialog } from "./WebsiteDialog.js";
 import { WebsiteDestinations } from "./WebsiteDestinations.js";
 import { validProjectId } from "./api-context.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
+import type { AccountChatFeatureParams } from "../src/account/features.js";
 
 function WebsiteRedirect({ to }: { to: string }) {
   React.useEffect(() => {
@@ -395,6 +396,8 @@ function WebsiteSettingsSurface({
 function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   const account = useAccountSession();
   const cloudFeature = useAccountFeature("cloud.projects");
+  // A deployment or account without `cloud.chat` must not land on a chat that can only fail.
+  const chatFeature = useAccountFeature("cloud.chat");
   const [route, setRoute] = React.useState(() => parseWebsiteRoute(new URL(window.location.href)));
   const [cloudSelected, setCloudSelected] = React.useState(() =>
     websiteCloudSelected(new URL(window.location.href)),
@@ -731,16 +734,20 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     );
   const menu = <WebsiteAccountMenu go={go} logout={() => leaveWorkspace(logout)} />;
   const returnToChat = () => selectDestination(lastConversation.mode);
-  const conversationBack = publicWebsite ? (
-    <button className="website-back" onClick={returnToChat}>
-      ← {lastConversation.mode === "tasks" ? "返回云端任务" : "返回聊天"}
-    </button>
-  ) : undefined;
+  const chatReachable = chatFeature.state !== "hidden" || lastConversation.mode === "tasks";
+  const conversationBack =
+    publicWebsite && chatReachable ? (
+      <button className="website-back" onClick={returnToChat}>
+        ← {lastConversation.mode === "tasks" ? "返回云端任务" : "返回聊天"}
+      </button>
+    ) : undefined;
   const settings = route.kind !== "workbench";
   const administrator = account.session.account?.role === "admin";
   return (
     <EnvironmentApiContext.Provider value="/api/v1/cloud-browser/environment">
-      {publicWebsite && (!cloudSelected || (settings && !cloudSession)) ? (
+      {publicWebsite &&
+      (chatFeature.state !== "hidden" || taskMode) &&
+      (!cloudSelected || (settings && !cloudSession)) ? (
         <div
           hidden={computersOpen && !chatMounted}
           inert={computersOpen || settings ? true : undefined}
@@ -754,6 +761,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             onChat={() => selectDestination("chat")}
             onComputers={openComputers}
             identity={identity!}
+            chatFeature={
+              chatFeature.params?.streaming === true
+                ? (chatFeature.params as AccountChatFeatureParams)
+                : undefined
+            }
             onAccountSettings={() => go({ kind: "account", section: "profile" })}
             onProjects={
               cloudFeature.state === "ready"
@@ -771,12 +783,16 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
           />
         </div>
       ) : !settings && !cloudSelected ? (
-        <WebsiteDestinations
-          key={identity}
-          accountControl={menu}
-          onCloud={() => selectDestination("cloud")}
-          requestedComputer={computerTarget}
-        />
+        // The open dialog below is this same picker; a second copy behind it would repeat its
+        // controls, alerts and directory requests.
+        computersOpen ? null : (
+          <WebsiteDestinations
+            key={identity}
+            accountControl={menu}
+            onCloud={() => selectDestination("cloud")}
+            requestedComputer={computerTarget}
+          />
+        )
       ) : cloudSession && cloudFeature.state === "ready" ? (
         <div
           hidden={settings && !publicWebsite}
@@ -787,7 +803,9 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             key={identity}
             allowLegacy={false}
             autoEnterSingle
-            onSkipSetup={publicWebsite ? () => selectDestination("chat") : undefined}
+            onSkipSetup={
+              publicWebsite && chatReachable ? () => selectDestination("chat") : undefined
+            }
             startCreatedProject
             canRequest={() => account.workspaceActive(identity!)}
             onAuthLost={() => {
@@ -819,7 +837,9 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                 projectName={project?.name}
                 onBackToProjects={back}
                 onComputers={publicWebsite ? openComputers : undefined}
-                onChat={publicWebsite ? () => selectDestination("chat") : undefined}
+                onChat={
+                  publicWebsite && chatReachable ? () => selectDestination("chat") : undefined
+                }
                 cloudAccount={{
                   pending: account.busy,
                   error: "",
@@ -894,10 +914,14 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
           <WebsiteDestinations
             key={identity}
             embedded
-            onCloudChat={() => {
-              if (!cloudSelected && !taskMode) closeComputers();
-              else leaveWorkspace(() => selectDestination("chat"));
-            }}
+            onCloudChat={
+              chatFeature.state === "hidden"
+                ? undefined
+                : () => {
+                    if (!cloudSelected && !taskMode) closeComputers();
+                    else leaveWorkspace(() => selectDestination("chat"));
+                  }
+            }
             onCloud={
               cloudSelected
                 ? closeComputers

@@ -42,9 +42,35 @@ const busy = (): BrowserResult => ({
 export class BrowserTakeovers {
   private entries = new Map<string, Entry>();
   private active = new Map<string, Entry>();
+  private changeListeners = new Set<() => void>();
 
   waiting(owner: string): boolean {
     return this.active.has(owner);
+  }
+
+  /** Every handoff waiting for a person: its session, id and reason, nothing of the page. */
+  waitingList(): { sessionId: string; id: string; reason: BrowserTakeoverReason }[] {
+    return [...this.active.values()].map((entry) => ({
+      sessionId: entry.sessionId,
+      id: entry.receipt.id,
+      reason: entry.receipt.reason,
+    }));
+  }
+
+  /** Called after a handoff starts or ends; carries nothing, readers ask again. */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private changed(): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener();
+      } catch {
+        // A reader's failure must not affect the handoff itself.
+      }
+    }
   }
 
   start(
@@ -74,6 +100,7 @@ export class BrowserTakeovers {
     };
     this.entries.set(id, entry);
     this.active.set(owner, entry);
+    this.changed();
     entry.opening = (async () => {
       const target = await open();
       if (entry.receipt.state !== "waiting") {
@@ -202,6 +229,7 @@ export class BrowserTakeovers {
     entry.unsubscribe = undefined;
     entry.target = undefined;
     for (const done of entry.listeners) done();
+    this.changed();
     // Keep recent settled receipts for replay and late worker polls; never evict a waiting user.
     if (this.entries.size > 256) {
       for (const [id, other] of this.entries) {

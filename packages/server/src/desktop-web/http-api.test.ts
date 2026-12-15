@@ -1341,3 +1341,45 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   expect((await f.request(thumbnail(), cookie)).status).toBe(401);
   expect(conversions).toBe(1);
 });
+
+test("room originals and thumbnails never use the work-session or generic file reader", async () => {
+  let calls = 0;
+  const f = await fixture({
+    sessionAttachment: async () => {
+      throw Error("wrong reader");
+    },
+    roomAttachment: async (deviceId, input) => {
+      calls++;
+      expect(deviceId).toBe(f.device.id);
+      expect(input).toMatchObject({
+        seq: 7,
+        offset: 240,
+        thread: "thread",
+        roomId: "room_test_abc",
+      });
+      return input.workspace === f.cwd
+        ? { status: "ok", name: "same.png", mime: "image/png", bytes: Buffer.from("original") }
+        : { status: "denied" };
+    },
+    sessionAttachmentThumbnail: () => ({ bytes: Buffer.from("thumb"), mime: "image/png" }),
+  });
+  const query = new URLSearchParams({
+    hostId: "fixture",
+    roomId: "room_test_abc",
+    thread: "thread",
+    workspace: f.cwd,
+    seq: "7",
+    offset: "240",
+    attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
+  });
+  const path = () => "/api/v1/session-attachments/content?" + query;
+  const cookie = await f.authenticate();
+  expect((await f.request(path())).status).toBe(401);
+  expect((await f.request(path() + "&seq=7", cookie)).status).toBe(400);
+  expect((await f.request(path() + "&path=x", cookie)).status).toBe(400);
+  expect(await (await f.request(path() + "&variant=thumbnail", cookie)).text()).toBe("thumb");
+  expect(await (await f.request(path(), cookie)).text()).toBe("original");
+  query.set("workspace", f.other);
+  expect((await f.request(path(), cookie)).status).toBe(403);
+  expect(calls).toBe(3);
+});

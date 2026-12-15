@@ -12,6 +12,11 @@ import type { TrackedProject } from "../projects";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { UI_LANGUAGE_STORAGE_KEY } from "../uiLanguage";
 import { OPEN_NOTIFICATION_SESSION_EVENT } from "../app/notificationSessionNavigation";
+import type { PendingQuestion } from "../app/questionCards";
+import type {
+  PendingBrowserTakeover,
+  PendingPanelConfirmation,
+} from "../../shared/pending-notices";
 
 ensureMiniDom();
 const { ApprovalsView } = await import("./ApprovalsView");
@@ -169,6 +174,9 @@ async function render(
     decisions.push(args);
   },
   importLegacyHistory: () => Promise<unknown> = async () => {},
+  questions?: PendingQuestion[],
+  takeovers?: PendingBrowserTakeover[],
+  panels?: { rows: PendingPanelConfirmation[]; reveal?: (id: string) => void },
 ) {
   await act(async () => {
     root.render(
@@ -178,6 +186,10 @@ async function render(
         projects={[project]}
         onDecide={onDecide as never}
         importLegacyHistory={importLegacyHistory}
+        questions={questions}
+        takeovers={takeovers}
+        panelConfirmations={panels?.rows}
+        onRevealPanelConfirmation={panels?.reveal}
       />,
     );
     await flushMicrotasks();
@@ -195,6 +207,11 @@ async function click(node: any) {
 
 function section(index: number) {
   return nodes(container).filter((node) => node.tagName === "SECTION")[index];
+}
+function pendingItems() {
+  return nodes(section(0)).filter(
+    (node) => node.tagName === "LI" && props(node)["data-pending-request"],
+  );
 }
 function historyItems() {
   return nodes(section(1)).filter(
@@ -219,7 +236,7 @@ describe("ApprovalsView", () => {
   test("labels pending and history separately and shows both empty states without decisions", async () => {
     await render();
     expect(textOf(nodes(container).find((node) => node.tagName === "H1"))).toBe("审批记录");
-    expect(textOf(section(0))).toContain("没有待处理的工具调用");
+    expect(textOf(section(0))).toContain("没有等你处理的请求");
     expect(textOf(section(1))).toContain("暂无记录");
     for (const region of [section(0), section(1)]) {
       const heading = nodes(region).find((node) => node.tagName === "H2");
@@ -551,5 +568,389 @@ describe("ApprovalsView", () => {
       [first, "approve", undefined, "once", undefined],
       [second, "deny", undefined, undefined, undefined],
     ]);
+  });
+
+  test.each(["zh", "en"] as const)(
+    "in %s each pending request says what kind it is and which session and project it belongs to",
+    async (locale) => {
+      language = locale;
+      const listed = { ...envelope("listed"), sessionId: "engine-1" };
+      const unlisted = {
+        ...envelope("unlisted"),
+        source: "external-runtime",
+        sessionId: "external-session-abcdef",
+        request: {
+          toolName: "Computer use: click",
+          args: { pid: 412 },
+          description: "click",
+          riskLevel: "high",
+          computerUse: { runtime: "codex", action: "click", pid: 412 },
+        },
+      } as unknown as ApprovalRequestEnvelope;
+      await render([listed, unlisted]);
+      const items = pendingItems();
+      expect(items).toHaveLength(2);
+      const [first, second] = items.map(textOf);
+      if (locale === "zh") {
+        expect(first).toContain("工具审批");
+        expect(first).toContain("Fix the build");
+        expect(first).toContain("Release work");
+        expect(second).toContain("电脑操控");
+        expect(second).toContain("会话未在本窗口列出");
+      } else {
+        expect(first).toContain("Tool approval");
+        expect(first).toContain("Fix the build");
+        expect(second).toContain("Computer control");
+        expect(second).toContain("Session not listed in this window");
+      }
+      expect(second).toContain("external");
+      expect(decisions).toEqual([]);
+    },
+  );
+
+  test("a pending request's session opens through the window's session navigation", async () => {
+    const opened: unknown[] = [];
+    const listener = (event: Event) => opened.push((event as CustomEvent).detail);
+    window.addEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+    try {
+      await render([{ ...envelope("a"), sessionId: "engine-1" }]);
+      await click(button(pendingItems()[0], "打开会话"));
+    } finally {
+      window.removeEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+    }
+    expect(opened).toEqual([{ sessionId: "engine-1" }]);
+    expect(decisions).toEqual([]);
+  });
+
+  test.each(["zh", "en"] as const)(
+    "in %s an expired request offers no decision and is never submitted",
+    async (locale) => {
+      language = locale;
+      const expired = { ...envelope("old"), expiresAt: Date.now() - 1 };
+      const live = { ...envelope("live"), expiresAt: Date.now() + 60_000 };
+      await render([expired, live]);
+      const [first, second] = pendingItems();
+      expect(textOf(first)).toContain(locale === "zh" ? "已过期" : "Expired");
+      expect(button(first, locale === "zh" ? "仅本次批准" : "Approve once")).toBeUndefined();
+      expect(button(first, locale === "zh" ? "拒绝" : "Deny")).toBeUndefined();
+      await click(button(second, locale === "zh" ? "仅本次批准" : "Approve once"));
+      expect(decisions).toEqual([[live, "approve", undefined, "once", undefined]]);
+    },
+  );
+
+  test("a request that expires while shown loses its decisions", async () => {
+    const soon = { ...envelope("soon"), expiresAt: Date.now() + 40 };
+    await render([soon]);
+    expect(button(pendingItems()[0], "仅本次批准")).toBeDefined();
+    await wait(80);
+    expect(button(pendingItems()[0], "仅本次批准")).toBeUndefined();
+    expect(textOf(pendingItems()[0])).toContain("已过期");
+    expect(decisions).toEqual([]);
+  });
+
+  test("an expired request stays readable but is not counted, and the count follows a deadline", async () => {
+    const expired = { ...envelope("old"), expiresAt: Date.now() - 1 };
+    const soon = { ...envelope("soon"), expiresAt: Date.now() + 40 };
+    const live = envelope("live");
+    await render([expired, soon, live]);
+    const heading = () => nodes(section(0)).find((node) => node.tagName === "H2");
+    expect(pendingItems()).toHaveLength(3);
+    expect(textOf(heading())).toContain("2");
+    await wait(80);
+    expect(pendingItems()).toHaveLength(3);
+    expect(textOf(pendingItems()[0])).toContain("已过期");
+    expect(textOf(heading())).toContain("1");
+    expect(textOf(heading())).not.toContain("2");
+    expect(decisions).toEqual([]);
+  });
+
+  test("the same request delivered twice is shown once; the same id in another session stays separate", async () => {
+    const first = envelope("same");
+    const again = { ...envelope("same") };
+    const other = { ...envelope("same"), sessionId: "session-2" };
+    await render([first, again, other]);
+    expect(pendingItems()).toHaveLength(2);
+    expect(textOf(section(0))).toContain("2");
+    await click(button(pendingItems()[1], "拒绝"));
+    expect(decisions).toEqual([[other, "deny", undefined, undefined, undefined]]);
+  });
+
+  test("a question that reaches the queue is never offered as an approval", async () => {
+    const question = {
+      sessionId: "engine-1",
+      requestId: "question",
+      request: { toolName: "__ask_user__", args: { question: "Which branch?" }, riskLevel: "low" },
+    } as unknown as ApprovalRequestEnvelope;
+    await render([question, envelope("tool")]);
+    const items = pendingItems();
+    expect(items).toHaveLength(1);
+    expect(textOf(items[0])).toContain("command-tool");
+    expect(textOf(section(0))).not.toContain("Which branch?");
+    expect(decisions).toEqual([]);
+  });
+
+  describe("questions waiting for an answer", () => {
+    function question(
+      requestId: string,
+      sessionId: string | undefined,
+      patch: Partial<PendingQuestion> = {},
+    ): PendingQuestion {
+      return {
+        key: JSON.stringify([sessionId ?? null, requestId]),
+        requestId,
+        sessionId,
+        bucket: `project-1::${sessionId ?? "unknown"}`,
+        question: `Which branch for ${requestId}?`,
+        ...patch,
+      };
+    }
+    function questionItems() {
+      return pendingItems().filter((node) => props(node)["data-pending-request"] === "question");
+    }
+    const show = (queue: ApprovalRequestEnvelope[], questions: PendingQuestion[]) =>
+      render(queue, undefined, undefined, questions);
+
+    test.each(["zh", "en"] as const)(
+      "in %s a question names its kind, session, summary and expiry, and only points to its card",
+      async (locale) => {
+        language = locale;
+        await show(
+          [envelope("tool")],
+          [question("q", "engine-1", { header: "Release", expiresAt: Date.now() + 90_000 })],
+        );
+        expect(pendingItems()).toHaveLength(2);
+        const [item] = questionItems();
+        const text = textOf(item);
+        expect(text).toContain(locale === "zh" ? "等你回答" : "Question");
+        expect(text).toContain("Fix the build");
+        expect(text).toContain("Release");
+        expect(text).toContain("Which branch for q?");
+        expect(text).toContain(locale === "zh" ? "后过期" : "Expires in");
+        expect(text).toContain(locale === "zh" ? "原提问卡上回答" : "on its card");
+        expect(textOf(section(0))).toContain(locale === "zh" ? "等你处理" : "Waiting for you");
+        const heading = nodes(section(0)).find((node) => node.tagName === "H2");
+        expect(textOf(heading)).toContain("2");
+        for (const label of locale === "zh"
+          ? ["仅本次批准", "拒绝", "始终批准"]
+          : ["Approve once", "Deny", "Always approve"])
+          expect(button(item, label)).toBeUndefined();
+        expect(decisions).toEqual([]);
+      },
+    );
+
+    test("a question's session opens through the window's session navigation", async () => {
+      const opened: unknown[] = [];
+      const listener = (event: Event) => opened.push((event as CustomEvent).detail);
+      window.addEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+      try {
+        await show([], [question("q", "engine-1")]);
+        await click(button(questionItems()[0], "打开会话"));
+      } finally {
+        window.removeEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+      }
+      expect(opened).toEqual([{ sessionId: "engine-1" }]);
+      expect(decisions).toEqual([]);
+    });
+
+    test("only questions alone are still not the empty state, and none is a decision", async () => {
+      await show([], [question("q", "engine-1")]);
+      expect(textOf(section(0))).not.toContain("没有等你处理的请求");
+      expect(questionItems()).toHaveLength(1);
+      expect(
+        nodes(section(0)).some((node) => node.tagName === "BUTTON" && textOf(node) === "拒绝"),
+      ).toBe(false);
+    });
+
+    test("the same id in two sessions is two questions, each under its own session", async () => {
+      await show([], [question("same", "engine-1"), question("same", "engine-archived")]);
+      const items = questionItems();
+      expect(items).toHaveLength(2);
+      expect(textOf(items[0])).toContain("Fix the build");
+      expect(textOf(items[1])).toContain("Old work");
+    });
+
+    test("a question that expires while shown leaves the page, and the count with it", async () => {
+      await show(
+        [envelope("tool")],
+        [question("soon", "engine-1", { expiresAt: Date.now() + 40 })],
+      );
+      expect(questionItems()).toHaveLength(1);
+      await wait(80);
+      expect(questionItems()).toHaveLength(0);
+      const heading = nodes(section(0)).find((node) => node.tagName === "H2");
+      expect(textOf(heading)).toContain("1");
+      expect(textOf(heading)).not.toContain("2");
+    });
+
+    test("search narrows questions by what is asked and by session", async () => {
+      await show([envelope("tool")], [question("a", "engine-1"), question("b", "engine-archived")]);
+      const search = nodes(container).find((node) => node.tagName === "INPUT");
+      await act(async () => {
+        props(search).onChange({ target: { value: "Old work" } });
+        await flushMicrotasks();
+      });
+      await wait();
+      expect(questionItems().map((node) => textOf(node))).toEqual([
+        expect.stringContaining("Which branch for b?"),
+      ]);
+      expect(pendingItems()).toHaveLength(1);
+    });
+  });
+
+  describe("browser handoffs waiting for the person", () => {
+    const handoff = (
+      sessionId: string,
+      reason: PendingBrowserTakeover["reason"] = "login",
+    ): PendingBrowserTakeover => ({
+      sessionId,
+      id: "11111111-1111-4111-8111-111111111111",
+      reason,
+    });
+    const handoffItems = () =>
+      pendingItems().filter((node) => props(node)["data-pending-request"] === "browser-takeover");
+
+    test.each(["zh", "en"] as const)(
+      "in %s a handoff names its kind, session and reason, points to its card, and decides nothing",
+      async (locale) => {
+        language = locale;
+        await render([envelope("tool")], undefined, undefined, [], [handoff("engine-1")]);
+        const [item] = handoffItems();
+        const text = textOf(item);
+        expect(text).toContain(locale === "zh" ? "浏览器接管" : "Browser handoff");
+        expect(text).toContain("Fix the build");
+        expect(text).toContain(locale === "zh" ? "需要你在浏览器里登录" : "Sign-in needed");
+        expect(text).toContain(
+          locale === "zh" ? "在这里查看不会交还或取消" : "Viewing it here does neither",
+        );
+        const heading = nodes(section(0)).find((node) => node.tagName === "H2");
+        expect(textOf(heading)).toContain("2");
+        const labels = nodes(item)
+          .filter((node) => node.tagName === "BUTTON")
+          .map((node) => textOf(node));
+        expect(labels).toEqual([locale === "zh" ? "打开会话" : "Open session"]);
+        expect(decisions).toEqual([]);
+      },
+    );
+
+    test("opening its session goes back to the card; it does not return or cancel", async () => {
+      const opened: unknown[] = [];
+      const listener = (event: Event) => opened.push((event as CustomEvent).detail);
+      window.addEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+      const calls: unknown[] = [];
+      (window as any).codeshell.browserTakeover = (...args: unknown[]) => calls.push(args);
+      try {
+        await render([], undefined, undefined, [], [handoff("engine-1", "verification")]);
+        await click(button(handoffItems()[0], "打开会话"));
+      } finally {
+        window.removeEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+      }
+      expect(opened).toEqual([{ sessionId: "engine-1" }]);
+      expect(calls).toEqual([]);
+      expect(decisions).toEqual([]);
+    });
+
+    test("the same handoff id in two sessions is two rows; only handoffs is not the empty state", async () => {
+      await render([], undefined, undefined, [], [handoff("engine-1"), handoff("engine-archived")]);
+      expect(handoffItems()).toHaveLength(2);
+      expect(textOf(section(0))).not.toContain("没有等你处理的请求");
+      await render([], undefined, undefined, [], []);
+      expect(handoffItems()).toHaveLength(0);
+      expect(textOf(section(0))).toContain("没有等你处理的请求");
+    });
+
+    test("search finds a handoff by its reason and its session", async () => {
+      await render(
+        [envelope("tool")],
+        undefined,
+        undefined,
+        [],
+        [handoff("engine-1", "verification"), handoff("engine-archived", "login")],
+      );
+      const search = nodes(container).find((node) => node.tagName === "INPUT");
+      await act(async () => {
+        props(search).onChange({ target: { value: "验证" } });
+        await flushMicrotasks();
+      });
+      await wait();
+      expect(handoffItems().map((node) => textOf(node))).toEqual([
+        expect.stringContaining("Fix the build"),
+      ]);
+    });
+  });
+
+  describe("Panel confirmations waiting in this window", () => {
+    const confirmation = (
+      patch: Partial<PendingPanelConfirmation> = {},
+    ): PendingPanelConfirmation => ({
+      id: "33333333-3333-4333-8333-333333333333",
+      kind: "saved-login",
+      appTitle: "Mimi Download",
+      sessionId: "engine-1",
+      presented: false,
+      ...patch,
+    });
+    const panelItems = () =>
+      pendingItems().filter((node) => props(node)["data-pending-request"] === "panel-confirmation");
+
+    test.each(["zh", "en"] as const)(
+      "in %s a waiting confirmation names the Panel and its request and only opens its own dialog",
+      async (locale) => {
+        language = locale;
+        const revealed: string[] = [];
+        await render([envelope("tool")], undefined, undefined, [], [], {
+          rows: [confirmation()],
+          reveal: (id) => revealed.push(id),
+        });
+        const [item] = panelItems();
+        const text = textOf(item);
+        expect(text).toContain(locale === "zh" ? "面板授权" : "Panel authorization");
+        expect(text).toContain(
+          locale === "zh"
+            ? "面板「Mimi Download」请求使用已保存的登录"
+            : "“Mimi Download” asks to use a saved login",
+        );
+        expect(text).toContain(locale === "zh" ? "这里不能批准" : "can't be approved here");
+        expect(text).toContain("Fix the build");
+        const heading = nodes(section(0)).find((node) => node.tagName === "H2");
+        expect(textOf(heading)).toContain("2");
+        const labels = nodes(item)
+          .filter((node) => node.tagName === "BUTTON")
+          .map((node) => textOf(node));
+        const open = locale === "zh" ? "打开确认框" : "Open the confirmation";
+        expect(labels).toEqual([locale === "zh" ? "打开会话" : "Open session", open]);
+        await click(button(item, open));
+        expect(revealed).toEqual(["33333333-3333-4333-8333-333333333333"]);
+        expect(decisions).toEqual([]);
+      },
+    );
+
+    test("an open dialog is said to be open, with nothing to press here", async () => {
+      await render([], undefined, undefined, [], [], {
+        rows: [confirmation({ presented: true, kind: "open-link", sessionId: undefined })],
+        reveal: () => {},
+      });
+      const [item] = panelItems();
+      expect(textOf(item)).toContain("确认框已在此窗口打开");
+      expect(textOf(item)).toContain("请求在系统浏览器中打开链接");
+      expect(nodes(item).filter((node) => node.tagName === "BUTTON")).toEqual([]);
+    });
+
+    test("a settled confirmation leaves the page and the count", async () => {
+      await render([], undefined, undefined, [], [], { rows: [confirmation()] });
+      expect(panelItems()).toHaveLength(1);
+      await render([], undefined, undefined, [], [], { rows: [] });
+      expect(panelItems()).toHaveLength(0);
+      expect(textOf(section(0))).toContain("没有等你处理的请求");
+    });
+  });
+
+  test("decision buttons are reached from the keyboard in queue order", async () => {
+    await render([envelope("a"), envelope("b")]);
+    const buttons = nodes(section(0)).filter(
+      (node) => node.tagName === "BUTTON" && textOf(node) === "仅本次批准",
+    );
+    expect(buttons).toHaveLength(2);
+    for (const node of buttons) expect(props(node).disabled).toBeFalsy();
+    expect(pendingItems().map((item) => textOf(item).includes("command-a"))).toEqual([true, false]);
   });
 });

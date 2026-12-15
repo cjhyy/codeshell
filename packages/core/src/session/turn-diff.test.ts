@@ -1,3 +1,4 @@
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
@@ -394,4 +395,12 @@ describe("TurnDiffTracker", () => {
     expect(result.files).toEqual([]);
     expect(result.omissions[0].reason).toBe("not a regular file");
   });
+});
+
+it("still rejects growth at open well below the per-file limit", () => {
+  const { path, tracker } = fixture();
+  writeFileSync(path, "original");
+  growAtOpen(path, () => tracker.begin("one", [path]), "extra");
+  writeFileSync(path, "changed");
+  expect(tracker.end("one", true)!.omissions[0].reason).toBe("file changed while capturing");
 });

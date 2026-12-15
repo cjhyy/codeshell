@@ -39,7 +39,7 @@ export interface SubagentCommandDeps {
     assertLineage: () => void,
   ): Promise<ControlResult>;
   /** Throws unless this device may read the top-level Session. */
-  authorizeSession(sessionId: string): Promise<unknown>;
+  authorizeSession(sessionId: string): Promise<{ assertCurrent(): void } | void>;
   /** A Session's parent id; undefined for a top-level Session, null when unknown. */
   parentOf(sessionId: string): string | undefined | null;
   listChildren(
@@ -89,8 +89,11 @@ export async function handleSubagentCommand(
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   if (event.type === "session.subagents") {
     try {
-      await deps.authorizeSession(rootOf(deps, event.sessionId));
+      const root = rootOf(deps, event.sessionId);
+      const grant = await deps.authorizeSession(root);
       const page = await deps.listChildren(event.sessionId, event.cursor, MAX_SUBAGENT_PAGE);
+      grant?.assertCurrent();
+      if (rootOf(deps, event.sessionId) !== root) throw new Error("Session changed");
       reply({
         type: "session.subagents.ok",
         requestId: event.requestId,
@@ -117,12 +120,16 @@ export async function handleSubagentCommand(
   try {
     assertDesktopSessionId(sessionId);
     const root = rootOf(deps, parentSessionId);
-    const assertLineage = () => {
+    const checkParent = () => {
       if (deps.parentOf(sessionId) !== parentSessionId || rootOf(deps, parentSessionId) !== root)
         throw new Error("not a subagent of this Session");
     };
-    assertLineage();
-    await deps.authorizeSession(root);
+    checkParent();
+    const grant = await deps.authorizeSession(root);
+    const assertLineage = () => {
+      grant?.assertCurrent();
+      checkParent();
+    };
     assertLineage();
     if (event.type === "session.subagentControl") {
       const action =

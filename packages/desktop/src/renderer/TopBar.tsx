@@ -5,7 +5,11 @@ import { StatusDot } from "./ui/StatusDot";
 import { IconButton } from "./ui/IconButton";
 import { CirclePause, Forward, PanelLeft, PanelRight, SquareTerminal, Target } from "lucide-react";
 import { StatusPopover } from "./topbar/StatusPopover";
-import { WorkspaceIndicator } from "./topbar/WorkspaceIndicator";
+import {
+  WorkspaceAuthorityNotice,
+  WorkspaceIndicator,
+  type WorkspaceAuthorityNoticeProps,
+} from "./topbar/WorkspaceIndicator";
 import {
   SessionDigitalHumanControl,
   type SessionDigitalHumanProfile,
@@ -23,6 +27,7 @@ import { useWindowTitleBar } from "./app/useWindowTitleBar";
 interface Props {
   projectName: string | null;
   projectPath?: string | null;
+  workspaceAuthority?: WorkspaceAuthorityNoticeProps;
   sessionId?: string | null;
   sessionTitle: string | null;
   workspaceProfile?: string | null;
@@ -88,6 +93,7 @@ interface Props {
 function TopBarImpl({
   projectName,
   projectPath,
+  workspaceAuthority,
   sessionId,
   sessionTitle,
   workspaceProfile,
@@ -122,6 +128,7 @@ function TopBarImpl({
 }: Props) {
   const { t } = useT();
   const headerRef = useRef<HTMLElement | null>(null);
+  const workspaceNotice = workspaceAuthority?.rootStatus === "ok" ? undefined : workspaceAuthority;
   useWindowTitleBar(headerRef);
   return (
     // macOS and Windows share the app's header with native window controls,
@@ -188,7 +195,8 @@ function TopBarImpl({
                 {projectName}
               </span>
             )}
-            {projectName && sessionId && projectPath && (
+            {sessionId && workspaceNotice && <WorkspaceAuthorityNotice {...workspaceNotice} />}
+            {projectName && sessionId && projectPath && !workspaceNotice && (
               <span
                 className="shrink-0"
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
@@ -462,6 +470,7 @@ function topBarPropsEqual(a: Props, b: Props): boolean {
   return (
     a.projectName === b.projectName &&
     a.projectPath === b.projectPath &&
+    a.workspaceAuthority === b.workspaceAuthority &&
     a.sessionId === b.sessionId &&
     a.sessionTitle === b.sessionTitle &&
     a.workspaceProfile === b.workspaceProfile &&

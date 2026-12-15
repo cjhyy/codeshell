@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -48,8 +48,17 @@ const register = runInNewContext(`${compiled}\nregisterProjectPanelIpc`, {
   writeSettings: async () => {},
 });
 
+// TMPDIR can itself be inside a linked worktree. Fence every project before
+// the real Panel manager can resolve its settings into the enclosing checkout.
+function createPanelProject(prefix: string, parent = tmpdir()) {
+  const cwd = realpathSync(mkdtempSync(join(parent, prefix)));
+  mkdirSync(join(cwd, ".git"));
+  expect(resolvePanelAppBindingProjectPath(cwd)).toBe(cwd);
+  return cwd;
+}
+
 test("the force-update IPC never closes Panel work for an invalid review", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "panel-force-ipc-"));
+  const cwd = createPanelProject("panel-force-ipc-");
   const handlers = new Map<string, (...args: any[]) => any>();
   const sideEffects: string[] = [];
   const sender = Object.assign(new EventEmitter(), { id: 77001, isDestroyed: () => false });
@@ -87,11 +96,12 @@ test("the force-update IPC never closes Panel work for an invalid review", async
 });
 
 test("uninstall IPC drains package custody before removing bytes", async () => {
+  const cwd = createPanelProject("panel-uninstall-ipc-");
   const handlers = new Map<string, (...args: any[]) => any>();
   uninstallEffects.length = 0;
   const release = uninstallGate.enter({
     appId: "fixture",
-    projectPath: tmpdir(),
+    projectPath: cwd,
     holder: { kind: "service" },
   });
   register({
@@ -116,16 +126,18 @@ test("uninstall IPC drains package custody before removing bytes", async () => {
     expect(uninstallEffects).toEqual(["drain", "uninstall"]);
   } finally {
     release();
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 
 test("I9 uninstall IPC preserves service stop-unconfirmed blockers without deleting package bytes", async () => {
+  const cwd = createPanelProject("panel-blocked-uninstall-ipc-");
   const handlers = new Map<string, (...args: any[]) => any>();
   const label = "feed: stop-unconfirmed; original process group 4242; exit unconfirmed";
   uninstallEffects.length = 0;
   const release = uninstallGate.enter({
     appId: "fixture",
-    projectPath: tmpdir(),
+    projectPath: cwd,
     holder: { kind: "service", label },
   });
   register({
@@ -155,16 +167,27 @@ test("I9 uninstall IPC preserves service stop-unconfirmed blockers without delet
     expect(uninstallGate.blockers(() => true)).toHaveLength(1);
   } finally {
     release();
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 
 test("batch bindings IPC answers each project in order and isolates an unreadable one", async () => {
-  const root = mkdtempSync(join(tmpdir(), "panel-bindings-batch-ipc-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "panel-bindings-batch-ipc-")));
+  const worktree = join(root, "linked");
+  const gitDir = join(root, ".git", "worktrees", "linked");
+  mkdirSync(gitDir, { recursive: true });
+  mkdirSync(worktree);
+  writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir}\n`);
+  expect(resolvePanelAppBindingProjectPath(worktree)).toBe(root);
+  const projects = ["a-", "b-"].map((prefix) => createPanelProject(prefix, worktree));
+  expect(projects[0]).not.toBe(projects[1]);
+  const outerSettings = join(root, ".code-shell", "settings.json");
+  const sentinel = '{"panelAppBindings":["outer-only"]}\n';
+  mkdirSync(join(root, ".code-shell"));
+  writeFileSync(outerSettings, sentinel);
   const previousHome = process.env.HOME;
   process.env.HOME = join(root, "home");
   const pkg = join(root, "package");
-  const projects = ["a", "b"].map((name) => join(root, name));
-  for (const project of projects) mkdirSync(project);
   mkdirSync(join(pkg, ".codeshell-panel"), { recursive: true });
   mkdirSync(join(pkg, "app"));
   writeFileSync(join(pkg, "app/index.html"), "fixture");
@@ -217,6 +240,7 @@ test("batch bindings IPC answers each project in order and isolates an unreadabl
     ]);
     expect(batch[0][0]).toMatchObject({ appId: "fixture", bound: true });
     expect(batch[2][0]).toMatchObject({ appId: "fixture", bound: false });
+    expect(readFileSync(outerSettings, "utf8")).toBe(sentinel);
     await expect(
       handlers.get("panel-apps:bindingsForProjects")!(
         {},
@@ -232,11 +256,10 @@ test("batch bindings IPC answers each project in order and isolates an unreadabl
 
 test("I9 actual reviewed project unbind IPC returns service blockers and leaves the binding intact", async () => {
   const root = mkdtempSync(join(tmpdir(), "panel-unbind-ipc-"));
+  const cwd = createPanelProject("project-", root);
   const previousHome = process.env.HOME;
   process.env.HOME = join(root, "home");
-  const cwd = join(root, "project"),
-    pkg = join(root, "package");
-  mkdirSync(cwd);
+  const pkg = join(root, "package");
   mkdirSync(join(pkg, ".codeshell-panel"), { recursive: true });
   mkdirSync(join(pkg, "app"));
   writeFileSync(join(pkg, "app/index.html"), "fixture");
@@ -338,11 +361,10 @@ test("I9 actual reviewed project unbind IPC returns service blockers and leaves 
 
 test("reviewed restore IPC drains services, retains unconfirmed blockers, and retries the same review after exit", async () => {
   const root = mkdtempSync(join(tmpdir(), "panel-restore-ipc-"));
+  const cwd = createPanelProject("project-", root);
   const previousHome = process.env.HOME;
   process.env.HOME = join(root, "home");
-  const cwd = join(root, "project"),
-    pkg = join(root, "package");
-  mkdirSync(cwd);
+  const pkg = join(root, "package");
   mkdirSync(join(pkg, ".codeshell-panel"), { recursive: true });
   mkdirSync(join(pkg, "app"));
   const writePackage = (version: string) => {

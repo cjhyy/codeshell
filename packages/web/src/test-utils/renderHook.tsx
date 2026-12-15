@@ -411,6 +411,22 @@ class MiniDocument extends MiniEventTarget {
 }
 
 let installed = false;
+type GlobalDescriptors = Map<string, PropertyDescriptor | undefined>;
+/** The globals as they were before the first install; `undefined` means absent. */
+let preMiniDomGlobals: GlobalDescriptors | null = null;
+
+function captureGlobals(keys: Iterable<string>): GlobalDescriptors {
+  const captured: GlobalDescriptors = new Map();
+  for (const key of keys) captured.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  return captured;
+}
+
+function restoreGlobals(descriptors: GlobalDescriptors): void {
+  for (const [key, descriptor] of descriptors) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete (globalThis as Record<string, unknown>)[key];
+  }
+}
 
 export function ensureMiniDom(): void {
   if (installed && typeof window !== "undefined" && typeof document !== "undefined") return;
@@ -468,7 +484,7 @@ export function ensureMiniDom(): void {
   win.MutationObserver = MiniMutationObserver;
   win.NodeFilter = nodeFilterConstants;
 
-  Object.assign(globalThis, {
+  const globals = {
     IS_REACT_ACT_ENVIRONMENT: true,
     window: win,
     document: doc,
@@ -485,8 +501,31 @@ export function ensureMiniDom(): void {
     ResizeObserver: MiniResizeObserver,
     MutationObserver: MiniMutationObserver,
     NodeFilter: nodeFilterConstants,
-  });
+  };
+  preMiniDomGlobals ??= captureGlobals(Object.keys(globals));
+  Object.assign(globalThis, globals);
   installed = true;
+}
+
+/**
+ * Run code that must see the environment as it was before the mini DOM was
+ * installed (for example a main-process Engine whose SDK refuses to run when
+ * `window.document` exists). Every global the mini DOM sets, including
+ * `Event` and keys that did not exist before, gets its original descriptor
+ * back for the duration; afterwards the exact descriptors present on entry
+ * are restored, even if `run` throws. The same mini window and document come
+ * back, so roots rendered earlier keep working. A no-op wrapper when the mini
+ * DOM was never installed in this process.
+ */
+export async function withoutMiniDom<T>(run: () => T | Promise<T>): Promise<T> {
+  if (!preMiniDomGlobals) return await run();
+  const onEntry = captureGlobals(preMiniDomGlobals.keys());
+  restoreGlobals(preMiniDomGlobals);
+  try {
+    return await run();
+  } finally {
+    restoreGlobals(onEntry);
+  }
 }
 
 /** Let React commit an asynchronously imported page before inspecting its content or effects. */

@@ -10,6 +10,7 @@ import type {
   MobileClientEvent,
   MobileServerEvent,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { createExternalGoalRpcHandler } from "../external-runtime-goal-rpc.js";
 import { goalReplyKey } from "../../shared/goal-questions.js";
 import {
   goalReplyQuestionDigest,
@@ -90,7 +91,18 @@ export interface MobileExternalRuntimeCommandsDeps {
   ownerRevision?: (sessionId: string) => unknown;
   control: () =>
     | (Pick<ExternalRuntimeControl, "epoch" | "isEnabled" | "send" | "interrupt"> &
-        Partial<Pick<ExternalRuntimeControl, "stop" | "answerRunningGoal">>)
+        Partial<
+          Pick<
+            ExternalRuntimeControl,
+            | "stop"
+            | "answerRunningGoal"
+            | "canResumeGoal"
+            | "getGoal"
+            | "updateGoal"
+            | "deleteGoal"
+            | "extendGoal"
+          >
+        >)
     | null;
   mirror: Pick<ExternalRuntimeMirror, "runtimeEpoch" | "getCwd" | "captureActiveRun"> &
     Partial<Pick<ExternalRuntimeMirror, "isSessionRunning">>;
@@ -549,6 +561,57 @@ export class MobileExternalRuntimeCommands {
     return { selection, control, runtime, owner, ownerRevision, authority: current };
   }
 
+  async goalOwner(viewer: string | undefined, device: string | undefined, sessionId: string) {
+    const captured = await this.authorize(viewer, device, sessionId);
+    const { control, owner, authority, runtime, selection } = captured;
+    const assertCurrent = () => {
+      this.assertSelection(viewer!, device!, selection);
+      authority.assertCurrent();
+      if (
+        !selection.external ||
+        !control.isEnabled() ||
+        !this.deps.isGoalConsentTrusted?.(authority.mainRoot ?? authority.cwd) ||
+        this.deps.control()?.epoch !== control.epoch ||
+        this.deps.owner(sessionId) !== owner ||
+        this.deps.mirror.runtimeEpoch(sessionId) !== runtime
+      )
+        throw Error("External Goal authority changed");
+    };
+    assertCurrent();
+    if (
+      !control.getGoal ||
+      !control.updateGoal ||
+      !control.deleteGoal ||
+      !control.extendGoal ||
+      !(await control.canResumeGoal?.(sessionId, owner))
+    )
+      throw Error("External Goal tools unavailable");
+    assertCurrent();
+    return { control, owner, runtime, assertCurrent };
+  }
+
+  async goalControl(
+    viewer: string | undefined,
+    device: string | undefined,
+    sessionId: string,
+    method: string,
+    params: Record<string, unknown>,
+  ) {
+    if (method === "agent/goalClear") throw Error("请先刷新目标版本。");
+    const { control, owner, assertCurrent } = await this.goalOwner(viewer, device, sessionId);
+    const { getGoal, updateGoal, deleteGoal, extendGoal } = control;
+    if (!getGoal || !updateGoal || !deleteGoal || !extendGoal) throw Error("目标操作不可用。");
+    const run = createExternalGoalRpcHandler({
+      isExternalSession: (id) => id === sessionId,
+      authorize: assertCurrent,
+      prepareResume: async () => assertCurrent(),
+      service: () => ({ getGoal, updateGoal, deleteGoal, extendGoal }),
+    });
+    const reply = await run({ method, params }, owner, assertCurrent);
+    if (!reply || reply.error) throw Error("目标已变化，请重新查看。");
+    return { ok: true as const, result: reply.result };
+  }
+
   async prepare(
     viewer: string | undefined,
     device: string | undefined,
@@ -556,6 +619,7 @@ export class MobileExternalRuntimeCommands {
     options?: {
       modelKey?: string;
       permissionMode?: MobileRuntimeStart["permissionMode"];
+      checkGoal?: () => Promise<void>;
       /**
        * The submission's own authority: a phone Stop fence (run admission) and,
        * for a Host-queued turn, its queue admission. Asserted before a runtime
@@ -566,7 +630,9 @@ export class MobileExternalRuntimeCommands {
     },
   ) {
     options?.assertSubmissionCurrent?.();
-    if (this.deps.startRuntime) await this.ensureRuntime(viewer, device, sessionId, options);
+    // Goal inputs target an existing, proven owner. Never restart or replace its runtime.
+    if (this.deps.startRuntime && !options?.checkGoal)
+      await this.ensureRuntime(viewer, device, sessionId, options);
     const captured = await this.authorize(viewer, device, sessionId);
     const submit: NonNullable<DispatchMobileChatTurnInput["submit"]> = async (request) => {
       // Server staging supplies trusted metadata, never client-specified absolute paths.
@@ -620,6 +686,14 @@ export class MobileExternalRuntimeCommands {
           sessionId,
           {
             text,
+            ...(options?.checkGoal &&
+              typeof request.params.goal === "string" && {
+                goal: request.params.goal,
+                mobileGoalBase: request.params.mobileGoalBase as
+                  | { goalId: string; revision: number }
+                  | null
+                  | undefined,
+              }),
             ...(typeof request.params.modelTraceSource === "string" &&
             /^panel:[a-z][a-z0-9-]{0,63}$/.test(request.params.modelTraceSource)
               ? { modelTraceSource: request.params.modelTraceSource }
@@ -638,9 +712,12 @@ export class MobileExternalRuntimeCommands {
                 : {}),
           },
           captured.owner,
-          undefined,
+          options?.checkGoal
+            ? (request.params.goalContinuation as { goalId: string; revision: number } | undefined)
+            : undefined,
           {
             beforeInput: async () => {
+              await options?.checkGoal?.();
               const current = await this.authorize(viewer, device, sessionId);
               if (
                 expired ||

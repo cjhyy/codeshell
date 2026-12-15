@@ -200,6 +200,70 @@ describe("subagent conversation dock requests", () => {
     expect(hook.result.current.reviewDrafts).toEqual({});
   });
 
+  test("review evidence stays in the originating bucket and never carries over to legacy patches", async () => {
+    hook = await renderHook(useHarness);
+    const capture = {
+      cwd: "/tree",
+      complete: true,
+      capturedAt: 10,
+      captureSource: {
+        kind: "git",
+        scope: "turn-files",
+        worktree: "/tree",
+        repository: "/main",
+        branch: "topic",
+        commit: "1".repeat(40),
+      },
+    } as const;
+    const open = async (extra: object) =>
+      act(async () => {
+        window.dispatchEvent(
+          new CustomEvent("codeshell:review-files", {
+            detail: { diff: "original", files: ["/tree/a.ts"], ...extra },
+          }),
+        );
+      });
+    await open({ capture });
+    expect(hook.result.current.activePanelState.reviewCapture).toEqual(capture);
+    await act(async () => hook!.result.current.selectSession("parent-b"));
+    expect(hook.result.current.activePanelState.reviewCapture).toBeUndefined();
+    await act(async () => hook!.result.current.selectSession("parent-a"));
+    await open({});
+    expect(hook.result.current.activePanelState.reviewCapture).toBeUndefined();
+    expect(hook.result.current.activePanelState.reviewDiff).toBe("original");
+  });
+
+  for (const [cwd, cardPath] of [
+    ["C:\\work\\topic", "C:/work/topic/same.txt"],
+    ["\\\\server\\share\\topic", "//server/share/topic/same.txt"],
+  ] as const) {
+    test(`the dock accepts the card's slash-separated path for ${cwd} only`, async () => {
+      hook = await renderHook(useHarness);
+      const captureSource = {
+        kind: "git",
+        scope: "turn-files",
+        worktree: cwd,
+        repository: cwd,
+        branch: null,
+        commit: "1".repeat(40),
+      };
+      const open = async (path: string) => {
+        await act(async () => {
+          window.dispatchEvent(
+            new CustomEvent("codeshell:review-files", {
+              detail: { diff: "original", files: [path], capture: { cwd, captureSource } },
+            }),
+          );
+        });
+        return hook!.result.current.activePanelState.reviewCapture?.captureSource;
+      };
+      expect(await open(cardPath)).toEqual(captureSource);
+      for (const other of ["topic-other", "topic/../other", "topic\\..\\other"]) {
+        expect(await open(cardPath.replace("topic", other))).toMatchObject({ kind: "unavailable" });
+      }
+    });
+  }
+
   test("preserves an explicitly empty review snapshot while opening its turn", async () => {
     hook = await renderHook(useHarness);
     await act(async () => {

@@ -14,6 +14,7 @@ import type {
   ExternalRuntimeStartRequest,
 } from "./external-runtime-service.js";
 import { assertDesktopSessionId } from "./session-validation.js";
+import type { ExternalRuntimeToolPreset } from "./external-runtime-tool-presets.js";
 import {
   parseExternalRuntimeProfileChoice,
   persistedProfileChoice,
@@ -58,11 +59,36 @@ function priorSubmissionResult(prior: PriorSubmission): SubmissionResult {
   return { ok: false, message: prior.text ?? "原外部执行未完成。", ...receipt };
 }
 
+/** A scheduled task's turn; see `runAutomation`. */
+export interface AutomationSubmission {
+  sessionId: string;
+  text: string;
+  clientMessageId: string;
+  modelKey: string;
+  signal?: AbortSignal;
+  /** Start this new Session; omitted = continue an existing one. */
+  newSession?: { cwd: string; profileName?: string };
+  /** Called once the runtime durably accepted the turn. */
+  onAccepted?: () => void;
+}
+
+/** Main-only options; never read from a caller's params. */
+interface SubmissionOptions {
+  /** Start-level restriction the runtime must be (re)started with for this turn. */
+  toolProfile?: ExternalRuntimeToolPreset;
+  /** Settle with the turn's own result instead of at durable acceptance. */
+  waitForCompletion?: boolean;
+  /** Interrupts the admitted turn. */
+  signal?: AbortSignal;
+  onAccepted?: () => void;
+  traceSource?: string;
+}
+
 /** Main-originated IM/delegation submissions keep their selected provider. */
 export function createExternalRuntimeHostSubmission(deps: {
   control(): Pick<
     ExternalRuntimeControl,
-    "epoch" | "prepareSubmission" | "lookupSubmission" | "send" | "stop"
+    "epoch" | "prepareSubmission" | "lookupSubmission" | "send" | "stop" | "interrupt"
   > | null;
   mirror: Pick<ExternalRuntimeMirror, "hasSession" | "isSessionRunning">;
   ownerWindow(sessionId: string): BrowserWindow | undefined;
@@ -78,7 +104,10 @@ export function createExternalRuntimeHostSubmission(deps: {
     deps.resolveStartWorkspace ??
     ((sessionId, requestedCwd) =>
       resolveExternalRuntimeStartWorkspace(sessionId, requestedCwd, { sessions }));
-  async function run(params: Record<string, unknown>): Promise<SubmissionResult> {
+  async function run(
+    params: Record<string, unknown>,
+    options: SubmissionOptions = {},
+  ): Promise<SubmissionResult> {
     try {
       const sessionId = params.sessionId;
       assertDesktopSessionId(sessionId);
@@ -156,6 +185,7 @@ export function createExternalRuntimeHostSubmission(deps: {
           : {}),
         ...(typeof params.planMode === "boolean" ? { planMode: params.planMode } : {}),
         ...profileRequest,
+        ...(options.toolProfile ? { toolProfile: options.toolProfile } : {}),
         ...(ownerWindow ? { ownerWebContentsId: ownerWindow.webContents.id } : {}),
       };
       const text = typeof params.task === "string" ? params.task : "";
@@ -176,7 +206,7 @@ export function createExternalRuntimeHostSubmission(deps: {
         ...(attachments.length ? { attachments } : {}),
         ...(params.goal ? { goal: params.goal as string | GoalConfig } : {}),
         ...(params.disableGoal === true ? { disableGoal: true } : {}),
-        modelTraceSource: "im-work-external",
+        modelTraceSource: options.traceSource ?? "im-work-external",
       };
       const expectedGoal = params.goalContinuation as
         | { goalId: string; revision: number }
@@ -211,12 +241,18 @@ export function createExternalRuntimeHostSubmission(deps: {
             code: EXTERNAL_RUNTIME_TARGET_CHANGED,
           });
       };
+      options.signal?.throwIfAborted();
       return await new Promise((resolve) => {
         let settled = false;
         let submitting = false;
+        const interrupt = () => {
+          void control.interrupt(sessionId).catch(() => {});
+        };
+        options.signal?.addEventListener("abort", interrupt, { once: true });
         const finish = (result: SubmissionResult) => {
           if (!settled) {
             settled = true;
+            options.signal?.removeEventListener("abort", interrupt);
             resolve(result);
           }
         };
@@ -234,7 +270,11 @@ export function createExternalRuntimeHostSubmission(deps: {
                 assertPrepared();
                 submitting = true;
               },
-              accepted: (receipt) => finish({ ok: true, ...(receipt ? { receipt } : {}) }),
+              accepted: (receipt) => {
+                options.onAccepted?.();
+                if (!options.waitForCompletion)
+                  finish({ ok: true, ...(receipt ? { receipt } : {}) });
+              },
             },
           )
           .then(
@@ -252,7 +292,42 @@ export function createExternalRuntimeHostSubmission(deps: {
     }
   }
   return {
-    run,
+    run: (params: Record<string, unknown>) => run(params),
+    /**
+     * One unattended read-only scheduled turn: the formal start entry with the
+     * read-only preset, plan sandbox and no approval prompts; settles with the
+     * turn's own result. Continues an existing Session, or starts the named new
+     * one in an authorized project. Dedup by the caller's per-trigger
+     * clientMessageId (and, for a new Session, a per-trigger session id).
+     */
+    runAutomation(input: AutomationSubmission) {
+      return run(
+        {
+          sessionId: input.sessionId,
+          task: input.text,
+          displayText: input.text,
+          clientMessageId: input.clientMessageId,
+          model: input.modelKey,
+          ...(input.newSession
+            ? {
+                cwd: input.newSession.cwd,
+                ...(input.newSession.profileName
+                  ? { profileChoice: { kind: "profile", name: input.newSession.profileName } }
+                  : {}),
+              }
+            : { requireExisting: true }),
+          planMode: true,
+          permissionMode: "dontAsk",
+        },
+        {
+          toolProfile: { preset: "automation-read-only" },
+          waitForCompletion: true,
+          ...(input.signal ? { signal: input.signal } : {}),
+          ...(input.onAccepted ? { onAccepted: input.onAccepted } : {}),
+          traceSource: "automation-external",
+        },
+      );
+    },
     isExternal: (sessionId: string) => {
       const state = sessions.readSessionState(sessionId);
       return state ? isPersistedExternalRuntime(state) : deps.mirror.hasSession(sessionId);
