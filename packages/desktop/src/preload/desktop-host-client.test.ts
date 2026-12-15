@@ -1217,3 +1217,52 @@ test("HO-8: a command whose post throws was not sent", async () => {
     MessagePort.prototype.postMessage = original;
   }
 });
+
+test("HO-8: plugin operations use the port once negotiated and never fall back or resend", async () => {
+  const { client } = clientWithStatus();
+  const sent: string[] = [];
+  const legacy = async () => {
+    sent.push("ipc");
+    return { ok: true };
+  };
+  const plugin = { pluginName: "p", marketplaceName: "m" };
+  await attach(client);
+  // An old Host keeps the original IPC channel.
+  expect(await client.writeWorkbench("marketplace/install", plugin, legacy)).toEqual({ ok: true });
+  const host = await attach(client, {
+    ...capabilities,
+    methods: [...capabilities.methods, "marketplace/install", "marketplace/add"],
+  });
+  const installed = client.writeWorkbench("marketplace/install", plugin, legacy);
+  const request = await nextRequest(host);
+  expect([request.method, request.params]).toEqual(["marketplace/install", plugin]);
+  host.postMessage({ jsonrpc: "2.0", id: request.id, result: { ok: true, error: "queued" } });
+  expect(await installed).toEqual({ ok: true, error: "queued" });
+  const failed = client.writeWorkbench("marketplace/add", { source: "bad" }, legacy);
+  const rejected = await nextRequest(host);
+  host.postMessage({
+    jsonrpc: "2.0",
+    id: rejected.id,
+    error: { code: -32603, message: "Fixture source is invalid" },
+  });
+  await expect(failed).rejects.toThrow("Fixture source is invalid");
+  const revokedWrite = client.writeWorkbench("marketplace/add", { source: "a" }, legacy);
+  const revokedRequest = await nextRequest(host);
+  host.postMessage({
+    jsonrpc: "2.0",
+    id: revokedRequest.id,
+    error: { code: DesktopHostErrors.revoked, message: "revoked" },
+  });
+  await expect(revokedWrite).rejects.toThrow("Plugin operation delivery is unknown");
+  const first = client.writeWorkbench("marketplace/add", { source: "one" }, legacy);
+  await nextRequest(host);
+  // A write still waiting for its port when the port drops was never posted.
+  const second = client.writeWorkbench("marketplace/install", plugin, legacy).catch((e) => e);
+  client.disconnect("reconnecting");
+  await expect(first).rejects.toThrow("Plugin operation delivery is unknown");
+  expect((await second).message).toContain("Plugin operation was not sent");
+  await expect(client.writeWorkbench("marketplace/add", { source: "x" }, legacy)).rejects.toThrow(
+    "Plugin operation was not sent",
+  );
+  expect(sent).toEqual(["ipc"]);
+});

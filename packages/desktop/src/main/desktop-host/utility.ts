@@ -92,6 +92,10 @@ import { businessRead, noBusinessArguments } from "./business-read.js";
 import { externalRuntimeModelRead } from "./external-runtime-model-read.js";
 import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
 import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-edits.js";
+import {
+  pickPluginPackageWriters,
+  workbenchPluginLibrary,
+} from "../../host/composition/workbench-plugin-library.js";
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
@@ -274,9 +278,12 @@ const mimiTasks = new HostedMimiTasks(
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
 );
-const pluginCommandsChanged=(requestId:string)=>parent.postMessage({
-  type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
-});
+const pluginCommandsChanged=(requestId:string)=>{
+  pluginEdits.changed(requestId);
+  parent.postMessage({
+    type:"settings-committed",requestId,effects:{panelApps:false,git:false,pet:false,externalVisibility:false,pluginCommands:true}
+  });
+};
 const startupMemory = new DeferredMemoryRecovery(new URL("./startup-memory-worker.mjs", import.meta.url));
 const dreams = new HostDreamJobs(new URL("./dream-worker.mjs", import.meta.url));
 const skills=hostedSkills(new URL("./skill-worker.mjs",import.meta.url),pluginCommandsChanged);
@@ -370,6 +377,10 @@ const reserveWorkbenchCommit = (context: import("./authority.js").HostRequestCon
   if (!server) throw new Error("Desktop Host unavailable");
   return server.reserveDocumentCommit(context.identity, context, abort);
 };
+const pluginEdits = workbenchPluginLibrary(
+  { ...marketplace.operations, ...pickPluginPackageWriters(skills.methods) },
+  reserveWorkbenchCommit,
+);
 const directSettings = workbenchSettings(
   storage,
   (options) => catalog.list(options),
@@ -841,6 +852,7 @@ parent.on("message", ({ data, ports }) => {
     terminals.close();
     runKeys.close();
     directSettings.close();
+    pluginEdits.close();
     runOperations.close();
     attention.close();
     business.close();
@@ -895,6 +907,7 @@ parent.on("message", ({ data, ports }) => {
         ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
         ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
+        ...pluginEdits.methods,
         ...approvalLogWorkbench(storage, reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
@@ -1017,7 +1030,7 @@ parent.on("message", ({ data, ports }) => {
     return;
   }
 
-  if (runKeys.receive(data) || directSettings.receive(data)) return;
+  if (runKeys.receive(data) || pluginEdits.receive(data) || directSettings.receive(data)) return;
   if (
     isRpcRequest(data) &&
     data.method === "host/readOperationWrappedKey" &&
