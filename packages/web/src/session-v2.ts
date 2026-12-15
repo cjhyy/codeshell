@@ -133,6 +133,9 @@ function errorCode(error: unknown) {
   return error && typeof error === "object" && "code" in error ? error.code : undefined;
 }
 
+/** A local transport loss, distinct from an error returned by the Host. */
+export class SessionHostConnectionError extends Error {}
+
 /** One reader can retain committed progress across replacement connections.
  * The transport must be bound to its authenticated Host before attach. */
 export class SessionV2Reader {
@@ -441,12 +444,13 @@ export class SessionV2Reader {
   }
 
   private current() {
-    if (!this.connection) throw new Error("Session Host is disconnected");
+    if (!this.connection) throw new SessionHostConnectionError("Session Host is disconnected");
     return this.connection;
   }
 
   private assertCurrent(connection: Connection) {
-    if (connection !== this.connection) throw new Error("Session Host connection changed");
+    if (connection !== this.connection)
+      throw new SessionHostConnectionError("Session Host connection changed");
   }
 
   private async exchange<M extends SessionV2Method>(

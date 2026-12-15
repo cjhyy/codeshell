@@ -6,7 +6,7 @@ import {
   type SessionInputKey,
   type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionV2Reader } from "@cjhyy/code-shell-web/session-v2";
+import { SessionHostConnectionError, SessionV2Reader } from "@cjhyy/code-shell-web/session-v2";
 import {
   memorySessionInputAttempts,
   sameSessionInputKey,
@@ -582,11 +582,20 @@ export class DesktopHostClient {
       params.ephemeral !== undefined;
     if (usesLegacyInput && !prior) return legacy();
 
+    // A disconnected reader alone cannot tell whether this input was posted.
+    // Only a fresh lookup or our own preflight can establish non-delivery.
+    const inputError = (error: unknown, delivery: DesktopHostDelivery) =>
+      channel === "native" && error instanceof SessionHostConnectionError
+        ? agentDeliveryError("agent/run", error, delivery)
+        : error;
+
     // A saved input keeps its Host and project. The receipt endpoint checks
     // that scope even when another window owns the live session.
     const key = prior
       ? { ...prior.key, sessionId, operationId: clientMessageId, inputId: clientMessageId }
-      : await this.workInputKey(sessionId, clientMessageId);
+      : await this.workInputKey(sessionId, clientMessageId).catch((error) => {
+          throw inputError(error, "not_sent");
+        });
     if (!key) return legacy();
     const port = this.port;
     if (params.projectId !== undefined && params.projectId !== key.projectId)
@@ -637,7 +646,7 @@ export class DesktopHostClient {
       receipt = await this.sessionV2.getInputReceipt(lookupKey);
     } catch (error) {
       if (ownsClaim) await retire(); // This call has only sent a read.
-      throw error;
+      throw inputError(error, ownsClaim ? "not_sent" : "unknown");
     }
     if (receipt.status !== "missing") return settle(receipt);
     if (claim?.status === "full") throw new Error("Too many Session inputs await confirmation");
@@ -662,7 +671,7 @@ export class DesktopHostClient {
       // Invalid params can also come from downstream of the reservation.
       // Release the claim only if the digest-scoped read proves no reservation.
       if (code === -32602 && recovered?.status === "missing") await retire();
-      throw error;
+      throw inputError(error, "unknown");
     }
     return settle(result.receipt, result.execution);
   }

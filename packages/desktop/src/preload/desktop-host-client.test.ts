@@ -334,6 +334,90 @@ test("a retiring reader cannot remove a newer claim for the same input", async (
   expect(await attempts.get(slot)).toEqual(replacement.attempt);
 });
 
+test("offline native input is unsent and external errors stay unchanged", async () => {
+  const { client } = clientWithStatus();
+  client.disconnect("reconnecting");
+  const send = (channel: "native" | "external") =>
+    client.submitWorkInput(
+      channel,
+      { sessionId: "session", clientMessageId: "input", task: "sample" },
+      () => Promise.reject(new Error("Unexpected legacy submission")),
+    );
+  await expect(send("native")).rejects.toThrow(/^agent\/run was not sent:/);
+  await expect(send("external")).rejects.toThrow(/^Session Host is disconnected$/);
+});
+
+test("ordinary Host errors with connection-like text retain their original meaning", async () => {
+  const { client, send } = upgradeInputClient(memorySessionInputAttempts());
+  const rejection = new Error("Session Host connection changed");
+  client.sessionV2.resolveSession = async () => {
+    throw rejection;
+  };
+  await expect(send("input")).rejects.toBe(rejection);
+});
+
+for (const lostAt of [
+  "session-v2/resolve",
+  "session-v2/sessions/getInputReceipt",
+  "session-v2/sessions/submitInput",
+]) {
+  test(`native input delivery when the port closes during ${lostAt}`, async () => {
+    const attempts = memorySessionInputAttempts();
+    const client = new DesktopHostClient(1_000, undefined, attempts);
+    cleanups.push(() => client.disconnect("unavailable"));
+    const host = await attach(client);
+    const key = {
+      hostId: "fixture",
+      projectId: "project",
+      sessionId: "session",
+      inputId: "input",
+      operationId: "input",
+    };
+    const slot = JSON.stringify([key.sessionId, key.inputId]);
+    const send = () =>
+      client.submitWorkInput(
+        "native",
+        { sessionId: key.sessionId, clientMessageId: key.inputId, task: "sample" },
+        () => Promise.reject(new Error("Unexpected legacy submission")),
+      );
+    const replies: Record<string, unknown> = {
+      initialize: {
+        hostId: key.hostId,
+        sessionVersion: 2,
+        capabilities: { methods: [], maxPageFrames: 64, inputReceipts: true },
+      },
+      "session-v2/resolve": { kind: "v2", projectId: key.projectId },
+      "session-v2/sessions/getInputReceipt": { ...key, status: "missing" },
+    };
+    const posted = lostAt === "session-v2/sessions/submitInput";
+    const unknown = /^agent\/run delivery is unknown/;
+    const first = nextRequest(host);
+    const result = send().catch((error: Error) => error);
+    let request = await first;
+    for (const [method, reply] of Object.entries(replies)) {
+      if (method === lostAt) break;
+      expect(request.method).toBe(method);
+      const next = nextRequest(host);
+      host.postMessage({ jsonrpc: "2.0", id: request.id, result: reply });
+      request = await next;
+    }
+    expect(request.method).toBe(lostAt);
+    client.disconnect("reconnecting");
+    const failure = await result;
+    assert(failure instanceof Error);
+    expect(failure.message).toMatch(posted ? unknown : /^agent\/run was not sent:/);
+    const attempt = await attempts.get(slot);
+    if (posted) {
+      expect(attempt?.key).toEqual(key);
+      // A second attempt with the same ID can only read the outstanding receipt.
+      await expect(send()).rejects.toThrow(unknown);
+      expect(await attempts.get(slot)).toEqual(attempt);
+    } else {
+      expect(attempt).toBeUndefined();
+    }
+  });
+}
+
 test("a local MessagePort post failure releases the input claim before a manual retry", async () => {
   const attempts = memorySessionInputAttempts();
   const client = new DesktopHostClient(500, undefined, attempts);
