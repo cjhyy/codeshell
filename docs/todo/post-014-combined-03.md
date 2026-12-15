@@ -95,3 +95,154 @@ Core 复用 `utils/bounded-file.ts`，新增内部函数 `readHandleTextWithin`�
 验证：core 安装器、插件 MCP 审批、native、automation、bounded-file 及前批增长测试 711 过；Chat 整包 319 过；Desktop `pet/` 2012 过，加上 project-store 共 36 过。core/chat/desktop 类型检查、变更文件 eslint、`git diff --check` 通过；core 与 chat 构建产物已重建。
 
 边界：身份核对与 rename 之间仍存在路径层面的竞态，不是原子的比较并交换；附件写到一半失败留下的孤儿文件由启动时清理处理。Host、Server、其他存储与 D15 未动。
+
+## 续作三：PF-5 Desktop 写入批（2026-12-15）
+
+六个 Desktop 写入点改用 Main 内部的 `packages/desktop/src/main/staged-file.ts`：以 O_EXCL|O_NOFOLLOW 独占创建，记录 dev/ino，rename/link 前核对身份，只清理自己创建的 inode，发布后不再动临时名。0600 权限、同步/异步接口、目录锁、fsync、`beforeCommit` 只调用一次、硬链接独占命名、终端历史代际检查与 rename 之间不插入 await，这些行为都保持不变。
+
+| 提交 | 范围 |
+| --- | --- |
+| `9e41385f88eb63bff5a029cee9181af946d067ba` | settings-service，新增 staged-file 与故障夹具 |
+| `dcd49797336b049590381a89b6f04f9d3ef2ab40` | project-runtime-store、recents-store |
+| `7278aea8606fa423e18af9a4000ce37bf8b3be4d` | session-catalog 旧版备份与 v0.12 可读快照 |
+| `06d2f63b5a592f594fa0e75a46623601bc302f22` | profiles-service 两条导出路径 |
+| `78d2640d9ef4af2bb41ec07b6659d56dd7fc7eff` | terminal-history-store，临时名改为 `${file}.${pid}.${seq}.${uuid}.tmp` |
+
+验证：原代码上 10 个红测（把 HEAD 的生产文件换回去后再次确认）；修复后 13 个文件 205 过（Desktop 各存储、settings crossproc、pty-ownership、pet bounded-json-store、Chat notification-progress 与 delivery-queue）。Desktop 类型检查、eslint 0 错 0 警告、prettier、`git diff --check`、`lint:test-shards` 通过。
+
+边界：
+
+- 旧快照：v0.12 可读快照仍按原有的独占硬链接命名，现在只链接本次暂存的 inode；v0.12 读取端对新字段整行拒绝的行为不变，本批没有改快照格式或旧读取端。
+- 终端：中途中断留下的半写临时文件仍由已有的 60 s 以上过期清扫处理，本批没有新增清扫。
+- 身份核对到 rename 之间仍有路径层面的竞态，不是 CAS。主会话目录走 Core `mutateJsonFile`，不在本批。
+
+### 复核：写入/fsync 后 close 也失败
+
+`stageFileSync` 在 fstat、写入或 fsync 失败后直接调用 `closeSync`。如果 close 也抛错，原错误会被覆盖，`discard()` 也被跳过，自己的暂存文件留在磁盘上。异步版用 `handle.close().catch(() => undefined)`，本来就正确。
+
+新增 `staged-file.test.ts`，7 项：同步/异步 × 写入失败/fsync 失败后 close 又失败；fstat 失败后 close 又失败；只有 close 失败；以及失败前临时名被他人换掉时不删他人文件。HEAD 原代码上同步 3 项红（报出的是 EBADF，而不是 ENOSPC/EIO），异步全部通过。修复是在同步的两个失败分支改用 `closeAfterFailure`，吞掉第二个错误，随后照常 discard 并抛出原错误；只 close 一次，清理仍只删自己的 inode。
+
+提交 `503efd10d229e6e8949cc3eec05cb78ecfb4ff99`。验证：新测 7 过；上批 13 个文件加新测共 14 个文件 212 过；Desktop 类型检查、两个文件的 eslint 与 prettier、`git diff --check`、`lint:test-shards`（2,973 个文件）通过。
+
+剩余：fstat 失败时同步和异步都不删除临时文件，因为拿不到 inode 就无法确认归属，与已有行为一致，所以留给过期清扫。
+
+## D15 落地方案与第一步实测
+
+依据：[B09a 的 D15 小节](post-014-b09a-cache-tui.md)和[路线](roadmap-0.12.0-20261203.md)第 515–520 行。本节及第一步都没有改权限、审批、白名单、审核快照或旧安装，也没有新增字段。
+
+### 来源：配套仓 manifest 历史
+
+以下由协调者在配套仓 codeshell-panel-apps 中用 `git show <rev>:apps/job-hunt-hq/.codeshell-panel/panel.json` 对照得出。本工作树没有进入配套仓。这些是本地源码和标签信息，不能证明实际发行、安装或用户已授权。
+
+| 版本 | 提交 | manifest blob | agent.tools |
+| --- | --- | --- | --- |
+| 0.9.0 | `f466ccd845b7458c5e62d233536ba8c684bc44c8` | `8dbdf5365268be756dd69fb670fa8ea24342b53a` | 9 项，正是 Host 现有白名单 |
+| 1.25.0 | `1ed6a0e2b1ef10d732560027c60dd5907db8344c` | `be85b4f17b60b74cc0ada1687c48baa2bf198e66` | 14 项：原 9 项 + report_execution_trace、complete_execution_trace、save_channel_verification、save_jd_intake_results、update_application_progress |
+| 4.1.0 | `4929f80e0e2ae14945fe0533df3bd948f29ccf6e` | — | 移除 save_workflow_progress，保留 update_application_progress |
+| 4.2.1（标签 job-hunt-hq-v4.2.1） | `754315421cd4169dc67443c467026af728493687` | `d9e794de4c4aab1bd3089c02d76da000371c8476` | 16 项，与 5.1.0 相同 |
+| 5.1.0 | `38ce5fd1bd7effc84bf8b97d4d25c12f6d135cd2` | `1d843ddb04329f1dbf4b037fa2ba47bb96d439e2` | 16 项 = 原 9 项中除 save_workflow_progress 外的 8 项 + complete_execution_trace、save_channel_verification、save_jd_intake_results、update_application_progress、save_interview_question_bank_items、save_interview_practice_review、save_mock_interview_session、save_resume_qa_answer |
+
+- 各版都只有 get_job_search_context 是只读。
+- save_workflow_progress（会话工作流，必填 status、current_step）与 update_application_progress（求职投递进度，必填 job_id、status）在 1.25.0 中同时存在，**不是改名**。前者在 4.1.0 被移除。
+- 1.25.0 与 5.1.0 深比较 inputSchema：8 个重叠项中 get_job_search_context、save_candidate_context、save_job_opportunities、save_interview_question_set、save_resume_draft 有变化（含描述等，不一定破坏兼容），其余 3 项不变。
+
+上一版本文中"由用户提供"、"save_workflow_progress 是删除还是改名待配套方说明"、"旧安装是否声明这 9 个名字未知"等说法已由上表取代。
+
+### 仓内接线（按代码阅读）
+
+- 白名单写在 `packages/core/src/tool-system/builtin/index.ts` Panel 工具的 `external.argsPatterns`：`panel-app:job-hunt-hq` 和 9 个精确名字；`external-tool-exposure.reviewed.json` 有对应条目和 contractFingerprint。审核只认名字，不认 inputSchema、readOnly 或包版本。
+- argsPatterns 只在外部运行时的 `session-tool-host.ts:argsMatch` 中执行。CodeShell 自己的会话走 defaultPermissionRules：list/open/tools 允许，invoke 需询问。
+- 调用链：Core Panel 工具 → `panel-bridge.ts` 的 `PanelHostBridge.invoke`（已有可选 `nativePlugin` 参数）→ Desktop `agent-bridge.ts:requestPanelHost` 构造 `AgentPanelHostRequest` → 渲染层 `renderer/panels/AgentPanelHost.ts:resolveAgentPanelHostRequest`（按渲染端注册表再过滤一次）→ preload `invokePanelAppAgentTool` → Main `panel-app-bridge-agent-tools.ts:panelInvokeAgentTool`。最后一环按当前绑定 guest 的 manifest 查声明（未声明即拒绝）并按其 inputSchema 严格校验参数。
+- `AgentPanelHostRequest` 与 `PanelAppAgentToolInvocation` 都不携带"外部宿主按哪份审核放行"的信息。桥接层只对 `nativePlugin` 做了"调用方携带声明，与当前声明深比较"的检查。
+
+### 第一步：现状实测（提交 `4270579768af09f9cdeffb2508bfc002c857be9c`）
+
+新增 `packages/desktop/tests/panel-app-agent-tool-scope.scenarios.ts`，由现有隔离夹具 `packages/desktop/tests/panel-app-main.test.ts` 的 PanelAppBridge 组调用，入口仍是 `packages/desktop/src/main/panel-app-protocol.test.ts`。没有新增 mock.module 文件，也没有改生产代码。
+
+- **真实部分**：Core 的 `createSessionToolHost` + `FIRST_PHASE_EXPOSURE` + 内置 Panel 工具（经 `@cjhyy/code-shell-core/extension`，core dist 晚于 tool-system 最后改动）；Desktop 的 `PanelAppBridge` 与 `panel-apps:invoke-agent-tool` 处理器；受控 guest 记录收到的请求。
+- **替换部分**：worker → Main → 渲染层的传输。测试里的适配函数只复现 `resolveAgentPanelHostRequest` 的成功/失败结果映射，**没有执行渲染端注册表过滤**。审批由测试内的 approvalBackend 给出，不是用户授权。
+- **工具名与读写性**按上表；inputSchema 全部为合成，只有 save_workflow_progress、update_application_progress 的必填字段来自协调方的对照。5 个变化项用两套合成 schema 表示"1.25.0 与 5.1.0 不同"。
+
+| 场景 | 结果 |
+| --- | --- |
+| 18 个历史名字逐个经外部宿主调用，各版本依次加载（0.9.0 → 1.25.0 → 4.2.1 → 5.1.0 → 降级回 0.9.0） | 外部宿主每版都放行同样 9 个名字到桥接；送达 guest 的依次为 9/9/8/8，降级后恢复 9。被丢掉的是 save_workflow_progress（桥接报"is not declared"） |
+| 5.1.0 下调用 save_workflow_progress 及相似名（update_workflow_progress、save_workflow_progres、save_application_progress），参数用 update_application_progress 的形状；直接调 update_application_progress；相似 id `panel-app:job-hunt-hq-pro` | 无一送达 guest。只有 save_workflow_progress 过了外部宿主，被桥接以"未声明"拒绝，没有被映射到后继名 |
+| 审批拒绝；项目解绑 | 审批拒绝时不到桥接（"Permission denied by user"）；解绑时桥接报"no longer bound"；两者都没有送达 guest。恢复绑定后又是 8 项 |
+| 参数形状随版本变化（save_candidate_context） | 1.25.0 只接受旧形状，5.1.0 只接受新形状，降级后又只接受旧形状；被拒的报"Invalid Panel App tool input" |
+
+已有用例覆盖、本步未重复的：未声明工具拒绝、参数严格校验与大小上限、其他 guest 冒充响应、在途调用遇撤权立即失败、未绑定时 get-context 失败（同一夹具）；外部宿主拒绝其他面板 id、不可在运行时扩大 exposure、动作锚定（`packages/core/src/tool-system/external-tool-exposure*.test.ts`、`session-tool-host.arguments.test.ts`）。
+
+实测：spawner 入口 1 过；内层 75 项（新增 4 项）。两次变异检查（把 5.1.0 期望改成 9；把桥接分层期望改错）都让对应 D15 用例失败，改回后通过。scenarios 文件 eslint、prettier、单独 tsc（临时 tsconfig 放在私有临时目录）通过；Desktop typecheck、`tests/architecture-budgets.test.ts` 6 过、`lint:test-shards`、`git diff --check` 通过。没有重跑存储测试。
+
+**确定的行为（不是本步引入，交协调者判断）**：
+
+1. 外部可达范围完全由"名字白名单 ∩ 当前加载的声明"决定，与版本无关。降级到 0.9.0 时 save_workflow_progress 自动恢复可用，不需要重新审核。
+2. 5 个 schema 有变化的同名工具在 5.1.0 下仍按名字放行，按新 schema 校验参数。审核时看到的是哪一版 schema，宿主无从得知。
+3. save_workflow_progress 在 4.1.0 之后的版本里会先过外部宿主的审批（`ask`），再在桥接被拒。用户可能为一个必然失败的调用被问一次。已由下文“第 3 条修复”处理（实测还发现渲染层会先打开面板再报“不可用”）。
+
+### 第 3 条修复：已移除的工具不再先弹审批
+
+提交：`b4777643ba8f6f793ad35b5499d05340125b2842`（测试数据移到 `packages/desktop/tests/job-hunt-hq-manifest-history.ts`，断言不变），`0ea49ff3b546c4d5f43997dbd9ec3e750167e88f`（修复与测试）。
+
+**生产审批路径（按代码确认）**：Desktop 的外部运行时一律是 hosted 模式。Core 外部宿主和 `externalRuntimeApprovalOptions` 跑在 Desktop Host 进程；需要询问时，Host 经已有端口方法 `native/codexCard` 与 `approval/request` 回到 Main，由 `shell/hosted-external-runtime.ts` 传入的 `services.requestApproval` 弹窗；执行再经 `tool/execute` 回到 Main 的 Panel 桥接。全权限模式在 Host 侧自动批准，不会走到 `approval/request`。Main 内没有本地 lifecycle 路径（唯一的 `new ExternalRuntimeLifecycle` 在 `host/composition/external-runtime-lifecycle.ts`）。
+
+**改动**（没有新的 IPC 通道、端口方法、公共导出或 package）：
+
+- `panel-host-routing.ts:dispatchPanelHostRequest`：从 `AgentBridge.requestPanelHost` 原样搬出 owner 路由、20 s 超时、无 owner 时 invoke 失败、发送异常；新增两个内部选项：`ownerOnly`（无 owner 时不广播，直接结束）和 `signal`（撤回请求，迟到的应答被忽略）；结束时附带内部 outcome（answered / no_owner / timed_out / cancelled / window_closed / dispatch_failed），不发给渲染层。响应投递和窗口关闭收尾一并搬出。
+- `panel-host-bridge.ts`：`panelBridgeForSession` 的对象构造原样搬出；`readPanelToolDeclaration` 把 owner 对 `tools` 的应答（渲染层 `resolveAgentPanelHostRequest` 直接返回当前 `entry.agentTools`，不打开面板）归为 declared / undeclared / unavailable。
+- `AgentBridge.panelToolDeclarationForSession`：只发 owner、可撤回的只读查询。`agent-bridge.ts` 从 2978 行降到 2888 行。
+- `external-runtime-panel-approval.ts:askWithCurrentPanelDeclaration`：包在 Main 的 `requestApproval` 外，只处理 `toolName === "Panel"` 且 `action === "invoke"` 的请求。询问前查一次，未声明、无 owner、查询失败、超时、撤回、运行时已失效都直接拒绝且不弹窗；用户批准后再查一次，声明须与询问时的快照深度一致，否则拒绝。每个请求有自己的快照。拒绝原因经已有的 failure 字段（unavailable / timed_out / cancelled）回到模型，不会被说成“用户拒绝”或空目录。
+- `bindHostedExternalRuntime` 新增可选参数，由 `shell/external-runtime.ts` 传入上述查询；不传时与旧版完全相同。
+
+**没有改**：外部暴露白名单与审核快照、默认权限规则、原生插件审批、原生会话、Panel 桥接执行前的声明与输入复核。查询结果只能拒绝，不产生任何授权；5.1.0 的 8 个新增工具在外部宿主一层仍被拒。
+
+**测试** `packages/desktop/src/main/external-runtime-panel-approval.test.ts`，11 项：
+
+- **真实部分**：Core 外部宿主 + `FIRST_PHASE_EXPOSURE`、Host 侧 `externalRuntimeApprovalOptions`、Main 侧 `askWithCurrentPanelDeclaration`、`dispatchPanelHostRequest`、`createPanelHostBridge`、`readPanelToolDeclaration`、渲染层 `resolveAgentPanelHostRequest` 与真实 Panel 注册表。
+- **替换部分**：Host↔Main 端口（直接调用）、Electron 窗口传输（一个假窗口）、Main 的弹窗路由（计数器）、Panel guest（渲染层 `invoke` 回调计数）。`AgentBridge.panelToolDeclarationForSession` 本身没有执行，测试里用的是与它相同的三行组合。
+
+| 场景 | 结果 |
+| --- | --- |
+| 18 个历史名字 × 0.9.0 → 1.25.0 → 4.2.1 → 5.1.0 → 0.9.0 | 审批、guest、打开面板次数依次 9/9/8/8/9；5.1.0 下 save_workflow_progress 审批 0 次、打开 0 次、guest 0 次，报 "is not declared"；声明查询只针对 9 个已审核名字；全部走 owner 路由；没有残留请求 |
+| 不传查询（旧 Host 兼容） | 保持旧行为：先问 1 次，再报不可用 |
+| 有效工具，用户拒绝 | 审批 1 次，guest 0 次，不打开面板，不做批准后的复查 |
+| 无 owner | 审批 0 次，没有广播查询，原因说明需要 owner 窗口；普通 `tools` 发现仍然广播并返回 16 项 |
+| 查询超时 | 审批 0 次，报 timed_out 和 "panel host timed out"；迟到的应答不会再弹窗 |
+| 查询中运行时被撤销 / 请求被撤回 | 审批 0 次；撤回后没有残留请求，迟到应答被忽略 |
+| 查询中 owner 窗口关闭 | 审批 0 次，报窗口已关闭 |
+| 面板不可用 | 报“读取声明失败…is unavailable”，不当作未声明或空目录 |
+| 审批等待中换代（1.25.0 → 5.1.0） | schema 变化的项报 "changed while waiting for approval"；被移除的项报 "is not declared"；guest 0 次 |
+| 两个并行请求，等待中换代 | schema 变化的那个被拒，schema 未变的照常送达；互不串扰 |
+| open 动作、相似面板 id、未审核新工具 | 不触发查询、不弹窗 |
+
+**实测**：
+
+- 新测 11 过。三组变异各自改完即还原：
+  - 模拟 HEAD 接线（不做核验）：9 项失败。旧行为是"弹审批 + 打开面板 + 失败"，渲染层在查声明之前就打开了面板。
+  - 去掉 `ownerOnly`：无 owner 用例失败。
+  - 去掉批准后复查：换代和并行两项失败。
+- 回归：panel-host-routing、panel-host-owner、external-runtime-tool-context、external-runtime-approvals、panel-app-window-bridge、external-runtime-directory、AgentPanelHost、panel-app-protocol（内层 75 项，上一批 9/9/8/8/9 保留）、operation-batch-acceptance，共 10 个文件 115 过；useHostSubscriptions（会拉起引用 panel-host-routing 的 stream-restart 夹具）81 过；architecture-budgets 通过。
+- 静态检查：Desktop typecheck 通过；两个 tests/ 文件用私有临时 tsconfig 单独检查，0 错；改动文件 eslint 0 错。prettier：新文件与 panel-host-routing 已格式化；agent-bridge.ts 在 HEAD 就有 67 行格式差异，本次没有新增。`lint:test-shards`（2,974 个文件）、`git diff --check` 通过。
+
+**范围与剩余限制**：
+
+- 只覆盖 Desktop hosted 外部运行时的 `approval/request`。ACP 自身的权限请求（acpApprovalBackend）、rooms（`host/rooms/codex-session-agent.ts`）、automation 等其他审批入口没有改。
+- 预检和批准后复查都只针对 owner 窗口里渲染层注册表的声明。从批准后复查到实际执行之间，仍由 Main Panel 桥接按当前绑定的 guest 声明和输入严格校验兜底；这一段没有比对审批时的声明快照，要做需要在调用请求里携带快照（类似 `nativePlugin.declaration`），属于下面的版本绑定步骤。
+- 这次一致性检查只在单次请求内有效，不是审核记录。
+- 每次需要询问的 Panel 调用会多出一次（批准后两次）发给 owner 窗口的只读查询，最长受原有 20 s 超时约束。
+- 未在真实 Electron 窗口和真实 Host 进程中运行，未装机。
+
+### 下一步最小实现（版本绑定）的接线位置
+
+目标：外部宿主只在"当前加载的声明"与"审核时的声明"一致时放行；不一致时按未审核处理。不扩大任何现有授权。
+
+1. **审核数据**：`external-tool-exposure.reviewed.json` 的 Panel 条目与 `builtin/index.ts` 的 argsPatterns，为 9 个名字各绑定 0.9.0 manifest（blob `8dbdf536…`）中的声明摘要。比对逻辑必须在同一改动里上线，不预先加空字段。
+2. **携带审核声明**：照搬桥接已有的 `nativePlugin.declaration` 深比较模式。外部宿主经 `PanelHostBridge.invoke`（`panel-bridge.ts:65`）→ `agent-bridge.ts:requestPanelHost` → `AgentPanelHostRequest` → `PanelAppAgentToolInvocation` 传入已审核的声明摘要；`panelInvokeAgentTool` 在第 86 行查到声明后比较，不一致就拒绝。内部会话不传，行为不变。
+3. **测试**：上述 scenarios 的期望会变为 0.9.0 = 9；1.25.0 中 schema 改变的项被拒；4.2.1/5.1.0 只剩 schema 未变的 3 项；降级回 0.9.0 恢复 9。新 schema 进入审核前一律不放行。
+
+真实外部依赖：
+
+- 0.9.0、1.25.0、4.2.1、5.1.0 四个 blob 的 manifest 原文（或其中 agent.tools 的规范化 JSON），用来生成审核摘要和回放夹具。本仓目前只有工具名单，没有 schema 原文。
+- 实际发行与安装记录：哪些版本真正发出、用户装的是哪版、是否 pinned。源码标签不能证明这一点。
+- 每个新增工具的读写性与数据影响说明，供逐项审核。
+- 上面第 3 条（必然失败的审批）是否需要在宿主侧提前拦截，需产品决定。

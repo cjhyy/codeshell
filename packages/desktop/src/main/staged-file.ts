@@ -84,6 +84,19 @@ export class StagedFile {
   }
 }
 
+/**
+ * Close a descriptor on a path that is already failing. A second error from
+ * close must not replace the first one or skip cleanup of the staged file;
+ * this mirrors `handle.close().catch(() => undefined)` in {@link stageFile}.
+ */
+function closeAfterFailure(fd: number): void {
+  try {
+    closeSync(fd);
+  } catch {
+    // The original failure is the one the caller reports.
+  }
+}
+
 /** Create `temporary` exclusively, write and optionally fsync `data`. */
 export function stageFileSync(
   temporary: string,
@@ -95,7 +108,7 @@ export function stageFileSync(
   try {
     info = fstatSync(fd);
   } catch (error) {
-    closeSync(fd);
+    closeAfterFailure(fd);
     throw error;
   }
   const staged = new StagedFile(temporary, info.dev, info.ino);
@@ -103,7 +116,7 @@ export function stageFileSync(
     writeFileSync(fd, data);
     if (options.fsync) fsyncSync(fd);
   } catch (error) {
-    closeSync(fd);
+    closeAfterFailure(fd);
     staged.discard();
     throw error;
   }
