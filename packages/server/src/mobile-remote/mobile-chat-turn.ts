@@ -24,6 +24,8 @@ export interface DispatchMobileChatTurnInput {
   projectId?: string;
   rootId?: string;
   text: string;
+  /** Expanded locally after staging, never supplied by a mobile client. */
+  commandPrompt?: () => string;
   attachments?: MobileAttachment[];
   uploadOwner?: MobileWorkUploadOwner;
   clientMessageId?: string;
@@ -32,6 +34,7 @@ export interface DispatchMobileChatTurnInput {
   modelTraceSource?: string;
   /** Host-resolved per-run model pool key; never a global model setting. */
   model?: string;
+  effort?: import("@cjhyy/code-shell-core").MobileTurnModel["effort"];
   configuredModel?: import("@cjhyy/code-shell-core/internal").ConfiguredTextModelIntent;
   workspaceProfile?: string;
   permissionMode?: PermissionMode;
@@ -110,7 +113,7 @@ export async function dispatchMobileChatTurn(
     id: input.runId,
     params: {
       task: text,
-      ...(input.model ? { model: input.model } : {}),
+      ...(input.model ? { model: input.model, ...(input.effort && { effort: input.effort }) } : {}),
       ...(input.configuredModel ? { configuredModel: { ...input.configuredModel } } : {}),
       ...(input.workspaceProfile ? { workspaceProfile: input.workspaceProfile } : {}),
       ...(input.modelTraceSource && /^panel:[a-z][a-z0-9-]{0,63}$/.test(input.modelTraceSource)
@@ -133,6 +136,15 @@ export async function dispatchMobileChatTurn(
   };
   let acceptance: MobileRunAcceptance;
   try {
+    if (input.commandPrompt) {
+      try {
+        request.params.task = input.commandPrompt();
+        request.params.displayText = text;
+      } catch {
+        await settleClaims(input.uploads, input.deviceId, materialized.claims, "release");
+        return { ok: false, message: "指令已更改或不可用，请重新选择。" };
+      }
+    }
     acceptance = input.submit
       ? await input.submit(request)
       : await injectMobileRunAndAwaitAcceptance(input.bridge, request, input.meta);

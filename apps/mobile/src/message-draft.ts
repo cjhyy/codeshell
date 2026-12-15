@@ -8,7 +8,7 @@ import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 
 type SendOptions = Pick<
   Parameters<RemoteApp["sendChat"]>[0],
-  "modelKey" | "nativeConnectionId" | "permissionMode"
+  "goalInput" | "turnModel" | "command" | "modelKey" | "nativeConnectionId" | "permissionMode"
 >;
 
 export interface PhoneAttachment extends MobileComposerAttachment {
@@ -18,6 +18,7 @@ export interface PhoneAttachment extends MobileComposerAttachment {
 }
 
 export type PhoneModelChoice =
+  | ({ kind: "turn"; label: string } & NonNullable<SendOptions["turnModel"]>)
   | { kind: "native"; id: string; label: string }
   | { kind: "external"; id: string; label: string };
 
@@ -33,8 +34,44 @@ export class MobileMessageDraft {
   >();
   private revision = 0;
   model?: PhoneModelChoice;
+  goalInput?: SendOptions["goalInput"];
+  setGoal(intent?: SendOptions["goalInput"]) {
+    if (this.sending || this.deliveryUncertain) return;
+    this.goalInput = intent;
+    if (intent) this.command = undefined;
+    this.retryId = undefined;
+    this.revision++;
+  }
+  command?: SendOptions["command"];
   private uncertain?: { id: string; options: SendOptions };
   private deliveryObserved = false;
+  private retryId?: string;
+  private checking?: string;
+
+  /** Called on terminal output or reconnect. The transcript only triggers the read. */
+  async verify(
+    check: RemoteApp["checkDelivery"],
+    kind: "room" | "session",
+    id: string,
+    refresh: () => void,
+  ) {
+    const original = this.uncertain;
+    if (!check || !original || this.sending || this.checking === original.id) return;
+    this.checking = original.id;
+    try {
+      const status = await check(kind, id, original.id);
+      if (this.uncertain !== original || status === "unknown") return;
+      if (status === "accepted") this.clearDelivered();
+      else {
+        this.uncertain = undefined;
+        // Keep the idempotence key even if a delayed reservation races a negative lookup.
+        if (status === "missing") this.retryId = original.id;
+      }
+      refresh();
+    } finally {
+      if (this.checking === original.id) this.checking = undefined;
+    }
+  }
 
   get empty(): boolean {
     return !this.text.trim() && !this.attachments.length;
@@ -51,7 +88,10 @@ export class MobileMessageDraft {
   edit(text: string) {
     if (this.text === text) return;
     this.text = text;
+    if (this.command && text.trim().split(/\s/, 1)[0] !== this.command.name)
+      this.command = undefined;
     this.revision++;
+    this.retryId = undefined;
     this.uncertain = undefined;
   }
 
@@ -71,6 +111,7 @@ export class MobileMessageDraft {
       for (const attachment of files) attachment.dispose?.();
       throw new Error(t("attachmentLimit"));
     }
+    this.retryId = undefined;
     this.attachments = all;
     this.revision++;
   }
@@ -80,6 +121,7 @@ export class MobileMessageDraft {
     const found = this.attachments.find((attachment) => attachment.clientId === id);
     if (!found) return;
     this.attachments = this.attachments.filter((attachment) => attachment !== found);
+    this.retryId = undefined;
     found.dispose?.();
     this.revision++;
   }
@@ -98,11 +140,16 @@ export class MobileMessageDraft {
   /** A confirmed history repair preserves the draft for a new manual send. */
   retireDeliveryIdentity(): void {
     this.uncertain = undefined;
+    this.retryId = undefined;
     this.revision++;
   }
 
   private clearDelivered(): void {
     this.clearAttachments();
+    this.retryId = undefined;
+    this.command = undefined;
+    this.goalInput = undefined;
+    if (this.model?.kind === "turn") this.model = undefined;
     this.edit("");
     this.uncertain = undefined;
   }
@@ -124,10 +171,8 @@ export class MobileMessageDraft {
         (entry) =>
           entry.ownDevice && entry.clientMessageId === messageId && entry.status !== "uncertain",
       );
-    const delivered = app.chat.items.some(
-      (item) => item.kind === "user" && item.clientMessageId === messageId,
-    );
-    if (!listed && !delivered) return false;
+    // A partial transcript has no proof of device ownership or intent.
+    if (!listed) return false;
     this.clearDelivered();
     return true;
   }
@@ -147,6 +192,11 @@ export class MobileMessageDraft {
     // uses the permission mode shown now: the Host saves the mode it receives,
     // and the Desktop may have tightened it while the receipt was lost.
     const { permissionMode: _original, ...model } = this.uncertain?.options ?? {
+      ...(this.model?.kind === "turn" && {
+        turnModel: { id: this.model.id, effort: this.model.effort, revision: this.model.revision },
+      }),
+      ...(this.goalInput && { goalInput: this.goalInput }),
+      ...(this.command && { command: this.command }),
       ...(this.model?.kind === "native" ? { nativeConnectionId: this.model.id } : {}),
       ...(this.model?.kind === "external" ? { modelKey: this.model.id } : {}),
     };
@@ -157,6 +207,7 @@ export class MobileMessageDraft {
     const hasPreview = kind === "session" && this.attachments.some((item) => item.previewUri);
     const clientMessageId =
       this.uncertain?.id ??
+      this.retryId ??
       (hasPreview
         ? (globalThis.crypto?.randomUUID?.() ??
           "mobile-image-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2))
@@ -193,15 +244,38 @@ export class MobileMessageDraft {
         attachments: this.attachments,
         clientMessageId,
         ...options,
+        ...(this.uncertain && { checkOnly: true }),
+        onLateReceipt: (id, accepted) => {
+          if (this.revision !== revision || this.uncertain?.id !== id) return;
+          if (accepted) this.clearDelivered();
+          else {
+            this.retryId = id;
+            this.uncertain = undefined;
+          }
+          refresh();
+        },
+        onRetryable: (id) => {
+          if (this.revision !== revision || (this.uncertain && this.uncertain.id !== id)) return;
+          this.retryId = id;
+          this.uncertain = undefined;
+        },
         onUncertain: (id) => {
           this.deliveryObserved = true;
           if (revision === this.revision) this.uncertain = { id, options };
         },
         onRetired: () => {
-          if (revision === this.revision) this.uncertain = undefined;
+          if (revision === this.revision) {
+            this.uncertain = undefined;
+            this.retryId = undefined;
+          }
         },
       });
-      if (ok) this.deliveryObserved = true;
+      if (ok) {
+        this.deliveryObserved = true;
+        if (this.model?.kind === "turn") this.model = undefined;
+        this.command = undefined;
+        this.goalInput = undefined;
+      }
       if (ok && revision === this.revision) this.clearDelivered();
       else if (ok) {
         // Images cannot change while sending, so they were part of this message;
@@ -224,6 +298,9 @@ export function moveUnusedWorkDraft(
 ) {
   const draft = drafts.get(from);
   if (!draft?.canMoveToReplacement || drafts.has(to)) return;
+  draft.command = undefined;
+  draft.goalInput = undefined;
+  if (draft.model?.kind === "turn") draft.model = undefined;
   drafts.delete(from);
   drafts.set(to, draft);
 }

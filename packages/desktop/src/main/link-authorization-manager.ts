@@ -18,6 +18,8 @@ interface Flow {
   finished: boolean;
   completing: boolean;
   opening: boolean;
+  /** The native callback's whole completion, including work after the grant commits. */
+  completion?: Promise<boolean>;
   context: LinkOperationContext;
   window?: NativeLinkAuthorizationWindow;
   timer?: ReturnType<typeof setTimeout>;
@@ -51,6 +53,16 @@ export function createNativeLinkAuthorizationManager(options: {
     flow.cancelled = true;
     if (flow.jobId) void service.cancelAuthorization(context, flow.jobId).catch(() => {});
     finish(flow);
+  }
+  /** Resolves when an in-flight callback settles, or once its flow is aborted. */
+  function callbackSettled(flow: Flow): Promise<unknown> | undefined {
+    if (!flow.completion || flow.abort.signal.aborted) return undefined;
+    return Promise.race([
+      flow.completion,
+      new Promise((resolve) =>
+        flow.abort.signal.addEventListener("abort", resolve, { once: true }),
+      ),
+    ]);
   }
   function guarded(flow: Flow): LinkOperationContext {
     return {
@@ -89,32 +101,32 @@ export function createNativeLinkAuthorizationManager(options: {
         onCancel: () => {
           if (!flow.finished) cancelFlow(context, flow);
         },
-        onCallback: async (url) => {
+        onCallback: (url) => {
           if (flow.finished || flow.completing) return false;
           flow.completing = true;
-          try {
-            const result = await service.completeRemoteAuth(guarded(flow), job.id, url);
-            try {
-              if (
-                result.state === "connected" &&
-                !flow.finished &&
-                (await guarded(flow).authorize())
-              )
-                await options.onConnected?.();
-            } catch {
-              /* Focus failure cannot change an adopted connection. */
-            }
-            return result.state === "connected";
-          } catch {
-            return false;
-          } finally {
-            finish(flow);
-          }
+          flow.completion = complete(url);
+          return flow.completion;
         },
       });
       if (flow.finished) flow.window.close();
     } finally {
       flow.opening = false;
+    }
+    async function complete(url: string): Promise<boolean> {
+      try {
+        const result = await service.completeRemoteAuth(guarded(flow), job.id, url);
+        try {
+          if (result.state === "connected" && !flow.finished && (await guarded(flow).authorize()))
+            await options.onConnected?.();
+        } catch {
+          /* Focus failure cannot change an adopted connection. */
+        }
+        return result.state === "connected";
+      } catch {
+        return false;
+      } finally {
+        finish(flow);
+      }
     }
   }
   return {
@@ -247,6 +259,14 @@ export function createNativeLinkAuthorizationManager(options: {
       const result = await service.authorization(context, id);
       const flow = find(id);
       if (flow?.ownerId === context.ownerId && result.state !== "pending") {
+        // A grant commits before its callback finishes revoking the previous
+        // one, and that callback may start while this read is still in flight.
+        // Never finish the flow (or let the caller close the service) under it:
+        // the callback finishes and notifies once it settles, or on abort.
+        if (flow.completing) {
+          await callbackSettled(flow);
+          return result;
+        }
         try {
           if (result.state === "connected") await options.onConnected?.();
         } catch {

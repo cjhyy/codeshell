@@ -62,10 +62,13 @@ function logsDir(): string {
  * Override the directory log files are written into. Pass `null` to
  * revert to the default `~/.code-shell/logs`. Affects all future writes
  * AND `getLogsDir()` / `getRecentLogs()` reads, so call this before any
- * log activity if you want a clean redirected stream.
+ * log activity if you want a clean redirected stream. Returns the prior
+ * override (including null) so a temporary redirect can restore it exactly.
  */
-export function setLogsDir(dir: string | null): void {
+export function setLogsDir(dir: string | null): string | null {
+  const previous = _logsDir;
   _logsDir = dir;
+  return previous;
 }
 
 /** Daily log files kept per bucket (engine, ui-ink): the last seven days. */
@@ -234,7 +237,7 @@ class Logger {
   private readonly minLevel: LogLevel;
   private readonly categoryFilter: Set<string> | null;
   private readonly stderrEcho: boolean;
-  private dirReady = false;
+  private readyDir?: string;
 
   constructor(private readonly context: LogContext = {}) {
     this.enabled = process.env.CODE_SHELL_LOG !== "0";
@@ -349,9 +352,9 @@ class Logger {
 
     try {
       const dir = logsDir();
-      if (!this.dirReady) {
+      if (this.readyDir !== dir) {
         if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-        this.dirReady = true;
+        this.readyDir = dir;
       }
       const dateStr = t.slice(0, 10);
       // Route to per-area file. UI / ink events go to ui-ink-*.log so the

@@ -4,6 +4,9 @@ import { isMobileImage, MAX_MOBILE_ATTACHMENTS, validMobileUpload } from "./mobi
 type Fields = Record<string, unknown>;
 export type MobileSessionInputFields = {
   text: string;
+  turnModel?: import("@cjhyy/code-shell-core").MobileTurnModel;
+  goalInput?: import("@cjhyy/code-shell-core").MobileGoalInput;
+  command?: import("@cjhyy/code-shell-core").MobileCommandIntent;
   permissionMode?: MobileRemotePermissionMode;
   nativeConnectionId?: string;
   modelKey?: string;
@@ -19,6 +22,9 @@ export const MOBILE_INPUT_PERMISSION_MODES: ReadonlySet<string> = new Set([
 ]);
 const inputFields = new Set([
   "text",
+  "command",
+  "turnModel",
+  "goalInput",
   "attachments",
   "permissionMode",
   "nativeConnectionId",
@@ -94,5 +100,84 @@ export function parseMobileWorkSessionInput(input: Fields): MobileSessionInputFi
     return;
   const { text, attachments, permissionMode, nativeConnectionId, modelKey, modelTraceSource } =
     input;
-  return { text, attachments, permissionMode, nativeConnectionId, modelKey, modelTraceSource };
+  const goal: unknown = input.goalInput;
+  let goalInput: MobileSessionInputFields["goalInput"];
+  if (goal !== undefined) {
+    if (
+      !isInputRecord(goal) ||
+      input.command !== undefined ||
+      nativeConnectionId ||
+      modelKey ||
+      modelTraceSource ||
+      !text.trim() ||
+      text.length > 8192 ||
+      text.includes("\0") ||
+      typeof goal.revision !== "string" ||
+      !/^[a-f0-9]{64}$/.test(goal.revision)
+    )
+      return;
+    const { action, revision, expectedGoalId, expectedRevision } = goal;
+    if (action === "create" && Object.keys(goal).length === 2) goalInput = { action, revision };
+    else if (
+      (action === "replace" || action === "continue") &&
+      Object.keys(goal).length === 4 &&
+      boundedToken(expectedGoalId) &&
+      typeof expectedRevision === "number" &&
+      Number.isSafeInteger(expectedRevision) &&
+      expectedRevision > 0
+    )
+      goalInput = { action, revision, expectedGoalId, expectedRevision };
+    else return;
+  }
+  const choice = input.turnModel;
+  let turnModel: MobileSessionInputFields["turnModel"];
+  if (choice !== undefined) {
+    if (
+      !isInputRecord(choice) ||
+      Object.keys(choice).length !== 3 ||
+      !boundedToken(choice.id) ||
+      choice.id.trim() !== choice.id ||
+      /[\r\n\0]/.test(choice.id) ||
+      typeof choice.revision !== "string" ||
+      !/^[a-f0-9]{64}$/.test(choice.revision) ||
+      !["minimal", "low", "medium", "high", "xhigh"].some((value) => value === choice.effort) ||
+      nativeConnectionId ||
+      modelKey
+    )
+      return;
+    turnModel = {
+      id: choice.id,
+      revision: choice.revision,
+      effort: choice.effort as NonNullable<MobileSessionInputFields["turnModel"]>["effort"],
+    };
+  }
+  const selected = input.command;
+  let command: MobileSessionInputFields["command"];
+  if (selected !== undefined) {
+    if (
+      !isInputRecord(selected) ||
+      Object.keys(selected).length !== 2 ||
+      !boundedToken(selected.name) ||
+      !/^\/[^\s/\0]+$/u.test(selected.name) ||
+      typeof selected.revision !== "string" ||
+      !/^[a-f0-9]{64}$/.test(selected.revision) ||
+      modelKey ||
+      text.includes("\0") ||
+      text.length > 8192 ||
+      text.trim().split(/\s/, 1)[0] !== selected.name
+    )
+      return;
+    command = { name: selected.name, revision: selected.revision };
+  }
+  return {
+    text,
+    attachments,
+    permissionMode,
+    nativeConnectionId,
+    modelKey,
+    modelTraceSource,
+    ...(goalInput && { goalInput }),
+    ...(command && { command }),
+    ...(turnModel && { turnModel }),
+  };
 }

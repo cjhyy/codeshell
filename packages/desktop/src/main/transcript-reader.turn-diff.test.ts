@@ -117,3 +117,25 @@ describe("durable turn diff projection", () => {
     }
   });
 });
+
+test("legacy and malformed origin data keep the original patch without trusting supplied ranges", () => {
+  const source = {
+    kind: "git",
+    scope: "turn-files",
+    worktree: "/repo",
+    repository: "/repo",
+    branch: "main",
+    commit: "a".repeat(40),
+  } as const;
+  const read = (captureSource?: unknown) => {
+    const [item] = transcriptToFoldItems(record("turn_diff", { ...snapshot, captureSource }));
+    if (item?.kind !== "stream" || item.event.type !== "turn_diff") throw new Error("lost patch");
+    expect(item.event.files[0]?.diff).toBe(diff);
+    return item.event.captureSource;
+  };
+  expect(read()).toBeUndefined();
+  expect(read({ ...source, commit: "HEAD" })).toMatchObject({ reason: "unverified" });
+  expect(read({ ...source, worktree: "/other" })).toMatchObject({ reason: "outside" });
+  expect(read({ ...source, branch: "bad\nbranch" })).toMatchObject({ reason: "unverified" });
+  expect(read({ ...source, baseRef: "forged", headRef: "forged" })).toEqual(source);
+});

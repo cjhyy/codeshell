@@ -1,3 +1,8 @@
+import {
+  DELIVERY_PAGE_SIZE,
+  type ReviewDeliveryPage,
+  type ReviewGitTarget,
+} from "../shared/review.js";
 import type { Stats } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -684,13 +689,67 @@ export async function getGitRangeDiff(cwd: string, range: string, file?: string)
   return gitRun(cwd, args);
 }
 
-/**
- * A task delivery is pinned to two commit ids. They stay readable after the
- * task branch is deleted, until Git garbage-collects them; from then on the
- * review explains that instead of surfacing Git's bare "bad revision".
- */
-export async function getTaskGitRangeDiff(cwd: string, baseRef: string, headRef: string) {
+/** Resolve endpoints alongside the patch. A detached checkout has no branch. */
+export async function getReviewCheckout(cwd: string) {
+  const branch = (await gitRun(cwd, ["branch", "--show-current"])).trim() || null;
+  try {
+    const head = (await gitRun(cwd, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
+    return { branch, head };
+  } catch (error) {
+    if (branch) {
+      try {
+        await gitRun(cwd, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch]);
+      } catch (missing) {
+        if ((missing as { code?: number }).code === 1) return { branch, head: "EMPTY" };
+      }
+    }
+    throw error;
+  }
+}
+
+export async function getReviewCommitTarget(
+  cwd: string,
+  branch: string | null,
+  commit: string,
+): Promise<ReviewGitTarget> {
+  const [headRef, baseRef = "EMPTY"] = (
+    await gitRun(cwd, ["rev-list", "--parents", "-1", commit, "--"])
+  )
+    .trim()
+    .split(" ");
+  if (!headRef) throw new Error("Cannot resolve review commit");
+  return { branch, baseRef, headRef };
+}
+
+export async function getReviewMergeBase(cwd: string, base: string, head: string) {
+  if (!base || base.startsWith("-")) throw new Error("No branch base is available for review");
+  return (await gitRun(cwd, ["merge-base", base, head])).trim();
+}
+
+/** A rename occupies one slot. Both paths must travel together into a page. */
+function deliveryFiles(raw: string) {
+  const fields = raw.split("\0");
+  const files: Array<{ status: string; paths: string[] }> = [];
+  for (let i = 0; i < fields.length - 1; ) {
+    const status = fields[i++]!;
+    const paths = [fields[i++]!];
+    if (/^[RC]/.test(status)) paths.push(fields[i++]!);
+    if (!status || paths.some((path) => !path)) throw new Error("Incomplete Git file list");
+    files.push({ status, paths });
+  }
+  return files;
+}
+
+/** Resolve the entire manifest first. A large archive can exceed the patch
+ * budget even when the user wants to see only a few source files. */
+export async function getTaskGitRangeDiff(
+  cwd: string,
+  baseRef: string,
+  headRef: string,
+  page?: ReviewDeliveryPage,
+) {
   for (const ref of [baseRef, headRef]) {
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(ref)) throw new Error("Invalid delivery commit");
     try {
       await gitRun(cwd, ["cat-file", "-e", `${ref}^{commit}`]);
     } catch {
@@ -701,19 +760,9 @@ export async function getTaskGitRangeDiff(cwd: string, baseRef: string, headRef:
     }
   }
   const range = `${baseRef}..${headRef}`;
-  const flags = ["--find-renames", "--no-ext-diff", "--no-textconv", "--no-relative"];
-  const changes = (await gitRun(cwd, ["diff", ...flags, "--name-status", "-z", range, "--"]))
-    .split("\0")
-    .slice(0, -1);
-  let totalFiles = 0;
-  for (let index = 0; index < changes.length; ) {
-    const status = changes[index++]!;
-    index++;
-    totalFiles++;
-    if (status.startsWith("R") || status.startsWith("C")) index++;
-  }
-  const diff = await gitRun(cwd, [
-    "diff",
+  const flags = ["diff", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-relative"];
+  const manifest = [...flags, "--name-status", "-z", range, "--"];
+  const patch = [
     ...flags,
     "--no-color",
     "--src-prefix=a/",
@@ -721,8 +770,67 @@ export async function getTaskGitRangeDiff(cwd: string, baseRef: string, headRef:
     "--unified=3",
     range,
     "--",
-  ]);
-  return { diff, totalFiles };
+  ];
+  const files = deliveryFiles(await gitRun(cwd, manifest));
+  const totalFiles = files.length;
+  if (!page) return { diff: await gitRun(cwd, patch), totalFiles };
+
+  const selected = files.filter(({ status, paths }) => {
+    const matches = status === "D" && paths[0]!.includes(page.path);
+    return page.filter === "all" || (page.filter === "only" ? matches : !matches);
+  });
+  const batch = selected.slice(page.offset, page.offset + (page.single ? 1 : DELIVERY_PAGE_SIZE));
+  const counts = {
+    offset: page.offset,
+    shown: batch.length,
+    matches: selected.length,
+    deletions: files.filter((file) => file.status === "D").length,
+  };
+  if (!batch.length) return { totalFiles, page: counts, diff: "" };
+  // The renderer supplies only a filter. Use paths from Git, with literal
+  // semantics, and check for directory matches or changed rename detection.
+  let bytes = 0;
+  async function readBatch(group: typeof batch): Promise<string> {
+    const names = group.flatMap((file) => file.paths);
+    const paths = names.map((path) => ":(top,literal)" + path);
+    let actual = deliveryFiles(await gitRun(cwd, [...manifest, ...paths]));
+    if (actual.length > group.length) {
+      // A file at one endpoint can be a directory at the other. Its literal
+      // path selects all descendants. If only some belong on this page,
+      // read the parent separately, preserving manifest order and rename pairs.
+      const hasChildren = (name: string) => names.some((other) => other.startsWith(name + "/"));
+      const parent = group.findIndex((file) => file.paths.some(hasChildren));
+      if (parent >= 0 && group.length > 1) {
+        const split = parent === 0 ? 1 : parent;
+        return (await readBatch(group.slice(0, split))) + (await readBatch(group.slice(split)));
+      }
+      for (const name of names) {
+        if (!hasChildren(name)) paths.push(":(exclude,top,literal)" + name + "/");
+      }
+      actual = deliveryFiles(await gitRun(cwd, [...manifest, ...paths]));
+    }
+    if (JSON.stringify(actual) !== JSON.stringify(group))
+      throw new Error("Git returned different file identities for this page");
+    const diff = await gitRun(cwd, [...patch, ...paths]);
+    // Git prints a type transition as a deletion followed by an addition.
+    const sections = group.length + group.filter((file) => file.status === "T").length;
+    if ((diff.match(/^diff --git /gm) ?? []).length !== sections)
+      throw new Error("Incomplete Git patch for this page");
+    bytes += Buffer.byteLength(diff);
+    if (bytes > MAX_GIT_OUTPUT_BYTES)
+      throw new Error("This page exceeds the 32 MiB Git patch limit");
+    return diff;
+  }
+  try {
+    return { totalFiles, page: counts, diff: await readBatch(batch) };
+  } catch (error) {
+    // A failed page must not erase counts or prevent access to later files.
+    const pageError =
+      (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+        ? "This page exceeds the 32 MiB Git patch limit"
+        : gitErrorDetail(error);
+    return { totalFiles, page: { ...counts, shown: 0 }, diff: "", pageError };
+  }
 }
 
 /** A selected commit's own patch, including a root commit's additions. The

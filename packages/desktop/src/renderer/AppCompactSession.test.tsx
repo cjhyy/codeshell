@@ -11,8 +11,13 @@ import type { PermissionMode } from "./chat/PermissionPill";
 
 interface ChatProps {
   compacting?: boolean;
+  autoCompacting?: boolean;
   onCompactCommand?: () => void;
   onSend?: (text: string) => unknown;
+  onQueueInput?: (text: string) => void;
+  onClearQueuedInput?: () => void;
+  onRemoveQueuedInput?: (index: number) => void;
+  queuedInputItems?: { text: string }[];
   queuedInputCount?: number;
   activeProjectId?: string | null;
   activeModelKey?: string | null;
@@ -112,6 +117,8 @@ function deferred<T>(): {
 
 const localStorageMock = new MemoryLocalStorage();
 const compactCalls: string[] = [];
+let lifecycle: Parameters<typeof window.codeshell.onAgentLifecycle>[0];
+let stream: Parameters<typeof window.codeshell.onStreamEvent>[0];
 const runs: Array<{ task: string; sessionId?: string }> = [];
 const compactResponses: Array<ReturnType<typeof deferred<unknown>>> = [];
 const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -136,7 +143,7 @@ function seedActiveSession(): void {
   localStorageMock.setItem("codeshell.activeRepoId", "repoA");
   localStorageMock.setItem(
     "codeshell.view",
-    JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
+    JSON.stringify({ viewMode: "chat", sidebarCollapsed: false, inspectorCollapsed: false }),
   );
   localStorageMock.setItem(
     "codeshell.sessionIndex.repoA",
@@ -234,14 +241,20 @@ function installCodeshellStub(): void {
         : [],
       nextCursor: null,
     }),
-    onStreamEvent: () => unsubscribe,
+    onStreamEvent: (callback: typeof stream) => {
+      stream = callback;
+      return unsubscribe;
+    },
     onAutomationSession: () => unsubscribe,
     onMobileSession: () => unsubscribe,
     onApprovalRequest: () => unsubscribe,
     onApprovalResolved: () => unsubscribe,
     onMobileSessionSettings: () => unsubscribe,
     onStatus: () => unsubscribe,
-    onAgentLifecycle: () => unsubscribe,
+    onAgentLifecycle: (callback: typeof lifecycle) => {
+      lifecycle = callback;
+      return unsubscribe;
+    },
     onWorktreeCleanupSkipped: () => unsubscribe,
     onBrowserAnchorFromPopout: () => unsubscribe,
     onBrowserAnchorRemoveFromPopout: () => unsubscribe,
@@ -317,6 +330,180 @@ afterEach(async () => {
 });
 
 describe("App compact session UI", () => {
+  test("live automatic summaries belong to a single run and leave steering in charge", async () => {
+    const sessionId = "engine-a";
+    const steers: Array<{ text: string; id: string }> = [];
+    Object.assign(window.codeshell, {
+      steer: async (_session: string, text: string, id: string) => {
+        steers.push({ text, id });
+        return { result: { accepted: true } };
+      },
+    });
+    const emit = (event: Parameters<typeof stream>[0]["event"]) =>
+      act(async () => {
+        stream({ sessionId, event });
+        await flushMicrotasks();
+      });
+    const mark = (
+      attempt: number,
+      phase: "started" | "failed" | "completed" | "cancelled",
+      runId = "run",
+      owner = sessionId,
+      agentId?: string,
+    ) =>
+      emit({
+        type: "output_checkpoint",
+        runId,
+        agentId,
+        autoCompact: { sessionId: owner, attempt, phase },
+      });
+    await mark(1, "started");
+    expect(chatProps?.autoCompacting).toBe(false);
+    await emit({ type: "session_started", sessionId, runId: "run", promptTokens: 0 });
+    await mark(1, "started", "run", sessionId, "child");
+    await mark(1, "started", "run", "other");
+    await mark(1, "started", "old");
+    expect(chatProps?.autoCompacting).toBe(false);
+    await mark(1, "started");
+    expect(chatProps?.autoCompacting).toBe(true);
+    expect(chatProps?.compacting).toBe(false);
+    await act(async () => chatProps?.onQueueInput?.("follow-up"));
+    expect(steers.map((entry) => entry.text)).toEqual(["follow-up"]);
+    await act(async () => sidebarProps?.onNewConversation?.());
+    expect(chatProps?.autoCompacting).toBe(false);
+    await act(async () => sidebarProps?.onSelectSession?.("repoA", "session-a"));
+    expect(chatProps?.autoCompacting).toBe(true);
+    await mark(1, "completed");
+    await mark(1, "started");
+    expect(chatProps?.autoCompacting).toBe(false);
+    await mark(2, "started");
+    await mark(1, "failed");
+    await mark(2, "completed", "old");
+    expect(chatProps?.autoCompacting).toBe(true);
+    await mark(2, "failed");
+    expect(chatProps?.autoCompacting).toBe(false);
+    await mark(3, "started");
+    await mark(3, "cancelled");
+    expect(chatProps?.autoCompacting).toBe(false);
+    expect(chatProps?.queuedInputCount).toBe(1);
+    await emit({ type: "steer_injected", ...steers[0]! });
+    expect(chatProps?.queuedInputCount).toBe(0);
+    await mark(4, "started");
+    await emit({ type: "turn_complete", reason: "completed", runId: "run" });
+    await mark(5, "started");
+    expect(chatProps?.autoCompacting).toBe(false);
+    expect(steers).toHaveLength(1);
+    expect(runs).toHaveLength(0);
+    expect(compactCalls).toHaveLength(0);
+  });
+
+  test("worker exit retires only its summaries before a new send owns the bucket", async () => {
+    const sessionId = "engine-a";
+    const runId = "previous";
+    const start = () =>
+      stream({
+        sessionId,
+        event: {
+          type: "output_checkpoint",
+          runId,
+          autoCompact: { sessionId, attempt: 1, phase: "started" },
+        },
+      });
+    await act(async () => {
+      stream({ sessionId, event: { type: "session_started", sessionId, runId, promptTokens: 0 } });
+      start();
+    });
+    expect(chatProps?.autoCompacting).toBe(true);
+    await act(async () => lifecycle({ type: "exited", sessionIds: ["other"], code: 1 }));
+    expect(chatProps?.autoCompacting).toBe(true);
+    await act(async () => lifecycle({ type: "exited", sessionIds: [sessionId], code: 1 }));
+    expect(chatProps?.autoCompacting).toBe(false);
+    await act(async () => {
+      start();
+      chatProps?.onSend?.("new send");
+      await flushMicrotasks();
+    });
+    expect(runs).toEqual([{ task: "new send", sessionId }]);
+    expect(chatProps?.autoCompacting).toBe(false);
+  });
+
+  test("clearing a local compact queue does not contact the engine, including on failure and retry", async () => {
+    const unsteer = mock(async () => ({ result: { removed: false } }));
+    Object.assign(window.codeshell, { unsteer });
+    await act(async () => {
+      chatProps?.onCompactCommand?.();
+      chatProps?.onQueueInput?.("withdrawn");
+    });
+    await act(async () => {
+      chatProps?.onClearQueuedInput?.();
+      compactResponses[0]!.reject(new Error("failed"));
+      await flushMicrotasks();
+    });
+    expect(chatProps?.compacting).toBe(false);
+    expect(chatProps?.queuedInputCount).toBe(0);
+    expect(runs).toEqual([]);
+    expect(unsteer).not.toHaveBeenCalled();
+    await act(async () => {
+      chatProps?.onCompactCommand?.();
+      chatProps?.onQueueInput?.("only after retry");
+    });
+    expect(compactCalls).toEqual(["engine-a", "engine-a"]);
+    expect(runs).toEqual([]);
+    await act(async () => {
+      compactResponses[1]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
+      await flushMicrotasks();
+    });
+    expect(runs).toEqual([{ task: "only after retry", sessionId: "engine-a" }]);
+  });
+
+  test("after compaction, only the queued head launches and later items steer once in order", async () => {
+    const steers: Array<{ sessionId: string; text: string; id: string }> = [];
+    const revoked: string[] = [];
+    Object.assign(window.codeshell, {
+      steer: async (sessionId: string, text: string, id: string) => {
+        steers.push({ sessionId, text, id });
+        return { result: { accepted: true } };
+      },
+      unsteer: async (_sessionId: string, id: string) => {
+        revoked.push(id);
+        return { result: { removed: true } };
+      },
+    });
+    await act(async () => {
+      chatProps?.onCompactCommand?.();
+      for (const text of ["first", "withdrawn", "second", "third"]) chatProps?.onQueueInput?.(text);
+    });
+    await act(async () => chatProps?.onRemoveQueuedInput?.(1));
+    expect(chatProps?.queuedInputItems?.map((item) => item.text)).toEqual([
+      "first",
+      "second",
+      "third",
+    ]);
+    expect(runs).toEqual([]);
+    expect(steers).toEqual([]);
+    expect(revoked).toEqual([]);
+    await act(async () => {
+      compactResponses[0]!.resolve({ data: { before: 200, after: 80, strategy: "summary" } });
+      await flushMicrotasks();
+    });
+    expect(runs).toEqual([{ task: "first", sessionId: "engine-a" }]);
+    expect(steers.map(({ sessionId, text }) => [sessionId, text])).toEqual([
+      ["engine-a", "second"],
+      ["engine-a", "third"],
+    ]);
+    await act(async () => {
+      const { sessionId, text, id } = steers[0]!;
+      stream({ sessionId, event: { type: "steer_injected", text, id } });
+      await flushMicrotasks();
+    });
+    expect(chatProps?.queuedInputItems?.map((item) => item.text)).toEqual(["third"]);
+    await act(async () => chatProps?.onClearQueuedInput?.());
+    expect(revoked).toEqual([steers[1]!.id]);
+    expect(chatProps?.queuedInputCount).toBe(0);
+    expect(runs).toHaveLength(1);
+    expect(steers).toHaveLength(2);
+  });
+
   test.each(["success", "failure"])("holds input through compaction %s and sends it once", async (outcome) => {
     await act(async () => {
       chatProps?.onCompactCommand?.();

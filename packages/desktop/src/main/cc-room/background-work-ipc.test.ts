@@ -103,3 +103,35 @@ test("takeover is refused for any active owner and explains orphaned or foreign 
   expect(() => assertExternalSessionIdle(42, "codex", find)).toThrow("Invalid");
   expect(() => assertExternalSessionIdle("external-1", "cursor", find)).toThrow("Invalid");
 });
+
+test("all-session listings reject unbacked Shell references even for the named owner", async () => {
+  const handlers = new Map<string, (...args: any[]) => any>();
+  const sender = { id: 1, mainFrame: {} };
+  const event = { sender, senderFrame: sender.mainFrame };
+  const shellDelivery = { workRef: "private", startedAt: 123 };
+  const entry = {
+    kind: "shell" as const,
+    sourceSession: { sessionId: "owner" },
+    shell: {
+      shellId: "bg_1",
+      sessionId: "owner",
+      command: "true",
+      cwd: "/tmp",
+      status: "exited",
+      exitCode: 0,
+      startedAt: 123,
+      shellDelivery,
+    },
+  };
+  registerBackgroundWorkIpc(
+    { handle: (name: string, fn: any) => handlers.set(name, fn) } as any,
+    [{ isDestroyed: () => false, webContents: sender }] as any,
+    () => null,
+    { host: { available: () => true, list: async () => [entry], cancel: async () => false } },
+  );
+  const list = handlers.get("backgroundWork:list")!;
+  const foreign = await list(event, "different", { scope: "all" });
+  expect(foreign.items[0].shell.shellId).toBe("bg_1");
+  expect(foreign.items[0].shell.shellDelivery).toBeUndefined();
+  expect((await list(event, "owner")).items[0].shell.shellDelivery).toBeUndefined();
+});

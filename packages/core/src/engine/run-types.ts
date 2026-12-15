@@ -175,6 +175,8 @@ export interface EngineRunOptions {
   sessionId?: string;
   /** User-facing text persisted beside the full model-facing task. */
   displayText?: string;
+  /** Internal protocol echo, sent only once the pending input is committed. */
+  echoOnAdmission?: boolean;
   permissionMode?: NonNullable<EngineConfig["permissionMode"]>;
   /** Host-selected sandbox mode for this turn only; other sandbox restrictions remain. */
   sandboxMode?: import("../tool-system/sandbox/index.js").SandboxMode;
@@ -183,6 +185,9 @@ export interface EngineRunOptions {
   planMode?: boolean;
   approvalRouter?: ApprovalRouter;
   goal?: string | GoalConfig;
+  mobileGoalBase?: import("../goal/lifecycle.js").GoalContinuation | null;
+  /** Captured by Engine before asynchronous setup, never accepted from RPC. */
+  goalWrite?: import("../session/goal-write.js").GoalWriteCondition;
   goalContinuation?: import("../goal/lifecycle.js").GoalContinuation;
   /** Run this standalone turn without explicit, persisted, or configured Goal mode. */
   disableGoal?: boolean;
@@ -227,6 +232,11 @@ export interface EngineRunOptions {
   workspaceProfile?: string;
   /** Explicit choice for this Work Session. Omission retains its saved choice. */
   profileChoice?: import("../session/profile-choice.js").ProfileChoice;
+  /**
+   * Host-imposed narrow-only ceiling for this run's tool decisions, intersected
+   * with the digital human's ceiling. Never grants anything.
+   */
+  permissionCeiling?: import("../permission-mode.js").PermissionMode;
   /**
    * Standing brief for this Session, injected as a system section every turn and
    * persisted on first use (see SessionState.sessionBrief).

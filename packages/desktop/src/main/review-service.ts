@@ -19,6 +19,9 @@ import {
   getGitRangeDiff,
   getGitRepositoryRoot,
   getGitStatusForReview,
+  getReviewCheckout,
+  getReviewCommitTarget,
+  getReviewMergeBase,
   getTaskGitRangeDiff,
   type GitCommit,
   type GitDiffMode,
@@ -26,6 +29,7 @@ import {
 } from "./git-services.js";
 import {
   readSessionReviewDelivery,
+  readSessionShellDelivery,
   resolveSessionReviewWorkspaceForUi,
 } from "./session-workspace-service.js";
 import { isDesktopSessionId } from "../shared/disk-session-query.js";
@@ -43,6 +47,7 @@ interface ReviewRepository extends ReviewRepositoryIdentity {
 interface ReviewRepositoryResolution {
   repositories: ReviewRepository[];
   errors: ReviewRepositoryError[];
+  sessionRoot?: string;
 }
 
 export interface ReviewServiceDependencies {
@@ -134,11 +139,17 @@ export class ReviewService {
   async getDiff(sessionId: string, request: ReviewGitDiffRequest): Promise<ReviewGitDiffResult> {
     validateDiffRequest(request);
     const resolved = await this.resolveRepositories(sessionId);
-    if (request.kind === "delivery" || request.kind === "drive-delivery") {
+    if (
+      request.kind === "delivery" ||
+      request.kind === "drive-delivery" ||
+      request.kind === "shell-delivery"
+    ) {
       const delivery =
         request.kind === "delivery"
           ? this.readDelivery(sessionId, request.childSessionId, request.deliveryId)
-          : this.readDriveDelivery(sessionId, request.jobId, request.startedAt);
+          : request.kind === "shell-delivery"
+            ? await readSessionShellDelivery(sessionId, request)
+            : this.readDriveDelivery(sessionId, request.jobId, request.startedAt);
       if (!delivery)
         throw new Error("Task delivery does not belong to this Session or is unavailable");
       const repositoryKey = canonicalKey(delivery.repositoryRoot);
@@ -148,25 +159,43 @@ export class ReviewService {
           return main && canonicalKey(main) === repositoryKey ? repository : undefined;
         }),
       );
-      const repository = matches.find((match) => match !== undefined);
+      const repository =
+        matches.find((match) => match && match.repoRoot === resolved.sessionRoot) ??
+        matches.find((match) => match !== undefined);
       if (!repository) throw new Error("Task delivery repository is outside the Session workspace");
-      const { diff, totalFiles } = await getTaskGitRangeDiff(
+      const { diff, ...coverage } = await getTaskGitRangeDiff(
         repository.repoRoot,
         delivery.baseRef,
         delivery.headRef,
+        request.page,
       );
+      if (request.kind === "shell-delivery") {
+        // A project root may disappear while Git is preparing a large page.
+        const live = await this.resolveRepositories(sessionId);
+        const authorized = live.repositories.find((candidate) => candidate.key === repository.key);
+        if (
+          !authorized ||
+          live.sessionRoot !== resolved.sessionRoot ||
+          authorized.rootId !== repository.rootId ||
+          canonicalKey(await findMainWorktreeRoot(authorized.repoRoot)) !== repositoryKey ||
+          JSON.stringify(await readSessionShellDelivery(sessionId, request)) !==
+            JSON.stringify(delivery)
+        )
+          throw new Error("Shell delivery changed during review");
+      }
       return {
         repositories: [
           {
             ...identity(repository),
             diff,
             delivery: {
+              sessionRoot: resolved.sessionRoot,
               worktree: delivery.root,
               branch: delivery.branch,
               baseRef: delivery.baseRef,
               headRef: delivery.headRef,
               hasUncommittedChanges: delivery.hasUncommittedChanges,
-              totalFiles,
+              ...coverage,
             },
           },
         ],
@@ -177,8 +206,8 @@ export class ReviewService {
     const outcomes = await Promise.all(
       repositories.map(async (repository) => {
         try {
-          const diff = await this.diffRepository(repository, request);
-          return { repository: { ...identity(repository), diff } };
+          const result = await this.diffRepository(repository, request);
+          return { repository: { ...identity(repository), ...result } };
         } catch (error) {
           return { error: repositoryError("diff", repository, error) };
         }
@@ -226,6 +255,8 @@ export class ReviewService {
     let content: string;
     let label: string;
     if (request.kind === "git") {
+      if (request.scope && "page" in request.scope)
+        throw new Error("Cannot prepare a full task review from a partial page");
       const result = await this.getDiff(sessionId, request.scope);
       // Partial repository failure must never turn into a reassuring review of
       // the surviving repositories. Let the user retry the failed operation.
@@ -251,7 +282,7 @@ export class ReviewService {
           ? `uncommitted changes (${request.scope.mode})`
           : request.scope.kind === "committed"
             ? `commit ${request.scope.commitHash ?? "HEAD"}`
-            : request.scope.kind === "delivery" || request.scope.kind === "drive-delivery"
+            : request.scope.kind !== "branch"
               ? "recorded task commit range"
               : "branch changes against the merge base";
     } else if (request.kind === "snapshot") {
@@ -300,18 +331,34 @@ export class ReviewService {
 
   private async diffRepository(
     repository: ReviewRepository,
-    request: Exclude<ReviewGitDiffRequest, { kind: "delivery" | "drive-delivery" }>,
-  ): Promise<string> {
+    request: Exclude<
+      ReviewGitDiffRequest,
+      { kind: "delivery" | "drive-delivery" | "shell-delivery" }
+    >,
+  ) {
+    const cwd = repository.repoRoot;
+    const { branch, head } = await getReviewCheckout(cwd);
     if (request.kind === "working") {
-      return this.diffForRepository(repository.repoRoot, undefined, request.mode);
+      const diff = await this.diffForRepository(cwd, undefined, request.mode);
+      const after = await getReviewCheckout(cwd);
+      if (head !== after.head || branch !== after.branch)
+        throw new Error("Git checkout changed during review. Refresh to retry.");
+      const baseRef = request.mode === "unstaged" ? "INDEX" : head;
+      const headRef = request.mode === "staged" ? "INDEX" : "WORKTREE";
+      return { diff, target: { branch, baseRef, headRef } };
     }
+    if (head === "EMPTY" && (request.kind === "branch" || !request.commitHash))
+      throw new Error("There is no commit on this branch yet");
     if (request.kind === "committed") {
-      return this.commitDiffForRepository(repository.repoRoot, request.commitHash ?? "HEAD");
+      const target = await getReviewCommitTarget(cwd, branch, request.commitHash ?? head);
+      return { diff: await this.commitDiffForRepository(cwd, target.headRef), target };
     }
-    const base = await this.branchBaseForRepository(repository.repoRoot);
-    return base
-      ? this.rangeDiffForRepository(repository.repoRoot, `${base}...HEAD`)
-      : this.commitDiffForRepository(repository.repoRoot, "HEAD");
+    const base = await this.branchBaseForRepository(cwd);
+    const baseRef = await getReviewMergeBase(cwd, base, head);
+    return {
+      diff: await this.rangeDiffForRepository(cwd, `${baseRef}..${head}`),
+      target: { branch, baseRef, headRef: head },
+    };
   }
 
   private async resolveRepositories(sessionId: string): Promise<ReviewRepositoryResolution> {
@@ -366,7 +413,10 @@ export class ReviewService {
     repositories.sort(
       (left, right) => left.key.localeCompare(right.key) || left.rootId.localeCompare(right.rootId),
     );
-    return { repositories, errors: sortErrors(errors) };
+    const sessionRoot =
+      repositories.find((repo) => repo.rootId === workspace.mainRootId)?.repoRoot ??
+      workspace.roots.find((root) => root.id === workspace.mainRootId)?.path;
+    return { repositories, errors: sortErrors(errors), sessionRoot };
   }
 }
 
@@ -387,6 +437,44 @@ function validateDiffRequest(request: ReviewGitDiffRequest): void {
     return;
   }
   if (request.kind === "branch") return;
+  if (
+    request.kind === "delivery" ||
+    request.kind === "drive-delivery" ||
+    request.kind === "shell-delivery"
+  ) {
+    const fields =
+      request.kind === "delivery"
+        ? ["kind", "childSessionId", "deliveryId", "page"]
+        : request.kind === "shell-delivery"
+          ? ["kind", "workRef", "startedAt", "page"]
+          : ["kind", "jobId", "startedAt", "page"];
+    const { page } = request;
+    if (
+      Object.keys(request).some((key) => !fields.includes(key)) ||
+      (page !== undefined &&
+        (!page ||
+          typeof page !== "object" ||
+          Object.keys(page).some((key) => !["offset", "filter", "path", "single"].includes(key)) ||
+          (page.single !== undefined && page.single !== true) ||
+          !Number.isSafeInteger(page.offset) ||
+          page.offset < 0 ||
+          !["all", "only", "exclude"].includes(page.filter) ||
+          typeof page.path !== "string" ||
+          page.path.length > 1024 ||
+          page.path.includes("\0")))
+    )
+      throw new Error("Invalid task delivery selector");
+  }
+  if (request.kind === "shell-delivery") {
+    if (
+      typeof request.workRef !== "string" ||
+      !/^bg1\.shell\.[A-Za-z0-9_-]{1,128}\.[a-f0-9-]{36}$/.test(request.workRef) ||
+      !Number.isSafeInteger(request.startedAt) ||
+      request.startedAt <= 0
+    )
+      throw new Error("Invalid Shell delivery selector");
+    return;
+  }
   if (request.kind === "drive-delivery") {
     if (
       typeof request.jobId !== "string" ||

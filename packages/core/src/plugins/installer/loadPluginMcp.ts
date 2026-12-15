@@ -1,5 +1,6 @@
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { readBoundedDescriptor } from "../../utils/bounded-file.js";
 import { readInstalledPlugins } from "../installedPlugins.js";
 import { pluginMcpApprovalState } from "../pluginMcpIntegrity.js";
 import { withHostMcpServers } from "../../tool-system/host-mcp-servers.js";
@@ -42,9 +43,21 @@ function readContainedPluginJson(installPath: string, fileName: string): unknown
     const target = realpathSync(candidate);
     const rel = relative(root, target);
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
-    const info = statSync(target);
-    if (!info.isFile() || info.size > MAX_PLUGIN_MCP_CONFIG_BYTES) return null;
-    return JSON.parse(readFileSync(target, "utf-8"));
+    // Size the opened file and read at most the limit plus one byte, so a file
+    // that grows after the check is refused instead of read to EOF.
+    const fd = openSync(
+      target,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size > MAX_PLUGIN_MCP_CONFIG_BYTES) return null;
+      const bytes = readBoundedDescriptor(fd, MAX_PLUGIN_MCP_CONFIG_BYTES, info.size + 1);
+      if (!bytes) return null;
+      return JSON.parse(bytes.toString("utf-8"));
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return null;
   }

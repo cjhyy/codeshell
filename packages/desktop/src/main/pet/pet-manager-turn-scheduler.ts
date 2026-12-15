@@ -16,6 +16,7 @@ import {
 
 interface PetQueuedSteer {
   id: string;
+  submitted?: true;
   injected: boolean;
   /** The owner's message, a row of Mimi's chat. */
   clientMessageId?: string;
@@ -138,9 +139,22 @@ export class PetManagerTurnScheduler {
         }
         return;
       }
-      if (record.type !== "steer_injected" || typeof record.id !== "string") return;
+      if (
+        record.type !== "steer_injected" ||
+        typeof record.id !== "string" ||
+        record.agentId !== undefined ||
+        (record.sessionId !== undefined && record.sessionId !== active.sessionId)
+      )
+        return;
       const steer = active.steers.get(record.id);
-      if (steer && !steer.injected) {
+      // A legacy envelope may name the leader. Scoped events name the input itself.
+      if (
+        steer?.submitted &&
+        !steer.injected &&
+        (record.sessionId === undefined ||
+          record.clientMessageId === undefined ||
+          record.clientMessageId === steer.clientMessageId)
+      ) {
         steer.injected = true;
         active.inputAttachments.push(...(steer.attachments ?? []));
         // Shown now, while the reply it joined is still being written.
@@ -437,6 +451,7 @@ export class PetManagerTurnScheduler {
             (configured != null && !isPetChatModelKey(configured))
           )
             return { accepted: false };
+          admission.steer.submitted = true;
           const response = await this.options.worker.requestWorker(
             "agent/steer",
             {
@@ -453,9 +468,10 @@ export class PetManagerTurnScheduler {
               meta: { origin: "host", producer: "pet-dispatch-steer" },
             },
           );
-          return {
-            accepted: response.ok && readWorkerBoolean(response.result, "accepted") === true,
-          };
+          if (!response.ok) throw Error(response.message);
+          const accepted = readWorkerBoolean(response.result, "accepted");
+          if (accepted === undefined) throw Error("Missing steer receipt");
+          return { accepted };
         },
         wasInjected: () => admission.steer.injected,
         unsteer: async () => {

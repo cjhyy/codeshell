@@ -3,6 +3,7 @@ import type { OrchestratorCtx } from "./handle-client-event.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import {
   configuredTextModelSnapshot,
+  reasoningControlFor,
   readConfiguredTextModelSource,
 } from "@cjhyy/code-shell-core/internal";
 import type { MobileExternalRuntimeCommands } from "./external-runtime-commands.js";
@@ -11,9 +12,18 @@ import { isBuiltinRuntimeId } from "../../shared/external-runtime-models.js";
 type NativeAuthority = Awaited<ReturnType<MobileExternalRuntimeCommands["authorizeNative"]>>;
 
 function readConfiguration(sessionId: string, cwd: string) {
-  return readConfiguredTextModelSource(
-    cwd,
-    new SessionManager().readSessionState(sessionId)?.workspaceProfile,
+  const state = new SessionManager().readSessionState(sessionId);
+  return readConfiguredTextModelSource(cwd, state?.profileChoice ?? state?.workspaceProfile);
+}
+
+/** A missing profile or a restrictive ceiling cannot authorize the full selector. */
+export function hasUnrestrictedComposerModes(sessionId: string, cwd: string) {
+  const {
+    profile: { name, profile },
+  } = readConfiguration(sessionId, cwd);
+  return (
+    !name ||
+    (!!profile && (!profile.permissionCeiling || profile.permissionCeiling === "bypassPermissions"))
   );
 }
 
@@ -61,6 +71,48 @@ export function persistMobileNativeModel(
     modelConnectionId: connectionId,
     tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
   });
+}
+
+/** A configured text ID is also a pool key. The effort contract belongs to
+ * Core's model capabilities, never the parameter currently saved on the connection. */
+export function mobileTurnModels(sessionId: string, cwd: string) {
+  const source = readConfiguration(sessionId, cwd);
+  const original = resolveReturnModel(sessionId, source);
+  return (source.settings.modelConnections ?? [])
+    .flatMap(({ id, tag, catalogId, model, paramValues }) => {
+      if (tag !== "text" || !id || id.trim() !== id || id.length > 512 || /[\r\n\0]/.test(id))
+        return [];
+      try {
+        const { llm, fingerprint, turnFingerprint, supportsTurnEffort } =
+          configuredTextModelSnapshot(id, source);
+        if (!supportsTurnEffort) return [];
+        const control = reasoningControlFor(
+          (llm.providerKind ?? llm.provider) as Parameters<typeof reasoningControlFor>[0],
+          llm.model,
+        );
+        if (control.kind !== "effort" || !control.options.length) return [];
+        const preset = source.catalog
+          .find((item) => item.id === catalogId)
+          ?.modelPresets?.find((item) => item.value === model);
+        return [
+          {
+            id,
+            label: preset?.label ?? model,
+            efforts: control.options,
+            ...(id === original.id &&
+              llm.reasoning?.mode === "effort" &&
+              llm.reasoning.effort === paramValues?.reasoning && {
+                sessionEffort: control.options.find((option) => option === paramValues?.reasoning),
+              }),
+            fingerprint: [original, fingerprint],
+            turnFingerprint,
+          },
+        ];
+      } catch {
+        return [];
+      }
+    })
+    .slice(0, 128);
 }
 
 /** Project only selectable text connection IDs and names from this Session's configuration. */
@@ -125,4 +177,27 @@ export async function answerMobileModelCatalog(
     ...(requestId ? { requestId } : {}),
     ...(nativeCatalog ? { nativeCatalog } : {}),
   });
+}
+
+function resolveReturnModel(sessionId: string, source: ReturnType<typeof readConfiguration>) {
+  const state = new SessionManager().readSessionState(sessionId);
+  let id = state?.modelConnectionId;
+  if (!id) {
+    const fallback = source.settings.defaults?.text;
+    if (!id && state?.model) {
+      const candidates = (source.settings.modelConnections ?? []).filter((item) => {
+        if (item.tag !== "text" || item.model !== state.model) return false;
+        try {
+          const { llm } = configuredTextModelSnapshot(item.id, source);
+          return !state.provider || llm.provider === state.provider;
+        } catch {
+          return false;
+        }
+      });
+      id =
+        candidates.length === 1 ? candidates[0].id : candidates.find((c) => c.id === fallback)?.id;
+    } else if (!id) id = fallback;
+  }
+  if (!id) throw Error("无法核对原会话模型，请先在桌面选择模型。");
+  return { id, fingerprint: configuredTextModelSnapshot(id, source).fingerprint };
 }

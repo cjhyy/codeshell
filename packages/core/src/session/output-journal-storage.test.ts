@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { SessionManager } from "./session-manager.js";
 import { readOutputJournal, SessionOutputJournal } from "./output-journal.js";
-import { admitPersistentOutputStorage, SegmentedOutputFile } from "./output-journal-storage.js";
+import { readPublishedOutputHead, updatePublishedOutputHead } from "./output-journal-head.js";
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
+import {
+  admitPersistentOutputStorage,
+  OutputAppendFiles,
+  SegmentedOutputFile,
+} from "./output-journal-storage.js";
 import {
   readOutputJournal as oldRead,
   SessionOutputJournal as OldWriter,
@@ -33,6 +39,126 @@ function manifest(f: ReturnType<typeof fixture>) {
   return JSON.parse(fs.readFileSync(join(f.directory, "output-journal-segments.json"), "utf8"))
     .manifest;
 }
+
+test("a fixed-size watermark cannot grow after the open check", () => {
+  const f = fixture();
+  const path = join(f.directory, "output-journal-head.json");
+  const state = JSON.parse(fs.readFileSync(join(f.directory, "state.json"), "utf8"));
+  expect(() =>
+    growAtOpen(path, () => readPublishedOutputHead(f.directory, state.outputJournalHead)),
+  ).toThrow(/watermark/i);
+});
+
+test("a fixed-size manifest cannot grow after the size check", () => {
+  const f = fixture();
+  f.writer.append(huge);
+  const path = join(f.directory, "output-journal-segments.json");
+  // The first two descriptor stats check file type and identity.
+  expect(() =>
+    growAtOpen(path, () => new SessionOutputJournal(f.root, f.id, f.runId), " ", 3),
+  ).toThrow(/manifest/i);
+});
+
+for (const change of ["changed binding", "missing binding", "advanced head", "shifted offset"])
+  test(`a warm writer rechecks the admitted prefix on ${change}`, () => {
+    const f = fixture();
+    f.writer.append({ type: "text_delta", text: "published" });
+    const original = fs.readFileSync(f.file);
+    const statePath = join(f.directory, "state.json");
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const watermark = join(f.directory, "output-journal-head.json");
+    if (change.endsWith("binding")) {
+      if (change === "changed binding")
+        state.outputJournalBinding.coverageIdentity = "a".repeat(64);
+      else delete state.outputJournalBinding;
+      fs.writeFileSync(statePath, JSON.stringify(state));
+    } else {
+      const { head } = JSON.parse(fs.readFileSync(watermark, "utf8"));
+      head.offset++;
+      if (change === "advanced head") head.sequence++;
+      updatePublishedOutputHead(f.directory, state.outputJournalHead, head);
+    }
+    const before = fs.readFileSync(watermark);
+    expect(() => f.writer.append({ type: "text_delta", text: "late" })).toThrow();
+    expect(fs.readFileSync(f.file)).toEqual(original);
+    expect(fs.readFileSync(watermark)).toEqual(before);
+  });
+
+for (const phase of ["payload", "final state overwrite", "final state rename"])
+  test(`a frozen page cannot transfer frames to a changed coverage binding at ${phase}`, () => {
+    const f = fixture();
+    const through = f.writer.append({ type: "text_delta", text: "published" });
+    const path = join(f.directory, "state.json");
+    const state = fs.readFileSync(path, "utf8");
+    const identity = JSON.parse(state).outputJournalBinding.coverageIdentity;
+    const replacement = state.replace(identity, "a".repeat(64));
+    const ino = fs.statSync(phase === "payload" ? f.file : path).ino;
+    let changed = false;
+    let reads = 0;
+    const read = fs.readSync;
+    const hook = spyOn(fs, "readSync").mockImplementation(((...args: any[]) => {
+      const n = (read as any)(...args);
+      if (
+        !changed &&
+        fs.fstatSync(args[0]).ino === ino &&
+        ++reads === (phase === "payload" ? 1 : 2)
+      ) {
+        changed = true;
+        if (phase === "final state rename") fs.renameSync(path, path + ".previous");
+        fs.writeFileSync(path, replacement);
+      }
+      return n;
+    }) as typeof fs.readSync);
+    try {
+      const page = readOutputJournal(f.root, f.id, { through });
+      expect(changed).toBe(true);
+      expect(page.complete).toBe(false);
+      expect(page.frames).toEqual([]);
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
+for (const change of ["replaced anchor", "damaged prefix", "replaced head", "replaced segment"])
+  test(`an append cannot certify a ${change} during fsync`, () => {
+    const f = fixture();
+    f.writer.append({ type: "text_delta", text: "before" });
+    if (change === "replaced segment") {
+      f.writer.append(huge);
+      f.writer.append({ type: "text_delta", text: "active" });
+    }
+    const watermark = join(f.directory, "output-journal-head.json");
+    const before = fs.readFileSync(watermark);
+    const path =
+      change === "replaced head"
+        ? watermark
+        : change === "replaced segment"
+          ? join(f.directory, manifest(f).segments.at(-1).name)
+          : f.file;
+    const ino = fs.statSync(path).ino;
+    let changed = false;
+    const sync = fs.fsyncSync;
+    const hook = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+      sync(fd);
+      if (changed || fs.fstatSync(fd).ino !== ino) return;
+      changed = true;
+      if (change === "damaged prefix") {
+        const text = fs.readFileSync(path, "utf8");
+        fs.writeFileSync(path, text.replace('"before"', '"broken"'));
+      } else {
+        fs.renameSync(path, path + ".old");
+        fs.copyFileSync(path + ".old", path);
+      }
+    });
+    try {
+      expect(() => f.writer.append({ type: "text_delta", text: "late" })).toThrow();
+      expect(changed).toBe(true);
+      if (path !== watermark) expect(fs.readFileSync(watermark)).toEqual(before);
+    } finally {
+      hook.mockRestore();
+    }
+    expect(readOutputJournal(f.root, f.id).complete).toBe(false);
+  });
 function assertOldRejected(f: ReturnType<typeof fixture>) {
   const before = fs.readFileSync(f.file);
   expect(oldRead(f.root, f.id).complete).toBe(false);
@@ -344,3 +470,285 @@ test("active segment growth after opening a view preserves an older frozen prefi
     { type: "text_delta", text: "independent late append" },
   ]);
 });
+
+test("rotation reuses written segments only while their names and identities still match", () => {
+  const f = fixture();
+  const initial = f.writer.append(huge);
+  const path = join(f.directory, manifest(f).segments[0].name);
+  const open = fs.openSync;
+  let opens = 0;
+  const hook = spyOn(fs, "openSync").mockImplementation(((...args: any[]) => {
+    if (args[0] === path) opens++;
+    return (open as any)(...args);
+  }) as typeof fs.openSync);
+  try {
+    f.writer.append(huge);
+    if (process.platform !== "win32") expect(opens).toBe(0);
+    fs.renameSync(path, path + ".old");
+    fs.copyFileSync(path + ".old", path);
+    expect(() => f.writer.append({ type: "text_delta", text: "never" })).toThrow();
+    expect(readOutputJournal(f.root, f.id, { after: initial }).complete).toBe(false);
+  } finally {
+    hook.mockRestore();
+  }
+});
+
+test("reopening a private journal preserves a verified prefix but invalidates same-size damage", () => {
+  const f = fixture();
+  const through = f.writer.append(huge);
+  expect(readOutputJournal(f.root, f.id, { after: through, through }).complete).toBe(true);
+  const path = join(f.directory, manifest(f).segments[0].name);
+  const inode = fs.statSync(path).ino;
+  const read = fs.readSync;
+  let bytes = 0;
+  const hook = spyOn(fs, "readSync").mockImplementation(((...args: any[]) => {
+    const n = (read as any)(...args);
+    if (fs.fstatSync(args[0]).ino === inode) bytes += n;
+    return n;
+  }) as typeof fs.readSync);
+  try {
+    new SessionOutputJournal(f.root, f.id, f.runId);
+    expect(bytes).toBe(0);
+  } finally {
+    hook.mockRestore();
+  }
+  const fd = fs.openSync(path, "r+");
+  try {
+    fs.writeSync(fd, Buffer.from("!"), 0, 1, 128);
+  } finally {
+    fs.closeSync(fd);
+  }
+  expect(() => new SessionOutputJournal(f.root, f.id, f.runId)).toThrow();
+  expect(readOutputJournal(f.root, f.id, { after: through, through }).complete).toBe(false);
+});
+
+test("retained descriptors have a process-wide cap and a failed append releases the burst", async () => {
+  const f = fixture();
+  const files = Array.from({ length: 40 }, () => new OutputAppendFiles());
+  const retained: number[] = [];
+  try {
+    for (const burst of files) {
+      const fd = fs.openSync(f.file, "r+");
+      burst.retain(f.file, fd);
+      burst.release(f.file, fd);
+      const held = burst.borrow(f.file, true);
+      if (held !== undefined) retained.push(held);
+    }
+    expect(retained.length).toBe(process.platform === "win32" ? 0 : 32);
+    await Promise.resolve();
+    for (const fd of retained) expect(() => fs.fstatSync(fd)).toThrow();
+  } finally {
+    for (const burst of files) burst.clear();
+  }
+  const opened = fs.openSync;
+  let payload: number | undefined;
+  const hook = spyOn(fs, "openSync").mockImplementation(((...args: any[]) => {
+    const fd = (opened as any)(...args);
+    if (args[0] === f.file) payload = fd;
+    return fd;
+  }) as typeof fs.openSync);
+  try {
+    const first = f.writer.append({ type: "text_delta", text: "first" });
+    expect(payload).toBeDefined();
+    const failed = spyOn(fs, "fsyncSync").mockImplementationOnce(() => {
+      throw Error("payload sync failed");
+    });
+    try {
+      expect(() => f.writer.append({ type: "text_delta", text: "uncommitted" })).toThrow(
+        "payload sync failed",
+      );
+    } finally {
+      failed.mockRestore();
+    }
+    expect(() => fs.fstatSync(payload!)).toThrow();
+    const page = readOutputJournal(f.root, f.id, { through: first });
+    expect(page.complete).toBe(true);
+    expect(page.frames.map((frame) => frame.event)).toEqual([
+      { type: "text_delta", text: "first" },
+    ]);
+  } finally {
+    hook.mockRestore();
+  }
+});
+
+test("a warm writer cannot acknowledge a failed Session during the watermark flush", () => {
+  const f = fixture();
+  f.writer.append({ type: "text_delta", text: "already published" });
+  const path = join(f.directory, "state.json");
+  const head = fs.statSync(join(f.directory, "output-journal-head.json")).ino;
+  const sync = fs.fsyncSync;
+  let changed = false;
+  const hook = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    sync(fd);
+    if (!changed && fs.fstatSync(fd).ino === head) {
+      changed = true;
+      const state = JSON.parse(fs.readFileSync(path, "utf8"));
+      fs.writeFileSync(path, JSON.stringify({ ...state, outputRecoveryIncomplete: true }));
+    }
+  });
+  try {
+    expect(() => f.writer.append({ type: "text_delta", text: "late" })).toThrow();
+    expect(changed).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path, "utf8")).outputRecoveryIncomplete).toBe(true);
+    expect(readOutputJournal(f.root, f.id).complete).toBe(false);
+    expect(fs.existsSync(path + ".lock")).toBe(false);
+  } finally {
+    hook.mockRestore();
+  }
+});
+
+test("rotation cannot carry a damaged retained segment into the next verified prefix", () => {
+  const f = fixture();
+  f.writer.append(huge);
+  const segment = join(f.directory, manifest(f).segments[0].name);
+  const watermark = join(f.directory, "output-journal-head.json");
+  const before = fs.readFileSync(watermark);
+  const sync = fs.fsyncSync;
+  let changed = false;
+  const hook = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    sync(fd);
+    if (changed) return;
+    changed = true;
+    const peer = fs.openSync(segment, "r+");
+    try {
+      fs.writeSync(peer, Buffer.from("!"), 0, 1, 0);
+    } finally {
+      fs.closeSync(peer);
+    }
+  });
+  try {
+    expect(() => f.writer.append(huge)).toThrow();
+    expect(changed).toBe(true);
+    expect(fs.readFileSync(watermark)).toEqual(before);
+    expect(readOutputJournal(f.root, f.id).complete).toBe(false);
+  } finally {
+    hook.mockRestore();
+  }
+});
+
+test("a failed descriptor check closes the newly opened journal and releases the lock", () => {
+  const f = fixture();
+  const open = fs.openSync;
+  const stat = fs.fstatSync;
+  let payload: number | undefined;
+  const opened = spyOn(fs, "openSync").mockImplementation(((...args: any[]) => {
+    const fd = (open as any)(...args);
+    if (args[0] === f.file) payload = fd;
+    return fd;
+  }) as typeof fs.openSync);
+  const failed = spyOn(fs, "fstatSync").mockImplementation(((fd: number, ...args: any[]) => {
+    if (fd === payload) throw new Error("descriptor check failed");
+    return (stat as any)(fd, ...args);
+  }) as typeof fs.fstatSync);
+  try {
+    expect(() => f.writer.append({ type: "text_delta", text: "late" })).toThrow(
+      "descriptor check failed",
+    );
+  } finally {
+    opened.mockRestore();
+    failed.mockRestore();
+  }
+  expect(payload).toBeDefined();
+  expect(fs.existsSync(join(f.directory, "state.json.lock"))).toBe(false);
+  expect(() => fs.fstatSync(payload!)).toThrow();
+});
+
+test("a segment close error cannot strand the state lease or the other descriptors", async () => {
+  const f = fixture();
+  f.writer.append(huge);
+  await Promise.resolve();
+  const segment = join(f.directory, manifest(f).segments[0].name);
+  const files = [segment, f.file, join(f.directory, "output-journal-segments.json")];
+  const held = new Map<number, string>();
+  const open = fs.openSync;
+  const close = fs.closeSync;
+  const opened = spyOn(fs, "openSync").mockImplementation(((...args: any[]) => {
+    const fd = (open as any)(...args);
+    if (files.includes(args[0])) held.set(fd, args[0]);
+    return fd;
+  }) as typeof fs.openSync);
+  const closed = spyOn(fs, "closeSync").mockImplementation((fd) => {
+    const path = held.get(fd);
+    held.delete(fd);
+    close(fd);
+    if (path === segment) throw Error("late segment close failure");
+  });
+  try {
+    expect(() => new SessionOutputJournal(f.root, f.id, f.runId)).toThrow(
+      "late segment close failure",
+    );
+    expect({
+      lease: fs.existsSync(join(f.directory, "state.json.lock")),
+      files: [...held.values()],
+    }).toEqual({ lease: false, files: [] });
+  } finally {
+    opened.mockRestore();
+    closed.mockRestore();
+    for (const fd of held.keys()) close(fd);
+  }
+  expect(f.writer.append({ type: "text_delta", text: "next" })).toBeString();
+});
+
+test("a peer recreating a Session under the same id cannot inherit a warm writer", () => {
+  const f = fixture();
+  const old = f.writer.append({ type: "text_delta", text: "old" });
+  const prior = fs.readFileSync(f.file);
+  const moved = f.directory + "-original";
+  const peer = Bun.spawnSync([
+    process.execPath,
+    "-e",
+    'require("node:fs").renameSync(process.argv[1], process.argv[2])',
+    f.directory,
+    moved,
+  ]);
+  expect(peer.exitCode).toBe(0);
+  const manager = new SessionManager(f.root);
+  const fresh = manager.create(f.root, "fixture", "fixture", f.id);
+  manager.startSessionRun(fresh.state, f.runId);
+  const writer = new SessionOutputJournal(f.root, f.id, f.runId);
+  const next = writer.append({ type: "text_delta", text: "new" });
+  expect(() => f.writer.append({ type: "text_delta", text: "stale" })).toThrow();
+  expect(readOutputJournal(f.root, f.id, { through: old }).complete).toBe(false);
+  expect(
+    readOutputJournal(f.root, f.id, { through: next }).frames.map((item) => item.event),
+  ).toEqual([{ type: "text_delta", text: "new" }]);
+  expect(fs.readFileSync(join(moved, "output-journal.jsonl"))).toEqual(prior);
+});
+
+for (const change of ["damaged prefix", "failed Session"])
+  test(`first migration cannot publish over a ${change} during a flush`, () => {
+    const f = fixture();
+    f.writer.append({ type: "text_delta", text: "before" });
+    const watermark = join(f.directory, "output-journal-head.json");
+    const before = fs.readFileSync(watermark);
+    const statePath = join(f.directory, "state.json");
+    const sync = fs.fsyncSync;
+    let changed = false;
+    const hook = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+      sync(fd);
+      if (changed) return;
+      if (change === "damaged prefix") {
+        const text = fs.readFileSync(f.file, "utf8");
+        fs.writeFileSync(f.file, text.replace('"before"', '"broken"'));
+      } else {
+        const temporary = fs
+          .readdirSync(f.directory)
+          .find((path) => path.startsWith(".output-pin-"));
+        if (!temporary || fs.statSync(join(f.directory, temporary)).ino !== fs.fstatSync(fd).ino)
+          return;
+        const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+        fs.writeFileSync(statePath, JSON.stringify({ ...state, outputRecoveryIncomplete: true }));
+      }
+      changed = true;
+    });
+    try {
+      expect(() => f.writer.append(huge)).toThrow();
+      expect(changed).toBe(true);
+      if (change === "failed Session")
+        expect(JSON.parse(fs.readFileSync(statePath, "utf8")).outputRecoveryIncomplete).toBe(true);
+      expect(fs.readFileSync(watermark)).toEqual(before);
+      expect(readOutputJournal(f.root, f.id).complete).toBe(false);
+    } finally {
+      hook.mockRestore();
+    }
+  });

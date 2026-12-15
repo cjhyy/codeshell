@@ -40,3 +40,35 @@ test("link taps use explicit web URLs while embedded data and local URLs stay in
   ])
     expect(phoneMarkdownLink(value)).toBeUndefined();
 });
+
+test("only explicit workspace file links are eligible, including literal spaces and line numbers", async () => {
+  const { workspaceFileLink, messageFileLinks } = await import("@cjhyy/code-shell-core/session-v2");
+  const text =
+    "普通 TODO.md:1 [行](目录/新 文件.ts:35) [文档](<文 档.md>) [PR](https://example.test/pr) " +
+    "`[示例](private.md)` ![图](file.md)\n\n```\n[例](TODO.md)\n```";
+  const { root } = parsePhoneMarkdown(text, true);
+  expect(
+    root.children[0].children.filter((part) => part.type === "link").map((part) => part.url),
+  ).toEqual(["目录/新 文件.ts:35", "文 档.md", "https://example.test/pr"]);
+  expect([...messageFileLinks(text)].map((entry) => entry.target)).toEqual([
+    "目录/新 文件.ts:35",
+    "文 档.md",
+  ]);
+  expect(workspaceFileLink("./目录/新%20文件.ts:35")).toEqual({
+    path: "./目录/新 文件.ts",
+    line: 35,
+  });
+  expect(workspaceFileLink("C:/repo/TODO.md#L4")?.line).toBe(4);
+  for (const target of [
+    "file:///private.md",
+    "https://invalid/TODO.md",
+    "//server/file.md",
+    "foo%2fabc.md",
+    "../test.md",
+    "%2e%2e/test.md",
+    "TODO.md:0",
+    "x.png",
+    "bad%zz.md",
+  ])
+    expect(workspaceFileLink(target)).toBeUndefined();
+});

@@ -39,3 +39,26 @@ export function assertProfilePermissionCeiling(
     throw new ProfilePermissionCeilingError(mode, ceiling);
   }
 }
+
+/**
+ * Live ceiling source for one run's classifier: the ceiling pinned when the
+ * profile was first seen plus the definition's current one. A narrowed
+ * definition applies to the very next tool decision; a widened one cannot
+ * exceed what the turn started with. A missing definition keeps the pin.
+ */
+export function liveProfileCeilings(
+  profileName: () => string | undefined,
+  read: (name: string) => { permissionCeiling?: PermissionMode } | undefined,
+): () => readonly PermissionMode[] {
+  let pinned: { name: string; ceiling: PermissionMode | undefined } | undefined;
+  return () => {
+    const name = profileName();
+    if (!name) return [];
+    const current = read(name);
+    if (pinned?.name !== name) pinned = { name, ceiling: current?.permissionCeiling };
+    const ceilings = new Set<PermissionMode>();
+    if (pinned.ceiling) ceilings.add(pinned.ceiling);
+    if (current?.permissionCeiling) ceilings.add(current.permissionCeiling);
+    return [...ceilings];
+  };
+}

@@ -45,6 +45,7 @@ export const focus = {
       failure: {
         busy: "另一个窗口正在整理",
         full: "记录文件已经很大，定时整理已暂停；手动整理不受影响",
+        settingsUnreadable: "无法读取设置，请稍后重试",
         noModel: "请先在设置里选择后台任务模型",
         modelUnavailable:
           "整理失败：选定的整理模型已不可用，没有换用其他模型。请到 Mimi 设置 › 记忆 里重新选择",
@@ -239,6 +240,7 @@ export const focus = {
       failure: {
         busy: "Another window is organizing",
         full: "The Focus log is large, so scheduled runs are paused; organizing by hand still works",
+        settingsUnreadable: "Could not read settings. Please try again later.",
         noModel: "Choose a background task model in Settings first",
         modelUnavailable:
           "Organizing failed: the chosen organize model is no longer available, and no other model was used. Choose another in Mimi settings › Memory",

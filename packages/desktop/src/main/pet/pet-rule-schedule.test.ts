@@ -552,3 +552,23 @@ describe("system schedule rules", () => {
     });
   });
 });
+
+test("a cron wake crossing stop cannot claim a rule, even on a delayed delivery", async () => {
+  const f = setup();
+  await create(f.store, once(NOW + HOUR));
+  await f.coordinator.start();
+  const job = f.scheduler.byKey(ruleScheduleKey(ID, 1, NOW + HOUR))!;
+  clock += HOUR;
+  const pending = f.coordinator.wake(job);
+  f.coordinator.stop();
+  await pending;
+  await f.coordinator.missed(job);
+  f.power.emit("resume");
+  await f.coordinator.idle();
+  expect(f.fired).toEqual([]);
+  expect(f.store.get(ID)?.wake.status).toBe("scheduled");
+  await f.coordinator.start();
+  await f.coordinator.idle();
+  expect(f.fired).toHaveLength(1);
+  f.coordinator.stop();
+});

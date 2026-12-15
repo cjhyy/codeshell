@@ -1,4 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import {
   mkdtempSync,
   mkdirSync,
@@ -425,6 +427,86 @@ test("reacquiring retained lock ownership cannot clear an uncertain record commi
     expect(() => store.commit(key, { format: "panel.background-service/1" })).toThrow(
       "SERVICE_COORDINATOR_UNAVAILABLE",
     );
+  } finally {
+    store.release();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function ownedStore(fault?: (point: CommitBoundary) => void) {
+  const root = mkdtempSync(join(tmpdir(), "service-record-write-"));
+  const store = new BackgroundServiceStore(root, fault, identities);
+  store.acquire();
+  const key = store.key({ appId: "test", projectPath: "/owned", name: "market" });
+  return { root, store, key };
+}
+
+test("record reads reject an oversized file without reading past the 5 MiB budget", () => {
+  const { root, store, key } = ownedStore();
+  const read = fs.readFileSync;
+  let largest = 0;
+  const spy = spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof read>) => {
+    const value = read(...args);
+    largest = Math.max(largest, value.length);
+    return value;
+  }) as typeof read);
+  try {
+    const record = JSON.stringify({ format: "panel.background-service/1" });
+    writeFileSync(join(root, `${key}.json`), record + " ".repeat(6 * 1024 * 1024));
+    expect(() => store.read(key)).toThrow("SERVICE_RECORD_TOO_LARGE");
+    expect(largest).toBeLessThanOrEqual(5 * 1024 * 1024 + 1);
+    writeFileSync(join(root, `${key}.json`), record);
+    expect(store.read(key)).toEqual({ format: "panel.background-service/1" });
+  } finally {
+    spy.mockRestore();
+    store.release();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed record commit reports its first failure and removes only its own temporary file", () => {
+  let armed = false;
+  const { root, store, key } = ownedStore((point) => {
+    if (point === "write" && armed) throw Error("record write fault");
+  });
+  const close = fs.closeSync;
+  const spy = spyOn(fs, "closeSync").mockImplementation((fd: number) => {
+    close(fd);
+    if (armed) throw Error("close fault");
+  });
+  try {
+    store.commit(key, { format: "panel.background-service/1" });
+    armed = true;
+    expect(() => store.commit(key, { format: "panel.background-service/1" })).toThrow(
+      "record write fault",
+    );
+    expect(store.available()).toBe(false);
+    expect(readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  } finally {
+    armed = false;
+    spy.mockRestore();
+    store.release();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a record commit never removes a same-name temporary file it did not create", () => {
+  const fixed = "00000000-0000-4000-8000-0000000000ff";
+  const { root, store, key } = ownedStore();
+  try {
+    store.commit(key, { format: "panel.background-service/1" });
+    const foreign = join(root, `.${key}-${fixed}.tmp`);
+    writeFileSync(foreign, "foreign");
+    const uuid = spyOn(crypto, "randomUUID").mockReturnValue(fixed as never);
+    try {
+      expect(() => store.commit(key, { format: "panel.background-service/1" })).toThrow(
+        expect.objectContaining({ code: "EEXIST" }),
+      );
+    } finally {
+      uuid.mockRestore();
+    }
+    expect(readFileSync(foreign, "utf8")).toBe("foreign");
+    expect(store.read(key)).toEqual({ format: "panel.background-service/1" });
   } finally {
     store.release();
     rmSync(root, { recursive: true, force: true });

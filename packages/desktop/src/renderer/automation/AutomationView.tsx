@@ -34,6 +34,7 @@ import {
 import { cn } from "@/lib/utils";
 import { fmtRelative } from "./relativeTime";
 import { AutomationExecutionSettings } from "./AutomationExecutionSettings";
+import { AutomationTargetSettings, useAutomationProfiles } from "./AutomationTargetSettings";
 import { buildAutomationConversations, type AutomationConversation } from "./sessionOptions";
 import { isCaseInsensitivePlatform } from "./pathMatch";
 import { useT, type TFunction } from "../i18n/I18nProvider";
@@ -254,6 +255,7 @@ export function AutomationView({
   onOpenSession,
   sessionIndices,
   projects,
+  modelOptions = [],
 }: {
   initialAutomationId?: string | null;
   onCreateConversational: () => void;
@@ -262,6 +264,8 @@ export function AutomationView({
   onOpenSession: (projectId: string | null, sessionId: string) => void;
   sessionIndices: Record<string, SessionIndex>;
   projects: TrackedProject[];
+  /** The model picker's current directory, for a task's optional model override. */
+  modelOptions?: ReadonlyArray<{ key: string; label: string }>;
 }) {
   const { t } = useT();
   const detailId = useId();
@@ -558,9 +562,12 @@ export function AutomationView({
                     detail.id,
                     "save:" + detail.id,
                     () => window.codeshell.updateAutomation(detail.id, patch),
-                    patch.resumeSessionId !== undefined,
+                    patch.resumeSessionId !== undefined ||
+                      patch.workspaceProfile !== undefined ||
+                      patch.modelKey !== undefined,
                   )
                 }
+                modelOptions={modelOptions}
                 runNowBusy={!!pending["runNow:" + detail.id]}
                 deleteBusy={!!pending["delete:" + detail.id]}
                 toggleBusy={!!pending["toggle:" + detail.id]}
@@ -614,7 +621,10 @@ export function AutomationDetail(props: {
     permissionLevel?: AutomationPermissionLevel;
     browser?: boolean;
     resumeSessionId?: string | null;
+    workspaceProfile?: string | null;
+    modelKey?: string | null;
   }) => void | Promise<unknown>;
+  modelOptions?: ReadonlyArray<{ key: string; label: string }>;
   sessions: AutomationSessionLink[];
   conversations?: AutomationConversation[];
   bindingError?: string | null;
@@ -953,6 +963,15 @@ export function AutomationDetail(props: {
         }}
       />
 
+      <AutomationTargetSettingsForJob
+        job={job}
+        modelOptions={props.modelOptions ?? []}
+        busy={props.saveBusy || props.runNowBusy}
+        error={props.bindingError}
+        t={t}
+        onSave={props.onSave}
+      />
+
       <div className="min-w-0 rounded-2xl border border-border/70 bg-card p-4">
         <h3 className="mb-1 text-sm font-semibold text-foreground">
           {t("auto.detail.configSection")}
@@ -1283,4 +1302,13 @@ export function AutomationDetail(props: {
       )}
     </div>
   );
+}
+
+function AutomationTargetSettingsForJob(
+  props: Omit<React.ComponentProps<typeof AutomationTargetSettings>, "profiles"> & {
+    job: AutomationSummary;
+  },
+) {
+  const profiles = useAutomationProfiles(props.job.projectId);
+  return <AutomationTargetSettings key={props.job.id} {...props} profiles={profiles} />;
 }

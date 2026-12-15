@@ -8,6 +8,7 @@ import { BackgroundShellManager } from "../../runtime/background-shell.js";
 import { supportsOwnedServiceReadiness } from "../../runtime/owned-service-readiness.js";
 import type { ToolContext } from "../context.js";
 import { ToolRegistry } from "../registry.js";
+import { createFakeToolContext } from "../testing/tool-registry-harness.js";
 import { asyncAgentRegistry } from "./agent-registry.js";
 import { notificationQueue } from "./agent-notifications.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
@@ -16,7 +17,10 @@ import { waitBackgroundTool } from "./background-wait.js";
 
 const sessionId = "background-wait-fixture";
 const shells = new BackgroundShellManager();
-const ctx: ToolContext = { cwd: process.cwd(), sessionId, backgroundShells: shells };
+const ctx = createFakeToolContext(new ToolRegistry(), {
+  sessionId,
+  overrides: { backgroundShells: shells, allowBackgroundShells: true },
+});
 
 function wait(
   refs: string[],
@@ -51,7 +55,7 @@ test("native registry exposes the bounded wait; a background Bash receipt waits 
     ctx,
   );
   const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
-  const reference = /^work_ref: (\S+)$/m.exec(text)?.[1];
+  const reference = /^work_ref: (\S+)$/m.exec(text ?? "")?.[1];
   expect(reference).toBeDefined();
   const expected = {
     status: "satisfied",
@@ -76,7 +80,7 @@ test("a shell launched for observation has a cold-readable receipt without a pen
       ctx,
     );
     const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
-    const reference = /^work_ref: (\S+)$/m.exec(text)?.[1];
+    const reference = /^work_ref: (\S+)$/m.exec(text ?? "")?.[1];
     expect(reference).toBeDefined();
     const expected = {
       status: "satisfied",
@@ -390,8 +394,8 @@ test.skipIf(!supportsOwnedServiceReadiness())(
       ctx,
     );
     const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
-    const workRef = /^work_ref: (\S+)$/m.exec(text)?.[1];
-    const readinessRef = /^readiness_ref: (\S+)$/m.exec(text)?.[1];
+    const workRef = /^work_ref: (\S+)$/m.exec(text ?? "")?.[1];
+    const readinessRef = /^readiness_ref: (\S+)$/m.exec(text ?? "")?.[1];
     if (!workRef || !readinessRef) throw new Error("Missing references for the managed service.");
     const list = { action: "list" };
     expect(JSON.parse(await waitBackgroundTool(list, ctx))).toMatchObject({
@@ -504,3 +508,334 @@ test("an offline shell cannot register a host-side readiness probe", () => {
   });
   expect(shells.listForSession(sessionId)).toEqual([]);
 });
+
+test("explicit task isolation fails closed without a capability, including foreground requests", async () => {
+  for (const run_in_background of [true, false]) {
+    const result = await bashTool(
+      {
+        command: "echo synthetic",
+        isolation: "worktree",
+        background_behavior: "continue",
+        run_in_background,
+      },
+      ctx,
+    );
+    expect(result).toMatchObject({ ok: false });
+    expect(shells.listForSession(sessionId)).toHaveLength(0);
+  }
+});
+
+test("task cancellation during capture cannot publish, even if the capability ignores abort", async () => {
+  const { createOffBackend } = await import("../sandbox/off.js");
+  let publish = 0,
+    release = 0;
+  let accept!: () => void, begin!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
+  const capturing = new Promise<void>((resolve) => {
+    begin = resolve;
+  });
+  const result = await shells.spawnTask(
+    { sessionId, cwd: ctx.cwd!, command: "exit 0", observeOnly: true },
+    async (attempt) => ({
+      cwd: ctx.cwd!,
+      sandbox: createOffBackend(),
+      current: () => true,
+      release: async () => {
+        release++;
+      },
+      async capture() {
+        begin();
+        await pending;
+        return {
+          repositoryRoot: "/repo",
+          root: "/task",
+          branch: "test",
+          baseRef: "a".repeat(40),
+          headRef: "b".repeat(40),
+          hasUncommittedChanges: false,
+        };
+      },
+      publish: () => {
+        publish++;
+        return attempt;
+      },
+    }),
+  );
+  if (!result.ok) throw new Error(result.error);
+  await capturing;
+  const initial = shells.waitSnapshot(result.shellId, sessionId)!;
+  expect(initial.status).toBe("running");
+  expect(shells.isObservedWait(result.shellId, sessionId, initial.work_ref)).toBe(true);
+  const killed = shells.kill(result.shellId, sessionId);
+  accept();
+  await killed;
+  expect((await wait([initial.work_ref])).targets[0].status).toBe("cancelled");
+  expect(publish).toBe(0);
+  expect(release).toBe(1);
+});
+
+test("closing a Session during task preparation prevents spawn and releases only that reservation", async () => {
+  const { createOffBackend } = await import("../sandbox/off.js");
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  let releases = 0;
+  const launch = shells.spawnTask(
+    { sessionId, cwd: ctx.cwd!, command: "echo must-not-run" },
+    async () => {
+      await ready;
+      return {
+        cwd: ctx.cwd!,
+        sandbox: createOffBackend(),
+        current: () => true,
+        release: async () => {
+          releases++;
+        },
+        capture: async () => undefined,
+        publish: () => {
+          throw new Error("unexpected publication");
+        },
+      };
+    },
+  );
+  const closing = shells.killSession(sessionId);
+  resume();
+  await closing;
+  expect((await launch).ok).toBe(false);
+  expect(shells.listForSession(sessionId)).toEqual([]);
+  expect(releases).toBe(1);
+});
+
+test("bounded Shell history rejects cross-owner, wrong-generation and incomplete records", async () => {
+  const { SessionManager } = await import("../../session/session-manager.js");
+  const { saveShellDelivery } = await import("../../session/shell-deliveries.js");
+  const { backgroundWaitRef } = await import("../../runtime/background-wait.js");
+  const { readFileSync, writeFileSync } = await import("node:fs");
+  const root = mkdtempSync(join(tmpdir(), "shell-history-"));
+  try {
+    const sm = new SessionManager(root);
+    sm.create(root, "m", "p", sessionId);
+    const sessionStart = sm.readSessionState(sessionId)!.startedAt;
+    const shellId = "bg_123";
+    const delivery = {
+      repositoryRoot: root,
+      root: join(root, "task"),
+      branch: "task",
+      baseRef: "a".repeat(40),
+      headRef: "b".repeat(40),
+      hasUncommittedChanges: false,
+    };
+    const rows = Array.from({ length: 65 }, (_, index) => ({
+      shellId,
+      sessionId,
+      workRef: backgroundWaitRef("shell", shellId, {}),
+      startedAt: index + 1,
+    }));
+    for (const row of rows) saveShellDelivery(row, root, sessionStart, delivery);
+    const history = sm.listShellDeliveries(sessionId);
+    expect(history).toHaveLength(64);
+    expect(sm.readShellDelivery(sessionId, rows[0]!)).toBeUndefined();
+    expect(sm.readShellDelivery(sessionId, rows[1]!)).toEqual(delivery);
+    expect(sm.readShellDelivery(sessionId, { ...rows[1]!, startedAt: 3 })).toBeUndefined();
+    expect(() => saveShellDelivery(rows[1]!, root, sessionStart, delivery)).toThrow("Duplicate");
+    const file = join(root, sessionId, "shell-deliveries.json");
+    const row = JSON.parse(readFileSync(file, "utf8"))[0];
+    for (const patch of [
+      { shellId: "bg_another" },
+      { sessionId: "foreign" },
+      { status: "failed" },
+      { exitCode: 1 },
+      { startedAt: undefined },
+      { workRef: undefined },
+      { delivery: { ...delivery, headRef: "HEAD" } },
+    ]) {
+      writeFileSync(file, JSON.stringify([{ ...row, ...patch }]));
+      expect(sm.listShellDeliveries(sessionId)).toEqual([]);
+    }
+    writeFileSync(file, "x".repeat(1024 * 1024 + 1));
+    expect(sm.listShellDeliveries(sessionId)).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ordinary non-Git background commands do not reserve a task workspace", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "plain-shell-"));
+  try {
+    let prepared = false;
+    const result = await bashTool(
+      { command: "echo ordinary", run_in_background: true, background_behavior: "observe_only" },
+      {
+        ...ctx,
+        cwd,
+        prepareShellTask: async () => {
+          prepared = true;
+          throw new Error("unexpected checkout");
+        },
+      },
+    );
+    const text = typeof result === "string" ? result : result.ok ? result.result : result.error;
+    const reference = /^work_ref: (\S+)$/m.exec(text ?? "")?.[1];
+    expect(reference).toBeDefined();
+    expect(await wait([reference!])).toEqual({
+      status: "satisfied",
+      targets: [{ work_ref: reference, status: "completed", exit_code: 0 }],
+    });
+    expect(prepared).toBe(false);
+    expect(shells.listForSession(sessionId)[0]?.cwd).toBe(cwd);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("one explicit approval covers the isolated Bash invocation, including ordinary ask modes", async () => {
+  const { ToolExecutor } = await import("../executor.js");
+  const { HookRegistry } = await import("../../hooks/registry.js");
+  const { PermissionClassifier } = await import("../permission.js");
+  for (const mode of ["acceptEdits", "default", "bypassPermissions"] as const) {
+    const prompts: boolean[] = [];
+    const registry = new ToolRegistry();
+    const permission = new PermissionClassifier([], mode, {
+      async requestApproval(request, options) {
+        prompts.push(
+          options?.requireExplicitApproval === true && request.description.includes("worktree"),
+        );
+        return { approved: true };
+      },
+    });
+    const executor = new ToolExecutor(registry, permission, new HookRegistry());
+    let admitted = 0;
+    executor.setContext({
+      ...ctx,
+      prepareShellTask: async () => {
+        admitted++;
+        throw new Error("fixture admission failed");
+      },
+    });
+    const result = await executor.executeSingle({
+      id: mode,
+      toolName: "Bash",
+      args: {
+        command: "echo change > file",
+        run_in_background: true,
+        isolation: "worktree",
+        background_behavior: "continue",
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(admitted).toBe(1);
+    expect(prompts).toEqual([true]);
+    expect(shells.listForSession(sessionId)).toEqual([]);
+  }
+});
+
+test("remembered Bash grants cannot authorize a dedicated checkout or derive from one", async () => {
+  const { InteractiveApprovalBackend } = await import("../permission.js");
+  const backend = new InteractiveApprovalBackend();
+  const seen: string[] = [];
+  backend.setPromptFn(async (req) => {
+    seen.push(String(req.args.isolation ?? "ordinary"));
+    return { approved: true, always: true, scope: "session" };
+  });
+  const req = {
+    sessionId,
+    toolName: "Bash",
+    description: "",
+    riskLevel: "medium" as const,
+    args: { command: "git status" },
+  };
+  const task = {
+    ...req,
+    args: {
+      ...req.args,
+      isolation: "worktree",
+      run_in_background: true,
+      background_behavior: "continue",
+    },
+  };
+  const explicit = { requireExplicitApproval: true };
+  await backend.requestApproval(req);
+  await backend.requestApproval(req);
+  await Promise.all([
+    backend.requestApproval(task, explicit),
+    backend.requestApproval(task, explicit),
+  ]);
+  await backend.requestApproval({ ...task, sessionId: "new" }, explicit);
+  await backend.requestApproval({ ...req, sessionId: "new" });
+  expect(seen).toEqual(["ordinary", "worktree", "worktree", "worktree", "ordinary"]);
+});
+
+test("an isolated launch also requires background_behavior before checkout or yield", async () => {
+  let attempts = 0;
+  const result = await bashTool(
+    { command: "echo incomplete", run_in_background: true, isolation: "worktree" },
+    {
+      ...ctx,
+      prepareShellTask: async () => {
+        attempts++;
+        throw new Error("unexpected checkout");
+      },
+    },
+  );
+  expect(result).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("background_behavior is required"),
+  });
+  expect(attempts).toBe(0);
+  expect(shells.listForSession(sessionId)).toEqual([]);
+});
+
+for (const phase of ["preparing", "capturing", "running"] as const) {
+  test("all concurrent close callers drain the single task release while " + phase, async () => {
+    const { createOffBackend } = await import("../sandbox/off.js");
+    let begin!: () => void;
+    const started = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    let released = 0;
+    const launch = shells.spawnTask(
+      {
+        sessionId,
+        cwd: ctx.cwd!,
+        command: phase === "running" ? "sleep 10" : "exit 0",
+        observeOnly: true,
+      },
+      async (_attempt, signal) => {
+        if (phase === "preparing") {
+          begin();
+          await once(signal, "abort");
+        }
+        return {
+          cwd: ctx.cwd!,
+          sandbox: createOffBackend(),
+          current: () => true,
+          release: async () => {
+            await Bun.sleep(40);
+            released++;
+          },
+          capture: async (end) => {
+            begin();
+            await once(end, "abort");
+            return undefined;
+          },
+          publish: () => {
+            throw new Error("unexpected publication");
+          },
+        };
+      },
+    );
+    if (phase === "running") expect((await launch).ok).toBe(true);
+    else await started;
+    const observed = await Promise.all(
+      [shells.killSession(sessionId), shells.killAll(), shells.killSession(sessionId)].map(
+        (close) => close.then(() => released),
+      ),
+    );
+    expect((await launch).ok).toBe(phase !== "preparing");
+    expect(observed).toEqual([1, 1, 1]);
+    expect(released).toBe(1);
+  });
+}

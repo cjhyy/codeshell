@@ -34,6 +34,7 @@ export interface MobileRoomContext {
   ): Promise<void>;
   beforePhysicalSubmit?(): void;
   assertInputTarget?(): void;
+  checkWriter?(room: RoomMeta): void;
   detachedQueueSubmission?: boolean;
   remote: RoomPhoneTransport;
   uploads: Parameters<typeof materializeMobileAttachments>[0]["uploads"];
@@ -210,7 +211,10 @@ export async function handleRoomEvent(
       try {
         accepted = await submitRoomInputOnce(ctx.roomManager, room.id, receipt, async () => {
           ctx.assertInputTarget?.();
-          if (room.kind === "codex") ctx.roomManager.assertInputOwnership(room.id);
+          if (room.kind === "codex") {
+            ctx.roomManager.assertInputOwnership(room.id);
+            ctx.checkWriter?.(room);
+          }
           const materialized = await materializeMobileAttachments({
             deviceId: event.deviceId ?? "",
             cwd: room.cwd,
@@ -240,7 +244,9 @@ export async function handleRoomEvent(
             // repeat it after opening the connection, immediately before input.
             await ctx.authorizeSubmit?.();
             ok = await ctx.roomManager.sendTurn(event.roomId, text, materialized.metas, receipt, {
-              authorize: async () => { await ctx.authorizeSubmit?.(); },
+              authorize: async () => {
+                await ctx.authorizeSubmit?.();
+              },
               assertCurrent,
             });
           } catch (error) {
@@ -250,11 +256,9 @@ export async function handleRoomEvent(
               await markAttachmentsSent(room.cwd, room.id, materialized.metas).catch(
                 () => undefined,
               );
-              await ctx.settleMobileUploadClaims(
-                event.deviceId ?? "",
-                materialized.claims,
-                "finalize",
-              );
+              await ctx
+                .settleMobileUploadClaims(event.deviceId ?? "", materialized.claims, "finalize")
+                .catch(() => undefined);
             } else
               await ctx.settleMobileUploadClaims(
                 event.deviceId ?? "",
@@ -277,7 +281,10 @@ export async function handleRoomEvent(
               roomId: room.id,
             }),
           );
-          await ctx.settleMobileUploadClaims(event.deviceId ?? "", materialized.claims, "finalize");
+          // A lost spool acknowledgement cannot turn an accepted input into a refusal.
+          await ctx
+            .settleMobileUploadClaims(event.deviceId ?? "", materialized.claims, "finalize")
+            .catch(() => undefined);
           return true;
         });
       } catch (error) {
@@ -307,6 +314,26 @@ export async function handleRoomEvent(
     // The queue owns the draft and displays its failure. A transient/legacy
     // send still needs its correlated rejection to keep the caller's draft.
     if (ctx.detachedQueueSubmission && err instanceof RoomWriterOccupiedError) throw err;
+    if (event.type === "room.send" && err instanceof Error) {
+      // The app-server wraps a thread/resume RPC refusal. Only expose its bounded diagnostic.
+      const conflict =
+        /thread-store conflict: thread [a-zA-Z0-9_-]{1,128} already has an active writer/i.exec(
+          err.message + "\n" + (err.cause instanceof Error ? err.cause.message : ""),
+        );
+      if (err instanceof RoomWriterOccupiedError || conflict) {
+        reply({
+          type: "room.error",
+          roomId: event.roomId,
+          sessionId: event.expectedSessionId,
+          clientMessageId: event.clientMessageId,
+          reason: "writer_occupied",
+          delivery: "rejected",
+          diagnostic: conflict?.[0] ?? err.message,
+          message: "这条消息未发送。会话正在使用中，请在原窗口继续或等待释放后重新检查。",
+        });
+        return;
+      }
+    }
     reply({
       type: "room.error",
       ...("roomId" in event ? { roomId: event.roomId } : {}),

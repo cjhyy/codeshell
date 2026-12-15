@@ -24,6 +24,8 @@ import {
   switchSessionWorkspaceToolDef,
 } from "./tools/worktree.js";
 import { branchExists, isGitWorktreeRoot } from "./git/worktree.js";
+import { readTurnDiffSource } from "./git/turn-diff-source.js";
+import { createShellWorkspace } from "./git/worktree/background-shell.js";
 import { subAgentWorktree } from "./git/worktree/subagent.js";
 import { checkQuotaTool, checkQuotaToolDef } from "./tools/check-quota.js";
 import {
@@ -364,6 +366,8 @@ const CODING_SESSION_WORKSPACE = {
   validateRoot: (root: string) => isGitWorktreeRoot(root),
   branchExists: (mainRoot: string, branch: string) => branchExists(mainRoot, branch),
   subAgentWorktree,
+  createShellWorkspace,
+  readTurnDiffSource,
 } as const;
 
 function codingAdjustToolSelection(names: Set<string>, context: { host?: string }): void {

@@ -194,6 +194,10 @@ export class ExternalRuntimeGoals {
     private readonly manager = new SessionManager(),
   ) {}
 
+  captureWrite(sessionId: string, base: { goalId: string; revision: number } | null) {
+    return this.manager.captureGoalWrite(sessionId, base);
+  }
+
   read(sessionId: string): GoalConfig | undefined {
     return this.manager.readActiveGoal(sessionId);
   }
@@ -315,11 +319,19 @@ export class ExternalRuntimeGoals {
    * control as an explicit Resume. A pause the user asked for stays paused,
    * and the message then runs as an ordinary turn (as in the native engine).
    */
-  start(sessionId: string, explicit?: string | GoalConfig, disabled = false, userMessage = false) {
+  start(
+    sessionId: string,
+    explicit?: string | GoalConfig,
+    disabled = false,
+    userMessage = false,
+    condition?: ReturnType<SessionManager["captureGoalWrite"]>,
+  ) {
     if (disabled) return undefined;
     // Before the Goal is re-armed: that ends the wait whose record holds the question.
     this.pending(sessionId);
     let stored = this.read(sessionId);
+    if (condition && explicit === undefined && (!stored || stored.paused))
+      throw Error("Goal changed. Refresh the session.");
     if (
       userMessage &&
       explicit === undefined &&
@@ -343,7 +355,14 @@ export class ExternalRuntimeGoals {
       goal.setAtMs =
         stored?.objective === goal.objective ? (stored.setAtMs ?? this.now()) : this.now();
       const state = this.manager.readSessionState(sessionId);
-      if (!state || !this.manager.saveActiveGoal(state, goal, { replaceCurrent: !!stored })) {
+      if (
+        !state ||
+        !this.manager.saveActiveGoal(state, goal, {
+          replaceCurrent: condition ? condition.base !== null : !!stored,
+          condition,
+        })
+      ) {
+        if (condition) throw Error("Goal changed or could not be saved. Refresh the session.");
         throw new Error("Could not persist the external runtime goal");
       }
       this.forgetQuestions(sessionId);
@@ -362,10 +381,12 @@ export class ExternalRuntimeGoals {
       if (
         !state ||
         !this.manager.saveActiveGoal(state, goal, {
+          condition,
           expectedGoalId: goal.goalId,
           expectedRevision: goal.revision,
         })
       ) {
+        if (condition) throw Error("Goal changed or could not be saved. Refresh the session.");
         throw new Error("Could not re-arm the external runtime goal");
       }
     }
@@ -596,7 +617,12 @@ export class ExternalRuntimeGoals {
    * finishes. Only then does the Goal park at the end of this turn; without
    * the call, a turn that ends beside running work simply continues.
    */
-  waitForBackground(sessionId: string, args: Record<string, unknown>, backgroundRunning: boolean) {
+  waitForBackground(
+    sessionId: string,
+    args: Record<string, unknown>,
+    backgroundRunning: boolean,
+    providerRunning = false,
+  ) {
     const run = this.runs.get(sessionId);
     if (
       !run ||
@@ -610,6 +636,14 @@ export class ExternalRuntimeGoals {
       };
     }
     if (!backgroundRunning) {
+      // The current provider already owns this wait. Never transfer it to
+      // the persisted Host queue: no notification can wake it after exit.
+      if (providerRunning)
+        return {
+          ok: true,
+          message:
+            "The current runtime has live background work. End this response to let it deliver the result. This wait ends with the process. Do not poll.",
+        };
       return {
         ok: false,
         message:

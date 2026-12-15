@@ -78,6 +78,30 @@ export function resolveExternalDiscoveryScopes(
   return { codex: scopeFor("codex"), claude: scopeFor("claude") };
 }
 
+type ExternalProject = { path: string; roots?: readonly { path: string }[] };
+
+/**
+ * Project edits may commit in the Host storage worker or locally. Subscribe to
+ * both owners for the lifetime of Mimi, including after a failed first list.
+ */
+export function watchExternalSessionProjects(
+  subscribe: (listener: () => void) => () => void,
+  hosted: {
+    add(listener: () => Promise<void>): unknown;
+    delete(listener: () => Promise<void>): unknown;
+  },
+  reconcile: () => Promise<void>,
+  report: (error: unknown) => void,
+) {
+  const changed = () => reconcile().catch(report);
+  const unsubscribe = subscribe(changed);
+  hosted.add(changed);
+  return () => {
+    unsubscribe();
+    hosted.delete(changed);
+  };
+}
+
 /**
  * Report the registered projects to the external-session readers. A project
  * list that could not be read is not an empty one: sending [] would drop every
@@ -85,14 +109,18 @@ export function resolveExternalDiscoveryScopes(
  * the readers keep the last list they had.
  */
 export async function sendExternalSessionProjects(
-  projectList: () => Promise<readonly { path: string }[]>,
+  projectList: () => Promise<readonly ExternalProject[]>,
   send: (projectCwds: string[]) => Promise<unknown>,
 ): Promise<void> {
-  let projects: readonly { path: string }[];
+  let projects: readonly ExternalProject[];
   try {
     projects = await projectList();
   } catch {
     return;
   }
-  await send(projects.map((project) => project.path));
+  await send(
+    projects.flatMap(({ path, roots }) =>
+      roots?.length ? roots.map((root) => root.path) : [path],
+    ),
+  );
 }

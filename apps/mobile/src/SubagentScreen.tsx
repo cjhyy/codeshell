@@ -1,15 +1,34 @@
 import { usePhoneLanguage } from "./phone-language";
 import { useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from "react-native";
 import {
   subagentListItems,
-  SUBAGENT_GROUPS,
+  type SubagentStatus,
   type RemoteSubagents,
   type SubagentView,
 } from "@codeshell/web/hooks/useRemoteSubagents";
 import type { ChatItem } from "@codeshell/web/lib/streamReducer";
 import { ChatItemView, transcriptRows } from "./ChatItemView";
 import { ui } from "./theme";
+
+import type { PhoneMessageKey } from "./phone-messages";
+
+const agentStatus = {
+  active: "running",
+  paused: "agentPaused",
+  completed: "completed",
+  failed: "failed",
+  cancelled: "toolCancelled",
+} as const satisfies Record<SubagentStatus, PhoneMessageKey>;
+const notices = {
+  pending: "agentPending",
+  unsent: "agentUnsent",
+  disconnected: "agentDisconnected",
+  queued: "agentQueued",
+  stopping: "agentStopping",
+  stale: "agentStale",
+  unknown: "agentUnknown",
+} as const satisfies Record<NonNullable<SubagentView["controlStatus"]>, PhoneMessageKey>;
 
 function ChildControls({
   control,
@@ -73,16 +92,26 @@ export function SubagentScreen({
     view.catalog,
   );
   const selected = items.find((item) => item.id === view.selectedId);
-  const error = view.selectedId ? view.transcriptError : view.listError;
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width / fontScale < 360;
+  const title = (
+    <Text numberOfLines={2} style={[ui.title, !compact && { flex: 1, minWidth: 0 }]}>
+      {selected?.title ?? t("subagent")}
+    </Text>
+  );
+  const offline = view.selectedId ? view.transcriptOffline : view.listOffline;
+  const error = offline
+    ? t("agentOffline")
+    : view.selectedId
+      ? view.transcriptError
+      : view.listError;
   return (
     <View style={{ flex: 1, padding: 12, gap: 8 }}>
-      <View style={[ui.row, { gap: 8 }]}>
+      <View style={[ui.row, { gap: 8, justifyContent: "space-between", flexWrap: "wrap" }]}>
         <Pressable accessibilityRole="button" onPress={agents.back} style={ui.ghostButton}>
           <Text style={ui.ghostText}>{view.selectedId ? t("backToAgents") : t("backToChat")}</Text>
         </Pressable>
-        <Text numberOfLines={2} style={[ui.title, { flex: 1 }]}>
-          {selected?.title ?? t("subagent")}
-        </Text>
+        {!compact && title}
         <Pressable
           disabled={!online}
           accessibilityRole="button"
@@ -92,6 +121,7 @@ export function SubagentScreen({
           <Text style={ui.ghostText}>{t("refresh")}</Text>
         </Pressable>
       </View>
+      {compact && title}
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 10 }}>
         {error && (
           <Text accessibilityRole="alert" style={ui.muted}>
@@ -105,7 +135,7 @@ export function SubagentScreen({
             )}
             {view.controlNotice && (
               <Text accessibilityLiveRegion="polite" style={ui.text}>
-                {view.controlNotice}
+                {view.controlStatus ? t(notices[view.controlStatus]) : view.controlNotice}
               </Text>
             )}
             {view.transcript &&
@@ -139,9 +169,7 @@ export function SubagentScreen({
                 style={ui.ghostButton}
               >
                 <Text style={ui.text}>{item.title}</Text>
-                <Text style={ui.muted}>
-                  {SUBAGENT_GROUPS.find((group) => group.status === item.status)?.label}
-                </Text>
+                <Text style={ui.muted}>{t(agentStatus[item.status])}</Text>
               </Pressable>
             ))}
             {!items.length && !error && (

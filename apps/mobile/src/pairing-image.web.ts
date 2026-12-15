@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 import jsQR from "jsqr";
 
 /** Decode locally so a phone on a LAN can pair without an external decoder service. */
@@ -10,7 +11,7 @@ export async function pairingImageCodes(uri: string): Promise<string[]> {
   canvas.width = Math.max(1, Math.round(image.width * scale));
   canvas.height = Math.max(1, Math.round(image.height * scale));
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("无法读取图片");
+  if (!context) throw new Error(phoneText("pairingImageReadError"));
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
   const code = jsQR(pixels.data, pixels.width, pixels.height);

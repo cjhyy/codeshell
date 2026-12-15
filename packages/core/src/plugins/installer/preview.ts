@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import {
   cp,
   lstat,
   mkdtemp,
+  open,
   readFile,
   readdir,
   readlink,
@@ -14,6 +15,7 @@ import {
 import { basename, join, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 
+import { readHandleTextWithin } from "../../utils/bounded-file.js";
 import { parseFrontmatter } from "../../utils/frontmatter.js";
 import { readInstalledPlugins } from "../installedPlugins.js";
 import { inspectPluginHooks, type PluginHookDiagnostics } from "../pluginHookIntegrity.js";
@@ -177,13 +179,24 @@ async function listSkills(root: string): Promise<Array<{ description?: string; n
     if (!entry.isDirectory()) continue;
     const skillFile = join(root, entry.name, "SKILL.md");
     if (!existsSync(skillFile) || !(await stat(skillFile)).isFile()) continue;
-    const info = await stat(skillFile);
-    if (info.size > MAX_PREVIEW_SKILL_BYTES) {
-      throw new PluginInstallError(
+    const oversized = () =>
+      new PluginInstallError(
         `skills/${entry.name}/SKILL.md exceeds ${MAX_PREVIEW_SKILL_BYTES} bytes`,
       );
+    // Size the opened file and read at most the limit plus one byte, so growth
+    // after the size check cannot make the preview read to EOF.
+    const handle = await open(skillFile, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    let text: string | undefined;
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) continue;
+      if (info.size > MAX_PREVIEW_SKILL_BYTES) throw oversized();
+      text = await readHandleTextWithin(handle, info.size, MAX_PREVIEW_SKILL_BYTES);
+    } finally {
+      await handle.close();
     }
-    const { frontmatter } = parseFrontmatter(await readFile(skillFile, "utf-8"));
+    if (text === undefined) throw oversized();
+    const { frontmatter } = parseFrontmatter(text);
     const description =
       typeof frontmatter.description === "string"
         ? truncated(frontmatter.description, MAX_PREVIEW_DESCRIPTION).text
@@ -232,10 +245,25 @@ async function assertCcMcpPreviewComplete(
   if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_PREVIEW_MCP_BYTES) {
     throw new PluginInstallError("plugin .mcp.json is not a bounded regular file");
   }
+  const unbounded = () => new PluginInstallError("plugin .mcp.json is not a bounded regular file");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await readFile(path, "utf-8"));
+    const handle = await open(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    let text: string | undefined;
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.size > MAX_PREVIEW_MCP_BYTES) throw unbounded();
+      text = await readHandleTextWithin(handle, opened.size, MAX_PREVIEW_MCP_BYTES);
+    } finally {
+      await handle.close();
+    }
+    if (text === undefined) throw unbounded();
+    parsed = JSON.parse(text);
   } catch (error) {
+    if (error instanceof PluginInstallError) throw error;
     throw new PluginInstallError(
       `invalid plugin .mcp.json: ${error instanceof Error ? error.message : String(error)}`,
     );

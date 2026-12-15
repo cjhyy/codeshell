@@ -12,7 +12,7 @@ import type {
   PetNavigationResult,
   DesktopPetProjectionSnapshot,
 } from "./pet-state-aggregator.js";
-import { normalizePetWorkDelegation } from "@cjhyy/code-shell-pet";
+import { normalizePetWorkDelegation, petExecutionOptions } from "@cjhyy/code-shell-pet";
 import { petNoticeWorld, type PetRecentProactiveSource } from "./pet-notice-world.js";
 import * as noticeGate from "./pet-notice-turn-gate.js";
 import {
@@ -22,6 +22,7 @@ import {
 } from "@cjhyy/code-shell-pet/disclosure";
 import { createMtimeSessionCache } from "./mtime-session-cache.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
+import type { ExternalRuntimeReceipt } from "../external-runtime-receipt.js";
 import type {
   PetLongTask,
   PetLongTaskClosureDecision,
@@ -33,6 +34,9 @@ import type {
   PetReplyAttachmentKind,
   PetReusableSessionOption,
   PetWorkExecutionBackend,
+  PetExecutionTarget,
+  PetExecutionBinding,
+  PetExecutionOption,
   PetWorkspaceOption,
   PetFollowUpItem,
   PetFollowUpWake,
@@ -102,6 +106,9 @@ export interface PetAutoDelegation {
   };
   /** Explicit backend selected from DelegateWork; omitted means CodeShell. */
   executionBackend?: PetWorkExecutionBackend;
+  executionTarget?: PetExecutionTarget;
+  /** Only the Host task journal can pin a previously resolved model. */
+  executionBinding?: PetExecutionBinding;
   /** Existing host-validated Work Session to continue; absent means create. */
   targetSessionId?: string;
   /** Original user objective, separate from a continuation's recovery prompt. */
@@ -131,9 +138,11 @@ export type PetStartedDelegation = Omit<
   | "continuationDepth"
   | "redrive"
   | "inputAttachments"
+  | "executionBinding"
 > & {
   sessionId: string;
   taskId?: string;
+  receipt?: ExternalRuntimeReceipt;
   reusedSession: boolean;
 };
 
@@ -382,6 +391,9 @@ export interface PetDispatchOptions {
   /** Owner-authored settings applied only to Mimi manager turns. */
   personalization?(): Promise<PetPersonalization> | PetPersonalization;
   voiceContext?(): Promise<string>;
+  listExecutionTargets?(): Promise<
+    Array<{ workspacePath: string | null; targets: PetExecutionOption[] }>
+  >;
   listWorkspaces?(): Promise<Array<{ path: string; name: string }>>;
   listReusableSessions?(): Promise<PetReusableSessionCandidate[]>;
   /** The same actionable items shown in the desktop Needs follow-up section. */
@@ -400,7 +412,7 @@ export interface PetDispatchOptions {
   replyAttachmentRoots?(): Promise<string[]>;
   startWorkSession?(
     delegation: PetAutoDelegation,
-  ): Promise<{ sessionId: string; cwd: string; taskId?: string }>;
+  ): Promise<{ sessionId: string; cwd: string; taskId?: string; receipt?: ExternalRuntimeReceipt }>;
   /** Revalidate delayed authority immediately before launch, after manager admission/model work. */
   validateFollowUpContinuation?(item: PetFollowUpWake): Promise<void> | void;
   /**
@@ -1271,6 +1283,9 @@ export class PetDispatchService {
           timer.phase("sources", () =>
             Promise.all([
               this.options.listWorkspaces?.() ?? [],
+              parseExternalRuntimeModelKey(command.model) || command.hostWake
+                ? []
+                : (this.options.listExecutionTargets?.().catch(() => []) ?? []),
               this.options.listReusableSessions?.() ?? [],
               this.options.listFollowUps?.(command.model) ?? [],
               this.options.listOutboundTargets?.() ?? [],
@@ -1314,6 +1329,7 @@ export class PetDispatchService {
         const recentInputAttachments = await attachmentsTask;
         const [
           listedWorkspaces,
+          directories,
           listedReusableSessions,
           listedFollowUps,
           listedOutboundTargets,
@@ -1370,6 +1386,21 @@ export class PetDispatchService {
                 ? `${workspace.path} (currently active)`
                 : workspace.path,
           });
+        }
+        // Bound the extra ledger data without trimming identifiers. A
+        // partially visible directory must never confer additional authority.
+        let remaining = 24_000;
+        for (const workspace of petWorkspaces) {
+          const directory = directories.find(
+            (row) => row.workspacePath === workspacePathById.get(workspace.id),
+          );
+          if (!directory) continue;
+          const targets = petExecutionOptions(directory.targets);
+          if (!targets) continue;
+          const size = JSON.stringify(targets).length;
+          if (size > remaining) continue;
+          workspace.executionTargets = targets;
+          remaining -= size;
         }
         await catalogTask;
         const snapshot = await this.options.aggregator.getSnapshot();
@@ -1627,6 +1658,7 @@ export class PetDispatchService {
                 cwd: this.options.hostCwd,
                 target: currentCompletionTarget,
                 workspaces: workspacePathById,
+                workspaceOptions: petWorkspaces,
                 reusable: reusableSessionById,
                 disclosed: petReusableSessions,
                 receipts: {
@@ -1867,7 +1899,7 @@ export class PetDispatchService {
         // results can only read back their exact durable launch.
         if (!replayed) {
           for (const [index, { entry }] of resolvedDelegations.entries()) {
-            const decision = normalizePetWorkDelegation(entry, petReusableSessions);
+            const decision = normalizePetWorkDelegation(entry, petReusableSessions, petWorkspaces);
             if (!decision.ok) {
               return { ok: false, code: "worker-error", message: decision.error };
             }
@@ -1934,6 +1966,7 @@ export class PetDispatchService {
                       },
                     }
                   : {}),
+                ...(entry.executionTarget && { executionTarget: entry.executionTarget }),
                 ...(entry.executionBackend === "codex"
                   ? { executionBackend: "codex" as const }
                   : {}),
@@ -1958,6 +1991,9 @@ export class PetDispatchService {
                     clientMessageId: request.clientMessageId,
                     requestClientMessageId: request.requestClientMessageId,
                     workspaceId: resolvedDelegations[index]!.entry.workspaceId,
+                    executionTarget: request.executionTarget,
+                    executionBackend: request.executionBackend,
+                    selector: resolvedDelegations[index]!.entry.reusableSessionId,
                     ...(command.hostWake && { targetSessionId: command.hostWake.sourceSessionId }),
                   });
                 }
@@ -1980,28 +2016,35 @@ export class PetDispatchService {
                 return this.options.startWorkSession!(request);
               }),
             );
-            delegations = immediatelyStarted.concat(outcomes.flatMap((outcome, index) => {
-              const request = requests[index]!;
-              if (
-                outcome.status === "rejected" ||
-                immediatelyStarted.some(({ taskId }) => taskId && taskId === outcome.value.taskId)
-              ) return [];
-              return [
-                {
-                  clientMessageId: request.clientMessageId,
-                  task: request.task,
-                  workspacePath: replayed ? outcome.value.cwd || null : request.workspacePath,
-                  ...(request.executionBackend === "codex"
-                    ? { executionBackend: "codex" as const }
-                    : {}),
-                  sessionId: outcome.value.sessionId,
-                  ...(outcome.value.taskId ? { taskId: outcome.value.taskId } : {}),
-                  reusedSession: "reusedSession" in outcome.value
-                    ? outcome.value.reusedSession === true
-                    : Boolean(request.targetSessionId),
-                },
-              ];
-            }));
+            delegations = immediatelyStarted.concat(
+              outcomes.flatMap((outcome, index) => {
+                const request = requests[index]!;
+                if (
+                  outcome.status === "rejected" ||
+                  immediatelyStarted.some(({ taskId }) => taskId && taskId === outcome.value.taskId)
+                )
+                  return [];
+                return [
+                  {
+                    clientMessageId: request.clientMessageId,
+                    task: request.task,
+                    workspacePath: replayed ? outcome.value.cwd || null : request.workspacePath,
+                    ...(request.executionTarget && { executionTarget: request.executionTarget }),
+                    ...(request.executionBackend === "codex"
+                      ? { executionBackend: "codex" as const }
+                      : {}),
+                    sessionId: outcome.value.sessionId,
+                    ...(request.executionTarget &&
+                      outcome.value.receipt && { receipt: outcome.value.receipt }),
+                    ...(outcome.value.taskId ? { taskId: outcome.value.taskId } : {}),
+                    reusedSession:
+                      "reusedSession" in outcome.value
+                        ? outcome.value.reusedSession === true
+                        : Boolean(request.targetSessionId),
+                  },
+                ];
+              }),
+            );
             const failures = outcomes.filter(
               (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
             );
@@ -2011,8 +2054,9 @@ export class PetDispatchService {
                   failure.reason instanceof Error ? failure.reason.message : String(failure.reason),
                 )
                 .join("; ");
-              delegationError =
-                failures.length === 1
+              delegationError = failureMessage.includes("awaiting")
+                ? "Mimi could not confirm delivery. Do not resend. " + failureMessage
+                : failures.length === 1
                   ? `Mimi failed to start the delegated Work Session: ${failureMessage}`
                   : `Mimi failed to start ${failures.length} delegated Work Sessions: ${failureMessage}`;
             }
@@ -2051,6 +2095,7 @@ export class PetDispatchService {
                 objective: started.task.slice(0, 500),
                 sessionId: started.sessionId,
                 reusedSession: started.reusedSession,
+                executionTarget: started.executionTarget,
               })),
               requested: resolvedDelegations.map(({ entry }) => ({
                 objective: entry.objective.slice(0, 500),

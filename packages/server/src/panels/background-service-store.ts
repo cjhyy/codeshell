@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readBoundedFileSync } from "./bounded-file-read.js";
 import { hostname } from "node:os";
 import { execFileSync } from "node:child_process";
 
@@ -512,8 +513,14 @@ export class BackgroundServiceStore<T extends { format: string }> {
   }
   read(key: string): T | undefined {
     try {
-      const bytes = readFileSync(join(this.root, `${key}.json`));
-      if (bytes.length > 5 * 1024 * 1024) throw new Error("SERVICE_RECORD_TOO_LARGE");
+      const file = openSync(join(this.root, `${key}.json`), "r");
+      let bytes: Buffer | null;
+      try {
+        bytes = readBoundedFileSync(file, 5 * 1024 * 1024);
+      } finally {
+        closeSync(file);
+      }
+      if (!bytes) throw new Error("SERVICE_RECORD_TOO_LARGE");
       const record = JSON.parse(bytes.toString());
       if (!backgroundServiceReadFormats.has(record.format))
         throw new Error("SERVICE_FORMAT_UNSUPPORTED");
@@ -536,8 +543,11 @@ export class BackgroundServiceStore<T extends { format: string }> {
     if (Buffer.byteLength(data) > 5 * 1024 * 1024) throw new Error("SERVICE_RECORD_TOO_LARGE");
     const temp = join(this.root, `.${key}-${randomUUID()}.tmp`);
     let file: number | undefined;
+    // Only a temporary file this commit created exclusively may be removed.
+    let staged = false;
     try {
       file = openSync(temp, "wx", 0o600);
+      staged = true;
       writeFileSync(file, data);
       this.fault?.("write");
       fsyncSync(file);
@@ -545,6 +555,7 @@ export class BackgroundServiceStore<T extends { format: string }> {
       closeSync(file);
       file = undefined;
       renameSync(temp, join(this.root, `${key}.json`));
+      staged = false;
       this.fault?.("rename");
       const directory = openSync(this.root, "r");
       try {
@@ -558,11 +569,16 @@ export class BackgroundServiceStore<T extends { format: string }> {
       this.poisoned = true;
       throw error;
     } finally {
-      if (file !== undefined) closeSync(file);
+      // Cleanup failures must not replace the failure already being reported.
       try {
-        unlinkSync(temp);
+        if (file !== undefined) closeSync(file);
       } catch {
-        /* rename consumed the temporary file */
+        /* the descriptor is released with the failed commit */
+      }
+      try {
+        if (staged) unlinkSync(temp);
+      } catch {
+        /* a leftover temporary file is ignored by readers and swept on acquire */
       }
     }
   }

@@ -3,6 +3,7 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import {
+  assertRoomProcessAvailable,
   assertRoomProcessClaim,
   attachRoomProcessClaim,
   roomProcessCwd,
@@ -14,6 +15,8 @@ export interface CodexThreadWriter {
   launch(command: string, argv: string[], options: SpawnOptions, threadId?: string): ChildProcess;
   bind(threadId: string): void;
   assertCurrent(threadId: string): void;
+  /** Read-only, using the launcher's actual storage identity. */
+  assertAvailable?(threadId: string, options: SpawnOptions): void;
 }
 
 function physicalDirectory(path: string): string {
@@ -63,11 +66,14 @@ export function createCodexThreadWriter(
   let child: ChildProcess | undefined;
   let storage: string;
   let bound: string | undefined;
-  const identity = (threadId: string) => {
+  const identity = (threadId: string, scope = storage) => {
     if (!threadId || threadId.length > 256) throw Error("Invalid Codex thread identity");
-    return JSON.stringify(["codex", storage, threadId]);
+    return JSON.stringify(["codex", scope, threadId]);
   };
   return {
+    assertAvailable(threadId, options) {
+      assertRoomProcessAvailable(directory, [identity(threadId, codexStorage(options))]);
+    },
     launch(command, argv, options, threadId) {
       if (child) throw Error("Codex thread writer already launched");
       storage = codexStorage(options);

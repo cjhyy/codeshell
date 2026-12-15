@@ -28,6 +28,7 @@ export interface WorktreeInfo {
   head: string;
   isMain?: boolean;
   isManaged?: boolean;
+  taskLock?: string;
   diff?: WorktreeDiffSummary;
   occupiedBySessionIds?: string[];
   occupiedByOtherSession?: boolean;
@@ -128,6 +129,8 @@ export async function listWorktreesFast(
     if (line.startsWith("worktree ")) {
       if (current.path) entries.push(current);
       current = { path: line.slice(9), branch: "", head: "" };
+    } else if (line.startsWith("locked codeshell-shell-")) {
+      current.taskLock = line.slice(7);
     } else if (line.startsWith("HEAD ")) {
       current.head = line.slice(5, 13);
     } else if (line.startsWith("branch ")) {

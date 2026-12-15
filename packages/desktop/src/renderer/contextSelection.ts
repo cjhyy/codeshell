@@ -1,3 +1,4 @@
+import { TranscriptInputAdmissions } from "../shared/transcript-input-admission";
 import type { RawTranscriptEvent } from "../preload/types";
 import type { PermissionMode } from "./chat/PermissionPill";
 import type { Message } from "./types";
@@ -127,7 +128,12 @@ export function buildSelectableContextTurns(
     });
   };
 
-  for (const event of events) {
+  // Raw history retains rejected attempts for audit. They cannot anchor a
+  // selection or consume any of its conversation or handoff budget.
+  const admissions = new TranscriptInputAdmissions();
+  events.forEach((event, index) => admissions.observe(event, index));
+  for (const [index, event] of events.entries()) {
+    if (admissions.pending(event, index)) continue;
     if (event.type === "session_meta" && current.length === 0) continue;
     current.push(event);
     if (event.type === "turn_boundary") finish();

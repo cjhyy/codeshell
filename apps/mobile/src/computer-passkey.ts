@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 import { NativeModules } from "react-native";
 import { Passkey, type PasskeyCreateRequest, type PasskeyGetRequest } from "react-native-passkey";
 import type { AccountWebClient } from "@codeshell/account-ui/account-api";
@@ -11,7 +12,7 @@ const hostname = new URL(ACCOUNT_ORIGIN).hostname;
 async function ceremony<T>(signal: AbortSignal, prompt: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   if (!NativeModules.Passkey || !Passkey.isSupported())
-    throw new Error("这台设备暂时无法使用系统通行密钥。");
+    throw new Error(phoneText("passkeyUnsupported"));
   const cancel = () => Passkey.cancel();
   signal.addEventListener("abort", cancel, { once: true });
   try {
@@ -22,8 +23,8 @@ async function ceremony<T>(signal: AbortSignal, prompt: () => Promise<T>): Promi
     signal.throwIfAborted();
     const code = (cause as { error?: string })?.error;
     if (code === "UserCancelled" || code === "Aborted")
-      throw new Error("已取消验证，可以重试或选择其他连接方式。");
-    throw new Error("系统未能完成通行密钥验证，请检查这台设备是否能使用该账号的通行密钥。");
+      throw new Error(phoneText("verificationCancelled"));
+    throw new Error(phoneText("verificationFailed"));
   } finally {
     signal.removeEventListener("abort", cancel);
   }
@@ -45,7 +46,7 @@ export async function createFirstPasskey(
     { currentPassword },
     signal,
   );
-  if (!opaque(bootstrap.bootstrapProof)) throw new Error("账号验证结果无效，请重试。");
+  if (!opaque(bootstrap.bootstrapProof)) throw new Error(phoneText("invalidAccountVerification"));
   const { ceremonyId, optionsJSON } = await api.request<Envelope<PasskeyCreateRequest>>(
     "/passkeys/registration/options",
     "POST",
@@ -58,7 +59,7 @@ export async function createFirstPasskey(
     optionsJSON.authenticatorSelection?.userVerification !== "required" ||
     !optionsJSON.user?.id
   )
-    throw new Error("通行密钥创建请求无效，请重试。");
+    throw new Error(phoneText("invalidPasskeyRequest"));
   const response = await ceremony(signal, () => Passkey.create(optionsJSON));
   const result = await api.request<{ verified: boolean }>(
     "/passkeys/registration/verify",
@@ -66,7 +67,7 @@ export async function createFirstPasskey(
     { ceremonyId, response },
     signal,
   );
-  if (result.verified !== true) throw new Error("通行密钥未创建，请重试。");
+  if (result.verified !== true) throw new Error(phoneText("passkeyNotCreatedTryAgain"));
 }
 
 export async function claimComputer(
@@ -85,7 +86,7 @@ export async function claimComputer(
     optionsJSON.rpId !== hostname ||
     optionsJSON.userVerification !== "required"
   )
-    throw new Error("这台电脑的验证请求无效，请刷新后重试。");
+    throw new Error(phoneText("invalidVerificationRequest"));
   const response = await ceremony(signal, () => Passkey.get(optionsJSON));
   const proof = await api.request<{ stepUpToken: string; expiresAt: number }>(
     "/passkeys/authentication/verify",
@@ -98,7 +99,7 @@ export async function claimComputer(
     !Number.isSafeInteger(proof.expiresAt) ||
     proof.expiresAt <= Date.now()
   )
-    throw new Error("验证已过期，请再点一次电脑。");
+    throw new Error(phoneText("verificationExpired"));
   const value = await api.request(
     "/remote-hosts/" + host.hostId + "/client-access",
     "POST",

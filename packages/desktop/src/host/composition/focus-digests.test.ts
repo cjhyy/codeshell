@@ -796,6 +796,27 @@ describe("readFocusDigests", () => {
     expect(crowded.sources.claude).toEqual({ enabled: true, truncated: true });
   });
 
+  test("a cold reader reaches older work past 200 idle files with newer bookkeeping", async () => {
+    const f = fixture();
+    const { id, at, write } = backlog(f);
+    const seen = Object.fromEntries(range(50, 200).map((i) => [`claude:${id(i)}`, at(i)]));
+    const cold = () =>
+      f.read({ seen, scopes: { claude: everywhere, codex: null }, readBefore: new Map() });
+    expect(tasks(await cold())).toEqual(named(range(0, 50)));
+    // A message written within the same mtime granule must still be read.
+    write(200, at(200) + 400, said("user", "追问", at(200) + 300));
+    expect(tasks(await cold())).toEqual(new Set([...named(range(0, 50)), "追问"]));
+  });
+
+  test("a first read pages past idle Codex rollouts with no messages", async () => {
+    const f = fixture();
+    for (let i = 0; i < 201; i++) f.codexFile("idle-" + i, NOW - i * 1000);
+    f.codexFile("older", NOW - HOUR, codexSaid("user", "older work", NOW - HOUR));
+    const read = await f.read({ scopes: { claude: null, codex: everywhere } });
+    expect(tasks(read)).toEqual(new Set(["older work"]));
+    expect(read.sources.codex).toEqual({ enabled: true });
+  });
+
   test("once the organizer has caught up with a session it takes no place, until the file changes", async () => {
     const f = fixture();
     const { id, write } = backlog(f);
@@ -1403,6 +1424,51 @@ describe("the organize read in the history worker", () => {
     });
   });
 
+  test("an in-flight scan cannot return data after the project hid it", async () => {
+    const project = switchedOffProject();
+    const gate = Promise.withResolvers<void>();
+    const activity = createMimiExternalActivity({
+      readDigests: async () => {
+        await gate.promise;
+        return {
+          segments: [],
+          left: 0,
+          sources: { claude: { enabled: true }, codex: { enabled: false } },
+        };
+      },
+    });
+    const request = { now: NOW, since: NOW - HOUR, seen: {}, ignored: [], limit: 60 };
+    await withClaudeShown(async () => {
+      await activity.snapshot({ projectCwds: [] });
+      const scan = activity.digests({ request, native: [] }, "/sessions");
+      await activity.snapshot({ projectCwds: [project] });
+      gate.resolve();
+      await expect(scan).rejects.toThrow("visibility");
+      await expect(activity.digests({ request, native: [] }, "/sessions")).resolves.toMatchObject({
+        left: 0,
+      });
+    });
+  });
+
+  test("a revoked scan stops between transcripts and leaves a retry readable", async () => {
+    const f = fixture();
+    const { id } = backlog(f);
+    const permit = new Int32Array(new SharedArrayBuffer(4));
+    const notes = new Map<string, FocusReadNote>();
+    const activity = createMimiExternalActivity({
+      readSettings: () => ({ pet: { externalSessions: { visible: { "claude-code": true } } } }),
+      readDigests: (options) => readFocusDigests({ ...options, ...f.paths, readBefore: notes }),
+    });
+    const request = { now: NOW, since: NOW - 7 * 24 * HOUR, seen: {}, ignored: [], limit: 60 };
+    await activity.snapshot({ projectCwds: [] });
+    const scan = activity.digests({ request, native: [] }, f.paths.sessionsDir, permit);
+    setImmediate(() => Atomics.store(permit, 0, -1));
+    await expect(scan).rejects.toThrow("revoked");
+    expect(notes.size).toBeLessThan(200);
+    const retry = await activity.digests({ request, native: [] }, f.paths.sessionsDir);
+    expect(retry.segments[0]!.session).toBe(`claude:${id(50)}`);
+  });
+
   test("the organize read honours a project's own switch the way the recent list does", async () => {
     const project = switchedOffProject();
     const scopes: unknown[] = [];
@@ -1449,10 +1515,10 @@ describe("the organize read in the history worker", () => {
       said("user", "别处的会话", NOW - 2 * HOUR, "/work/elsewhere"),
     );
     f.native("s-own", NOW - HOUR, message("user", "本机会话", NOW - HOUR));
-    const recentScopes: unknown[] = [];
+    const known: boolean[] = [];
     const activity = createMimiExternalActivity({
       readRecent: async (options) => {
-        recentScopes.push(options.scopes);
+        known.push(options.projectScopeKnown === true);
         return { sessions: [] } as never;
       },
       readDigests: (options) =>
@@ -1477,12 +1543,12 @@ describe("the organize read in the history worker", () => {
       // A refresh that carries no list (activity changed) does not count as one.
       await activity.snapshot({});
       expect((await read()).sources).toEqual({ claude: waiting, codex: waiting });
-      // The recent list keeps reading under the global switch meanwhile.
+      // The recent reader waits for the project list before discovering sessions.
       await activity.recent({ sinceDays: 7 });
-      expect(recentScopes).toEqual([
-        { claude: { includeUnregistered: true, projectRoots: [] }, codex: null },
-      ]);
+      expect(known).toEqual([false]);
       await activity.snapshot({ projectCwds: [project] });
+      await activity.recent({ sinceDays: 7 });
+      expect(known).toEqual([false, true]);
       const after = await read();
       expect(after.sources).toEqual({ claude: { enabled: true }, codex: { enabled: false } });
       expect(prompts(after)).toEqual(["别处的会话", "本机会话"]);

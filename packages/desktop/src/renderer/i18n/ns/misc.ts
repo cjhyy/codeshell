@@ -113,11 +113,14 @@ export const misc = {
       },
       app: {
         requestRejected: "本轮请求被拒绝",
+        stopUnconfirmed: "未能确认停止，本轮可能仍在运行。请检查会话状态后重试。",
         readingSessionModel: "正在读取此会话的模型，请稍候。",
         reselectSessionModel: "无法确定此会话的模型。请重新选择模型后发送。",
         readingSessionProfiles: "正在读取数字人配置，读取完成后即可发送。",
         sessionProfilesFailed:
           "读取数字人配置失败，暂未发送。打开模型选择会重新读取；也可以直接选择模型，或选择不使用数字人。",
+        effortUnsupported:
+          "数字人指定了推理强度 {effort}，但这个外部运行时还不能接收推理强度。请在数字人里去掉推理强度或改用原生模型。",
         notifyDone: "{name} — 完成",
         notifyAgentDone: "agent 已完成",
         automationSeed:
@@ -265,7 +268,10 @@ export const misc = {
       },
       app: {
         requestRejected: "This request was rejected",
+        stopUnconfirmed: "Stop was not confirmed. Check whether this turn is still running before retrying.",
         readingSessionModel: "Reading this session’s model. Please wait.",
+        effortUnsupported:
+          "The digital human asks for reasoning effort {effort}, but this external runtime cannot take a reasoning effort yet. Remove the effort from the digital human or use a native model.",
         reselectSessionModel:
           "This session’s model could not be determined. Select a model again before sending.",
         readingSessionProfiles: "Reading digital human settings. You can send once they load.",

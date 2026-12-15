@@ -1,5 +1,7 @@
 import type { ListSessions } from "../../shared/disk-session-query.js";
-import type { FocusDigestRequest } from "../../shared/focus-log.js";
+import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
+import type { BusinessMethods } from "./business-calls.js";
+import { focusDigestRequest, type FocusDigestRequest } from "../../shared/focus-log.js";
 
 /** A CodeShell session the Host's index already decided is the owner's own work. */
 export interface FocusNativeSession {
@@ -27,16 +29,19 @@ const ACTIVE_MARGIN_MS = 24 * 60 * 60_000;
 export async function listFocusNativeSessions(
   list: ListSessions,
   { since, pinned = [] }: Pick<FocusDigestRequest, "since" | "pinned">,
+  signal?: AbortSignal,
 ): Promise<FocusNativeSession[]> {
   const kept = new Set(pinned);
   const sessions: FocusNativeSession[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page += 1) {
+    signal?.throwIfAborted();
     const result = await list({
       limit: PAGE,
       includeArchived: true,
       ...(cursor ? { cursor } : {}),
     });
+    signal?.throwIfAborted();
     for (const row of result.sessions) {
       if (row.updatedAt < since - ACTIVE_MARGIN_MS) return sessions;
       // A sub-agent's work belongs to its parent's record.
@@ -56,4 +61,17 @@ export async function listFocusNativeSessions(
   const last = sessions.at(-1);
   if (last) last.truncated = true;
   return sessions;
+}
+
+/** Withdrawal aborts pagination and revokes the same shared permit in the reader thread. */
+export function focusDigestOperation(
+  list: ListSessions,
+  reader: Pick<ActivityHistoryWorker, "focusDigests">,
+): BusinessMethods["focus/digests"] {
+  return async (input, grant) => {
+    const request = focusDigestRequest(input);
+    const native = await listFocusNativeSessions(list, request, grant.signal);
+    grant.assertCurrent();
+    return reader.focusDigests({ request, native }, grant.permit);
+  };
 }

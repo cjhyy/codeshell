@@ -21,9 +21,12 @@
  */
 
 import {
+  type BigIntStats,
   closeSync,
   existsSync,
+  fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   renameSync,
@@ -132,12 +135,19 @@ function acquireLockOn(target: string, timeoutMs: number, checkWait?: () => void
   }
 }
 
+/** An exclusive create proves ownership only while the name still refers to that file. */
+export function isStagedFile(path: string, owned: BigIntStats): boolean {
+  const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return !!entry?.isFile() && entry.dev === owned.dev && entry.ino === owned.ino;
+}
+
 // A Windows reader or filesystem filter can briefly deny delete sharing.
 // Retry only the rename so callers keep their lock and commit their mutation once.
-export function replaceFileAtomically(tmp: string, target: string): void {
+export function replaceFileAtomically(tmp: string, target: string, owned?: BigIntStats): void {
   let delay = 10;
   const deadline = performance.now() + 1_000;
   for (;;) {
+    if (owned && !isStagedFile(tmp, owned)) throw new Error("Atomic staging file was replaced");
     try {
       renameSync(tmp, target);
       return;
@@ -179,20 +189,66 @@ export function writeFileAtomic(
   if (createParent) mkdirSync(parent, { recursive: true });
   // Crash recovery identifies staged manifests by their target name.
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  publishStagedFile(file, temporary, contents, mode, exclusive ? "exclusive" : "replace");
+}
+
+/**
+ * For callers that already validated their directory and require a single
+ * rename attempt, strict cleanup and their existing staging-name convention.
+ * A revoked commit must not enter the Windows replacement retry loop.
+ */
+export function replacePrivateFile(
+  file: string,
+  temporary: string,
+  contents: string,
+  beforeCommit?: () => void,
+): void {
+  publishStagedFile(file, temporary, contents, 0o600, "private", beforeCommit);
+}
+
+function publishStagedFile(
+  file: string,
+  temporary: string,
+  contents: string | Uint8Array,
+  mode: number | undefined,
+  publication: "exclusive" | "replace" | "private",
+  beforeCommit?: () => void,
+): void {
+  // Never clean up a name we failed to create, or one already moved away.
   const fd = openSync(temporary, "wx", mode);
+  let owned: BigIntStats | undefined;
+  const cleanup = () => {
+    if (owned && isStagedFile(temporary, owned)) rmSync(temporary, { force: true });
+  };
   try {
     try {
+      owned = fstatSync(fd, { bigint: true });
       writeFileSync(fd, contents, "utf8");
     } finally {
       closeSync(fd);
     }
-    if (exclusive) linkSync(temporary, file);
-    else replaceFileAtomically(temporary, file);
+    beforeCommit?.();
+    if (publication === "replace") {
+      replaceFileAtomically(temporary, file, owned);
+    } else {
+      if (!isStagedFile(temporary, owned)) throw new Error("Atomic staging file was replaced");
+      if (publication === "exclusive") {
+        linkSync(temporary, file);
+        return;
+      }
+      renameSync(temporary, file);
+    }
+    owned = undefined;
   } finally {
-    try {
-      rmSync(temporary, { force: true });
-    } catch {
-      // Cleanup must preserve the original error or the successful publication.
+    if (owned) {
+      if (publication === "private") cleanup();
+      else {
+        try {
+          cleanup();
+        } catch {
+          // Standard and exclusive writes preserve the primary outcome.
+        }
+      }
     }
   }
 }

@@ -303,7 +303,7 @@ describe("AgentBridge host reservation maps", () => {
   });
 });
 
-  test("native ingress fences offline and buffered Goal controls with the current authority", () => {
+test("native ingress fences offline and buffered Goal controls with the current authority", () => {
   const directory = mkdtempSync(join(tmpdir(), "offline-goal-child-"));
   try {
     const child = spawnSync(
@@ -322,6 +322,111 @@ describe("AgentBridge host reservation maps", () => {
       coldResume: true,
       staleRejected: true,
       delayedCommandRejected: true,
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 20000);
+
+test("Goal acceptance rechecks authority, deadline and frame identity at consumption", async () => {
+  const {
+    openGoalControlAdmission,
+    bindGoalControlWorker,
+    handleGoalControlClaim,
+    claimColdGoalControl,
+  } = await import("./goal-control-admission.js");
+  const owner = {};
+  const results: boolean[] = [];
+  for (const mode of ["close", "expire", "legacy", "body", "restart", "cold", "once"]) {
+    let revoke: () => unknown = () => {};
+    const realNow = Date.now;
+    const request = { requestId: mode, method: "agent/goalUpdate", sessionId: "current" };
+    const admission = openGoalControlAdmission(
+      owner,
+      {
+        ...request,
+        assertCurrent: () => {
+          if (mode === "close") revoke();
+          if (mode === "expire") Date.now = () => realNow() + 11_000;
+        },
+      },
+      10_000,
+    );
+    revoke = admission.close;
+    const frame = {
+      id: mode,
+      method: "agent/admittedGoalControl",
+      params: {
+        goalControlMethod: request.method,
+        sessionId: request.sessionId,
+        goalControlAdmission: admission.ticket,
+        paused: true,
+        expectedGoalId: "a",
+        expectedRevision: 1,
+      },
+    };
+    bindGoalControlWorker(owner, frame, 1);
+    const params: Record<string, unknown> = { ...request, ...admission.ticket };
+    if (mode === "legacy") delete params.intent;
+    if (mode === "body") params.intent = "another revision";
+    const claim = () =>
+      handleGoalControlClaim(
+        mode === "restart" ? {} : owner,
+        { id: "goal-control-claim-test", method: "desktop/goalControlClaim", params },
+        1,
+        (line) => results.push(JSON.parse(line).result),
+      );
+    try {
+      if (mode === "cold") {
+        frame.params.expectedRevision++;
+        results.push(claimColdGoalControl(owner, frame, 1));
+      } else claim();
+      if (mode === "once") claim();
+    } finally {
+      Date.now = realNow;
+      admission.close();
+    }
+  }
+  expect(results).toEqual([false, false, false, false, false, false, true, false]);
+});
+
+test("Goal admission races at stdin, Stop, CAS and lost replies use the real native ingress", () => {
+  const directory = mkdtempSync(join(tmpdir(), "offline-goal-races-"));
+  try {
+    const child = spawnSync(
+      process.execPath,
+      [join(import.meta.dir, "__fixtures__/agent-bridge-offline-goal.mjs"), "races"],
+      { env: createBunTestEnvironment(process.env, directory), encoding: "utf8", timeout: 20000 },
+    );
+    if (child.status !== 0) throw new Error(`Goal races fixture failed: ${child.stderr}`);
+    expect(JSON.parse(child.stdout)).toEqual({ fenced: true, calls: 1, reads: 1 });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 20000);
+
+test("Goal claims and plugin withdrawals stay independent for the lifetime of their worker", () => {
+  const directory = mkdtempSync(join(tmpdir(), "goal-plugin-"));
+  try {
+    const child = spawnSync(
+      process.execPath,
+      [join(import.meta.dir, "__fixtures__/agent-bridge-goal-lifetime.mjs")],
+      { env: createBunTestEnvironment(process.env, directory), encoding: "utf8", timeout: 15000 },
+    );
+    if (child.status !== 0) throw new Error(child.stderr);
+    expect(JSON.parse(child.stdout)).toEqual({
+      calls: 9,
+      outcomes: {
+        exit: false,
+        failed: false,
+        error: false,
+        disconnect: false,
+        replace: false,
+        kill: false,
+        plugin: true,
+        stop: false,
+        accepted: true,
+      },
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });

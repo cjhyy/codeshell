@@ -14,6 +14,8 @@ export interface TurnDiffSnapshot {
   cwd: string;
   /** Actual file capture time; delivery/replay of saved evidence does not advance it. */
   capturedAt?: number;
+  /** Absent in older snapshots. Never fill it from a replay-time workspace. */
+  captureSource?: TurnDiffSource;
   files: TurnDiffFile[];
   /** Includes reversals and omitted files: clients must not resurrect tool previews. */
   trackedPaths: string[];
@@ -21,3 +23,19 @@ export interface TurnDiffSnapshot {
   complete: boolean;
   omissions: { path: string; reason: string }[];
 }
+
+/** Display evidence for the tracked file states only. Never a checkout grant or a commit range. */
+export type TurnDiffSource =
+  | {
+      kind: "git";
+      scope: "turn-files";
+      worktree: string;
+      repository: string;
+      /** null means detached HEAD. */
+      branch: string | null;
+      commit: string;
+    }
+  | {
+      kind: "unavailable";
+      reason: "not-git" | "outside" | "unauthorized" | "changed" | "unverified";
+    };

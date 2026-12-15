@@ -34,7 +34,11 @@ import {
   setNativePluginHostCapability,
   setNativePluginNotifications,
 } from "../plugins/native/approval.js";
-import type { PluginHostAuthority, PluginHostCall } from "./host-authority.js";
+import {
+  createPluginHostAuthority,
+  type PluginHostAuthority,
+  type PluginHostCall,
+} from "./host-authority.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { PanelHostBridge } from "../tool-system/panel-bridge.js";
 import { ToolExecutor } from "../tool-system/executor.js";
@@ -516,15 +520,29 @@ describe("native plugin runtime", () => {
       once: false,
       nextRun: null,
     };
-    await start(true, async (input) => {
+    const pending = Promise.withResolvers<void>();
+    const frames: unknown[] = [];
+    const host = createPluginHostAuthority({
+      onMessage() {},
+      send(message) {
+        frames.push(message);
+        pending.resolve();
+      },
+    });
+    await start(true, async (input, signal) => {
+      if (input.method === "create" && input.input.name === "Withdraw") {
+        return host.send(input, signal);
+      }
       calls.push(input);
       return input.method === "list" ? [summary] : summary;
     });
     const perform = (
       input: Record<string, unknown>,
       approval?: ToolContext["requestDelegatedToolApproval"],
+      signal?: AbortSignal,
     ) =>
       moduleOf().engine!.tools![0]!.tool.execute(input, {
+        signal,
         sessionId: "child-session",
         rootSessionId: "owning-session",
         cwd: home,
@@ -558,6 +576,27 @@ describe("native plugin runtime", () => {
       }),
     ).toEqual({ ok: true, result: JSON.stringify(summary) });
     expect(calls[1]).toMatchObject({ method: "create", sessionId: "owning-session", input: job });
+    const controller = new AbortController();
+    const withdrawn = perform(
+      { job: { ...job, name: "Withdraw" } },
+      async () => ({ approved: true }),
+      controller.signal,
+    );
+    try {
+      await pending.promise;
+      controller.abort();
+      expect(await withdrawn).toMatchObject({ ok: false });
+      expect(frames).toEqual([
+        expect.objectContaining({ method: "desktop/capability", id: expect.any(String) }),
+        {
+          jsonrpc: "2.0",
+          method: "desktop/capability",
+          params: { action: "cancel", requestId: (frames[0] as { id: string }).id },
+        },
+      ]);
+    } finally {
+      host.close();
+    }
   });
 
   test("native nested tools use the live executor, hooks and approvals for the owning Session", async () => {

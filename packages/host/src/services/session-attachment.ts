@@ -9,6 +9,15 @@ export type SessionAttachmentRead =
   | { status: "ok"; name: string; mime: string; bytes: Uint8Array }
   | { status: "missing" | "unavailable" | "denied" };
 
+/** Keep the phone's list requests within the desktop thumbnail decoder limits. */
+export function previewKind(file: Pick<File, "mime" | "width" | "height" | "size">) {
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.mime)) return "file" as const;
+  return file.size > 2 * 1024 * 1024 ||
+    (file.width && file.height && file.width * file.height > 4 * 1024 * 1024)
+    ? "original" as const
+    : "thumbnail" as const;
+}
+
 /** Resolve only the staged leaf that the selected Item owns. Read into a
  * bounded buffer so unverified or changed bytes never reach the transport. */
 export async function readSessionAttachment(

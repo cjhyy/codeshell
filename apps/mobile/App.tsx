@@ -12,7 +12,7 @@ import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platfor
 import type { HostTarget } from "./src/host-target";
 import type { CurrentComputer } from "./src/direct-computer-list";
 import { updateRecentComputer } from "./src/recent-computers";
-import { colors, ui } from "./src/theme";
+import { colors, light, ui } from "./src/theme";
 
 type Phase =
   | { kind: "booting" | "cloud" }
@@ -96,7 +96,7 @@ function AppContent() {
     } catch (error) {
       setPhase({
         kind: "connect",
-        error: error instanceof Error ? error.message : "无法连接电脑。",
+        error: error instanceof Error ? error.message : t("connectHostFailed"),
       });
     } finally {
       connecting.current = false;
@@ -149,7 +149,7 @@ function AppContent() {
       : undefined;
   return (
     <SafeAreaProvider>
-      <StatusBar style="light" />
+      <StatusBar style={light ? "dark" : "light"} />
       {phase.kind === "remote" ? (
         <RemoteScreen
           key={phase.target.origin}
@@ -183,11 +183,11 @@ function AppContent() {
         <SafeAreaView style={ui.screen}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="切换工作区"
+            accessibilityLabel={t("switchWorkspace")}
             style={[ui.ghostButton, { alignSelf: "flex-end" }]}
             onPress={() => setPicker({ release: async () => true })}
           >
-            <Text style={ui.ghostText}>切换工作区</Text>
+            <Text style={ui.ghostText}>{t("switchWorkspace")}</Text>
           </Pressable>
           <AccountScreen
             cloud

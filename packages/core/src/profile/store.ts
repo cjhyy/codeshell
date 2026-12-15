@@ -3,23 +3,12 @@
  * 路径一律经 codeShellHome() 解析（CODE_SHELL_HOME / identity dataRoot 生效）。
  * core 不内置任何领域 profile；样例见 docs/examples/workspace-profile-sample.md。
  */
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  opendirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, opendirSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { logger } from "../logging/logger.js";
+import { replacePrivateFile } from "../utils/file-mutex.js";
 import { codeShellHome } from "../utils/paths.js";
 import {
   WORKSPACE_PROFILE_NAME_RE,
@@ -106,25 +95,20 @@ function checkedProfileFile(name: string): string | undefined {
 export function readWorkspaceProfile(name: string): WorkspaceProfile | undefined {
   if (!WORKSPACE_PROFILE_NAME_RE.test(name)) return undefined;
   const path = join(workspaceProfileDir(name), "profile.json");
-  let descriptor: number | undefined;
   try {
     const checkedPath = checkedProfileFile(name);
     if (!checkedPath) return undefined;
-    descriptor = openSync(checkedPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > MAX_PROFILE_FILE_BYTES) {
-      throw new Error("workspace profile file is too large");
-    }
-    return WorkspaceProfileSchema.parse(JSON.parse(readFileSync(descriptor, "utf-8")));
+    const bytes = readBoundedRegularFile(
+      checkedPath,
+      MAX_PROFILE_FILE_BYTES,
+      "workspace profile file is too large",
+    );
+    return WorkspaceProfileSchema.parse(JSON.parse(bytes.toString("utf8")));
   } catch (error) {
     throw new Error(
-      `Invalid workspace profile "${name}" at ${path}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `Invalid workspace profile "${name}" at ${path}: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     );
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 
@@ -192,22 +176,11 @@ export function saveWorkspaceProfile(
     }
   }
 
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
-    if (Buffer.byteLength(serialized, "utf8") > MAX_PROFILE_FILE_BYTES) {
-      throw new Error("workspace profile file is too large");
-    }
-    writeFileSync(tmp, serialized, {
-      encoding: "utf-8",
-      mode: 0o600,
-      flag: "wx",
-    });
-    beforeCommit?.();
-    renameSync(tmp, path);
-  } finally {
-    rmSync(tmp, { force: true });
+  const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
+  if (Buffer.byteLength(serialized, "utf8") > MAX_PROFILE_FILE_BYTES) {
+    throw new Error("workspace profile file is too large");
   }
+  replacePrivateFile(path, `${path}.${process.pid}.${randomUUID()}.tmp`, serialized, beforeCommit);
 }
 
 /** 删除前再次执行目录 containment 校验；不会跟随 profile 目录 symlink。 */

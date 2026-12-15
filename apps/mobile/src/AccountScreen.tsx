@@ -1,6 +1,8 @@
+import { SettingsLoading } from "./SettingsLoading";
 import { Brand, DuskBanner } from "./WorkspaceArt";
 import { ComputerListHeader } from "./ConnectScreen";
 import { usePhoneLanguage } from "./phone-language";
+import type { PhoneMessageKey } from "./phone-messages";
 import Feather from "@expo/vector-icons/Feather";
 import { EdgeBack } from "./EdgeBack";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -37,6 +39,7 @@ import {
 } from "./remembered-computer";
 import { CloudWorkspace } from "./CloudWorkspace";
 import { colors, ui } from "./theme";
+import { forgetAllPairedDisplay } from "./use-paired-display";
 
 /** Transient failures retried on a cold-start remembered reconnect. */
 const AUTO_RECONNECT_RETRIES = 4;
@@ -102,7 +105,9 @@ export function AccountScreen({
   const [invite, setInvite] = useState("");
   const [hosts, setHosts] = useState<WebsiteComputer[]>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  // Keep local notices translatable across foreground locale changes. Host text is opaque.
+  const [issue, setError] = useState<string | { key: PhoneMessageKey }>("");
+  const error = typeof issue === "string" ? issue : t(issue.key);
   const [attempt, setAttempt] = useState(0);
 
   const [codeEntry, setCodeEntry] = useState<{ hostId: string; value: string }>();
@@ -142,7 +147,7 @@ export function AccountScreen({
       let uri: string;
       if (method === "code") {
         passcode = previous?.passcode ?? (codeEntry?.hostId === host.hostId ? codeEntry.value : "");
-        if (passcode.length < 6) throw new Error("请输入至少 6 个字符的电脑口令。");
+        if (passcode.length < 6) throw new Error(t("passcodeMinLength"));
         setCodeEntry({ hostId: host.hostId, value: "" });
         uri = await claimComputerWithPasscode(api, host, passcode, operation.signal);
         setCodeEntry(undefined);
@@ -193,10 +198,10 @@ export function AccountScreen({
           if (operation.signal.aborted) return;
         }
         if (failure?.outcome === "transient" && scheduleAutoRetry())
-          setError("电脑暂时无法连接，正在重试…");
+          setError({ key: "retryingComputer" });
         else if (cause instanceof AccountWebError && cause.code === "passkey_not_configured")
           setEnrolling(host);
-        else setError(cause instanceof Error ? cause.message : "无法打开这台电脑。");
+        else setError(cause instanceof Error ? cause.message : { key: "computerOpenFailed" });
       }
     } finally {
       if (computerRequest.current === operation) {
@@ -240,7 +245,7 @@ export function AccountScreen({
         setCodeEntry(undefined);
         setCurrentPassword("");
         setHosts(undefined);
-        setError("登录已过期，请重新登录。");
+        setError({ key: "accountSessionExpired" });
       }
     };
     void registrationPolicy(signal)
@@ -268,9 +273,9 @@ export function AccountScreen({
         } else {
           setSession({ authenticated: false, cloudTarget: null });
           setError(
-            cause instanceof AccountWebError
+            cause instanceof AccountWebError && cause.status
               ? cause.message
-              : "暂时无法读取登录状态，请检查网络后重试。",
+              : { key: "loginUnavailable" },
           );
         }
       });
@@ -318,7 +323,7 @@ export function AccountScreen({
         })
         .catch((cause) => {
           if (!abort.signal.aborted)
-            setError(cause instanceof Error ? cause.message : "无法读取电脑列表。");
+            setError(cause instanceof Error ? cause.message : { key: "couldNotLoadComputers" });
         });
     }
     setSaved([]);
@@ -341,22 +346,22 @@ export function AccountScreen({
   async function submit() {
     if (working.current || !session) return;
     if (!username.trim() || !password) {
-      setError(register ? "请输入新用户名和密码。" : "请输入账号用户名和原密码。");
+      setError({ key: register ? "registrationCredentials" : "signInCredentials" });
       return;
     }
     if (register && !/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(username.trim())) {
-      setError("新用户名须为 3–64 位字母、数字、点、下划线或连字符。");
+      setError({ key: "usernameFormat" });
       return;
     }
     if (register && password.length < 12) {
-      setError("注册新账号时，请设置至少 12 位的密码。");
+      setError({ key: "passwordMinLength" });
       return;
     }
     if (
       register &&
       (!policy?.allowed || (policy.invitation && !/^CS-[A-Za-z0-9_-]{22}$/.test(invite.trim())))
     ) {
-      setError("请确认已开放注册，并填写完整的邀请码。");
+      setError({ key: "registrationRequirements" });
       return;
     }
     working.current = true;
@@ -382,7 +387,8 @@ export function AccountScreen({
         setSession(next);
       }
     } catch (cause) {
-      if (live.current) setError(cause instanceof Error ? cause.message : "登录失败，请重试。");
+      if (live.current)
+        setError(cause instanceof Error ? cause.message : { key: "signInFailedTryAgain" });
     } finally {
       working.current = false;
       if (live.current) setBusy(false);
@@ -394,9 +400,10 @@ export function AccountScreen({
     setBusy(true);
     setError("");
     try {
-      if (beforeLogout && !(await beforeLogout()))
-        throw new Error("关闭电脑的后台通知失败，请重试。");
+      if (beforeLogout && !(await beforeLogout())) throw new Error(t("disableNotificationsFailed"));
       const next = await api.logoutSession();
+      // Signed out: no paired computer's display choices stay on this phone.
+      void forgetAllPairedDisplay();
       if (session?.account?.id)
         await updateRememberedComputers(ACCOUNT_ORIGIN, session.account.id, "clear").catch(
           () => undefined,
@@ -411,7 +418,8 @@ export function AccountScreen({
         await onSignedOut?.();
       }
     } catch (cause) {
-      if (live.current) setError(cause instanceof Error ? cause.message : "退出未成功，请重试。");
+      if (live.current)
+        setError(cause instanceof Error ? cause.message : { key: "accountSignOutFailed" });
     } finally {
       working.current = false;
       if (live.current) setBusy(false);
@@ -443,18 +451,18 @@ export function AccountScreen({
     return (
       <View style={[ui.screen, { padding: 18, gap: 12 }]}>
         <Pressable style={ui.ghostButton} onPress={onBack}>
-          <Text style={ui.ghostText}>返回电脑</Text>
+          <Text style={ui.ghostText}>{t("backToComputers")}</Text>
         </Pressable>
         {policy === undefined ? (
           <ActivityIndicator color={colors.muted} />
         ) : (
           <Text style={ui.muted}>
-            {policy ? "当前账号尚未开通云端工作区。" : "暂时无法读取云端权限。"}
+            {policy ? t("cloudAccountUnavailable") : t("couldNotCheckCloudAccess")}
           </Text>
         )}
         {policy !== undefined && (
           <Pressable style={ui.ghostButton} onPress={refresh}>
-            <Text style={ui.ghostText}>重新检查云端权限</Text>
+            <Text style={ui.ghostText}>{t("checkCloudAccessAgain")}</Text>
           </Pressable>
         )}
       </View>
@@ -499,7 +507,7 @@ export function AccountScreen({
             {entry && !session?.authenticated && !managing && (
               <DuskBanner>
                 <View style={{ minHeight: 100, justifyContent: "center" }}>
-                  <Brand />
+                  <Brand onDusk />
                 </View>
               </DuskBanner>
             )}
@@ -514,7 +522,11 @@ export function AccountScreen({
                 style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}
               >
                 <Text style={ui.ghostText}>
-                  {deletion ? "返回账号设置" : managing || directory ? "返回" : "返回我的电脑"}
+                  {deletion
+                    ? t("backToAccountSettings")
+                    : managing || directory
+                      ? t("back")
+                      : t("backToMyComputers")}
                 </Text>
               </Pressable>
             )}
@@ -524,17 +536,17 @@ export function AccountScreen({
                 style={{ color: colors.text, fontWeight: "700", fontSize: 25, marginVertical: 6 }}
               >
                 {deletion
-                  ? "注销账号"
+                  ? t("deleteAccount")
                   : managing
-                    ? "账号设置"
+                    ? t("accountSettings")
                     : directory
-                      ? "切换工作区"
+                      ? t("switchWorkspace")
                       : session?.authenticated
-                        ? "账号里的电脑"
+                        ? t("accountComputers")
                         : register
-                          ? "注册 CodeShell 账号"
+                          ? t("createAccountTitle")
                           : cloud
-                            ? "登录云端工作区"
+                            ? t("cloudSignInTitle")
                             : t("loginHeading")}
               </Text>
             )}
@@ -551,12 +563,12 @@ export function AccountScreen({
                 onPress={onCloud}
                 disabled={busy}
               >
-                <Text style={ui.ghostText}>云端工作区</Text>
+                <Text style={ui.ghostText}>{t("cloudWorkspace")}</Text>
               </Pressable>
             )}
             {session?.authenticated && managing ? (
               deletion ? (
-                <Text style={ui.muted}>自助注销暂未开放。</Text>
+                <Text style={ui.muted}>{t("selfDeletionUnavailable")}</Text>
               ) : (
                 <>
                   <Text style={ui.text}>
@@ -568,7 +580,7 @@ export function AccountScreen({
                     disabled={busy}
                     onPress={() => void logout()}
                   >
-                    <Text style={ui.ghostText}>退出账号</Text>
+                    <Text style={ui.ghostText}>{t("signOut")}</Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
@@ -576,20 +588,16 @@ export function AccountScreen({
                     disabled={busy}
                     onPress={() => setDeletion(true)}
                   >
-                    <Text style={[ui.ghostText, { color: colors.err }]}>注销账号</Text>
+                    <Text style={[ui.ghostText, { color: colors.err }]}>{t("deleteAccount")}</Text>
                   </Pressable>
                 </>
               )
             ) : session?.authenticated ? (
               <>
                 <Text style={ui.muted}>
-                  账号中继 · {session.account?.displayName || session.account?.username}
+                  {t("accountRelay")} {session.account?.displayName || session.account?.username}
                 </Text>
-                {hosts?.length === 0 && (
-                  <Text style={ui.muted}>
-                    还没有登记在线电脑。打开电脑端的「允许远程访问这台电脑」，或返回「我的电脑」扫码配对。
-                  </Text>
-                )}
+                {hosts?.length === 0 && <Text style={ui.muted}>{t("computersOffline")}</Text>}
                 {!cloud && !hosts && !error && <ActivityIndicator color={colors.accent} />}
                 <View
                   style={
@@ -624,7 +632,9 @@ export function AccountScreen({
                             }
                             disabled={busy || (!host.online && !remembered)}
                             accessibilityLabel={
-                              host.name + "，账号中继，" + (host.online ? "在线" : "离线")
+                              host.name +
+                              t("relayStatusSeparator") +
+                              (host.online ? t("online") : t("offline"))
                             }
                             onPress={() => {
                               if (!host.online) return;
@@ -642,12 +652,12 @@ export function AccountScreen({
                             <View style={{ flex: 1, gap: 3 }}>
                               <Text style={ui.text}>{host.name}</Text>
                               <Text style={ui.muted}>
-                                账号中继 ·{" "}
+                                {t("accountRelay")}{" "}
                                 {currentOrigin === host.publicOrigin
-                                  ? "当前电脑"
+                                  ? t("currentComputer")
                                   : host.online
-                                    ? "在线"
-                                    : "离线"}
+                                    ? t("online")
+                                    : t("offline")}
                               </Text>
                             </View>
                             <Feather name="chevron-right" size={16} color={colors.muted} />
@@ -659,12 +669,12 @@ export function AccountScreen({
                               <>
                                 <View style={{ gap: 8 }}>
                                   <TextInput
-                                    accessibilityLabel="电脑口令"
+                                    accessibilityLabel={t("computerPasscode")}
                                     secureTextEntry
                                     autoCorrect={false}
                                     autoCapitalize="none"
                                     returnKeyType="go"
-                                    placeholder="输入电脑口令"
+                                    placeholder={t("enterComputerPasscode")}
                                     placeholderTextColor={colors.muted}
                                     maxLength={128}
                                     style={ui.input}
@@ -691,13 +701,13 @@ export function AccountScreen({
                                     onPress={() => void connectComputer(host, "code")}
                                     style={ui.button}
                                   >
-                                    <Text style={ui.buttonText}>用口令连接</Text>
+                                    <Text style={ui.buttonText}>{t("connectWithPasscode")}</Text>
                                   </Pressable>
                                   {Platform.OS !== "web" && (
                                     <View style={[ui.row, { justifyContent: "space-between" }]}>
-                                      <Text style={ui.muted}>记住这台电脑，下次自动连接</Text>
+                                      <Text style={ui.muted}>{t("rememberComputer")}</Text>
                                       <Switch
-                                        accessibilityLabel="记住这台电脑，下次自动连接"
+                                        accessibilityLabel={t("rememberComputer")}
                                         value={remember}
                                         onValueChange={setRemember}
                                         disabled={busy}
@@ -705,9 +715,7 @@ export function AccountScreen({
                                     </View>
                                   )}
                                   {!host.passcodeAvailable && (
-                                    <Text style={ui.muted}>
-                                      首次使用，请在电脑「设置 → 账号」开启电脑口令。
-                                    </Text>
+                                    <Text style={ui.muted}>{t("passcodeSetupHint")}</Text>
                                   )}
                                 </View>
                                 <Pressable
@@ -719,18 +727,16 @@ export function AccountScreen({
                                     void connectComputer(host, "passkey");
                                   }}
                                 >
-                                  <Text style={ui.ghostText}>改用通行密钥</Text>
+                                  <Text style={ui.ghostText}>{t("usePasskey")}</Text>
                                 </Pressable>
                                 {enrolling?.hostId === host.hostId && (
                                   <View style={{ gap: 9 }}>
-                                    <Text style={ui.text}>
-                                      首次使用通行密钥，请用账号原密码确认，然后在 iPhone 上创建。
-                                    </Text>
+                                    <Text style={ui.text}>{t("passkeySetupHint")}</Text>
                                     <TextInput
-                                      accessibilityLabel="账号原密码"
+                                      accessibilityLabel={t("accountPassword")}
                                       style={ui.input}
                                       placeholderTextColor={colors.muted}
-                                      placeholder="账号原密码"
+                                      placeholder={t("accountPassword")}
                                       autoComplete="current-password"
                                       autoCorrect={false}
                                       secureTextEntry
@@ -744,7 +750,9 @@ export function AccountScreen({
                                       style={ui.button}
                                       onPress={() => void connectComputer(host, "create")}
                                     >
-                                      <Text style={ui.buttonText}>创建通行密钥并连接</Text>
+                                      <Text style={ui.buttonText}>
+                                        {t("createPasskeyAndConnect")}
+                                      </Text>
                                     </Pressable>
                                   </View>
                                 )}
@@ -768,11 +776,11 @@ export function AccountScreen({
                                   );
                                   setCodeEntry({ hostId: host.hostId, value: "" });
                                 } catch {
-                                  setError("未能清除钥匙串中的电脑口令，请重试。");
+                                  setError({ key: "passcodeRemovalFailed" });
                                 }
                               }}
                             >
-                              <Text style={ui.ghostText}>忘记这台电脑</Text>
+                              <Text style={ui.ghostText}>{t("forgetThisComputer")}</Text>
                             </Pressable>
                           )}
                         </View>
@@ -782,7 +790,7 @@ export function AccountScreen({
                 {directory && cloudEnabled && onCloud && (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="云端工作区"
+                    accessibilityLabel={t("cloudWorkspace")}
                     onPress={onCloud}
                     style={[
                       ui.row,
@@ -796,7 +804,7 @@ export function AccountScreen({
                     ]}
                   >
                     <Feather name="cloud" size={20} color={colors.muted} />
-                    <Text style={[ui.text, { flex: 1 }]}>云端工作区</Text>
+                    <Text style={[ui.text, { flex: 1 }]}>{t("cloudWorkspace")}</Text>
                     <Feather name="chevron-right" size={16} color={colors.muted} />
                   </Pressable>
                 )}
@@ -807,7 +815,7 @@ export function AccountScreen({
                     style={ui.ghostButton}
                     onPress={refresh}
                   >
-                    <Text style={ui.ghostText}>刷新电脑列表</Text>
+                    <Text style={ui.ghostText}>{t("refreshComputers")}</Text>
                   </Pressable>
                 )}
                 {!directory && (
@@ -817,7 +825,7 @@ export function AccountScreen({
                     style={ui.ghostButton}
                     onPress={() => setManage(true)}
                   >
-                    <Text style={ui.ghostText}>账号设置</Text>
+                    <Text style={ui.ghostText}>{t("accountSettings")}</Text>
                   </Pressable>
                 )}
               </>
@@ -825,8 +833,10 @@ export function AccountScreen({
               <>
                 {error ? (
                   <Pressable style={ui.ghostButton} onPress={refresh}>
-                    <Text style={ui.ghostText}>重试</Text>
+                    <Text style={ui.ghostText}>{t("retry")}</Text>
                   </Pressable>
+                ) : managing ? (
+                  <SettingsLoading label={t("loadingAccountSettings")} />
                 ) : (
                   <ActivityIndicator color={colors.accent} />
                 )}
@@ -837,8 +847,8 @@ export function AccountScreen({
                   <Feather name="user" color={colors.accent} size={17} />
                   <TextInput
                     style={loginStyles.input}
-                    accessibilityLabel="用户名"
-                    placeholder="用户名"
+                    accessibilityLabel={t("loginUsername")}
+                    placeholder={t("loginUsername")}
                     placeholderTextColor={colors.muted}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -852,8 +862,8 @@ export function AccountScreen({
                   <Feather name="lock" color={colors.accent} size={17} />
                   <TextInput
                     style={loginStyles.input}
-                    accessibilityLabel="密码"
-                    placeholder={register ? "设置密码（至少 12 位）" : "密码"}
+                    accessibilityLabel={t("loginPassword")}
+                    placeholder={register ? t("loginNewPassword") : t("loginPassword")}
                     placeholderTextColor={colors.muted}
                     secureTextEntry
                     autoCapitalize="none"
@@ -867,8 +877,8 @@ export function AccountScreen({
                 {register && policy?.invitation && (
                   <TextInput
                     style={ui.input}
-                    accessibilityLabel="邀请码"
-                    placeholder="邀请码（CS-…）"
+                    accessibilityLabel={t("loginInvite")}
+                    placeholder={t("loginInviteHint")}
                     placeholderTextColor={colors.muted}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -884,12 +894,12 @@ export function AccountScreen({
                   onPress={() => void submit()}
                 >
                   <Text style={ui.buttonText}>
-                    {busy ? "正在提交…" : register ? "创建账号" : "登录"}
+                    {busy ? t("loginSubmitting") : register ? t("loginCreate") : t("loginSubmit")}
                   </Text>
                 </Pressable>
                 {!policy && (
                   <Pressable disabled={busy} onPress={refresh}>
-                    <Text style={ui.muted}>重新检查注册方式</Text>
+                    <Text style={ui.muted}>{t("loginCheck")}</Text>
                   </Pressable>
                 )}
                 {policy?.allowed && (
@@ -904,7 +914,9 @@ export function AccountScreen({
                       setError("");
                     }}
                   >
-                    <Text style={ui.ghostText}>{register ? "使用已有账号登录" : "注册新账号"}</Text>
+                    <Text style={ui.ghostText}>
+                      {register ? t("loginExisting") : t("loginRegister")}
+                    </Text>
                   </Pressable>
                 )}
               </>
@@ -914,6 +926,7 @@ export function AccountScreen({
               <Pressable
                 accessibilityRole="button"
                 style={[ui.ghostButton, ui.row, { gap: 8 }]}
+                accessibilityLabel={t("skipLogin")}
                 disabled={busy}
                 onPress={onGuest}
               >

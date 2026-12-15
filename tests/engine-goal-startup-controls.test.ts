@@ -655,3 +655,405 @@ for (const action of ["pause", "edit"] as const)
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+const sameText = "admission-same-text";
+const admissionProvider = "goal-admission-fixture";
+const admissionRequests: any[] = [];
+class AdmissionProvider extends LLMClientBase {
+  protected initClient() {}
+  async createMessage(request: any) {
+    admissionRequests.push(request);
+    const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
+    this.recordUsage(usage, request);
+    const text =
+      request.usagePurpose === "goal_judge"
+        ? JSON.stringify({ met: true, waiting: false, blockedOnUser: false, gaps: "" })
+        : "acknowledged";
+    return {
+      text,
+      toolCalls: [],
+      stopReason: "stop" as const,
+      usage,
+    };
+  }
+}
+
+async function admissionFixture(
+  run: (context: {
+    chat: import("../packages/core/src/protocol/chat-session.js").ChatSession;
+    storage: string;
+    startup: { enter: () => Promise<void> };
+  }) => Promise<void>,
+) {
+  const cwd = mkdtempSync(join(tmpdir(), "goal-admission-"));
+  const storage = join(cwd, "sessions");
+  const startup = { enter: async () => {} };
+  const saved = new Map(PROVIDER_REGISTRY);
+  admissionRequests.length = 0;
+  PROVIDER_REGISTRY.clear();
+  registerProvider(admissionProvider, AdmissionProvider);
+  const manager = new ChatSessionManager({
+    runtime: {} as never,
+    sessionStorageDir: storage,
+    engineFactory: () =>
+      new Engine({
+        cwd,
+        sessionStorageDir: storage,
+        enabledBuiltinTools: [],
+        maxTurns: 1,
+        llm: {
+          provider: admissionProvider,
+          model: "fixture",
+          apiKey: "fixture",
+          enableStreaming: false,
+        } as any,
+        hooks: [
+          {
+            event: "on_agent_start",
+            async handler() {
+              await startup.enter();
+              return {};
+            },
+          },
+        ],
+      }),
+  });
+  try {
+    const chat = await manager.getOrCreate("admission", { cwd });
+    chat.engine.getSessionManager().create(cwd, "fixture", admissionProvider, chat.id);
+    await run({ chat, storage, startup });
+  } finally {
+    await manager.closeAllAsync();
+    PROVIDER_REGISTRY.clear();
+    for (const [k, v] of saved) PROVIDER_REGISTRY.set(k, v);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+const { SessionManager } = await import("../packages/core/src/session/session-manager.js");
+const { readOutputJournal } = await import("../packages/core/src/session/output-journal.js");
+const { readFileSync } = await import("node:fs");
+
+function checkAdmission(storage: string, attempts: number, inputs: number) {
+  const id = "admission";
+  const manager = new SessionManager(storage);
+  const rows = readFileSync(join(storage, id, "transcript.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const pending = rows.filter((row) => row.type === "message" && row.data.pendingRunInput);
+  const admitted = rows
+    .filter((row) => row.type === "run_input_admitted")
+    .map((row) => row.data.inputEventId);
+  expect(pending).toHaveLength(attempts);
+  expect(new Set(pending.map((row) => row.id)).size).toBe(attempts);
+  expect(admitted).toEqual(pending.slice(attempts - inputs).map((row) => row.id));
+  const journal = readOutputJournal(storage, id);
+  expect(journal.status).toBe("ok");
+  expect(
+    journal.frames.filter((f) => f.event.type === "session_user_message").map((f) => f.event.runId),
+  ).toEqual(admitted);
+  for (const bundle of [manager.resume(id), manager.resumeForRun(id), manager.resumeForRun(id)]) {
+    expect(
+      bundle.transcript.toConversationMessages().filter((m) => m.role === "user"),
+    ).toHaveLength(inputs);
+  }
+}
+
+for (const control of [
+  "repeat",
+  "replace",
+  "delete",
+  "stop",
+  "supersede",
+  "after-ready",
+] as const) {
+  test(`real startup admission fences ${control}`, async () => {
+    await admissionFixture(async ({ chat, storage, startup }) => {
+      const external = new SessionManager(storage);
+      const goal = { goalId: "current", revision: 1, objective: "first" };
+      expect(external.saveActiveGoal(external.readSessionState(chat.id)!, goal)).toBe(true);
+      let starts = 0;
+      let successor: Promise<boolean> | undefined;
+      const first = deferred(),
+        release = deferred();
+      startup.enter = async () => {
+        starts++;
+        if (starts === 1) {
+          first.resolve();
+          await release.promise;
+        } else if (control === "repeat") {
+          expect(
+            external.updateActiveGoal(chat.id, { objective: "third", expectedRevision: 2 })?.goal
+              .revision,
+          ).toBe(3);
+        }
+      };
+      const running = chat.enqueueGoalResumeTurn(goal, {
+        onSteerReady: () => {
+          if (control === "after-ready")
+            external.updateActiveGoal(chat.id, { paused: true, expectedRevision: 1 });
+        },
+      });
+      try {
+        await Promise.race([
+          first.promise,
+          running.then(() => {
+            throw Error("missing startup");
+          }),
+        ]);
+        if (control === "stop") chat.cancel();
+        if (control === "replace")
+          expect(
+            external.saveActiveGoal(
+              external.readSessionState(chat.id)!,
+              { ...goal, goalId: "other" },
+              { replaceCurrent: true },
+            ),
+          ).toBe(true);
+        if (control === "delete") expect(external.clearActiveGoal(chat.id, goal)).toBe(true);
+        if (control === "repeat" || control === "supersede") {
+          const updated = external.updateActiveGoal(chat.id, {
+            objective: "second",
+            expectedRevision: 1,
+          })!;
+          if (control === "supersede") successor = chat.enqueueGoalResumeTurn(updated.goal);
+        }
+      } finally {
+        release.resolve();
+      }
+      const result = await running;
+      if (successor) expect(await successor).toBe(true);
+      await chat.settled;
+      if (control !== "stop") expect(result).toBe(false);
+      else expect(chat.wasCancelledSinceLastTurn()).toBe(true);
+      const attempts = control === "repeat" || control === "supersede" ? 2 : 1;
+      expect(starts).toBe(attempts);
+      if (control === "supersede") expect(admissionRequests.length).toBeGreaterThan(0);
+      else expect(admissionRequests).toHaveLength(0);
+      checkAdmission(storage, attempts, control === "supersede" ? 1 : 0);
+      if (control === "repeat") expect(external.readActiveGoal(chat.id)?.revision).toBe(3);
+      if (control === "after-ready") expect(external.readActiveGoal(chat.id)?.paused).toBe(true);
+    });
+  });
+}
+
+test("a held first injection has an audit receipt but no preview, echo or cached input", async () => {
+  await admissionFixture(async ({ chat, storage, startup }) => {
+    const disk = new SessionManager(storage);
+    const goal = { goalId: "hold", revision: 1, objective: "first" };
+    expect(disk.saveActiveGoal(disk.readSessionState(chat.id)!, goal)).toBe(true);
+    const entered = deferred(),
+      release = deferred();
+    startup.enter = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const events: any[] = [];
+    const opts = {
+      injected: true,
+      clientMessageId: "held-attempt",
+      displayText: sameText,
+      echoDisplayTextOnStart: true,
+      onStream: (e: any) => events.push(e),
+    };
+    const running = chat.enqueueTurn(sameText, opts);
+    try {
+      await Promise.race([
+        entered.promise,
+        running.then(() => {
+          throw Error("missing startup");
+        }),
+      ]);
+      expect(disk.updateActiveGoal(chat.id, { paused: true })?.goal.paused).toBe(true);
+    } finally {
+      release.resolve();
+    }
+    const held = await running;
+    expect(held).toMatchObject({ reason: "aborted_streaming", turnCount: 0 });
+    expect(await chat.enqueueTurn(sameText, opts)).toMatchObject({
+      replayed: true,
+      runId: held.runId,
+      turnCount: 0,
+    });
+    expect(admissionRequests).toHaveLength(0);
+    checkAdmission(storage, 1, 0);
+    expect({
+      preview: disk.readSessionState(chat.id)?.summary,
+      echo: events.filter((e) => e.type === "session_user_message"),
+    }).toEqual({ preview: undefined, echo: [] });
+    expect(
+      disk.resume(chat.id).transcript.findRunResultByClientMessageId("held-attempt")?.runId,
+    ).toBe(held.runId);
+    expect(disk.clearActiveGoal(chat.id, { goalId: "hold", revision: 2 })).toBe(true);
+    // Reuse the very same bytes, never the failed operation id.
+    for (const [i, injected] of [false, false, true, true].entries()) {
+      const clientMessageId = "next-" + i;
+      admissionRequests.length = 0;
+      const result = await chat.enqueueTurn(sameText, {
+        ...opts,
+        injected,
+        clientMessageId,
+        trigger: "user",
+      });
+      expect(result.turnCount).toBe(1);
+      const prompts = admissionRequests.filter(
+        (r) => r.usagePurpose !== "title" && r.usagePurpose !== "goal_judge",
+      );
+      expect(prompts).toHaveLength(1);
+      expect(
+        prompts[0].messages.filter((m: any) => m.role === "user" && m.content === sameText),
+      ).toHaveLength(i + 1);
+      expect(
+        events.filter(
+          (e) => e.type === "session_user_message" && e.clientMessageId === clientMessageId,
+        ),
+      ).toHaveLength(1);
+    }
+    const cold = new SessionManager(storage).resume(chat.id).transcript;
+    expect(cold.toConversationMessages().filter((m) => m.role === "user")).toHaveLength(4);
+    expect(cold.toMessagesWithIndex().liveIndexByClientMessageId.has("held-attempt")).toBe(false);
+    expect(
+      readOutputJournal(storage, chat.id).frames.filter(
+        (f) => f.event.type === "session_user_message",
+      ),
+    ).toHaveLength(4);
+  });
+});
+
+for (const point of ["before", "after"] as const) {
+  test(`process exit ${point} admission preserves the exact prefix and cannot replay a missing receipt`, async () => {
+    await admissionFixture(async ({ chat, storage }) => {
+      const fixture = join(import.meta.dir, "fixtures", "goal-admission-exit.ts");
+      const { capturePersistentFileIdentity } =
+        await import("../packages/core/src/session/persistent-file-identity.js");
+      const volume = capturePersistentFileIdentity(storage).volume;
+      const result = Bun.spawnSync(
+        [process.execPath, fixture, join(storage, ".."), point, volume],
+        {
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(point === "before" ? 71 : 72);
+      const path = join(storage, chat.id, "transcript.jsonl");
+      const before = readFileSync(path);
+      const count = point === "before" ? 0 : 1;
+      checkAdmission(storage, 1, count);
+      const manager = chat.engine.getSessionManager();
+      // Exercise the actual settled-file fast path, including its return by reference.
+      await Bun.sleep(2100);
+      const { TranscriptRunCache } =
+        await import("../packages/core/src/session/transcript-run-cache.js");
+      const read = spyOn(TranscriptRunCache.prototype, "read");
+      try {
+        for (let n = 0; n < 2; n++) {
+          const replay = manager.resumeForRun(chat.id).transcript;
+          expect(
+            replay.toConversationMessages().filter((m) => m.content === sameText),
+          ).toHaveLength(count);
+        }
+        expect(read.mock.results[0].value).toBeDefined();
+        expect(read.mock.results[0].value).toBe(read.mock.results[1].value);
+      } finally {
+        read.mockRestore();
+      }
+      const duplicate = await chat.enqueueTurn(sameText, {
+        injected: true,
+        clientMessageId: "exit-key",
+      });
+      expect(duplicate.reason).toBe("replay_incomplete");
+      expect(admissionRequests).toHaveLength(0);
+      expect(readFileSync(path).equals(before)).toBe(true);
+      await chat.enqueueTurn("later", { clientMessageId: "later" });
+      const main = admissionRequests.filter((r) => r.usagePurpose !== "title");
+      expect(main).toHaveLength(1);
+      expect(
+        main[0].messages.filter((m: any) => m.role === "user" && m.content === sameText),
+      ).toHaveLength(count);
+      expect(readFileSync(path).subarray(0, before.length).equals(before)).toBe(true);
+      // The completed successor's bill is not a receipt for the crashed input.
+      const prior = manager.readSessionState(chat.id)!.tokenUsage.totalTokens;
+      expect(prior).toBeGreaterThan(0);
+      const unresolved = await chat.enqueueTurn(sameText, {
+        injected: true,
+        clientMessageId: "exit-key",
+      });
+      const scoped = await chat.enqueueTurn(sameText, {
+        clientMessageId: "exit-key",
+        turnModel: { id: "stale", expectedFingerprint: "a".repeat(64), effort: "high" },
+      });
+      for (const outcome of [unresolved, scoped])
+        expect(outcome).toMatchObject({
+          reason: "replay_incomplete",
+          turnCount: 0,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        });
+      expect(manager.readSessionState(chat.id)!.tokenUsage.totalTokens).toBe(prior);
+      expect(admissionRequests.filter((r) => r.usagePurpose !== "title")).toHaveLength(1);
+    });
+  });
+}
+
+test("failure to write the admission marker records an error without dispatching input", async () => {
+  await admissionFixture(async ({ chat, storage }) => {
+    const { Transcript } = await import("../packages/core/src/session/transcript.js");
+    const write = spyOn(Transcript.prototype, "admitRunInput").mockImplementation(() => {
+      throw Error("fixture marker write");
+    });
+    try {
+      const result = await chat.enqueueTurn(sameText, {
+        injected: true,
+        clientMessageId: "write-failed",
+      });
+      expect(result).toMatchObject({ turnCount: 0, reason: "model_error" });
+      expect(result.text).toContain("fixture marker write");
+      checkAdmission(storage, 1, 0);
+      expect(admissionRequests).toHaveLength(0);
+      expect(
+        new SessionManager(storage)
+          .resume(chat.id)
+          .transcript.findRunResultByClientMessageId("write-failed")?.reason,
+      ).toBe("model_error");
+    } finally {
+      write.mockRestore();
+    }
+  });
+});
+
+test("journal failure after admission fences recovery and leaves one durable input", async () => {
+  await admissionFixture(async ({ chat, storage }) => {
+    const { SessionOutputJournal } = await import("../packages/core/src/session/output-journal.js");
+    const append = SessionOutputJournal.prototype.append;
+    const write = spyOn(SessionOutputJournal.prototype, "append").mockImplementation(function (
+      this: InstanceType<typeof SessionOutputJournal>,
+      event,
+    ) {
+      if (event.type === "session_user_message") throw Error("fixture input journal write");
+      return append.call(this, event);
+    });
+    const opts = { injected: true, clientMessageId: "publish-failed" };
+    try {
+      const result = await chat.enqueueTurn(sameText, opts);
+      expect(result).toMatchObject({ reason: "model_error", turnCount: 0 });
+      expect(result.text).toContain("fixture input journal write");
+    } finally {
+      write.mockRestore();
+    }
+    const disk = new SessionManager(storage);
+    expect(disk.readSessionState(chat.id)?.outputRecoveryIncomplete).toBe(true);
+    expect(readOutputJournal(storage, chat.id).status).toBe("incomplete");
+    const transcript = disk.resume(chat.id).transcript;
+    const receipt = transcript.findRunResultByClientMessageId(opts.clientMessageId);
+    expect(receipt?.reason).toBe("model_error");
+    expect(transcript.getEvents("run_input_admitted").map((e) => e.data.inputEventId)).toEqual([
+      receipt?.runId,
+    ]);
+    expect(transcript.toMessages().filter((m) => m.content === sameText)).toHaveLength(1);
+    expect(await chat.enqueueTurn(sameText, opts)).toMatchObject({
+      replayed: true,
+      runId: receipt?.runId,
+    });
+    expect(admissionRequests).toHaveLength(0);
+  });
+});

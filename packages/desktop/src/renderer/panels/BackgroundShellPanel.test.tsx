@@ -239,3 +239,29 @@ describe("BackgroundShellPanel request ownership", () => {
     expect(reads).toBe(1);
   });
 });
+
+test("a Shell review belongs to the current owner and is deduplicated by execution, never by shell id", async () => {
+  const row = shell("same") as Extract<BackgroundWorkInfo, { kind: "shell" }>;
+  row.shell.shellDelivery = { workRef: "first", startedAt: 1 };
+  const other = shell("same", "other") as typeof row;
+  other.shell.shellDelivery = { workRef: "foreign", startedAt: 1 };
+  const stale = shell("stale") as typeof row;
+  stale.shell.shellDelivery = { workRef: "wrong", startedAt: 2 };
+  api({
+    listBackgroundWork: async (sessionId: string) => ({
+      items: [row, other, stale],
+      shellDeliveries:
+        sessionId === "session"
+          ? [
+              { shellId: "same", ...row.shell.shellDelivery },
+              { shellId: "same", workRef: "second", startedAt: 2 },
+            ]
+          : [],
+    }),
+  });
+  const container = await mount();
+  const buttons = () => nodes(container, "BUTTON").filter((n) => text(n) === "完整任务改动");
+  expect(buttons()).toHaveLength(2);
+  await render("third");
+  expect(buttons()).toHaveLength(0);
+});

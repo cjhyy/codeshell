@@ -6,7 +6,9 @@
  *
  * Opt-in (not part of `test:e2e`). Never needs OS key storage, so it always
  * runs in the harness's mock-keychain acceptance mode; `claude` and `codex`
- * are scripted stand-ins placed first on PATH. Screenshots are written when
+ * are scripted stand-ins with a fixture login shell. --background-queue
+ * also verifies the Main and Host process guards before sending any input.
+ * Screenshots are written when
  * CODESHELL_ACCEPTANCE_SCREENSHOT_DIR is set. Pass --browser-only to run the
  * browser scenarios without starting the independent Goal and worker scenarios.
  * --input-priority, --codex-input-priority and --native-input-priority run the
@@ -32,6 +34,7 @@ import {
 } from "./electron-harness.mjs";
 import { nativeBrowserInputFixture } from "./native-browser-input-fixture.mjs";
 import { installExternalCliFixture } from "./external-cli-fixture.mjs";
+import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 
 process.env[ACCEPTANCE_MOCK_KEYCHAIN_ENV] = "1";
 
@@ -44,6 +47,7 @@ const orphan = "browser%3Ap%3Aexternal-runtime%3Aacceptance-orphan";
 const kept = ["browser%3Ap%3Aacceptance-kept-project", "acceptance-unrelated"];
 const codexPriority = process.argv.includes("--codex-input-priority");
 const nativePriority = process.argv.includes("--native-input-priority");
+const backgroundQueue = process.argv.includes("--background-queue");
 const inputPriority = process.argv.includes("--input-priority") || codexPriority || nativePriority;
 const modelKey = nativePriority
   ? "local-mock"
@@ -57,19 +61,32 @@ async function screenshot(name) {
 }
 
 async function launch() {
+  const guard = backgroundQueue
+    ? await prepareConfinedElectronFixture({
+        appDir,
+        isolated,
+        origin: "http://127.0.0.1:" + page.address().port,
+        guardModule: new URL("./external-queue-process-guard.mjs", import.meta.url).href,
+      })
+    : undefined;
   app = await launchCodeShellElectron({
     appDir,
+    mainEntry: guard?.mainEntry,
     home: isolated.home,
     userDataDir: isolated.userDataDir,
     // This suite includes a real 60-second permit timeout, interactive goal and recovery.
     runtimeTimeoutMs: 300_000,
     env: {
-      PATH: cli.bin + ":" + process.env.PATH,
+      ...guard?.env,
+      ...(guard && { CODESHELL_QUEUE_CLI_IDENTITY: cli.identity }),
+      // A real login shell can prepend installed runtimes ahead of the fixtures.
+      ...cli.environment,
       CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
       ...(inputPriority && {CODESHELL_E2E_STOP_SHORTCUT:"virtual"}),
     },
   });
   win = await findCodeShellWindow(app);
+  if (guard) await guard.assertWorker(app, { requireWorker: false });
   await win.setViewportSize({ width: 1360, height: 860 });
   return captureRendererErrors(win);
 }
@@ -262,14 +279,28 @@ async function runScenarios() {
   await screenshot("01-project-registered.png");
   await selectModel();
 
-  if (process.argv.includes("--background-queue")) {
+  if (backgroundQueue) {
+    const receipts = async () =>
+      (await readFile(join(isolated.home, "queue-launches.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    const { main, host } = await app.evaluate(({ app }) => ({
+      main: process.pid,
+      host: app.getAppMetrics().find((row) => row.name === "CodeShell Desktop Host")?.pid,
+    }));
+    const ready = new Set((await receipts()).map((row) => row.ready));
+    assert(main && host && ready.has(main) && ready.has(host), "Missing Main or Host process guard");
+    await writeFile(join(isolated.home, "queue-permit.json"), JSON.stringify({ main, host }), {
+      flag: "wx", mode: 0o600,
+    });
     const gate = join(isolated.home, "release-claude-subagent");
     await cli.script([
       { backgroundGate: gate, text: "original agent completed" },
       { text: "follow-up delivered" },
     ]);
     await send("start the original fixture");
-    await win.getByText("Claude Code 正在等待后台任务（1 个子代理）。").first().waitFor();
+    await win.getByText("外部运行时正在等待后台任务（1 个子代理）。").first().waitFor();
     await send("follow up while the original agent runs");
     await win
       .locator("[data-queued-input-card]")
@@ -278,6 +309,10 @@ async function runScenarios() {
       .waitFor();
     const pid = Number(await readFile(gate + ".pid", "utf8"));
     assert(Number.isInteger(pid) && pid > 1, "Expected a live CLI process");
+    assert(
+      (await receipts()).some((row) => row.pid === pid && row.parent === host),
+      "Missing background fixture launch receipt",
+    );
     process.kill(pid, 0);
     assert(
       (await cli.invocations()).length === 0,
@@ -287,6 +322,11 @@ async function runScenarios() {
     await waitForTurns(2, { approve: false });
     await win.getByText("follow-up delivered", { exact: true }).first().waitFor();
     const turns = await cli.invocations();
+    const launches = await receipts();
+    assert(
+      turns.every((turn) => launches.some((row) => row.pid === turn.pid && row.parent === host)),
+      "Both turns must come from the verified fixture executable",
+    );
     assert(
       turns.length === 2 &&
         turns[0].pid === pid &&

@@ -7,9 +7,15 @@ import {
   readSync,
   realpathSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import type { readSessionAttachment, SessionAttachmentRead } from "../session-attachment.js";
+import type { MobileRoomAttachmentParams } from "@cjhyy/code-shell-core/session-v2";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { CcTranscriptSnapshot } from "@cjhyy/code-shell-core";
 import {
+  readBoundedUtf8Fd,
   readRoomHistoryPage,
   scanRoomHistory,
   type RoomHistoryPage,
@@ -38,17 +44,7 @@ function isContained(root: string, target: string): boolean {
 export function readBoundedUtf8File(path: string, maxBytes: number): string {
   const fd = openSync(path, "r");
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > maxBytes) throw new Error("file exceeds the size limit");
-    const buffer = Buffer.allocUnsafe(maxBytes + 1);
-    let total = 0;
-    while (total < buffer.byteLength) {
-      const count = readSync(fd, buffer, total, buffer.byteLength - total, total);
-      if (count === 0) break;
-      total += count;
-    }
-    if (total > maxBytes) throw new Error("file exceeds the size limit");
-    return buffer.subarray(0, total).toString("utf8");
+    return readBoundedUtf8Fd(fd, maxBytes);
   } finally {
     closeSync(fd);
   }
@@ -193,6 +189,12 @@ export function isValidRoomId(id: unknown): id is string {
   return typeof id === "string" && ROOM_ID_RE.test(id);
 }
 
+export function roomAttachmentScope(room: RoomMeta) {
+  return createHash("sha256")
+    .update(JSON.stringify([room.id, room.createdAt, room.cwd, room.kind, room.claudeSessionId]))
+    .digest("hex");
+}
+
 /** A pinned room directory that can serve history without owning any live CLI.
  * The Host reader and the process which opened the room must agree on its root. */
 export class RoomHistoryReader {
@@ -319,6 +321,96 @@ export class RoomHistoryReader {
     }
   }
 
+  /** Seek to one Host-written line. Never scan or freeze the conversation for a thumbnail. */
+  protected async withHistoryAttachment(
+    load: typeof readSessionAttachment,
+    ref: Omit<MobileRoomAttachmentParams, "hostId">,
+    signal: AbortSignal,
+  ): Promise<SessionAttachmentRead> {
+    const { roomId, workspace, thread, seq, offset, attachmentId } = ref;
+    const room = this.getRoom(roomId);
+    if (!room || room.cwd !== workspace || (room.claudeSessionId ?? "") !== thread)
+      return { status: "denied" };
+    const scope = roomAttachmentScope(room);
+    const missing = { status: "missing" as const };
+    try {
+      const path = this.msgPath(roomId);
+      const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      try {
+        const before = await handle.stat();
+        if (
+          !before.isFile() ||
+          before.nlink !== 1 ||
+          offset >= before.size ||
+          !Number.isSafeInteger(offset) ||
+          offset < 0
+        )
+          return missing;
+        if (offset) {
+          const first = Buffer.alloc(1);
+          await handle.read(first, 0, 1, offset - 1);
+          if (first[0] !== 10) return missing;
+        }
+        const chunks: Buffer[] = [];
+        for (let n = 0; n <= MAX_ROOM_MESSAGE_BYTES; ) {
+          signal.throwIfAborted();
+          const bytes = Buffer.alloc(Math.min(8192, MAX_ROOM_MESSAGE_BYTES + 1 - n));
+          const read = await handle.read(bytes, 0, bytes.length, offset + n);
+          if (!read.bytesRead) return missing;
+          const part = bytes.subarray(0, read.bytesRead);
+          const end = part.indexOf(10);
+          chunks.push(end < 0 ? part : part.subarray(0, end));
+          n += read.bytesRead;
+          if (end < 0) continue;
+          const row = parseRoomMessage(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          if (
+            row?.seq !== seq ||
+            row.from !== "user" ||
+            row.type !== "text" ||
+            row.attachmentScope !== scope
+          )
+            return missing;
+          const file = row.attachments?.find(
+            (f) => f?.attachmentId === attachmentId && f.offset === offset,
+          );
+          const prefix = ".code-shell/attachments/" + roomId + "/";
+          if (!file?.sha256 || !file.path.startsWith(prefix) || !file.mime || !file.name)
+            return missing;
+          const result = await load(
+            workspace,
+            roomId,
+            {
+              name: file.name,
+              leaf: file.path.slice(prefix.length),
+              attachmentId,
+              mime: file.mime,
+              sha256: file.sha256,
+              size: file.size,
+            },
+            signal,
+          );
+          const current = this.getRoom(roomId);
+          const after = lstatSync(this.msgPath(roomId));
+          if (
+            !current ||
+            scope !== roomAttachmentScope(current) ||
+            after.ino !== before.ino ||
+            after.dev !== before.dev ||
+            after.size < before.size
+          )
+            return { status: "denied" };
+          return result;
+        }
+        return missing;
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      signal.throwIfAborted();
+      return missing;
+    }
+  }
+
   /** Recover Host-only rows absent from the authorized CLI transcript. */
   getTranscriptActivity(
     id: string,
@@ -334,6 +426,43 @@ export class RoomHistoryReader {
     const scope = `.code-shell/attachments/${id}/`;
     const through = scanRoomHistory(this.msgPath(id), parseRoomMessage, (row) => {
       if (row.seq > throughSeq || row.transcriptSource) return;
+      // Native transcripts do not carry our attachment IDs. Keep a separate,
+      // sequence-labelled user row, never infer a join by timestamp or text.
+      if (
+        row.from === "user" &&
+        row.type === "text" &&
+        row.attachments?.length &&
+        row.attachmentScope === roomAttachmentScope(room)
+      ) {
+        const attachments = row.attachments.flatMap((file) =>
+          file?.attachmentId && file.offset !== undefined
+            ? [
+                {
+                  name: file.name,
+                  mime: file.mime,
+                  size: file.size,
+                  path: file.path,
+                  attachmentId: file.attachmentId,
+                  offset: file.offset,
+                  preview: file.preview,
+                  width: file.width,
+                  height: file.height,
+                },
+              ]
+            : [],
+        );
+        if (attachments.length) {
+          activity.push({
+            seq: row.seq,
+            ts: row.ts,
+            from: "user",
+            type: "text",
+            text: "附件 · #" + row.seq + (row.text ? " · " + row.text.slice(0, 80) : ""),
+            attachments,
+          });
+          emittedInput = row.seq;
+        }
+      }
       if (room.kind === "claude-code") {
         // The native log already owns the conversation. Never reclassify old errors.
         if (row.from === "system" && (row.type === "status" || row.type === "error")) {

@@ -19,7 +19,12 @@ import {
   type SandboxBackend,
 } from "@cjhyy/code-shell-core/extension";
 import { execGit, execGitSync, gitErrorMessage, gitOutput } from "./git-exec.js";
-import { assertBranchNotCheckedOut, currentBranch, findGitRoot } from "./query.js";
+import {
+  assertBranchNotCheckedOut,
+  currentBranch,
+  findGitRoot,
+  listWorktreesFast,
+} from "./query.js";
 import { applyPrefix, isManagedWorktreeBranch, validateWorktreeSlug } from "./slug.js";
 
 export interface WorktreeSession {
@@ -51,6 +56,8 @@ export interface CreateWorktreeOptions {
   signal?: AbortSignal;
   /** Create only the Git checkout, without shared dependencies or ignored files. */
   checkoutOnly?: boolean;
+  /** Reserve a fresh task checkout atomically with creation. */
+  lockReason?: string;
   /** `head`, `fresh` (local origin/HEAD), or an explicit git ref. */
   baseRef?: string;
   /** Extra gitignore-style patterns, combined with a root `.worktreeinclude`. */
@@ -172,6 +179,12 @@ async function createWorktreeLocked(
   // fail without registering it. Remember that so rollback never rm -rf's a
   // pre-existing directory (and any uncommitted work in it) we did not create.
   const worktreePathPreexisted = existsSync(worktreePath);
+  if (opts.checkoutOnly || opts.lockReason) {
+    const parent = lstatSync(dirname(worktreePath), { throwIfNoEntry: false });
+    if (parent && !parent.isDirectory()) throw new Error("Unsafe worktree parent");
+    if (lstatSync(worktreePath, { throwIfNoEntry: false }))
+      throw new Error("Task checkout already exists");
+  }
   throwIfAborted(opts.signal);
 
   const originalBranch = await currentBranch(gitRoot);
@@ -189,7 +202,15 @@ async function createWorktreeLocked(
   try {
     await execGit(
       gitRoot,
-      ["worktree", "add", "-b", branchName, worktreePath, resolvedBase.commit],
+      [
+        "worktree",
+        "add",
+        ...(opts.lockReason ? ["--lock", "--reason", opts.lockReason] : []),
+        "-b",
+        branchName,
+        worktreePath,
+        resolvedBase.commit,
+      ],
       30_000,
       opts.signal,
     );
@@ -217,6 +238,20 @@ async function createWorktreeLocked(
       createdAt: Date.now(),
     };
   } catch (error) {
+    if (opts.lockReason) {
+      // Git can report a failing post-checkout hook after registering the
+      // locked tree. No lease was returned, so unwind this reservation here
+      // without removing the branch, checkout or files created by the hook.
+      const registered = (await listWorktreesFast(gitRoot)).find(
+        (entry) => entry.path === worktreePath && entry.branch === branchName,
+      );
+      if (registered?.taskLock === opts.lockReason)
+        await execGit(gitRoot, ["worktree", "unlock", worktreePath], 5000);
+      throw error;
+    }
+    // Native task checkouts may already contain hook edits or a commit.
+    // Only discardUnused can prove a returned child checkout is disposable.
+    if (opts.checkoutOnly) throw error;
     // A failed include copy is just as incomplete as an aborted checkout. Do
     // not leave a half-configured worktree/branch behind for an agent to use.
     // But never recursively delete a directory that predated this call: if the

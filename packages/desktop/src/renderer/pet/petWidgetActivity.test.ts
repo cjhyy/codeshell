@@ -127,6 +127,37 @@ describe("Pet widget work activity", () => {
     expect(activity.items[0]).toMatchObject({ kind: "needs-action", requestId: "ask-1" });
   });
 
+  test.each([true, false])(
+    "a live approval keeps its badge and route ahead of task updates (catalog row %s)",
+    (listed) => {
+      const value = snapshot(listed ? [session("work", { runState: "running" })] : []);
+      value.pending.push({
+        agentSessionId: "work",
+        requestId: "approve",
+        routeGeneration: 7,
+        workerGeneration: 2,
+        kind: "tool_approval",
+        title: "允许读取",
+        toolName: "Read",
+        createdAt: 250,
+        status: "pending",
+      });
+      const receipts = initialPetWidgetReceiptState(value);
+      for (const status of ["running", "waiting", "completed", "cancelled"] as const) {
+        const tasks = longTaskSnapshot([longTask({ status, updatedAt: 305 })]);
+        const activity = buildPetWidgetActivity(value, receipts, tasks);
+        expect(activity.items).toMatchObject([
+          { kind: "needs-action", requestId: "approve", routeGeneration: 7 },
+        ]);
+        expect(activity).toMatchObject({ badgeCount: 1, runningCount: 0, unreadCompletedCount: 0 });
+        expect(markPetWidgetActivityDismissed(receipts, activity.items[0])).toBe(receipts);
+      }
+      value.pending = [];
+      const next = buildPetWidgetActivity(value, receipts, longTaskSnapshot([longTask()]));
+      expect(next.items).toMatchObject([{ kind: "working" }]);
+    },
+  );
+
   test("retains external locator metadata on global activity cards", () => {
     const value = snapshot([
       session("external", {

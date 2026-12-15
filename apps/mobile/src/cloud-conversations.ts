@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 import type { AccountWebClient } from "@codeshell/account-ui/account-api";
 
 export type CloudMode = "chat" | "tasks";
@@ -35,7 +36,7 @@ export async function listCloudDialogs(api: Client, mode: CloudMode, signal: Abo
     ) ||
     (result.model !== null && typeof result.model !== "string")
   )
-    throw new Error("服务器返回的会话列表无效。");
+    throw new Error(phoneText("invalidCloudSessions"));
   return result;
 }
 
@@ -46,7 +47,7 @@ export async function cloudTurns(
   signal: AbortSignal,
   message?: { turnId: string; after: number; text: string },
 ) {
-  if (!uuid.test(id)) throw new Error("云端会话标识无效。");
+  if (!uuid.test(id)) throw new Error(phoneText("invalidCloudSessionId"));
   const path = mode === "chat" ? "/chat/dialogs/" : "/chat/tasks/";
   const result = await api.request<{ turns: CloudTurn[] }>(
     path + id,
@@ -65,6 +66,6 @@ export async function cloudTurns(
         typeof turn.reply === "string",
     )
   )
-    throw new Error("服务器返回的对话记录无效，请刷新。");
+    throw new Error(phoneText("invalidCloudHistory"));
   return result.turns;
 }

@@ -12,6 +12,8 @@ import type {
 } from "@cjhyy/code-shell-pet/protocol";
 import {
   normalizePetWorkDelegation,
+  samePetTarget,
+  type PetWorkspaceOption,
   type PetLongTask,
   type PetLongTaskCompletionTarget,
   type PetReusableSessionOption,
@@ -27,6 +29,7 @@ import type {
 import { parsePetWorkDelegation } from "./pet-dispatch-helpers.js";
 import type { PetHostActionReceiptStore } from "./pet-host-action-receipts.js";
 import {
+  originalSubmission,
   petDelegationClientMessageId,
   petDelegationTaskId,
   petDelegationSessionId,
@@ -44,6 +47,7 @@ interface Turn {
   cwd: string;
   target?: PetLongTaskCompletionTarget;
   externalManager?: boolean;
+  workspaceOptions?: readonly PetWorkspaceOption[];
   workspaces: ReadonlyMap<string, string | null>;
   reusable: ReadonlyMap<string, Candidate>;
   disclosed: readonly PetReusableSessionOption[];
@@ -74,10 +78,12 @@ function started(task: PetLongTask): PetStartedDelegation {
   return {
     taskId: task.id,
     task: task.objective,
+    ...originalSubmission(task),
     sessionId: task.sessionId,
     clientMessageId: task.originClientMessageId,
     requestClientMessageId: task.requestClientMessageId,
     workspacePath: task.workspacePath,
+    ...(task.executionTarget && { executionTarget: task.executionTarget }),
     ...(task.executionBackend && { executionBackend: task.executionBackend }),
     reusedSession: task.sessionId !== petDelegationSessionId(task.originClientMessageId),
   };
@@ -173,6 +179,7 @@ export class PetImmediateTurn {
     const original = await turn.receipts.prepareDelegation(turn.sessionId, id, kind);
     if (original.kind !== kind) throw Error("Mimi invocation already has different arguments");
     if (original.phase === "completed" && !original.ok) throw Error(original.error);
+    const entry = parsePetWorkDelegation(raw);
     let submitted = false;
     let claimed = false;
     const claimStart = async () =>
@@ -185,7 +192,6 @@ export class PetImmediateTurn {
         completedAt: Date.now(),
       });
     try {
-      const entry = parsePetWorkDelegation(raw);
       if (
         !entry ||
         entry.objective.length > 8000 ||
@@ -193,8 +199,7 @@ export class PetImmediateTurn {
         !turn.workspaces.has(entry.workspaceId)
       )
         throw Error("Invalid or unavailable Mimi delegation target");
-      const decision = normalizePetWorkDelegation(entry, turn.disclosed);
-      if (!decision.ok) throw Error(decision.error);
+
       const workspacePath = turn.workspaces.get(entry.workspaceId) ?? null;
       if (workspacePath !== null && !(await turn.refreshWorkspace(workspacePath)))
         throw Error("Workspace authorization changed");
@@ -204,6 +209,8 @@ export class PetImmediateTurn {
       if (entry.reusableSessionId && (!reusable || reusable.workspaceId !== entry.workspaceId))
         throw Error("Reusable Session is unavailable");
       if (original.phase === "prepared") {
+        const decision = normalizePetWorkDelegation(entry, turn.disclosed, turn.workspaceOptions);
+        if (!decision.ok) throw Error(decision.error);
         if (reusable && !(await turn.refreshSession(entry.reusableSessionId!, reusable)))
           throw Error("Reusable Session is no longer available for delegation");
         const selected = selectPetChatAttachments(await turn.attachments(), entry.objective);
@@ -216,6 +223,7 @@ export class PetImmediateTurn {
             requestClientMessageId: turn.messageId,
             workspacePath,
             task: entry.objective,
+            ...(entry.executionTarget && { executionTarget: entry.executionTarget }),
             ...(entry.estimatedMinutes !== undefined && {
               estimatedMinutes: entry.estimatedMinutes,
             }),
@@ -259,6 +267,12 @@ export class PetImmediateTurn {
     }
     if (
       !task?.clientMessageId ||
+      task.submissionPending ||
+      !entry ||
+      !samePetTarget(task.executionTarget, entry.executionTarget) ||
+      (task.executionTarget &&
+        (!task.executionBinding ||
+          task.workspacePath !== turn.workspaces.get(entry.workspaceId))) ||
       task.originClientMessageId !== id ||
       (!task.startedAt && !task.runId)
     )
@@ -271,7 +285,7 @@ export class PetImmediateTurn {
         completedAt: Date.now(),
       });
     this.assertCurrent();
-    const receipt = await this.issueSelector(task, id, parsePetWorkDelegation(raw)!.workspaceId);
+    const receipt = await this.issueSelector(task, id, entry.workspaceId);
     this.assertCurrent();
     return receipt;
   }
@@ -292,6 +306,10 @@ export class PetImmediateTurn {
       original && !external && !task.runId ? await turn.queued?.(task) : undefined;
     const receipt: ImmediateDelegationReceipt = {
       taskId: task.id,
+      ...(task.executionTarget && {
+        executionTarget: task.executionTarget,
+        runtimeId: task.executionBinding?.runtimeId,
+      }),
       sessionId: task.sessionId,
       status: task.status,
       attempt: 1,
@@ -306,6 +324,12 @@ export class PetImmediateTurn {
       ...(original && task.runId && { runId: task.runId }),
       selector: randomUUID(),
     };
+    // Queue edits and append have no target/permission admission hook.
+    // They cannot be used to bypass a revoked launch authorization.
+    if (task.executionTarget)
+      receipt.allowedActions = receipt.allowedActions.filter(
+        (a) => a === "inspect" || a === "cancel",
+      );
     this.selectors.set(receipt.selector, {
       receipt,
       external,
@@ -437,8 +461,14 @@ export class PetImmediateTurn {
       const allowed = nativeWorkActions(task, await turn.native(task));
       return { task, allowed };
     };
+    const readAllowed = async () => {
+      const current = await read();
+      if (current.task?.executionTarget)
+        current.allowed = current.allowed.filter((a) => a === "inspect" || a === "cancel");
+      return current;
+    };
     if (op.action === "inspect") {
-      const { task, allowed } = await read();
+      const { task, allowed } = await readAllowed();
       this.assertCurrent();
       return {
         status: task ? "unchanged" : "stale",
@@ -462,7 +492,7 @@ export class PetImmediateTurn {
         };
       return claim.receipt.result as unknown as ImmediateControlResult;
     }
-    const { task, allowed, external } = await read();
+    const { task, allowed, external } = await readAllowed();
     this.assertCurrent();
     const inputId = "mimi-input-" + hash(id);
     let result: ImmediateControlResult;
@@ -529,6 +559,7 @@ export class PetImmediateTurn {
       task &&
       task.originClientMessageId.startsWith(this.prefix) &&
       task.requestClientMessageId === this.turn.messageId &&
+      !task.submissionPending &&
       (task.startedAt || task.runId)
         ? [started(task)]
         : [],

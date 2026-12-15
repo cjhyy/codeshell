@@ -7,6 +7,7 @@ import type { Dirent } from "node:fs";
  * no inline-via-plugin.json commands).
  */
 
+import { readBoundedDescriptor } from "../utils/bounded-file.js";
 import {
   closeSync,
   constants,
@@ -14,7 +15,6 @@ import {
   fstatSync,
   openSync,
   readdirSync,
-  readSync,
   realpathSync,
   statSync,
 } from "node:fs";
@@ -72,23 +72,14 @@ function userHome(): string {
 function readCommandFile(filePath: string): string | null {
   let fd: number | undefined;
   try {
-    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(
+      filePath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0),
+    );
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_PLUGIN_COMMAND_FILE_BYTES) return null;
 
-    const chunks: Buffer[] = [];
-    let total = 0;
-    while (true) {
-      const remaining = MAX_PLUGIN_COMMAND_FILE_BYTES + 1 - total;
-      if (remaining <= 0) return null;
-      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
-      const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > MAX_PLUGIN_COMMAND_FILE_BYTES) return null;
-      chunks.push(chunk.subarray(0, bytesRead));
-    }
-    return Buffer.concat(chunks, total).toString("utf-8");
+    return readBoundedDescriptor(fd, MAX_PLUGIN_COMMAND_FILE_BYTES)?.toString("utf8") ?? null;
   } catch (e) {
     if (isENOENT(e)) return null;
     if (isInaccessible(e)) {

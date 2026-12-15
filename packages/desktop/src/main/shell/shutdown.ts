@@ -14,6 +14,7 @@ export function registerNativeShutdown(options: {
   flushRenderers(): Promise<unknown>;
   disposeOperationBatchHost: Stop;
   disposeOperationResolutionHost: Stop;
+  stopHostTimers: readonly Stop[];
   stopIngress(): void;
   desktopHost: { dispose: Stop; remote: { settleAccountRefresh(): Promise<void> } };
   desktopModules: { dispose: Stop };
@@ -34,11 +35,16 @@ export function registerNativeShutdown(options: {
       await options.disposeOperationBatchHost();
       await options.disposeOperationResolutionHost();
     },
-    onError: (phase, error) => dlog("main", phase, { error: String(error) }),
+    onError: (phase, error) =>
+      dlog("main", phase, {
+        error: String(error),
+        ...(error instanceof AggregateError ? { causes: error.errors.map(String) } : {}),
+      }),
     cancelQuit: cancelPendingUpdateInstall,
     showFailureDialog: (request) => dialog.showMessageBox(request),
     restoreMainWindow: options.restoreMainWindow,
     settleAccountRefresh: () => desktopHost.remote.settleAccountRefresh(),
+    stopHostTimers: options.stopHostTimers,
     async cleanup() {
       options.stopIngress();
       const desktopHostShutdown = desktopHost.dispose();

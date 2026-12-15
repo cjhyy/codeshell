@@ -32,9 +32,19 @@ export type WorkbenchModelRoute =
       confirmation?: object;
       /** Where a not-yet-run Session's model came from (session / profile / default). */
       source?: import("../../shared/session-execution-model").ExecutionModelSource;
+      /** Explicit reasoning effort that must reach the run (profile preference). */
+      effort?: string;
     }
   /** `message` carries a specific, user-facing reason (e.g. an unavailable profile base). */
-  | { reason: "loading" | "reselect"; message?: string };
+  | {
+      reason: "loading" | "reselect";
+      message?: string;
+      /**
+       * A settled model whose next turn still waits on its profile's effort:
+       * shown as the current model, and an already captured launch keeps it.
+       */
+      held?: { key: string; confirmation?: object };
+    };
 
 type Activation = {
   bucket: string;

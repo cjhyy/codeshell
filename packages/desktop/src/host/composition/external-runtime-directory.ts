@@ -32,6 +32,7 @@ import {
   type RuntimeDiscoveredModel,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import { findOnPath } from "../../main/external-runtime-availability.js";
+import type { AcpIsolationState, HostAcpExecution } from "./acp-seatbelt-execution.js";
 import {
   ExternalRuntimeModelService,
   runtimeFileRevision,
@@ -72,7 +73,16 @@ interface Review {
 
 interface Approval extends Review {
   readonly nonce: string;
+  /** Written only when the reviewed description asked for it at approval time. */
+  readonly structuredQuestions?: true;
 }
+
+/** Per-description state of the opt-in ACP structured question grant. */
+export type StructuredQuestionGrant = "approval-required" | "granted";
+
+/** Host-only additions; a plain Coding contract keeps the original behavior. */
+type DirectoryAcpExecution = AcpHostExecution &
+  Partial<Pick<HostAcpExecution, "unavailable" | "assertLaunchable" | "state" | "verify">>;
 
 interface Candidate {
   readonly descriptor: ExternalRuntimeDescriptor;
@@ -166,6 +176,15 @@ function parseJson(bytes: Buffer): unknown {
   }
 }
 
+function structuredQuestionGrant(candidate: Candidate): StructuredQuestionGrant | undefined {
+  const { descriptor, state, approval } = candidate;
+  if (descriptor.protocol !== "acp" || !descriptor.structuredQuestions) return undefined;
+  // An approval that predates the declaration never acquires the capability.
+  return state === "approved" && approval?.structuredQuestions === true
+    ? "granted"
+    : "approval-required";
+}
+
 function versionBelow(version: string, minimum: string) {
   const actual = version.split(".").map(Number);
   const required = minimum.split(".").map(Number);
@@ -206,7 +225,7 @@ export class ExternalRuntimeDirectory {
   constructor(
     private readonly root: string,
     private readonly environment: NodeJS.ProcessEnv = process.env,
-    private readonly acpExecution?: AcpHostExecution,
+    private readonly acpExecution?: DirectoryAcpExecution,
     private readonly onWorkspaceVersionChanged?: () => void,
   ) {
     if (!isAbsolute(root)) throw new Error("External runtime data root must be absolute");
@@ -346,7 +365,8 @@ export class ExternalRuntimeDirectory {
         typeof approval.id === "string" &&
         typeof approval.identity === "string" &&
         /^[a-f0-9]{64}$/.test(approval.digest ?? "") &&
-        /^[a-f0-9-]{36}$/.test(approval.nonce ?? "")
+        /^[a-f0-9-]{36}$/.test(approval.nonce ?? "") &&
+        (approval.structuredQuestions === undefined || approval.structuredQuestions === true)
       )
         return approval as Approval;
     } catch {
@@ -474,6 +494,10 @@ export class ExternalRuntimeDirectory {
           state,
           approvalRevision: approval && presentationRevision(approval),
           readiness: this.readiness(candidate),
+          ...(descriptor.protocol === "acp" ? { isolation: this.isolationState() } : {}),
+          ...(descriptor.structuredQuestions
+            ? { structuredQuestions: structuredQuestionGrant(candidate) }
+            : {}),
           ...(blocked ? { launchBlocked: Object.freeze({ code: blocked.code, reason: blocked.message }) } : {}),
         });
       }),
@@ -481,13 +505,35 @@ export class ExternalRuntimeDirectory {
     ]);
   }
 
+  private isolationState(): AcpIsolationState | "absent" {
+    if (!this.acpExecution) return "absent";
+    return this.acpExecution.state?.() ?? "unverified";
+  }
+
+  /** Run the Host's fixed isolation self-check; it never runs a described program. */
+  async verifyAcpIsolation(): Promise<void> {
+    if (!this.acpExecution) throw acpIsolationUnavailable();
+    await this.acpExecution.verify?.();
+  }
+
   private launchBlock(descriptor: ExternalRuntimeDescriptor) {
     if (descriptor.protocol !== "acp") return undefined;
     if (!this.acpExecution) return acpIsolationUnavailable();
+    const closed = this.acpExecution.unavailable?.();
+    if (closed) return Object.assign(new Error(closed.message), { code: closed.code });
     if (descriptor.minimumVersion && !this.acpExecution.probeVersion) {
       return Object.assign(new Error("The ACP Host boundary cannot run an isolated version probe"), {
         code: "EXTERNAL_RUNTIME_ACP_VERSION_PROBE_UNAVAILABLE" as const,
       });
+    }
+  }
+
+  private acpLaunchable(command: string) {
+    try {
+      this.acpExecution?.assertLaunchable?.(realpathSync(command));
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -523,12 +569,22 @@ export class ExternalRuntimeDirectory {
   } {
     const { descriptor } = candidate;
     const blocked = this.launchBlock(descriptor);
-    if (blocked) return { availability: this.acpExecution ? "acp-version-probe" : "acp-isolation" };
-    if (descriptor.credentials.length) return { availability: "credentials" };
     const searchPath = this.localSearchPath();
     const command = findOnPath(descriptor.launch.command, searchPath);
     const executable = command && this.executableIdentity(command);
+    // The review token stays bound to the same executable while the boundary is closed.
+    if (blocked)
+      return {
+        availability:
+          blocked.code === "EXTERNAL_RUNTIME_ACP_VERSION_PROBE_UNAVAILABLE"
+            ? "acp-version-probe"
+            : "acp-isolation",
+        ...(executable ? { executable } : {}),
+      };
+    if (descriptor.credentials.length) return { availability: "credentials" };
     if (!command || !executable) return { availability: "executable-missing" };
+    if (descriptor.protocol === "acp" && !this.acpLaunchable(command))
+      return { availability: "acp-launch-unsupported", executable };
     if (!descriptor.minimumVersion) return { availability: "eligible", executable };
     const versionKey = this.versionKey(candidate, executable, searchPath);
     const scoped = workspace && this.versions.workspaceObservation(runtimeAdmissionVersionKey(
@@ -601,7 +657,11 @@ export class ExternalRuntimeDirectory {
     if (!candidate || (expectedRevision !== undefined &&
       (candidate.approval ? presentationRevision(candidate.approval) : null) !== expectedRevision))
       throw new Error("Runtime description or approval changed; review the current description");
-    if (candidate.state === "approved") return;
+    if (
+      candidate.state === "approved" &&
+      structuredQuestionGrant(candidate) !== "approval-required"
+    )
+      return;
     const root = realpathSync(this.root);
     const expected = join(root, "external-runtime-approvals");
     mkdirSync(expected, { recursive: true, mode: 0o700 });
@@ -610,7 +670,8 @@ export class ExternalRuntimeDirectory {
     const nonce = randomUUID();
     const temp = join(directory, `.${nonce}.tmp`);
     try {
-      writeFileSync(temp, JSON.stringify({ ...candidate.review, nonce }), {
+      const grant = candidate.descriptor.structuredQuestions ? { structuredQuestions: true } : {};
+      writeFileSync(temp, JSON.stringify({ ...candidate.review, nonce, ...grant }), {
         flag: "wx",
         mode: 0o600,
       });
@@ -724,6 +785,7 @@ export class ExternalRuntimeDirectory {
     if (!executable) throw new Error(`Runtime executable is not installed: ${descriptor.displayName}`);
     const execution = descriptor.protocol === "acp" ? this.acpExecution! : undefined;
     const command = execution ? realpathSync(executable) : executable;
+    if (execution) this.acpExecution!.assertLaunchable?.(command);
     const workspace = runtimeWorkspaceIdentity(cwd);
     const canonicalCwd = workspace.cwd;
     const executableKey = this.executableIdentity(executable);
@@ -816,9 +878,14 @@ export class ExternalRuntimeDirectory {
       signal,
       assertCurrent: assertInvocation,
       assertLaunchCurrent,
+      ...(execution && structuredQuestionGrant(candidate) === "granted"
+        ? { acpStructuredQuestions: true as const }
+        : {}),
       ...(execution && {
         acpProcess: Object.freeze({
           cwd: canonicalCwd,
+          // A fact about the Host boundary for this launch, never the agent's report.
+          ...(execution.connectivity ? { connectivity: execution.connectivity } : {}),
           async open() {
             assertBeforeLaunch();
             const transport = await execution.open(invocation);

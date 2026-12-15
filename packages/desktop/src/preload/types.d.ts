@@ -330,6 +330,7 @@ export interface SessionTranscriptPage {
  */
 /** One background shell surfaced to the dock panel (TODO 3.2). */
 export interface BackgroundShellInfo {
+  shellDelivery?: import("../shared/review").ShellDeliverySelector;
   shellId: string;
   sessionId: string;
   command: string;
@@ -1221,7 +1222,10 @@ export interface CodeshellApi
   listBackgroundWork(
     sessionId: string,
     opts?: { scope?: "session" | "all" },
-  ): Promise<{ items: BackgroundWorkInfo[] }>;
+  ): Promise<{
+    items: BackgroundWorkInfo[];
+    shellDeliveries?: import("../shared/review").ShellDeliverySummary[];
+  }>;
   cancelBackgroundJob(
     sessionId: string,
     jobId: string,

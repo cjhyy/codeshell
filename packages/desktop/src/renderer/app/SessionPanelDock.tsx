@@ -300,6 +300,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
         requestKind={panelState.requestKind}
         reviewFiles={panelState.reviewFiles}
         reviewDiff={panelState.reviewDiff}
+        reviewCapture={panelState.reviewCapture}
         revealFile={panelState.revealFile}
         onRevealConsumed={callbacks.onRevealConsumed}
         openUrl={panelState.openUrl}

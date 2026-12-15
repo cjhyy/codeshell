@@ -1844,6 +1844,114 @@ describe("ExternalRuntimeService", () => {
     await svc.stopAll();
     expect(mirrorOf(svc).isSessionRunning(request.sessionId)).toBe(false);
   });
+  test.each(["create", "edit", "replace", "clear", "complete", "continue"])(
+    "external mobile Goal cannot overwrite a desktop %s at final persistence",
+    async (action) => {
+      const svc = service({ external_agent_runtime: true, external_host_tools: true });
+      const id = request.sessionId;
+      try {
+        await svc.start(request);
+        const desktop = new SessionManager();
+        const state = desktop.readSessionState(id)!;
+        const base = { goalId: "initial", revision: 1 };
+        const old = { ...base, objective: "original" };
+        if (action !== "create") expect(desktop.saveActiveGoal(state, old)).toBe(true);
+        const input = {
+          text: "mobile",
+          clientMessageId: "op",
+          displayText: "mobile",
+          sessionInputToken: "reserved",
+          ...(action === "continue"
+            ? {}
+            : { goal: "mobile", mobileGoalBase: action === "create" ? null : base }),
+        };
+        const accepted = mock(() => {});
+        const checked = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const running = sendWith(svc, id, input, 77, action === "continue" ? base : undefined, {
+          beforeInput: async () => {
+            checked.resolve();
+            await release.promise;
+          },
+          accepted,
+        }).catch((error) => error);
+        await checked.promise;
+        if (action === "clear") expect(desktop.clearActiveGoal(id, base)).toBe(true);
+        else if (action === "complete")
+          expect(desktop.saveGoalTerminal(state, old, "completed")).toBe(true);
+        else if (action === "edit") {
+          expect(
+            desktop.updateActiveGoal(id, {
+              objective: "changed",
+              expectedGoalId: base.goalId,
+              expectedRevision: 1,
+            }),
+          ).toBeDefined();
+        } else
+          expect(
+            desktop.saveActiveGoal(
+              state,
+              { goalId: "new", revision: 1, objective: "desktop" },
+              { replaceCurrent: true },
+            ),
+          ).toBe(true);
+        const winner = desktop.readSessionState(id)!.goalLifecycle;
+        release.resolve();
+        const conflict = await running;
+        expect(String(conflict)).toMatch(/Goal.*Refresh/);
+        expect(new SessionManager().readSessionState(id)!.goalLifecycle).toEqual(winner);
+        expect(accepted).not.toHaveBeenCalled();
+        expect(providerInputs).toEqual([]);
+        expect(streamEvents.map((event) => event.type)).not.toContain("goal_set");
+      } finally {
+        await svc.stopAll();
+      }
+    },
+  );
+  test("a reserved external replacement is replayed once, never under a different base", async () => {
+    const svc = service({ external_agent_runtime: true, external_host_tools: true });
+    const id = request.sessionId;
+    try {
+      await svc.start(request);
+      const desktop = new SessionManager();
+      const base = { goalId: "before", revision: 1 };
+      expect(
+        desktop.saveActiveGoal(desktop.readSessionState(id)!, { ...base, objective: "old" }),
+      ).toBe(true);
+      const input = {
+        text: "phone",
+        clientMessageId: "op",
+        displayText: "phone",
+        sessionInputToken: "reserved",
+        goal: "phone",
+        mobileGoalBase: base,
+      };
+      providerSend = async (args) => {
+        const { goalId, revision } = svc.getGoal(id);
+        await (args.registry as ToolRegistry).executeTool("complete_goal", { goalId, revision });
+      };
+      const accepted = mock(() => {});
+      await sendWith(svc, id, input, 77, undefined, { accepted });
+      expect(accepted).toHaveBeenCalledTimes(1);
+      expect(providerInputs).toHaveLength(1);
+      expect(providerInputs[0]).not.toHaveProperty("mobileGoalBase");
+      const first = new SessionManager().readSessionState(id)!.goalLifecycle!;
+      expect(first).toMatchObject({ phase: "terminal", config: { objective: "phone" } });
+      expect(first.goalId).not.toBe(base.goalId);
+      await sendWith(svc, id, input, 77, undefined, { accepted });
+      expect(accepted).toHaveBeenCalledTimes(2);
+      expect(accepted.mock.calls[0]).toEqual(accepted.mock.calls[1]);
+      await sendWith(svc, id, { ...input, mobileGoalBase: null }, 77, undefined, {
+        accepted,
+      }).catch(() => {});
+      expect(accepted).toHaveBeenCalledTimes(2);
+      expect(providerInputs).toHaveLength(1);
+      expect(new SessionManager().readSessionState(id)!.goalLifecycle).toEqual(first);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test("persists and continues a Goal on the same provider until an explicit host completion", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true });
     await svc.start(request);
@@ -2059,7 +2167,12 @@ describe("ExternalRuntimeService", () => {
         expect(providerInputs).toHaveLength(1);
         expect(
           streamEvents.filter((e) => e.type === "session_user_message" && e.text === response),
-        ).toMatchObject([{ clientMessageId: "choice-id" }]);
+        ).toMatchObject([
+          {
+            clientMessageId: "choice-id",
+            runId: new SessionManager().readSessionState(request.sessionId)!.runId,
+          },
+        ]);
         if (delivery === "live steer") expect(pushed).toHaveLength(1);
         if (delivery === "tool read") {
           const reply = await providerTools.executeTool("get_goal", {});
@@ -5034,6 +5147,48 @@ describe("ExternalRuntimeService", () => {
     }
   });
 
+  test("wait_for_background recognizes a live provider agent without parking after its process exits", async () => {
+    const svc = service({ external_agent_runtime: true, external_host_tools: true });
+    const owner = { ...request, kind: "claude-code" as const };
+    try {
+      await svc.start(owner);
+      await svc.start({ ...owner, sessionId: "other" });
+      let running = false;
+      Object.defineProperty(liveSession(svc, owner.sessionId)!, "hasLiveBackgroundTask", {
+        get: () => running,
+      });
+      Object.assign(liveSession(svc, "other")!, { hasLiveBackgroundTask: true });
+      const replies: boolean[] = [];
+      providerSend = async (args) => {
+        const { goalId, revision } = svc.getGoal(owner.sessionId);
+        const registry = args.registry as ToolRegistry;
+        if (providerInputs.length === 1) {
+          for (const live of [false, true, true, false, true]) {
+            running = live;
+            const result = await registry.executeTool("wait_for_background", { goalId, revision });
+            replies.push(JSON.parse(result.result!).ok);
+          }
+          // No task callback arrives before the child exits. Only Host-owned
+          // work with a wake path can outlive this provider turn.
+          running = false;
+          return;
+        }
+        await registry.executeTool("complete_goal", { goalId, revision });
+      };
+      await svc.send(owner.sessionId, { text: "execute", goal: "read agent result" });
+      expect(replies).toEqual([false, true, true, false, true]);
+      expect(providerInputs).toHaveLength(2);
+      expect(streamEvents.filter((event) => event.type === "turn_complete")).toHaveLength(1);
+      expect(
+        streamEvents.some(
+          (event) => event.type === "turn_complete" && event.completionKind === "background_wait",
+        ),
+      ).toBe(false);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test("wait_for_background is refused when nothing is running and the Goal keeps going", async () => {
     const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
       backgroundWork: {
@@ -5050,6 +5205,12 @@ describe("ExternalRuntimeService", () => {
       const goal = svc.getGoal(request.sessionId);
       const registry = args.registry as ToolRegistry;
       if (providerInputs.length === 1) {
+        // Codex can report a live terminal. It cannot wake this Goal.
+        (args.hooks as { onEvent(event: StreamEvent): void }).onEvent({
+          type: "runtime_background_terminals",
+          terminals: [{ processId: "fixture" }],
+          hasMore: false,
+        });
         const refused = await registry.executeTool("wait_for_background", {
           goalId: goal.goalId,
           revision: goal.revision,

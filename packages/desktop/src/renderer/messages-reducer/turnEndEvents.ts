@@ -13,7 +13,6 @@ import type { Message, MessageClock, MessagesReducerState } from "../messageType
 import {
   filesChangedMessage,
   freshId,
-  logChangedFiles,
   sealStreamingThinking,
   sealToolWithoutResult,
   withTurnTiming,
@@ -247,16 +246,9 @@ export function applyTurnComplete(
   }
   const summary = aggregateFileChangeSummary(finalized);
   if (summary?.files.length) {
-    const card = filesChangedMessage(summary);
-    const entries = card.files;
-    finalized = [...finalized, card];
-    logChangedFiles("renderer.aggregated", {
-      sessionId: state.sessionId,
-      size: entries.length,
-      files: entries.map((entry) => entry.path),
-      totalAdded: card.totalAdded,
-      totalRemoved: card.totalRemoved,
-    });
+    // This fold also runs during cold replay and snapshot reconciliation.
+    // Only the live subscription reports a newly committed card.
+    finalized = [...finalized, filesChangedMessage(summary)];
   }
 
   // 4. Report what this turn consumed. Like the files-changed card, drop any

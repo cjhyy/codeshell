@@ -8,7 +8,7 @@ import {
   findWorktreeForBranch,
   isGitWorktreeRoot,
 } from "./query.js";
-import { isManagedWorktreeBranch } from "./slug.js";
+import { DEFAULT_WORKTREE_BRANCH_PREFIX, isManagedWorktreeBranch } from "./slug.js";
 
 async function create(cwd: string, agentId: string, signal?: AbortSignal) {
   if (!/^[\w-]{8}$/.test(agentId)) throw new Error("Invalid Agent worktree identity");
@@ -18,6 +18,9 @@ async function create(cwd: string, agentId: string, signal?: AbortSignal) {
   ).trim();
   const worktree = await createWorktree(repositoryRoot, "agent", agentId, {
     baseRef,
+    // Git creates the ref lock beside the branch. Keep that writable
+    // directory private to this child, including when the parent is linked.
+    prefix: DEFAULT_WORKTREE_BRANCH_PREFIX + "agent-" + agentId,
     checkoutOnly: true,
     signal,
   });
@@ -55,6 +58,31 @@ async function validate(
   }
 }
 
+const statusArgs = [
+  "--no-optional-locks",
+  "status",
+  "--porcelain=v1",
+  "-z",
+  "--untracked-files=normal",
+  "--ignore-submodules=none",
+];
+
+// Status can race a checkout or a new commit. A matching commit alone
+// does not prove the child still owns the checked-out branch.
+async function stillAt(
+  cwd: string,
+  worktree: Awaited<ReturnType<typeof create>>,
+  head: string,
+  signal?: AbortSignal,
+) {
+  return (
+    (await validate(cwd, worktree, signal)) &&
+    (
+      await execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000, signal)
+    ).trim() === head
+  );
+}
+
 async function captureDelivery(
   cwd: string,
   worktree: Awaited<ReturnType<typeof create>>,
@@ -64,12 +92,8 @@ async function captureDelivery(
   const headRef = (
     await execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000, signal)
   ).trim();
-  const status = await execGit(
-    worktree.root,
-    ["--no-optional-locks", "status", "--porcelain=v1", "-z"],
-    10000,
-    signal,
-  );
+  const status = await execGit(worktree.root, statusArgs, 10000, signal);
+  if (!(await stillAt(cwd, worktree, headRef, signal))) return undefined;
   return { headRef, hasUncommittedChanges: status.length > 0 };
 }
 
@@ -118,11 +142,19 @@ async function discardUnused(
   if (!isManagedWorktreeBranch(worktree.branch) || !(await validate(cwd, worktree))) return false;
   const [head, status] = await Promise.all([
     execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000),
-    execGit(worktree.root, ["--no-optional-locks", "status", "--porcelain=v1", "-z"], 10000),
+    // A clean porcelain report normally omits ignored files, which Git
+    // would silently remove together with an otherwise unused checkout.
+    execGit(worktree.root, [...statusArgs, "--ignored=matching"], 10000),
   ]);
   if (head.trim() !== worktree.baseRef || status.length > 0) return false;
-  // Without --force Git itself refuses a checkout that changed since the check.
-  await execGit(worktree.repositoryRoot, ["worktree", "remove", worktree.root], 30000);
+  if (!(await stillAt(cwd, worktree, worktree.baseRef))) return false;
+  // Git runs its own status inside remove. Keep that final dirty-tree check,
+  // but do not let it invoke a monitor that can switch HEAD after stillAt.
+  await execGit(
+    worktree.repositoryRoot,
+    ["-c", "core.fsmonitor=false", "worktree", "remove", worktree.root],
+    30000,
+  );
   await execGit(worktree.repositoryRoot, ["branch", "-D", worktree.branch], 10000);
   return true;
 }

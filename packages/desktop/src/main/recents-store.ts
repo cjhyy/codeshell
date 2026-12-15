@@ -5,6 +5,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import { resolveProjectRootAsync } from "@cjhyy/code-shell-capability-coding/git";
 import { dlog } from "./desktop-logger.js";
+import { stageFile, type StagedFile } from "./staged-file.js";
 
 export interface RecentProject {
   path: string;
@@ -174,20 +175,17 @@ async function checkedWritableTarget(file: string): Promise<void> {
 async function writeAll(file: string, list: RecentProject[]): Promise<void> {
   const normalized = boundRegistry(await mergeCanonicalProjects(list));
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  let staged: StagedFile | undefined;
   try {
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await checkedWritableTarget(file);
-    await fs.writeFile(tmp, `${JSON.stringify(normalized, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    });
-    await fs.rename(tmp, file);
+    staged = await stageFile(tmp, `${JSON.stringify(normalized, null, 2)}\n`, { mode: 0o600 });
+    await staged.publishAsync(file);
   } catch (error) {
     dlog("main", "recents_store.write_failed", { file, error: errorMessage(error) });
     throw error;
   } finally {
-    await fs.rm(tmp, { force: true }).catch((error) => {
+    staged?.discard((error) => {
       dlog("main", "recents_store.temp_cleanup_failed", {
         file,
         tmp,

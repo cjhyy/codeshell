@@ -180,3 +180,74 @@ test("sibling writers of one journal never rescan each other's committed appends
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a synchronous append burst rechecks custody and releases its descriptor at the next yield", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "journal-burst-"));
+  try {
+    const manager = new SessionManager(root);
+    const session = manager.create(root, "fixture", "fixture", "burst");
+    manager.startSessionRun(session.state, "run");
+    const writer = new SessionOutputJournal(root, "burst", "run");
+    const path = join(root, "burst", "output-journal.jsonl");
+    const open = fs.openSync;
+    const sync = fs.fsyncSync;
+    const descriptors: number[] = [];
+    let syncs = 0;
+    const opened = spyOn(fs, "openSync").mockImplementation(((...args: any[]) => {
+      const fd = (open as any)(...args);
+      if (args[0] === path) descriptors.push(fd);
+      return fd;
+    }) as typeof fs.openSync);
+    const flushed = spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+      syncs++;
+      sync(fd);
+    });
+    const append = () => writer.append({ type: "text_delta", text: "x" });
+    try {
+      for (let i = 0; i < 12; i++) append();
+      expect(syncs).toBe(24);
+      expect(descriptors.length).toBe(process.platform === "win32" ? 12 : 1);
+      await Promise.resolve();
+      expect(() => fs.fstatSync(descriptors.at(-1)!)).toThrow();
+      append();
+      if (process.platform !== "win32" && process.getuid?.() !== 0) {
+        fs.chmodSync(path, 0o400);
+        expect(append).toThrow();
+        fs.chmodSync(path, 0o600);
+      }
+      append();
+      const prior = fs.readFileSync(path);
+      fs.renameSync(path, path + ".old");
+      fs.writeFileSync(path, prior);
+      expect(append).toThrow();
+      expect(fs.readFileSync(path + ".old")).toEqual(prior);
+      expect(fs.readFileSync(path)).toEqual(prior);
+    } finally {
+      opened.mockRestore();
+      flushed.mockRestore();
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a warm append rejects a changed admission hash even without a reader or restart", () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "journal-admission-"));
+  try {
+    const manager = new SessionManager(root);
+    const session = manager.create(root, "fixture", "fixture", "owner");
+    manager.startSessionRun(session.state, "run");
+    const writer = new SessionOutputJournal(root, "owner", "run");
+    writer.append({ type: "text_delta", text: "ok" });
+    const file = join(root, "owner", "output-journal.jsonl");
+    const state = join(root, "owner", "state.json");
+    const before = fs.readFileSync(file);
+    const metadata = JSON.parse(fs.readFileSync(state, "utf8"));
+    metadata.outputJournalHead.hash = "a".repeat(64);
+    fs.writeFileSync(state, JSON.stringify(metadata));
+    expect(() => writer.append({ type: "text_delta", text: "late" })).toThrow();
+    expect(fs.readFileSync(file)).toEqual(before);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

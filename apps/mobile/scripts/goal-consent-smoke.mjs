@@ -1,3 +1,4 @@
+import { identity, workRead } from "./work-fixture.mjs";
 // Run against an Expo web export of the React Native workbench.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -45,12 +46,13 @@ try {
         consent: question,
       }),
     );
-  await page.routeWebSocket("**/ws", (ws) => {
+  await page.routeWebSocket("ws://" + url.host + "/ws", (ws) => {
     assert.equal(new URL(ws.url()).host, url.host);
     connections++;
     connection = ws;
     ws.onMessage((data) => {
       const event = JSON.parse(data);
+      if (workRead(ws, event, { legacy: true })) return;
       const send = (type, fields = {}) =>
         ws.send(
           JSON.stringify({
@@ -62,10 +64,10 @@ try {
         );
       switch (event.type) {
         case "pair.complete":
-          send("pair.ok", { device: { id: "fixture-phone", name: "Fixture" } });
+          send("pair.ok", { device: identity.device });
           break;
         case "auth.device":
-          send("auth.ok", { capabilities: { externalGoalConsent: 1 } });
+          send("auth.ok", { ...identity, capabilities: { externalGoalConsent: 1 } });
           break;
         case "room.projects":
           send("room.projects.ok", { projects: [{ name: "测试项目", path: "/fixture" }] });
@@ -111,6 +113,7 @@ try {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const text = (value) => page.getByText(value, { exact: true }).filter({ visible: true });
   await pairAsGuest(page, url);
+  await button("会话与项目").click();
   await button("Codex 目标夹具").click();
   await text("发一条消息开始").waitFor();
   consent = { requestId: "question-1", goalId: "goal-1", revision: 1, text: "可创建临时文件吗？" };

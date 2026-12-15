@@ -925,6 +925,35 @@ describe("App quick-chat integration", () => {
     expect(panelAreaProps.get(ownerBucket)?.tabs).toEqual([{ id: "browser-a", kind: "browser" }]);
   });
 
+  test("forwards a failed workspace lookup and retry to the visible desktop header", async () => {
+    await mountApp({ withNormalSession: true, panelTabs: [] });
+    expect(topBarProps?.sessionId).toBe("engine-a");
+    expect(topBarProps?.projectPath).toBe("/tmp/repo-a");
+    const original = window.codeshell.getSessionWorkspaceAuthority;
+    const calls: string[] = [];
+    window.codeshell.getSessionWorkspaceAuthority = async (id) => {
+      calls.push(id);
+      if (calls.length === 1) throw new Error("authority offline");
+      return original(id);
+    };
+    await act(async () => {
+      emitStream("engine-a", { type: "session_started", sessionId: "engine-a" });
+      await flushMicrotasks();
+    });
+    expect(topBarProps?.projectPath).toBeNull();
+    expect(topBarProps?.workspaceAuthority).toMatchObject({
+      rootStatus: "unavailable",
+      configurationAvailable: false,
+      workspaceRoot: null,
+    });
+    expect(topBarProps?.onWorkspaceProfileChange).toBeUndefined();
+    await act(async () => {
+      await topBarProps!.workspaceAuthority.retryWorkspaceAuthority();
+    });
+    expect(calls).toEqual(["engine-a", "engine-a"]);
+    expect(topBarProps?.projectPath).toBe("/tmp/repo-a");
+  });
+
   test("new draft chats use the explicit external default and composer changes remain session-local", async () => {
     const settings = {
       sessionDefaults: { model: "codex/gpt-6.1-sol" },

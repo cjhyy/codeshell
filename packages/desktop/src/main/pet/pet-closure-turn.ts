@@ -7,7 +7,11 @@ import type {
   PetReusableSessionOption,
   PetWorkspaceOption,
 } from "@cjhyy/code-shell-pet";
-import { petLongTaskClosureKey, type PetLongTaskContext } from "@cjhyy/code-shell-pet";
+import {
+  samePetTarget,
+  petLongTaskClosureKey,
+  type PetLongTaskContext,
+} from "@cjhyy/code-shell-pet";
 import { closureRequestIdentity } from "./pet-closure-receipt.js";
 import { petContextOriginForSource } from "./pet-context-links.js";
 import {
@@ -65,6 +69,8 @@ export async function canContinueTaskClosure(host: PetManagerTurnHost, task: Pet
     currentSession?.runState !== "running" &&
     currentSession?.runState !== "queued" &&
     !(currentSession?.pendingDecisionCount && currentSession.pendingDecisionCount > 0) &&
+    !task.submissionPending &&
+    (!task.executionTarget || (!!task.executionBinding && !!(task.startedAt || task.runId))) &&
     task.executionBackend !== "codex" &&
     Boolean(host.options.startWorkSession);
   return { goalContinuation, canContinue };
@@ -269,7 +275,9 @@ export async function runLongTaskClosureTurn(
           ? "Mimi 每次只能继续一个后续任务"
           : !workspacePathById.has(workDelegations[0]!.workspaceId)
             ? "Mimi 返回了不在主机列表中的 Workspace"
-            : workDelegations[0]!.executionBackend === "codex"
+            : workDelegations[0]!.executionBackend === "codex" ||
+                (workDelegations[0]!.executionTarget &&
+                  !samePetTarget(workDelegations[0]!.executionTarget, task.executionTarget))
               ? "自动续办不能切换执行器"
               : workDelegations[0]!.reusableSessionId &&
                   workDelegations[0]!.reusableSessionId !== reusableSessionId(task.sessionId)
@@ -283,6 +291,10 @@ export async function runLongTaskClosureTurn(
         continuation = {
           clientMessageId: `pet-continuation:${task.id}:${task.attempt}:${task.status}`,
           objective: delegation.objective,
+          ...(task.executionTarget && {
+            executionTarget: task.executionTarget,
+            executionBinding: task.executionBinding,
+          }),
           workspacePath: task.workspacePath,
           targetSessionId: task.sessionId,
         };
@@ -335,6 +347,17 @@ export async function runLongTaskClosureTurn(
     };
   }
   const originalLaunch = closureDecision.launch ?? replayedLaunch;
+  if (
+    originalLaunch &&
+    (originalLaunch.sessionId !== task.sessionId ||
+      !samePetTarget(continuation.executionTarget, task.executionTarget) ||
+      continuation.executionBinding?.basis !== task.executionBinding?.basis ||
+      task.executionBackend === "codex" ||
+      continuation.executionBackend === "codex")
+  ) {
+    const error = "原续办回执与会话或执行目标不符。";
+    return { text: error, continued: false, delegationError: error };
+  }
   if (originalLaunch) {
     return {
       text,
@@ -345,6 +368,7 @@ export async function runLongTaskClosureTurn(
       delegation: {
         clientMessageId: continuation.clientMessageId,
         task: continuation.objective,
+        ...(task.executionTarget && { executionTarget: task.executionTarget }),
         workspacePath: continuation.workspacePath,
         sessionId: originalLaunch.sessionId,
         ...(originalLaunch.taskId ? { taskId: originalLaunch.taskId } : {}),
@@ -363,6 +387,10 @@ export async function runLongTaskClosureTurn(
       `Necessary next step:\n${continuation.objective}`,
     ].join("\n\n"),
     originalObjective: task.objective,
+    ...(task.executionTarget && {
+      executionTarget: task.executionTarget,
+      executionBinding: task.executionBinding,
+    }),
     workspacePath: task.workspacePath,
     targetSessionId: task.sessionId,
     ...(task.verificationMode === "goal" ? { goalObjective: task.objective } : {}),
@@ -394,6 +422,8 @@ export async function runLongTaskClosureTurn(
     if (
       continuation.workspacePath !== task.workspacePath ||
       (continuation.targetSessionId && continuation.targetSessionId !== task.sessionId) ||
+      !samePetTarget(continuation.executionTarget, task.executionTarget) ||
+      continuation.executionBinding?.basis !== task.executionBinding?.basis ||
       continuation.executionBackend === "codex"
     )
       throw new Error("续办记录与原 Session 或 Workspace 不一致，未创建替代会话");
@@ -430,6 +460,7 @@ export async function runLongTaskClosureTurn(
     delegation: {
       clientMessageId: request.clientMessageId,
       task: request.task,
+      ...(task.executionTarget && { executionTarget: task.executionTarget }),
       workspacePath: request.workspacePath,
       sessionId: launch.sessionId,
       ...(launch.taskId ? { taskId: launch.taskId } : {}),

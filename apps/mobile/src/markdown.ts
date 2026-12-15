@@ -1,9 +1,22 @@
+import { messageFileLinks } from "@cjhyy/code-shell-core/session-v2";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfm } from "micromark-extension-gfm";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import type { Root, RootContent } from "mdast";
 
-export function parsePhoneMarkdown(text: string) {
+export function parsePhoneMarkdown(text: string, allowFiles = false) {
+  const files = new Set<string>();
+  if (allowFiles) {
+    let offset = 0;
+    const parts: string[] = [];
+    for (const { index, target, length, label } of messageFileLinks(text)) {
+      files.add(target);
+      // CommonMark needs angle brackets around destinations containing spaces.
+      parts.push(text.slice(offset, index), "[" + label + "](<" + target + ">)");
+      offset = index + length;
+    }
+    text = parts.join("") + text.slice(offset);
+  }
   const root = fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
   const definitions = new Map<string, string>();
   const visit = (nodes: (RootContent | Root)[]) => {
@@ -16,7 +29,7 @@ export function parsePhoneMarkdown(text: string) {
     }
   };
   visit(root.children);
-  return { root, definitions };
+  return { root, definitions, files };
 }
 
 /** Remote Markdown may suggest a link. Only an explicit tap opens an ordinary web URL. */

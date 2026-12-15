@@ -10,9 +10,9 @@ import {
 } from "electron";
 import { WORKSPACE_PROFILE_NAME_RE } from "@cjhyy/code-shell-core";
 import { assertDesktopSessionId } from "./session-validation.js";
-import { assertProfileRuntimeReachable } from "../shared/profile-runtime-bases.js";
 import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
 import { type RendererConfigurationTarget } from "./renderer-configuration-authority.js";
+import { saveProfileThroughHost } from "./profile-save-runtime.js";
 import { rejectUnexpectedRendererKeys } from "./renderer-configuration-helpers.js";
 
 /** Profile catalog, repositories, definition import/export and digital-human team routes. */
@@ -135,22 +135,12 @@ export function registerProfileCatalogIpc(host: {
       }
       // A runtime preference is re-checked against the Host's approved runtime
       // directory (and its persona channel) right before the save.
-      const runtime = (profile as { runtime?: unknown }).runtime;
-      if (runtime !== undefined) {
-        const directory = await host.callBusiness(
-          "external-runtime/models",
-          { searchPath: process.env.PATH ?? "", includeLocal: true },
-          host.documentSignal(_e),
-        );
-        assertProfileRuntimeReachable(
-          runtime as import("../shared/session-execution-model.js").ProfileRuntimePreference,
-          directory,
-        );
-      }
-      return host.callBusiness(
-        "profiles/save",
-        { profile: profile as import("@cjhyy/code-shell-core").WorkspaceProfile, target },
+      return saveProfileThroughHost(
+        host,
+        profile as Record<string, unknown>,
+        target,
         host.documentSignal(_e),
+        process.env.PATH ?? "",
       );
     },
   );

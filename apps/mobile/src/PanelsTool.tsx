@@ -13,6 +13,7 @@ import { WebView } from "react-native-webview";
 import { randomUUID } from "expo-crypto";
 import type { PanelSnapshot } from "@codeshell/web/panels";
 import { readPanelRequest, type NativePanelPrompt } from "@codeshell/web/lib/nativePanelBridge";
+import { usePhoneLanguage } from "./phone-language";
 import { Row } from "./HostHome";
 import { colors, ui } from "./theme";
 import type { WorkbenchApi } from "./workbench-api";
@@ -28,6 +29,7 @@ interface Props {
 }
 export function PanelsTool(props: Props) {
   const { api, cwd, online } = props;
+  const { language, t } = usePhoneLanguage();
   const [target, open] = useState<Destination>(),
     [snapshot, show] = useState<PanelSnapshot>(),
     [error, fail] = useState(""),
@@ -41,7 +43,7 @@ export function PanelsTool(props: Props) {
     void api
       .read<PanelSnapshot>("/api/v1/panels", cwd, abort.signal)
       .then((value) => {
-        if (!Array.isArray(value?.panels)) throw Error("电脑返回了无效的面板列表。");
+        if (!Array.isArray(value?.panels)) throw Error(t("invalidPanelList"));
         if (!abort.signal.aborted) show(value);
       })
       .catch((e) => {
@@ -56,7 +58,7 @@ export function PanelsTool(props: Props) {
   if (!online)
     return (
       <Text accessibilityRole="alert" style={[ui.muted, { padding: 16 }]}>
-        正在等待电脑重连，连接恢复后将加载面板。
+        {t("panelWaiting")}
       </Text>
     );
   return (
@@ -74,29 +76,29 @@ export function PanelsTool(props: Props) {
         <Row
           icon="refresh-cw"
           title={error}
-          detail="重新加载面板"
+          detail={t("reloadPanels")}
           onPress={() => refresh((n) => n + 1)}
         />
       ) : !snapshot ? (
         <ActivityIndicator />
       ) : (
         <>
-          {snapshot.panels.length === 0 && <Text style={ui.muted}>这台电脑还没有安装面板。</Text>}
+          {snapshot.panels.length === 0 && <Text style={ui.muted}>{t("noPanels")}</Text>}
           {snapshot.panels.map((panel) => {
             const available = panel.enabled && panel.compatibility.supported;
             return (
               <Row
                 key={panel.id}
                 icon="layers"
-                title={panel.title["zh-CN"] || panel.title.default}
+                title={panel.title[language === "en" ? "en" : "zh-CN"] || panel.title.default}
                 detail={
                   available
-                    ? panel.description || "打开面板"
+                    ? panel.description || t("openPanel")
                     : panel.globalDisabled
-                      ? "已停用"
+                      ? t("panelDisabled")
                       : !panel.compatibility.supported
-                        ? panel.compatibility.reasons.join(" · ") || "当前设备不支持"
-                        : "尚未绑定当前工作区"
+                        ? panel.compatibility.reasons.join(" · ") || t("panelUnsupported")
+                        : t("panelUnbound")
                 }
                 disabled={!available}
                 onPress={() => open({ panelId: panel.id })}
@@ -105,8 +107,8 @@ export function PanelsTool(props: Props) {
           })}
           <Row
             icon="sliders"
-            title="管理面板"
-            detail="安装、更新或绑定到当前工作区"
+            title={t("managePanels")}
+            detail={t("managePanelDetail")}
             onPress={() => open({ manage: true })}
           />
         </>
@@ -122,6 +124,7 @@ function PanelView({
   target,
   back,
 }: Props & { target: Destination; back: () => void }) {
+  const { t } = usePhoneLanguage();
   const [nonce] = useState(() => randomUUID()),
     [error, fail] = useState(""),
     [revision, reload] = useState(0);
@@ -143,12 +146,12 @@ function PanelView({
         style={{ alignSelf: "flex-start", padding: 12 }}
         onPress={back}
       >
-        <Text style={ui.text}>‹ 面板列表</Text>
+        <Text style={ui.text}>{t("panelList")}</Text>
       </Pressable>
       {error ? (
         <Row
           title={error}
-          detail="重新加载"
+          detail={t("reload")}
           onPress={() => {
             fail("");
             latest.current = 0;
@@ -172,7 +175,7 @@ function PanelView({
             r.url === "about:blank" ||
             r.url.split("#")[0] === uri.split("#")[0]
           }
-          onError={() => fail("无法加载电脑上的面板，请检查连接。")}
+          onError={() => fail(t("panelsUnavailable"))}
           onMessage={async ({ nativeEvent }) => {
             if (nativeEvent.url.split("#")[0] !== uri.split("#")[0]) return;
             if (nativeEvent.data === "panel.close:" + nonce && panelId) {
@@ -192,7 +195,7 @@ function PanelView({
                 );
             };
             if (pending.current) {
-              reply("请等待上一个面板任务确认。");
+              reply(t("panelTaskBusy"));
               return;
             }
             pending.current = true;
@@ -200,7 +203,7 @@ function PanelView({
               await onSubmit(request);
               reply();
             } catch (e) {
-              reply(e instanceof Error ? e.message : "发送失败");
+              reply(e instanceof Error ? e.message : t("sendFailed"));
             } finally {
               pending.current = false;
             }

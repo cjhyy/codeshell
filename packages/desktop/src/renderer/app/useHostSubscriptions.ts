@@ -1,3 +1,4 @@
+import { advanceAutoCompaction, type AutoCompaction } from "./autoCompaction";
 import { noteDesktopModelChoice } from "./useSessionModelReconcile";
 import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
@@ -29,6 +30,7 @@ import { findAskUserOrigin, resolveBucket } from "../streamRouting";
 import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
 import { createEventCoalescer } from "../streamCoalescer";
 import { subscribeSessionPersistenceFlush } from "../sessionPersistence";
+import { logChangedFiles } from "../messages-reducer/helpers";
 import { hasTranscriptRecovery } from "../transcriptHydration";
 import type { PermissionMode } from "../chat/PermissionPill";
 import {
@@ -128,7 +130,8 @@ export function useHostSubscriptions({
   permissions,
   sessions,
   activity,
-}: Params): void {
+}: Params): AutoCompaction {
+  const [summaries, setSummaries] = useState<AutoCompaction>(() => new Map());
   const { toast, t, dispatch } = services;
   const {
     coalescersRef,
@@ -360,14 +363,43 @@ export function useHostSubscriptions({
       ) {
         // Commit terminal output before busy=false can send the next queued
         // user bubble. Otherwise the 50 ms stream batch lands in that new turn.
+        const before = transcriptsRef.current[target];
         flushSync(() => {
           coalescer.push(event, env.seq, env.epoch);
           coalescer.flush();
         });
+        const after = transcriptsRef.current[target];
+        if (event.type === "turn_complete" && after && after.messages !== before?.messages) {
+          // The snapshot may have already consumed this terminal. A surviving
+          // card is not a new aggregation, even when a later batch updates usage.
+          for (let index = after.messages.length - 1; index >= 0; index--) {
+            const card = after.messages[index]!;
+            if (card.kind !== "files_changed") continue;
+            if (before?.messages.includes(card)) break;
+            logChangedFiles("renderer.aggregated", {
+              sessionId: after.sessionId,
+              size: card.files.length,
+              totalAdded: card.totalAdded,
+              totalRemoved: card.totalRemoved,
+            });
+            break;
+          }
+        }
       } else {
         coalescer.push(event, env.seq, env.epoch);
       }
       const ownsCurrentTurn = isCurrentStreamRunEvent(transcriptsRef.current[target], event);
+
+      if (
+        (ownsCurrentTurn &&
+          (event.type === "session_started" ||
+            event.type === "turn_complete" ||
+            event.type === "error")) ||
+        (event.type === "output_checkpoint" && event.autoCompact) ||
+        event.outputRecovery === "incomplete"
+      ) {
+        setSummaries((state) => advanceAutoCompaction(state, target, env));
+      }
 
       // session_started carries the authoritative engine sessionId. Persist
       // the binding (engineSessionId == uiSessionId is the new normal, but
@@ -1307,6 +1339,16 @@ export function useHostSubscriptions({
           );
           if (bucket) affected.add(bucket);
         }
+        // A crash may leave a start without a finish. The next submit sets
+        // busy before its own session_started, so hiding the old hint is insufficient.
+        setSummaries((current) => {
+          const next = new Map(current);
+          for (const bucket of affected) {
+            const summary = current.get(bucket);
+            if (summary && sessionIds.includes(summary.sessionId)) next.delete(bucket);
+          }
+          return next.size === current.size ? current : next;
+        });
         for (const bucket of affected) setBusyForKey(bucket, false);
         if (runningBucketRef.current && affected.has(runningBucketRef.current))
           runningBucketRef.current = null;
@@ -1435,4 +1477,5 @@ export function useHostSubscriptions({
     });
     return off;
   }, [toast, t]);
+  return summaries;
 }

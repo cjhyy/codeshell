@@ -22,7 +22,11 @@ import { SpinnerWithVerb } from "./components/SpinnerWithVerb.js";
 import { StatusLine } from "./components/StatusLine.js";
 import { FullscreenLayout, useUnseenDivider } from "./components/FullscreenLayout.js";
 import type { VirtualMessageListHandle } from "./components/VirtualMessageList.js";
-import { ChatMessageList, isSelectableChatEntry } from "./components/ChatMessageList.js";
+import {
+  ChatMessageList,
+  isSelectableChatEntry,
+  useVisibleEntryCount,
+} from "./components/ChatMessageList.js";
 import { FullscreenModeContext, INITIAL_FULLSCREEN_MODE } from "./fullscreen-mode.js";
 import { AgentClient, type RunResult } from "@cjhyy/code-shell-core";
 import { formatUsageCost } from "@cjhyy/code-shell-core";
@@ -188,7 +192,6 @@ export function App({
   const [vimEnabled, setVimEnabled] = useState(false);
   const [input, setInput] = useState(prefill ?? "");
   const [queuedInputs, setQueuedInputs] = useState<string[]>([]);
-  const entryCount = useSyncExternalStore(chatStore.subscribe, chatStore.getEntryCount);
   const [tasks, setTasks] = useState<TaskInfo[]>([]);
   // TodoWrite replaces a complete snapshot. Keep child snapshots local to
   // this App/session, independently of the main list and its hide timer.
@@ -227,6 +230,14 @@ export function App({
   // fade, name…) re-render App, plus throttled transcript updates while a
   // sub-agent transcript is the visible view.
   const agentsSnapshot = useAgentRegistrySnapshot(viewMode.kind === "agent");
+  // The registry mutates its transcript array in place. Freeze list membership
+  // for each delivered snapshot so memoized selection and the tail stay in sync.
+  const agentEntries = useMemo(() => {
+    if (viewMode.kind !== "agent") return undefined;
+    const agent = agentsSnapshot.find((item) => item.agentId === viewMode.agentId);
+    return (agent?.transcript?.slice() ?? []) as ChatEntry[];
+  }, [agentsSnapshot, viewMode]);
+  const entryCount = useVisibleEntryCount(agentEntries);
   useEffect(() => {
     if (viewMode.kind !== "agent") return;
     const entry = agentsSnapshot.find((a) => a.agentId === viewMode.agentId);
@@ -1530,7 +1541,9 @@ export function App({
 
     // P1.8: Message selector in transcript mode
     if (screen === "transcript") {
-      const selectableEntries = chatStore.getEntries().filter(isSelectableChatEntry);
+      const selectableEntries = (agentEntries ?? chatStore.getEntries()).filter(
+        isSelectableChatEntry,
+      );
       if (key.upArrow) {
         setCursorIdx((prev) => {
           if (prev === null) return selectableEntries.length - 1;
@@ -2194,11 +2207,6 @@ export function App({
 
   const commandDefs = useMemo(() => commandRegistry.listCommands(), []);
 
-  const agentEntries =
-    viewMode.kind === "agent"
-      ? ((agentsSnapshot.find((agent) => agent.agentId === viewMode.agentId)?.transcript ??
-          []) as ChatEntry[])
-      : undefined;
   const renderedTasks = viewMode.kind === "main" ? tasks : (agentTasks.get(viewMode.agentId) ?? []);
 
   const scrollableContent = (

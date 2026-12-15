@@ -65,6 +65,7 @@ export interface PanelRenderContext extends PanelAvailabilityContext {
   hasGoal: boolean;
   reviewFiles?: string[];
   reviewDiff?: string;
+  reviewCapture?: import("../../shared/turn-diff-source").TurnReviewCapture;
   revealFile?: FileRevealRequest;
   onRevealConsumed?: (nonce: number) => void;
   openUrl?: { url: string; nonce: number };
@@ -180,12 +181,20 @@ const BUILTIN_PANEL_ENTRIES: PanelEntry[] = [
     icon: GitCompare,
     order: 20,
     enabled: ({ gitReviewAvailable }) => gitReviewAvailable === true,
-    render: ({ cwd, engineSessionId, reviewFiles, reviewDiff, gitReviewAvailable }) =>
+    render: ({
+      cwd,
+      engineSessionId,
+      reviewFiles,
+      reviewDiff,
+      reviewCapture,
+      gitReviewAvailable,
+    }) =>
       createElement(ReviewPanel, {
         cwd,
         sessionId: engineSessionId,
         files: reviewFiles,
         turnDiff: reviewDiff,
+        turnCapture: reviewCapture,
         gitAvailable: gitReviewAvailable === true,
       }),
   }),

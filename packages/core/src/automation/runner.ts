@@ -90,6 +90,7 @@ export type CronRunner = (req: CronRunRequest) => Promise<CronRunResult>;
 export function bindCronToEngine(scheduler: CronScheduler, runner: CronRunner): void {
   scheduler.setExecutor(async (job: CronJob, signal: AbortSignal, triggerId) => {
     const policy = resolveWritePolicy(job.permissionLevel);
+    const stopIfCurrent = scheduler.definitionStop(job);
     const req: CronRunRequest = {
       ...(triggerId && { triggerId }),
       job,
@@ -104,8 +105,10 @@ export function bindCronToEngine(scheduler: CronScheduler, runner: CronRunner): 
       // A PERMANENT failure the runner flags (e.g. a resume target whose session
       // was deleted) auto-disables the job so it stops silently retrying.
       if (result?.stop) {
-        scheduler.disableWithReason(job.id, result.stop.reason);
-        return { stoppedReason: result.stop.reason };
+        if (stopIfCurrent(result.stop.reason)) return { stoppedReason: result.stop.reason };
+        // The definition changed while this run was in flight: record the
+        // outcome as this run's failure and leave the new definition enabled.
+        throw new Error(`The run ended for a superseded definition: ${result.stop.reason}`);
       }
     } catch (err) {
       if (!signal.aborted) logCronFailure(job, err);

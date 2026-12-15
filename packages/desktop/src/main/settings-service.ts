@@ -17,6 +17,7 @@ import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
 import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding";
+import { stageFileSync } from "./staged-file.js";
 
 export type SettingsScope = "user" | "project";
 
@@ -109,23 +110,20 @@ function readSettingsForMutation(file: string): Record<string, unknown> | null {
 }
 
 function writeSettingsFileAtomic(file: string, data: Record<string, unknown>): void {
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  // settings.json can still contain legacy plaintext provider keys. Create
+  // the staging inode exclusively and owner-only; rename preserves that mode
+  // and tightens a pre-fix 0644 target without an observable chmod window.
+  const staged = stageFileSync(
+    `${file}.${process.pid}.${randomUUID()}.tmp`,
+    JSON.stringify(data, null, 2) + "\n",
+    { mode: 0o600 },
+  );
   try {
-    // settings.json can still contain legacy plaintext provider keys. Create
-    // the staging inode owner-only; rename preserves that mode and tightens a
-    // pre-fix 0644 target without an observable chmod window.
-    syncFs.writeFileSync(temporary, JSON.stringify(data, null, 2) + "\n", {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    syncFs.renameSync(temporary, file);
+    staged.publish(file);
   } finally {
-    // rename removes the source on success; force makes cleanup a no-op then.
-    try {
-      syncFs.rmSync(temporary, { force: true });
-    } catch {
-      /* Preserve the original write error. */
-    }
+    // Only an unpublished staged file this writer created is removed; a
+    // cleanup failure must not mask the original write error.
+    staged.discard();
   }
 }
 

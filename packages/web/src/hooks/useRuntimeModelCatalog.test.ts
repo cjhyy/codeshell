@@ -41,3 +41,84 @@ test("native model results are bound to the latest request and selected Session"
     await hook.unmount();
   }
 });
+
+import { useComposerCatalog, type ComposerReceiver } from "./useComposerCatalog.js";
+test("composer only commits correlated live changes, hides on reconnect and ignores replay", async () => {
+  ensureMiniDom();
+  const receive: { current: ComposerReceiver | undefined } = { current: undefined };
+  const sent: MobileClientEvent[] = [];
+  const commits: string[] = [];
+  const notices: string[] = [];
+  const args: Parameters<typeof useComposerCatalog>[0] = {
+    selection: "one",
+    state: "idle",
+    receive,
+    pending: { current: false },
+    send: (e) => {
+      sent.push(e);
+      return true;
+    },
+    notice: (t) => notices.push(t),
+    commit: (target, mode) => commits.push(target.id + mode),
+    target: { kind: "work", id: "s" },
+  };
+  const hook = await renderHook(() => useComposerCatalog(args));
+  const respond = () => {
+    const request = sent.at(-1)!;
+    if (request.type !== "composer.read" && request.type !== "composer.setMode")
+      throw Error("missing request");
+    const reply = receive.current!;
+    return (generation = 1, error?: string) =>
+      act(async () =>
+        reply(
+          {
+            type: "composer.result",
+            requestId: request.requestId,
+            error,
+            catalog: {
+              target: request.target,
+              approval: {
+                current: request.type === "composer.read" ? "default" : request.mode,
+                revision: "rev",
+                options: [{ value: "acceptEdits", label: "a", description: "a", risk: "elevated" }],
+              },
+            },
+          },
+          generation,
+        ),
+      );
+  };
+  const change = () =>
+    act(async () => hook.result.current.composerApproval!.request("acceptEdits"));
+  try {
+    expect(sent).toHaveLength(0);
+    args.generation = 1;
+    await hook.rerender();
+    await respond()();
+    await change();
+    const stale = respond();
+    await stale(2);
+    expect(commits).toEqual([]);
+    expect(hook.result.current.composerChanging).toBe(true);
+    args.target = { kind: "codex", id: "room", sessionId: "c" };
+    await hook.rerender();
+    await stale();
+    expect(commits).toEqual([]);
+    await respond()();
+    await change();
+    await respond()(1, "denied");
+    expect(notices).toEqual(["denied"]);
+    expect(commits).toEqual([]);
+    await respond()();
+    await change();
+    const success = respond();
+    await success();
+    await success();
+    expect(commits).toEqual(["roomacceptEdits"]);
+    args.generation = 2;
+    await hook.rerender();
+    expect(hook.result.current.composerCatalog).toBeUndefined();
+  } finally {
+    await hook.unmount();
+  }
+});

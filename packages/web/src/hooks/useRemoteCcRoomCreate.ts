@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent, RoomPublic } from "@cjhyy/code-shell-core";
-import { t } from "../i18n/translate.js";
+import { notifyFailure, notifyLocal } from "./useRemoteNotice.js";
 
 type Kind = "claude-code" | "codex";
 type Mode = "default" | "acceptEdits" | "bypassPermissions";
@@ -105,8 +105,9 @@ export function useRemoteCcRoomCreate(options: {
 
   const create = useCallback((cwd: string, kind: Kind, permissionMode?: Mode) => {
     const o = current.current;
-    if (!o.online()) return o.notice(t("mobile.connection.offlineTitle"));
-    if (!supportedRef.current) return o.notice(t("mobile.notice.ccRoomCreateUnsupported"));
+    if (!o.online()) return void notifyLocal(o.notice, "mobile.connection.offlineTitle");
+    if (!supportedRef.current)
+      return void notifyLocal(o.notice, "mobile.notice.ccRoomCreateUnsupported");
     if (pending.current) return;
     const requestId = `cc-create-${Date.now().toString(36)}-${++sequence.current}`;
     pending.current = {
@@ -121,14 +122,14 @@ export function useRemoteCcRoomCreate(options: {
     o.superseding?.();
     if (!o.send({ type: "room.create", cwd, kind, permissionMode, requestId })) {
       settle();
-      return o.notice(t("mobile.connection.offlineTitle"));
+      return void notifyLocal(o.notice, "mobile.connection.offlineTitle");
     }
     setCreating({ cwd, kind, permissionMode });
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       if (pending.current?.requestId !== requestId) return;
       settle();
-      current.current.notice(t("mobile.notice.ccRoomCreateTimeout"));
+      notifyLocal(current.current.notice, "mobile.notice.ccRoomCreateTimeout");
       current.current.send({ type: "room.list" });
     }, CC_ROOM_CREATE_TIMEOUT_MS);
   }, []);
@@ -140,12 +141,12 @@ export function useRemoteCcRoomCreate(options: {
   ): true | CreatedCcRoom => {
     settle();
     if (event.status === "missing") {
-      current.current.notice(t("mobile.notice.ccRoomCreateFailed"));
+      notifyLocal(current.current.notice, "mobile.notice.ccRoomCreateFailed");
       return true;
     }
     if (request.revision !== current.current.revision()) {
       // The user went elsewhere meanwhile: the conversation stays on the Host.
-      current.current.notice(t("mobile.notice.ccRoomCreatedElsewhere"));
+      notifyLocal(current.current.notice, "mobile.notice.ccRoomCreatedElsewhere");
       return true;
     }
     return {
@@ -169,7 +170,7 @@ export function useRemoteCcRoomCreate(options: {
         current.current.send({ type: "room.list" });
       } else if (pending.current) {
         settle();
-        current.current.notice(t("mobile.notice.ccRoomCreateTimeout"));
+        notifyLocal(current.current.notice, "mobile.notice.ccRoomCreateTimeout");
       }
       return false;
     }
@@ -192,7 +193,7 @@ export function useRemoteCcRoomCreate(options: {
       return false;
     if (event.type === "room.error") {
       settle();
-      current.current.notice(event.message || t("mobile.notice.ccRoomCreateFailed"));
+      notifyFailure(current.current.notice, event.message, "mobile.notice.ccRoomCreateFailed");
       return true;
     }
     return resolved(request, event);

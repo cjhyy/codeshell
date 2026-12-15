@@ -70,8 +70,7 @@ export function hostedMimiRuleScheduler(input: {
         case "reconcile":
           return coordinator.reconcile();
         case "stop":
-          coordinator.stop();
-          return;
+          return coordinator.stopAndDrain();
         default:
           throw Error("Invalid Mimi scheduler operation");
       }

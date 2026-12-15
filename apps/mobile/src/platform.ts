@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 /**
  * React Native implementation of the remote-client platform seam
  * (packages/web/src/lib/platform.ts).
@@ -99,9 +100,10 @@ class HydratedStore implements RemoteKeyValueStore {
 export function relayFetch(origin: string): typeof fetch {
   return async (input, init) => {
     if (typeof input !== "string" || !input.startsWith("/") || input.startsWith("//"))
-      throw new Error("电脑请求地址无效。");
+      throw new Error(phoneText("invalidComputerAddress"));
     const url = new URL(input, origin);
-    if (url.origin !== origin || url.protocol !== "https:") throw new Error("电脑请求地址无效。");
+    if (url.origin !== origin || url.protocol !== "https:")
+      throw new Error(phoneText("invalidComputerAddress"));
     const headers = new Headers(init?.headers);
     headers.set("Origin", origin);
     return nativeFetch(url.href, {
@@ -137,7 +139,7 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
   // works or ends into the remembered-passcode recovery below.
   let cookieRelay = !!target.relay;
   if (target.accountRelay) {
-    if (!secureStoreUsable) throw new Error("请在 CodeShell App 中打开此账号连接。");
+    if (!secureStoreUsable) throw new Error(phoneText("openInApp"));
     const key = hostStorageKey(target.origin, "accountRelay");
     const storage = {
       read: () => SecureStore.getItemAsync(key),

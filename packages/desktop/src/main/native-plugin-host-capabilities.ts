@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import {
   nativePluginHostCapabilityGranted,
   type NativePluginHostCapability,
 } from "@cjhyy/code-shell-core";
-import type { PluginAutomationInput } from "@cjhyy/code-shell-core/plugin";
+import type { NativePluginAutomationRequest } from "../host/automation/commands.js";
 import { parsePluginAutomationInput } from "@cjhyy/code-shell-core/internal";
 import { isFeatureEnabled } from "@cjhyy/code-shell-core/extension";
 import { readUserFeatureFlags } from "./capability-modules-env.js";
@@ -18,17 +19,55 @@ const methods = {
 } as const;
 const requestsPerWindow = 30;
 const windowMs = 10_000;
+const scheduleLimit = 512;
+const frameLifetimeMs = 4_000;
+
+// No live or withdrawn ID can be evicted at capacity. Only full-table
+// refusals enter these fixed Bloom filters. Four seconds of valid deadlines
+// can span at most five seconds on the clock. Partition by the original
+// deadline so even sustained overflow ages out, without sliding on replay.
+// Collisions may rate-limit another frame, never admit a rejected one.
+function scheduleOverflow() {
+  const slots = frameLifetimeMs / 1000 + 1;
+  const buckets: Array<{ bits: Uint32Array; until: number }> = [];
+  return (id: string, now: number, expires: number, full: boolean) => {
+    const slot = Math.floor(expires / 1000) % slots;
+    let bucket = buckets[slot];
+    if (!bucket || now >= bucket.until) {
+      if (!full) return false;
+      bucket = buckets[slot] = { bits: new Uint32Array(1024), until: expires };
+    }
+    if (full) bucket.until = Math.max(bucket.until, expires);
+    const hash = createHash("sha256").update(id).digest();
+    for (let i = 0; i < 16; i += 2) {
+      const index = hash.readUInt16LE(i);
+      const word = (index >>> 5) % bucket.bits.length;
+      const mask = 1 << (index % 32);
+      if (full) bucket.bits[word] = bucket.bits[word]! | mask;
+      else if (!(bucket.bits[word]! & mask)) return false;
+    }
+    return true;
+  };
+}
 
 interface DesktopEffects {
   showSystemNotification(input: { title: string; subtitle: string; body?: string }): boolean;
   openExternal(url: string): Promise<void>;
   showItemInFolder(path: string): void;
   automation?(
-    sessionId: string,
-    operation: { method: "list" } | { method: "create"; input: PluginAutomationInput },
+    request: NativePluginAutomationRequest,
     assertCurrent: () => void,
-    requestId: string,
+    signal: AbortSignal,
   ): Promise<unknown>;
+}
+
+// Main owns native effects, but only the connected Host owns the scheduler.
+let automation: DesktopEffects["automation"];
+export function bindNativePluginAutomations(run: NonNullable<DesktopEffects["automation"]>) {
+  automation = run;
+  return () => {
+    if (automation === run) automation = undefined;
+  };
 }
 
 const desktop = {
@@ -44,14 +83,7 @@ const desktop = {
       showSystemNotification,
       openExternal: (url) => shell.openExternal(url),
       showItemInFolder: (path) => shell.showItemInFolder(path),
-      automation: async (sessionId, operation, assertCurrent, id) =>
-        (await import("./native-plugin-automations.js")).runNativePluginAutomation(
-          sessionId,
-          operation,
-          assertCurrent,
-          undefined,
-          id,
-        ),
+      automation,
     };
   },
 };
@@ -62,8 +94,10 @@ function requestedEffect(
   method: unknown,
   rawInput: unknown,
   sessionId: unknown,
-  requestId: string,
-): ((effects: DesktopEffects, assertCurrent: () => void) => unknown) | undefined {
+  request: Pick<NativePluginAutomationRequest, "requestId" | "digest" | "expiresAtMs">,
+):
+  | ((effects: DesktopEffects, assertCurrent: () => void, signal?: AbortSignal) => unknown)
+  | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return;
   const input = rawInput as Record<string, unknown>;
   if (capability === "notifications" && method === "send") {
@@ -93,9 +127,13 @@ function requestedEffect(
             return job && { method: "create" as const, input: job };
           })();
     if (!operation) return;
-    return (effects, assertCurrent) => {
-      if (!effects.automation) throw new Error("NOT_SUPPORTED");
-      return effects.automation(sessionId, operation, assertCurrent, requestId);
+    return (effects, assertCurrent, signal) => {
+      if (!effects.automation || !signal) throw new Error("NOT_SUPPORTED");
+      return effects.automation(
+        { ...request, installKey, sessionId, operation },
+        assertCurrent,
+        signal,
+      );
     };
   }
   if (method === "openUrl") {
@@ -139,10 +177,19 @@ export function createNativePluginHostCapabilities(
   generation: () => number,
   deps: typeof desktop = desktop,
 ) {
+  // Keep withdrawn and failed IDs until their original frame expires. Successful retries
+  // still go through the durable creation key and fresh authorization.
+  const schedules = new Map<string, { controller: AbortController; expires: number }>();
+  const overflow = scheduleOverflow();
   const rates = new Map<string, { expires: number; used: number }>();
-  return (_line: string, parsed: ParsedWorkerLine): boolean => {
+  const route = (_line: string, parsed: ParsedWorkerLine): boolean => {
     const message = parsed.message as { id?: unknown; params?: Record<string, unknown> } | null;
     const id = message?.id;
+    if (id === undefined && message?.params?.action === "cancel") {
+      const requestId = message.params.requestId;
+      if (typeof requestId === "string") schedules.get(requestId)?.controller.abort();
+      return true;
+    }
     if (typeof id !== "string" || !/^native-plugin-capability-[a-f0-9-]{36}$/.test(id)) return true;
     const originGeneration = generation();
     const reply = (error?: string, result: unknown = true) => {
@@ -166,7 +213,7 @@ export function createNativePluginHostCapabilities(
       !/^[a-f0-9]{64}$/.test(digest) ||
       typeof expiresAtMs !== "number" ||
       !Number.isSafeInteger(expiresAtMs) ||
-      expiresAtMs - now > 4_000
+      expiresAtMs - now > frameLifetimeMs
     ) {
       reply("INVALID_ARGUMENT");
       return true;
@@ -195,16 +242,35 @@ export function createNativePluginHostCapabilities(
       reply("NOT_SUPPORTED");
       return true;
     }
-    const dispatch = requestedEffect(installKey, name, method, input, sessionId, id);
+    const dispatch = requestedEffect(installKey, name, method, input, sessionId, {
+      requestId: id,
+      digest,
+      expiresAtMs,
+    });
     if (!dispatch) {
       reply("INVALID_ARGUMENT");
       return true;
+    }
+    const controller = name === "automations" ? new AbortController() : undefined;
+    if (controller) {
+      for (const [key, entry] of schedules) if (entry.expires <= now) schedules.delete(key);
+      const existing = schedules.get(id);
+      if (existing) {
+        if (existing.controller.signal.aborted) reply("CANCELLED");
+        return true;
+      }
+      if (overflow(id, now, expiresAtMs, schedules.size >= scheduleLimit)) {
+        reply("RATE_LIMITED");
+        return true;
+      }
+      schedules.set(id, { controller, expires: expiresAtMs });
     }
     void deps
       .load()
       .then(async (effects) => {
         const assertCurrent = () => {
-          if (generation() !== originGeneration) throw new Error("CANCELLED");
+          if (generation() !== originGeneration || controller?.signal.aborted)
+            throw new Error("CANCELLED");
           if (!deps.authorize(installKey, digest, name)) throw new Error("PERMISSION_DENIED");
           if (Date.now() >= expiresAtMs) throw new Error("TIMEOUT");
         };
@@ -213,26 +279,48 @@ export function createNativePluginHostCapabilities(
         for (const [key, value] of rates) if (value.expires <= clock) rates.delete(key);
         const rate = rates.get(installKey) ?? { expires: clock + windowMs, used: 0 };
         if (rate.used >= requestsPerWindow) {
+          controller?.abort();
           reply("RATE_LIMITED");
           return;
         }
         ++rate.used;
         rates.set(installKey, rate);
-        const result = await dispatch(effects, assertCurrent);
+        const result = await dispatch(effects, assertCurrent, controller?.signal);
         if (name === "automations" && method === "list") assertCurrent();
         dlog("bridge", "plugin.host_action.accepted", { installKey, capability, method });
         reply(undefined, result ?? true);
       })
-      .catch((error: unknown) =>
+      .catch((error: unknown) => {
+        const withdrawn = controller?.signal.aborted;
+        // A broken connection has an unknown outcome. A replay of the old
+        // frame must never gain a fresh authorization after reconnection.
+        controller?.abort();
         reply(
           error instanceof Error &&
             /^(PATH_CHANGED|PERMISSION_DENIED|TIMEOUT|CANCELLED|SESSION_REQUIRED|NOT_SUPPORTED|RESULT_TOO_LARGE)$/.test(
               error.message,
             )
             ? error.message
-            : "OPERATION_FAILED",
-        ),
-      );
+            : withdrawn
+              ? "CANCELLED"
+              : "OPERATION_FAILED",
+        );
+      })
+      .finally(() => {
+        if (
+          controller &&
+          !controller.signal.aborted &&
+          schedules.get(id)?.controller === controller
+        )
+          schedules.delete(id);
+      });
     return true;
   };
+  return Object.assign(route, {
+    workerExited() {
+      // Generation only advances on the next start. Withdraw even if the
+      // worker exits after the authorization callback but before store commit.
+      for (const { controller } of schedules.values()) controller.abort();
+    },
+  });
 }

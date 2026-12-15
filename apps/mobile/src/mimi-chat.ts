@@ -66,6 +66,8 @@ export interface MimiChatWork {
 export interface MimiChatAddedEntry {
   id: string;
   who: MimiChatWho;
+  /** Keep the paging position of non-chat rows without rendering them as speech. */
+  hidden?: true;
   kind: MimiChatKind;
   text: string;
   at: number;
@@ -204,7 +206,7 @@ function readAddedEntry(value: unknown): MimiChatAddedEntry | undefined {
   const text = bodyText(value.text);
   const at = finiteNumber(value.at);
   if (!id || !who || text === undefined || at === undefined) return undefined;
-  // A kind this build does not know (a newer desktop) still shows its text.
+  // Retain unknown rows for paging and updates, but never infer that their text is speech.
   const kind =
     typeof value.kind === "string" ? (oneOf(value.kind, MIMI_CHAT_KINDS) ?? "text") : undefined;
   if (!kind) return undefined;
@@ -220,6 +222,9 @@ function readAddedEntry(value: unknown): MimiChatAddedEntry | undefined {
     id,
     who,
     kind,
+    ...((value.hidden === true || kind !== value.kind || value.agentId != null) && {
+      hidden: true as const,
+    }),
     text,
     at,
     ...(from && { from }),
@@ -292,6 +297,9 @@ export function readMimiChatPage(value: unknown): MimiChatPage | undefined {
   const petSessionId = shortString(value.petSessionId, ID_MAX);
   if (!petSessionId) return undefined;
   const entries = value.entries.flatMap((item) => readEntry(item) ?? []);
+  // A page of unrecognized rows is not confirmation that the chat was cleared.
+  // With no rows there is no beforeSeq for another page.
+  if ((value.entries.length || value.hasMore === true) && !entries.length) return undefined;
   return { petSessionId, entries, hasMore: value.hasMore === true };
 }
 
@@ -336,6 +344,8 @@ export interface MimiChatView {
   readonly held: ReadonlyMap<string, readonly HeldPatch[]>;
   /** The oldest seq a page has loaded; undefined before the first page. */
   readonly oldestSeq?: number;
+  /** Only pages prove coverage. A new notification can jump over an offline stretch. */
+  readonly newestPageSeq?: number;
   /** True when rows older than `oldestSeq` exist. */
   readonly hasMore: boolean;
 }
@@ -432,11 +442,14 @@ export function mergeMimiChatPage(
       ? { entries, held, hasMore: page.hasMore }
       : { ...base, entries, held };
   }
-  const extendsOlder = base.oldestSeq === undefined || pageOldest <= base.oldestSeq;
+  const missedPage =
+    page.hasMore && base.newestPageSeq !== undefined && pageOldest > base.newestPageSeq;
+  const extendsOlder = missedPage || base.oldestSeq === undefined || pageOldest <= base.oldestSeq;
   return {
     entries,
     held,
     oldestSeq: extendsOlder ? pageOldest : base.oldestSeq,
+    newestPageSeq: Math.max(base.newestPageSeq ?? 0, ...page.entries.map((entry) => entry.seq)),
     hasMore: extendsOlder ? page.hasMore : base.hasMore,
   };
 }
@@ -485,10 +498,34 @@ export interface MimiChatState {
 
 export const EMPTY_MIMI_CHAT_STATE: MimiChatState = Object.freeze({ view: EMPTY_MIMI_CHAT_VIEW });
 
-/** A page read from the desktop; another Mimi Session's page starts over. */
-export function receiveMimiChatPage(state: MimiChatState, page: MimiChatPage): MimiChatState {
+/** Only a latest read may replace the Session. An older read belongs to its
+ * original cursor, which a reconnect or a new Session can supersede. */
+export function receiveMimiChatPage(
+  state: MimiChatState,
+  page: MimiChatPage,
+  beforeSeq?: number,
+): MimiChatState {
+  if (beforeSeq !== undefined) {
+    if (state.petSessionId !== page.petSessionId || state.view.oldestSeq !== beforeSeq)
+      return state;
+    if (!page.entries.length && !page.hasMore)
+      return { ...state, view: { ...state.view, hasMore: false } };
+  }
   const view = state.petSessionId === page.petSessionId ? state.view : EMPTY_MIMI_CHAT_VIEW;
-  return { petSessionId: page.petSessionId, view: mergeMimiChatPage(view, page) };
+  const merged = mergeMimiChatPage(view, page);
+  // A repeat read of the same revisions need not rebuild or remeasure every row.
+  if (
+    view === state.view &&
+    state.petSessionId === page.petSessionId &&
+    view.hasMore === merged.hasMore &&
+    view.oldestSeq === merged.oldestSeq &&
+    view.newestPageSeq === merged.newestPageSeq &&
+    view.entries.size === merged.entries.size &&
+    view.held.size === merged.held.size &&
+    [...merged.entries].every(([id, entry]) => view.entries.get(id) === entry)
+  )
+    return state;
+  return { petSessionId: page.petSessionId, view: merged };
 }
 
 /**
@@ -498,4 +535,13 @@ export function receiveMimiChatPage(state: MimiChatState, page: MimiChatPage): M
 export function receiveMimiChatChange(state: MimiChatState, change: MimiChatChange): MimiChatState {
   const view = state.petSessionId === change.petSessionId ? state.view : EMPTY_MIMI_CHAT_VIEW;
   return { petSessionId: change.petSessionId, view: applyMimiChatLines(view, change.lines) };
+}
+
+/** An authoritative empty latest page clears the chat. An empty page of older
+ * history never does, and a push received during a read takes precedence. */
+export function receiveLatestMimiChat(state: MimiChatState, page: MimiChatPage, pushed: boolean) {
+  if (pushed && state.petSessionId !== page.petSessionId) return state;
+  if (!pushed && !page.entries.length && !page.hasMore)
+    return { petSessionId: page.petSessionId, view: EMPTY_MIMI_CHAT_VIEW };
+  return receiveMimiChatPage(state, page);
 }

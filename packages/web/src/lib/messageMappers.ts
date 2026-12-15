@@ -32,6 +32,9 @@ export function roomMsgToEvent(msg: unknown): unknown {
       type: "user_message",
       text: m.text,
       ...(Array.isArray(m.attachments) ? { attachments: m.attachments } : {}),
+      ...(Array.isArray(m.attachments) &&
+        m.attachments.some((a) => a?.attachmentId) &&
+        Number.isSafeInteger(m.seq) && { roomSeq: m.seq }),
     };
   }
   // RoomManager writes agent prose as type:"text" — each line is a COMPLETE

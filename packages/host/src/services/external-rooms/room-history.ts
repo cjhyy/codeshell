@@ -7,7 +7,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   readdirSync,
   renameSync,
@@ -50,6 +49,21 @@ function assertRegular(stat: Stats): Stats {
 function stamp(stat: Stats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 }
+/** Reads an open regular file, never allocating or reading past `maxBytes + 1`. */
+export function readBoundedUtf8Fd(fd: number, maxBytes: number): string {
+  const stat = fstatSync(fd);
+  if (!stat.isFile() || stat.size > maxBytes) throw new Error("file exceeds the size limit");
+  const buffer = Buffer.allocUnsafe(maxBytes + 1);
+  let total = 0;
+  while (total < buffer.byteLength) {
+    const count = readSync(fd, buffer, total, buffer.byteLength - total, total);
+    if (count === 0) break;
+    total += count;
+  }
+  if (total > maxBytes) throw new Error("file exceeds the size limit");
+  return buffer.subarray(0, total).toString("utf8");
+}
+
 function openRegular(path: string): number {
   const before = regular(path);
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -354,7 +368,7 @@ export function readRoomHistoryPage<T extends { seq: number }>(
     try {
       const before = fstatSync(metaFd);
       if (before.size > 512 * 1024) throw new Error("invalid history manifest");
-      manifest = JSON.parse(readFileSync(metaFd, "utf8"));
+      manifest = JSON.parse(readBoundedUtf8Fd(metaFd, 512 * 1024));
       if (stamp(before) !== stamp(fstatSync(metaFd)) || stamp(before) !== stamp(regular(path)))
         throw new Error("room history manifest changed while reading");
     } finally {
@@ -371,8 +385,11 @@ export function readRoomHistoryPage<T extends { seq: number }>(
     const file = join(directory, `${snapshotId}.jsonl`);
     const input = openRegular(source);
     let output: number | undefined;
+    // Failure cleanup may only remove entries this freeze created exclusively.
+    const created = { data: false, temporary: false, manifest: false };
     try {
       output = openSync(file, "wx", 0o600);
+      created.data = true;
       const before = fstatSync(input);
       if (before.size > MAX_BYTES)
         throw new Error("room history exceeds 256 MiB; archive it before continuing");
@@ -405,15 +422,18 @@ export function readRoomHistoryPage<T extends { seq: number }>(
         hashes,
       };
       const temporary = join(directory, `${snapshotId}.tmp`);
-      writeFileSync(temporary, JSON.stringify(manifest), { flag: "wx", mode: 0o600 });
-      const metaFd = openRegular(temporary);
+      const metaFd = openSync(temporary, "wx", 0o600);
+      created.temporary = true;
       try {
+        writeFileSync(metaFd, JSON.stringify(manifest));
         fsyncSync(metaFd);
       } finally {
         closeSync(metaFd);
       }
       assertDirectory();
       renameSync(temporary, join(directory, `${snapshotId}.json`));
+      created.temporary = false;
+      created.manifest = true;
       syncDirectory(directory);
       cursor = { snapshotId, offset: 0, afterSeq: 0 };
       // Old cursors fail explicitly when their retained copy expires. Never
@@ -435,9 +455,17 @@ export function readRoomHistoryPage<T extends { seq: number }>(
     } catch (error) {
       // Remove the publication marker before its data on an unpublished/failed
       // freeze. Retention failures are isolated after successful publication.
-      rmSync(join(directory, `${snapshotId}.json`), { force: true });
-      rmSync(join(directory, `${snapshotId}.tmp`), { force: true });
-      rmSync(file, { force: true });
+      // A cleanup failure must not replace the freeze failure being reported.
+      const remove = (owned: boolean, path: string) => {
+        try {
+          if (owned) rmSync(path, { force: true });
+        } catch {
+          /* an unpublished leftover is never served: it has no manifest */
+        }
+      };
+      remove(created.manifest, join(directory, `${snapshotId}.json`));
+      remove(created.temporary, join(directory, `${snapshotId}.tmp`));
+      remove(created.data, file);
       throw error;
     } finally {
       closeSync(input);

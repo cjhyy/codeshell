@@ -15,8 +15,8 @@ import { HostedExternalRuntimePorts } from "../../host/composition/external-runt
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
 import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
-import { listFocusNativeSessions } from "../../host/composition/focus-native-sessions.js";
-import { focusDigestRequest, type FocusLogReply } from "../../shared/focus-log.js";
+import { focusDigestOperation } from "../../host/composition/focus-native-sessions.js";
+import type { FocusLogReply } from "../../shared/focus-log.js";
 import { goalRecoveryOperations } from "../../host/composition/goal-recovery.js";
 import { hostedMimiRuleScheduler } from "../../host/composition/mimi-rule-scheduler.js";
 import type { MimiRuleReply } from "../../shared/mimi-rules.js";
@@ -74,6 +74,7 @@ import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
 import { workspaceReads } from "./workspace-reads.js";
 import { HostAutomationRuns } from "../../host/composition/automation-run.js";
 import { ExternalRuntimeDirectory } from "../../host/composition/external-runtime-directory.js";
+import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-execution.js";
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
 import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
@@ -242,8 +243,12 @@ void backfillUsageIndex(storage).catch((error) =>
   console.warn("[Desktop Host] usage index", error),
 );
 const roomReads = ccRoomReads(historyWorker);
-const runtimeDirectory = new ExternalRuntimeDirectory(codeShellHome(), process.env, undefined, () =>
-  parent.postMessage({ type: "external-runtime-catalog-changed" }),
+// ACP launches and version probes only run behind the Host's Seatbelt boundary.
+const runtimeDirectory = new ExternalRuntimeDirectory(
+  codeShellHome(),
+  process.env,
+  createSeatbeltAcpExecution(),
+  () => parent.postMessage({ type: "external-runtime-catalog-changed" }),
 );
 const runtimeCatalog = externalRuntimeCatalogOperations(runtimeDirectory);
 const mediaProtocol = hostedMediaProtocol();
@@ -447,7 +452,10 @@ const sessionReads = sessionV2Methods(
       session.assertCurrent();
       const db = await storage;
       session.assertCurrent();
-      return await db.request<boolean>("session-v2/recover", { sessionId, projectId: session.projectId })
+      return (await db.request<boolean>("session-v2/recover", {
+        sessionId,
+        projectId: session.projectId,
+      }))
         ? session.projectId
         : null;
     },
@@ -468,8 +476,8 @@ const sessionReads = sessionV2Methods(
     async list(input, access) {
       return (await storage).request("session-v2/list", [input, access]);
     },
-    async output(input, roots) {
-      return (await storage).request("session-v2/output", [input, roots]);
+    async output(input, roots, mobile) {
+      return (await storage).request("session-v2/output", [input, roots, undefined, mobile]);
     },
     async attachment(input, roots) {
       return (await storage).request("session-v2/attachment", [input, roots]);
@@ -624,12 +632,7 @@ const business = new HostBusinessCalls({
     if (!result) throw Error("Focus storage unavailable");
     return result;
   },
-  "focus/digests": async (input, grant) => {
-    const request = focusDigestRequest(input);
-    const native = await listFocusNativeSessions((options) => catalog.list(options), request);
-    grant.assertCurrent();
-    return historyWorker.focusDigests({ request, native });
-  },
+  "focus/digests": focusDigestOperation((options) => catalog.list(options), historyWorker),
   ...sessionFileOperations(
     storage,
     (id) => index.changed(id),

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ChannelMessage } from "./channel.js";
+import { publishOwnerFile, readHandleTextWithin } from "./owner-file.js";
 
 export interface DeliveryQueueConfig {
   path?: string;
@@ -751,15 +752,8 @@ export class DeliveryQueue {
     const parent = dirname(path);
     await ensureRealDirectory(parent);
     await assertSafeRegularTarget(path);
-    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, serialized, { encoding: "utf-8", mode: 0o600, flag: "wx" });
-      await rename(temporary, path);
-      await chmod(path, 0o600).catch(() => undefined);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await publishOwnerFile(path, serialized);
+    await chmod(path, 0o600).catch(() => undefined);
     for (const [id, cleanup] of this.persistRetryCleanups) {
       // The rename already committed. Cleanup failure must never roll back an
       // accepted enqueue; the startup sweep also handles interrupted cleanup.
@@ -966,7 +960,10 @@ async function readBoundedRegularFile(
     if (!opened.isFile() || opened.size > maxBytes) {
       throw new Error(`${label} is not a bounded regular file`);
     }
-    return await handle.readFile("utf8");
+    // Accept growth up to the limit but never read the file to EOF.
+    const text = await readHandleTextWithin(handle, opened.size, maxBytes);
+    if (text === undefined) throw new Error(`${label} is not a bounded regular file`);
+    return text;
   } finally {
     await handle.close();
   }

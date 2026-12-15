@@ -1,3 +1,4 @@
+import { samePetTarget } from "./execution-target.js";
 import { immediateReceipt } from "./immediate-delegation.js";
 import type {
   ToolContext,
@@ -6,7 +7,7 @@ import type {
 } from "@cjhyy/code-shell-core/extension";
 import {
   DELEGATE_WORK_TOOL_NAME,
-  isPetWorkExecutionBackend,
+  isPetExecutionTarget,
   isPetEstimateMinutes,
   normalizePetWorkDelegation,
   type PetSessionContinuationEvidence,
@@ -20,9 +21,6 @@ import { recordDelegationFailure } from "./pending-delegations.js";
 import type { PetRunScopedServices } from "./profile.js";
 import { hasOnlyDeclaredToolArguments } from "./tool-arguments.js";
 
-// Keep the wire/domain type forward-compatible with persisted "codex"
-// decisions, but advertise only backends the current host actually launches.
-const SUPPORTED_DELEGATE_WORK_BACKENDS = ["codeshell"] as const;
 const DELEGATE_WORK_ARGUMENTS = [
   "workspace_id",
   "operation",
@@ -31,111 +29,125 @@ const DELEGATE_WORK_ARGUMENTS = [
   "objective",
   "estimated_minutes",
   "executor",
+  "profile",
   "session_id",
   "session_continuation",
   "reply",
 ];
 
-export const delegateWorkToolDef: ToolDefinition = {
-  name: DELEGATE_WORK_TOOL_NAME,
-  description:
-    "Delegate one execution objective to exactly one host-provided Workspace. " +
-    "Use only as Mimi after deciding that the user's request requires execution. " +
-    "Before calling, decide whether this is the same concrete work thread as one reusable Session. " +
-    "Reuse requires session_id and session_continuation identifying that prior work and explaining why this objective continues it. " +
-    "An explicit session_id without grounded continuation evidence is rejected; it never creates a replacement Session. " +
-    "Titles may describe old work: inspect recent request/result data and use Sessions search/describe before dismissing a possible continuation. " +
-    "A shared Workspace, URL, filename, entity, or broad topic alone does not prove continuity. " +
-    "If the user asked for a new Session, omit session_id regardless of how continuous the work looks. " +
-    "The available Workspaces are the entries of the workspaces list in your context; copy workspace_id exactly from one of them. " +
-    "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session. " +
-    "A launch receipt or the current runtime context delegatedWorkControls supplies a work selector and allowedActions. Use these for changes to that exact work. " +
-    "Some turns record new work for launch after the turn. If no current selector permits a change, explain the limitation and leave the original request alone. " +
-    "Independent work goes in separate calls (one Work Session each); one piece of work with several steps is one call. " +
-    "A reply describes only the actions the Host has confirmed.",
-  inputSchema: {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      operation: {
-        type: "string",
-        enum: ["inspect", "append", "correct", "cancel"],
-        description:
-          "To act on prior work, choose an allowed action from its current receipt or delegatedWorkControls entry. For a new launch omit operation and work_selector.",
-      },
-      operation_ticket: {
-        type: "string",
-        description:
-          "When the current manager context lists delegationTickets, copy an unused ticket for a new action. Retry the same action with its original ticket. Other manager turns omit it.",
-      },
-      work_selector: {
-        type: "string",
-        description:
-          "The exact selector issued for this manager turn. Copy its workspace_id. For append or correct give the new input in objective. For cancel or inspect state the reason in objective.",
-      },
-      workspace_id: {
-        type: "string",
-        description: "Exact opaque id of one entry of the workspaces list in your context.",
-      },
-      objective: {
-        type: "string",
-        description:
-          "For inspect or cancel, give the reason for acting on the selected work. For a launch, give a faithful, self-contained objective for the Work Session. Preserve the user's inputs, permissions, and explicit constraints; do not invent new restrictions. For read-only web research, do not forbid saved authenticated access unless the user explicitly did so: prohibit new registration or asking the user to log in again while allowing a matching saved login through normal credential gates.",
-      },
-      estimated_minutes: {
-        type: "integer",
-        minimum: 1,
-        maximum: 43200,
-        description:
-          "Optional expected duration in minutes supplied in the request or work plan. Omit when unknown. Mimi can remind the owner after twice this duration.",
-      },
-      executor: {
-        type: "string",
-        enum: [...SUPPORTED_DELEGATE_WORK_BACKENDS],
-        description:
-          "Execution backend. Omit or use 'codeshell' for a normal Work Session. External Codex execution is not supported by this host and must never be substituted silently.",
-      },
-      session_id: {
-        type: "string",
-        description:
-          "Optional exact id of one entry of the reusableSessions list in your context, in the same Workspace as workspace_id. Pass it only after deciding this objective clearly continues that Session; omit it for new or uncertain work, whenever the user asked to start a new Session, and when no reusable Session is listed. The host never infers an omitted id.",
-      },
-      session_continuation: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          prior_thread: {
-            type: "string",
-            maxLength: 4_096,
-            description:
-              "Quote the selected candidate's entire displayed name identifying its prior work thread. Do not invent a summary or quote only a shared topic.",
-          },
-          reason: {
-            type: "string",
-            maxLength: 2_000,
-            description:
-              "Explain why the current objective continues, corrects, or retries that specific prior work, including which existing context, state, or artifact is needed. A shared Workspace or topic is insufficient.",
-          },
+/** Hosts without a target directory keep the original frozen CodeShell-only schema. */
+export function delegateWorkDefinition(withDirectory: boolean): ToolDefinition {
+  return {
+    name: DELEGATE_WORK_TOOL_NAME,
+    description:
+      "Delegate one execution objective to exactly one host-provided Workspace. " +
+      "Use only as Mimi after deciding that the user's request requires execution. " +
+      "Before calling, decide whether this is the same concrete work thread as one reusable Session. " +
+      "Reuse requires session_id and session_continuation identifying that prior work and explaining why this objective continues it. " +
+      "An explicit session_id without grounded continuation evidence is rejected; it never creates a replacement Session. " +
+      "Titles may describe old work: inspect recent request/result data and use Sessions search/describe before dismissing a possible continuation. " +
+      "A shared Workspace, URL, filename, entity, or broad topic alone does not prove continuity. " +
+      "If the user asked for a new Session, omit session_id regardless of how continuous the work looks. " +
+      "The available Workspaces are the entries of the workspaces list in your context; copy workspace_id exactly from one of them. " +
+      "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session. " +
+      "A launch receipt or the current runtime context delegatedWorkControls supplies a work selector and allowedActions. Use these for changes to that exact work. " +
+      "Some turns record new work for launch after the turn. If no current selector permits a change, explain the limitation and leave the original request alone. " +
+      "Independent work goes in separate calls (one Work Session each); one piece of work with several steps is one call. " +
+      "A reply describes only the actions the Host has confirmed.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        operation: {
+          type: "string",
+          enum: ["inspect", "append", "correct", "cancel"],
+          description:
+            "To act on prior work, choose an allowed action from its current receipt or delegatedWorkControls entry. For a new launch omit operation and work_selector.",
         },
-        required: ["prior_thread", "reason"],
-        description:
-          "Mimi's explicit evidence for reusing session_id. For new or uncertain work omit session_id and session_continuation together. Reusing session_id without grounded evidence is rejected; the host never silently creates a replacement Session.",
+        operation_ticket: {
+          type: "string",
+          description:
+            "When the current manager context lists delegationTickets, copy an unused ticket for a new action. Retry the same action with its original ticket. Other manager turns omit it.",
+        },
+        work_selector: {
+          type: "string",
+          description:
+            "The exact selector issued for this manager turn. Copy its workspace_id. For append or correct give the new input in objective. For cancel or inspect state the reason in objective.",
+        },
+        workspace_id: {
+          type: "string",
+          description: "Exact opaque id of one entry of the workspaces list in your context.",
+        },
+        objective: {
+          type: "string",
+          description:
+            "For inspect or cancel, give the reason for acting on the selected work. For a launch, give a faithful, self-contained objective for the Work Session. Preserve the user's inputs, permissions, and explicit constraints; do not invent new restrictions. For read-only web research, do not forbid saved authenticated access unless the user explicitly did so: prohibit new registration or asking the user to log in again while allowing a matching saved login through normal credential gates.",
+        },
+        estimated_minutes: {
+          type: "integer",
+          minimum: 1,
+          maximum: 43200,
+          description:
+            "Optional expected duration in minutes supplied in the request or work plan. Omit when unknown. Mimi can remind the owner after twice this duration.",
+        },
+        executor: {
+          type: "string",
+          ...(withDirectory ? { pattern: "^[a-z][a-z0-9-]{0,62}$" } : { enum: ["codeshell"] }),
+          description: withDirectory
+            ? "Omit or use 'codeshell' for normal routing. For an explicit runtime, copy its exact available id from this Workspace's executionTargets, e.g. claude-code. Never combine with profile or change a reused Session."
+            : "Execution backend. Omit or use 'codeshell' for a normal Work Session. External Codex execution is not supported by this host and must never be substituted silently.",
+        },
+        ...(withDirectory && {
+          profile: {
+            type: "string",
+            pattern: "^[a-z0-9][a-z0-9_-]{0,63}$",
+            description:
+              "Exact saved digital human name from this Workspace's available executionTargets. Omit executor. If unavailable, explain the problem without substituting.",
+          },
+        }),
+        session_id: {
+          type: "string",
+          description:
+            "Optional exact id of one entry of the reusableSessions list in your context, in the same Workspace as workspace_id. Pass it only after deciding this objective clearly continues that Session; omit it for new or uncertain work, whenever the user asked to start a new Session, and when no reusable Session is listed. The host never infers an omitted id.",
+        },
+        session_continuation: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            prior_thread: {
+              type: "string",
+              maxLength: 4_096,
+              description:
+                "Quote the selected candidate's entire displayed name identifying its prior work thread. Do not invent a summary or quote only a shared topic.",
+            },
+            reason: {
+              type: "string",
+              maxLength: 2_000,
+              description:
+                "Explain why the current objective continues, corrects, or retries that specific prior work, including which existing context, state, or artifact is needed. A shared Workspace or topic is insufficient.",
+            },
+          },
+          required: ["prior_thread", "reason"],
+          description:
+            "Mimi's explicit evidence for reusing session_id. For new or uncertain work omit session_id and session_continuation together. Reusing session_id without grounded evidence is rejected; the host never silently creates a replacement Session.",
+        },
+        reply: {
+          type: "string",
+          minLength: 1,
+          maxLength: 2_000,
+          description:
+            "IM Gateway turns only. The short user-facing acknowledgement for this delegation, in your own voice, e.g. that the work is handed off and you will report back. " +
+            "You write it before the host answers, so it must match this call's own arguments: say an existing Session continues only when you pass session_id, otherwise say new work was handed off. " +
+            "It must not claim the work has started or finished. When accepted it replaces any earlier draft and becomes this turn's Gateway reply; the turn ends after this response, so do not call GatewayReply afterwards. " +
+            "When one response makes several DelegateWork calls, put reply only on the last call and cover all accepted work in it. " +
+            "Omit it when the reply needs a button or attachments, or on desktop turns (where it is ignored).",
+        },
       },
-      reply: {
-        type: "string",
-        minLength: 1,
-        maxLength: 2_000,
-        description:
-          "IM Gateway turns only. The short user-facing acknowledgement for this delegation, in your own voice, e.g. that the work is handed off and you will report back. " +
-          "You write it before the host answers, so it must match this call's own arguments: say an existing Session continues only when you pass session_id, otherwise say new work was handed off. " +
-          "It must not claim the work has started or finished. When accepted it replaces any earlier draft and becomes this turn's Gateway reply; the turn ends after this response, so do not call GatewayReply afterwards. " +
-          "When one response makes several DelegateWork calls, put reply only on the last call and cover all accepted work in it. " +
-          "Omit it when the reply needs a button or attachments, or on desktop turns (where it is ignored).",
-      },
+      required: ["workspace_id", "objective"],
     },
-    required: ["workspace_id", "objective"],
-  },
-};
+  };
+}
+export const delegateWorkToolDef = delegateWorkDefinition(false);
 
 export function delegateWorkAvailability(ctx: ToolVisibilityContext): boolean {
   return ctx.behaviorProfile === "pet";
@@ -347,18 +359,22 @@ async function runDelegateWork(
   if (!objective) return fail("Error: objective is required.");
   if (objective.length > 8_000)
     return fail("Error: objective is too long (maximum 8000 characters).");
-  if (executor === "codex") {
+  if (args.profile !== undefined && args.executor !== undefined)
+    return fail("Error: select only one of executor or profile.");
+  const executionTarget =
+    args.profile !== undefined
+      ? { kind: "profile", name: args.profile }
+      : executor !== "codeshell"
+        ? { kind: "runtime", id: executor }
+        : undefined;
+  if (executionTarget && !isPetExecutionTarget(executionTarget))
     return fail(
-      "Error: the external Codex execution backend is not supported yet; do not substitute a CodeShell Work Session.",
+      args.profile === undefined &&
+        typeof executor === "string" &&
+        /^[a-z][a-z0-9-]{0,62}$/.test(executor)
+        ? `Error: unknown executor "${executor}". Use the canonical id.`
+        : "Error: invalid execution target.",
     );
-  }
-  if (!isPetWorkExecutionBackend(executor)) {
-    return fail(
-      `Error: unknown executor ${JSON.stringify(executor)}. Use ${SUPPORTED_DELEGATE_WORK_BACKENDS.map(
-        (backend) => JSON.stringify(backend),
-      ).join(" or ")}.`,
-    );
-  }
 
   const workspace = workspaces.find((candidate) => candidate?.id === workspaceId);
   if (!workspace) {
@@ -370,6 +386,8 @@ async function runDelegateWork(
       }.`,
     );
   }
+  if (executionTarget && !workspace.executionTargets)
+    return fail("Error: explicit execution targets are not supported yet in this Workspace.");
   const reusableSession = reusableSessionId
     ? reusableSessions.find((candidate) => candidate?.id === reusableSessionId)
     : undefined;
@@ -414,11 +432,12 @@ async function runDelegateWork(
       workspaceId,
       objective,
       ...(estimatedMinutes !== undefined ? { estimatedMinutes } : {}),
-      ...(executor === "codex" ? { executionBackend: "codex" as const } : {}),
+      ...(executionTarget && { executionTarget }),
       ...(reusableSession ? { reusableSessionId: reusableSession.id } : {}),
       ...(evidence !== undefined ? { continuationEvidence } : {}),
     },
     reusableSessions,
+    workspaces,
   );
   if (!normalized.ok) return fail(`Error: ${normalized.error}`);
   if (services.immediateDelegationToken) {
@@ -435,7 +454,10 @@ async function runDelegateWork(
         delegation: normalized.delegation,
       });
       const receipt = immediateReceipt(answer);
-      if (!receipt) {
+      if (
+        !receipt ||
+        !samePetTarget(receipt.executionTarget, normalized.delegation.executionTarget)
+      ) {
         const detail =
           answer &&
           typeof answer === "object" &&
@@ -451,6 +473,7 @@ async function runDelegateWork(
         text: JSON.stringify({
           status: "accepted",
           launchStatus: receipt.status,
+          ...(executionTarget && { executionTarget }),
           workspace: { id: workspaceId, name: workspace.name },
           session: normalized.sessionDecision,
           work: receipt,
@@ -479,6 +502,7 @@ async function runDelegateWork(
     text: JSON.stringify({
       status: "accepted",
       launchStatus: "pending",
+      ...(executionTarget && { executionTarget }),
       ...replied.fields,
       workspace: { id: workspace.id, name: workspace.name },
       objective,

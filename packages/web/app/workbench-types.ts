@@ -130,6 +130,8 @@ export interface WorkbenchController {
   /** An action that ends the read-only state (e.g. taking over a CLI session). */
   readOnlyAction?: React.ReactNode;
   attachmentAccept?: string;
+  /** A host without the workspace API (cloud chat) may still accept composer attachments. */
+  composerAttachments?: boolean;
   cameraAttachments?: boolean;
   unreadSessionIds?: ReadonlySet<string>;
   showTurnCounts?: boolean;

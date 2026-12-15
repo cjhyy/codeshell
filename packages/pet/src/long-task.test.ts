@@ -512,3 +512,26 @@ describe("Pet long-task state machine", () => {
     expect(parsePetLongTask(raw)?.verificationMode).toBe("goal");
   });
 });
+
+test("verified execution identity survives cold reads and malformed choices never become defaults", () => {
+  const target = { kind: "runtime", id: "claude-code" } as const;
+  const executionBinding = {
+    runtimeId: "claude-code",
+    modelKey: "claude-code/sonnet",
+    choice: "none",
+    basis: "a".repeat(64),
+  };
+  const input = { ...created(), executionTarget: target, executionBinding, at: 1 };
+  const task = createPetLongTask(input);
+  expect(parsePetLongTask(JSON.parse(JSON.stringify(task)))).toMatchObject({
+    executionTarget: target,
+    executionBinding,
+  });
+  expect(
+    parsePetLongTask({ ...task, executionTarget: { ...target, command: "injected" } }),
+  ).toBeNull();
+  expect(parsePetLongTask({ ...task, executionBackend: "codex" })).toBeNull();
+  expect(parsePetLongTask({ ...created(), executionBackend: "codex" })).toMatchObject({
+    executionBackend: "codex",
+  });
+});

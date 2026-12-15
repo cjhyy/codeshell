@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import {
   isPetHostActionRequest,
   isPetWorkExecutionBackend,
+  isPetExecutionTarget,
+  samePetTarget,
   MAX_MIMI_LEDGER_CONTEXT_LENGTH,
   MIMI_LEDGER_LISTS,
   type PetContextOriginRef,
@@ -11,9 +13,17 @@ import {
 } from "@cjhyy/code-shell-pet";
 import { MAX_RUNTIME_CONTEXT_LENGTH, serializePetWorldJson } from "@cjhyy/code-shell-pet/protocol";
 import { sessionSelectorId } from "@cjhyy/code-shell-pet/disclosure";
-import { petDelegationSessionId, petDelegationTaskId } from "./pet-work-delegation-host.js";
+import {
+  originalSubmission,
+  petDelegationSessionId,
+  petDelegationTaskId,
+} from "./pet-work-delegation-host.js";
 import type { PetContextEventKind } from "./pet-context-links.js";
-import type { PetAutoDelegation, PetDispatchOptions, PetHostActionExecution } from "./pet-dispatch-service.js";
+import type {
+  PetAutoDelegation,
+  PetDispatchOptions,
+  PetHostActionExecution,
+} from "./pet-dispatch-service.js";
 
 /**
  * Pure helpers shared by the dispatch service and the manager turns moved
@@ -171,15 +181,31 @@ export function isPetRunReplay(result: unknown): boolean {
 /** Resolve a historical launch by the same ids used when it was originally admitted. */
 export async function readPetDelegationLaunch(
   longTasks: PetDispatchOptions["longTasks"],
-  request: Pick<PetAutoDelegation, "clientMessageId" | "requestClientMessageId" | "targetSessionId"> &
-    ({ workspaceId: string } | { workspacePath: string | null }),
-): Promise<{ taskId: string; sessionId: string; cwd: string; reusedSession: boolean }> {
+  request: Pick<
+    PetAutoDelegation,
+    | "clientMessageId"
+    | "requestClientMessageId"
+    | "targetSessionId"
+    | "executionTarget"
+    | "executionBackend"
+  > & { selector?: string } & ({ workspaceId: string } | { workspacePath: string | null }),
+): Promise<
+  { taskId: string; sessionId: string; cwd: string; reusedSession: boolean } & ReturnType<
+    typeof originalSubmission
+  >
+> {
   const id = petDelegationTaskId(request.clientMessageId);
   const task = await longTasks?.get?.(id);
   if (
     task?.id === id &&
     task.originClientMessageId === request.clientMessageId &&
     task.requestClientMessageId === request.requestClientMessageId &&
+    samePetTarget(task.executionTarget, request.executionTarget) &&
+    task.executionBackend === request.executionBackend &&
+    task.executionBackend !== "codex" &&
+    (!task.executionTarget || !!task.executionBinding) &&
+    (!request.selector || request.selector === reusableSessionId(task.sessionId)) &&
+    !task.submissionPending &&
     (!request.targetSessionId || task.sessionId === request.targetSessionId) &&
     ("workspaceId" in request
       ? request.workspaceId === (task.workspacePath ? workspaceIdForPath(task.workspacePath) : NO_WORKSPACE_ID)
@@ -190,6 +216,7 @@ export async function readPetDelegationLaunch(
         taskId: task.id,
         sessionId: task.sessionId,
         cwd: task.workspacePath ?? "",
+        ...originalSubmission(task),
         reusedSession: task.sessionId !== petDelegationSessionId(task.originClientMessageId),
       };
     }
@@ -219,6 +246,25 @@ export function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null
     return null;
   }
   if (
+    Object.keys(record).some(
+      (key) =>
+        ![
+          "workspaceId",
+          "objective",
+          "estimatedMinutes",
+          "executionTarget",
+          "executionBackend",
+          "reusableSessionId",
+          "continuationEvidence",
+        ].includes(key),
+    ) ||
+    (record.executionTarget !== undefined &&
+      (!isPetExecutionTarget(record.executionTarget) ||
+        record.executionBackend !== undefined ||
+        record.workspaceId !== record.workspaceId.trim()))
+  )
+    return null;
+  if (
     record.executionBackend !== undefined &&
     !isPetWorkExecutionBackend(record.executionBackend)
   ) {
@@ -230,6 +276,7 @@ export function parsePetWorkDelegation(value: unknown): PetWorkDelegation | null
     ...(typeof record.estimatedMinutes === "number"
       ? { estimatedMinutes: record.estimatedMinutes }
       : {}),
+    ...(record.executionTarget && { executionTarget: record.executionTarget }),
     ...(record.executionBackend === "codex" ? { executionBackend: "codex" as const } : {}),
     ...(typeof record.reusableSessionId === "string"
       ? { reusableSessionId: record.reusableSessionId.trim() }
@@ -258,14 +305,20 @@ export function readPetWorkDelegations(result: unknown): PetWorkDelegation[] {
     petExtension && typeof petExtension === "object" && !Array.isArray(petExtension)
       ? (petExtension as { workDelegation?: unknown; workDelegations?: unknown })
       : undefined;
+  const parse = (raw: unknown) => {
+    const entry = parsePetWorkDelegation(raw);
+    if (!entry && raw && typeof raw === "object" && "executionTarget" in raw)
+      throw Error("Invalid Mimi execution target. No work was delegated.");
+    return entry;
+  };
   if (Array.isArray(petResults?.workDelegations)) {
     if (petResults.workDelegations.length > 8) return [];
-    const parsed = petResults.workDelegations.map(parsePetWorkDelegation);
+    const parsed = petResults.workDelegations.map(parse);
     return parsed.every((entry): entry is PetWorkDelegation => entry !== null) ? parsed : [];
   }
   const delegation =
     petResults?.workDelegation ?? (result as { petWorkDelegation?: unknown }).petWorkDelegation;
-  const parsed = parsePetWorkDelegation(delegation);
+  const parsed = parse(delegation);
   return parsed ? [parsed] : [];
 }
 

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
-import type { MobileAttachment, MobileAttachmentSummary } from "./types.js";
+import type { MobileAttachment, MobileAttachmentSummary, MobileClientEvent } from "./types.js";
 import {
   MAX_MOBILE_ATTACHMENTS,
   MAX_MOBILE_ATTACHMENT_TOTAL_BYTES,
@@ -20,6 +20,18 @@ export const MAX_MOBILE_UPLOAD_TICKETS_PER_DEVICE = 16;
 /** Upper bound for an image waiting behind a long turn in the Host FIFO. */
 export const MOBILE_UPLOAD_QUEUE_RETENTION_MS = 12 * 60 * 60 * 1000;
 export const MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS = 3;
+
+type RoomInput = Extract<MobileClientEvent, { type: "attachment.upload.begin" }>["roomInput"];
+
+function matchesRoom(record: UploadRecord, input: RoomInput) {
+  const owner = record.roomInput;
+  return (
+    !owner ||
+    (owner.roomId === input?.roomId &&
+      owner.inputId === input.inputId &&
+      owner.sessionId === input.sessionId)
+  );
+}
 
 type UploadStatus = "pending" | "uploading" | "ready" | "claimed";
 
@@ -50,6 +62,7 @@ interface UploadRecord extends MobileAttachmentSummary {
   claimId?: string;
   claimAttempts: number;
   owner?: MobileWorkUploadOwner;
+  roomInput?: RoomInput;
 }
 
 export interface MobileUploadServiceOptions {
@@ -121,6 +134,7 @@ export class MobileUploadService {
   begin(
     deviceId: string,
     metadata: MobileAttachmentSummary,
+    roomInput?: RoomInput,
   ): {
     clientId: string;
     uploadId: string;
@@ -132,7 +146,7 @@ export class MobileUploadService {
     void this.cleanupExpired().catch(() => undefined);
     const normalized = this.validateMetadata(deviceId, metadata);
     this.assertCapacity(deviceId, 1);
-    return this.issue(deviceId, normalized);
+    return this.issue(deviceId, normalized, undefined, roomInput);
   }
 
   /** Issue the whole batch synchronously, after the caller has authorized the work selection. */
@@ -183,12 +197,14 @@ export class MobileUploadService {
     deviceId: string,
     metadata: MobileAttachmentSummary,
     owner?: MobileWorkUploadOwner,
+    roomInput?: RoomInput,
   ) {
     const uploadId = randomBytes(24).toString("base64url");
     const expiresAt = this.now() + this.uploadTtlMs;
     this.uploads.set(uploadId, {
       ...metadata,
       owner,
+      roomInput: roomInput && { ...roomInput },
       uploadId,
       deviceId,
       expiresAt,
@@ -372,7 +388,12 @@ export class MobileUploadService {
   }
 
   /** Atomically move a ready upload into a request-owned lease. */
-  claim(deviceId: string, uploadId: string, owner?: MobileWorkUploadOwner): ClaimedMobileUpload {
+  claim(
+    deviceId: string,
+    uploadId: string,
+    owner?: MobileWorkUploadOwner,
+    roomInput?: RoomInput,
+  ): ClaimedMobileUpload {
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     const record = this.uploads.get(uploadId);
     if (!record || record.expiresAt <= this.now()) {
@@ -382,6 +403,7 @@ export class MobileUploadService {
     if (record.deviceId !== deviceId) throw new Error("upload belongs to another device");
     if (record.owner && (!owner || !sameInput(record.owner, owner)))
       throw new Error("upload belongs to another work input");
+    if (!matchesRoom(record, roomInput)) throw new Error("upload belongs to another room input");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
     if (record.claimAttempts >= MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS) {
       void this.expire(uploadId, record);
@@ -407,11 +429,17 @@ export class MobileUploadService {
    * Keep a ready upload alive for a Host-queued turn that has not run yet. The
    * extension is bounded; the per-device ticket cap still limits retained files.
    */
-  retain(deviceId: string, uploadId: string, durationMs = MOBILE_UPLOAD_QUEUE_RETENTION_MS): void {
+  retain(
+    deviceId: string,
+    uploadId: string,
+    durationMs = MOBILE_UPLOAD_QUEUE_RETENTION_MS,
+    roomInput?: RoomInput,
+  ): void {
     if (this.revokedDevices.has(deviceId)) throw new Error("upload device was revoked");
     const record = this.uploads.get(uploadId);
     if (!record || record.expiresAt <= this.now() || record.deviceId !== deviceId)
       throw new Error("upload is not ready or no longer exists");
+    if (!matchesRoom(record, roomInput)) throw new Error("upload belongs to another room input");
     if (record.status !== "ready") throw new Error("upload is already claimed or not ready");
     if (record.owner) throw new Error("upload belongs to a work input");
     const until = this.now() + Math.min(durationMs, MOBILE_UPLOAD_QUEUE_RETENTION_MS);
@@ -419,9 +447,15 @@ export class MobileUploadService {
   }
 
   /** Drop an unclaimed upload of a cancelled queued turn immediately. */
-  async discard(deviceId: string, uploadId: string): Promise<void> {
+  async discard(deviceId: string, uploadId: string, roomInput?: RoomInput): Promise<void> {
     const record = this.uploads.get(uploadId);
-    if (!record || record.deviceId !== deviceId || record.owner || record.status === "claimed")
+    if (
+      !record ||
+      record.deviceId !== deviceId ||
+      record.owner ||
+      !matchesRoom(record, roomInput) ||
+      record.status === "claimed"
+    )
       return;
     await this.expire(uploadId, record);
   }

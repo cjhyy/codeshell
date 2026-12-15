@@ -234,6 +234,7 @@ export async function waitBackgroundTool(
       return {
         work_ref: ref,
         status: receipt.status,
+        ...(receipt.shellDelivery ? { shell_delivery: receipt.shellDelivery } : {}),
         ...(receipt.exitCode !== undefined ? { exit_code: receipt.exitCode } : {}),
         ...(receipt.signal ? { signal: receipt.signal } : {}),
       };

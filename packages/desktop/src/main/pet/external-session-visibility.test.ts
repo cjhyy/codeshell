@@ -4,6 +4,7 @@ import {
   resolveExternalDiscoveryScopes,
   resolveExternalSessionVisibility,
   sendExternalSessionProjects,
+  watchExternalSessionProjects,
   touchesExternalSessionVisibility,
 } from "./external-session-visibility";
 
@@ -108,6 +109,43 @@ describe("resolveExternalDiscoveryScopes", () => {
 });
 
 describe("sending the project list to the external-session readers", () => {
+  test("local and hosted project changes report every root, including removals", async () => {
+    const hosted = new Set<() => Promise<void>>();
+    let local: (() => void) | undefined;
+    const reports: string[][] = [];
+    let roots = [{ path: "/primary" }, { path: "/secondary" }];
+    const changed = () =>
+      sendExternalSessionProjects(
+        async () => (roots.length ? [{ path: "/primary", roots }] : []),
+        async (paths) => {
+          reports.push(paths);
+        },
+      );
+    const stop = watchExternalSessionProjects(
+      (listener) => {
+        local = listener;
+        return () => {
+          local = undefined;
+        };
+      },
+      hosted,
+      changed,
+      () => {
+        throw Error("unexpected failure");
+      },
+    );
+    for (const report of hosted) await report();
+    roots = roots.slice(0, 1);
+    local!();
+    await Promise.resolve();
+    roots = [];
+    for (const report of hosted) await report();
+    expect(reports).toEqual([["/primary", "/secondary"], ["/primary"], []]);
+    stop();
+    expect(local).toBeUndefined();
+    expect(hosted.size).toBe(0);
+  });
+
   test("a list that could not be read is never sent as an empty one", async () => {
     const sent: string[][] = [];
     const send = async (projectCwds: string[]) => {
@@ -118,8 +156,12 @@ describe("sending the project list to the external-session readers", () => {
     }, send);
     expect(sent).toEqual([]);
     await sendExternalSessionProjects(async () => [{ path: "/work/a" }, { path: "/work/b" }], send);
+    await sendExternalSessionProjects(
+      async () => [{ path: "/work/a", roots: [{ path: "/work/a" }, { path: "/work/c" }] }],
+      send,
+    );
     await sendExternalSessionProjects(async () => [], send);
-    expect(sent).toEqual([["/work/a", "/work/b"], []]);
+    expect(sent).toEqual([["/work/a", "/work/b"], ["/work/a", "/work/c"], []]);
   });
 });
 

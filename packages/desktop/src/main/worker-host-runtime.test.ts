@@ -70,6 +70,72 @@ function approval(toolName: string, args: Record<string, unknown> = {}) {
 }
 
 describe("Desktop worker Host adapter", () => {
+  test.each(["withdrawal", "worker exit", "host disconnect"])(
+    "%s stops an outstanding plugin schedule and replay cannot dispatch it again",
+    async (reason) => {
+      const replies: unknown[] = [];
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let calls = 0;
+      let writes = 0;
+      let withdrawn = false;
+      const route = createNativePluginHostCapabilities(
+        (line) => replies.push(JSON.parse(line)),
+        () => 1,
+        {
+          authorize: () => true,
+          load: async () => ({
+            showSystemNotification: () => false,
+            openExternal: async () => {},
+            showItemInFolder: () => {},
+            automation: async (_request, assertCurrent, signal) => {
+              calls++;
+              signal?.addEventListener("abort", () => {
+                withdrawn = true;
+              });
+              started.resolve();
+              await release.promise;
+              if (reason === "host disconnect" && calls === 1) throw Error("connection closed");
+              assertCurrent();
+              writes++;
+              return {};
+            },
+          }),
+        },
+      );
+      const requestId = "native-plugin-capability-" + "a".repeat(36);
+      const deliver = (params: unknown, id?: string) => {
+        const line = JSON.stringify({ jsonrpc: "2.0", method: "desktop/capability", params, id });
+        expect(route(line, parseWorkerLine(line))).toBe(true);
+      };
+      const params = {
+        action: "call",
+        capability: "automations",
+        method: "create",
+        installKey: "fixture@local",
+        sessionId: "fixture",
+        digest: "a".repeat(64),
+        expiresAtMs: Date.now() + 3000,
+        input: { name: "Fixture", schedule: "1h", prompt: "Fixture" },
+      };
+      deliver(params, requestId);
+      await started.promise;
+      if (reason === "withdrawal") {
+        deliver({ action: "cancel", requestId });
+        deliver({ action: "cancel", requestId });
+      } else if (reason === "worker exit") route.workerExited();
+      release.resolve();
+      await new Promise((done) => setImmediate(done));
+      deliver(params, requestId);
+      await new Promise((done) => setImmediate(done));
+      expect({ calls, writes, withdrawn }).toEqual({ calls: 1, writes: 0, withdrawn: true });
+      expect(replies[0]).toMatchObject({
+        error: { message: reason === "host disconnect" ? "OPERATION_FAILED" : "CANCELLED" },
+      });
+      expect(replies[1]).toMatchObject({ error: { message: "CANCELLED" } });
+    },
+  );
+
   test("plugin notices recheck the live grant and Worker generation before delivery", async () => {
     const notices: unknown[] = [];
     const replies: Array<{ result?: boolean; error?: { message: string } }> = [];

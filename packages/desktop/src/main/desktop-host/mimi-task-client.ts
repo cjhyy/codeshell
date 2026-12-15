@@ -69,6 +69,11 @@ export class NativeMimiTasks {
             throw Error("Unknown Mimi worker control");
           return services.worker.requestWorker(...args);
         }
+        case "resolveTarget":
+          if (!services.launcher.resolveTarget) throw Error("派活目标目录不可用。");
+          return services.launcher.resolveTarget(
+            input as Parameters<NativeServices["launcher"]["start"]>[0],
+          );
         case "launch":
           return services.launcher.start(
             input as Parameters<NativeServices["launcher"]["start"]>[0],

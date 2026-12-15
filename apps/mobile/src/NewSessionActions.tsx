@@ -10,25 +10,29 @@ export type SessionKind = "codeshell" | CcCliKind;
 
 export function NewSessionActions({
   disabled,
+  nativeUnavailable,
   onCreate,
 }: {
   disabled: boolean;
+  nativeUnavailable?: boolean;
   onCreate: (kind: SessionKind) => void;
 }) {
   const { t } = usePhoneLanguage();
   const action = (kind: SessionKind) => {
     const native = kind === "codeshell";
+    const unavailable = disabled || (native && !!nativeUnavailable);
     const name = native ? "CodeShell" : cliKindNames[kind];
     return (
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("newProviderSession", { name })}
-        disabled={disabled}
+        disabled={unavailable}
+        accessibilityState={{ disabled: unavailable }}
         onPress={() => onCreate(kind)}
-        style={({ pressed }) => [styles.action, (disabled || pressed) && styles.dim]}
+        style={({ pressed }) => [styles.action, (unavailable || pressed) && styles.dim]}
       >
         <View style={styles.icon}>
-          <Feather name={native ? "message-square" : "terminal"} size={19} color={colors.text} />
+          <Feather name={native ? "message-square" : "terminal"} size={19} color={colors.accent} />
         </View>
         <Text style={styles.text}>{name}</Text>
         <Feather name="chevron-right" size={17} color={colors.muted} />
@@ -75,9 +79,9 @@ const styles = StyleSheet.create({
     ...ui.row,
     gap: 14,
     minHeight: 60,
-    paddingHorizontal: 14,
-    backgroundColor: colors.panel,
-    borderRadius: 12,
+    paddingHorizontal: 0,
+    borderBottomColor: colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   icon: {
     width: 34,

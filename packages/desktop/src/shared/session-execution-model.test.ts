@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  boundProfileEffort,
   effectiveProfileRuntime,
   ExecutionSelectionError,
   executionRuntimeId,
@@ -86,5 +87,47 @@ describe("session execution model resolution", () => {
     expect(switchProfileRuntimeBase(current, "codex")).toBe(current);
     expect(switchProfileRuntimeBase(current, "claude-code")).toEqual({ id: "claude-code" });
     expect(switchProfileRuntimeBase(current, undefined)).toBeUndefined();
+  });
+});
+
+describe("boundProfileEffort", () => {
+  const profiles = [
+    {
+      name: "writer",
+      active: true,
+      runtime: { id: "codex", model: "gpt-5", effort: "high" as const },
+    },
+  ];
+  const keys = ["codex/gpt-5", "conn-a"];
+  test("a profile-sourced bound model carries the profile effort on every run", () => {
+    expect(
+      boundProfileEffort({
+        modelKey: "codex/gpt-5",
+        modelSource: "profile",
+        choice: { kind: "inherit" },
+        profiles,
+        availableKeys: keys,
+      }),
+    ).toBe("high");
+  });
+  test("an explicit Session model, a different model, or none never inherits it", () => {
+    const base = { choice: { kind: "inherit" } as const, profiles, availableKeys: keys };
+    expect(
+      boundProfileEffort({ ...base, modelKey: "codex/gpt-5", modelSource: "session" }),
+    ).toBeUndefined();
+    expect(
+      boundProfileEffort({ ...base, modelKey: "conn-a", modelSource: "profile" }),
+    ).toBeUndefined();
+    expect(
+      boundProfileEffort({
+        ...base,
+        choice: { kind: "none" },
+        modelKey: "codex/gpt-5",
+        modelSource: "profile",
+      }),
+    ).toBeUndefined();
+    expect(
+      boundProfileEffort({ ...base, modelKey: "codex/gpt-5", modelSource: undefined }),
+    ).toBeUndefined();
   });
 });

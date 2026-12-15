@@ -18,6 +18,7 @@ import {
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
 import { redactSecrets } from "../../main/redact-secrets.js";
 import {
+  FOCUS_LIMITS,
   FOCUS_SESSION,
   type FocusDigestRequest,
   type FocusDigests,
@@ -46,6 +47,9 @@ import {
 /** How much of each session's end is read. */
 export const FOCUS_TAIL_BYTES = 1024 * 1024;
 const DISCOVERY_LIMIT = 200;
+// Bound tail probes even when every file is idle or unreadable. Allow for a
+// cold reader with a full plan of previously organized sessions.
+const PROBE_LIMIT = FOCUS_LIMITS.planSessions + DISCOVERY_LIMIT;
 /** An open turn with no write for this long is reported without a state. */
 const RUNNING_QUIET_MS = 10 * 60_000;
 /**
@@ -81,6 +85,8 @@ export interface FocusReadNote {
 
 export interface FocusDigestOptions extends FocusDigestRequest {
   sessionsDir: string;
+  /** The Host revokes this shared read permit on timeout or withdrawal. */
+  permit?: Int32Array;
   native: readonly FocusNativeSession[];
   /** The same visibility the workbench's recent sessions use; null turns a source off. */
   scopes: MimiRecentScopes;
@@ -224,7 +230,11 @@ function errorText(error: unknown): string {
  * watcher and keeps no handle.
  */
 export async function readFocusDigests(options: FocusDigestOptions): Promise<FocusDigestsRead> {
-  const { now } = options;
+  const { now, permit } = options;
+  const check = () => {
+    if (permit && Atomics.load(permit, 0) < 0) throw Error("Focus digest read revoked");
+  };
+  check();
   const ignored = new Set(options.ignored);
   const after = (ref: string) => Math.max(options.seen[ref] ?? 0, options.since);
   /** Written since its mark, allowing for file systems that keep coarse times. */
@@ -274,6 +284,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
   // A run must not repeat a (session, day): a session listed twice is read once.
   const nativeTaken = new Set<string>();
   for (const row of options.native) {
+    check();
     const ref = `codeshell:${row.id}`;
     if (!FOCUS_SESSION.test(ref) || ignored.has(ref)) continue;
     try {
@@ -284,6 +295,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
       if (nativeTaken.has(ref)) continue;
       nativeTaken.add(ref);
       const events = await readTranscriptTail(file, { maxBytes: FOCUS_TAIL_BYTES });
+      check();
       const firstAt = events.find((event) => typeof event.timestamp === "number")?.timestamp;
       add(
         {
@@ -298,6 +310,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
         state.mtime,
       );
     } catch {
+      check();
       // A session removed or replaced during the read contributes nothing this time.
     }
   }
@@ -315,50 +328,69 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
     parse: (line: string) => SessionTailEvent[],
     titleOf: (session: RecentExternalSession) => string,
   ) => {
+    check();
     if (!options.scopes[source]) return;
     sources[source] = { enabled: true };
     try {
       // One Claude Code session id can sit in two project folders; discovery gives the newest first.
       const taken = new Set<string>();
       // Decided before the title read and the bound: a session passed over takes no place.
-      const found = discover(DISCOVERY_LIMIT + 1, (session) => {
+      const wanted = (session: DiscoveredSessionIdentity) => {
+        check();
         const ref = `${source}:${session.sessionId}`;
         if (!FOCUS_SESSION.test(ref) || ignored.has(ref) || taken.has(ref)) return false;
         const mtime = session.mtimeMs;
         if (mtime !== undefined && (!changed(mtime, ref) || caughtUp(ref, mtime))) return false;
         taken.add(ref);
         return true;
-      });
-      if (found.length > DISCOVERY_LIMIT) sources[source] = { enabled: true, truncated: true };
-      for (const session of found.slice(0, DISCOVERY_LIMIT)) {
-        // Each transcript is read synchronously: let the worker's other requests in between.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        const ref = `${source}:${session.sessionId}`;
-        try {
-          const size = fileState(session.file)?.size ?? 0;
-          const tail = externalFocusEntries(readTailLines(session.file, FOCUS_TAIL_BYTES), parse);
-          add(
-            {
-              session: ref,
-              source,
-              title: titleOf(session) || session.sessionId,
-              project: projectOf(session.cwd),
-              cwd: session.cwd,
-              state: !tail.turnOpen
-                ? "done"
-                : now - session.lastModified <= RUNNING_QUIET_MS
-                  ? "running"
-                  : "unknown",
-              partial: partial(size, tail.firstAt, ref),
-            },
-            tail.entries,
-            session.lastModified,
-          );
-        } catch {
-          // A transcript removed between discovery and this read is skipped.
+      };
+      // Bookkeeping can advance mtime without adding a message. Keep the
+      // cursor at the message time and refill those slots from older pages.
+      let active = 0;
+      let probed = 0;
+      for (;;) {
+        check();
+        const found = discover(DISCOVERY_LIMIT + 1, wanted);
+        for (const session of found) {
+          if (active === DISCOVERY_LIMIT || probed === PROBE_LIMIT) {
+            sources[source].truncated = true;
+            return;
+          }
+          probed++;
+          // Each transcript is read synchronously: let the worker's other requests in between.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          check();
+          const ref = `${source}:${session.sessionId}`;
+          try {
+            const size = fileState(session.file)?.size ?? 0;
+            const before = segments.length;
+            const tail = externalFocusEntries(readTailLines(session.file, FOCUS_TAIL_BYTES), parse);
+            add(
+              {
+                session: ref,
+                source,
+                title: titleOf(session) || session.sessionId,
+                project: projectOf(session.cwd),
+                cwd: session.cwd,
+                state: !tail.turnOpen
+                  ? "done"
+                  : now - session.lastModified <= RUNNING_QUIET_MS
+                    ? "running"
+                    : "unknown",
+                partial: partial(size, tail.firstAt, ref),
+              },
+              tail.entries,
+              session.lastModified,
+            );
+            if (segments.length > before) active++;
+          } catch {
+            // A transcript removed between discovery and this read is skipped.
+          }
         }
+        if (found.length <= DISCOVERY_LIMIT) break;
       }
     } catch (error) {
+      check();
       sources[source] = { enabled: true, error: errorText(error) };
     }
   };
@@ -395,6 +427,7 @@ export async function readFocusDigests(options: FocusDigestOptions): Promise<Foc
       withoutOpenValue(session.firstMessage, codexTitleText(session.firstMessage)),
   );
 
+  check();
   segments.sort(
     (a, b) =>
       (a.day < b.day ? -1 : a.day > b.day ? 1 : 0) ||

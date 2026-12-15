@@ -496,9 +496,12 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     if (unavailable) return unavailable;
     const state = this.getSessionState(req.sessionId, true);
 
+    // Never borrow a standing Bash allow for a new checkout. Session
+    // denials still win, including one recorded by a concurrent prompt.
+    const checkout = isShellCheckoutApproval(req, options);
     // Fast path: the operation may already be covered by a session rule.
     const cached = state ? this.checkSessionRules(req, state) : null;
-    if (cached) return cached;
+    if (cached && (!checkout || !cached.approved)) return cached;
 
     if (!this.promptFn && !this.approvalRouter.hasConnections()) {
       return {
@@ -526,7 +529,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       if (unavailable) return unavailable;
       const activeState = this.isActiveSessionState(req.sessionId, state) ? state : null;
       const nowCached = activeState ? this.checkSessionRules(req, activeState) : null;
-      if (nowCached) return nowCached;
+      if (nowCached && (!checkout || !nowCached.approved)) return nowCached;
       // Withdrawn while it waited behind another prompt: never shown.
       if (options?.signal?.aborted) return withdrawnApproval();
       return await this.promptAndRecord(req, activeState, options);
@@ -581,6 +584,8 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     }
     const unavailable = this.requestGuard?.(req);
     if (unavailable) return unavailable;
+    // A one-off checkout decision cannot create a standing Bash grant.
+    if (isShellCheckoutApproval(req, options)) return result;
     const scope = result.scope ?? (result.always ? "session" : "once");
     const activeState = this.isActiveSessionState(req.sessionId, state) ? state : null;
     const context = activeState ?? (!req.sessionId ? this.legacyContext : null);
@@ -668,6 +673,12 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
 
     return result;
   }
+}
+
+function isShellCheckoutApproval(req: ApprovalRequest, options?: ApprovalRequestOptions) {
+  return (
+    options?.requireExplicitApproval && req.toolName === "Bash" && req.args.isolation === "worktree"
+  );
 }
 
 /** File tools whose approvals can be narrowed to a path prefix. */
@@ -1875,6 +1886,11 @@ export const ACCEPT_EDITS_ALLOWLIST: ReadonlySet<string> = new Set([
   "TodoWrite",
 ]);
 
+const DECISION_RANK: Record<PermissionDecision, number> = { allow: 0, ask: 1, deny: 2 };
+function strictestDecision(a: PermissionDecision, b: PermissionDecision): PermissionDecision {
+  return DECISION_RANK[b] > DECISION_RANK[a] ? b : a;
+}
+
 export class PermissionClassifier {
   private denialTracker = new DenialTracker();
   /**
@@ -1886,6 +1902,7 @@ export class PermissionClassifier {
   private approvalStateListener?: (waiting: boolean, toolName: string) => void;
   private approvalEventListener?: (event: ApprovalLifecycleEvent) => void;
   private activeApprovalCount = 0;
+  private ceilings?: () => readonly PermissionMode[];
 
   constructor(
     private rules: PermissionRule[],
@@ -1937,14 +1954,64 @@ export class PermissionClassifier {
     return this.defaultMode;
   }
 
+  /**
+   * Narrow-only ceilings (e.g. a digital human's permissionCeiling) read live at
+   * every decision, so a mid-turn mode switch or a narrowed definition cannot
+   * ride an old snapshot. A throwing provider fails closed to read-only.
+   */
+  setCeiling(provider: (() => readonly PermissionMode[]) | undefined): void {
+    this.ceilings = provider;
+  }
+
+  private activeCeilings(): readonly PermissionMode[] {
+    try {
+      return this.ceilings?.() ?? [];
+    } catch {
+      return ["plan"];
+    }
+  }
+
   classify(
     toolName: string,
     args: Record<string, unknown>,
     hostApproval = false,
     onceOnly = false,
   ): PermissionDecision {
+    // Per-operation intersection: each ceiling decides this exact call with the
+    // same classifier, and the strictest answer wins (deny > ask > allow).
+    return this.activeCeilings().reduce<PermissionDecision>(
+      (decision, ceiling) =>
+        strictestDecision(decision, this.ceilingDecision(ceiling, toolName, args, hostApproval)),
+      this.classifyAs(this.defaultMode, toolName, args, hostApproval, onceOnly),
+    );
+  }
+
+  private ceilingDecision(
+    ceiling: PermissionMode,
+    toolName: string,
+    args: Record<string, unknown>,
+    hostApproval: boolean,
+  ): PermissionDecision {
+    if (ceiling === "plan" && !READ_ONLY_TOOLS.has(toolName) && toolName !== "Bash") return "deny";
+    // A Session allow rule cannot lift a plan ceiling: only read-only shell passes.
+    if (ceiling === "plan" && toolName === "Bash" && classifyBashCommand(String(args.command ?? "")) !== "safe-read")
+      return "deny";
+    const decision = this.classifyAs(ceiling, toolName, args, hostApproval, false);
+    // dontAsk never prompts; under plan a shell prompt could only grant a write.
+    if (decision === "ask" && (ceiling === "dontAsk" || (ceiling === "plan" && toolName === "Bash")))
+      return "deny";
+    return decision;
+  }
+
+  private classifyAs(
+    mode: PermissionMode,
+    toolName: string,
+    args: Record<string, unknown>,
+    hostApproval: boolean,
+    onceOnly: boolean,
+  ): PermissionDecision {
     // bypassPermissions mode overrides everything
-    if (this.defaultMode === "bypassPermissions" && !onceOnly) return "allow";
+    if (mode === "bypassPermissions" && !onceOnly) return "allow";
 
     // Check explicit rules (ordered by specificity)
     for (const rule of this.rules) {
@@ -1953,7 +2020,7 @@ export class PermissionClassifier {
       }
     }
 
-    if (hostApproval && ["default", "auto", "acceptEdits"].includes(this.defaultMode))
+    if (hostApproval && ["default", "auto", "acceptEdits"].includes(mode))
       return "allow";
 
     // YOLO classifier for Bash commands
@@ -1962,17 +2029,17 @@ export class PermissionClassifier {
       // acceptEdits opts into workspace edits through the tool allowlist below;
       // it never opts into unattended shell execution. Explicit rules were
       // already honored above, and bypassPermissions returned before them.
-      if (this.defaultMode === "acceptEdits") return "ask";
+      if (mode === "acceptEdits") return "ask";
       if (level === "dangerous") return "ask";
       if (level === "safe-read") return "allow";
-      if (level === "safe-write" && this.defaultMode === "auto") {
+      if (level === "safe-write" && mode === "auto") {
         return "allow";
       }
       if (level === "unsafe") return "ask";
     }
 
     // Fall back to default mode
-    switch (this.defaultMode) {
+    switch (mode) {
       case "dontAsk":
         return "deny";
       case "acceptEdits":
@@ -2027,7 +2094,8 @@ export class PermissionClassifier {
     if (
       this.defaultMode === "bypassPermissions" &&
       !opts?.clientTool &&
-      !opts?.requireExplicitApproval
+      !opts?.requireExplicitApproval &&
+      this.activeCeilings().every((ceiling) => ceiling === "bypassPermissions")
     ) {
       this.log.info("permission.auto_allow", {
         cat: "permission",

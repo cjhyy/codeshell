@@ -1,14 +1,7 @@
 import type { Stats } from "node:fs";
+import { readBoundedDescriptor } from "../utils/bounded-file.js";
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { pluginContentState, type InstallRecordOptions } from "./pluginTreeDigest.js";
 import type { PluginInstallEntry, StoredPluginHookReview } from "./types.js";
@@ -162,7 +155,10 @@ function readBoundedRegularFile(installPath: string): Buffer | null | Error {
 
   let fd: number | undefined;
   try {
-    fd = openSync(hooksPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(
+      hooksPath,
+      constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0),
+    );
     const openedStat = fstatSync(fd);
     if (!openedStat.isFile()) return new Error("canonical hooks file must be a regular file");
     if (openedStat.dev !== pathStat.dev || openedStat.ino !== pathStat.ino) {
@@ -172,23 +168,10 @@ function readBoundedRegularFile(installPath: string): Buffer | null | Error {
       return new Error(`canonical hooks file exceeds ${MAX_PLUGIN_HOOK_FILE_BYTES} bytes`);
     }
 
-    const chunks: Buffer[] = [];
-    let total = 0;
-    while (true) {
-      const remaining = MAX_PLUGIN_HOOK_FILE_BYTES + 1 - total;
-      if (remaining <= 0) {
-        return new Error(`canonical hooks file exceeds ${MAX_PLUGIN_HOOK_FILE_BYTES} bytes`);
-      }
-      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
-      const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > MAX_PLUGIN_HOOK_FILE_BYTES) {
-        return new Error(`canonical hooks file exceeds ${MAX_PLUGIN_HOOK_FILE_BYTES} bytes`);
-      }
-      chunks.push(chunk.subarray(0, bytesRead));
-    }
-    return Buffer.concat(chunks, total);
+    return (
+      readBoundedDescriptor(fd, MAX_PLUGIN_HOOK_FILE_BYTES) ??
+      new Error(`canonical hooks file exceeds ${MAX_PLUGIN_HOOK_FILE_BYTES} bytes`)
+    );
   } catch (error) {
     return error as Error;
   } finally {

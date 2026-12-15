@@ -18,6 +18,8 @@ const file = z
       .int()
       .nonnegative()
       .max(20 * 1024 * 1024),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
   })
   .refine(
@@ -69,6 +71,7 @@ export function historyAttachmentInput(
       mime: meta.mime || "application/octet-stream",
       size: meta.size,
       sha256: meta.sha256,
+      ...(meta.width && meta.height && { width: meta.width, height: meta.height }),
     });
     if (!parsed.success) continue;
     seen.add(meta.id);

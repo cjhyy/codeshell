@@ -85,7 +85,15 @@ export function createDesktopFocus(deps: {
   // model, and each question reads the settings once (`focusModels`).
   const models = () =>
     focusModels(cwd, {
-      readSettings: deps.readSettings ?? (() => new SettingsManager(cwd, "full").get()),
+      readSettings:
+        deps.readSettings ??
+        (() => {
+          const manager = new SettingsManager(cwd, "full");
+          // Ordinary merged loads skip corrupt layers. Don't silently lose the
+          // owner's Focus choice and ask a default provider in its place.
+          manager.getRawForScope("user", undefined, { strict: true });
+          return manager.get();
+        }),
       maxTokens: ORGANIZE_MAX_TOKENS,
       external,
       accounting: {
@@ -146,26 +154,16 @@ export function focusModels(
 ) {
   // One read for the whole organize, a failed one included: retried, a read
   // that then succeeded would follow Mimi's model in place of the chosen one.
-  const snapshot = ((): { settings: ReturnType<SettingsManager["get"]> } | { error: unknown } => {
-    try {
-      return { settings: options.readSettings() };
-    } catch (error) {
-      return { error };
-    }
-  })();
-  const readSettings = () => {
-    if ("error" in snapshot) throw snapshot.error;
-    return snapshot.settings;
-  };
-  let modelKey: string | undefined;
+  let settings: ReturnType<SettingsManager["get"]>;
   try {
-    modelKey = focusOrganizeFromSettings(readSettings()).modelKey;
+    settings = options.readSettings();
   } catch {
-    // Unreadable settings: the chain below reports no model, as it would for Mimi's.
+    return { channel: "settings-unreadable" as const, models: [] };
   }
+  const modelKey = focusOrganizeFromSettings(settings).modelKey;
   const chain: ReplyModelOptions = {
     ...options,
-    readSettings,
+    readSettings: () => settings,
     modelKey,
     malformedModelKey: modelKey === "",
   };

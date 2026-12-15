@@ -153,6 +153,10 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         return running.run({ signal: active }, () =>
           phone.handle(raw as AuthenticatedRoomPhoneEvent, active),
         );
+      if (method === "rooms/attachment")
+        return owned.manager.readHistoryAttachment(
+          raw as import("@cjhyy/code-shell-core/session-v2").MobileRoomAttachmentParams, active,
+        );
       if (method === "rooms/catalog") return owned.manager.listRooms().map(owned.publicRoom);
       if (method === "rooms/root") return owned.manager.rootIdentity;
       throw Error("Unknown room action");

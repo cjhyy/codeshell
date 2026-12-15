@@ -21,6 +21,7 @@ import {
 import { approvePlugin } from "../native/approval.js";
 import { reviewPluginHooks } from "../pluginHookApproval.js";
 import { updatePluginByName } from "./update.js";
+import { growPastLimitAfterStat } from "../../../../../tests/helpers/grow-open-file.js";
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -398,6 +399,52 @@ describe("previewLocalPlugin", () => {
     );
     expect(existsSync(join(home, ".code-shell", "plugins", "linked-plugin"))).toBe(false);
   });
+
+  test(
+    "projected skill and MCP files that grow past their limits after the size check are refused",
+    async () => {
+      mkdirSync(join(source, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(source, "skills", "growing"), { recursive: true });
+      writeFileSync(
+        join(source, ".claude-plugin", "plugin.json"),
+        JSON.stringify({ name: "growing-files" }),
+      );
+      writeFileSync(
+        join(source, "skills", "growing", "SKILL.md"),
+        "---\nname: growing\ndescription: Grows\n---\nBody\n",
+      );
+      writeFileSync(
+        join(source, ".mcp.json"),
+        JSON.stringify({ mcpServers: { local: { command: "node", args: ["server.js"] } } }),
+      );
+      const preview = await previewLocalPlugin({ kind: "dir", path: source });
+      expect(preview.skills.map((skill) => skill.name)).toEqual(["growing"]);
+      expect(preview.mcpServers).toHaveLength(1);
+
+      const projected = (suffix: string) => (path: string) =>
+        path.includes("cs-plugin-preview-") && path.endsWith(suffix);
+      await expect(
+        growPastLimitAfterStat(
+          projected("/skills/growing/SKILL.md"),
+          512 * 1024 + 1,
+          2,
+          () => previewLocalPlugin({ kind: "dir", path: source }),
+          ["stat", "handle"],
+        ),
+      ).rejects.toThrow(/skills\/growing\/SKILL\.md exceeds 524288 bytes/);
+      await expect(
+        growPastLimitAfterStat(
+          projected("/.mcp.json"),
+          1024 * 1024 + 1,
+          1,
+          () => previewLocalPlugin({ kind: "dir", path: source }),
+          ["lstat", "handle"],
+        ),
+      ).rejects.toThrow(/plugin \.mcp\.json is not a bounded regular file/);
+      expect(existsSync(join(home, ".code-shell", "plugins"))).toBe(false);
+    },
+    PREVIEW_TEST_TIMEOUT_MS,
+  );
 
   test(
     "invalid hooks and oversized preview output fail before installation",

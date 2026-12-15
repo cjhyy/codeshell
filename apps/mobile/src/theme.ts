@@ -1,28 +1,48 @@
-import { StyleSheet } from "react-native";
+import { Appearance, StyleSheet } from "react-native";
 
-export const colors = {
-  bg: "#12131d",
-  panel: "#1d1f2e",
-  panelAlt: "#292c40",
-  border: "#373a51",
-  text: "#f4f4ff",
-  muted: "#a2a7c1",
-  accent: "#b0aaff",
-  primary: "#6255df",
-  accentText: "#ffffff",
-  link: "#b4afff",
-  ok: "#56d9af",
-  warn: "#ffc173",
-  err: "#ff8598",
-  chatAccent: "#b0aaff",
-  userBubble: "#32315b",
-};
+// Resolve once with the static sheets, so text, icons and the status bar agree.
+export const light = Appearance.getColorScheme() === "light";
+export const colors = light
+  ? {
+      bg: "#fbfbfe",
+      panel: "#ffffff",
+      panelAlt: "#eff0f6",
+      border: "#dcdde7",
+      text: "#1b1c2b",
+      muted: "#5e6377",
+      accent: "#5345c9",
+      primary: "#5848d5",
+      accentText: "#ffffff",
+      link: "#5143c6",
+      ok: "#137554",
+      warn: "#9c5300",
+      err: "#b72842",
+      chatAccent: "#5244cb",
+      userBubble: "#ebe9ff",
+    }
+  : {
+      bg: "#101119",
+      panel: "#1b1d29",
+      panelAlt: "#292c3b",
+      border: "#383b4e",
+      text: "#f4f4ff",
+      muted: "#b3b6cb",
+      accent: "#b0aaff",
+      primary: "#6455e5",
+      accentText: "#ffffff",
+      link: "#b4afff",
+      ok: "#56d9af",
+      warn: "#ffc173",
+      err: "#ff8598",
+      chatAccent: "#b0aaff",
+      userBubble: "#302e55",
+    };
 
 export const ui = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   row: { flexDirection: "row", alignItems: "center" },
   text: { color: colors.text, fontSize: 15, lineHeight: 21 },
-  chatText: { color: colors.text, fontSize: 16, lineHeight: 25 },
+  chatText: { color: colors.text, fontSize: 16, lineHeight: 26 },
   muted: { color: colors.muted, fontSize: 13 },
   title: { color: colors.text, fontSize: 17, fontWeight: "600" },
   composer: {

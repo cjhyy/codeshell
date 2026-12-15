@@ -1,3 +1,4 @@
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -92,4 +93,16 @@ describe("known marketplaces registry", () => {
     upsertKnownMarketplace("brand-new", entry("acme/new") as never);
     expect(Object.keys(readKnownMarketplaces()).sort()).toEqual(["brand-new", "official"]);
   });
+});
+
+test("marketplace JSON that grows beyond its limit at open is not usable", () => {
+  const path = knownMarketplacesPath();
+  upsertKnownMarketplace("safe", {
+    source: { source: "github", repo: "owner/repo" },
+    installLocation: join(home, "safe"),
+    lastUpdated: "now",
+  });
+  writeFileSync(path, readFileSync(path, "utf8").padEnd(4 * 1024 * 1024));
+  expect(Object.keys(readKnownMarketplaces())).toEqual(["safe"]);
+  expect(Object.keys(growAtOpen(path, readKnownMarketplaces))).toEqual([]);
 });

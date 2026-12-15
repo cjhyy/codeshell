@@ -249,6 +249,55 @@ describe("run stream background output boundaries", () => {
     });
   });
 
+  test("a late parent cannot mark a successor bundle as damaged after a new run claims it", () => {
+    const f = fixture();
+    const nextRun = f.nextRun();
+    const before = readFileSync(f.journal);
+    expect(() => f.wrapped({ type: "turn_complete", reason: "completed" })).toThrow();
+    f.wrapped({ type: "turn_complete", reason: "model_error" });
+    expect(f.events.map((event) => event.type)).toEqual(["session_started"]);
+    expect(readFileSync(f.journal)).toEqual(before);
+    expect(f.session.state.runId).toBe(nextRun);
+    expect(f.session.state.outputRecoveryIncomplete).toBeUndefined();
+    const reopened = new SessionManager(f.root).resume(f.id);
+    expect(reopened.state.outputRecoveryIncomplete).toBeUndefined();
+    expect(readOutputJournal(f.root, f.id).status).toBe("ok");
+    const next = buildWrappedOnStream({
+      getSession: () => reopened,
+      setLatestTodos() {},
+      userOnStream: undefined,
+      outputJournal: createRunOutputJournalPolicy(f.manager, () => reopened, () => nextRun),
+    });
+    next({ type: "session_started", sessionId: f.id, promptTokens: 0 });
+    next({ type: "turn_complete", reason: "completed" });
+    next.finish();
+    expect(readOutputJournal(f.root, f.id).frames.at(-1)).toMatchObject({
+      runId: nextRun,
+      event: { type: "turn_complete" },
+    });
+  });
+
+  test("a late parent cannot write a recovery marker into a copied directory with the same run id", () => {
+    const f = fixture();
+    const original = join(f.root, "original-parent");
+    renameSync(f.directory, original);
+    cpSync(original, f.directory, { recursive: true });
+    const statePath = join(f.directory, "state.json");
+    const before = readFileSync(statePath, "utf8");
+    const journal = readFileSync(f.journal);
+    expect(() => f.wrapped({ type: "turn_complete", reason: "completed" })).toThrow();
+    expect(readFileSync(f.journal)).toEqual(journal);
+    expect(readFileSync(statePath, "utf8") === before).toBe(true);
+    expect(readFileSync(join(original, "state.json"), "utf8")).toBe(before);
+  });
+
+  test("a late parent cannot recreate a deleted Session", () => {
+    const f = fixture();
+    rmSync(f.directory, { recursive: true });
+    expect(() => f.wrapped({ type: "turn_complete", reason: "completed" })).toThrow();
+    expect(existsSync(f.directory)).toBe(false);
+  });
+
   test("a child journal failure fences the same Session after its parent run was replaced", async () => {
     const f = fixture();
     f.wrapped(childStart);

@@ -22,6 +22,7 @@
  * `browser_observe` of the same step (`refFrom: { call, name }`): refs carry a
  * per-snapshot prefix, so a script cannot know them in advance.
  */
+import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
@@ -523,20 +524,25 @@ export async function installExternalCliFixture(directory, modelsByCommand) {
   await writeFile(computerLogFile, "");
   const codexQueueFile = join(directory, "codex-queue.json");
   await writeFile(codexQueueFile, "[]");
+  const identity = { node: process.execPath };
   for (const [name, source] of [
     ["claude", claudeSource({ queueFile, logFile, computerLogFile })],
     ["codex", codexSource({ logFile: codexLogFile, queueFile: codexQueueFile, computerLogFile, modelsByCommand })],
   ]) {
+    identity[name] = createHash("sha256").update(source).digest("hex");
     await writeFile(join(bin, name), source);
     await chmod(join(bin, name), 0o755);
   }
   // The Linux/macOS Desktop login probe would otherwise add host executable paths.
   const shell = join(directory, "fixture-login-shell");
   if (process.platform !== "win32") await symlink(process.execPath, join(bin, "node"));
-  await writeFile(shell, '#!/bin/sh\nprintf "PATH=%s\\n" "$PATH"\n', { mode: 0o700 });
+  const shellScript = '#!/bin/sh\nprintf "PATH=%s\\n" "$PATH"\n';
+  identity["fixture-login-shell"] = createHash("sha256").update(shellScript).digest("hex");
+  await writeFile(shell, shellScript, { mode: 0o700 });
   const environment = { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), SHELL: shell };
   return {
     bin,
+    identity: JSON.stringify(identity),
     environment,
     /** Replace the pending steps; each later `claude` turn consumes one. */
     script: (steps) => writeFile(queueFile, JSON.stringify(steps)),

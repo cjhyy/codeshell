@@ -1,3 +1,8 @@
+import { phoneText } from "./phone-messages";
+import { usePhoneLanguage } from "./phone-language";
+import { HostAccessLost } from "./display-state";
+import { ReadStatus } from "./ReadStatus";
+import { SettingsLoading } from "./SettingsLoading";
 import Feather from "@expo/vector-icons/Feather";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -27,8 +32,19 @@ import { modelOptions } from "./model-options";
 import { useHostConfiguration } from "./host-configuration";
 import type { WorkbenchApi } from "./workbench-api";
 import { colors, ui } from "./theme";
+import { MIMI_APPEARANCE_FIELD } from "./paired-display";
 
 const endpoint = "/api/v1/configuration/global/mimi";
+const groupLabels: Record<MimiFieldGroup, import("./phone-messages").PhoneMessageKey> = {
+  外观: "appearance",
+  活动与记忆: "activityAndMemory",
+  对话: "chat",
+  角色设定: "persona",
+  通知: "notifications",
+  简报与心跳: "briefingsAndHeartbeat",
+  规则: "rules",
+  消息连接: "messagingConnections",
+};
 const groups: Array<[MimiFieldGroup, keyof typeof Feather.glyphMap]> = [
   ["外观", "smile"],
   ["活动与记忆", "clock"],
@@ -40,28 +56,59 @@ const groups: Array<[MimiFieldGroup, keyof typeof Feather.glyphMap]> = [
   ["消息连接", "link"],
 ];
 function readView(data: MobileMimiView) {
-  if (!Array.isArray(data?.fields)) throw new Error("电脑返回的 Mimi 设置无效。");
+  if (!Array.isArray(data?.fields)) throw new Error(phoneText("invalidMimiSettings"));
   return data.fields;
+}
+/** This connection's last verified view, kept in its in-memory DisplayStore. */
+const VIEW_KEY = "mimi-settings";
+/** A view without the character row says nothing about it. */
+function settleAppearance(rows: MobileMimiField[], settle: (appearance: unknown) => void) {
+  const row = rows.find((field) => field.id === MIMI_APPEARANCE_FIELD);
+  if (row) settle(row.value);
 }
 
 export function MimiSettings({
   api,
   app,
+  identityReady,
+  beginAppearanceRead,
+  beginAppearanceWrite,
   onClose,
 }: {
   api: WorkbenchApi;
   app: RemoteApp;
+  /**
+   * False for the one render in which a connection is authorized but its identity is not
+   * yet bound to the paired display: a read begun then could not update the avatar.
+   */
+  identityReady: boolean;
+  beginAppearanceRead: () => (appearance: unknown) => void;
+  beginAppearanceWrite: () => (appearance: unknown) => void;
   onClose: () => void;
 }) {
-  const [rows, setRows] = useState<MobileMimiField[]>();
+  const { t } = usePhoneLanguage();
+  // Reopening shows this authorized connection's last view at once; it stays read-only
+  // (`verified` false) until the computer answers again.
+  const [rows, setRows] = useState(() => api.display.get<MobileMimiField[]>(VIEW_KEY));
   const [group, setGroup] = useState<MimiFieldGroup>();
   const [editor, setEditor] = useState<MobileMimiField>();
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [pulling, setPulling] = useState(false);
+  const [verified, verify] = useState(false);
   const [saving, setSaving] = useState(false);
   const request = useRef(0);
   const writing = useRef(false);
+  const live = useRef(true);
+  useEffect(
+    () => () => {
+      live.current = false;
+    },
+    [],
+  );
+  // Bumped when a save outlived the connection it was sent on. Its answer is not taken
+  // as fact; this pairing is read again once (now, or when it is next online).
+  const [interrupted, setInterrupted] = useState(0);
   const online = app.status === "online";
   const config = useHostConfiguration(
     api,
@@ -69,26 +116,51 @@ export function MimiSettings({
     online && editor?.id === "chatModelKey",
     true,
   );
-  const refresh = useCallback(async () => {
-    if (writing.current) return;
-    const id = ++request.current;
-    setError("");
-    setLoading(true);
-    try {
-      const next = readView(await api.read<MobileMimiView>(endpoint));
-      if (id === request.current) setRows(next);
-    } catch (e) {
-      if (id === request.current) setError(e instanceof Error ? e.message : "无法读取 Mimi 设置。");
-    } finally {
-      if (id === request.current) setLoading(false);
-    }
-  }, [api]);
+  const refresh = useCallback(
+    async (manual = false) => {
+      if (writing.current) return;
+      const id = ++request.current;
+      setError("");
+      setPulling(manual);
+      verify(false);
+      const settle = beginAppearanceRead();
+      try {
+        const next = readView(await api.read<MobileMimiView>(endpoint));
+        settleAppearance(next, settle);
+        if (id === request.current) {
+          api.display.remember(VIEW_KEY, next);
+          setRows(next);
+          setEditor((open) => open && next.find((row) => row.id === open.id));
+          verify(true);
+        }
+      } catch (e) {
+        if (id === request.current) {
+          if (e instanceof HostAccessLost) {
+            api.display.forget(VIEW_KEY);
+            setRows(undefined);
+            setEditor(undefined);
+          }
+          setError(e instanceof Error ? e.message : t("couldNotLoadMimiSettings"));
+        }
+      } finally {
+        if (id === request.current) setPulling(false);
+      }
+    },
+    [api, beginAppearanceRead],
+  );
   useEffect(() => {
-    if (online) void refresh();
+    if (online) {
+      if (identityReady) void refresh();
+    } else {
+      verify(false);
+      setRows(undefined);
+      setEditor(undefined);
+      setPulling(false);
+    }
     return () => {
       request.current++;
     };
-  }, [online, refresh]);
+  }, [online, identityReady, refresh, interrupted]);
   function back() {
     if (writing.current) return;
     if (editor) {
@@ -96,10 +168,10 @@ export function MimiSettings({
         (editor.kind === "text" || editor.kind === "number" || editor.kind === "time") &&
         draft !== String(editor.value)
       ) {
-        Alert.alert("放弃未保存的修改？", editor.label, [
-          { text: "继续编辑", style: "cancel" },
+        Alert.alert(t("discardUnsavedChanges"), editor.label, [
+          { text: t("keepEditing"), style: "cancel" },
           {
-            text: "放弃修改",
+            text: t("discardChanges"),
             style: "destructive",
             onPress: () => {
               setEditor(undefined);
@@ -121,12 +193,15 @@ export function MimiSettings({
     if (row.id === "chatModelKey" && !app.runtimeModels?.length) app.refreshRuntimeModels?.();
   }
   async function save(row: MobileMimiField, value: MimiFieldValue) {
-    if (writing.current || !online) return;
+    if (writing.current || !online || !verified) return;
     const id = ++request.current;
     writing.current = true;
     setSaving(true);
-    setLoading(false);
+    setPulling(false);
     setError("");
+    // Taken before the write: the confirmed answer outranks reads begun earlier, and is
+    // dropped if this identity stopped being shown or was forgotten meanwhile.
+    const confirm = beginAppearanceWrite();
     try {
       const next = readView(
         await api.put<MobileMimiView>(endpoint, {
@@ -136,39 +211,55 @@ export function MimiSettings({
           version: row.version,
         }),
       );
+      settleAppearance(next, confirm);
       if (id === request.current) {
+        api.display.remember(VIEW_KEY, next);
         setRows(next);
         setEditor(undefined);
       }
     } catch (e) {
-      if (id === request.current) setError(e instanceof Error ? e.message : "保存失败。");
+      if (id === request.current) {
+        if (e instanceof HostAccessLost) {
+          api.display.forget(VIEW_KEY);
+          verify(false);
+          setRows(undefined);
+          setEditor(undefined);
+        }
+        setError(e instanceof Error ? e.message : t("couldNotSave"));
+      }
     } finally {
       writing.current = false;
       setSaving(false);
+      if (id !== request.current && live.current) setInterrupted((n) => n + 1);
     }
   }
   function choose(row: MobileMimiField, value: MimiFieldValue) {
     if (row.kind === "rule" && (value === "cancel" || value === "resume")) {
       Alert.alert(
-        value === "cancel" ? "取消这条规则？" : "恢复这条规则？",
-        value === "resume" ? "已经到期的提醒可能会立即触发。" : row.label,
+        value === "cancel" ? t("cancelThisRule") : t("restoreThisRule"),
+        value === "resume" ? t("overdueRemindersHint") : row.label,
         [
-          { text: "返回", style: "cancel" },
-          { text: "确认", onPress: () => void save(row, value) },
+          { text: t("back"), style: "cancel" },
+          { text: t("confirm"), onPress: () => void save(row, value) },
         ],
       );
     } else void save(row, value);
   }
-  const models = editor?.id === "chatModelKey" ? modelOptions(config.value, app.runtimeModels) : [];
-  const off = !online || saving;
+  const models =
+    editor?.id === "chatModelKey" ? modelOptions(config.value, app.runtimeModels, "", t) : [];
+  const off =
+    !online ||
+    saving ||
+    !verified ||
+    (editor?.id === "chatModelKey" && !!config.value && !config.verified);
   return (
     <WorkbenchSheet
-      title={editor?.label ?? group ?? "Mimi 设置"}
-      subtitle="电脑 · 全局配置"
+      title={editor?.label ?? (group ? t(groupLabels[group]) : t("mimiSettings"))}
+      subtitle={t("computerGlobalSettings")}
       side="full"
       onClose={back}
       onBack={editor || group ? back : undefined}
-      backLabel="返回上一级"
+      backLabel={t("parentPage")}
     >
       <KeyboardAvoidingView
         style={{ flex: 1 }}
@@ -181,33 +272,28 @@ export function MimiSettings({
           refreshControl={
             !editor ? (
               <RefreshControl
-                refreshing={loading && !!rows}
-                onRefresh={refresh}
+                refreshing={pulling}
+                onRefresh={() => void refresh(true)}
                 tintColor={colors.muted}
               />
             ) : undefined
           }
         >
-          {!online && <Text style={ui.muted}>已断开，重新连接电脑后可修改设置。</Text>}
-          {error ? (
-            <View style={s.message}>
-              <Text accessibilityRole="alert" style={{ color: colors.err }}>
-                {error}
-              </Text>
-              <Pressable
-                onPress={() => {
-                  if (editor) setEditor(undefined);
-                  void refresh();
-                }}
-              >
-                <Text style={s.link}>重新载入</Text>
-              </Pressable>
-            </View>
-          ) : null}
-          {saving && <ActivityIndicator accessibilityLabel="正在同步到桌面" color={colors.muted} />}
-          {!rows && online && loading && (
-            <ActivityIndicator accessibilityLabel="正在读取 Mimi 设置" color={colors.muted} />
+          {!online && <Text style={ui.muted}>{t("offlineSettings")}</Text>}
+          {error && (
+            <ReadStatus
+              text={error}
+              label={t("reloadMimiSettings")}
+              retry={() => {
+                if (editor) setEditor(undefined);
+                void refresh();
+              }}
+            />
           )}
+          {saving && (
+            <ActivityIndicator accessibilityLabel={t("syncingToDesktop")} color={colors.muted} />
+          )}
+          {!rows && online && !error && <SettingsLoading label={t("loadingMimiSettings")} />}
           {rows && (
             <View style={s.card}>
               {!group ? (
@@ -219,7 +305,7 @@ export function MimiSettings({
                     onPress={() => setGroup(name)}
                   >
                     <Feather name={icon} color={colors.muted} size={18} />
-                    <Text style={[ui.text, s.fill]}>{name}</Text>
+                    <Text style={[ui.text, s.fill]}>{t(groupLabels[name])}</Text>
                     <Feather name="chevron-right" size={17} color={colors.muted} />
                   </Pressable>
                 ))
@@ -240,7 +326,7 @@ export function MimiSettings({
                     !editor.options?.some((o) => o.value === editor.value) ? (
                       <Choice
                         title={String(editor.value)}
-                        detail="当前模型"
+                        detail={t("currentModel")}
                         selected
                         disabled={off}
                         onPress={() => choose(editor, editor.value)}
@@ -272,9 +358,9 @@ export function MimiSettings({
                   <View style={s.form}>
                     <Text style={ui.muted}>
                       {editor.kind === "time"
-                        ? "24 小时制，例如 09:30"
+                        ? t("timeFormatHint")
                         : editor.kind === "number"
-                          ? `允许范围 ${editor.min}–${editor.max}`
+                          ? t("allowedRange", { min: editor.min ?? "−∞", max: editor.max ?? "∞" })
                           : editor.label}
                     </Text>
                     <TextInput
@@ -296,7 +382,7 @@ export function MimiSettings({
                         void save(editor, editor.kind === "number" ? Number(draft) : draft.trim())
                       }
                     >
-                      <Text style={ui.buttonText}>保存到桌面</Text>
+                      <Text style={ui.buttonText}>{t("saveToDesktop")}</Text>
                     </Pressable>
                   </View>
                 )
@@ -311,7 +397,7 @@ export function MimiSettings({
                         <Text style={ui.text}>{row.label}</Text>
                         {row.kind !== "toggle" && (
                           <Text numberOfLines={2} style={ui.muted}>
-                            {label || "未设置"}
+                            {label || t("notSet")}
                           </Text>
                         )}
                       </View>
@@ -370,6 +456,4 @@ const s = StyleSheet.create({
   },
   fill: { flex: 1, gap: 4 },
   form: { padding: 16, gap: 12 },
-  message: { gap: 8 },
-  link: { color: colors.link },
 });

@@ -7,6 +7,12 @@ export function installNativeBridgeServices({ stubCredentials = false } = {}) {
   const main = resolve(import.meta.dir, "..");
   mock.module("electron", () => ({
     ipcMain: new EventEmitter(),
+    Notification: class {
+      constructor() {
+        throw new Error("Native notifications are forbidden in bridge fixtures");
+      }
+    },
+    shell: Object.freeze({}),
     BrowserWindow: { fromWebContents: () => undefined },
     app: { getPath: () => process.env.HOME },
   }));

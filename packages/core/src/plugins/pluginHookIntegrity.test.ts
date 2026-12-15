@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import { afterEach, spyOn, beforeEach, describe, expect, test } from "bun:test";
 import {
   mkdtempSync,
   mkdirSync,
@@ -89,6 +90,64 @@ describe("plugin hook integrity snapshot", () => {
     expect(snapshot.error).toContain("exceeds");
     expect(snapshot.definition).toBeNull();
     expect(pluginHasExecutableHooks(installPath)).toBe(false);
+  });
+
+  test("short reads include in-budget growth in the reviewed digest and cap overflow at one byte", () => {
+    writeHooks({});
+    const initial = inspectPluginHooks(installPath);
+    const read = fs.readSync;
+    const inode = fs.statSync(hooksPath).ino;
+    let seen = 0;
+    let suffix = " ";
+    const hook = spyOn(fs, "readSync").mockImplementation(((
+      fd: number,
+      buf: Buffer,
+      offset: number,
+      length: number,
+      position: number | null,
+    ) => {
+      if (fs.fstatSync(fd).ino !== inode) return read(fd, buf, offset, length, position);
+      const n = read(fd, buf, offset, Math.min(seen ? 4096 : 2, length), position);
+      if (!seen) fs.appendFileSync(hooksPath, suffix);
+      seen += n;
+      return n;
+    }) as typeof fs.readSync);
+    try {
+      const grown = inspectPluginHooks(installPath);
+      expect(grown.state).toBe("valid");
+      expect(grown.digest).not.toBe(initial.digest);
+      expect(grown.digest).toBe(inspectPluginHooks(installPath).digest);
+      seen = 0;
+      suffix = " ".repeat(MAX_PLUGIN_HOOK_FILE_BYTES);
+      expect(inspectPluginHooks(installPath).state).toBe("invalid");
+      expect(seen).toBe(MAX_PLUGIN_HOOK_FILE_BYTES + 1);
+    } finally {
+      hook.mockRestore();
+    }
+  });
+
+  test("a canonical file exchanged between path check and open is invalid, not absent", () => {
+    expect(inspectPluginHooks(installPath).state).toBe("absent");
+    writeHooks({});
+    const open = fs.openSync;
+    let changed = false;
+    const hook = spyOn(fs, "openSync").mockImplementation(((path: fs.PathLike, ...args: any[]) => {
+      if (path === hooksPath && !changed) {
+        changed = true;
+        renameSync(hooksPath, hooksPath + ".old");
+        writeHooks({});
+      }
+      return (open as any)(path, ...args);
+    }) as typeof fs.openSync);
+    try {
+      expect(inspectPluginHooks(installPath).state).toBe("invalid");
+      expect(changed).toBe(true);
+    } finally {
+      hook.mockRestore();
+    }
+    renameSync(join(installPath, "hooks"), join(root, "other"));
+    symlinkSync(join(root, "other"), join(installPath, "hooks"), "junction");
+    expect(inspectPluginHooks(installPath).state).toBe("invalid");
   });
 
   test("rejects a canonical hooks file symlink", () => {

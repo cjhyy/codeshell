@@ -46,6 +46,11 @@ test("an unbound process can atomically claim its confirmed thread across home a
     expect(readdirSync(join(root, "provisional")).filter(path => path.endsWith(".owner"))).toHaveLength(2);
     pending.bind("original");
     pending.assertCurrent("original");
+    const probe = createCodexThreadWriter(root);
+    const scope = { cwd: directory, env: { CODEX_HOME: alias } };
+    expect(() => probe.assertAvailable!("original", scope)).toThrow(RoomWriterOccupiedError);
+    probe.assertAvailable!("different", scope);
+    pending.assertCurrent("original");
     expect(() => pending.bind("different")).toThrow("identity changed");
     expect(() => otherPending.bind("original")).toThrow(RoomWriterOccupiedError);
     expect(() => launch(createCodexThreadWriter(root), actual, alias, "original")).toThrow(
@@ -64,6 +69,7 @@ test("an unbound process can atomically claim its confirmed thread across home a
     const ended = once(child, "exit");
     child.kill();
     await ended;
+    probe.assertAvailable!("original", scope);
     const successor = createCodexThreadWriter(root);
     launch(successor, directory, alias, "original");
     successor.assertCurrent("original");

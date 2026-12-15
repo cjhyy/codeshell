@@ -55,11 +55,16 @@ export const acpAdapter: ProtocolAdapter = {
                   },
                 }
               : undefined,
-          hostBridge: {
-            bridge,
-            exposedToolNames,
-            isAuthorized: options.getRuntimeToolAuthorization,
-          },
+          // The Host boundary, not the agent's MCP capability claim, decides
+          // whether the loopback bridge is reachable from this process.
+          hostBridge:
+            grant.connectivity === "stdio-only"
+              ? undefined
+              : {
+                  bridge,
+                  exposedToolNames,
+                  isAuthorized: options.getRuntimeToolAuthorization,
+                },
           signal: admission.signal,
           disconnected,
           own: (connection) => {

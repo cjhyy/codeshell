@@ -134,7 +134,8 @@ const nativePlugins = nativePluginsRequested()
       hostKind: "desktop",
       modules: hostModules,
       deferInitial: true,
-      callHost: (input) => pluginHost?.send(input) ?? Promise.reject(new Error("NOT_SUPPORTED")),
+      callHost: (input, signal) =>
+        pluginHost?.send(input, signal) ?? Promise.reject(new Error("NOT_SUPPORTED")),
     })
   : undefined;
 const composition =

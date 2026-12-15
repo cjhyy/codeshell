@@ -7,7 +7,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -16,6 +15,7 @@ import {
 import type { InstalledPanelApp } from "@cjhyy/code-shell-core";
 import { dirname, isAbsolute, join } from "node:path";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import { readBoundedFileSync } from "./bounded-file-read.js";
 import { createHubPanelBinding } from "./hub-binding.js";
 
 export type PanelDirectoryAuthorizer = (
@@ -170,7 +170,9 @@ function read(file: string): Bookmark[] {
     const opened = fstatSync(fd);
     if (!opened.isFile() || opened.size > MAX_BYTES)
       throw new Error("Panel directory bookmarks are not a bounded regular file");
-    const document = JSON.parse(readFileSync(fd, "utf8")) as unknown;
+    const bytes = readBoundedFileSync(fd, MAX_BYTES);
+    if (!bytes) throw new Error("Panel directory bookmarks are not a bounded regular file");
+    const document = JSON.parse(bytes.toString("utf8")) as unknown;
     if (!document || typeof document !== "object" || Array.isArray(document))
       throw new Error("Invalid Panel directory bookmarks");
     const value = document as { version?: unknown; bookmarks?: unknown };
@@ -206,12 +208,25 @@ function write(file: string, bookmarks: Bookmark[]): void {
   if (Buffer.byteLength(serialized) > MAX_BYTES)
     throw new Error("Panel directory bookmarks are full");
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  // Only a temporary file this call created exclusively may be removed below.
+  const staged = openSync(temporary, "wx", 0o600);
+  let published = false;
   try {
-    writeFileSync(temporary, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    try {
+      writeFileSync(staged, serialized, "utf8");
+    } finally {
+      closeSync(staged);
+    }
     renameSync(temporary, file);
+    published = true;
     if (process.platform !== "win32") chmodSync(file, 0o600);
   } finally {
-    rmSync(temporary, { force: true });
+    if (!published)
+      try {
+        rmSync(temporary, { force: true });
+      } catch {
+        /* the original write failure is the one reported */
+      }
   }
 }
 

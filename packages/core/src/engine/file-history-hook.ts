@@ -5,6 +5,11 @@ import type { RunScopedDisposer } from "./run-types.js";
 import type { CapabilityFileHistoryContribution } from "../capabilities/index.js";
 import { resolve } from "node:path";
 import { TurnDiffTracker } from "../session/turn-diff.js";
+import {
+  consistentSource,
+  turnSourceReader,
+  type TurnDiffObservation,
+} from "./turn-diff-source.js";
 import type { TurnDiffSnapshot } from "../types.js";
 
 export interface RegisterFileHistoryHookOptions {
@@ -19,7 +24,7 @@ export interface RegisterFileHistoryHookOptions {
   observeCompletion?: (
     observer: (toolCallId: string, isError: boolean) => void | Promise<void>,
   ) => () => void;
-  turnDiff?: {
+  turnDiff?: TurnDiffObservation & {
     turnId: string;
     onUpdate(snapshot: TurnDiffSnapshot): void | Promise<void>;
   };
@@ -36,6 +41,12 @@ export function registerFileHistoryHook(
         ...(options.ephemeral ? {} : { sessionDir: options.sessionDir }),
       })
     : undefined;
+  const observe = options.turnDiff && turnSourceReader(options.turnDiff, options.cwd);
+  const starts = new Map<string, TurnDiffSnapshot["captureSource"]>();
+  // Injected continuations keep the original baseline across runs. Never
+  // resample an old snapshot, even if its source was not recorded.
+  let previous = diff?.current();
+  let publishing = Promise.resolve();
   const pendingCreates = new Map<string, ReturnType<FileHistory["prepareCreated"]>>();
   const startHandler: HookHandler = async (context) => {
     const toolName = context.data?.toolName as string;
@@ -54,7 +65,10 @@ export function registerFileHistoryHook(
             args,
             options.cwd,
           ) ?? []);
-      if (targets.length) diff?.begin(toolCallId, targets);
+      if (targets.length) {
+        if (observe) starts.set(toolCallId, await observe(targets, false));
+        diff?.begin(toolCallId, targets);
+      }
     }
     if (!history) return {};
     if ((toolName === "Write" || toolName === "Edit") && typeof args?.file_path === "string") {
@@ -83,7 +97,23 @@ export function registerFileHistoryHook(
   const publishDiff = async (toolCallId: string, isError: boolean) => {
     const completed = diff?.end(toolCallId, !isError);
     const snapshot = diff?.refresh() ?? completed;
-    if (snapshot) await options.turnDiff?.onUpdate(snapshot);
+    const before = starts.get(toolCallId);
+    starts.delete(toolCallId);
+    if (!snapshot) return;
+    // Observe only changed receipts, never token deltas or initial replay.
+    // Keep receipt order even when multiple tools finish concurrently.
+    const sample = observe?.(snapshot.trackedPaths, true);
+    const publish = publishing.then(async () => {
+      if (sample) {
+        const first = previous ? previous.captureSource : before;
+        snapshot.captureSource = consistentSource(first, before ?? first, await sample);
+        diff?.confirmSource(snapshot);
+      }
+      previous = snapshot;
+      await options.turnDiff?.onUpdate(snapshot);
+    });
+    publishing = publish.catch(() => {});
+    await publish;
   };
   const removeObserver = options.observeCompletion?.(publishDiff);
   const removeStart = options.hooks.register(
@@ -97,13 +127,13 @@ export function registerFileHistoryHook(
   let disposed = false;
   return {
     async publishInitial() {
-      const snapshot = diff?.current();
-      if (snapshot) await options.turnDiff?.onUpdate(snapshot);
+      if (previous) await options.turnDiff?.onUpdate(previous);
     },
     dispose() {
       if (disposed) return;
       disposed = true;
       pendingCreates.clear();
+      starts.clear();
       removeObserver?.();
       void removeEnd();
       void removeStart();

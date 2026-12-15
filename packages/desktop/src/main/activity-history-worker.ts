@@ -130,16 +130,29 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
     );
     return;
   }
-  if (method === "mimiRecentSessions" || method === "mimiSessionsDirectory") {
-    // A read-only scan of other tools' files: it needs no ordering with this
-    // worker's writes, and the workbench's status wait must not hold the queue.
+  if (
+    method === "mimiExternalActivity" ||
+    method === "mimiRecentSessions" ||
+    method === "mimiSessionsDirectory" ||
+    method === "focusDigests"
+  ) {
+    // Install the scope synchronously in port order, before any following
+    // read. Neither the in-memory update nor scans wait on history writes.
     const read =
-      method === "mimiRecentSessions"
-        ? externalActivity.recent(input as Parameters<typeof externalActivity.recent>[0])
-        : externalActivity.directory(
-            input as Parameters<typeof externalActivity.directory>[0],
-            options.sessionsDir,
-          );
+      method === "mimiExternalActivity"
+        ? externalActivity.snapshot(input as Parameters<typeof externalActivity.snapshot>[0])
+        : method === "focusDigests"
+          ? externalActivity.digests(
+              input as Parameters<typeof externalActivity.digests>[0],
+              options.sessionsDir,
+              permit,
+            )
+          : method === "mimiRecentSessions"
+            ? externalActivity.recent(input as Parameters<typeof externalActivity.recent>[0])
+            : externalActivity.directory(
+                input as Parameters<typeof externalActivity.directory>[0],
+                options.sessionsDir,
+              );
     void read.then(
       (value) => port.postMessage({ id, value } satisfies ActivityHistoryWorkerReply),
       (error: unknown) =>
@@ -148,20 +161,6 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
           error: error instanceof Error ? error.message : String(error),
         } satisfies ActivityHistoryWorkerReply),
     );
-    return;
-  }
-  if (method === "focusDigests") {
-    // The same kind of read-only scan, over more files: it must not hold the queue either.
-    void externalActivity
-      .digests(input as Parameters<typeof externalActivity.digests>[0], options.sessionsDir)
-      .then(
-        (value) => port.postMessage({ id, value } satisfies ActivityHistoryWorkerReply),
-        (error: unknown) =>
-          port.postMessage({
-            id,
-            error: error instanceof Error ? error.message : String(error),
-          } satisfies ActivityHistoryWorkerReply),
-      );
     return;
   }
   // FIFO includes configuration writes and the shutdown maintenance barrier.
@@ -216,12 +215,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
           method === "mimiSegmentWindow"
             ? await transcript.prepare(request.input)
             : await transcript.read(request.range);
-      } else if (method === "mimiExternalActivity")
-        value = await externalActivity.snapshot(
-          input as Parameters<typeof externalActivity.snapshot>[0],
-        );
-
-      else if (method === "rooms/messages" || method === "rooms/historyPage") {
+      } else if (method === "rooms/messages" || method === "rooms/historyPage") {
         if (!options.roomsDir) throw new Error("Room history is unavailable");
         rooms ??= new RoomHistoryReader(options.roomsDir);
         const args = input as RoomHistoryOperations[typeof method]["input"];

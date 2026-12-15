@@ -130,6 +130,7 @@ interface ActiveTurn {
    */
   held?: { events: StreamEvent[]; notificationOnly: boolean };
   background: ClaudeBackgroundTasks;
+  terminal?: boolean;
   /** Once an input waits for an agent, let its final model continuation run through idle. */
   waitForAgent?: boolean;
   releaseWhenIdle?: boolean;
@@ -202,6 +203,12 @@ export class ClaudeCodeRuntime {
     return this.claudeSessionId;
   }
 
+  /** Process-local evidence only. The CLI itself owns the continuation. */
+  get hasLiveBackgroundTask(): boolean {
+    const turn = this.active;
+    return !!turn && !turn.terminal && !turn.interrupted && turn.background.hasLiveBackgroundTask;
+  }
+
   private resumeConfirmed = false;
 
   /** The print CLI has no startup handshake separate from the first resumed turn. */
@@ -259,7 +266,6 @@ export class ClaudeCodeRuntime {
         fallbacks: message.imageFallbacks.map((fallback) => fallback.reason),
       });
     }
-    let terminalSeen = false;
     let waitingForAction = false;
     const turnNumber = ++this.turnCount;
     const translator = new ClaudeEventTranslator({
@@ -348,14 +354,15 @@ export class ClaudeCodeRuntime {
     const publish = (event: StreamEvent): void => {
       if (event.type === "turn_complete") {
         // Idle already closed the turn; never report a second terminal.
-        if (terminalSeen) return this.log("claude.terminal_after_idle", {});
-        terminalSeen = true;
+        if (active.terminal) return this.log("claude.terminal_after_idle", {});
+        active.terminal = true;
+        if (active.interrupted) event = { type: "turn_complete", reason: "aborted_streaming" };
       }
       this.emit(event.type === "stream_request_start" ? { ...event, turnNumber } : event, onEvent);
     };
     const resumeText = resumeId ? new ClaudeResumeText() : undefined;
     lines.on("line", (line) => {
-      if (terminalSeen) return;
+      if (active.terminal) return;
       const { type, state, system, events, notificationOnly, resumeMismatch, root, resultText } =
         this.onLine(line, translator, resumeText);
       if (resumeMismatch) {
@@ -470,7 +477,7 @@ export class ClaudeCodeRuntime {
         if (!active.sawSessionState) this.log("claude.session_state_unavailable", {});
         for (const event of active.held?.events ?? []) publish(event);
         active.held = undefined;
-        if (!terminalSeen) {
+        if (!active.terminal) {
           if (active.interrupted) {
             // A stop the user asked for is not a model failure. Same terminal
             // reason Codex reports for an interrupted turn.
@@ -615,7 +622,12 @@ export class ClaudeCodeRuntime {
     ) {
       if (record.subtype === "session_state_changed" && typeof record.state === "string")
         return { type: "system", state: record.state, events: [] };
-      if (record.subtype === "background_tasks_changed" || record.subtype === "task_started")
+      if (
+        record.subtype === "background_tasks_changed" ||
+        record.subtype === "task_started" ||
+        record.subtype === "task_updated" ||
+        record.subtype === "task_notification"
+      )
         return { type: "system", system: record, events: [] };
     }
     const events = translator.translate(parsed);

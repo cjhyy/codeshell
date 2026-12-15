@@ -109,10 +109,22 @@ export function createMimiExternalActivity(
       );
     },
     /** Session excerpts for one Focus organize run, under the visibility `recent` uses. */
-    async digests(input: FocusDigestWork, sessionsDir: string): Promise<FocusDigestsRead> {
+    async digests(
+      input: FocusDigestWork,
+      sessionsDir: string,
+      permit?: Int32Array,
+    ): Promise<FocusDigestsRead> {
       const read = options.readDigests ?? readFocusDigests;
-      const work = { ...input.request, sessionsDir, native: input.native, readBefore };
-      if (projectCwds) return read({ ...work, scopes: scopes() });
+      const work = { ...input.request, sessionsDir, native: input.native, readBefore, permit };
+      if (projectCwds) {
+        const atStart = scopes();
+        const result = await read({ ...work, scopes: atStart });
+        // A change while reading can revoke part of the material. Do not
+        // hand it to a model or advance any cursor with the old scope.
+        if (JSON.stringify(atStart) !== JSON.stringify(scopes()))
+          throw Error("Focus session visibility changed");
+        return result;
+      }
       // Nothing is marked as read for a source that was not read, so the next run catches up.
       const digests = await read({ ...work, scopes: { claude: null, codex: null } });
       const waiting = () => ({ enabled: true, error: "project list not loaded" });

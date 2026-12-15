@@ -12,7 +12,8 @@ export function HistoryRecovery(props: OutputHistoryRecoveryProps) {
   const { review, check, confirm, cancel, reload } = useOutputHistoryRecovery(props);
   const message = (key: string, params?: Record<string, string | number>) =>
     translate(language, "mobile.historyRecovery." + key, params);
-  if (!props.failed && !props.historicalGap && review.status !== "applied") return null;
+  // A historical gap by itself needs no action. Keep the recovery workflow for actual failures.
+  if (!props.failed) return null;
   const busy =
     props.disabled ||
     props.reloading ||
@@ -28,9 +29,9 @@ export function HistoryRecovery(props: OutputHistoryRecoveryProps) {
   return (
     <ScrollView style={styles.card} contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={ui.title}>
-        {message(props.failed ? "title" : "gapTitle")}
+        {message("title")}
       </Text>
-      {props.failed && review.status === "ready" ? (
+      {review.status === "ready" ? (
         <>
           <Text style={ui.text}>{message("verified", { ...review.plan.comparison })}</Text>
           <Text style={ui.text}>
@@ -44,15 +45,9 @@ export function HistoryRecovery(props: OutputHistoryRecoveryProps) {
       ) : (
         <>
           <Text accessibilityLiveRegion="polite" style={ui.text}>
-            {message(
-              review.status === "blocked"
-                ? "reason." + review.reason
-                : props.failed
-                  ? "failed"
-                  : "gapNotice",
-            )}
+            {message(review.status === "blocked" ? "reason." + review.reason : "failed")}
           </Text>
-          {props.failed && (needsReload ? button("reload", reload) : button(actionText, check))}
+          {needsReload ? button("reload", reload) : button(actionText, check)}
         </>
       )}
     </ScrollView>

@@ -1,3 +1,4 @@
+import { phoneText, type PhoneTranslate } from "./phone-messages";
 import type {
   RoomItemDetail,
   RoomItemDetailPage,
@@ -70,36 +71,43 @@ function size(bytes: number): string {
 export function roomDetailNotice(
   detail: RoomItemDetail | undefined,
   summary: string | undefined,
+  t: PhoneTranslate = phoneText,
 ): string | undefined {
   if (!detail)
     // A room record without a detail reference was cut at exactly 400 characters.
-    return summary?.length === 400 ? "此记录可能只保存了前 400 字的摘要。" : undefined;
+    return summary?.length === 400 ? t("possibleTruncation") : undefined;
   switch (detail.status) {
     case "withheld":
-      return "此结果含隐藏或敏感内容，未保存正文。";
+      return t("resultWithheld");
     case "summary_only":
-      return "仅摘要：完整内容未能保存。";
+      return t("summaryOnly");
     case "inline":
       return undefined;
     case "full":
       return detail.text && detail.text.originalBytes > detail.text.bytes
-        ? truncatedNotice(detail.text)
+        ? truncatedNotice(detail.text, t)
         : undefined;
   }
 }
 
-export function truncatedNotice(part: { bytes: number; originalBytes: number }): string {
-  return `内容过长，只保存了前 ${size(part.bytes)}（原始 ${size(part.originalBytes)}）。`;
+export function truncatedNotice(
+  part: { bytes: number; originalBytes: number },
+  t: PhoneTranslate = phoneText,
+): string {
+  return t("roomTruncated", { kept: size(part.bytes), original: size(part.originalBytes) });
 }
 
-export function remainingLabel(state: RoomDetailPart): string {
+export function remainingLabel(state: RoomDetailPart, t: PhoneTranslate = phoneText): string {
   const total = state.bytes ?? 0;
   const loaded = state.nextOffset ?? total;
-  return `加载更多（剩余 ${size(Math.max(0, total - loaded))}）`;
+  return t("roomRemaining", { size: size(Math.max(0, total - loaded)) });
 }
 
-const KIND_LABEL = { add: "新增", delete: "删除", update: "修改" } as const;
+const KIND_LABEL = { add: "roomAdded", delete: "roomRemoved", update: "roomUpdated" } as const;
 
-export function roomFileTitle(file: NonNullable<RoomItemDetail["files"]>[number]): string {
-  return `${KIND_LABEL[file.kind]} ${file.movePath ? `${file.path} → ${file.movePath}` : file.path}`;
+export function roomFileTitle(
+  file: NonNullable<RoomItemDetail["files"]>[number],
+  t: PhoneTranslate = phoneText,
+): string {
+  return `${t(KIND_LABEL[file.kind])} ${file.movePath ? `${file.path} → ${file.movePath}` : file.path}`;
 }

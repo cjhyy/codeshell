@@ -23,6 +23,9 @@ import {
 } from "@cjhyy/code-shell-core";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { TranscriptInputAdmissions } from "../shared/transcript-input-admission.js";
+import { readTailWindow } from "./rawTranscript.js";
+import { readTurnSource } from "../shared/turn-diff-source.js";
 import type { FoldItem } from "../preload/types";
 import { replayedGoalQuestionDetail, type GoalQuestionDetail } from "../shared/goal-questions.js";
 import { externalRunTerminal } from "./external-runtime-receipt.js";
@@ -99,6 +102,10 @@ function turnDiffFromData(data: Record<string, unknown>): TurnDiffSnapshot | und
     return undefined;
   return {
     turnId: data.turnId,
+    captureSource: readTurnSource(data.captureSource, data.cwd, [
+      ...data.trackedPaths,
+      ...data.files.map((file) => file.path),
+    ]),
     cwd: data.cwd,
     complete: data.complete,
     ...(typeof data.capturedAt === "number" ? { capturedAt: data.capturedAt } : {}),
@@ -221,39 +228,6 @@ async function readBoundedFile(file: string, maxBytes: number): Promise<string> 
   }
 }
 
-async function readTailWindow(
-  file: string,
-  maxBytes: number,
-): Promise<{ text: string; loadedBytes: number; hasMore: boolean }> {
-  const handle = await fs.open(file, "r");
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) throw new Error("not a regular file");
-    const length = Math.min(stat.size, maxBytes);
-    const start = stat.size - length;
-    const buffer = Buffer.allocUnsafe(length);
-    let total = 0;
-    while (total < length) {
-      const { bytesRead } = await handle.read(buffer, total, length - total, start + total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
-    let window = buffer.subarray(0, total);
-    if (start > 0) {
-      const newline = window.indexOf(0x0a);
-      if (newline < 0) return { text: "", loadedBytes: length, hasMore: true };
-      window = window.subarray(newline + 1);
-    }
-    return {
-      text: window.toString("utf8"),
-      loadedBytes: length,
-      hasMore: start > 0,
-    };
-  } finally {
-    await handle.close();
-  }
-}
-
 interface TranscriptSource {
   file: string;
   format: "jsonl" | "json";
@@ -309,7 +283,7 @@ async function readTranscriptWindow(source: TranscriptSource, maxBytes: number) 
   const length = Math.min(normalized.byteLength, maxBytes);
   const start = normalized.byteLength - length;
   let window = normalized.subarray(start);
-  if (start > 0) {
+  if (start > 0 && normalized[start - 1] !== 0x0a) {
     const newline = window.indexOf(0x0a);
     window = newline < 0 ? window.subarray(window.length) : window.subarray(newline + 1);
   }
@@ -421,7 +395,21 @@ export function transcriptToFoldItems(
   let pendingContentAfterBoundary = false;
   // Notes written by automatic compaction, by id → the compaction that ran.
   const compactionNotes = new Map<string, AutoCompaction>();
-  for (const raw of jsonl.split("\n")) {
+  const lines = jsonl.split("\n");
+  // A cumulative tail includes all later markers. Index only those small
+  // records, without keeping the decoded bodies of an entire page in memory.
+  const admissions = new TranscriptInputAdmissions();
+  if (jsonl.includes('"pendingRunInput"')) {
+    for (const [index, line] of lines.entries()) {
+      if (!line.includes('"run_input_admitted"')) continue;
+      try {
+        admissions.observe(JSON.parse(line), index);
+      } catch {
+        // A torn marker cannot admit the preceding attempt.
+      }
+    }
+  }
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) continue;
     let ev: TranscriptEvent;
@@ -461,6 +449,7 @@ export function transcriptToFoldItems(
       continue; // skip malformed lines, mirroring core Transcript.loadFromFile
     }
     const d = ev.data ?? {};
+    if (admissions.pending(ev, index)) continue;
     // Real wall-clock the event was persisted at — carried onto each FoldItem so
     // replay can stamp the original createdAt/doneAt (proper "asked at / answered
     // at / elapsed") instead of leaving them blank (which read as 0s elapsed).
@@ -494,9 +483,7 @@ export function transcriptToFoldItems(
         const journal = ev.id ? options.journalRun?.(ev.id) : undefined;
         if (
           ev.id &&
-          (d.externalRuntimeSubmission ||
-            journal?.terminal ||
-            (!d.pendingRunInput && (journal || ev.id === options.persistedIncompleteRunId)))
+          (d.externalRuntimeSubmission || journal || ev.id === options.persistedIncompleteRunId)
         ) {
           externalTurnId = ev.id;
         }

@@ -293,3 +293,136 @@ test("an accepted send releases its images even when the text was edited in flig
     refresh,
   );
 });
+
+test("a partial history or another device with the same input ID cannot settle delivery", async () => {
+  const draft = new MobileMessageDraft();
+  draft.edit("same");
+  await draft.send(
+    async (input) => {
+      input.onUncertain?.("one");
+      return false;
+    },
+    "A",
+    refresh,
+  );
+  expect(
+    draft.reconcile(
+      {
+        activeRoomId: "A",
+        chat: { items: [{ kind: "user", text: "same", clientMessageId: "one" }] } as never,
+      },
+      "A",
+      "room",
+    ),
+  ).toBe(false);
+  expect(draft.deliveryUncertain).toBe(true);
+  expect(draft.text).toBe("same");
+});
+
+for (const status of ["accepted", "rejected", "missing", "unknown"] as const)
+  test(
+    "terminal output only triggers an exact read, keeping original images for " + status,
+    async () => {
+      const draft = new MobileMessageDraft();
+      const images = ["a", "b", "c"].map((clientId) => ({
+        clientId,
+        file: new File([clientId], clientId + ".png", { type: "image/png" }),
+      }));
+      draft.addAttachments(images);
+      await draft.send(
+        async (input) => {
+          input.onUncertain?.("exact");
+          return false;
+        },
+        "s",
+        refresh,
+      );
+      await draft.verify(
+        async (kind, sessionId, id) => {
+          expect([kind, sessionId, id]).toEqual(["session", "s", "exact"]);
+          return status;
+        },
+        "session",
+        "s",
+        refresh,
+      );
+      expect(draft.deliveryUncertain).toBe(status === "unknown");
+      expect(draft.attachments).toEqual(status === "accepted" ? [] : images);
+      if (status !== "accepted")
+        await draft.send(
+          async (input) => {
+            expect(!!input.checkOnly).toBe(status === "unknown");
+            expect(input.clientMessageId).toBe(status === "rejected" ? undefined : "exact");
+            expect(input.attachments).toEqual(images);
+            return false;
+          },
+          "s",
+          refresh,
+        );
+    },
+  );
+
+test("a late answer can only release the exact unchanged draft", async () => {
+  const draft = new MobileMessageDraft();
+  let settle!: NonNullable<Parameters<Parameters<typeof draft.send>[0]>[0]["onLateReceipt"]>;
+  draft.edit("old");
+  await draft.send(
+    async (input) => {
+      settle = input.onLateReceipt!;
+      input.onUncertain?.("one");
+      return false;
+    },
+    "room",
+    refresh,
+    undefined,
+    "room",
+  );
+  settle("other", true);
+  expect(draft.deliveryUncertain).toBe(true);
+  draft.edit("new");
+  settle("one", true);
+  expect(draft.text).toBe("new");
+});
+
+test("a goal requires one explicit send, survives uncertainty and never moves to a replacement", async () => {
+  const draft = new MobileMessageDraft();
+  const goal = { action: "create" as const, revision: "a".repeat(64) };
+  draft.edit("原文与完成条件");
+  draft.setGoal(goal);
+  draft.setGoal(undefined);
+  expect(draft.text).toBe("原文与完成条件");
+  draft.setGoal(goal);
+  await draft.send(
+    async (input) => {
+      expect(input.goalInput).toEqual(goal);
+      input.onUncertain?.("first");
+      return false;
+    },
+    "s",
+    refresh,
+  );
+  await draft.send(
+    async (input) => {
+      expect(input).toMatchObject({ checkOnly: true, clientMessageId: "first", goalInput: goal });
+      return true;
+    },
+    "s",
+    refresh,
+  );
+  draft.edit("普通消息");
+  await draft.send(
+    async (input) => {
+      expect(input.goalInput).toBeUndefined();
+      return true;
+    },
+    "s",
+    refresh,
+  );
+  const fresh = new MobileMessageDraft();
+  fresh.edit("different project");
+  fresh.setGoal(goal);
+  const { moveUnusedWorkDraft } = await import("../apps/mobile/src/message-draft");
+  const drafts = new Map([["old", fresh]]);
+  moveUnusedWorkDraft(drafts, "old", "new");
+  expect(drafts.get("new")?.goalInput).toBeUndefined();
+});

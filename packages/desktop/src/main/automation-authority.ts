@@ -1,4 +1,8 @@
 import { canonicalKey } from "@cjhyy/code-shell-core/internal";
+import { automationTargetCatalog, readAutomationProfileView } from "./automation-target-run.js";
+import { automationResumeTarget } from "./automation-resume-target.js";
+
+export { readAutomationProfileView };
 import { getProjectStore } from "./project-store.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
@@ -39,6 +43,16 @@ export interface AutomationAuthorityDeps {
   resolveExactRoot: (cwd: string) => { projectId: string; rootId: string; cwd: string } | undefined;
   /** Must re-read the durable Session state; callers must not answer from a stale projection. */
   resolveSessionAuthority: (sessionId: string) => Promise<AutomationSessionAuthority | undefined>;
+  /** Current saved digital human (approved runtime only); absent when deleted. */
+  readProfile?: (
+    name: string,
+  ) => import("../shared/automation-target.js").AutomationProfileView | undefined;
+  /** Usable model connections and permitted external runtimes for a project, at save time. */
+  targetCatalog?: (cwd: string) => import("./automation-target-run.js").AutomationTargetCatalog;
+  /** The same Session check a targeted resume gets right before admission. */
+  resumeTarget?: (
+    job: import("@cjhyy/code-shell-core/internal").CronJob,
+  ) => import("../shared/automation-dispatch.js").AutomationResumePlan;
 }
 
 export const AUTOMATION_ARCHIVED_SESSION_REASON =
@@ -314,6 +328,9 @@ export function desktopAutomationAuthorityDeps(): AutomationAuthorityDeps {
           }
         : undefined;
     },
+    readProfile: readAutomationProfileView,
+    targetCatalog: automationTargetCatalog,
+    resumeTarget: (job) => automationResumeTarget(job),
     resolveSessionAuthority: async (sessionId) => {
       const entry = await getSessionCwdIndex().refresh(sessionId);
       if (!entry || entry.status !== "confirmed") return undefined;

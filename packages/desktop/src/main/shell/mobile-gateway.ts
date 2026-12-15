@@ -1,7 +1,22 @@
-import { app, BrowserWindow, ipcMain, powerSaveBlocker, safeStorage, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  powerSaveBlocker,
+  safeStorage,
+  shell,
+} from "electron";
 import { createDefaultUsageProviderService } from "../usage-provider-host.js";
 import { readUsageOverview, recordedUsageMetrics } from "../../shared/usageOverview.js";
+import { getTrustCachedSync } from "../trust-store.js";
 import { mobileWorkbench } from "../mobile-remote/workbench.js";
+import {
+  createMobileBackgroundTasks,
+  type MobileTaskInboxSource,
+} from "../mobile-remote/background-tasks.js";
+import { taskInboxEnabled } from "../task-inbox/task-host-reads.js";
+import { createMobileQuickChat } from "../mobile-remote/quick-chat.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
@@ -121,6 +136,18 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const mobilePush = new MobilePushGateway(mobileDevices, async (path, body) =>
     pushAccount.current?.push(path, body),
   );
+  // Background work shown to, and finishes reminded to, paired phones. The Task
+  // inbox is built after this shell, so index.ts attaches it once it exists.
+  const backgroundTasks = createMobileBackgroundTasks({
+    list: options.listDiskSessions ?? listDiskSessions,
+    // The same switch the Task inbox itself honours (shell/task-inbox.ts).
+    enabled: taskInboxEnabled,
+    notify: (eventId) => mobileRemote.notifyPairedPhones("reminder", eventId),
+    onError: (error) =>
+      dlog("main", "mobileRemote.task_reminder.failed", { error: String(error) }),
+  });
+  // The phone's temporary quick chat: no Session, no tools, nothing kept.
+  const quickChat = createMobileQuickChat();
   const lookupPhoneInput = (
     deviceId: string,
     params: SessionInputKey & { inputDigest?: string },
@@ -142,6 +169,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     pushGateway: mobilePush,
     sessionRead: {
       workAttachmentUploads: true,
+      workFilePreview: true,
       hostId: () => desktopHost.callBusiness("mobile/sessionV2Host", undefined),
       async read(input, lifetime) {
         const { deviceId, method, params } = input;
@@ -170,12 +198,28 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
           }
           return route;
         }
-        if (method !== "session-v2/sessions/submitInput")
-          return desktopHost.callBusiness(
+        if (method !== "session-v2/sessions/submitInput") {
+          const reply = await desktopHost.callBusiness(
             "mobile/sessionV2Read",
             { deviceId, method, params },
             lifetime,
           );
+          if ("result" in reply && reply.activity) {
+            const live = (id: string) =>
+              getBridge()?.isSessionRunning(id) === true ||
+              options.externalRuntimeMirror?.isRunActive(id) === true;
+            for (const row of reply.activity.sessions ?? []) row.live = live(row.sessionId);
+            if (
+              method === "session-v2/sessions/readOutput" &&
+              params &&
+              typeof params === "object" &&
+              "sessionId" in params &&
+              typeof params.sessionId === "string"
+            )
+              reply.activity.live = live(params.sessionId);
+          }
+          return reply;
+        }
         return submitPhoneSessionInput(
           {
             lookup: lookupPhoneInput,
@@ -198,6 +242,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       name: hostname(),
     }),
     accountRelayRecoveryPage,
+    composer: true,
+    roomRecovery: true,
     nativeModelSelection: true,
     fileAttachments: true,
     ccRoomModelSelection: true,
@@ -212,6 +258,15 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       sessionAttachment: (deviceId, params, signal) =>
         desktopHost.callBusiness("mobile/sessionAttachment", { deviceId, params }, signal),
       sessionAttachmentThumbnail,
+      async roomAttachment(deviceId, params, signal) {
+        const current = async () =>
+          (await desktopHost.callBusiness("mobile/sessionV2Host", undefined, signal)) === params.hostId &&
+          (await mobileOrchestrator.resolveWebWorkspace(params.workspace, deviceId)) === params.workspace &&
+          getTrustCachedSync(params.workspace) === "trusted";
+        if (!(await current())) return { status: "denied" };
+        const result = await hostedRooms.attachment(deviceId, params, signal);
+        return (await current()) ? result : { status: "denied" };
+      },
       mimi: options.mimi,
       usage: {
         listProviders: () => quota.service.listProviders(),
@@ -242,6 +297,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         chatLog: (input) => desktopHost.callBusiness("mimi/chat.read", input),
         notifyPhone: (deviceId, outcome, clientMessageId) =>
           mobileRemote.notifyPairedPhones(outcome, clientMessageId, deviceId),
+        backgroundTasks: backgroundTasks.read,
+        quickChat,
         ...(options.mimiSessionId && { mimiSessionId: options.mimiSessionId }),
         ...(options.mimiAppearance && { mimiAppearance: options.mimiAppearance }),
       }),
@@ -382,6 +439,31 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   });
   desktopHost.setRemoteTerminals(remoteTerminals);
   const mobileOrchestrator: MobileRemoteOrchestrator = new MobileRemoteOrchestrator({
+    confirmComposerMode: async (sessionId, cwd, mode) => {
+      const owner = getBridge()?.panelOwnerWebContentsId(sessionId);
+      const window = [...mainWindows].find(
+        (w) => !w.isDestroyed() && (owner === undefined || w.webContents.id === owner),
+      );
+      if (!window) return false;
+      const bypass = mode === "bypassPermissions";
+      const { response } = await dialog.showMessageBox(window, {
+        type: "warning",
+        buttons: ["保持原模式", "批准更改"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: bypass
+          ? "允许手机将此会话切换为完全访问？"
+          : "允许手机将此会话切换为自动接受编辑？",
+        detail: [
+          bypass ? "高风险，工具调用将跳过审批。" : "文件编辑将自动获准。",
+          cwd,
+          sessionId,
+        ].join("\n"),
+        signal: AbortSignal.timeout(120000),
+      });
+      return response === 1 && !window.isDestroyed();
+    },
     registeredSessions: (ids) => desktopHost.callBusiness("mobile/sessionV2Registered", ids),
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
@@ -427,6 +509,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     mobileOrchestrator,
     pendingMobileApprovals,
     captureLinkAccount,
+    /** Returns the detach for shutdown. */
+    attachTaskInbox: (inbox: MobileTaskInboxSource) => backgroundTasks.attach(inbox),
     registerIpc() {
       registerRoomsIpc({
         quota,
@@ -452,6 +536,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       });
     },
     async stop() {
+      backgroundTasks.dispose();
+      quickChat.dispose();
       releaseMobileKeepAwake();
       await Promise.allSettled([
         mobileRemoteController.dispose(),

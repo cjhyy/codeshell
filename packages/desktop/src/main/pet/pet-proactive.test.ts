@@ -738,6 +738,10 @@ describe("the daily Focus organize", () => {
         left: 12,
       }),
     ).toEqual({ status: "notified", detail: "已整理 4 个会话，记下 9 条记录，还有 12 段待整理。" });
+    expect(failed("settings-unreadable")).toEqual({
+      status: "failed",
+      detail: "整理失败：无法读取设置，请稍后重试。",
+    });
     expect(failed("model-unavailable")).toEqual({
       status: "failed",
       detail: "整理失败：设置里选的整理模型已不可用，没有换用其他模型。",

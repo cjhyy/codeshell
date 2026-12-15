@@ -1,3 +1,8 @@
+import { workbenchMessages } from "../src/phone-workbench-messages";
+import { mimiDeliveryNote } from "../src/mimi-conversation";
+import { activityLabel } from "../src/work-activity";
+import { roomFileTitle } from "../src/room-tool-detail";
+import { contextSize } from "../src/model-options";
 import { expect, test } from "bun:test";
 import {
   knownByteSize,
@@ -10,7 +15,7 @@ import {
 } from "../src/image-compression";
 import { readAskQuestions } from "../src/ask-question";
 import { phoneAutoResolveText, phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
-import { composerBottomPadding, keyboardOverlap } from "../src/keyboard-layout";
+import { composerBottomPadding, keyboardOverlap, menuPosition } from "../src/keyboard-layout";
 import { cliCreateProblem, cliKindNames } from "../src/cli-room-create";
 import {
   MIMI_DEFAULT_AVATAR,
@@ -228,4 +233,39 @@ test("Mimi's avatar heads each of her turns, not every row inside one", () => {
   ];
   expect([...mimiTurnStarts(rows)]).toEqual(["a", "c", "e"]);
   expect(mimiTurnStarts([]).size).toBe(0);
+});
+
+test("plus menu keeps a safe margin and scrolls above a raised composer", () => {
+  const insets = { left: 16, right: 20, top: 48 };
+  const menu = menuPosition(287, 202, 320, 400, insets);
+  expect(menu.left + menu.width).toBe(290);
+  expect(menu.bottom).toBe(206);
+  expect(400 - menu.bottom - menu.maxHeight).toBe(58);
+  expect(menuPosition(0, 644, 390, 844, insets).left).toBe(26);
+});
+
+test("workbench translations preserve interpolation slots and literal project names", () => {
+  const slots = (value: string) => [...value.matchAll(/{(\w+)}/g)].map((m) => m[1]).sort();
+  const invalid = Object.entries(workbenchMessages).filter(
+    ([, [zh, en]]) =>
+      !zh.trim() || !en.trim() || JSON.stringify(slots(zh)) !== JSON.stringify(slots(en)),
+  );
+  expect(invalid).toEqual([]);
+  const name = "项目 {name} $&";
+  expect(translate("en")("projectNewSession", { name })).toBe("New session in 项目 {name} $&");
+  expect(translate("zh")("projectNewSession", { name })).toBe("在项目 {name} $&中新建会话");
+});
+
+test("local work and delivery diagnostics translate structured states only", () => {
+  const en = translate("en");
+  expect(activityLabel({ live: true, status: "active" }, en)).toBe("Running");
+  expect(mimiDeliveryNote({ channel: "自定义 {channel}", state: "sent" }, en).text).toBe(
+    "Sent to 自定义 {channel}",
+  );
+  expect(mimiDeliveryNote({ channel: "wechat", state: "sent" }, en).text).toBe("Sent to WeChat");
+  expect(roomFileTitle({ kind: "update", path: "报告.ts", added: 1, removed: 0 }, en)).toBe(
+    "Modified 报告.ts",
+  );
+  expect(contextSize(128000, en)).toBe("128K context");
+  expect(contextSize(128000, translate("zh"))).toBe("128K 上下文");
 });

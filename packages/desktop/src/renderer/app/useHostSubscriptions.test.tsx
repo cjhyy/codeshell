@@ -12,6 +12,7 @@ import {
   type SessionIndex,
 } from "../transcripts";
 import { compactSidebarSessions, sortSidebarSessions } from "../sidebarSessionVisibility";
+import { foldTranscript } from "../automation/foldTranscript";
 import { transcriptsReducer, type TranscriptsAction } from "../transcriptsReducer";
 import { getSessionPersistence } from "../sessionPersistence";
 import { serverResolvedQuestionLabel, useHostSubscriptions } from "./useHostSubscriptions";
@@ -1667,6 +1668,72 @@ describe("host subscriptions and recovery", () => {
     );
     expect(params.routing.sessionIndicesRef.current).toEqual(indices.value);
   });
+
+  test.each(["live", "cold", "reconnect"])(
+    "changed files remain visible with diagnostics only on live delivery (%s)",
+    async (mode) => {
+      const bucket = bucketKey("project", "pinned-4");
+      const diagnostics: string[] = [];
+      window.codeshell.log = (name) => {
+        if (name.startsWith("changed_files.")) diagnostics.push(name);
+      };
+      const events: StreamEventEnvelope["event"][] = [
+        { type: "session_user_message", sessionId: "engine", text: "edit", clientMessageId: "u" },
+        {
+          type: "tool_use_start",
+          toolCall: {
+            id: "edit",
+            toolName: "Edit",
+            args: { file_path: "example.ts", old_string: "a", new_string: "b" },
+          },
+        },
+        { type: "tool_result", result: { id: "edit", result: "Successfully edited" } },
+        { type: "turn_complete", reason: "completed" },
+      ];
+      const snapshot = events.map((event, index) => ({ event, seq: index + 1 }));
+      function check(state: typeof INITIAL_STATE) {
+        expect(state.messages.filter((m) => m.kind === "files_changed")).toMatchObject([
+          { files: [{ path: "example.ts" }], totalAdded: 1, totalRemoved: 1 },
+        ]);
+      }
+      if (mode === "cold") {
+        for (let i = 0; i < 2; i++)
+          check(foldTranscript(events.map((event) => ({ kind: "stream", event }))));
+      } else {
+        params.routing.engineToBucketRef.current.set("engine", bucket);
+        hook = await renderHook(() => {
+          const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
+          params.services.dispatch = dispatch;
+          params.routing.transcriptsRef.current = transcripts;
+          useHostSubscriptions(params);
+        });
+        await act(async () => {
+          if (mode === "live") {
+            for (const entry of snapshot)
+              listeners.get("onStreamEvent")!({ sessionId: "engine", ...entry });
+          } else {
+            params.services.dispatch({ type: "hydrate_begin", bucket, token: 1 });
+            params.services.dispatch({
+              type: "hydrate_history",
+              bucket,
+              token: 1,
+              snapshot,
+              history: INITIAL_STATE,
+              state: INITIAL_STATE,
+              goalAtStart: null,
+            });
+          }
+          await flushMicrotasks();
+        });
+        await act(async () => {
+          listeners.get("onStreamEvent")!({ sessionId: "engine", ...snapshot.at(-1)! });
+          await flushMicrotasks();
+        });
+        check(params.routing.transcriptsRef.current[bucket]!);
+      }
+      expect(diagnostics).toEqual(mode === "live" ? ["changed_files.renderer.aggregated"] : []);
+    },
+  );
 
   test("live completion remains immediate while recovery preserves exact coalesced sequences", async () => {
     const bucket = bucketKey("project", "pinned-4");

@@ -892,11 +892,15 @@ type StreamEventPayload =
   // — absent on failure / when aux model unavailable.
   | { type: "session_title"; sessionId: string; title: string }
   /**
-   * Live-only marker: the streamed deltas before it are now durable under
-   * `outputCursor`. Streamed deltas themselves carry no cursor; the journal
-   * keeps one merged record per run of deltas. Never displayed.
+   * The preceding deltas are durable under this cursor. A timer checkpoint
+   * only announces a cursor. An automatic summary can commit a checkpoint
+   * of its own. Neither creates a history row or restores live activity.
    */
-  | { type: "output_checkpoint"; agentId?: string }
+  | {
+      type: "output_checkpoint";
+      agentId?: string;
+      autoCompact?: import("./protocol/stream-event.js").AutoCompactProgress;
+    }
   | { type: "stream_request_start"; turnNumber: number; messageId?: string; agentId?: string }
   // A host-queued user message was spliced into the running turn at the
   // turn-loop step boundary (Engine.enqueueSteer / 引导不打断注入). The client

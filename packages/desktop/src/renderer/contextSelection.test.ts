@@ -334,3 +334,35 @@ describe("MessageStream context selection", () => {
     expect(turns.map((turn) => turn.conversationChars)).toEqual([12_100, 5]);
   });
 });
+
+it("the context picker skips held Goal input without hiding a later same-text turn", () => {
+  const attempt = (id: string) =>
+    event(id, "message", 1, {
+      role: "user",
+      content: "same",
+      clientMessageId: id,
+      pendingRunInput: true,
+    });
+  const raw = [
+    event("before", "run_input_admitted", 0, { inputEventId: "held" }),
+    attempt("held"),
+    event("init", "error", 1, { phase: "initialization", runId: "held" }),
+    attempt("current"),
+    event("commit", "run_input_admitted", 1, { inputEventId: "current" }),
+    event("done", "turn_boundary", 1),
+    event("ordinary", "message", 2, { role: "user", content: "same" }),
+    event("background", "message", 2, {
+      role: "user",
+      content: "machine",
+      pendingRunInput: true,
+      injected: true,
+    }),
+    event("last", "turn_boundary", 2),
+  ];
+  const turns = buildSelectableContextTurns(raw, false);
+  expect(turns.map((turn) => turn.fromEventId)).toEqual(["current", "ordinary"]);
+  expect(turns.map((turn) => turn.conversationChars)).toEqual([4, 4]);
+  expect(turns.flatMap((turn) => turn.eventIds)).not.toContain("background");
+  expect(buildSelectableContextTurns(raw.slice(0, 4), false)).toEqual([]);
+  expect(raw[1]?.data.pendingRunInput).toBe(true);
+});

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { growPastLimitAfterStat } from "../../../../tests/helpers/grow-open-file.js";
 import { CronStore } from "./store.js";
 import type { CronJob } from "./scheduler.js";
 
@@ -130,5 +131,27 @@ describe("CronStore", () => {
     const parsed = JSON.parse(readFileSync(file, "utf-8")) as { jobs: CronJob[] };
     expect(parsed.jobs).toHaveLength(1);
     expect(parsed.jobs[0].prompt).toBe("do work");
+  });
+
+  test("legacy and strict loads stop at the file limit when the file grows after its size check", async () => {
+    new CronStore(file).save([job()]);
+    const limit = 32 * 1024 * 1024;
+    const isStore = (path: string) => path === file;
+    // Legacy callers keep their tolerant result for an oversized snapshot.
+    expect(
+      await growPastLimitAfterStat(isStore, limit + 1, 1, () => new CronStore(file).load()),
+    ).toEqual([]);
+    writeFileSync(file, readFileSync(file, "utf-8").trimEnd());
+    expect(new CronStore(file).load().map((entry) => entry.id)).toEqual(["1"]);
+    // Strict hosts already read the open descriptor to the limit plus one byte.
+    await expect(
+      growPastLimitAfterStat(isStore, limit + 1, 2, () =>
+        new CronStore(file, { strictRead: true }).load(),
+      ),
+    ).rejects.toThrow(/oversized cron store file/);
+    writeFileSync(file, readFileSync(file, "utf-8").trimEnd());
+    // Growth that stays inside the limit is still part of the snapshot.
+    const grown = await growPastLimitAfterStat(isStore, 64, 1, () => new CronStore(file).load());
+    expect(grown.map((entry) => entry.id)).toEqual(["1"]);
   });
 });

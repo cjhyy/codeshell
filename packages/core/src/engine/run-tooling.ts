@@ -25,6 +25,8 @@ import { ToolExecutor } from "../tool-system/executor.js";
 import { InvestigationGuard } from "../tool-system/investigation-guard.js";
 import { TaskGuard } from "../tool-system/task-guard.js";
 import { PermissionClassifier, InteractiveApprovalBackend } from "../tool-system/permission.js";
+import { liveProfileCeilings } from "../profile/permission-ceiling.js";
+import { readWorkspaceProfile } from "../profile/store.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
 import type { HookRegistry } from "../hooks/registry.js";
@@ -44,6 +46,7 @@ import { routeInitialTools, type TaskToolRoutingPolicy } from "../preset/task-to
 import { logger } from "../logging/logger.js";
 import { canExposeNativeToolDefinition } from "../llm/native-tool-discovery.js";
 import { resolvePromptCachePolicy } from "../llm/prompt-cache.js";
+import { addShellWorkspaceOption } from "../tool-system/builtin/bash.js";
 import { callToolDef } from "../tool-system/builtin/call-tool.js";
 import { formatPreloadedToolSchemas } from "../tool-system/builtin/tool-search.js";
 import {
@@ -295,6 +298,7 @@ export function buildRunToolContext(args: {
     ...args.base,
     approvalRouter: options?.approvalRouter ?? args.configApprovalRouter,
     permissionMode: args.runPermissionMode,
+    ...(options?.permissionCeiling && { runPermissionCeiling: options.permissionCeiling }),
     allowBackgroundShells:
       args.base.allowBackgroundShells !== false && options?.allowBackgroundShells !== false,
     signal: options?.signal,
@@ -389,6 +393,16 @@ export function buildRunPermissionPipeline(args: {
   );
 
   const permission = new PermissionClassifier(defaultRules, mode, approvalBackend);
+  // The digital human's ceiling binds every tool decision of this run, read live,
+  // together with any ceiling the Host imposed on this run (scheduled tasks).
+  const profileCeilings = liveProfileCeilings(
+    () => args.toolCtx.workspaceProfileName,
+    readWorkspaceProfile,
+  );
+  permission.setCeiling(() => {
+    const run = args.toolCtx.runPermissionCeiling;
+    return run ? [...profileCeilings(), run] : profileCeilings();
+  });
   permission.setApprovalStateListener((waiting, toolName) => {
     args.onApprovalPhase(waiting, toolName);
   });
@@ -592,6 +606,16 @@ export function assembleRunToolDefs(args: {
     planMode: args.runPlanMode,
   });
   const definitions = resolveToolPolicySnapshot(snapshot);
+  if (
+    toolCtx.prepareShellTask &&
+    toolCtx.allowBackgroundShells !== false &&
+    !args.runPlanMode &&
+    !args.isSubAgent &&
+    args.toolRegistry.getTool("Bash")?.source === "builtin"
+  ) {
+    const bash = definitions.find((tool) => tool.name === "Bash");
+    if (bash) addShellWorkspaceOption(bash);
+  }
   toolCtx.toolVisibility = visibility;
   toolCtx.disabledBuiltins = args.builtinOverride
     ? new Set(snapshot.disabledBuiltinNames)

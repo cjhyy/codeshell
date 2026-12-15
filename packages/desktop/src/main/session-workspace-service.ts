@@ -6,6 +6,7 @@ import {
   type SessionProjectBinding,
   type SessionWorkspace,
 } from "@cjhyy/code-shell-core";
+import { getTrust } from "./trust-store.js";
 import { canonicalKey, createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import {
   createWorktree,
@@ -168,6 +169,23 @@ function sessions(): SessionManager {
     sessionManagerHome = home;
   }
   return sessionManagerSingleton;
+}
+
+export function listSessionShellDeliveries(sessionId: string) {
+  return sessions().listShellDeliveries(sessionId);
+}
+
+export async function readSessionShellDelivery(
+  sessionId: string,
+  ref: import("../shared/review.js").ShellDeliverySelector,
+) {
+  const sm = sessions();
+  const delivery = sm.readShellDelivery(sessionId, ref);
+  if (!delivery) return;
+  const main = await mainRootFor(sm, sessionId);
+  if ((await getTrust(main)) !== "trusted")
+    throw new Error("Shell delivery workspace is no longer trusted");
+  return delivery;
 }
 
 export function readSessionReviewDelivery(
@@ -746,6 +764,7 @@ async function worktreeWorkspaceFromEntry(
   current: SessionWorkspace,
   mainRoot: string,
 ): Promise<SessionWorkspace> {
+  if (entry.taskLock) throw new Error("Worktree is reserved for an active Shell task");
   if (!entry.branch) throw new Error("cannot switch to a detached worktree");
   const previous =
     current.kind === "worktree" &&

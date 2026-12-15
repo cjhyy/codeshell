@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ErrorCodes } from "@cjhyy/code-shell-core";
 import type { ParsedRpc } from "./agent-bridge-fallback.js";
 import type { DesktopWorkerDriver } from "./desktop-host/worker-wire.js";
@@ -9,7 +9,10 @@ type Entry = {
   sessionId: string;
   expiresAtMs: number;
   monotonicDeadline: number;
+  token: string;
   generation?: number;
+  intent?: string;
+  resume?: boolean;
   accepted: boolean;
   assertCurrent(): void;
 };
@@ -27,6 +30,7 @@ export function openGoalControlAdmission(
   const expiresAtMs = Date.now() + timeoutMs;
   const entry = {
     ...request,
+    token,
     expiresAtMs,
     monotonicDeadline: performance.now() + timeoutMs,
     accepted: false,
@@ -65,25 +69,76 @@ function matchFrame(bridge: object, frame: ParsedRpc) {
   });
 }
 
-export function bindGoalControlWorker(bridge: object, frame: ParsedRpc, generation: number): void {
-  const entry = matchFrame(bridge, frame);
-  if (entry && entry.generation === undefined) entry.generation = generation;
+function intentOf(frame: ParsedRpc) {
+  const {
+    goalControlMethod: _method,
+    goalControlAdmission: _ticket,
+    ...params
+  } = frame.params ?? {};
+  // Hash the JSON on the wire, including the CAS base. Never echo the objective in a claim.
+  return createHash("sha256").update(JSON.stringify(params)).digest("hex");
 }
 
-function accept(entry: Entry | undefined, generation: number): boolean {
+export function bindGoalControlWorker(bridge: object, frame: ParsedRpc, generation: number): void {
+  const entry = matchFrame(bridge, frame);
+  if (!entry || entry.generation !== undefined) return;
+  entry.generation = generation;
+  entry.intent = intentOf(frame);
+  entry.resume = entry.method === "agent/goalUpdate" && frame.params?.paused === false;
+  Object.assign(frame.params!.goalControlAdmission as object, { intent: entry.intent });
+}
+
+/** Exit can precede a generation change, including inside assertCurrent().
+ * Keep accepted tickets intact so loss of the reply still means unknown. */
+export function revokeWorkerGoalControls(bridge: object): void {
+  const active = admissions.get(bridge);
+  if (!active) return;
+  for (const [token, entry] of active) {
+    if (!entry.accepted && entry.generation !== undefined) active.delete(token);
+  }
+}
+
+/** An unscoped Stop also fences a resume still buffered ahead of Worker admission. */
+export function revokePendingGoalResume(bridge: object, frame: ParsedRpc): void {
+  const params = frame.params;
   if (
-    !entry ||
-    entry.accepted ||
-    entry.generation !== generation ||
-    Date.now() >= entry.expiresAtMs ||
-    performance.now() >= entry.monotonicDeadline
+    frame.method !== "agent/cancel" ||
+    !params?.sessionId ||
+    "expectedClientMessageId" in params ||
+    "expectedRunId" in params
   )
-    return false;
+    return;
+  const active = admissions.get(bridge);
+  if (!active) return;
+  for (const [token, entry] of active) {
+    if (!entry.accepted && entry.resume && entry.sessionId === params.sessionId)
+      active.delete(token);
+  }
+}
+
+type Generation = number | (() => number);
+
+function accept(
+  bridge: object,
+  entry: Entry | undefined,
+  generation: Generation,
+  intent: unknown,
+): boolean {
+  if (!entry || !entry.intent || entry.intent !== intent) return false;
+  const current = () =>
+    admissions.get(bridge)?.get(entry.token) === entry &&
+    !entry.accepted &&
+    entry.generation === (typeof generation === "number" ? generation : generation()) &&
+    Date.now() < entry.expiresAtMs &&
+    performance.now() < entry.monotonicDeadline;
+  if (!current()) return false;
   try {
     entry.assertCurrent();
   } catch {
     return false;
   }
+  // Authority checks can perform synchronous disk I/O or revoke this very ticket.
+  if (!current()) return false;
   entry.accepted = true;
   return true;
 }
@@ -91,9 +146,9 @@ function accept(entry: Entry | undefined, generation: number): boolean {
 export function claimColdGoalControl(
   bridge: object,
   frame: ParsedRpc,
-  generation: number,
+  generation: Generation,
 ): boolean {
-  return accept(matchFrame(bridge, frame), generation);
+  return accept(bridge, matchFrame(bridge, frame), generation, intentOf(frame));
 }
 
 export async function dispatchWorkbenchGoalControl(
@@ -122,7 +177,9 @@ export async function dispatchWorkbenchGoalControl(
     if (!core.canSend()) {
       const generation = core.workerGeneration();
       bindGoalControlWorker(owner, wire, generation);
-      const response = fallback(wire, () => claimColdGoalControl(owner, wire, generation));
+      const response = fallback(wire, () =>
+        claimColdGoalControl(owner, wire, () => core.workerGeneration()),
+      );
       if (response) return reply(JSON.parse(response));
       return reply({
         error: { code: ErrorCodes.Overloaded, message: "Agent worker is unavailable" },
@@ -156,7 +213,7 @@ export async function dispatchWorkbenchGoalControl(
 export function handleGoalControlClaim(
   bridge: object,
   message: { method?: unknown; id?: unknown; params?: unknown } | undefined,
-  generation: number,
+  generation: Generation,
   send: (line: string) => unknown,
 ): boolean {
   if (message?.method !== "desktop/goalControlClaim") return false;
@@ -166,6 +223,12 @@ export function handleGoalControlClaim(
     input && typeof input === "object"
       ? matchAdmission(bridge, input as Record<string, unknown>)
       : undefined;
-  send(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: accept(entry, generation) }));
+  send(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: accept(bridge, entry, generation, (input as { intent?: unknown } | null)?.intent),
+    }),
+  );
   return true;
 }

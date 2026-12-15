@@ -31,7 +31,10 @@ import { groupReviewSnapshot, selectReviewSnapshot } from "../diff/reviewSnapsho
 import type { IndependentFindingRecheck, IndependentReviewRecord } from "../../shared/review.js";
 import { requestComposerSeed } from "../chat/composerSeed";
 import { useIndependentReview } from "./useIndependentReview";
+import { RecentTaskDelivery } from "../messages/TaskDeliveryReview";
 import { useReviewPrompt } from "./useReviewPrompt";
+import { TurnSnapshotOrigin } from "../diff/TurnSnapshotOrigin";
+import type { TurnReviewCapture } from "../../shared/turn-diff-source";
 
 const recheckLabels = {
   resolved: "panels.review.recheck-resolved",
@@ -70,6 +73,7 @@ interface Props {
    * (TODO 2.3a — "看不了之前 turn 的对比"修复).
    */
   turnDiff?: string;
+  turnCapture?: TurnReviewCapture;
 }
 
 /** Latest-only recent-commit loader bound to one exact workspace root. */
@@ -122,22 +126,29 @@ export function useWorkspaceRecentCommits(
  * scroll horizontally (see diff.css). (A commit/push/PR action bar is a later
  * slice — see TODO 2.3a.)
  */
-export function ReviewPanel({
+export function ReviewPanel(props: Props) {
+  // A workspace change must drop the selected commit before a child effect can
+  // issue a request against the new Session, even when both roots use the same ids.
+  const key = JSON.stringify([props.sessionId, props.cwd, props.gitAvailable ?? true]);
+  return <WorkspaceReview key={key} {...props} />;
+}
+
+function WorkspaceReview({
   cwd,
   sessionId,
   gitAvailable = true,
   files,
   turnDiff: rawTurnDiff,
+  turnCapture,
 }: Props) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const turnDiff = useMemo(
     () => (rawTurnDiff === undefined ? undefined : groupReviewSnapshot(rawTurnDiff)),
     [rawTurnDiff],
   );
   const scopeLabel = (id: ReviewScope): string => t(`panels.review.scopes.${id}`);
   const hasTurnFiles = !!files && files.length > 0;
-  // An explicitly empty snapshot is authoritative: this turn has no net diff.
-  // Only an absent snapshot may use the legacy live-Git fallback.
+  // Never substitute a live working tree when a historical patch is missing.
   const hasTurnSnapshot = turnDiff !== undefined;
   const hasReviewableTurnDiff = Boolean(turnDiff?.trim());
   const hasTurnContext = hasTurnFiles || hasTurnSnapshot;
@@ -184,18 +195,15 @@ export function ReviewPanel({
   // Recent commits for the 提交 submenu, loaded lazily when it opens.
   const { commits, loadCommits } = useWorkspaceRecentCommits(gitAvailable ? sessionId : null, cwd);
 
-  // Git-derived selections belong to one workspace. A session switching from
-  // main to a worktree must not retain commits/ranges from the old root.
-  useEffect(() => {
+  // New cards can share every filename with the previous turn. Invalidate
+  // the selection before rendering the next snapshot, including repeated paths.
+  const [previousTurn, setPreviousTurn] = useState({ files, turnDiff });
+  if (previousTurn.files !== files || previousTurn.turnDiff !== turnDiff) {
+    setPreviousTurn({ files, turnDiff });
+    setTurnFileSel(null);
     setSelectedCommit(null);
-  }, [cwd, sessionId, gitAvailable]);
-
-  // When the caller hands us a focus set (e.g. from a "files changed" card),
-  // snap to its turn scope + first file. Re-runs when the set identity changes.
-  const focusKey = files?.join("\n") ?? "";
-  useEffect(() => {
-    if (hasTurnContext) setScope("turn");
-  }, [focusKey, turnDiff]); // eslint-disable-line react-hooks/exhaustive-deps
+    setScope(hasTurnContext ? "turn" : "all");
+  }
 
   // Label for the scope dropdown trigger. In committed scope, show the picked
   // commit's subject (or "最近提交" when none picked yet).
@@ -363,7 +371,11 @@ export function ReviewPanel({
                 className="h-8 min-w-0 max-w-full justify-start gap-1.5 px-1.5 text-[13px] font-semibold"
               >
                 <GitCompareArrows className="text-muted-foreground" />
-                <span className="max-w-40 truncate">{triggerLabel}</span>
+                <span className="max-w-40 truncate">
+                  {activeScope === "committed" &&
+                    (lang === "zh" ? "单个提交 · " : "Single commit · ")}
+                  {triggerLabel}
+                </span>
                 <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
               </Button>
             </DropdownMenuTrigger>
@@ -374,6 +386,7 @@ export function ReviewPanel({
                 <DropdownMenuItem
                   key={s.id}
                   onSelect={() => {
+                    setTurnFileSel(null);
                     setScope(s.id);
                     setSelectedCommit(null);
                   }}
@@ -398,6 +411,7 @@ export function ReviewPanel({
                       <DropdownMenuItem
                         key={`${c.rootId}:${c.repoRoot}:${c.hash}`}
                         onSelect={() => {
+                          setTurnFileSel(null);
                           setSelectedCommit(c);
                           setScope("committed");
                         }}
@@ -447,6 +461,7 @@ export function ReviewPanel({
             ]}
           />
         )}
+        {gitAvailable && sessionId && <RecentTaskDelivery sessionId={sessionId} />}
         {sessionId && (
           <Button
             variant="ghost"
@@ -501,7 +516,10 @@ export function ReviewPanel({
         <div className="max-h-[65%] shrink-0 space-y-3 overflow-y-auto border-b border-border px-3 py-3">
           <p className="break-all text-xs font-medium">
             {t("panels.review.reviewScopeSummary", {
-              scope: activeTurnFileSel ? triggerLabel + " · " + activeTurnFileSel : triggerLabel,
+              scope:
+                activeScope === "turn" && activeTurnFileSel
+                  ? triggerLabel + " · " + activeTurnFileSel
+                  : triggerLabel,
             })}
           </p>
           <label className="flex flex-col gap-1 text-xs">
@@ -716,9 +734,26 @@ export function ReviewPanel({
         </div>
       )}
 
+      {activeScope === "turn" && (
+        <div className="shrink-0 break-all border-b border-border/60 px-3 py-1 text-xs text-muted-foreground">
+          {lang === "zh" ? "本轮快照 · 会话目录 " : "Turn snapshot · Session folder "}
+          {cwd}
+          {turnCapture &&
+            !turnCapture.complete &&
+            (lang === "zh" ? " · 覆盖不完整" : " · Incomplete")}
+          {lang === "zh"
+            ? " · 可能遗漏 Shell 或后台改动。"
+            : " · Shell or background edits may be missing."}
+          <TurnSnapshotOrigin capture={turnCapture} cwd={cwd} />
+        </div>
+      )}
       {/* Full-width diff. */}
       <div className="flex min-h-0 flex-1 flex-col">
-        {activeScope === "turn" && hasTurnSnapshot ? (
+        {activeScope === "turn" && !hasTurnSnapshot ? (
+          <p className="p-3 text-sm text-muted-foreground">
+            {lang === "zh" ? "没有可用的本轮快照" : "No snapshot available for this turn"}
+          </p>
+        ) : activeScope === "turn" ? (
           // Authoritative turn-time snapshot — viewable even after the edits
           // were committed (git would no longer show them). The dropdown above
           // narrows the flat snapshot to one file (#5 ②).
@@ -733,7 +768,7 @@ export function ReviewPanel({
           // Every Git-backed scope is resolved in Main from the current Session.
           // The renderer sends only the operation/range selector, never roots.
           <UnifiedDiffViewer
-            key={`${activeScope}:${refreshKey}`}
+            key={JSON.stringify([reviewRequest, refreshKey])}
             cwd={cwd}
             reviewSessionId={sessionId ?? undefined}
             reviewRequest={reviewRequest}

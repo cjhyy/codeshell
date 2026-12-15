@@ -40,8 +40,8 @@ import { useOptionalConfirm } from "./ui/DialogProvider";
 import { useT } from "./i18n/I18nProvider";
 import { ensureDigitalHumanRequirements } from "./digital-humans/profileRequirements";
 import { switchSessionProfileChoice } from "./app/sessionProfileChoiceSwitch";
-import { draftExecutionRoute } from "./app/draftExecutionRoute";
-import { startSessionOnBase } from "./app/startSessionOnBase";
+import { boundExecutionRoute, draftExecutionRoute } from "./app/draftExecutionRoute";
+import { startOnBaseFromApp } from "./app/startSessionOnBase";
 import { runtimeBasesFromDirectory } from "../shared/profile-runtime-bases";
 import { sessionProfileChoice, type SessionProfileChoice } from "./sessionProfileChoice";
 import {
@@ -535,7 +535,20 @@ function App() {
         },
       });
     if (bucket === activeBucketRef.current && bucket !== activeBucket) return { reason: "loading" };
-    return readWorkbenchModel(bucket, summary?.engineSessionId ?? sessionId, override);
+    // The effort needs this bucket's proven list, never the display list.
+    return boundExecutionRoute({
+      bucket,
+      bound: readWorkbenchModel(bucket, summary?.engineSessionId ?? sessionId, override),
+      override,
+      modelSource: summary?.modelSource,
+      choice: sessionProfileChoice(summary),
+      profiles: profileRoutingForBucket(sessionProfileRouting, bucket, activeBucket),
+      availableKeys: modelOptions.map((option) => option.key),
+      messages: {
+        loading: t("misc.app.readingSessionProfiles"),
+        failed: t("misc.app.sessionProfilesFailed"),
+      },
+    });
   };
   const workbenchModelRouteRef = useRef(currentWorkbenchModelRoute);
   workbenchModelRouteRef.current = currentWorkbenchModelRoute;
@@ -544,8 +557,8 @@ function App() {
     [],
   );
   const modelRoute = currentWorkbenchModelRoute(activeBucket);
-  const activeModelKey = sessionUiAuthority.configurationAvailable && "key" in modelRoute
-    ? modelRoute.key
+  const activeModelKey = sessionUiAuthority.configurationAvailable
+    ? ("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null
     : null;
   const pendingModelReconcile = "reason" in modelRoute && modelRoute.reason === "loading";
   const sessionModelError = "reason" in modelRoute
@@ -1153,7 +1166,7 @@ function App() {
     setProjects,
   });
 
-  useHostSubscriptions({
+  const autoCompaction = useHostSubscriptions({
     services: { toast, t, dispatch },
     routing: {
       coalescersRef,
@@ -2554,6 +2567,11 @@ function App() {
                 ? sessionUiAuthority.mainRoot
                 : null
             }
+            workspaceAuthority={
+              sessionChromeVisible && !cloudSelected && sessionDetailsReady && activeEngineSessionId
+                ? sessionUiAuthority
+                : undefined
+            }
             sessionId={sessionChromeVisible && !cloudSelected ? engineSessionIdForActive() : null}
             sessionTitle={
               sessionChromeVisible
@@ -2845,22 +2863,24 @@ function App() {
                     }}
                     starterBases={activeProjectId ? starterBases : undefined}
                     onRefreshStarterBases={() => setStarterBasesRevision((value) => value + 1)}
-                    onStartWithBase={({ base, modelKey }) => {
-                      if (!activeProjectId) return;
-                      const started = startSessionOnBase({
-                        projectId: activeProjectId,
-                        title: base.label,
-                        modelKey,
-                      });
-                      locallyCreatedSessionIdsRef.current.add(started.sessionId);
-                      activeBucketRef.current = started.bucket;
-                      setModelOverrides((previous) => ({ ...previous, [started.bucket]: modelKey }));
-                      setSessionIndices((previous) => ({
-                        ...previous,
-                        [projectBucketSegmentFor(activeProjectId)]: started.index,
-                      }));
-                      toast({ message: t("digitalHumans.starter.started", { name: base.label }) });
-                      setViewMode("chat");
+                    onStartWithBase={(choice) => {
+                      startOnBaseFromApp(
+                        {
+                          projectId: activeProjectId,
+                          bucketSegment: projectBucketSegmentFor,
+                          markLocallyCreated: (id) => locallyCreatedSessionIdsRef.current.add(id),
+                          activate: (bucket) => {
+                            activeBucketRef.current = bucket;
+                          },
+                          setModelOverride: (bucket, key) =>
+                            setModelOverrides((previous) => ({ ...previous, [bucket]: key })),
+                          setSessionIndex: (segment, index) =>
+                            setSessionIndices((previous) => ({ ...previous, [segment]: index })),
+                          notify: (name) => toast({ message: t("digitalHumans.starter.started", { name }) }),
+                          showChat: () => setViewMode("chat"),
+                        },
+                        choice,
+                      );
                     }}
                     onUse={(selection, starterPrompt) => {
                       if (!activeProjectId || !activeProject) {
@@ -2966,6 +2986,7 @@ function App() {
                     onOpenSession={selectVisibleSession}
                     sessionIndices={sessionIndices}
                     projects={projects}
+                    modelOptions={modelOptions}
                   />
                 </React.Suspense>
               ) : !projectRuntime.ready ? (
@@ -3098,6 +3119,7 @@ function App() {
                     onStop={() => stop()}
                     busy={busy}
                     compacting={compacting}
+                    autoCompacting={busy && autoCompaction.get(activeBucket)?.active === true}
                     pendingGoalAnswer={queuedGoalAnswer}
                     onCancelGoalAnswer={() => {
                       if (queuedGoalAnswer) removeActiveQueuedInput(queuedGoalAnswer.id);

@@ -1,21 +1,13 @@
 // Saved terminal output, modeled on cmux: the shell does not survive a
 // restart, only the text it printed. One gzip file per terminal, named by a
 // hash of its history key so renderer-chosen keys never become paths.
-import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { access, mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync, gzip, gzipSync } from "node:zlib";
+import { stageFile, stageFileSync } from "./staged-file.js";
 
 const gzipAsync = promisify(gzip);
 /** Another app instance on the same HOME may be mid-write; only reap old temps. */
@@ -111,9 +103,12 @@ export class TerminalHistoryStore {
   rememberRemote(record: RemoteTerminalRecord): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const name = this.path(remoteHistoryKey(record.id)) + ".remote.json";
-    const tmp = name + "." + process.pid + "." + tmpSeq++ + ".tmp";
-    writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
-    renameSync(tmp, name);
+    const staged = stageFileSync(this.temporary(name), JSON.stringify(record));
+    try {
+      staged.publish(name);
+    } finally {
+      staged.discard();
+    }
   }
 
   private remoteRecord(raw: string, name: string): RemoteTerminalRecord | null {
@@ -177,9 +172,12 @@ export class TerminalHistoryStore {
     if (!text) return this.removeFile(key);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const p = this.path(key);
-    const tmp = `${p}.${process.pid}.${tmpSeq++}.tmp`;
-    writeFileSync(tmp, gzipSync(trimHistory(text)), { mode: 0o600 });
-    renameSync(tmp, p);
+    const staged = stageFileSync(this.temporary(p), gzipSync(trimHistory(text)));
+    try {
+      staged.publish(p);
+    } finally {
+      staged.discard();
+    }
   }
 
   async save(key: string, text: string): Promise<void> {
@@ -187,16 +185,25 @@ export class TerminalHistoryStore {
     if (!text) return this.removeFile(key);
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     const p = this.path(key);
-    const tmp = `${p}.${process.pid}.${tmpSeq++}.tmp`;
     const data = await gzipAsync(trimHistory(text));
-    await writeFile(tmp, data, { mode: 0o600 });
-    // A newer saveSync or a forget() ran while this write was in flight: drop it.
-    // The check and the rename are synchronous together, so nothing can slip between.
-    if (this.gen(key) !== gen) {
-      await rm(tmp, { force: true });
-      return;
+    const staged = await stageFile(this.temporary(p), data);
+    try {
+      // A newer saveSync or a forget() ran while this write was in flight: drop it.
+      // The check, identity check and rename are synchronous together, so
+      // nothing can slip between.
+      if (this.gen(key) !== gen) return;
+      staged.publish(p);
+    } finally {
+      staged.discard();
     }
-    renameSync(tmp, p);
+  }
+
+  /**
+   * pid and sequence keep names readable; the random part keeps a name left by
+   * an interrupted run that had the same pid from colliding with a new write.
+   */
+  private temporary(file: string): string {
+    return `${file}.${process.pid}.${tmpSeq++}.${randomUUID()}.tmp`;
   }
 
   /** The user closed this terminal: delete its text and cancel in-flight saves. */

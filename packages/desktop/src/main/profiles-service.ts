@@ -41,18 +41,7 @@ import {
   type HumanRepoListEntry,
 } from "@cjhyy/code-shell-core/internal";
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DIGITAL_HUMAN_CATALOG, type DigitalHumanCatalogEntry } from "./digital-human-catalog.js";
 import {
@@ -67,6 +56,7 @@ import type {
   DigitalHumanProfileImportPreview,
   ReviewedDigitalHumanProfile,
 } from "../shared/digital-human-profile-transfer.js";
+import { stageFileSync } from "./staged-file.js";
 
 export const MAX_PROFILE_DEFINITION_IMPORT_BYTES = 256 * 1024;
 const PROFILE_IMPORT_REVIEW_TTL_MS = 10 * 60 * 1000;
@@ -119,12 +109,13 @@ function writeExportArtifact(path: string, content: string): void {
   if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
     throw new Error("Digital-human repo export destination must be a regular file");
   }
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const staged = stageFileSync(`${path}.${process.pid}.${randomUUID()}.tmp`, content, {
+    mode: 0o600,
+  });
   try {
-    writeFileSync(tmp, content, { encoding: "utf-8", mode: 0o600, flag: "wx" });
-    renameSync(tmp, path);
+    staged.publish(path);
   } finally {
-    rmSync(tmp, { force: true });
+    staged.discard();
   }
 }
 
@@ -306,17 +297,16 @@ export function exportProfileDefinition(
     throw new Error("Digital-human profile export destination must be a regular file");
   }
 
-  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const staged = stageFileSync(
+    `${filePath}.${process.pid}.${randomUUID()}.tmp`,
+    `${JSON.stringify(profile, null, 2)}\n`,
+    { mode: 0o600 },
+  );
   try {
-    writeFileSync(tmp, `${JSON.stringify(profile, null, 2)}\n`, {
-      encoding: "utf-8",
-      mode: 0o600,
-      flag: "wx",
-    });
     beforeCommit?.();
-    renameSync(tmp, filePath);
+    staged.publish(filePath);
   } finally {
-    rmSync(tmp, { force: true });
+    staged.discard();
   }
   return {
     canceled: false,

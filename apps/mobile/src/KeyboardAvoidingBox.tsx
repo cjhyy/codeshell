@@ -17,6 +17,21 @@ const HIDE_EVENT = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide
 export function useKeyboardVisible(): boolean {
   const [visible, setVisible] = useState(() => Keyboard.isVisible());
   useEffect(() => {
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      // Mobile browsers resize the viewport instead of emitting native IME events.
+      let baseline = window.innerHeight;
+      let width = window.innerWidth;
+      const resize = () => {
+        if (width !== window.innerWidth) {
+          width = window.innerWidth;
+          baseline = window.innerHeight;
+        }
+        baseline = Math.max(window.innerHeight, baseline);
+        setVisible(baseline - window.innerHeight > 140);
+      };
+      window.addEventListener("resize", resize);
+      return () => window.removeEventListener("resize", resize);
+    }
     const show = Keyboard.addListener(SHOW_EVENT, () => setVisible(true));
     const hide = Keyboard.addListener(HIDE_EVENT, () => setVisible(false));
     return () => {

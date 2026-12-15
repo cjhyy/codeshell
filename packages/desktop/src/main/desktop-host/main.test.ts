@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import type { MessageChannelMain, UtilityProcess, WebContents, WebFrameMain } from "electron";
@@ -211,6 +211,38 @@ describe("Desktop Host process", () => {
       { jsonrpc: "2.0", id: 3, error: { code: -32602, message: "Invalid params" } },
     ]);
   });
+
+  test.each(["timeout", "abort"])(
+    "Focus %s withdraws exactly its own history read",
+    async (cause) => {
+      const { supervisor, children } = processFixture();
+      const child = children[0]!;
+      child.emit("message", { type: "ready" });
+      const controller = new AbortController();
+      let expire!: () => void;
+      const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        delay: number,
+      ) => {
+        expect(delay).toBe(120_000);
+        expire = run;
+        return {
+          unref() {
+            return this;
+          },
+        };
+      }) as unknown as typeof setTimeout);
+      const input = { now: 100, since: 1, seen: {}, ignored: [], limit: 1 };
+      const read = supervisor.callBusiness("focus/digests", input, controller.signal);
+      timer.mockRestore();
+      const request = child.messages.at(-1) as { id: string };
+      const sent = child.messages.length;
+      if (cause === "timeout") expire();
+      controller.abort();
+      await expect(read).rejects.toThrow("expired or document changed");
+      expect(child.messages.slice(sent)).toEqual([{ type: "withdraw-business", id: request.id }]);
+    },
+  );
 
   test("cancelling a scheduled run waits for the original Host to finish its Engine cleanup", async () => {
     const { supervisor, children } = processFixture();
@@ -763,4 +795,63 @@ test("an acknowledged output recovery hold reaches a replacement Host before any
   expect(frames.filter((frame) => frame.type === "output-recovery-fence" && !frame.held)).toEqual([
     { ...held, held: false },
   ]);
+});
+
+test("phone room attachment reads retire bytes on device revocation and peer replacement", async () => {
+  let trusted = false;
+  let calls = 0;
+  let retire = () => {
+    trusted = false;
+  };
+  const worker = {
+    async call(method: string) {
+      expect(method).toBe("rooms/attachment");
+      calls++;
+      retire();
+      return { status: "ok", bytes: new Uint8Array([1]) };
+    },
+  };
+  let peer = worker;
+  const unused = () => {
+    throw Error("unexpected fixture call");
+  };
+  const rooms = new NativeRooms(() => peer as never, {
+    workbenchDocument: unused,
+    confirm: unused,
+    remote: {
+      isTrustedDevice: (id) => id === "phone" && trusted,
+      hasAuthenticatedViewer: unused,
+      sendToViewer: unused,
+      sendToDevice: unused,
+      broadcast: unused,
+      onlineDeviceIds: () => [],
+    },
+    uploads: { claim: unused, retain: unused, discard: unused, release: unused, finalize: unused },
+    listBackground: unused,
+    projects: unused,
+    publish: unused,
+  });
+  const signal = new AbortController().signal;
+  const ref = {
+    hostId: "fixture",
+    workspace: "/fixture",
+    roomId: "room_a_b",
+    thread: "t",
+    attachmentId: "att_0123456789abcdef_00000000-0000-4000-8000-000000000001",
+    seq: 2,
+    offset: 32,
+  };
+  const read = () => rooms.attachment("phone", ref, signal);
+  expect(await read()).toEqual({ status: "denied" });
+  expect(calls).toBe(0);
+  trusted = true;
+  expect(await read()).toEqual({ status: "denied" });
+  expect(calls).toBe(1);
+  trusted = true;
+  retire = () => {
+    peer = { ...worker };
+  };
+  expect(await read()).toEqual({ status: "denied" });
+  retire = () => {};
+  expect((await read()).status).toBe("ok");
 });

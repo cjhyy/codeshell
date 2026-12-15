@@ -4,27 +4,36 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import type { PendingApproval, RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { ApprovalScope, ApprovalPathScope } from "@cjhyy/code-shell-core";
 import { useNow } from "@codeshell/web/approvalDeadline";
+import { approvalRouteKey } from "@codeshell/web/hooks/remoteAppSync";
 import { phoneAutoResolveText } from "./phone-messages";
 import { colors, ui } from "./theme";
 
 const RISK_COLOR = { low: colors.ok, medium: colors.warn, high: colors.err } as const;
 const RISK_LABEL = { low: "riskLow", medium: "riskMedium", high: "riskHigh" } as const;
 
-export function ApprovalCard({
-  approval,
-  respond,
-  respondQuestions,
-  keepWaiting,
-  rememberScope = false,
-  online = true,
-}: {
+export function ApprovalCard(props: ApprovalCardProps) {
+  // A worker can reuse an id. Never transfer an answer or remembered scope
+  // to a different request, even when the new card replaces it in one render.
+  return <RequestCard key={approvalRouteKey(props.approval)} {...props} />;
+}
+
+type ApprovalCardProps = {
   approval: PendingApproval;
   respond: RemoteApp["respondApproval"];
   respondQuestions?: (answers: Record<string, string>) => void;
   keepWaiting?: RemoteApp["keepWaitingApproval"];
   rememberScope?: boolean;
   online?: boolean;
-}) {
+};
+
+function RequestCard({
+  approval,
+  respond,
+  respondQuestions,
+  keepWaiting,
+  rememberScope = false,
+  online = true,
+}: ApprovalCardProps) {
   const { t, language } = usePhoneLanguage();
   const [answer, setAnswer] = useState("");
   const [scope, setScope] = useState<ApprovalScope>("once");
@@ -220,6 +229,7 @@ export function ApprovalCard({
               style={ui.ghostButton}
               onPress={() => respond(approval.requestId, "reject")}
               disabled={!editable}
+              accessibilityRole="button"
               accessibilityLabel={oneTimeOnly ? t("keepMode") : t("deny")}
             >
               <Text style={ui.ghostText}>{oneTimeOnly ? t("keepMode") : t("deny")}</Text>
@@ -228,6 +238,7 @@ export function ApprovalCard({
               style={ui.button}
               disabled={!editable}
               onPress={acceptApproval}
+              accessibilityRole="button"
               accessibilityLabel={oneTimeOnly ? t("approveFullAccess") : t("allow")}
             >
               <Text style={ui.buttonText}>{oneTimeOnly ? t("approveFullAccess") : t("allow")}</Text>
@@ -260,6 +271,7 @@ function ScopePicker<T extends string>({
           <Pressable
             key={key}
             accessibilityRole="radio"
+            aria-checked={key === value}
             accessibilityState={{ checked: key === value, disabled }}
             disabled={disabled}
             style={key === value ? ui.button : ui.ghostButton}

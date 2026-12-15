@@ -1,5 +1,5 @@
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { SettingsManager } from "../settings/manager.js";
@@ -22,24 +22,18 @@ const MAX_META_BYTES = 64 * 1024;
 
 /** When the installed catalog bytes were last replaced, from the metadata swapped with them. */
 export function installedPanelAppUpdatedAt(id: string): number | undefined {
-  let fd: number | undefined;
   try {
     const path = join(panelAppInstallDir(id), PANEL_APP_META_FILE);
-    const info = lstatSync(path);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_META_BYTES) return undefined;
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    if (!fstatSync(fd).isFile()) return undefined;
+    const bytes = readBoundedRegularFile(path, MAX_META_BYTES);
     const meta = z
       .object({ lastUpdated: z.string() })
       .passthrough()
-      .parse(JSON.parse(readFileSync(fd, "utf8")));
+      .parse(JSON.parse(bytes.toString("utf8")));
     const time = Date.parse(meta.lastUpdated);
     return Number.isFinite(time) ? time : undefined;
   } catch (error) {
     if (isPanelAppStorageReadError(error)) throw error;
     return undefined;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
 

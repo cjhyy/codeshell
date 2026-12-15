@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { createContext, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
@@ -39,6 +40,7 @@ function useDetailPart(
   detailId: string,
   part: "text" | number,
 ) {
+  const { t } = usePhoneLanguage();
   const [state, dispatch] = useReducer(reduceRoomDetailPart, emptyRoomDetailPart);
   const latest = useRef(state);
   latest.current = state;
@@ -57,7 +59,7 @@ function useDetailPart(
     // Block a second request before React re-renders with the loading state.
     latest.current = { ...current, loading: true };
     if (!source.reads) {
-      dispatch({ type: "fail", offset, message: "当前连接不支持读取完整内容。" });
+      dispatch({ type: "fail", offset, message: t("fullContentUnsupported") });
       return;
     }
     source.reads.read(source.roomId, { detailId, toolId: item.id, part, offset }).then(
@@ -69,7 +71,7 @@ function useDetailPart(
           dispatch({
             type: "fail",
             offset,
-            message: error instanceof Error ? error.message : "读取失败。",
+            message: error instanceof Error ? error.message : t("couldNotLoad"),
           });
       },
     );
@@ -90,32 +92,33 @@ function PartFooter({
   load: () => void;
   truncated?: { bytes: number; originalBytes: number };
 }) {
+  const { t } = usePhoneLanguage();
   return (
     <>
       {state.loading ? (
         <View style={[ui.row, { gap: 6, paddingVertical: 6 }]}>
           <ActivityIndicator size="small" color={colors.muted} />
           <Text style={ui.muted} accessibilityLiveRegion="polite">
-            正在读取…
+            {t("readingContent")}
           </Text>
         </View>
       ) : state.error ? (
         <View>
           <Text style={[ui.muted, { color: colors.err }]}>{state.error}</Text>
           <Pressable accessibilityRole="button" onPress={load} style={styles.actionHit}>
-            <Text style={styles.action}>重试</Text>
+            <Text style={styles.action}>{t("retry")}</Text>
           </Pressable>
         </View>
       ) : state.nextOffset !== undefined ? (
         <Pressable accessibilityRole="button" onPress={load} style={styles.actionHit}>
-          <Text style={styles.action}>{remainingLabel(state)}</Text>
+          <Text style={styles.action}>{remainingLabel(state, t)}</Text>
         </Pressable>
       ) : null}
       {!state.loading &&
       roomDetailCursor(state) === undefined &&
       truncated &&
       truncated.originalBytes > truncated.bytes ? (
-        <Text style={ui.muted}>{truncatedNotice(truncated)}</Text>
+        <Text style={ui.muted}>{truncatedNotice(truncated, t)}</Text>
       ) : null}
     </>
   );
@@ -132,12 +135,13 @@ function ResultText({
   detailId: string;
   part: NonNullable<RoomItemDetail["text"]>;
 }) {
+  const { t } = usePhoneLanguage();
   const { state, load } = useDetailPart(source, item, detailId, "text");
   return (
     <View>
       {state.started ? (
         <Text selectable style={styles.code}>
-          {state.text || "无文本输出"}
+          {state.text || t("noTextOutput")}
         </Text>
       ) : null}
       <PartFooter state={state} load={load} truncated={part} />
@@ -166,11 +170,12 @@ function FileDiff({
   file: DetailFile & { diff: NonNullable<DetailFile["diff"]> };
   index: number;
 }) {
+  const { t } = usePhoneLanguage();
   const { state, load } = useDetailPart(source, item, detailId, index);
   const lines = state.started ? roomDiffLines(state.text, file) : [];
   return (
     <View style={styles.diff}>
-      {state.started && !lines.length ? <Text style={ui.muted}>空文件</Text> : null}
+      {state.started && !lines.length ? <Text style={ui.muted}>{t("emptyFile")}</Text> : null}
       {lines.map((line, n) => (
         <Text key={n} selectable style={[styles.diffLine, LINE_STYLE[line.kind]]}>
           {line.text || " "}
@@ -194,13 +199,18 @@ function FileRow({
   file: DetailFile;
   index: number;
 }) {
+  const { t } = usePhoneLanguage();
   const [open, setOpen] = useState(false);
-  const title = roomFileTitle(file);
+  const title = roomFileTitle(file, t);
   return (
     <View style={styles.file}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${title}，增加 ${file.added} 行，删除 ${file.removed} 行`}
+        accessibilityLabel={t("fileChangeSummary", {
+          title,
+          added: file.added,
+          removed: file.removed,
+        })}
         accessibilityState={{ expanded: open }}
         style={[ui.row, styles.fileHeader]}
         onPress={() => setOpen((value) => !value)}
@@ -222,7 +232,7 @@ function FileRow({
             index={index}
           />
         ) : (
-          <Text style={[ui.muted, styles.diff]}>这一项只记录了路径和类型，没有改动正文。</Text>
+          <Text style={[ui.muted, styles.diff]}>{t("metadataOnly")}</Text>
         )
       ) : null}
     </View>
@@ -234,15 +244,16 @@ function FileRow({
  * individually, and the full result text, both loaded on demand.
  */
 export function RoomToolDetail({ item, source }: { item: ToolItem; source: RoomDetailSource }) {
+  const { t } = usePhoneLanguage();
   const detail = item.roomDetail;
-  const notice = roomDetailNotice(detail, item.result);
+  const notice = roomDetailNotice(detail, item.result, t);
   const full = detail?.status === "full" && detail.id ? detail : undefined;
   return (
     <View style={{ gap: 6 }}>
       {notice ? <Text style={ui.muted}>{notice}</Text> : null}
       {full?.files?.length ? (
         <View style={{ gap: 2 }}>
-          <Text style={ui.muted}>文件改动</Text>
+          <Text style={ui.muted}>{t("fileChanges")}</Text>
           {full.files.map((file, index) => (
             <FileRow
               key={`${full.id}:${index}`}
@@ -254,13 +265,13 @@ export function RoomToolDetail({ item, source }: { item: ToolItem; source: RoomD
             />
           ))}
           {full.omittedFiles ? (
-            <Text style={ui.muted}>另有 {full.omittedFiles} 个文件未列出。</Text>
+            <Text style={ui.muted}>{t("omittedFiles", { count: full.omittedFiles })}</Text>
           ) : null}
         </View>
       ) : null}
       {full?.text ? (
         <View>
-          <Text style={ui.muted}>结果</Text>
+          <Text style={ui.muted}>{t("result")}</Text>
           <ResultText
             key={`${source.roomId}:${full.id}:text`}
             source={source}
@@ -271,9 +282,9 @@ export function RoomToolDetail({ item, source }: { item: ToolItem; source: RoomD
         </View>
       ) : !full?.files?.length ? (
         <View>
-          <Text style={ui.muted}>结果</Text>
+          <Text style={ui.muted}>{t("result")}</Text>
           <Text selectable style={styles.code}>
-            {item.result || (item.done ? "无文本输出" : "等待工具返回…")}
+            {item.result || (item.done ? t("noTextOutput") : t("waitingForTheTool"))}
           </Text>
         </View>
       ) : null}

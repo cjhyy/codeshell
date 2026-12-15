@@ -1,6 +1,6 @@
 import { MOBILE_MAX_IMAGE_BYTES } from "@codeshell/web/lib/mobileAttachments";
 
-/** Only the attachment directory belonging to this conversation can load automatically. */
+/** An explicit tap can resolve a legacy image only in this conversation’s attachment directory. */
 export function chatAttachmentPath(path: string | undefined, cwd: string | undefined, id: string) {
   if (!cwd || !path || !id || /[\\/]/.test(id) || id === "." || id === "..") return;
   const root = cwd.replace(/\\/g, "/").replace(/\/$/, "") + "/";

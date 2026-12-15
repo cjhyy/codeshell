@@ -676,6 +676,27 @@ setInterval(() => {}, 1_000);
     expect(alive(pid)).toBe(false);
   });
 
+  test("interrupting a held agent result cancels the turn and clears wait evidence", async () => {
+    const fake = fakeClaude(`${SEND}
+send({type:"system",subtype:"init",session_id:"agent-owner"});
+send({type:"system",subtype:"background_tasks_changed",tasks:[{task_id:"child",task_type:"local_agent"}]});
+send({type:"result",subtype:"success",is_error:false});
+setInterval(() => {}, 1000);
+`);
+    const claude = runtime(fake.command);
+    const held = Promise.withResolvers<void>();
+    const terminals: string[] = [];
+    const turn = await claude.send({ text: "delegate" }, (event) => {
+      if (event.type === "runtime_background_tasks" && event.waiting) held.resolve();
+      if (event.type === "turn_complete") terminals.push(event.reason);
+    });
+    await held.promise;
+    await claude.interrupt();
+    await turn.done;
+    expect(terminals).toEqual(["aborted_streaming"]);
+    expect(claude.hasLiveBackgroundTask).toBe(false);
+  });
+
   test("an agent keeps its process through the final response after its task leaves the list", async () => {
     const fake = fakeClaude(`${SEND}
 import {existsSync} from "node:fs";

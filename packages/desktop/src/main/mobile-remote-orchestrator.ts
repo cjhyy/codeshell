@@ -21,6 +21,8 @@ import { persistedGoalAttention } from "./external-runtime-goal-attention.js";
 import { getPersistedTrustSync, getTrustCachedSync } from "./trust-store.js";
 import { Methods, sessionsRoot } from "@cjhyy/code-shell-core";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
+import { hasUnrestrictedComposerModes } from "./mobile-remote/native-model.js";
+import { workProposals } from "./mobile-remote/composer.js";
 import { MobilePermissionModes } from "./mobile-remote/permission-modes.js";
 import { isRemoteTerminalEvent } from "./mobile-remote/terminal-port.js";
 import type { RemoteTerminals } from "./mobile-remote/remote-terminals.js";
@@ -124,6 +126,7 @@ import type { NativeRooms } from "./desktop-host/rooms-client.js";
 export interface MobileRemoteOrchestratorDeps {
   readColdGoal?: OrchestratorCtx["readColdGoal"];
   hostedRooms?: Pick<NativeRooms, "phone" | "left" | "cancel">;
+  confirmComposerMode?: OrchestratorCtx["confirmComposerMode"];
   readCcRoom?: OrchestratorCtx["readCcRoom"];
   readMobileInput?(
     input: ShellBusinessOperations["transcripts/mobileInput"]["input"],
@@ -364,6 +367,7 @@ export class MobileRemoteOrchestrator {
   }
 
   releaseViewer(viewerId: string): void {
+    workProposals(this.deps.remote).revoke(viewerId);
     this.deps.hostedRooms?.left(viewerId);
     this.outputRecovery.revoke(viewerId);
     this.externalCommands.revoke(viewerId, true);
@@ -699,6 +703,14 @@ export class MobileRemoteOrchestrator {
       getBridge: () => this.deps.getBridge(),
       mobileSessionCwds: this.mobileSessionCwds,
       mobilePermissionModes: this.mobilePermissionModes,
+      requireModeReceipt: true,
+      confirmComposerMode: this.deps.confirmComposerMode,
+      canChangeComposerMode: (id, cwd, mainRoot) =>
+        !this.turnQueue.hasPendingTurns({ kind: "session", sessionId: id }) &&
+        (getProjectStore().isNoRepoCwd(cwd) ||
+          (getTrustCachedSync(mainRoot ?? cwd) === "trusted" &&
+            getPersistedTrustSync(mainRoot ?? cwd) === "trusted")) &&
+        hasUnrestrictedComposerModes(id, cwd),
       outputHistoryRecovery: this.outputHistoryRecoveryService,
       deviceState: (deviceId) => this.deviceState(deviceId),
       ensureMobileSessionId: (state) => this.ensureMobileSessionId(state),

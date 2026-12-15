@@ -68,7 +68,9 @@ export function registerAutomationIpc(
         input.permissionLevel !== "full") ||
       (input.browser !== undefined && typeof input.browser !== "boolean") ||
       !validAutomationBindingId(input.projectId) ||
-      !validAutomationBindingId(input.rootId)
+      !validAutomationBindingId(input.rootId) ||
+      !validTargetField(input.workspaceProfile, false) ||
+      !validTargetField(input.modelKey, false)
     ) {
       throw new Error("invalid automation payload");
     }
@@ -99,7 +101,9 @@ export function registerAutomationIpc(
         patch.permissionLevel !== "full") ||
       (patch.browser !== undefined && typeof patch.browser !== "boolean") ||
       !validAutomationBindingId(patch.projectId) ||
-      !validAutomationBindingId(patch.rootId)
+      !validAutomationBindingId(patch.rootId) ||
+      !validTargetField(patch.workspaceProfile, true) ||
+      !validTargetField(patch.modelKey, true)
     ) {
       throw new Error("invalid automation patch");
     }
@@ -125,4 +129,11 @@ export function registerAutomationIpc(
     assertAutomationId(id);
     return cron.call("cancel", id, lifetime(_e));
   });
+}
+
+/** Optional target fields: a bounded string; null (clear) is only valid in a patch. */
+function validTargetField(value: unknown, nullable: boolean): boolean {
+  if (value === undefined) return true;
+  if (value === null) return nullable;
+  return typeof value === "string" && value.length > 0 && value.length <= 512;
 }

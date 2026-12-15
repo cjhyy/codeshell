@@ -1,17 +1,6 @@
 import { diskIdForCatalogRow } from "../shared/session-catalog.js";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  fsyncSync,
-  linkSync,
-  openSync,
-  readSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, openSync, readSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
@@ -22,6 +11,7 @@ import type {
   SessionIndex,
   SessionSummary,
 } from "../shared/session-catalog.js";
+import { stageFileSync } from "./staged-file.js";
 
 // This bounds corrupt/hostile input, not a browser storage quota. The catalogue
 // contains only sidebar metadata; transcript events never belong in this file.
@@ -332,20 +322,18 @@ export class SessionCatalogStore {
       directory,
       `${basename(this.file, ".json")}.v0.12-readable.r${revision}.${hash}`,
     );
-    const temporary = `${stem}.${randomUUID()}.tmp`;
-    const fd = openSync(temporary, "wx", 0o600);
+    const staged = stageFileSync(`${stem}.${randomUUID()}.tmp`, bytes, {
+      mode: 0o600,
+      fsync: true,
+    });
     try {
-      try {
-        writeFileSync(fd, bytes);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
       // Never replace an existing file: the same state (a retry, a restart or
       // another instance) is reused, and an unrelated occupant gets a new name.
       for (const target of [`${stem}.json`, `${stem}.${randomUUID()}.json`]) {
         try {
-          linkSync(temporary, target);
+          // Link only the inode this writer staged, never a replacement.
+          staged.assertOwn();
+          linkSync(staged.temporary, target);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
           if (sameRegularFile(target, bytes)) return;
@@ -356,7 +344,7 @@ export class SessionCatalogStore {
       }
       throw new Error("could not reserve a v0.12-readable session catalog name");
     } finally {
-      rmSync(temporary, { force: true });
+      staged.discard();
     }
   }
 }
@@ -418,12 +406,11 @@ function syncDirectory(directory: string): void {
 }
 
 function writeBackupAtomic(file: string, contents: string): void {
-  const temporary = `${file}.${randomUUID()}.tmp`;
+  const staged = stageFileSync(`${file}.${randomUUID()}.tmp`, contents, { mode: 0o600 });
   try {
-    writeFileSync(temporary, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    renameSync(temporary, file);
+    staged.publish(file);
   } finally {
-    rmSync(temporary, { force: true });
+    staged.discard();
   }
 }
 

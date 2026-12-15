@@ -115,6 +115,7 @@ type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>[
 /** One background shell as surfaced to the dock panel (TODO 3.2). Mirrors core
  *  BgShell's public shape; renderer-local since the renderer can't import core. */
 export interface BackgroundShellInfo {
+  shellDelivery?: import("../shared/review").ShellDeliverySelector;
   shellId: string;
   sessionId: string;
   command: string;

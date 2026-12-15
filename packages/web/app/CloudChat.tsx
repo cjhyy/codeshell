@@ -1,4 +1,5 @@
 import React from "react";
+import type { AccountChatFeatureParams } from "../src/account/features.js";
 import { initialChatState, reduceStream } from "../src/lib/streamReducer.js";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import { validProjectId } from "./api-context.js";
@@ -29,7 +30,67 @@ interface Turn {
   prompt: string;
   reply: string;
   sandboxUsed?: boolean;
+  attachments?: Array<{ name: string; mime: string; size: number }>;
 }
+
+/** A composer attachment in the account chat wire format (UTF-8 text or base64 image). */
+interface PendingFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  content: string;
+}
+
+const TEXT_EXTENSIONS: Record<string, "text/plain" | "text/markdown"> = {
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+};
+
+function attachmentMime(file: File, chat: AccountChatFeatureParams): string | undefined {
+  // Media type parameters such as `;charset=utf-8` do not change the accepted format.
+  const declared = file.type.split(";")[0]!.trim().toLowerCase();
+  const known = [...chat.attachments.textTypes, ...chat.attachments.imageTypes] as string[];
+  if (known.includes(declared)) return declared;
+  if (declared && declared !== "application/octet-stream") return;
+  const guess = TEXT_EXTENSIONS[file.name.split(".").pop()?.toLowerCase() ?? ""];
+  return guess && (chat.attachments.textTypes as string[]).includes(guess) ? guess : undefined;
+}
+
+function base64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** Checks a turn's files against the published limits and the current model; sizes are real bytes. */
+function attachmentProblem(
+  files: readonly PendingFile[],
+  chat: AccountChatFeatureParams,
+  provider: string | undefined,
+): string | undefined {
+  const limits = chat.attachments;
+  if (files.length > limits.maxFiles) return `每条消息最多添加 ${limits.maxFiles} 个附件。`;
+  let total = 0;
+  for (const file of files) {
+    const image = (limits.imageTypes as string[]).includes(file.mime);
+    if (!image && !(limits.textTypes as string[]).includes(file.mime))
+      return `不支持「${file.name}」的格式。可添加 TXT、Markdown、PNG 或 JPEG 文件。`;
+    if (image && !(limits.imageProviders as string[]).includes(provider ?? ""))
+      return "当前模型不支持图片，请更换模型或移除图片。";
+    total += file.size;
+    if ((!image && file.size > limits.maxTextBytes) || total > limits.maxBytes)
+      return `「${file.name}」超出附件大小限制。`;
+  }
+}
+
+/** A server-confirmed stop ends the stream itself; past this bound the page releases it locally. */
+const STOP_SETTLE_MS = 2_000;
+
+const promptText = (prompt: string, files?: ReadonlyArray<{ name: string }>) =>
+  [prompt, ...(files ?? []).map((file) => `📎 ${file.name}`)].filter(Boolean).join("\n");
 
 const titleOf = (dialog?: Dialog) => dialog?.title || "新对话";
 function dialogSelection(taskMode: boolean, id: string | undefined, push = false) {
@@ -53,9 +114,12 @@ export function CloudChat({
   onProjects,
   onAccountSettings,
   renderAccountControl,
+  chatFeature,
 }: {
   identity: string;
   taskMode: boolean;
+  /** Published `cloud.chat` parameters; absent means plain JSON turns without attachments. */
+  chatFeature?: AccountChatFeatureParams;
   loadChat?: boolean;
   onTasks: () => void;
   onChat: () => void;
@@ -64,12 +128,17 @@ export function CloudChat({
   onAccountSettings: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
 }) {
-  const { request, workspaceActive } = useAccountSession();
+  const { request, requestStream, workspaceActive } = useAccountSession();
+  // Cloud tasks keep the original JSON contract; only account chat streams and carries files.
+  const chatCapability = taskMode ? undefined : chatFeature;
+  const streaming = chatCapability?.streaming === true && requestStream !== undefined;
   const listPath = taskMode ? "/chat/tasks" : "/chat";
   const detailPath = taskMode ? "/chat/tasks" : "/chat/dialogs";
   const [tasksAvailable, setTasksAvailable] = React.useState(false);
   const [dialogs, setDialogs] = React.useState<Dialog[]>([]);
   const [id, setId] = React.useState(browserId);
+  const selectedDialog = React.useRef(id);
+  selectedDialog.current = id;
   const [history, setHistory] = React.useState<Turn[]>([]);
   const [draft, setDraft] = React.useState("");
   const [unreadable, setUnreadable] = React.useState(false);
@@ -79,17 +148,38 @@ export function CloudChat({
   const [online, setOnline] = React.useState<boolean | null>(null);
   const [error, setError] = React.useState("");
   const [outgoing, setOutgoing] = React.useState<string>();
+  const [streamed, setStreamed] = React.useState("");
+  const [files, setFilesState] = React.useState<PendingFile[]>([]);
+  const pendingFiles = React.useRef(new Map<string, PendingFile[]>());
+  const setFiles = (dialog: string, next: PendingFile[]) => {
+    if (next.length) pendingFiles.current.set(dialog, next);
+    else pendingFiles.current.delete(dialog);
+    setFilesState(next);
+  };
   const [model, setModel] = React.useState<Model | null>(null);
   const [savingModel, setSavingModel] = React.useState(false);
   const [modelError, setModelError] = React.useState("");
   const modelDialog = React.useRef<HTMLDialogElement>(null);
   const modelButton = React.useRef<HTMLButtonElement>(null);
   const active = React.useRef<AbortController | null>(null);
+  const activeTurn = React.useRef<string | undefined>(undefined);
+  // One stop request per running turn. It stays set once the server confirms the stop.
+  const stopping = React.useRef<{
+    controller: AbortController;
+    timer?: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const [stopNote, setStopNote] = React.useState<string>();
+  const readingCount = React.useRef(0);
+  const [reading, setReading] = React.useState(false);
   const lookup = React.useRef<AbortController | null>(null);
   const drafts = React.useRef(new SessionDrafts());
-  const retry = React.useRef<{ id: string; turnId: string; after: number; text: string } | null>(
-    null,
-  );
+  const retry = React.useRef<{
+    id: string;
+    turnId: string;
+    after: number;
+    text: string;
+    files: PendingFile[];
+  } | null>(null);
 
   const refresh = React.useCallback(
     async (signal?: AbortSignal) => {
@@ -138,7 +228,10 @@ export function CloudChat({
         if (historyAction !== "restore") return;
         active.current.abort();
         active.current = null;
+        activeTurn.current = undefined;
+        setStopNote(undefined);
         setOutgoing(undefined);
+        setStreamed("");
       }
       lookup.current?.abort();
       if (historyAction !== "restore")
@@ -148,6 +241,7 @@ export function CloudChat({
       setUnreadable(false);
       setId(next);
       setDraft(drafts.current.get(next).text);
+      setFilesState(pendingFiles.current.get(next) ?? []);
       setHistory([]);
       setError("");
       if (!saved) {
@@ -211,8 +305,9 @@ export function CloudChat({
 
   const send = () => {
     if (
-      !draft.trim() ||
+      (!draft.trim() && !files.length) ||
       active.current ||
+      readingCount.current > 0 ||
       loading ||
       unreadable ||
       !online ||
@@ -223,26 +318,64 @@ export function CloudChat({
       modelDialog.current?.showModal();
       return false;
     }
+    const sentFiles = files;
+    // The model or the published limits may have changed since the files were added.
+    const problem = chatCapability
+      ? attachmentProblem(sentFiles, chatCapability, model.provider)
+      : sentFiles.length
+        ? "当前对话不支持附件。"
+        : undefined;
+    if (problem) {
+      setError(problem);
+      return false;
+    }
     const controller = new AbortController();
     active.current = controller;
-    setOutgoing(draft);
+    setOutgoing(promptText(draft, sentFiles));
+    setStreamed("");
     setError("");
     const prior = retry.current;
+    const sameFiles = (left: PendingFile[], right: PendingFile[]) =>
+      left.length === right.length && left.every((file, index) => file === right[index]);
     const turn =
-      prior?.id === id && prior.text === draft && prior.after === history.length
+      prior?.id === id &&
+      prior.text === draft &&
+      prior.after === history.length &&
+      sameFiles(prior.files, sentFiles)
         ? prior
-        : { id, turnId: browserId(), after: history.length, text: draft };
+        : { id, turnId: browserId(), after: history.length, text: draft, files: sentFiles };
     retry.current = turn;
-    void request<{ turns: Turn[] }>(
-      `${detailPath}/${encodeURIComponent(id)}`,
-      "POST",
-      {
-        turnId: turn.turnId,
-        after: turn.after,
-        text: turn.text,
-      },
-      controller.signal,
-    )
+    activeTurn.current = turn.turnId;
+    const path = `${detailPath}/${encodeURIComponent(id)}`;
+    const body = {
+      turnId: turn.turnId,
+      after: turn.after,
+      text: turn.text,
+      ...(turn.files.length
+        ? {
+            attachments: turn.files.map(({ name, mime, content }) => ({ name, mime, content })),
+          }
+        : {}),
+    };
+    const previous = history;
+    const submitted = streaming
+      ? requestStream!<{ turn?: Turn; turns?: Turn[] }>(
+          path,
+          body,
+          (event, data) => {
+            const text = (data as { text?: unknown } | null)?.text;
+            if (event === "delta" && typeof text === "string" && active.current === controller)
+              setStreamed((value) => value + text);
+          },
+          controller.signal,
+        ).then((result) => {
+          // A server that answers with the plain JSON conversation remains compatible.
+          if (Array.isArray(result?.turns)) return { turns: result.turns };
+          if (!result?.turn) throw new Error("消息暂未发送完成。");
+          return { turns: [...previous, result.turn] };
+        })
+      : request<{ turns: Turn[] }>(path, "POST", body, controller.signal);
+    void submitted
       .then((result) => {
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
@@ -255,20 +388,137 @@ export function CloudChat({
           drafts.current.setText(id, "");
           setDraft("");
         }
+        // Files added while this turn ran stay for the next message.
+        const sent = new Set(turn.files.map((file) => file.id));
+        const remaining = (pendingFiles.current.get(id) ?? []).filter((file) => !sent.has(file.id));
+        if (id === selectedDialog.current) setFiles(id, remaining);
+        else if (remaining.length) pendingFiles.current.set(id, remaining);
+        else pendingFiles.current.delete(id);
         retry.current = null;
         void refresh(controller.signal);
       })
       .catch((cause) => {
-        if (!controller.signal.aborted && workspaceActive(identity))
+        // The cancellation this page asked for is the expected outcome, not a failure.
+        const requested =
+          stopping.current?.controller === controller &&
+          (cause as { code?: unknown } | null)?.code === "chat_cancelled";
+        if (!controller.signal.aborted && !requested && workspaceActive(identity))
           setError(cause instanceof Error ? cause.message : "消息暂未发送完成。");
       })
       .finally(() => {
+        if (stopping.current?.controller === controller) {
+          clearTimeout(stopping.current.timer);
+          stopping.current = null;
+          setStopNote(undefined);
+        }
         if (active.current === controller) {
           active.current = null;
+          activeTurn.current = undefined;
+          setStopNote(undefined);
           setOutgoing(undefined);
+          setStreamed("");
         }
       });
     return true;
+  };
+
+  /**
+   * Stop asks the server first. Only its confirmation, or the stream's own terminal event,
+   * ends the turn here; a rejected or unreachable stop leaves the reply running.
+   */
+  const stop = () => {
+    const controller = active.current;
+    const turnId = activeTurn.current;
+    if (!controller) return;
+    if (!chatCapability?.stop || !turnId) {
+      controller.abort();
+      return;
+    }
+    if (stopping.current?.controller === controller) return;
+    const attempt: NonNullable<typeof stopping.current> = { controller };
+    stopping.current = attempt;
+    setStopNote("正在停止回复…");
+    const current = () => stopping.current === attempt && active.current === controller;
+    void request<{ stopped?: unknown }>(`${detailPath}/${encodeURIComponent(id)}/stop`, "POST", {
+      turnId,
+    }).then(
+      (result) => {
+        if (!current()) return;
+        if (result?.stopped === true) {
+          attempt.timer = setTimeout(() => {
+            if (current()) controller.abort();
+          }, STOP_SETTLE_MS);
+          return;
+        }
+        stopping.current = null;
+        setStopNote("未能停止：这条回复可能已经完成，正在等待结果。");
+      },
+      () => {
+        if (!current()) return;
+        stopping.current = null;
+        setStopNote("停止请求未送达，回复仍在继续，可再次停止。");
+      },
+    );
+  };
+
+  const addFiles = async (list: FileList | null) => {
+    const chat = chatCapability;
+    if (!chat || !list?.length) return;
+    const dialog = id;
+    const report = (message: string) => {
+      if (dialog === selectedDialog.current) setError(message);
+    };
+    readingCount.current++;
+    setReading(true);
+    try {
+      for (const file of Array.from(list)) {
+        const mime = attachmentMime(file, chat);
+        if (!mime) {
+          report(`不支持「${file.name}」的格式。可添加 TXT、Markdown、PNG 或 JPEG 文件。`);
+          continue;
+        }
+        const image = (chat.attachments.imageTypes as string[]).includes(mime);
+        const before = pendingFiles.current.get(dialog) ?? [];
+        // Cheap checks before reading; the real byte size is checked again afterwards.
+        const early = attachmentProblem(
+          [...before, { id: "", name: file.name, mime, size: image ? file.size : 0, content: "" }],
+          chat,
+          model?.provider,
+        );
+        if (early || (!image && file.size > chat.attachments.maxTextBytes)) {
+          report(early ?? `「${file.name}」超出附件大小限制。`);
+          if (before.length >= chat.attachments.maxFiles) break;
+          continue;
+        }
+        let content: string;
+        let size: number;
+        try {
+          if (image) {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            content = base64(bytes);
+            size = bytes.length;
+          } else {
+            content = await file.text();
+            size = new TextEncoder().encode(content).length;
+          }
+        } catch {
+          report(`无法读取「${file.name}」，请重新添加。`);
+          continue;
+        }
+        // Merge into the list as it is now: files removed or sent meanwhile stay gone.
+        const latest = pendingFiles.current.get(dialog) ?? [];
+        const next = [...latest, { id: browserId(), name: file.name, mime, size, content }];
+        const problem = attachmentProblem(next, chat, model?.provider);
+        if (problem) {
+          report(problem);
+          continue;
+        }
+        if (dialog === selectedDialog.current) setFiles(dialog, next);
+        else pendingFiles.current.set(dialog, next);
+      }
+    } finally {
+      if (--readingCount.current === 0) setReading(false);
+    }
   };
 
   const current = dialogs.find((dialog) => dialog.id === id);
@@ -282,6 +532,7 @@ export function CloudChat({
     try {
       await request(`${detailPath}/${encodeURIComponent(id)}`, "DELETE", {});
       drafts.current.setText(id, "");
+      pendingFiles.current.delete(id);
       await select(browserId(), false, "replace");
       await refresh();
     } catch (cause) {
@@ -333,7 +584,7 @@ export function CloudChat({
       });
     };
     for (const turn of history) {
-      event("user_message", turn.prompt);
+      event("user_message", promptText(turn.prompt, turn.attachments));
       event("stream_request_start");
       event("text_delta", turn.reply);
       event("turn_complete");
@@ -341,9 +592,10 @@ export function CloudChat({
     if (outgoing) {
       event("user_message", outgoing);
       event("stream_request_start");
+      if (streamed) event("text_delta", streamed);
     }
     return next;
-  }, [id, history, outgoing]);
+  }, [id, history, outgoing, streamed]);
 
   return (
     <>
@@ -382,10 +634,17 @@ export function CloudChat({
           configurationVersion: 0,
           sessionsVersion: 0,
           draft,
-          files: [],
-          uploading: false,
-          uploadBusy: false,
-          hasUnsent: drafts.current.unsent().length > 0,
+          files: files.map(({ id, name, mime, size }) => ({
+            id,
+            name,
+            mimeType: mime,
+            size,
+            path: name,
+          })),
+          uploading: reading,
+          uploadBusy: reading,
+          sendBlockedReason: stopNote,
+          hasUnsent: drafts.current.unsent().length > 0 || files.length > 0,
           uncertain: false,
           running: outgoing !== undefined,
           localDrafts: drafts.current
@@ -419,7 +678,11 @@ export function CloudChat({
             drafts.current.setText(id, text);
             setDraft(text);
           },
-          removeFile: nothing,
+          removeFile: (fileId) =>
+            setFiles(
+              id,
+              files.filter((file) => file.id !== fileId),
+            ),
           selectSession: (target) =>
             select(
               target,
@@ -427,8 +690,18 @@ export function CloudChat({
             ),
           newSession: () => void select(browserId(), false),
           send,
-          stop: () => active.current?.abort(),
-          addFiles: nothing,
+          stop,
+          addFiles,
+          composerAttachments: chatCapability !== undefined,
+          attachmentAccept: chatCapability
+            ? [
+                ...chatCapability.attachments.textTypes,
+                ...chatCapability.attachments.imageTypes,
+                ".txt",
+                ".md",
+                ".markdown",
+              ].join(",")
+            : undefined,
           refreshSessions: refresh,
           refreshConfiguration: nothing,
           onAuthLost: nothing,

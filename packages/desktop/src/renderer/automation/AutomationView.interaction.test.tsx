@@ -73,6 +73,7 @@ describe("AutomationView interaction", () => {
         listAutomations: async () => jobs,
         listRuns: async () => [],
         listDiskSessions: async () => ({ sessions: [] }),
+        listProfiles: async () => [],
         pauseAutomation: async () => writes.push("pause"),
         resumeAutomation: async () => writes.push("resume"),
         runAutomationNow: async () => writes.push("run"),

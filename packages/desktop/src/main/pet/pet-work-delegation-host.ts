@@ -1,3 +1,6 @@
+import { canonicalJson } from "./bounded-json-store.js";
+import type { PetExecutionDirectory } from "./pet-execution-directory.js";
+import type { ExternalRuntimeReceipt } from "../external-runtime-receipt.js";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import {
@@ -18,6 +21,8 @@ import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 export interface PetWorkDelegationLaunch {
   /** The input was submitted but its original acceptance could not be confirmed. */
   uncertain?: true;
+  receipt?: ExternalRuntimeReceipt;
+  sessionStartedAt?: number;
   sessionId: string;
   cwd: string;
 }
@@ -51,6 +56,24 @@ export function petDelegationClientMessageId(clientMessageId: string): string {
   return `pet-delegation:${delegationKey(clientMessageId)}`;
 }
 
+/** Only an original, validated external receipt may be replayed. A later
+ * resume, retry or background run can replace task.runId. */
+export function originalSubmission(task: {
+  launchTurnId?: string;
+  sessionId: string;
+  originClientMessageId: string;
+}): { receipt?: ExternalRuntimeReceipt } {
+  return task.launchTurnId
+    ? {
+        receipt: {
+          operationId: petDelegationClientMessageId(task.originClientMessageId),
+          sessionId: task.sessionId,
+          turnId: task.launchTurnId,
+        },
+      }
+    : {};
+}
+
 function delegationTitle(task: string): string {
   return task.replace(/\s+/g, " ").trim().slice(0, 60) || "Mimi delegated work";
 }
@@ -61,14 +84,21 @@ function delegationTitle(task: string): string {
  * affects whether the new Session is visible immediately, never whether it runs.
  */
 export class PetWorkDelegationHost {
-  private readonly launches = new Map<string, Promise<PetWorkDelegationLaunch>>();
+  private readonly launches = new Map<
+    string,
+    { digest: string; result: Promise<PetWorkDelegationLaunch> }
+  >();
 
   constructor(
     private readonly options: {
       bridge: PetWorkDelegationBridge;
+      directory?: PetExecutionDirectory;
       noWorkspaceCwd: string;
       /** Persisted effective workspace of an existing Session, supplied by the Host. */
-      resolveSessionCwd?: (sessionId: string) => Promise<string | undefined>;
+      resolveSessionCwd?: (
+        sessionId: string,
+        workspacePath: string | null,
+      ) => Promise<string | undefined>;
       /**
        * Permission mode from the owner's `pet.delegatedPermissionMode` setting,
        * read per launch so a change applies to the next delegation. Absent: ask.
@@ -85,19 +115,36 @@ export class PetWorkDelegationHost {
         }) => Promise<string | null>;
         run?: (
           params: Record<string, unknown>,
-        ) => Promise<{ ok: boolean; message?: string; uncertain?: true }>;
+          check?: (prepared: boolean) => Promise<void>,
+        ) => Promise<{
+          ok: boolean;
+          message?: string;
+          uncertain?: true;
+          receipt?: ExternalRuntimeReceipt;
+        }>;
       };
     },
   ) {}
 
+  async resolveTarget(delegation: PetAutoDelegation) {
+    if (!this.options.directory) throw Error("派活目标目录不可用。");
+    const sessionId =
+      delegation.targetSessionId ?? petDelegationSessionId(delegation.clientMessageId);
+    return (await this.options.directory.resolve(delegation, sessionId)).binding;
+  }
+
   start(delegation: PetAutoDelegation): Promise<PetWorkDelegationLaunch> {
     const existing = this.launches.get(delegation.clientMessageId);
-    if (existing) return existing;
+    const digest = createHash("sha256").update(canonicalJson(delegation)).digest("hex");
+    if (existing)
+      return existing.digest === digest
+        ? existing.result
+        : Promise.reject(Error("Delegation id belongs to a different request"));
     const launch = this.startOnce(delegation).catch((error) => {
       this.launches.delete(delegation.clientMessageId);
       throw error;
     });
-    this.launches.set(delegation.clientMessageId, launch);
+    this.launches.set(delegation.clientMessageId, { digest, result: launch });
     if (this.launches.size > 500) {
       const oldest = this.launches.keys().next().value;
       if (oldest && oldest !== delegation.clientMessageId) this.launches.delete(oldest);
@@ -106,18 +153,47 @@ export class PetWorkDelegationHost {
   }
 
   private async startOnce(delegation: PetAutoDelegation): Promise<PetWorkDelegationLaunch> {
-    if (delegation.executionBackend === "codex") {
+    if (delegation.executionBackend !== undefined && delegation.executionBackend !== "codeshell") {
       throw new Error(
-        "The external Codex execution backend is not supported; CodeShell substitution was refused",
+        "Legacy executionBackend is not a launch grant. CodeShell substitution was refused",
       );
     }
     const sessionId =
       delegation.targetSessionId ?? petDelegationSessionId(delegation.clientMessageId);
-    let cwd = delegation.workspacePath ?? this.options.noWorkspaceCwd;
-    if (delegation.targetSessionId && delegation.inputAttachments) {
+    if (delegation.executionBinding !== undefined && !delegation.executionTarget)
+      throw Error("派活目标身份缺失。");
+    const directory = this.options.directory;
+    if (delegation.executionTarget !== undefined && !directory) throw Error("派活目标目录不可用。");
+    const target =
+      delegation.executionTarget !== undefined
+        ? await directory!.resolve(delegation, sessionId)
+        : undefined;
+    const pinned = target && { ...delegation, executionBinding: target.binding };
+    let sessionStartedAt = target?.binding.sessionStartedAt;
+    const validate = async (prepared: boolean) => {
+      const current = await directory!.resolve(
+        prepared ? { ...pinned!, targetSessionId: sessionId } : pinned!,
+        sessionId,
+      );
+      if (
+        target?.configuredModel?.expectedFingerprint !==
+        current.configuredModel?.expectedFingerprint
+      )
+        throw Error("模型或数字人已改变，未提交派活。");
+      sessionStartedAt = current.binding.sessionStartedAt;
+    };
+    let cwd = target?.cwd ?? delegation.workspacePath ?? this.options.noWorkspaceCwd;
+    if (
+      !target &&
+      delegation.targetSessionId &&
+      (delegation.inputAttachments || this.options.resolveSessionCwd)
+    ) {
       // Core resumes an existing Session in its persisted workspace. A main
       // project selector is insufficient when that Session uses a worktree.
-      const existingCwd = await this.options.resolveSessionCwd?.(sessionId);
+      const existingCwd = await this.options.resolveSessionCwd?.(
+        sessionId,
+        delegation.workspacePath,
+      );
       if (!existingCwd || !isAbsolute(existingCwd)) {
         throw new Error(
           "Mimi image handoff failed: the existing Work Session directory is unavailable",
@@ -138,6 +214,7 @@ export class PetWorkDelegationHost {
     // display surface shows the owner's objective (displayText) instead.
     const runText = delegatedRunText(delegation, this.options.channelLabel);
     const prefix = runText.task.slice(0, runText.task.length - delegation.task.length);
+    let receipt: ExternalRuntimeReceipt | undefined;
     let prepared: Awaited<ReturnType<typeof preparePetDelegationAttachments>>;
     try {
       prepared = await preparePetDelegationAttachments({
@@ -146,17 +223,21 @@ export class PetWorkDelegationHost {
         sessionId,
         inputAttachments: delegation.inputAttachments,
       });
-      const selectedModel = await this.options.external?.modelKey({
-        sessionId,
-        cwd,
-        reused: Boolean(delegation.targetSessionId),
-      });
+      const selectedModel =
+        target?.binding.modelKey ??
+        (await this.options.external?.modelKey({
+          sessionId,
+          cwd,
+          reused: Boolean(delegation.targetSessionId),
+        }));
       if (selectedModel != null && !isSessionModelKey(selectedModel)) {
         throw new Error("The delegated Work Session model is invalid");
       }
       const model = selectedModel ? normalizeExternalRuntimeModelKey(selectedModel) : null;
       const external = isExternalRuntimeModelKey(model);
-      const configuredMode = (await this.options.permissionMode?.({ cwd })) ?? "default";
+      const configuredMode =
+        target?.permissionMode ?? (await this.options.permissionMode?.({ cwd })) ?? "default";
+      if (target) await validate(false);
       const params: Record<string, unknown> = {
         task: prefix + prepared.task,
         ...(!external &&
@@ -170,7 +251,13 @@ export class PetWorkDelegationHost {
         sessionId,
         cwd,
         clientMessageId: workClientMessageId,
-        ...(model ? { model } : {}),
+        ...(target?.configuredModel
+          ? { configuredModel: target.configuredModel }
+          : model
+            ? { model }
+            : {}),
+        ...(target && !delegation.targetSessionId && { profileChoice: target.choice }),
+        ...(!external && delegation.targetSessionId && { requireUnarchived: true }),
         ...(runText.displayText ? { displayText: runText.displayText } : {}),
         ...(prepared.attachments.length > 0 ? { attachments: prepared.attachments } : {}),
         // Delegation never grants Mimi more than the owner configured: the
@@ -195,7 +282,28 @@ export class PetWorkDelegationHost {
         if (!submit) {
           throw new Error("The selected external runtime is unavailable for delegated work");
         }
-        acceptance = await submit(params);
+        const result = await submit(
+          params,
+          target
+            ? async (prepared) => {
+                await validate(prepared);
+              }
+            : undefined,
+        );
+        receipt = result.receipt;
+        if (target && result.ok && !receipt) return { sessionId, cwd, uncertain: true };
+        if (
+          receipt &&
+          (receipt.operationId !== workClientMessageId ||
+            receipt.sessionId !== sessionId ||
+            typeof receipt.turnId !== "string" ||
+            !receipt.turnId.trim() ||
+            receipt.turnId.length > 256)
+        )
+          return { sessionId, cwd, uncertain: true };
+        // A canonical receipt proves admission even if the terminal outcome
+        // failed or its replay is incomplete. Completion belongs to the stream.
+        acceptance = receipt ? { ok: true } : result;
       } else {
         acceptance = await injectMobileRunAndAwaitAcceptance(
           this.options.bridge,
@@ -209,7 +317,11 @@ export class PetWorkDelegationHost {
         // The worker may own the new Session already. Preserve its reservation
         // and staged files for reconciliation against the same input id.
         if (acceptance.uncertain) return { sessionId, cwd, uncertain: true };
-        throw new Error(acceptance.message || "The delegated Work Session run was rejected");
+        throw new Error(
+          target
+            ? "所选工作会话拒绝了本次提交，未切换执行目标。"
+            : acceptance.message || "The delegated Work Session run was rejected",
+        );
       }
     } catch (error) {
       if (!wasKnownToHost) await this.options.bridge.forgetSession(sessionId);
@@ -218,13 +330,22 @@ export class PetWorkDelegationHost {
     // Acceptance owns the run now. A retention-write failure must not turn an
     // accepted launch into a retry that could execute the same task twice.
     await markAttachmentsSent(cwd, sessionId, prepared.attachments).catch(() => undefined);
-    this.options.bridge.broadcastPetDelegationSession({
+    try {
+      this.options.bridge.broadcastPetDelegationSession({
+        sessionId,
+        cwd,
+        title: delegationTitle(delegation.task),
+        prompt: runText.displayText ?? prepared.task,
+        clientMessageId: workClientMessageId,
+      });
+    } catch {
+      // A window closing after acceptance cannot withdraw the receipt.
+    }
+    return {
       sessionId,
       cwd,
-      title: delegationTitle(delegation.task),
-      prompt: runText.displayText ?? prepared.task,
-      clientMessageId: workClientMessageId,
-    });
-    return { sessionId, cwd };
+      ...(receipt && { receipt }),
+      ...(sessionStartedAt && { sessionStartedAt }),
+    };
   }
 }

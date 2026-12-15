@@ -32,6 +32,10 @@ export function externalInputDigest(
           !input.disableGoal && input.goal !== undefined
             ? normalizeExternalGoalInput(input.goal)
             : undefined,
+        mobileGoalBase: input.mobileGoalBase && [
+          input.mobileGoalBase.goalId,
+          input.mobileGoalBase.revision,
+        ],
         goalReplyKey: input.goalReplyKey,
         goalConsentDeviceId: input.goalConsentDeviceId,
         expectedGoal: expectedGoal && [expectedGoal.goalId, expectedGoal.revision],

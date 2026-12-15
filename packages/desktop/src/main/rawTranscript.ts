@@ -71,27 +71,42 @@ export function parseRawTranscriptEvents(jsonl: string, sinceId?: string): RawTr
   return idx >= 0 ? bounded.slice(idx + 1) : bounded;
 }
 
-async function readTranscriptTail(file: string): Promise<string> {
+export async function readTailWindow(
+  file: string,
+  maxBytes: number,
+): Promise<{ text: string; loadedBytes: number; hasMore: boolean }> {
   const handle = await fs.open(file, "r");
   try {
     const stat = await handle.stat();
-    if (!stat.isFile()) throw new Error("transcript is not a regular file");
-    const length = Math.min(stat.size, MAX_TRANSCRIPT_SCAN_BYTES);
+    if (!stat.isFile()) throw new Error("not a regular file");
+    const length = Math.min(stat.size, maxBytes);
     const start = stat.size - length;
-    const buffer = Buffer.allocUnsafe(length);
+    // A single delimiter probe distinguishes a complete first line from a
+    // partial record. Never include that byte in the page or its payload budget.
+    const probe = start > 0 ? 1 : 0;
+    const buffer = Buffer.allocUnsafe(length + probe);
     let total = 0;
-    while (total < length) {
-      const { bytesRead } = await handle.read(buffer, total, length - total, start + total);
+    while (total < buffer.length) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        total,
+        buffer.length - total,
+        start - probe + total,
+      );
       if (bytesRead === 0) break;
       total += bytesRead;
     }
     let window = buffer.subarray(0, total);
     if (start > 0) {
       const newline = window.indexOf(0x0a);
-      if (newline < 0) return "";
+      if (newline < 0) return { text: "", loadedBytes: length, hasMore: true };
       window = window.subarray(newline + 1);
     }
-    return window.toString("utf8");
+    return {
+      text: window.toString("utf8"),
+      loadedBytes: length,
+      hasMore: start > 0,
+    };
   } finally {
     await handle.close();
   }
@@ -125,7 +140,7 @@ export async function getSessionEvents(
     if (sessionInfo.isSymbolicLink() || !sessionInfo.isDirectory()) return [];
     const fileInfo = await fs.lstat(file);
     if (fileInfo.isSymbolicLink() || !fileInfo.isFile()) return [];
-    const jsonl = await readTranscriptTail(file);
+    const { text: jsonl } = await readTailWindow(file, MAX_TRANSCRIPT_SCAN_BYTES);
     return parseRawTranscriptEvents(jsonl, sinceId);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];

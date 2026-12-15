@@ -3,6 +3,9 @@ import { runAcceptance } from "./server-run-controls.js";
 import { resolveConfiguredTextModel } from "../engine/configured-text-model.js";
 import { describe, expect, it } from "bun:test";
 import { AgentServer } from "./server.js";
+import { AgentClient } from "./client.js";
+import { createInProcessTransport } from "./transport.js";
+import type { ChatSession } from "./chat-session.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
 import type { EngineConfigSlice } from "./chat-session-manager.js";
 import { ErrorCodes } from "./types.js";
@@ -613,3 +616,326 @@ for (const source of ["user", "injected", "automation", "forged"] as const)
       await manager.closeAllAsync();
     }
   });
+
+/**
+ * Per-run model and effort are bound to each queued agent/run. The real
+ * Engine.switchModel/effort validator runs against a synthetic catalog; the
+ * client, server, ChatSessionManager and ChatSession are product code.
+ * Ordering uses latches only: a held run, and an admission count observed at
+ * ChatSession.enqueueTurn.
+ */
+describe("agent/run queued per-run model selection", () => {
+  type Outcome = string | { code?: number; message: string };
+  function harness() {
+    const catalog: Record<string, string> = { before: "gpt-5", gpt5: "gpt-5", gpt4o: "gpt-4o" };
+    const context: any = {
+      resolveModelEntry: (key: string) => (catalog[key] ? { key, model: catalog[key] } : undefined),
+      configuredModels: { clear() {} },
+      modelPool: {
+        list: () => Object.keys(catalog).map((key) => ({ key })),
+        toLLMConfig: (entry: { key: string; model: string }) => ({
+          modelKey: entry.key,
+          model: entry.model,
+          provider: "openai",
+          providerKind: "openai",
+        }),
+      },
+      config: { llm: { modelKey: "before", model: "gpt-5", provider: "openai" } },
+    };
+    const calls: Array<[string, string, string | null]> = [];
+    const refused: string[] = [];
+    const holds = new Map<string, PromiseWithResolvers<void>>();
+    const started = new Map<string, PromiseWithResolvers<void>>();
+    const latch = (map: Map<string, PromiseWithResolvers<void>>, task: string) => {
+      if (!map.has(task)) map.set(task, Promise.withResolvers<void>());
+      return map.get(task)!;
+    };
+    const engine = createFakeEngine({
+      dispose: undefined,
+      getSessionManager: undefined,
+      prepareSessionCloseFinalization: undefined,
+      getComposition: undefined,
+      isHeadless: () => false,
+      resolveModelEntry: context.resolveModelEntry,
+      resetSessionUsage() {},
+      switchModel(key: string, opts?: { persist?: boolean; effort?: string }) {
+        if (opts?.persist !== false) throw new Error("a session switch must not persist");
+        try {
+          return ActualEngine.prototype.switchModel.call(context, key, opts);
+        } catch (error) {
+          refused.push(`${key}/${opts?.effort ?? "-"}`);
+          throw error;
+        }
+      },
+      async run(task: string, opts?: { signal?: AbortSignal }): Promise<EngineResult> {
+        calls.push([
+          task,
+          context.config.llm.modelKey,
+          context.config.llm.reasoning?.effort ?? null,
+        ]);
+        latch(started, task).resolve();
+        if (task.startsWith("hold")) {
+          const aborted = new Promise<never>((_, reject) =>
+            opts?.signal?.addEventListener("abort", () =>
+              reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            ),
+          );
+          await Promise.race([latch(holds, task).promise, aborted]);
+        }
+        return {
+          text: "simulated",
+          reason: "completed",
+          sessionId: "work",
+          turnCount: 1,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        };
+      },
+    });
+    const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+    const [clientSide, serverSide] = createInProcessTransport();
+    const server = new AgentServer({ transport: serverSide, chatManager: manager });
+    const client = new AgentClient({ transport: clientSide });
+    let admitted = 0;
+    const admissionWaiters: Array<{ count: number; resolve: () => void }> = [];
+    const observeAdmissions = (session: ChatSession) => {
+      const enqueue = session.enqueueTurn.bind(session);
+      session.enqueueTurn = (...args) => {
+        const turn = enqueue(...args);
+        admitted++;
+        for (const waiter of admissionWaiters.filter((item) => item.count <= admitted))
+          waiter.resolve();
+        return turn;
+      };
+    };
+    return {
+      context,
+      calls,
+      refused,
+      manager,
+      client,
+      session: () => manager.get("work")!,
+      started: (task: string) => latch(started, task).promise,
+      release: (task: string) => latch(holds, task).resolve(),
+      /** Start a held run on an idle session, then observe later admissions. */
+      async hold(task: string, extra: Record<string, unknown> = {}) {
+        const outcome = this.run(task, extra);
+        await this.started(task);
+        observeAdmissions(manager.get("work")!);
+        // Wrapped: returning the promise itself would await the held run.
+        return { outcome };
+      },
+      admitted: (count: number) =>
+        count <= admitted
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => admissionWaiters.push({ count, resolve })),
+      run: (task: string, extra: Record<string, unknown> = {}): Promise<Outcome> =>
+        client.run({ sessionId: "work", task, ...extra }).then(
+          (result) => result.reason,
+          (error) => ({ code: error.code, message: String(error.message) }),
+        ),
+      async close() {
+        for (const gate of holds.values()) gate.resolve();
+        client.close();
+        await server.close();
+        await manager.closeAllAsync();
+      },
+    };
+  }
+
+  it("keeps each queued explicit effort for the same model", async () => {
+    const h = harness();
+    try {
+      const { outcome: active } = await h.hold("hold");
+      const follow = h.run("follow", { model: "gpt5", effort: "high" });
+      const last = h.run("last", { model: "gpt5", effort: "low" });
+      await h.admitted(2);
+      expect(h.session().queueDepth()).toBe(2);
+      expect(h.context.config.llm.modelKey).toBe("before");
+      h.release("hold");
+      expect(await Promise.all([active, follow, last])).toEqual([
+        "completed",
+        "completed",
+        "completed",
+      ]);
+      expect(h.calls).toEqual([
+        ["hold", "before", null],
+        ["follow", "gpt5", "high"],
+        ["last", "gpt5", "low"],
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("binds different models per item and a model-only item does not inherit an earlier effort", async () => {
+    const h = harness();
+    try {
+      const { outcome: active } = await h.hold("hold");
+      const a = h.run("a", { model: "gpt5", effort: "high" });
+      const b = h.run("b", { model: "gpt5" });
+      const c = h.run("c", { model: "gpt4o" });
+      await h.admitted(3);
+      h.release("hold");
+      expect(await Promise.all([active, a, b, c])).toEqual([
+        "completed",
+        "completed",
+        "completed",
+        "completed",
+      ]);
+      expect(h.calls).toEqual([
+        ["hold", "before", null],
+        ["a", "gpt5", "high"],
+        ["b", "gpt5", null],
+        ["c", "gpt4o", null],
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("refuses an unsupported queued selection with -32602 and runs only the valid items in FIFO order", async () => {
+    const h = harness();
+    try {
+      const { outcome: active } = await h.hold("hold");
+      const bad = h.run("bad", { model: "gpt4o", effort: "high" });
+      const plain1 = h.run("plain1");
+      const good = h.run("good", { model: "gpt5", effort: "low" });
+      const bad2 = h.run("bad2", { model: "gpt5", effort: "turbo" });
+      const plain2 = h.run("plain2");
+      await h.admitted(5);
+      h.release("hold");
+      const outcomes = await Promise.all([active, bad, plain1, good, bad2, plain2]);
+      expect(outcomes[0]).toBe("completed");
+      expect(outcomes[1]).toMatchObject({ code: ErrorCodes.InvalidParams });
+      expect((outcomes[1] as { message: string }).message).toContain('"high"');
+      expect((outcomes[1] as { message: string }).message).toContain("effort");
+      expect(outcomes[4]).toMatchObject({ code: ErrorCodes.InvalidParams });
+      expect((outcomes[4] as { message: string }).message).toContain('"turbo"');
+      expect([outcomes[2], outcomes[3], outcomes[5]]).toEqual([
+        "completed",
+        "completed",
+        "completed",
+      ]);
+      expect(h.refused).toEqual(["gpt4o/high", "gpt5/turbo"]);
+      expect(h.calls).toEqual([
+        ["hold", "before", null],
+        ["plain1", "before", null],
+        ["good", "gpt5", "low"],
+        ["plain2", "gpt5", "low"],
+      ]);
+      expect(h.session().isBusy()).toBe(false);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("a withdrawn or session-cancelled selection never reaches a later run", async () => {
+    const h = harness();
+    try {
+      const { outcome: active } = await h.hold("hold");
+      const withdrawn = h.run("withdrawn", {
+        model: "gpt4o",
+        clientMessageId: "withdrawn-input",
+        editableQueuedInput: { start: 0, end: "withdrawn".length },
+      });
+      const plain = h.run("plain");
+      await h.admitted(2);
+      const revision = h.session().queuedInputRevision("withdrawn-input")!;
+      expect(h.session().changeQueuedInput("withdrawn-input", revision)).toBe(1);
+      h.release("hold");
+      expect(await Promise.all([active, plain])).toEqual(["completed", "completed"]);
+      expect(await withdrawn).not.toBe("completed");
+
+      const active2 = h.run("hold2");
+      await h.started("hold2");
+      const cancelled = h.run("cancelled", { model: "gpt5", effort: "high" });
+      await h.admitted(3);
+      await h.client.cancel("work");
+      expect(await active2).toBe("aborted_streaming");
+      expect(await cancelled).not.toBe("completed");
+      expect(await h.run("after")).toBe("completed");
+      expect(h.calls).toEqual([
+        ["hold", "before", null],
+        ["plain", "before", null],
+        ["hold2", "before", null],
+        ["after", "before", null],
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("stopping only the active turn keeps the queued item's own selection", async () => {
+    const h = harness();
+    try {
+      const { outcome: active } = await h.hold("hold", { clientMessageId: "held-input" });
+      const next = h.run("next", { model: "gpt5", effort: "low" });
+      await h.admitted(1);
+      expect(h.session().cancelActiveTurn("held-input")).toBe(true);
+      expect(await Promise.all([active, next])).toEqual(["aborted_streaming", "completed"]);
+      expect(h.calls).toEqual([
+        ["hold", "before", null],
+        ["next", "gpt5", "low"],
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("keeps idle validation immediate and a standalone switch deferred to the run boundary", async () => {
+    const h = harness();
+    try {
+      expect(await h.run("idle-bad", { model: "gpt4o", effort: "high" })).toMatchObject({
+        code: ErrorCodes.InvalidParams,
+        message: expect.stringContaining("effort"),
+      });
+      expect(h.calls).toEqual([]);
+      expect(await h.run("idle-good", { model: "gpt5", effort: "low" })).toBe("completed");
+
+      const { outcome: active } = await h.hold("hold");
+      await h.client.configure({ sessionId: "work", model: "gpt4o" });
+      expect(h.context.config.llm.modelKey).toBe("gpt5");
+      expect(await h.run("missing", { model: "missing" })).toMatchObject({
+        code: ErrorCodes.InvalidParams,
+        message: expect.stringContaining("Model not found: missing"),
+      });
+      const plain = h.run("plain");
+      const explicit = h.run("explicit", { model: "gpt5", effort: "high" });
+      await h.admitted(2);
+      h.release("hold");
+      expect(await Promise.all([active, plain, explicit])).toEqual([
+        "completed",
+        "completed",
+        "completed",
+      ]);
+      expect(h.calls).toEqual([
+        ["idle-good", "gpt5", "low"],
+        ["hold", "gpt5", "low"],
+        ["plain", "gpt4o", null],
+        ["explicit", "gpt5", "high"],
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("still refuses a configured model selection while the session is busy", async () => {
+    const h = harness();
+    try {
+      const { outcome: active } = await h.hold("hold");
+      expect(
+        await h.run("configured", {
+          configuredModel: { id: "owned", expectedFingerprint: "a".repeat(64) },
+        }),
+      ).toMatchObject({
+        code: ErrorCodes.InvalidParams,
+        message: expect.stringContaining("cannot be queued"),
+      });
+      h.release("hold");
+      expect(await active).toBe("completed");
+      expect(h.calls).toEqual([["hold", "before", null]]);
+    } finally {
+      await h.close();
+    }
+  });
+});

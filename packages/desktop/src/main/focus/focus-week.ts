@@ -32,7 +32,10 @@ export interface FocusWeekDeps {
    * The model source organizing uses, the same function: one provider
    * snapshot per question, and an external model is never mixed with an API one.
    */
-  models(): { channel: FocusChannel | "none" | "unavailable"; models: readonly ReplyModel[] };
+  models(): {
+    channel: FocusChannel | "none" | "unavailable" | "settings-unreadable";
+    models: readonly ReplyModel[];
+  };
   /** A report started or ended; windows read again. */
   changed(): void;
   /** For the log: counts and how it ended, never a title or a record's text. */
@@ -113,6 +116,7 @@ export function createFocusWeekly(deps: FocusWeekDeps) {
         return ended({ code: "provider", detail: reason(error) });
       }
       const { channel, models } = source;
+      if (channel === "settings-unreadable") return ended({ code: channel });
       if (channel === "none") return ended({ code: "no-model" });
       // The model chosen for Focus no longer resolves: nothing is asked in its place.
       if (channel === "unavailable") return ended({ code: "model-unavailable" });

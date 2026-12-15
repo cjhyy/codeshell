@@ -73,7 +73,8 @@ export type { ExternalRuntimeKind } from "./registry/descriptor.js";
 type ProviderKeys = "runtimeSessionId" | "resolvedModel" | "send" | "interrupt" | "close";
 export type CodexProvider = Pick<CodexRuntime, ProviderKeys | "start"> &
   Partial<Pick<CodexRuntime, "steer" | "threadSandbox">>;
-export type ClaudeProvider = Pick<ClaudeCodeRuntime, ProviderKeys | "releaseIdle">;
+export type ClaudeProvider = Pick<ClaudeCodeRuntime, ProviderKeys | "releaseIdle"> &
+  Partial<Pick<ClaudeCodeRuntime, "hasLiveBackgroundTask">>;
 /** A desktop Host may own provider processes while the same scoped MCP bridge authorizes tools. */
 export interface ExternalProviderFactories {
   codex(
@@ -217,6 +218,8 @@ export interface ExternalRuntimeSession {
   readonly continuation?: RuntimeConnection["continuation"];
   /** Latest CLI-reported model; requested model is the fallback when unavailable. */
   readonly resolvedModel?: string;
+  /** Only the live provider can attest to this. It cannot wake a closed turn. */
+  readonly hasLiveBackgroundTask?: boolean;
   /** Tools actually exposed, after the allowlist and visibility guards. */
   listTools(): readonly ToolDefinition[];
   send(
@@ -539,6 +542,14 @@ export async function startExternalRuntimeSession(
     },
     get continuation() {
       return activeRuntime.continuation;
+    },
+    get hasLiveBackgroundTask() {
+      return (
+        turnActive &&
+        !closed &&
+        !admission?.signal?.aborted &&
+        activeRuntime.hasLiveBackgroundTask === true
+      );
     },
     get resolvedModel() {
       return activeRuntime.resolvedModel;

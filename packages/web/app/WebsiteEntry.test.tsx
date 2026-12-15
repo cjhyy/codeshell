@@ -22,10 +22,28 @@ function all(node: any): any[] {
 function props(node: any) {
   return node[Object.keys(node).find((key) => key.startsWith("__reactProps"))!];
 }
+const chatParams = {
+  streaming: true,
+  stop: true,
+  attachments: {
+    maxFiles: 4,
+    maxBytes: 512 * 1024,
+    maxTextBytes: 48 * 1024,
+    textTypes: ["text/plain", "text/markdown"],
+    imageTypes: ["image/png", "image/jpeg"],
+    imageProviders: ["openai", "openrouter"],
+  },
+};
 async function mount(
   address: string,
   mode: "passcode" | "cloud" | "offline",
-  options: { role?: "admin" | "member"; cloudOffline?: boolean; cloudSessionMs?: number } = {},
+  options: {
+    role?: "admin" | "member";
+    cloudOffline?: boolean;
+    cloudSessionMs?: number;
+    /** false: the deployment does not offer `cloud.chat`. A function answers account chat routes. */
+    chat?: false | ((path: string, init?: RequestInit) => Response | Promise<Response> | undefined);
+  } = {},
 ) {
   ensureMiniDom();
   const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
@@ -86,6 +104,9 @@ async function mount(
   const pending = { cloudSession: undefined as Promise<void> | undefined };
   const features = {
     "cloud.projects": { version: 1, enabled: true, params: { cloudOrigin: origin } },
+    ...(options.chat === false
+      ? {}
+      : { "cloud.chat": { version: 1, enabled: true, params: chatParams } }),
   };
   const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const account = { id, username: "fixture-user", displayName: "测试管理员", role: options.role };
@@ -101,9 +122,13 @@ async function mount(
     stats: { activeSessions: 1, loginMethods: 1 },
     features,
   };
-  globalThis.fetch = (async (input) => {
+  globalThis.fetch = (async (input, init) => {
     const path = String(input);
     calls.push(path);
+    if (typeof options.chat === "function") {
+      const reply = await options.chat(path, init);
+      if (reply) return reply;
+    }
     if (mode === "offline") return Response.json({ error: "owned offline" }, { status: 503 });
     if (options.cloudOffline && path.startsWith("/api/v1/cloud-browser/"))
       return Response.json({ error: "owned cloud offline" }, { status: 503 });
@@ -480,4 +505,456 @@ test("a page chunk that failed once loads again on retry and on the next visit",
   });
   await waitForRender("next visit", () => text(container).includes("next visit"));
   expect(attempts).toBe(2);
+});
+
+test("without the cloud.chat capability the signed-in public workbench never opens a chat that can only fail", async () => {
+  const view = await mount("https://codeshell.site/app", "cloud", { role: "member", chat: false });
+  await waitForRender("destinations", () =>
+    /我的电脑|连接你的工作空间|云端/.test(text(view.container)),
+  );
+  for (let i = 0; i < 5; i++)
+    await act(async () => {
+      await flushMicrotasks();
+    });
+  expect(view.calls).not.toContain("/api/v1/account/web/chat");
+  expect(text(view.container)).not.toContain("云端聊天暂时无法连接");
+  expect(all(view.container).some((node) => node.tagName === "TEXTAREA")).toBe(false);
+});
+
+test("account chat streams the reply, stops the exact turn, and sends a text attachment with the retained draft", async () => {
+  const dialog = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const posts: Array<{ path: string; body: any; accept: string | null }> = [];
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let streamSignal: AbortSignal | undefined;
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const view = await mount(`https://codeshell.site/app?chat=${dialog}`, "cloud", {
+    role: "member",
+    chat: (path, init) => {
+      if (path === "/api/v1/account/web/chat")
+        return Response.json({ dialogs: [], model: "fixture-model", provider: "openai" });
+      if (
+        path === `/api/v1/account/web/chat/dialogs/${dialog}` &&
+        (init?.method ?? "GET") === "GET"
+      )
+        return Response.json({ turns: [] });
+      if (!path.startsWith(`/api/v1/account/web/chat/dialogs/${dialog}`)) return;
+      const body = JSON.parse(String(init?.body));
+      posts.push({ path, body, accept: new Headers(init?.headers).get("Accept") });
+      if (path.endsWith("/stop")) {
+        // The account server aborts the matching turn, which ends its stream with chat_cancelled.
+        queueMicrotask(() => {
+          try {
+            stream?.enqueue(
+              encode('event: error\ndata: {"error":"chat_cancelled","status":409}\n\n'),
+            );
+          } catch {
+            /* already closed */
+          }
+        });
+        return Response.json({ stopped: true });
+      }
+      streamSignal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+            streamSignal?.addEventListener("abort", () => controller.error(streamSignal!.reason));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  });
+  const textarea = () => all(view.container).find((node) => node.tagName === "TEXTAREA");
+  const button = (label: string) =>
+    all(view.container).find(
+      (node) => node.tagName === "BUTTON" && props(node)?.["aria-label"] === label,
+    );
+  await waitForRender(
+    "composer",
+    () => textarea() !== undefined && button("添加附件") !== undefined,
+  );
+  await waitForRender("model", () => text(view.container).includes("fixture-model"));
+  const fileInput = all(view.container).find(
+    (node) => node.tagName === "INPUT" && props(node)?.type === "file",
+  );
+  expect(props(fileInput).accept).toContain("text/markdown");
+  const notes = new File(["# 笔记\n内容"], "notes.md", { type: "" });
+  await act(async () => {
+    await props(fileInput).onChange({ currentTarget: { files: [notes], value: "" } });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  await waitForRender("attachment chip", () => text(view.container).includes("notes.md"));
+  await act(async () => {
+    const input = { value: "总结附件", selectionStart: 4, selectionEnd: 4 };
+    props(textarea()).onChange({ target: input, currentTarget: input });
+    await flushMicrotasks();
+  });
+  await act(async () => {
+    props(button("发送")).onClick();
+    await flushMicrotasks();
+  });
+  await waitForRender("stream opened", () => stream !== undefined);
+  const first = posts[0]!;
+  expect(first.accept).toBe("text/event-stream");
+  expect(first.body).toMatchObject({ after: 0, text: "总结附件" });
+  expect(first.body.attachments).toEqual([
+    { name: "notes.md", mime: "text/markdown", content: "# 笔记\n内容" },
+  ]);
+  await act(async () => {
+    stream!.enqueue(encode('event: delta\ndata: {"text":"正在流式"}\n\n'));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  await waitForRender("streamed delta", () => text(view.container).includes("正在流式"));
+  await act(async () => {
+    props(button("停止")).onClick();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  await waitForRender("stopped", () => button("发送") !== undefined);
+  const stop = posts.find((post) => post.path.endsWith("/stop"))!;
+  expect(stop.body).toEqual({ turnId: first.body.turnId });
+  // The server's chat_cancelled event ended the turn; the page did not cut it first.
+  expect(streamSignal?.aborted).toBe(false);
+  expect(text(view.container)).not.toContain("正在流式");
+  expect(props(textarea()).value).toBe("总结附件");
+  expect(text(view.container)).toContain("notes.md");
+
+  // The same draft and files retry the same turn; completion records it and clears the composer.
+  stream = undefined;
+  await act(async () => {
+    props(button("发送")).onClick();
+    await flushMicrotasks();
+  });
+  await waitForRender("second stream", () => stream !== undefined);
+  const retry = posts.filter((post) => !post.path.endsWith("/stop"))[1]!;
+  expect(retry.body.turnId).toBe(first.body.turnId);
+  const turn = {
+    id: first.body.turnId,
+    seq: 1,
+    prompt: "总结附件",
+    reply: "完整回复",
+    attachments: [{ name: "notes.md", mime: "text/markdown", size: 15 }],
+  };
+  await act(async () => {
+    stream!.enqueue(encode('event: delta\ndata: {"text":"完整"}\n\n'));
+    stream!.enqueue(encode(`event: complete\ndata: ${JSON.stringify({ turn })}\n\n`));
+    stream!.close();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  await waitForRender("completed turn", () => text(view.container).includes("完整回复"));
+  expect(props(textarea()).value).toBe("");
+  expect(
+    all(view.container).some(
+      (node) => node.tagName === "BUTTON" && props(node)?.["aria-label"] === "移除 notes.md",
+    ),
+  ).toBe(false);
+});
+
+/** An account chat with a controllable SSE turn, stop reply and synthetic files. */
+async function chatFixture(
+  stopReply: (turnId: string) => Promise<Response> | Response = () =>
+    Response.json({ stopped: true }),
+) {
+  const dialog = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const posts: Array<{ path: string; body: any }> = [];
+  const streams: Array<{
+    controller: ReadableStreamDefaultController<Uint8Array>;
+    signal?: AbortSignal;
+  }> = [];
+  const view = await mount(`https://codeshell.site/app?chat=${dialog}`, "cloud", {
+    role: "member",
+    chat: async (path, init) => {
+      if (path === "/api/v1/account/web/chat")
+        return Response.json({ dialogs: [], model: "fixture-model", provider: "openai" });
+      if (
+        path === `/api/v1/account/web/chat/dialogs/${dialog}` &&
+        (init?.method ?? "GET") === "GET"
+      )
+        return Response.json({ turns: [] });
+      if (!path.startsWith(`/api/v1/account/web/chat/dialogs/${dialog}`)) return;
+      const body = JSON.parse(String(init?.body));
+      posts.push({ path, body });
+      if (path.endsWith("/stop")) return stopReply(body.turnId);
+      const signal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            streams.push({ controller, signal });
+            signal?.addEventListener("abort", () => controller.error(signal.reason));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  });
+  const nodes = () => all(view.container);
+  const textarea = () => nodes().find((node) => node.tagName === "TEXTAREA");
+  const button = (label: string) =>
+    nodes().find((node) => node.tagName === "BUTTON" && props(node)?.["aria-label"] === label);
+  await waitForRender(
+    "composer",
+    () => textarea() !== undefined && button("添加附件") !== undefined,
+  );
+  await waitForRender("model", () => text(view.container).includes("fixture-model"));
+  const settle = async (ms = 5) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    });
+  const emit = async (index: number, event: string, data: unknown) => {
+    await act(async () => {
+      streams[index]!.controller.enqueue(
+        new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+  };
+  return {
+    view,
+    posts,
+    streams,
+    textarea,
+    button,
+    settle,
+    emit,
+    turns: () => posts.filter((post) => !post.path.endsWith("/stop")),
+    stops: () => posts.filter((post) => post.path.endsWith("/stop")),
+    text: () => text(view.container),
+    async type(value: string) {
+      await act(async () => {
+        const input = { value, selectionStart: value.length, selectionEnd: value.length };
+        props(textarea()).onChange({ target: input, currentTarget: input });
+        await flushMicrotasks();
+      });
+    },
+    /** Picks files and waits, inside act, until every read has settled. */
+    async addFiles(files: unknown[]) {
+      await (await this.startFiles(files)).finish();
+    },
+    /** Picks files whose reads a test may hold; `finish` releases them and awaits the result. */
+    async startFiles(files: unknown[]) {
+      const input = nodes().find(
+        (node) => node.tagName === "INPUT" && props(node)?.type === "file",
+      );
+      let done!: Promise<unknown>;
+      await act(async () => {
+        done = Promise.resolve(props(input).onChange({ currentTarget: { files, value: "" } }));
+        await flushMicrotasks();
+      });
+      return {
+        async finish(release?: () => void) {
+          let result: unknown;
+          await act(async () => {
+            release?.();
+            result = await done;
+            await flushMicrotasks();
+          });
+          return result;
+        },
+      };
+    },
+    async click(label: string) {
+      await act(async () => {
+        props(button(label)).onClick();
+        await flushMicrotasks();
+      });
+    },
+  };
+}
+
+test("a stop the server confirms waits for its terminal event and keeps draft, files and turn identity", async () => {
+  const chat = await chatFixture();
+  await chat.type("请停下");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  await chat.emit(0, "delta", { text: "部分回复" });
+  await chat.click("停止");
+  await chat.click("停止");
+  await chat.settle();
+  // One request, and the local stream is not cut before the server reports its outcome.
+  expect(chat.stops()).toHaveLength(1);
+  expect(chat.stops()[0]!.body).toEqual({ turnId: chat.turns()[0]!.body.turnId });
+  expect(chat.streams[0]!.signal?.aborted).toBe(false);
+  expect(chat.text()).toContain("部分回复");
+  await chat.emit(0, "error", { error: "chat_cancelled", status: 409 });
+  await waitForRender("stopped", () => chat.button("发送") !== undefined);
+  expect(chat.text()).not.toContain("部分回复");
+  expect(chat.text()).not.toContain("消息暂未发送完成");
+  expect(props(chat.textarea()).value).toBe("请停下");
+  await chat.click("发送");
+  await waitForRender("retry", () => chat.streams.length === 2);
+  expect(chat.turns()[1]!.body.turnId).toBe(chat.turns()[0]!.body.turnId);
+});
+
+test("a stop the server rejects as already finished keeps the stream and accepts its normal completion", async () => {
+  const chat = await chatFixture(() => Response.json({ stopped: false }));
+  await chat.type("快完成了");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  await chat.emit(0, "delta", { text: "最后一段" });
+  await chat.click("停止");
+  await chat.settle();
+  expect(chat.streams[0]!.signal?.aborted).toBe(false);
+  expect(chat.text()).toContain("未能停止");
+  const turnId = chat.turns()[0]!.body.turnId;
+  await chat.emit(0, "complete", {
+    turn: { id: turnId, seq: 1, prompt: "快完成了", reply: "最后一段完成" },
+  });
+  await waitForRender("completed", () => chat.text().includes("最后一段完成"));
+  expect(props(chat.textarea()).value).toBe("");
+  expect(chat.stops()).toHaveLength(1);
+});
+
+test("a stop that cannot reach the server says so, keeps the stream and may be retried once per click", async () => {
+  let attempts = 0;
+  const chat = await chatFixture(() =>
+    ++attempts === 1
+      ? Response.json({ error: "account_service_unavailable" }, { status: 503 })
+      : Response.json({ stopped: true }),
+  );
+  await chat.type("继续");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  await chat.click("停止");
+  await chat.settle();
+  expect(chat.streams[0]!.signal?.aborted).toBe(false);
+  expect(chat.text()).toContain("停止请求未送达");
+  expect(chat.button("停止")).toBeDefined();
+  await chat.click("停止");
+  await chat.settle();
+  expect(chat.stops()).toHaveLength(2);
+  await chat.emit(0, "error", { error: "chat_cancelled", status: 409 });
+  await waitForRender("stopped", () => chat.button("发送") !== undefined);
+  expect(props(chat.textarea()).value).toBe("继续");
+});
+
+test("a late stop reply cannot cut or annotate the next turn", async () => {
+  let release!: (value: Response) => void;
+  const chat = await chatFixture(
+    () =>
+      new Promise<Response>((resolve) => {
+        release = resolve;
+      }),
+  );
+  await chat.type("第一条");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  await chat.click("停止");
+  const first = chat.turns()[0]!.body.turnId;
+  // The turn finishes before the stop reply arrives.
+  await chat.emit(0, "complete", { turn: { id: first, seq: 1, prompt: "第一条", reply: "答一" } });
+  await waitForRender("first done", () => chat.text().includes("答一"));
+  await chat.type("第二条");
+  await chat.click("发送");
+  await waitForRender("second stream", () => chat.streams.length === 2);
+  await act(async () => {
+    release(Response.json({ stopped: true }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  expect(chat.streams[1]!.signal?.aborted).toBe(false);
+  expect(chat.text()).not.toContain("未能停止");
+  expect(chat.button("停止")).toBeDefined();
+  await chat.emit(1, "complete", {
+    turn: { id: chat.turns()[1]!.body.turnId, seq: 2, prompt: "第二条", reply: "答二" },
+  });
+  await waitForRender("second done", () => chat.text().includes("答二"));
+});
+
+test("a confirmed stop whose stream never ends is released locally after a bound", async () => {
+  const chat = await chatFixture();
+  await chat.type("挂起");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  await chat.click("停止");
+  await chat.settle(50);
+  expect(chat.streams[0]!.signal?.aborted).toBe(false);
+  await waitForRender("released", () => chat.button("发送") !== undefined);
+  expect(chat.streams[0]!.signal?.aborted).toBe(true);
+  expect(props(chat.textarea()).value).toBe("挂起");
+});
+
+function heldFile(name: string, type: string, content: string) {
+  let release!: () => void;
+  let fail!: (error: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    release = resolve;
+    fail = reject;
+  });
+  return {
+    file: {
+      name,
+      type,
+      size: new TextEncoder().encode(content).length,
+      text: () => ready.then(() => content),
+      arrayBuffer: () => ready.then(() => new TextEncoder().encode(content).buffer),
+    },
+    release,
+    fail,
+  };
+}
+
+test("reading attachments blocks sending, merges into the current list and never revives removed files", async () => {
+  const chat = await chatFixture();
+  await chat.addFiles([new File(["keep"], "keep.txt", { type: "text/plain" })]);
+  await chat.addFiles([new File(["gone"], "gone.txt", { type: "text/plain" })]);
+  await waitForRender("two files", () => chat.button("移除 gone.txt") !== undefined);
+  expect(chat.button("移除 keep.txt")).toBeDefined();
+  const slow = heldFile("slow.md", "text/markdown", "# 慢");
+  const reading = await chat.startFiles([slow.file]);
+  await chat.type("带附件");
+  await chat.click("发送");
+  await chat.settle();
+  expect(chat.turns()).toHaveLength(0);
+  expect(props(chat.button("发送")).disabled).toBe(true);
+  await chat.click("移除 gone.txt");
+  await reading.finish(slow.release);
+  await waitForRender("slow file", () => chat.button("移除 slow.md") !== undefined);
+  expect(chat.text()).not.toContain("gone.txt");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  expect(chat.turns()[0]!.body.attachments.map((file: any) => file.name)).toEqual([
+    "keep.txt",
+    "slow.md",
+  ]);
+});
+
+test("a failed attachment read reports the file and leaves the composer usable", async () => {
+  const chat = await chatFixture();
+  const broken = heldFile("broken.txt", "text/plain", "x");
+  const reading = await chat.startFiles([broken.file]);
+  // The read fails; the picker's promise still settles without an unhandled rejection.
+  expect(await reading.finish(() => broken.fail(new Error("NotReadableError")))).toBeUndefined();
+  await waitForRender("error", () => chat.text().includes("无法读取「broken.txt」"));
+  await chat.type("仍可发送");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  expect(chat.turns()[0]!.body.attachments).toBeUndefined();
+});
+
+test("attachment limits use the decoded UTF-8 size, and image bytes are sent as standard base64", async () => {
+  const chat = await chatFixture();
+  const png = new Uint8Array(480 * 1024);
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  await chat.addFiles([new File([png], "shot.png", { type: "image/png" })]);
+  await waitForRender("image", () => chat.button("移除 shot.png") !== undefined);
+  // Declared as one byte; its decoded text is 40,000 UTF-8 bytes and crosses the turn total.
+  const wide = "中".repeat(40_000 / 3);
+  await chat.addFiles([
+    {
+      name: "wide.txt",
+      type: "text/plain",
+      size: 1,
+      text: async () => wide,
+      arrayBuffer: async () => new ArrayBuffer(1),
+    },
+  ]);
+  await waitForRender("limit", () => chat.text().includes("「wide.txt」超出附件大小限制"));
+  expect(chat.button("移除 wide.txt")).toBeUndefined();
+  await chat.type("看图");
+  await chat.click("发送");
+  await waitForRender("stream", () => chat.streams.length === 1);
+  const [image, ...rest] = chat.turns()[0]!.body.attachments;
+  expect(rest).toEqual([]);
+  expect(image.name).toBe("shot.png");
+  expect(image.mime).toBe("image/png");
+  expect(image.content).toBe(Buffer.from(png).toString("base64"));
 });

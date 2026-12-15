@@ -100,6 +100,20 @@ export const bashToolDef: ToolDefinition = {
   },
 };
 
+/** Extend only the detached native run schema. The shared catalog is also
+ * the reviewed contract for external runtimes, which cannot lease a tree. */
+export function addShellWorkspaceOption(definition: ToolDefinition) {
+  definition.inputSchema.properties = {
+    ...(definition.inputSchema.properties as Record<string, unknown>),
+    isolation: {
+      type: "string",
+      enum: ["worktree"],
+      description:
+        "Optional for a native background task. Request explicit approval to create a dedicated worktree at the current commit, run there and retain it. Commit changes there for a reviewable range. Only commits in that checkout are covered. Omit to use the ordinary working directory.",
+    },
+  };
+}
+
 const MAX_OUTPUT = 100_000;
 const MAX_BUFFER = 10 * 1024 * 1024;
 // Feature evidence from this running Host, rather than another installed CLI's
@@ -152,6 +166,13 @@ export async function bashTool(
     ...workspaceWriteShellEnv,
   };
 
+  if (
+    args.isolation !== undefined &&
+    (args.isolation !== "worktree" ||
+      args.run_in_background !== true ||
+      args.service_port !== undefined)
+  )
+    return fail("isolation requires a dedicated background task without a service port.");
   const servicePort = isServicePort(args.service_port) ? args.service_port : undefined;
   if (args.service_port !== undefined) {
     const external = (ctx as (ToolContext & { externalRuntime?: boolean }) | undefined)
@@ -177,7 +198,13 @@ export async function bashTool(
         "background_behavior is required for a background launch. Choose 'continue', 'wait_for_exit', or 'observe_only'.",
       );
     }
-    const backgroundResult = runInBackground(command, backgroundBehavior, ctx, servicePort);
+    const backgroundResult = await runInBackground(
+      command,
+      backgroundBehavior,
+      ctx,
+      servicePort,
+      args.isolation === "worktree",
+    );
     if (backgroundResult.startsWith("Error:")) return fail(backgroundResult);
     if (backgroundBehavior === "wait_for_exit") {
       ctx?.runYield?.request("background_notification");
@@ -269,12 +296,13 @@ export async function bashTool(
  * the foreground path (D8). Rejected in unattended automation runs (§5.5)
  * because no one is there to reap a dev server.
  */
-function runInBackground(
+async function runInBackground(
   command: string,
   behavior: "continue" | "wait_for_exit" | "observe_only",
   ctx?: ToolContext,
   servicePort?: number,
-): string {
+  isolated = false,
+): Promise<string> {
   if (ctx?.allowBackgroundShells === false) {
     return "Error: background shells are not available in automation/headless runs. Run the command in the foreground, or have a human start the dev server.";
   }
@@ -283,8 +311,20 @@ function runInBackground(
     return "Error: run_in_background requires a session context (no sessionId available).";
   }
   const mgr = ctx?.backgroundShells ?? backgroundShellManager;
+  const prepare = isolated ? ctx?.prepareShellTask : undefined;
+  if (isolated) {
+    if (
+      !prepare ||
+      !ctx ||
+      ctx.permissionMode === "plan" ||
+      (ctx as ToolContext & { externalRuntime?: boolean }).externalRuntime
+    )
+      return "Error: isolated background workspace unavailable.";
+    if (!ctx.shellTaskApproved || ctx.signal?.aborted)
+      return "Error: isolated background workspace not approved.";
+  }
   const diagnosticPipe = createNativeModelTraceCollector({ workspacePath: ctx?.cwd, sessionId });
-  const r = mgr.spawnBackground({
+  const options = {
     command,
     cwd: ctx?.cwd ?? process.cwd(),
     sessionId,
@@ -298,7 +338,10 @@ function runInBackground(
     waitForExit: behavior === "wait_for_exit",
     observeOnly: behavior === "observe_only",
     servicePort,
-  });
+  };
+  const r = prepare
+    ? await mgr.spawnTask(options, prepare, ctx?.signal)
+    : mgr.spawnBackground(options);
   if (!r.ok) {
     return `Error: ${r.error}`;
   }
@@ -312,6 +355,7 @@ function runInBackground(
     `shell_id: ${r.shellId}`,
     ...(workRef ? [`work_ref: ${workRef}`] : []),
     ...(readinessRef ? [`readiness_ref: ${readinessRef}`] : []),
+    ...(prepare ? ["Task worktree: " + mgr.get(r.shellId)?.cwd] : []),
     `command: ${command}`,
     `(Use BashOutput("${r.shellId}") to read output; KillShell("${r.shellId}") to stop; ListShells() to enumerate.)`,
   ].join("\n");

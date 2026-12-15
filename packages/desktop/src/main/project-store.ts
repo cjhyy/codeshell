@@ -6,7 +6,7 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readFileSync,
+  readSync,
   realpathSync,
   statSync,
 } from "node:fs";
@@ -1148,10 +1148,40 @@ function readBoundedRegularFile(file: string): string {
     if (!opened.isFile() || opened.size > MAX_FILE_BYTES) {
       throw new Error(`project registry is not a bounded regular file: ${file}`);
     }
-    return readFileSync(descriptor, "utf8");
+    // Accept growth up to the limit but never read the file to EOF.
+    const text = readDescriptorTextWithin(descriptor, opened.size, MAX_FILE_BYTES);
+    if (text === undefined) {
+      throw new Error(`project registry is not a bounded regular file: ${file}`);
+    }
+    return text;
   } finally {
     closeSync(descriptor);
   }
+}
+
+/** Read the observed size plus one probe byte, then at most the remaining budget. */
+function readDescriptorTextWithin(
+  descriptor: number,
+  observedSize: number,
+  maxBytes: number,
+): string | undefined {
+  const fill = (buffer: Buffer): number => {
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = readSync(descriptor, buffer, offset, buffer.length - offset, null);
+      if (!count) break;
+      offset += count;
+    }
+    return offset;
+  };
+  const first = Buffer.allocUnsafe(observedSize + 1);
+  const count = fill(first);
+  if (count < first.length) return first.toString("utf8", 0, count);
+  if (count > maxBytes) return undefined;
+  const tail = Buffer.allocUnsafe(maxBytes + 1 - count);
+  const extra = fill(tail);
+  if (extra === tail.length) return undefined;
+  return Buffer.concat([first, tail.subarray(0, extra)]).toString("utf8");
 }
 
 function readRecentsSafely(file: string): RecentProjectRecord[] {

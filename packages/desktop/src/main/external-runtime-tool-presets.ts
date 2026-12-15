@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { BUILTIN_TOOLS } from "@cjhyy/code-shell-core";
 import { composeRunSystemPrompt } from "@cjhyy/code-shell-core/internal";
 import type { ImmediateDelegationRequest } from "@cjhyy/code-shell-pet/protocol";
 import { GATEWAY_REPLY_TOOL_NAME, PET_BEHAVIOR_PROFILE } from "@cjhyy/code-shell-pet";
@@ -20,10 +21,20 @@ export type ExternalRuntimeToolPreset =
   /** Hidden, tool-free one-question Session: a notice reply, or one Focus organize batch. */
   | { preset: "pet-notice-reply" | "focus-organize"; instructions: string }
   /** Mimi's chat manager with the Pet profile; `tools` narrows its catalog. */
-  | { preset: "pet-manager"; tools?: string[]; profileParams?: Record<string, unknown> };
+  | { preset: "pet-manager"; tools?: string[]; profileParams?: Record<string, unknown> }
+  /**
+   * An unattended scheduled turn in an existing Session held to read-only: the
+   * runtime's own tools are off and only Host read tools remain, each decided by
+   * the Host. Nothing can ask for an approval or start nested execution.
+   */
+  | { preset: "automation-read-only" };
+
+/** The only tools an unattended read-only scheduled turn keeps. */
+export const AUTOMATION_READ_ONLY_TOOLS: readonly string[] = ["Read", "Glob", "Grep"];
 
 /** Stable identity: what only a restart can change. Per-run params are not part of it. */
 export function externalToolPresetId(preset: ExternalRuntimeToolPreset): string {
+  if (preset.preset === "automation-read-only") return "automation-read-only";
   if (preset.preset !== "pet-manager")
     return preset.preset === "pet-notice-reply" ? "pet-notice-reply-interpreter" : "focus-organize";
   const voice = preset.profileParams?.stableContext;
@@ -115,6 +126,22 @@ export class ExternalRuntimeToolPresets {
   ): ExternalRuntimeToolProfile | undefined {
     if (!preset) return undefined;
     const id = externalToolPresetId(preset);
+    if (preset.preset === "automation-read-only") {
+      // The user's own Session: no Pet kind, no Mimi controllers, its own memory.
+      return {
+        id,
+        catalog: BUILTIN_TOOLS.filter((tool) =>
+          AUTOMATION_READ_ONLY_TOOLS.includes(tool.definition.name),
+        ),
+        instructions:
+          "This turn is an unattended scheduled task held to read-only: read and report only. " +
+          "Do not try to edit files, run commands, ask the user or start other agents.",
+        context: {},
+        services: () => ({}),
+        visibility: () => ({}),
+        readOnly: true,
+      };
+    }
     if (preset.preset !== "pet-manager") {
       return {
         id,

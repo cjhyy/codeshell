@@ -96,6 +96,8 @@ export const core = {
       statusDetails: "查看会话状态与任务详情",
       workspace: {
         openSwitcher: "切换工作区",
+        authorityUnavailable: "工作区状态不可用，重试",
+        rootReplaced: "目录身份已变更",
         activeProfileTitle: "当前数字人：{name}（在设置 › 数字人中切换）",
         switcherTitle: "工作区",
         groupMain: "主工作区",
@@ -327,6 +329,8 @@ export const core = {
       statusDetails: "View session status and task details",
       workspace: {
         openSwitcher: "Switch workspace",
+        authorityUnavailable: "Workspace status unavailable. Retry",
+        rootReplaced: "Folder identity changed",
         activeProfileTitle: "Active digital human: {name} (switch in Settings › Digital humans)",
         switcherTitle: "Workspaces",
         groupMain: "Main workspace",

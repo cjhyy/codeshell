@@ -61,6 +61,7 @@ function harness(
             ] as never)
           : [],
         pending: [],
+        workMemorySegments: [],
       }),
       resolveNavigation: async () => ({ status: "not-found" }),
     },
@@ -277,6 +278,7 @@ test("stale candidate title includes recent user objective and result, excluding
         workerState: "active",
         sessions: [],
         pending: [],
+        workMemorySegments: [],
       }),
       resolveNavigation: async () => ({ status: "not-found" }),
     },
@@ -337,6 +339,7 @@ test("a delegated candidate's request excerpt is the owner's objective, not Mimi
         workerState: "active",
         sessions: [],
         pending: [],
+        workMemorySegments: [],
       }),
       resolveNavigation: async () => ({ status: "not-found" }),
     },
@@ -371,4 +374,27 @@ test("a completion superseded during the manager call cannot send a reply or lau
   expect(await h.service.reportLongTaskClosure(task())).toEqual({ text: "", continued: false, superseded: true });
   expect(h.starts).toEqual([]);
   expect(h.replies).toEqual([]);
+});
+
+test("closure keeps the verified target on the original Session and refuses substitution", async () => {
+  const executionTarget = { kind: "profile" as const, name: "editor" };
+  const executionBinding = {
+    runtimeId: "claude-code",
+    modelKey: "claude-code/sonnet",
+    choice: "profile:editor",
+    basis: "b".repeat(64),
+  };
+  const original = task({ executionTarget, executionBinding, startedAt: 1 });
+  const h = harness();
+  expect((await h.service.reportLongTaskClosure(original)).continued).toBe(true);
+  expect(h.starts).toMatchObject([
+    { targetSessionId: original.sessionId, executionTarget, executionBinding },
+  ]);
+  const changed = harness({
+    mutate: (d) => {
+      d.executionTarget = { kind: "runtime", id: "codex" };
+    },
+  });
+  expect((await changed.service.reportLongTaskClosure(original)).continued).toBe(false);
+  expect(changed.starts).toHaveLength(0);
 });

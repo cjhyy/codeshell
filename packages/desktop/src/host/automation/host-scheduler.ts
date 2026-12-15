@@ -3,6 +3,10 @@ import type { CronNotice } from "./execution-receipts.js";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import type { MessagePort } from "node:worker_threads";
 import { resolveDesktopAutomationJobWorkspace } from "../../main/automation-host.js";
+import { readAutomationProfileView } from "../../main/automation-authority.js";
+import { refuseAutomationTarget } from "../../main/automation-target-run.js";
+import { planAutomationNewSession } from "../../shared/automation-dispatch.js";
+import type { AutomationProfileView } from "../../shared/automation-target.js";
 import { isPetRuleScheduleJob } from "../../main/pet/pet-rule-schedule.js";
 import type { HostAutomationRuns } from "../composition/automation-run.js";
 import { CronPeer, nodeCronPort, type CronPort } from "./peer.js";
@@ -21,6 +25,7 @@ export class HostScheduler {
     private readonly engines: Pick<HostAutomationRuns, "run">,
     private readonly startRetryDelays: readonly number[] = [500, 2000, 5000],
     markChanged?: (id: string) => void,
+    readProfile: (name: string) => AutomationProfileView | undefined = readAutomationProfileView,
   ) {
     this.storage = new CronPeer(nodeCronPort(port), async (method, input, signal) => {
       if (method === "definition" || method === "started") {
@@ -47,6 +52,11 @@ export class HostScheduler {
         }
         if (job.resumeSessionId || isPetRuleScheduleJob(job))
           return native.call<CronRunResult>("execute", job, signal);
+        // Refuse a target that is already known to be unusable before any worker starts.
+        const plan = planAutomationNewSession(job, readProfile);
+        if (plan.kind === "blocked") refuseAutomationTarget(plan.reason);
+        // An external target starts through Main's formal external entry, never a worker Engine.
+        if (plan.kind === "external") return native.call<CronRunResult>("execute", job, signal);
         return this.engines.run(job, this.searchPath, signal, native);
       }
       if (method === "deliver" && this.rules) {

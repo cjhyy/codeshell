@@ -1,7 +1,8 @@
+import { usePhoneLanguage } from "./phone-language";
+import { SettingsLoading } from "./SettingsLoading";
 import { EdgeBack } from "./EdgeBack";
 import { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Modal,
@@ -38,6 +39,7 @@ export function SkillInstructions({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const { t } = usePhoneLanguage();
   const [detail, setDetail] = useState<Detail>();
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
@@ -64,12 +66,13 @@ export function SkillInstructions({
           typeof next.content !== "string" ||
           (!global && typeof next.revision !== "string")
         )
-          throw new Error("电脑返回的 Skill 说明无效。");
+          throw new Error(t("invalidSkillInstructions"));
         setDetail(global ? { ...next, editable: false } : next);
         setDraft(next.content);
       })
       .catch((cause) => {
-        if (!abort.signal.aborted) setError(cause instanceof Error ? cause.message : "读取失败。");
+        if (!abort.signal.aborted)
+          setError(cause instanceof Error ? cause.message : t("couldNotLoad"));
       });
     return () => {
       active.current = false;
@@ -90,7 +93,7 @@ export function SkillInstructions({
       );
       if (active.current) onSaved();
     } catch (cause) {
-      if (active.current) setError(cause instanceof Error ? cause.message : "保存失败。");
+      if (active.current) setError(cause instanceof Error ? cause.message : t("couldNotSave"));
     } finally {
       writing.current = false;
       if (active.current) setSaving(false);
@@ -100,9 +103,9 @@ export function SkillInstructions({
   const close = () => {
     if (writing.current) return;
     if (!dirty) return onClose();
-    Alert.alert("放弃未保存的修改？", name, [
-      { text: "继续编辑", style: "cancel" },
-      { text: "放弃修改", style: "destructive", onPress: onClose },
+    Alert.alert(t("discardUnsavedChanges"), name, [
+      { text: t("keepEditing"), style: "cancel" },
+      { text: t("discardChanges"), style: "destructive", onPress: onClose },
     ]);
   };
   return (
@@ -119,7 +122,7 @@ export function SkillInstructions({
               style={ui.ghostButton}
               onPress={close}
             >
-              <Text style={ui.ghostText}>{dirty ? "取消编辑" : "关闭"}</Text>
+              <Text style={ui.ghostText}>{dirty ? t("cancelEditing") : t("close")}</Text>
             </Pressable>
             <Text style={[ui.title, { flex: 1 }]} numberOfLines={2}>
               {name}
@@ -131,7 +134,7 @@ export function SkillInstructions({
                 onPress={() => void save()}
                 style={[ui.button, (!dirty || saving) && { opacity: 0.5 }]}
               >
-                <Text style={ui.buttonText}>{saving ? "保存中" : "保存"}</Text>
+                <Text style={ui.buttonText}>{saving ? t("savingChanges") : t("save")}</Text>
               </Pressable>
             )}
           </View>
@@ -147,14 +150,14 @@ export function SkillInstructions({
                 onPress={() => retry((n) => n + 1)}
                 style={ui.ghostButton}
               >
-                <Text style={ui.ghostText}>重试</Text>
+                <Text style={ui.ghostText}>{t("retry")}</Text>
               </Pressable>
             ) : (
-              <ActivityIndicator color={colors.muted} />
+              <SettingsLoading label={t("loadingSkillInstructions")} />
             )
           ) : detail.editable ? (
             <TextInput
-              accessibilityLabel="Skill 说明"
+              accessibilityLabel={t("skillInstructions")}
               multiline
               autoCapitalize="none"
               autoCorrect={false}

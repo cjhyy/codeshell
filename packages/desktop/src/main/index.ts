@@ -80,6 +80,8 @@ import { NativeMediaProtocol } from "./hosted-media-protocol.js";
 import { browserRuntime } from "./browser-runtime/index.js";
 import type { AutomationSessionMeta } from "./automation-host.js";
 import { createAutomationResumeTurn } from "./automation-resume-turn.js";
+import { automationResumeTarget } from "./automation-resume-target.js";
+import { createDesktopAutomationExternal } from "./automation-external-wiring.js";
 import { automationLifecycleNotification } from "./automation-notification.js";
 import { DesktopNotifier } from "./desktop-notifier.js";
 import { findNotificationWindow } from "./native-desktop-notification.js";
@@ -814,9 +816,19 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     };
     desktopHost.automationListeners.add(onAutomationNotice);
     taskInboxDisposers.push(() => desktopHost.automationListeners.delete(onAutomationNotice));
+    // Targeted tasks on an external runtime go through its formal start entry.
+    const automationExternal = createDesktopAutomationExternal({
+      control: () => externalRuntime.control,
+      mirror: externalRuntime.mirror,
+      initialContext: (sessionId) =>
+        desktopHost.callBusiness("transcripts/context", { sessionId, kind: "handoff" }),
+      announce: announceAutomationSession,
+    });
     // "Continue this conversation" jobs feed their prompt into the live session.
     const injectResumeTurn = createAutomationResumeTurn({
       bridge: () => bridge,
+      resumeTarget: (job) => automationResumeTarget(job),
+      external: automationExternal.external,
       notifyMissingTarget: (job) =>
         desktopNotifications.notifyMissingAutomationResumeTarget(desktopNotifier, job),
     });
@@ -826,6 +838,8 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
         signal.throwIfAborted();
         if (job.resumeSessionId && !isPetRuleScheduleJob(job))
           return injectResumeTurn(job.resumeSessionId, job.prompt, signal, job);
+        if (!job.resumeSessionId && (job.workspaceProfile || job.modelKey))
+          return automationExternal.runNew(job, signal);
         throw Error("Native execution requires an existing Session");
       },
       online: () => nativeMimiScheduler.reconnect(),
@@ -1223,6 +1237,7 @@ const {
   mimiSessionId: () => mimiRuntime.sessionId,
   reportProjects: () => mimiRuntime.reconcileSources(),
 });
+taskInboxDisposers.push(mobileShell.attachTaskInbox(taskInboxService));
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
   confirmRecoveryHold: desktopHost.confirmRecoveryHold,
@@ -1289,10 +1304,10 @@ registerNativeShutdown({
   flushRenderers: () => sessionCatalogIpc.flushRenderers(),
   disposeOperationBatchHost,
   disposeOperationResolutionHost,
+  stopHostTimers: [() => taskInboxService.dispose(), () => nativeMimiScheduler.stop()],
   stopIngress() {
     nativeStartup.stop();
     cloudEnvironment.dispose();
-    taskInboxService.dispose();
     for (const dispose of taskInboxDisposers.splice(0)) dispose();
   },
   desktopHost,

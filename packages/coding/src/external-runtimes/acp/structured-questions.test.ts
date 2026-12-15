@@ -335,3 +335,105 @@ test("an answer outside the offered choices cannot become an accepted result", a
     f.events.filter((event) => event.type === "tool_result").map(({ result }) => result.question),
   ).toEqual([{ status: "skipped" }]);
 });
+
+async function bridgeOffer({
+  connectivity,
+  granted,
+}: {
+  connectivity?: "stdio-only";
+  granted: boolean;
+}) {
+  const readable = new PassThrough();
+  const writable = new PassThrough();
+  const messages = createInterface({ input: writable })[Symbol.asyncIterator]();
+  const transport = {
+    readable,
+    writable,
+    async close() {
+      readable.destroy();
+      writable.end();
+    },
+  };
+  cleanup.push(() => transport.close());
+  const read = async () => JSON.parse((await messages.next()).value);
+  const reply = (id: unknown, result: object) =>
+    readable.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+  const revoke = new AbortController();
+  const options: ExternalRuntimeSessionOptions = {
+    kind: "acp",
+    cwd: process.cwd(),
+    businessSessionId,
+    registry: {} as ExternalRuntimeSessionOptions["registry"],
+    permissionMode: "default",
+    presetRules: [],
+    projectTrusted: true,
+    planMode: false,
+    visibility: {} as ExternalRuntimeSessionOptions["visibility"],
+    admission: {
+      descriptor,
+      revision: "synthetic-approved-revision",
+      command: "/unused-synthetic",
+      environment: {},
+      signal: revoke.signal,
+      assertCurrent: () => revoke.signal.throwIfAborted(),
+      acpProcess: {
+        cwd: process.cwd(),
+        open: async () => transport,
+        ...(connectivity ? { connectivity } : {}),
+      },
+      ...(granted ? { acpStructuredQuestions: true as const } : {}),
+    },
+    getRuntimeToolAuthorization: () => true,
+    hooks: { onStructuredQuestion: async () => ({ status: "skipped" as const }) },
+  };
+  acpAdapter.validateStart?.(options);
+  const host = {} as Parameters<typeof acpAdapter.prepare>[0]["host"];
+  const connecting = acpAdapter.prepare({ descriptor, options, host }).connect({
+    // Never dialled: the synthetic peer only answers on the in-memory wire.
+    bridge: {
+      url: "http://127.0.0.1:43210/mcp",
+      token: "unused-synthetic",
+      tokenEnvVar: "SYNTHETIC_MCP_TOKEN",
+      close: async () => {},
+    },
+    exposedToolNames: ["Read", "AskUserQuestion"],
+    hostMcpServers: [],
+    disconnected: () => {},
+    own: () => {},
+    log: () => {},
+  });
+  void connecting.catch(() => {});
+  const init = await read();
+  // The peer's own HTTP claim is the same in every case.
+  reply(init.id, { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } });
+  const start = await read();
+  reply(start.id, { sessionId: runtimeSessionId });
+  const runtime = await connecting;
+  cleanup.push(() => {
+    revoke.abort();
+    return runtime.close();
+  });
+  return { start, runtime };
+}
+
+test("a stdio-only Host grant withholds the loopback bridge an HTTP peer claims to support", async () => {
+  for (const granted of [true, false]) {
+    const { start, runtime } = await bridgeOffer({ connectivity: "stdio-only", granted });
+    expect(start.params.mcpServers).toEqual([]);
+    expect(runtime.offeredHostToolNames).toEqual([]);
+    expect(runtime.acpCapabilities).toMatchObject({
+      reviewedTools: "unsupported",
+      structuredQuestions: granted ? "elicitation" : "unsupported",
+    });
+  }
+  // A Host boundary that does not declare the limit keeps the reviewed bridge.
+  const { start, runtime } = await bridgeOffer({ granted: false });
+  expect(start.params.mcpServers).toEqual([
+    expect.objectContaining({ type: "http", url: "http://127.0.0.1:43210/mcp" }),
+  ]);
+  expect(runtime.offeredHostToolNames).toEqual(["Read", "AskUserQuestion"]);
+  expect(runtime.acpCapabilities).toMatchObject({
+    reviewedTools: "offered",
+    structuredQuestions: "host-tool",
+  });
+});

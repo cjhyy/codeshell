@@ -46,6 +46,13 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
     closed = false;
   let tail: Promise<unknown> = Promise.resolve();
   let started = false;
+  let scheduleRequested = false;
+  let stopping: Promise<void> | undefined;
+  const pending = new Set<Promise<unknown>>();
+  function track<T>(work: Promise<T>): Promise<T> {
+    pending.add(work);
+    return work.finally(() => pending.delete(work));
+  }
   const enabled = () => !closed && (options.enabled?.() ?? true);
   function snapshot(visibility: TaskInboxVisibility = "visible") {
     const records = current.records.filter(
@@ -67,7 +74,7 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
     return reply;
   }
   async function publish(version?: number) {
-    if (ready && current.version === version) return;
+    if (closed || (ready && current.version === version)) return;
     current = await issue<TaskInboxSnapshot>("tasks/snapshot", { visibility: "all" });
     ready = true;
     for (const listener of listeners) {
@@ -79,39 +86,50 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
     }
   }
   async function ingest(batches: ProjectionBatch[]) {
+    if (closed) return;
     const change = await issue<Change>("tasks/reconcile", { sources: batches });
     await publish(change.version);
   }
   async function refresh() {
     if (!enabled()) return;
+    scheduleRequested = true;
     const claim = await issue<TaskRefreshClaim | false>("tasks/refresh", {
       type: "claim",
       sources,
     });
+    if (closed) return;
     if (!claim) {
       if (!ready) await publish();
       return;
     }
     try {
       let diskSessions: DiskTaskSession[] | undefined;
+      const readErrors: unknown[] = [];
       const perSource = await Promise.all(
         claim.sources.map(async ({ source, keys }) => {
           const reader = readers.get(source);
           if (!reader) return [];
           if (!keys || !reader.readOne) {
             try {
-              const [records, observed] = await Promise.all([
-                reader.read(),
-                reader.observeDiskSessions?.(),
+              // Neither read can outlive the queue tail, even if its sibling fails first.
+              const [records, observed] = await Promise.allSettled([
+                Promise.resolve().then(() => reader.read()),
+                Promise.resolve().then(() => reader.observeDiskSessions?.()),
               ]);
-              if (observed) diskSessions = observed;
-              return [{ source, records, complete: true }];
+              if (records.status === "rejected") {
+                if (observed.status === "rejected") readErrors.push(observed.reason);
+                throw records.reason;
+              }
+              if (observed.status === "rejected") throw observed.reason;
+              if (observed.value) diskSessions = observed.value;
+              return [{ source, records: records.value, complete: true }];
             } catch (error) {
+              readErrors.push(error);
               return [{ source, error: sourceError(error), complete: true }];
             }
           }
           const changes: ProjectionBatch[] = [];
-          for (let from = 0; from < keys.length; from += 32) {
+          for (let from = 0; !closed && from < keys.length; from += 32) {
             const chunk = await Promise.all(
               keys.slice(from, from + 32).map(async ([id, old]) => {
                 try {
@@ -120,6 +138,7 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
                     throw new Error("Unexpected task key");
                   return { source, records, removedKeys: old };
                 } catch (error) {
+                  readErrors.push(error);
                   return { source, error: sourceError(error), removedKeys: old };
                 }
               }),
@@ -129,6 +148,16 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
           return changes;
         }),
       );
+      // Stop releases the active claim. Never commit observations after withdrawal.
+      if (closed) {
+        // The withdrawn batch cannot carry read failures to the usual snapshot.
+        if (readErrors.length === 1) options.onError?.(readErrors[0]);
+        if (readErrors.length > 1)
+          options.onError?.(
+            new AggregateError(readErrors, `${readErrors.length} inbox reads failed`),
+          );
+        return;
+      }
       const change = await issue<Change>("tasks/refresh", {
         type: "commit",
         token: claim.token,
@@ -138,12 +167,15 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
       await publish(change.version);
     } catch (error) {
       ready = false;
-      await issue("tasks/refresh", { type: "retry", token: claim.token }).catch(() => {});
+      if (!closed)
+        await issue("tasks/refresh", { type: "retry", token: claim.token }).catch((retryError) =>
+          options.onError?.(retryError),
+        );
       throw error;
     }
   }
   const quiet = (work: Promise<unknown>) => {
-    void work.catch((error) => options.onError?.(error));
+    void track(work).catch((error) => options.onError?.(error));
   };
   function markDirty(source: TaskSource, id: string) {
     if (enabled() && readers.has(source))
@@ -230,17 +262,34 @@ export function createHostedTaskInboxService(options: HostedTaskInboxOptions) {
         }
       }),
     act: (request: TaskInboxActionRequest, ctx: TaskExecutorContext) =>
-      enabled() ? actions.act(request, ctx) : Promise.resolve({ status: "unavailable" as const }),
+      enabled()
+        ? track(actions.act(request, ctx))
+        : Promise.resolve({ status: "unavailable" as const }),
     start() {
       if (started || closed) return;
       started = true;
+      scheduleRequested = true;
       quiet(issue("tasks/refresh", { type: "activate", sources }).then(() => queue(refresh)));
     },
-    dispose() {
-      closed = true;
-      releaseRefresh?.();
-      quiet(issue("tasks/refresh", { type: "stop" }));
-      listeners.clear();
+    dispose(): Promise<void> {
+      if (stopping) return stopping;
+      if (!closed) {
+        closed = true;
+        releaseRefresh?.();
+        listeners.clear();
+      }
+      // Background calls report via quiet; actions report to their callers.
+      // Drain them before observing the final queue tail they may have extended.
+      stopping = Promise.allSettled([...pending])
+        .then(async () => {
+          await tail;
+          if (scheduleRequested) await issue("tasks/refresh", { type: "stop" });
+        })
+        .catch((error) => {
+          stopping = undefined;
+          throw error;
+        });
+      return stopping;
     },
   };
 }

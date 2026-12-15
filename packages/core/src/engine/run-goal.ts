@@ -74,6 +74,79 @@ export function applyRunGoalUpdate(
       : undefined;
 }
 
+/** Preserve the caller's version through setup, including the distinction between null and omitted. */
+export function captureRunGoalWrite(manager: SessionManager, options: EngineRunOptions) {
+  const base =
+    options.mobileGoalBase !== undefined
+      ? options.mobileGoalBase
+      : options.sessionInputToken
+        ? options.goalContinuation
+        : undefined;
+  if (base === undefined) return undefined;
+  const id = options.sessionId;
+  if (
+    !id ||
+    options.disableGoal ||
+    (options.mobileGoalBase !== undefined && !normalizeGoal(options.goal))
+  )
+    throw Error("Invalid mobile Goal input");
+  if (base === null && !manager.exists(id)) return undefined; // New draft binds at creation.
+  return manager.captureGoalWrite(id, base);
+}
+
+type StartupGoal = SessionBundle["state"]["goalLifecycle"];
+
+function assertStartupGoal(opened: StartupGoal, current: StartupGoal) {
+  if (goalBlocksAutomaticContinuation(current)) {
+    throw new GoalContinuationHeld(
+      "Goal is paused or waiting for the user's reply; automatic continuation held",
+    );
+  }
+  // Clearing keeps the goal id AND revision. Its terminal phase is a fence too.
+  if (
+    opened?.goalId !== current?.goalId ||
+    opened?.revision !== current?.revision ||
+    (opened?.phase === "terminal") !== (current?.phase === "terminal")
+  ) {
+    throw new GoalContinuationHeld(
+      "Goal changed during initialization; retry with the current Goal version",
+      current && opened?.goalId === current.goalId && isGoalLifecycleCurrent(current)
+        ? current.goalId
+        : undefined,
+    );
+  }
+}
+
+/** Recheck the prepared version on every CAS attempt. Only the winning state
+ * lease may append a marker. The journal takes its own lease after we return. */
+export function commitRunInput(
+  manager: SessionManager,
+  { session, runId, pendingSummary }: import("./run-session-open.js").OpenedRunSession,
+  prepared: StartupGoal,
+  options: EngineRunOptions,
+) {
+  manager.updateSessionRunState(
+    session.state.sessionId,
+    runId,
+    (latest) => {
+      if (options.injected) assertStartupGoal(prepared, latest.goalLifecycle);
+      else if (
+        options.goalWrite &&
+        (prepared?.goalId !== latest.goalLifecycle?.goalId ||
+          prepared?.revision !== latest.goalLifecycle?.revision ||
+          latest.goalLifecycle?.phase !== "active")
+      )
+        throw Error("Goal changed before input admission. Refresh the session.");
+      return pendingSummary && latest.summary === undefined ? { summary: pendingSummary } : {};
+    },
+    () => {
+      options.signal?.throwIfAborted();
+      session.transcript.admitRunInput(runId);
+      session.transcript.sync();
+    },
+  );
+}
+
 /** engine.ts:explicit/stored/fallback 归一化 + 持久化 + goal_set 事件。 */
 export function resolveRunGoal(args: {
   options: EngineRunOptions | undefined;
@@ -85,6 +158,9 @@ export function resolveRunGoal(args: {
   onStream: StreamCallback | undefined;
 }): { normalizedGoal: GoalConfig | undefined; persistedRunGoal: GoalConfig | undefined } {
   const { options, session, sessionManager, configGoal, isSubAgent, sid, onStream } = args;
+  const condition = options?.goalWrite && { ...options.goalWrite, runId: session.state.runId };
+  if (options?.mobileGoalBase !== undefined && !condition)
+    throw Error("Missing Goal write condition");
   const goalDisabled = options?.disableGoal === true;
   const explicitGoal = goalDisabled ? undefined : normalizeGoal(options?.goal);
   // Initialization hooks and provider setup can yield after opening the bundle.
@@ -95,32 +171,7 @@ export function resolveRunGoal(args: {
   if (!latest) throw new Error(`Cannot read Goal lifecycle for session ${sid}`);
   session.state.goalLifecycle = latest.goalLifecycle;
   const storedLifecycle = latest.goalLifecycle;
-  // Recheck inside the run as well as before the mailbox claim: workspace or
-  // provider setup can yield while the user parks/pauses this goal. Synthetic
-  // input must not re-arm it; a real answer follows the normal path below.
-  if (!goalDisabled && options?.injected && goalBlocksAutomaticContinuation(storedLifecycle)) {
-    throw new GoalContinuationHeld(
-      "Goal is paused or waiting for the user's reply; automatic continuation held",
-    );
-  }
-  if (
-    !goalDisabled &&
-    options?.injected &&
-    openedLifecycle &&
-    (openedLifecycle.goalId !== storedLifecycle?.goalId ||
-      openedLifecycle.revision !== storedLifecycle?.revision)
-  ) {
-    // The prompt/tool context was assembled before the hook yielded. Rebuild on
-    // the next authorized continuation instead of dispatching that stale prompt.
-    throw new GoalContinuationHeld(
-      "Goal changed during initialization; retry with the current Goal version",
-      storedLifecycle &&
-        openedLifecycle.goalId === storedLifecycle.goalId &&
-        isGoalLifecycleCurrent(storedLifecycle)
-        ? storedLifecycle.goalId
-        : undefined,
-    );
-  }
+  if (!goalDisabled && options?.injected) assertStartupGoal(openedLifecycle, storedLifecycle);
   const storedGoal =
     !goalDisabled &&
     isSubAgent !== true &&
@@ -132,12 +183,14 @@ export function resolveRunGoal(args: {
   if (
     storedGoal &&
     !explicitGoal &&
-    session.state.goalLifecycle?.phase === "waiting" &&
+    (condition || session.state.goalLifecycle?.phase === "waiting") &&
     !sessionManager.saveActiveGoal(session.state, storedGoal, {
+      ...(condition && { condition }),
       expectedGoalId: storedGoal.goalId,
       expectedRevision: storedGoal.revision ?? 1,
     })
   ) {
+    if (condition) throw Error("Goal changed or could not be saved. Refresh the session.");
     const current = sessionManager.readSessionState(sid);
     if (options?.injected && goalBlocksAutomaticContinuation(current?.goalLifecycle))
       throw new GoalContinuationHeld(
@@ -163,9 +216,12 @@ export function resolveRunGoal(args: {
     explicitGoal.revision = 1;
     if (
       !sessionManager.saveActiveGoal(session.state, explicitGoal, {
-        replaceCurrent: storedGoal !== undefined,
+        ...(condition && { condition }),
+        replaceCurrent: condition ? condition.base !== null : storedGoal !== undefined,
       })
     ) {
+      if (condition)
+        throw Error("Goal changed or could not be saved. Refresh the session before retrying.");
       throw new Error(`Failed to persist active goal for session ${sid}`);
     }
     onStream?.({

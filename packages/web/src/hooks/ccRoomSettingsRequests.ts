@@ -3,7 +3,7 @@ import type {
   MobileRemotePermissionMode as PermissionMode,
   RoomPublic,
 } from "@cjhyy/code-shell-core";
-import { t } from "../i18n/translate.js";
+import type { WebTranslationKey } from "../i18n/translate.js";
 
 /** One correlated open/change request, retained until the Host settles it. */
 export interface CcRoomOpenRequest {
@@ -28,7 +28,7 @@ export type CcRoomSettingSelection =
 type OpenEvent = Extract<MobileClientEvent, { type: "ccRoom.openSession" | "ccRoom.takeOver" }>;
 type Preparation =
   | { request: CcRoomOpenRequest; event: OpenEvent; notice?: never }
-  | { request?: never; event?: never; notice?: string };
+  | { request?: never; event?: never; notice?: WebTranslationKey };
 
 /**
  * Capture a settings request from the viewed room without optimistic changes.
@@ -57,9 +57,9 @@ export function prepareCcRoomSettingChange(
   if (!roomId || !sessionId || !cwd || (changingModel && room?.id !== roomId)) return {};
   if (current.inputPending)
     return {
-      notice: "此会话的消息正在发送或等待确认，请确认发送结果后再切换模型或权限。草稿已保留。",
+      notice: "mobile.notice.roomInputPending",
     };
-  if (!current.online) return { notice: t("mobile.connection.offlineTitle") };
+  if (!current.online) return { notice: "mobile.connection.offlineTitle" };
   if (selection.takeOver) {
     // Only an observe-only room can be taken over; the Host decides the rest.
     if (!room?.observing || room.id !== roomId || current.changePending) return {};
@@ -79,15 +79,15 @@ export function prepareCcRoomSettingChange(
     };
   }
   if (changingModel) {
-    if (!current.modelSelection) return { notice: "此电脑尚不支持切换 CLI 模型，请更新桌面端。" };
-    if (room!.observing) return { notice: t("mobile.notice.ccRoomObserving") };
+    if (!current.modelSelection) return { notice: "mobile.notice.ccModelUnsupported" };
+    if (room!.observing) return { notice: "mobile.notice.ccRoomObserving" };
     if (current.changePending || current.hasQueuedTurns)
-      return { notice: "请先等待设置完成或处理此会话的排队消息，再切换模型。" };
+      return { notice: "mobile.notice.ccModelBusy" };
     if (
       selection.modelKey !== null &&
       !current.models.some((model) => model.key === selection.modelKey && model.kind === room!.kind)
     )
-      return { notice: "该模型不在此 CLI 的可用列表中，请刷新模型列表。" };
+      return { notice: "mobile.notice.ccModelUnavailable" };
     if ((room!.modelKey ?? null) === selection.modelKey) return {};
   }
   // Model-only requests carry the last displayed mode for wire compatibility;

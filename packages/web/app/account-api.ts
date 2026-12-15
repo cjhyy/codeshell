@@ -110,12 +110,56 @@ const messages: Record<string, string> = {
   chat_changed: "对话已在其他页面更新，请重新打开后再发送。",
   chat_limit: "已达到对话容量，请新建对话或清理旧对话。",
   invalid_chat_message: "消息为空或超出长度限制，请缩短后再发送。",
+  invalid_chat_attachment: "附件格式或大小不受支持，请调整后再发送。",
+  chat_model_attachment_unsupported: "当前模型不支持图片，请更换模型或移除图片。",
+  chat_attachment_quota: "附件存储已达上限，请清理旧对话后再发送。",
+  chat_cancelled: "已停止回复，你的输入已保留。",
   computer_passcode_incorrect: "电脑口令不正确，请重新输入。",
   computer_passcode_wait: "口令验证次数过多或正在验证，请稍后重试。",
   computer_passcode_off: "这台电脑还没有开启口令。请在电脑「设置 → 账号」开启电脑口令后重试。",
   invalid_computer_passcode: "请输入 6 至 128 个字符的电脑口令。",
   relay_unavailable: "电脑连接服务暂时不可用，请稍后重试。",
 };
+
+/** Reads `event:`/`data:` frames until `complete` or `error`. A stream that ends early is a failure. */
+async function readAccountEvents(
+  response: Response,
+  onEvent: (event: string, data: unknown) => void,
+): Promise<{ event: "complete" | "error"; data: unknown }> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new AccountWebError("回复已中断，你的输入已保留。");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      let end: number;
+      while ((end = buffer.search(/\r?\n\r?\n/)) >= 0) {
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, "");
+        let event = "message";
+        const data: string[] = [];
+        for (const line of frame.split(/\r?\n/)) {
+          if (line.startsWith("event:")) event = line.slice(6).trim();
+          else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+        }
+        if (!data.length) continue;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(data.join("\n"));
+        } catch {
+          throw new AccountWebError("账号服务返回了无效的回复。");
+        }
+        if (event === "complete" || event === "error") return { event, data: parsed };
+        onEvent(event, parsed);
+      }
+      if (done) throw new AccountWebError("回复已中断，你的输入已保留。");
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
 
 export class AccountWebError extends Error {
   constructor(
@@ -555,6 +599,16 @@ export class AccountWebClient {
     return this.performRequest(path, method, body, signal, beforeFence, attempt);
   }
 
+  /** POST with `Accept: text/event-stream`. Errors before the stream starts keep the JSON path. */
+  stream<T>(
+    path: string,
+    body: unknown,
+    onEvent: (event: string, data: unknown) => void,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return this.performRequest(path, "POST", body, signal, undefined, 0, undefined, onEvent);
+  }
+
   private async performRequest<T>(
     path: string,
     method: string,
@@ -563,6 +617,7 @@ export class AccountWebClient {
     beforeFence: ((value: T) => void) | undefined,
     attempt: number,
     context?: { revision?: string },
+    onEvent?: (event: string, data: unknown) => void,
   ): Promise<T> {
     if (
       path.length > 4096 ||
@@ -600,11 +655,33 @@ export class AccountWebClient {
         signal: AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])]),
         headers: {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(onEvent ? { Accept: "text/event-stream" } : {}),
           ...(this.csrfToken ? { "X-CodeShell-CSRF": this.csrfToken } : {}),
           ...(context?.revision ? { "If-Match": `"${context.revision}"` } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
+      if (
+        onEvent &&
+        response.ok &&
+        response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")
+      ) {
+        const complete = await readAccountEvents(response, (event, data) => {
+          if (epoch !== this.epoch || signal?.aborted)
+            throw new AccountWebError("账号状态已改变。");
+          onEvent(event, data);
+        });
+        if (epoch !== this.epoch || signal?.aborted) throw new AccountWebError("账号状态已改变。");
+        if (complete.event === "error") {
+          const failure = complete.data as { status?: unknown } | undefined;
+          throw accountError(
+            complete.data,
+            typeof failure?.status === "number" ? failure.status : 503,
+            path,
+          );
+        }
+        return complete.data as T;
+      }
       const value = context ? await readAccountContextJson(response) : await response.json();
       beforeFence?.(value);
       if (epoch !== this.epoch || signal?.aborted) throw new AccountWebError("账号状态已改变。");
@@ -667,7 +744,16 @@ export class AccountWebClient {
           }
         }
         if (retry)
-          return this.performRequest<T>(path, method, body, signal, beforeFence, 1, context);
+          return this.performRequest<T>(
+            path,
+            method,
+            body,
+            signal,
+            beforeFence,
+            1,
+            context,
+            onEvent,
+          );
         if (epoch !== this.epoch || requestRoot !== this.rootId)
           throw new AccountWebError("账号状态已改变。");
         if (

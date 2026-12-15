@@ -4,17 +4,7 @@
  * Priority: CLI flags > local > project > user > managed
  */
 
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join, dirname, extname } from "node:path";
 import { codeShellHome } from "../utils/paths.js";
 import { parse as parseYaml } from "yaml";
@@ -22,6 +12,7 @@ import { validateSettings, type ValidatedSettings } from "./schema.js";
 import { migrateModels } from "../migrate-models.js";
 import { migrateConfig, CONFIG_VERSION_KEY } from "./migrate-config.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { StampedMemo, type StampInput } from "../utils/file-stamp-memo.js";
 import {
   readSettingsHookSnapshot,
@@ -857,7 +848,7 @@ export class SettingsManager {
 
   private writeBackup(path: string): void {
     this.clearHookOrigins();
-    const content = readBoundedRegularFile(path);
+    const content = readSettingsText(path);
     if (content === null) throw new Error("settings backup source is unsafe");
     const backupPath = `${path}.bak`;
     assertSafeSettingsWriteTarget(backupPath);
@@ -990,7 +981,7 @@ export class SettingsManager {
  */
 function parseConfigFile(path: string): Record<string, unknown> | null {
   try {
-    const content = readBoundedRegularFile(path);
+    const content = readSettingsText(path);
     if (content === null) return null;
     return parseConfigContent(path, content);
   } catch {
@@ -1069,17 +1060,11 @@ export function fullSettingsInputs(cwd: string): StampInput[] {
 }
 
 /** Read through a no-follow descriptor so a settings-file symlink cannot escape its layer. */
-function readBoundedRegularFile(path: string): string | null {
-  let fd: number | undefined;
+function readSettingsText(path: string): string | null {
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size > MAX_SETTINGS_FILE_BYTES) return null;
-    return readFileSync(fd, "utf8");
+    return readBoundedRegularFile(path, MAX_SETTINGS_FILE_BYTES).toString("utf8");
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
   }
 }
 

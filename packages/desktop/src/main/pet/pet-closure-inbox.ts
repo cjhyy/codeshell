@@ -196,6 +196,10 @@ export class PetClosureInbox {
             objective,
             workspacePath: task.workspacePath,
             targetSessionId: task.sessionId,
+            ...(task.executionTarget && {
+              executionTarget: task.executionTarget,
+              executionBinding: task.executionBinding,
+            }),
           },
         }),
       });

@@ -1,4 +1,4 @@
-import { isContextEvent } from "@cjhyy/code-shell-core/internal";
+import { withoutContextEvents } from "@cjhyy/code-shell-core/internal";
 import type { RawTranscriptEvent } from "./rawTranscript.js";
 
 const MAX_HANDOFF_CHARS = 48_000;
@@ -42,11 +42,9 @@ function contentText(content: unknown): string {
 export function buildExternalRuntimeHandoffFromEvents(
   events: readonly RawTranscriptEvent[],
 ): string | undefined {
-  const lines = events.flatMap((event): string[] => {
+  // A runtime switch must inherit only admitted inputs, just like a native resume.
+  const lines = withoutContextEvents(events).flatMap((event): string[] => {
     if (event.type !== "message") return [];
-    // Engine context (memory index, skills, hook reminders) is the previous
-    // runtime's own framing, not conversation to hand over.
-    if (isContextEvent(event)) return [];
     const text = contentText(event.data.content).trim();
     if (!text) return [];
     const role = event.data.role;

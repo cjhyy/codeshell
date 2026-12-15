@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { readBoundedHandleText } from "../utils/bounded-file.js";
+import { publishRegistryFile } from "../utils/registry-file.js";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { panelAppsRegistryPath } from "./paths.js";
@@ -68,12 +69,16 @@ async function readRegistryUnlocked(strict = false): Promise<InstalledPanelAppRe
     ) {
       throw new Error("Panel App registry must be a bounded regular file");
     }
-    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = await handle.stat();
-    if (!opened.isFile() || opened.size > MAX_PANEL_APP_REGISTRY_BYTES) {
-      throw new Error("Panel App registry must be a bounded regular file");
-    }
-    return Registry.parse(JSON.parse(await handle.readFile("utf8"))).apps;
+    handle = await open(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    const text = await readBoundedHandleText(
+      handle,
+      MAX_PANEL_APP_REGISTRY_BYTES,
+      "Panel App registry must be a bounded regular file",
+    );
+    return Registry.parse(JSON.parse(text)).apps;
   } catch (error) {
     if (strict) {
       const detail = error instanceof Error ? `: ${error.message}` : "";
@@ -92,26 +97,15 @@ async function writeRegistryUnlocked(apps: InstalledPanelAppRecord[]): Promise<v
   if (target && (target.isSymbolicLink() || !target.isFile())) {
     throw new Error("Panel App registry target must be a regular file");
   }
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    const registry = Registry.parse({
-      version: 1,
-      apps: [...apps].sort((left, right) => left.id.localeCompare(right.id)),
-    });
-    const serialized = `${JSON.stringify(registry, null, 2)}\n`;
-    if (Buffer.byteLength(serialized, "utf8") > MAX_PANEL_APP_REGISTRY_BYTES) {
-      throw new Error("Panel App registry is too large");
-    }
-    await writeFile(tmp, serialized, {
-      encoding: "utf-8",
-      flag: "wx",
-      mode: 0o600,
-    });
-    await rename(tmp, path);
-    if (process.platform !== "win32") await chmod(path, 0o600);
-  } finally {
-    await rm(tmp, { force: true });
+  const registry = Registry.parse({
+    version: 1,
+    apps: [...apps].sort((left, right) => left.id.localeCompare(right.id)),
+  });
+  const serialized = `${JSON.stringify(registry, null, 2)}\n`;
+  if (Buffer.byteLength(serialized, "utf8") > MAX_PANEL_APP_REGISTRY_BYTES) {
+    throw new Error("Panel App registry is too large");
   }
+  await publishRegistryFile(path, serialized, { chmod: "after", cleanup: "strict" });
 }
 
 async function mutateRegistry<T>(

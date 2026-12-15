@@ -81,6 +81,8 @@ export function createDesktopShutdownHandler(deps: {
   flushRenderers(): Promise<unknown>;
   disposeOperationResolution(): Promise<unknown>;
   settleAccountRefresh?(): Promise<unknown>;
+  /** Irreversible. Stop producers while their Host and native effect handlers are still live. */
+  stopHostTimers?: readonly (() => void | Promise<unknown>)[];
   cleanup(): Promise<unknown>;
   /** Close the persistence worker only after every remaining service cleanup was attempted. */
   finalize?(): Promise<unknown>;
@@ -95,10 +97,22 @@ export function createDesktopShutdownHandler(deps: {
 }): (event: { preventDefault(): void }) => void {
   let pending: Promise<void> | undefined;
   let done = false;
+  const timers = new Set(deps.stopHostTimers);
+  async function stopHostTimers() {
+    const results = await Promise.allSettled(
+      [...timers].map(async (stop) => {
+        await stop();
+        timers.delete(stop);
+      }),
+    );
+    const errors = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+    if (errors.length) throw new AggregateError(errors, "Host timer shutdown failed");
+  }
   const steps = [
     ["session.quit_save_failed", deps.flushRenderers],
     ["operation_review.shutdown_unproven", deps.disposeOperationResolution],
     ["account.shutdown_failed", () => deps.settleAccountRefresh?.()],
+    ["desktop.stop_timers_failed", stopHostTimers],
     ["desktop.shutdown_failed", deps.cleanup],
     ["session.quit_close_failed", () => deps.finalize?.()],
   ] as const;

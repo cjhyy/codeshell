@@ -91,6 +91,7 @@ function reverseMethods(
     targets: services.listOutboundTargets,
     roots: services.replyAttachmentRoots,
     workspaces: services.listWorkspaces,
+    executionTargets: async () => services.listExecutionTargets?.() ?? [],
     remoteContext: services.remoteContext,
     gatewaySubmitted: (id: string) => turn(id).submitted(),
     gatewayDispatched: (id: string) => turn(id).dispatched(),

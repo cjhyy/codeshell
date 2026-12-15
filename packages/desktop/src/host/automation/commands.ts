@@ -5,6 +5,16 @@ import type {
   UpdateAutomationInput,
 } from "../../main/automation-service.js";
 import type { PanelAutomationScope } from "@cjhyy/code-shell-server/panels";
+import type { PluginAutomationInput, PluginAutomationSummary } from "@cjhyy/code-shell-core/plugin";
+
+export interface NativePluginAutomationRequest {
+  installKey: string;
+  digest: string;
+  sessionId: string;
+  requestId: string;
+  expiresAtMs: number;
+  operation: { method: "list" } | { method: "create"; input: PluginAutomationInput };
+}
 
 export interface CronCalls {
   list: { input: undefined; result: AutomationSummary[] };
@@ -21,6 +31,10 @@ export interface CronCalls {
   runNow: { input: string; result: boolean };
   cancel: { input: string; result: boolean };
   reload: { input: undefined; result: void };
+  nativePlugin: {
+    input: NativePluginAutomationRequest & { grantId: string };
+    result: PluginAutomationSummary | PluginAutomationSummary[];
+  };
   template: {
     input: {
       installKey: string;

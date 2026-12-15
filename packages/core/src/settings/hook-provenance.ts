@@ -2,6 +2,7 @@
  * Host-only custody for opt-in executable Hook origins. These values contain
  * file identity, not Settings contents or a review's permission callback.
  */
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -9,7 +10,6 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readSync,
   realpathSync,
   type BigIntStats,
 } from "node:fs";
@@ -140,7 +140,7 @@ export function readSettingsHookSnapshot(jsonPath: string): {
   if (realpathSync(path) !== path) throw new Error("Settings Hook origin is not canonical");
   let fd: number | undefined;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
     const descriptor = fstatSync(fd, { bigint: true });
     assertRegular(descriptor);
     const file = identity(opening);
@@ -148,12 +148,7 @@ export function readSettingsHookSnapshot(jsonPath: string): {
     // One extra byte proves growth beyond the opening length while retaining
     // the global hard bound; tiny settings do not allocate 4 MiB per recheck.
     const buffer = Buffer.allocUnsafe(Number(opening.size) + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const count = readSync(fd, buffer, length, buffer.length - length, null);
-      if (count === 0) break;
-      length += count;
-    }
+    const length = readDescriptorInto(fd, buffer);
     const finalDescriptor = fstatSync(fd, { bigint: true });
     const finalPath = lstatSync(path, { bigint: true });
     assertRegular(finalDescriptor);

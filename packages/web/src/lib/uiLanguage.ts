@@ -5,10 +5,29 @@ export const UI_LANGUAGE_CHANGE_EVENT = "codeshell:language-changed";
 let accountLanguage: UILanguage | undefined;
 
 let runtimeLanguage: UILanguage | undefined;
+const runtimeListeners = new Set<() => void>();
 
 /** Set the in-memory preference for clients with their own storage, such as React Native. */
 export function setRuntimeUILanguage(language: UILanguage | undefined): void {
+  if (runtimeLanguage === language) return;
   runtimeLanguage = language;
+  for (const change of runtimeListeners) change();
+}
+
+/** React Native has no storage events. Web also follows other tabs and account changes. */
+export function subscribeUILanguage(change: () => void): () => void {
+  const browser = typeof window === "undefined" ? undefined : window;
+  const storage = (e: StorageEvent) => {
+    if (e.key === null || e.key === UI_LANGUAGE_STORAGE_KEY) change();
+  };
+  runtimeListeners.add(change);
+  browser?.addEventListener?.(UI_LANGUAGE_CHANGE_EVENT, change);
+  browser?.addEventListener?.("storage", storage);
+  return () => {
+    runtimeListeners.delete(change);
+    browser?.removeEventListener?.(UI_LANGUAGE_CHANGE_EVENT, change);
+    browser?.removeEventListener?.("storage", storage);
+  };
 }
 
 /** An old saved key is an explicit device override. A missing key inherits. */

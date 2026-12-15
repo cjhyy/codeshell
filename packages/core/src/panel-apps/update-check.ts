@@ -1,3 +1,4 @@
+import { readHandleInto } from "../utils/bounded-file.js";
 import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
@@ -49,12 +50,7 @@ async function readLocalManifest(root: string): Promise<string> {
     }
     // Read at most the budget plus one byte, even if a local source grows after stat().
     const bytes = Buffer.alloc(MAX_PANEL_UPDATE_MANIFEST_BYTES + 1);
-    let total = 0;
-    while (total < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, total, bytes.length - total, total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
+    const total = await readHandleInto(handle, bytes, 0);
     if (total > MAX_PANEL_UPDATE_MANIFEST_BYTES) {
       throw new Error("Panel App manifest exceeds the 1 MiB limit");
     }

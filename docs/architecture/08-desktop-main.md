@@ -287,8 +287,8 @@ flowchart LR
 | `main/browser-runtime/backend.ts`                       | 39      | 内置浏览器后端接口（`in-app`）                                                                                             |
 | `main/browser-runtime/in-app-browser-backend.ts`        | 114     | 默认后端：在会话 BrowserPanel 同 partition 中开任务自有隐藏目标                                                                           |
 | `main/browser-runtime/automation-browser.ts` | — | 定时任务的私有浏览器连接、任务分区与活动租约 |
-| `main/browser-runtime/automation-profile-migration.ts` | — | 首次迁移、核对持久登录态和保留旧任务数据 |
-| `main/browser-runtime/built-in-handoff.ts`              | 267     | `BuiltInTabClaimBackend`：用户显式把某个可见 tab 授权给会话（TTL 30 分钟、最长 60 分钟）                                                  |
+| `main/browser-runtime/automation-partition.ts` | — | 按任务 ID 选择独立分区。仅复用带完成标记的导入分区，未完成时保留数据并报错。第 1 节的旧 Chromium 迁移进程已退役。 |
+| `main/browser-runtime/built-in-handoff.ts` | — | `BuiltInTabClaimBackend` 把授权绑定到会话选中的标签页。会话授权无定时器，临时授权默认 30 分钟、最长 60 分钟。 |
 | `main/browser-runtime/dispatch.ts`                      | 161     | `dispatchInteractiveBrowserRuntimeAction`：claim→runtime 的路由；子 agent 浏览器生命周期                                           |
 | `main/browser-runtime/dispatch-owner.ts`                | 3       | `interactive:<sessionId>` owner id                                                                                                        |
 | `main/browser-runtime/child-browser-lifetime.ts`        | 32      | 绑定到某 worker 生命周期的子浏览器释放器                                                                                                  |
@@ -854,7 +854,7 @@ partition（= Cookie jar）
 | 后端                   | 类                                                         | 实现                                                                                                                                                                                                                            |
 | ---------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `in-app`               | `InAppBrowserBackend`（`in-app-browser-backend.ts:40`）    | `partitionForSession(profileId)` 找到会话 BrowserPanel 的 partition，`backgroundBrowserRuntime.acquire({ownerId, partition})`（`:60`）开**同 partition 的隐藏窗口**——共享 Cookie，但不控制用户 tab；`withIdentity` 打上来源标识 |
-| 定时任务 | `AutomationBrowsers` | 通过私有调度连接访问任务自己的内置浏览器。需要人工选择文件或完成验证时，任务报告阻塞。 |
+| 独立定时任务 | `AutomationBrowsers` | 通过私有调度连接访问任务自己的内置浏览器。快照要求人工验证或任务请求接管时，展示原窗口并通知所属会话。Host 在下一次模型请求前等待，交还后从新快照继续。关窗或取消会结束等待。没有接管卡的人工操作（如上传文件）仍报告阻塞。 |
 
 `BackgroundBrowserRuntime`（`browser-driver/background-runtime.ts:141`）：`acquire`（`:172`，懒）、`ensureTarget`（`:620`，`openBrowserHost({show:false, partition})` → `deps.createDriver(webContents)` 即 `getElectronBrowser`）、`bridgeFor`（`:260`，所有动作入串行队列、执行域名策略 `isDomainAllowed`、`requestHumanTakeover` 时 `revealTargetForHuman`）、`pauseTarget`、`scheduleIdleEviction`、`makeTargetCapacity`（上限 3）、`disposeEntry`、`pruneContinuity`（记住最近目标 1 小时以便恢复）。
 

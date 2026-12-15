@@ -1,4 +1,5 @@
 /** Execution-owned original-to-latest file state for one logical user turn. */
+import { readDescriptorInto } from "../utils/bounded-file.js";
 import {
   closeSync,
   constants,
@@ -6,7 +7,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   realpathSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -40,6 +40,7 @@ interface StoredState {
   turnId: string;
   cwd: string;
   capturedAt?: number;
+  captureSource?: TurnDiffSnapshot["captureSource"];
   files: TrackedFile[];
   toolCallIds: string[];
   pending: { toolCallId: string; paths: string[] }[];
@@ -48,18 +49,16 @@ interface StoredState {
 
 /** No-follow, bounded descriptor read; an unreadable file is never treated as absent. */
 function readBounded(path: string, maxBytes: number): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error("not a regular file");
     if (stat.size > maxBytes) throw new Error("size limit exceeded");
     const buffer = Buffer.alloc(Math.min(maxBytes + 1, stat.size + 1));
-    let offset = 0;
-    while (offset < buffer.length) {
-      const bytes = readSync(fd, buffer, offset, buffer.length - offset, null);
-      if (bytes === 0) break;
-      offset += bytes;
-    }
+    const offset = readDescriptorInto(fd, buffer);
     if (offset > maxBytes || offset > stat.size) throw new Error("file changed while capturing");
     return buffer.subarray(0, offset);
   } finally {
@@ -179,6 +178,15 @@ export class TurnDiffTracker {
   private issue?: string;
   private unavailableBaseline = false;
   private capturedAt?: number;
+  private captureSource?: TurnDiffSnapshot["captureSource"];
+  private latest?: TurnDiffSnapshot;
+
+  /** A later tool may already have persisted its own receipt while the observer was awaiting I/O. */
+  confirmSource(snapshot: TurnDiffSnapshot): void {
+    if (this.latest !== snapshot) return;
+    this.captureSource = snapshot.captureSource;
+    this.persist();
+  }
 
   constructor(options: { turnId: string; cwd: string; sessionDir?: string }) {
     this.turnId = options.turnId;
@@ -260,6 +268,7 @@ export class TurnDiffTracker {
       this.persist();
       return undefined;
     }
+    this.captureSource = undefined;
     this.capturedAt = Date.now();
     if (this.toolCallIds.size < TURN_DIFF_LIMITS.toolCalls) this.toolCallIds.add(toolCallId);
     else this.issue = "Turn diff tool-call limit exceeded";
@@ -300,6 +309,7 @@ export class TurnDiffTracker {
       }
     }
     if (!changed) return undefined;
+    this.captureSource = undefined;
     this.capturedAt = Date.now();
     this.persist();
     return this.snapshot();
@@ -368,8 +378,9 @@ export class TurnDiffTracker {
         omissions.push({ path: file.path, reason: "Turn diff output limit exceeded" });
       } else files.push(generated);
     }
-    return {
+    this.latest = {
       turnId: this.turnId,
+      ...(this.captureSource ? { captureSource: this.captureSource } : {}),
       cwd: this.cwd,
       capturedAt: this.capturedAt,
       files,
@@ -378,6 +389,7 @@ export class TurnDiffTracker {
       complete: omissions.length === 0,
       omissions,
     };
+    return this.latest;
   }
 
   private persist(): void {
@@ -388,6 +400,7 @@ export class TurnDiffTracker {
         turnId: this.turnId,
         cwd: this.cwd,
         capturedAt: this.capturedAt,
+        captureSource: this.captureSource,
         files: [...this.files.values()],
         toolCallIds: [...this.toolCallIds],
         pending: [...this.pending].map(([toolCallId, paths]) => ({ toolCallId, paths })),
@@ -463,6 +476,7 @@ export class TurnDiffTracker {
     }
     this.issue = state.issue;
     this.capturedAt = state.capturedAt;
+    if (!state.pending.length) this.captureSource = state.captureSource;
   }
 }
 

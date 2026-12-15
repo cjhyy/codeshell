@@ -435,7 +435,9 @@ describe("one organize run", () => {
       "claude:c": [null, "claude:c 的标题"],
       "claude:d": [null, "旧的一句"],
     });
-    expect(f.plan().seen["claude:d"]).toBe(T0 + 90_000);
+    expect(f.plan().seen["claude:d"]).toBe(T0);
+    expect(f.plan().seen["claude:c"]).toBeUndefined();
+    expect(f.overview().status.left).toBe(2);
     expect(f.traces[0]).toMatchObject({
       questions: 2,
       answers: 2,
@@ -443,6 +445,121 @@ describe("one organize run", () => {
       missing: 2,
       records: 3,
     });
+  });
+
+  test("a later answer in the same batch cannot replace a report while its record is deferred", async () => {
+    const day = "2026-12-08";
+    const f = harness({
+      segments: [
+        segment("claude:a", "2026-12-07", { from: T0 - 86_400_000, to: T0 - 86_300_000 }),
+        segment("claude:a"),
+      ],
+      answers: [
+        (question) => ({
+          newItems: [{ key: "later", title: "Later" }],
+          records: [{ ref: question.segments[1]!.ref, item: "later", text: "Later" }],
+          days: [{ day, text: "Deferred" }],
+        }),
+        new Error("unanswered"),
+      ],
+    });
+    f.store.run(
+      {
+        type: "run",
+        run: {
+          trigger: "manual",
+          by: "api",
+          newItems: [],
+          records: [
+            {
+              session: "claude:b",
+              day,
+              item: null,
+              text: "Done",
+              title: "B",
+              source: "claude",
+              at: T0,
+            },
+          ],
+          days: [{ day, text: "Original" }],
+          seen: [{ session: "claude:b", at: T0 }],
+          left: 0,
+        },
+      },
+      permit(),
+    );
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", left: 2 });
+    expect(f.plan().seen).toEqual({ "claude:b": T0 });
+    expect(f.overview().items).toHaveLength(0);
+    expect(f.days().days.find((row) => row.day === day)).toMatchObject({
+      text: "Original",
+      records: [{ session: "claude:b" }],
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", left: 0 });
+    expect(f.plan().seen["claude:a"]).toBe(T0 + 60_000);
+  });
+
+  test("a missed day blocks later marks for that session across batches, then retries once", async () => {
+    const pending = [
+      segment("claude:a", "2026-12-07", { from: T0 - 86_400_000, to: T0 - 86_300_000 }),
+      segment("claude:a"),
+      segment("claude:a", "2026-12-09", { from: T0 + 86_400_000, to: T0 + 86_500_000 }),
+      ...spread(1, 19).map((row) => ({ ...row, day: "2026-12-09" })),
+    ];
+    const f = harness({
+      answers: [
+        (question) => answerAll({ ...question, segments: question.segments.slice(0, 1) }),
+        new Error("no second answer"),
+      ],
+      patch: {
+        digests: async ({ seen }) => ({
+          segments: pending.filter((row) => row.to > (seen[row.session] ?? 0)),
+          sources: { claude: { enabled: true }, codex: { enabled: false } },
+          left: 0,
+        }),
+      },
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", left: 2 });
+    expect(f.plan().seen["claude:a"]).toBe(T0 - 86_300_000);
+    expect(f.plan().seen["claude:d0n18"]).toBe(T0 + 60_000);
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", left: 0 });
+    expect(f.plan().seen["claude:a"]).toBe(T0 + 86_500_000);
+    const count = f.asked.length;
+    expect(await f.organizer.start("schedule")).toMatchObject({ status: "empty" });
+    expect(f.asked).toHaveLength(count);
+    expect(
+      f
+        .days()
+        .days.flatMap((d) => d.records)
+        .filter((r) => r.session === "claude:a"),
+    ).toHaveLength(3);
+  });
+
+  test("the next batch extends the saved daily report without the deferred session", async () => {
+    const day = "2026-12-08";
+    const f = harness({
+      segments: [
+        segment("claude:a", "2026-12-07", { from: T0 - 86_400_000, to: T0 - 86_300_000 }),
+        ...spread(1, 19).map((row) => ({ ...row, day })),
+        segment("claude:a", day),
+        segment("claude:b", day),
+      ],
+      answers: [
+        (question) => ({
+          ...answerAll({ ...question, segments: question.segments.slice(1) }),
+          days: [{ day, text: "First batch" }],
+        }),
+        new Error("no answer"),
+        (question) => ({ ...answerAll(question), days: [{ day, text: "Combined" }] }),
+      ],
+    });
+    expect(await f.organizer.start("manual")).toMatchObject({ status: "done", left: 2 });
+    expect(f.asked[2]).toMatchObject({
+      days: [{ day, text: "First batch" }],
+      segments: [{ title: "claude:b 的标题" }],
+    });
+    expect(f.plan().seen["claude:a"]).toBeUndefined();
+    expect(f.days().days.find((row) => row.day === day)).toMatchObject({ text: "Combined" });
   });
 
   test("the log is told counts for each batch and the result, never a line of text", async () => {

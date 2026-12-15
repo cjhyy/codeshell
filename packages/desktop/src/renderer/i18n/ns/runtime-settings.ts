@@ -43,6 +43,25 @@ export const runtimeSettingsNs = {
       "flag-off": "外部运行时功能已关闭",
       "acp-isolation": "不可用。此 Host 缺少可信 ACP 隔离执行器，探测和启动均被阻止。",
       "acp-version-probe": "不可用。Host 执行器不支持隔离版本探测。",
+      "acp-launch-unsupported":
+        "不可用。ACP 隔离只能运行自包含的 macOS 原生程序（仅链接系统库）；脚本、解释器、setuid 或依赖第三方库的程序无法受隔离约束。",
+      isolationLabel: "ACP 隔离",
+      "isolation-absent": "此 Host 未装配 ACP 隔离执行器。",
+      "isolation-unsupported-platform":
+        "此平台没有可用的 ACP 隔离实现，目前只支持 macOS Seatbelt。",
+      "isolation-sandbox-unavailable": "系统 Seatbelt 启动器缺失或不可信，ACP 保持关闭。",
+      "isolation-self-check-failed": "Host 未能证明 Seatbelt 能约束 ACP 进程，ACP 保持关闭。",
+      "isolation-unverified": "macOS Seatbelt 可用。首次测试连接或启动前，Host 会先运行固定自检。",
+      "isolation-verified": "macOS Seatbelt 自检已通过。",
+      acpScope:
+        "隔离范围：代理只能执行已批准的这一个程序，不能派生子进程、联网（含本机回环）、读取工作区文件、写文件或访问钥匙串、账号与系统服务，只通过标准输入输出与 Host 通信。需要网络、凭据或本机工具的代理无法在此范围内工作。",
+      questionsLabel: "结构化提问",
+      "questions-approval-required":
+        "描述申请向你提出结构化问题，需要单独批准。旧批准不会自动获得此能力。",
+      "questions-granted": "已批准结构化提问。仅在有人值守的交互会话中提供，回答会记录到会话。",
+      questionsScope:
+        "批准提问只允许代理在交互会话中向你提问，不授予任何工具、文件或执行权限；定时任务等无人值守会话不会获得提问能力。",
+      approveQuestions: "批准提问能力",
       credentials: "不可用。Host 尚未提供所需的凭据授权。",
       "executable-missing": "不可用。Host 未找到该命令。",
       "version-unchecked": "尚未核对版本。请测试连接。",
@@ -112,6 +131,29 @@ export const runtimeSettingsNs = {
       "acp-isolation":
         "Unavailable. This Host lacks a trusted ACP isolation executor, so both probing and launch are blocked.",
       "acp-version-probe": "Unavailable. The Host executor cannot run an isolated version probe.",
+      "acp-launch-unsupported":
+        "Unavailable. ACP isolation runs only self-contained native macOS programs linked against system libraries. Scripts, interpreters, setuid files, and programs with third-party libraries cannot be confined.",
+      isolationLabel: "ACP isolation",
+      "isolation-absent": "This Host has no ACP isolation executor.",
+      "isolation-unsupported-platform":
+        "No ACP isolation is available on this platform. Only macOS Seatbelt is supported.",
+      "isolation-sandbox-unavailable":
+        "The system Seatbelt launcher is missing or untrusted, so ACP stays closed.",
+      "isolation-self-check-failed":
+        "The Host could not prove that Seatbelt confines ACP processes, so ACP stays closed.",
+      "isolation-unverified":
+        "macOS Seatbelt is available. The Host runs a fixed self-check before the first test or launch.",
+      "isolation-verified": "The macOS Seatbelt self-check passed.",
+      acpScope:
+        "Isolation scope: the agent may execute only this approved program. It cannot start subprocesses, use the network (including loopback), read workspace files, write files, or reach the keychain, accounts, or system services. It talks to the Host only over standard input and output. Agents that need the network, credentials, or local tools cannot work within this scope.",
+      questionsLabel: "Structured questions",
+      "questions-approval-required":
+        "The description asks to send you structured questions. This needs a separate approval; earlier approvals do not gain it.",
+      "questions-granted":
+        "Structured questions approved. They are offered only in attended interactive sessions, and answers are recorded in the session.",
+      questionsScope:
+        "Approving questions only lets the agent ask you questions in interactive sessions. It grants no tool, file, or execution permission, and unattended sessions such as scheduled tasks never receive it.",
+      approveQuestions: "Approve questions",
       credentials: "Unavailable. The Host cannot provide the required credential grant.",
       "executable-missing": "Unavailable. The Host did not find the command.",
       "version-unchecked": "Version unchecked. Use Test connection.",

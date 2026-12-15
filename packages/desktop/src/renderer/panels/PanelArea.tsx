@@ -107,6 +107,7 @@ interface Props {
   reviewFiles?: string[];
   /** The originating turn's diff snapshot — survives later commits (TODO 2.3a). */
   reviewDiff?: string;
+  reviewCapture?: import("../../shared/turn-diff-source").TurnReviewCapture;
   /** File a chat path-link asked to reveal in the Files panel (nonce re-fires). */
   revealFile?: FileRevealRequest;
   /** A Files panel reveals the requested file and reports the nonce back, so the
@@ -181,6 +182,7 @@ function ResolvedPanelArea({
   requestKind,
   reviewFiles,
   reviewDiff,
+  reviewCapture,
   revealFile,
   onRevealConsumed,
   openUrl,
@@ -820,6 +822,7 @@ function ResolvedPanelArea({
                     gitReviewAvailable={reviewAvailability.available}
                     reviewFiles={reviewFiles}
                     reviewDiff={reviewDiff}
+                    reviewCapture={reviewCapture}
                     engineSessionId={engineSessionId}
                     modelKey={modelKey}
                     permissionMode={permissionMode}
@@ -875,6 +878,7 @@ function PanelBody({
   gitReviewAvailable,
   reviewFiles,
   reviewDiff,
+  reviewCapture,
   revealFile,
   onRevealConsumed,
   openUrl,
@@ -908,6 +912,7 @@ function PanelBody({
   gitReviewAvailable: boolean;
   reviewFiles?: string[];
   reviewDiff?: string;
+  reviewCapture?: import("../../shared/turn-diff-source").TurnReviewCapture;
   revealFile?: FileRevealRequest;
   onRevealConsumed?: (nonce: number) => void;
   openUrl?: { url: string; nonce: number };
@@ -964,6 +969,7 @@ function PanelBody({
     gitReviewAvailable,
     reviewFiles,
     reviewDiff,
+    reviewCapture,
     revealFile,
     onRevealConsumed,
     openUrl,

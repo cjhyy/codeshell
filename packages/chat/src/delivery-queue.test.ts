@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fsp from "node:fs/promises";
 import {
   existsSync,
   mkdirSync,
@@ -19,6 +20,12 @@ import {
   UnroutableDeliveryError,
 } from "./delivery-queue.js";
 import type { ChannelMessage } from "./channel.js";
+import { growPastLimitAfterStat } from "../../../tests/helpers/grow-open-file.js";
+import {
+  stagedPath,
+  swapStagedFileAfterWrite,
+  withFixedUuid,
+} from "../../../tests/helpers/staged-file-faults.js";
 
 const roots: string[] = [];
 
@@ -54,6 +61,75 @@ describe("durable delivery queue", () => {
     expect(attempts).toBe(2);
     await waitUntil(() => persistedPending(path) === 0);
     expect(await queue.enqueue("line:0", message)).toBe("duplicate");
+    queue.stop();
+  });
+
+  test("an inbox that grows past its limit after the size check is refused, not read to EOF", async () => {
+    const path = inboxPath();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ version: 1, pending: [], completed: {} }));
+    const start = () =>
+      new DeliveryQueue(
+        config(path),
+        async () => undefined,
+        () => undefined,
+      ).start();
+    const queue = new DeliveryQueue(
+      config(path),
+      async () => undefined,
+      () => undefined,
+    );
+    await queue.start();
+    queue.stop();
+    const limit = 64 * 1024 * 1024 + 8 * 1024 * 1024 + 32;
+    await expect(
+      growPastLimitAfterStat((candidate) => candidate === path, limit + 1, 2, start),
+    ).rejects.toThrow(/Chat Gateway inbox is not a bounded regular file/);
+  });
+
+  test("persist never deletes or publishes a temporary file it did not write", async () => {
+    const path = inboxPath();
+    const never = new Promise<void>(() => undefined);
+    const queue = new DeliveryQueue(
+      config(path),
+      () => never,
+      () => undefined,
+    );
+    await queue.start();
+    expect(await queue.enqueue("line:0", incoming("m-1", "first"))).toBe("queued");
+    const before = readFileSync(path, "utf-8");
+
+    writeFileSync(stagedPath(path), "foreign");
+    await expect(
+      withFixedUuid(() => queue.enqueue("line:0", incoming("m-2", "second"))),
+    ).rejects.toThrow(/EEXIST|exists/);
+    expect(readFileSync(stagedPath(path), "utf-8")).toBe("foreign");
+    expect(readFileSync(path, "utf-8")).toBe(before);
+    rmSync(stagedPath(path));
+
+    const outcome = await withFixedUuid(() =>
+      swapStagedFileAfterWrite(
+        (candidate) => candidate === stagedPath(path),
+        "foreign",
+        () => queue.enqueue("line:0", incoming("m-3", "third")),
+      ),
+    );
+    expect(outcome.swapped).toBe(true);
+    expect(String(outcome.error)).toMatch(/staged file was replaced/);
+    expect(readFileSync(path, "utf-8")).toBe(before);
+    expect(readFileSync(stagedPath(path), "utf-8")).toBe("foreign");
+    rmSync(stagedPath(path));
+
+    const failing = spyOn(fsp, "rename").mockRejectedValueOnce(new Error("rename failed"));
+    try {
+      await expect(
+        withFixedUuid(() => queue.enqueue("line:0", incoming("m-4", "fourth"))),
+      ).rejects.toThrow("rename failed");
+    } finally {
+      failing.mockRestore();
+    }
+    expect(readFileSync(path, "utf-8")).toBe(before);
+    expect(existsSync(stagedPath(path))).toBe(false);
     queue.stop();
   });
 
@@ -397,6 +473,53 @@ describe("attachment durability", () => {
       },
     ],
   });
+
+  test.each([
+    ["unroutable", 1],
+    ["attempts-exhausted", 12],
+  ] as const)(
+    "default inbox retains %s bytes and suppresses replay after restart",
+    async (reason, limit) => {
+      const path = inboxPath();
+      const message = withAttachment("archived", [1, 2, 3]);
+      let attempts = 0;
+      const open = () =>
+        new DeliveryQueue(
+          config(path),
+          async () => {
+            attempts++;
+            if (reason === "unroutable") throw new UnroutableDeliveryError("missing adapter");
+            throw new Error("unavailable");
+          },
+          () => {},
+        );
+      const queue = open();
+      await queue.start();
+      try {
+        await queue.enqueue("line@one", message);
+        await waitUntil(() => persistedPending(path) === 0);
+      } finally {
+        await queue.stop();
+      }
+      const recovered = open();
+      await recovered.start();
+      try {
+        expect(await recovered.enqueue("line@one", message)).toBe("duplicate");
+        expect(attempts).toBe(limit);
+        const [dead] = JSON.parse(readFileSync(path, "utf8")).deadLetters;
+        expect(dead).toMatchObject({
+          reason,
+          attempts: limit,
+          message: { messageId: "archived", text: message.text },
+        });
+        expect([...readFileSync(join(path + ".attachments", dead.spooled[0].file))]).toEqual([
+          1, 2, 3,
+        ]);
+      } finally {
+        await recovered.stop();
+      }
+    },
+  );
 
   test("archives an exhausted delivery and its bytes across restart, with account-scoped dedupe", async () => {
     const path = inboxPath();

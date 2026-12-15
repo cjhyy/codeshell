@@ -1,14 +1,23 @@
+import { phoneText, type PhoneTranslate } from "./phone-messages";
 /** Activity-aware Hosts report a durable run timestamp. Older Hosts sent directory mtimes. */
-export function formatSessionActivity(at?: number, createdAt?: number): string {
-  if (!at || !Number.isFinite(at)) return "活动时间未知";
+export function formatSessionActivity(
+  at?: number,
+  createdAt?: number,
+  t: PhoneTranslate = phoneText,
+): string {
+  if (!at || !Number.isFinite(at)) return t("sessionUnknownTime");
   const date = new Date(at);
-  if (!Number.isFinite(date.getTime())) return "活动时间未知";
+  if (!Number.isFinite(date.getTime())) return t("sessionUnknownTime");
   const pad = (value: number) => String(value).padStart(2, "0");
-  return `${at === createdAt ? "创建于 " : ""}${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${at === createdAt ? t("sessionCreatedAt") : ""}${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** Compact list time: today → HH:mm, yesterday → 昨天, this year → M月D日, older → YYYY/M/D. */
-export function formatSessionListTime(at?: number, now: number = Date.now()): string {
+export function formatSessionListTime(
+  at?: number,
+  now: number = Date.now(),
+  t: PhoneTranslate = phoneText,
+): string {
   if (!at || !Number.isFinite(at)) return "";
   const date = new Date(at);
   if (!Number.isFinite(date.getTime())) return "";
@@ -23,8 +32,8 @@ export function formatSessionListTime(at?: number, now: number = Date.now()): st
     const pad = (value: number) => String(value).padStart(2, "0");
     return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
-  if (at >= startOfYesterday) return "昨天";
+  if (at >= startOfYesterday) return t("sessionYesterday");
   if (date.getFullYear() === today.getFullYear())
-    return `${date.getMonth() + 1}月${date.getDate()}日`;
+    return t("sessionMonthDay", { month: date.getMonth() + 1, day: date.getDate() });
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }

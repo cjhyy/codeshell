@@ -10,6 +10,7 @@ import {
   ARCHIVE_SUMMARY_MAX_LENGTH,
   boundedWorld,
   buildArchiveFallbackSummary,
+  type PetDispatchOptions,
   PetDispatchService,
   stringifyBoundedPetWorld,
 } from "./pet-dispatch-service";
@@ -3918,6 +3919,8 @@ describe("PetDispatchService", () => {
       listWorkspaces?: (read: number) => Promise<never[]>;
       /** Return false to reject this agent/steer attempt (1-based). */
       acceptSteer?: (attempt: number) => boolean;
+      loseReply?: boolean;
+      chatInputState?: PetDispatchOptions["chatInputState"];
     } = {},
   ) {
     const firstRun = deferred<MergeRunResult>();
@@ -3941,6 +3944,7 @@ describe("PetDispatchService", () => {
         requestContextClear: async () => undefined,
       } as never,
       listWorkspaces: () => options.listWorkspaces?.((workspaceReads += 1)) ?? Promise.resolve([]),
+      chatInputState: options.chatInputState,
       worker: {
         subscribeOutbound: (listener) => {
           outbound = listener;
@@ -3964,6 +3968,7 @@ describe("PetDispatchService", () => {
             if (options.acceptSteer && !options.acceptSteer(steerAttempts)) {
               return { ok: true, result: { accepted: false } };
             }
+            if (options.loseReply) throw Error("lost steer response");
             outbound?.("", {
               sessionId: "pet-one",
               event: { type: "steer_injected", id: params.id, text: params.text },
@@ -3995,8 +4000,51 @@ describe("PetDispatchService", () => {
     const waitForSteers = async (count: number) => {
       while (steers.length < count) await new Promise((resolve) => setTimeout(resolve, 5));
     };
-    return { service, firstRun, calls, steers, admitted, send, settle, waitForSteers };
+    const inject = (id: string, extra: Record<string, unknown> = {}) =>
+      outbound?.("", { sessionId: "pet-one", event: { type: "steer_injected", id, ...extra } });
+    return { service, firstRun, calls, steers, admitted, send, settle, waitForSteers, inject };
   }
+
+  test("a matching injection after a lost steer reply still answers the follower once", async () => {
+    const states: Array<string | null> = [];
+    const h = mergeHarness({ loseReply: true, chatInputState: (_, value) => states.push(value) });
+    const leader = h.send("first", "leader");
+    await h.settle();
+    const follower = h.send("second", "follower");
+    await h.waitForSteers(1);
+    h.inject("follower");
+    h.inject("follower");
+    h.firstRun.resolve({ ok: true, result: { text: "both" } });
+    await leader;
+    expect(await follower).toMatchObject({ inputDisposition: "steered", suppressReply: true });
+    expect(states).toEqual(["queued", "merged"]);
+    expect(h.calls).toEqual(["agent/run", "agent/steer"]);
+  });
+
+  test("a stale injection before readiness cannot mark a waiting row merged", async () => {
+    const ready = deferred<() => void>();
+    const states: Array<string | null> = [];
+    const h = mergeHarness({
+      register: ready.resolve,
+      loseReply: true,
+      chatInputState: (_, value) => states.push(value),
+    });
+    const leader = h.send("first", "leader");
+    const register = await ready.promise;
+    const follower = h.send("second", "follower");
+    await h.settle();
+    h.inject("follower");
+    register();
+    await h.waitForSteers(1);
+    h.inject("follower", { agentId: "child" });
+    h.inject("follower", { sessionId: "other" });
+    h.inject("follower", { sessionId: "pet-one", clientMessageId: "other" });
+    h.firstRun.resolve({ ok: true, result: { text: "first only" } });
+    await leader;
+    expect(await follower).toMatchObject({ inputDisposition: "turn" });
+    expect(states).toEqual(["queued", null]);
+    expect(h.calls).toEqual(["agent/run", "agent/steer", "agent/run"]);
+  });
 
   test("merges a message that arrives while the first turn is still preparing", async () => {
     const prepGate = deferred<void>();

@@ -1,7 +1,7 @@
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
 
 type Observation = Extract<StreamEvent, { type: "runtime_background_tasks" }>;
-type Task = Observation["tasks"][number];
+type Task = Observation["tasks"][number] & { runId?: string; waitable: boolean };
 const limit = 64;
 
 function taskFrom(value: unknown): Task | undefined {
@@ -21,7 +21,11 @@ function taskFrom(value: unknown): Task | undefined {
       : row.task_type === "local_agent" || row.task_type === "subagent"
         ? "subagent"
         : "other";
-  return { id: row.task_id, kind };
+  const runId = typeof row.run_id === "string" && row.run_id.length <= 256 ? row.run_id : undefined;
+  // A Claude local_bash task has an id and a completion notification.
+  // An untyped shell observation does not prove a callback.
+  const waitable = kind === "subagent" || row.task_type === "local_bash";
+  return { id: row.task_id, kind, runId, waitable };
 }
 
 /** Replacement snapshots come from the child CLI. Display text never determines whether to stop a process. */
@@ -38,20 +42,47 @@ export class ClaudeBackgroundTasks {
       this.tasks.every((task) => task.kind === "shell")
     );
   }
+  get hasLiveBackgroundTask(): boolean {
+    return this.tasks.some((task) => task.waitable);
+  }
   get needsContinuation(): boolean {
     return this.incomplete || this.tasks.some((task) => task.kind !== "shell");
   }
   observe(record: Record<string, unknown>): boolean {
-    if (record.subtype === "task_started") {
-      const task = taskFrom(record);
+    if (record.ambient === true) return false;
+    if (record.subtype === "task_notification" || record.subtype === "task_updated") {
+      const patch = record.patch as { status?: unknown } | undefined;
+      const notification = record.subtype === "task_notification";
+      const status = notification ? record.status : patch?.status;
       if (
-        record.is_backgrounded !== true ||
-        task?.kind !== "subagent" ||
-        this.tasks.some((row) => row.id === task.id)
+        status !== "completed" &&
+        status !== "failed" &&
+        status !== (notification ? "stopped" : "killed")
       )
         return false;
-      if (this.tasks.length < limit) this.tasks.push(task);
+      // A resumed subagent can reuse its task id. A late notification
+      // for its old run must not remove the new one.
+      const index = this.tasks.findIndex(
+        (task) =>
+          task.id === record.task_id &&
+          (!task.runId || !record.run_id || task.runId === record.run_id),
+      );
+      if (index < 0) return false;
+      this.tasks.splice(index, 1);
+      return true;
+    }
+    if (record.subtype === "task_started") {
+      const task = taskFrom(record);
+      if (record.is_backgrounded !== true || !task?.waitable) return false;
+      const index = this.tasks.findIndex((row) => row.id === task.id);
+      if (index >= 0) {
+        const previous = this.tasks[index]!;
+        if (!task.runId || (previous.runId && previous.runId >= task.runId)) return false;
+        this.tasks[index] = task;
+      } else if (this.tasks.length < limit) this.tasks.push(task);
       else this.incomplete = true;
+      // An individual start is not the complete shell-only list required for release.
+      if (task.kind === "shell") this.snapshotSeen = false;
       return true;
     }
     if (record.subtype !== "background_tasks_changed") return false;
@@ -67,16 +98,23 @@ export class ClaudeBackgroundTasks {
           this.incomplete = true;
           continue;
         }
-        this.tasks.push(task);
+        const duplicate = this.tasks.find((row) => row.id === task.id);
+        if (!duplicate) this.tasks.push(task);
+        else if (
+          duplicate.kind !== task.kind ||
+          duplicate.runId !== task.runId ||
+          duplicate.waitable !== task.waitable
+        )
+          this.incomplete = true;
       }
     }
     return true;
   }
   display(afterResult: boolean): Observation | undefined {
-    if (!this.snapshotSeen && !this.tasks.length) return;
+    if (!this.snapshotSeen && !this.tasks.length && !this.lastDisplay) return;
     const observation: Observation = {
       type: "runtime_background_tasks",
-      tasks: [...this.tasks],
+      tasks: this.tasks.map(({ id, kind }) => ({ id, kind })),
       hasMore: this.incomplete,
       waiting: afterResult && (this.tasks.length > 0 || this.incomplete),
     };

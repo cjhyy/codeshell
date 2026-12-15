@@ -132,3 +132,204 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
   ).resolves.toBeUndefined();
   actions.close();
 });
+
+for (const kind of ["claude-code", "codex"] as const) {
+  test(
+    kind + " composer checks the bound room, a live approval and the returned mode",
+    async () => {
+      const room = {
+        id: "r",
+        kind,
+        claudeSessionId: "ext",
+        cwd: "/repo",
+        permissionMode: "default",
+        linkedSessionMode: "",
+      };
+      let revision = 4,
+        changes = 0,
+        busy = false,
+        pending = false,
+        denied = true;
+      const target = { id: "r", kind, sessionId: "ext" };
+      const sent: MobileServerEvent[] = [];
+      const rooms = {
+        manager: {
+          setHostTurnHooks() {},
+          getRoom: () => room,
+          effectiveMode: () => room.permissionMode,
+          roomRevision: () => revision,
+          isExecutionBusy: () => busy,
+        },
+        modes: {
+          cancelRequester() {},
+          inspect: async () => {},
+          openSession: async (request) => {
+            expect(request).toMatchObject({
+              roomId: "r",
+              sessionId: "ext",
+              kind,
+              mode: "bypassPermissions",
+              expectedRevision: revision,
+            });
+            if (denied) throw Error("rejected");
+            request.requester.assertCurrent();
+            changes++;
+            revision++;
+            room.permissionMode = "bypassPermissions";
+            return { roomId: "r", mode: room.permissionMode, changed: true, status: "idle" };
+          },
+        },
+        changed() {},
+        approvals: { pendingRequests: () => (pending ? [{}] : []) },
+      };
+      const actions = roomPhoneActions(rooms as never, {
+        authorize: async () => {},
+        send: (_, __, e) => sent.push(e),
+        uploads: {} as never,
+        settle: async () => {},
+        projects: async () => {},
+        history: {} as never,
+        read: async () => ({}) as never,
+      });
+      const run = async (params = {}) => {
+        await actions.handle(
+          { ...authenticated, type: "composer.read", requestId: "r1", target, ...params } as never,
+          new AbortController().signal,
+        );
+        const reply = sent.at(-1);
+        expect(reply?.type).toBe("composer.result");
+        return reply?.type === "composer.result" ? reply.catalog.approval : undefined;
+      };
+      const change = (revision: string) =>
+        run({ type: "composer.setMode", confirmed: true, revision, mode: "bypassPermissions" });
+      try {
+        room.linkedSessionMode = "observe-only";
+        expect(await run()).toBeUndefined();
+        room.linkedSessionMode = "";
+        expect(await run({ target: { ...target, sessionId: "elsewhere" } })).toBeUndefined();
+        const first = await run();
+        expect(first?.current).toBe("default");
+        revision++;
+        await change(first!.revision);
+        busy = true;
+        expect(await run()).toBeUndefined();
+        busy = false;
+        pending = true;
+        expect(await run()).toBeUndefined();
+        pending = false;
+        await change((await run())!.revision);
+        expect(sent.at(-1)).toHaveProperty("error");
+        denied = false;
+        const old = await run();
+        actions.cancel(authenticated.viewerId);
+        await change(old!.revision);
+        expect(changes).toBe(0);
+        const grant = await run();
+        expect((await change(grant!.revision))?.current).toBe("bypassPermissions");
+        await change(grant!.revision);
+        expect(changes).toBe(1);
+      } finally {
+        actions.close();
+      }
+    },
+  );
+}
+
+for (const result of ["delivered", "absent", "unknown"]) {
+  test(
+    "owned room Host reconciles the original device's uncertain admission on terminal: " + result,
+    async () => {
+      const sent: MobileServerEvent[] = [];
+      let attempts = 0;
+      let terminal = false;
+      const room = {
+        id: "room",
+        kind: "codex",
+        cwd: "/fixture",
+        claudeSessionId: "thread",
+        permissionMode: "default",
+      };
+      const rooms = {
+        manager: {
+          setHostTurnHooks() {},
+          getRoom: () => room,
+          effectiveMode: () => room.permissionMode,
+          assertInputOwnership() {},
+          isExecutionBusy: () => false,
+          prepareInputReceipts: async () => {},
+          hasAcceptedInput: (_id: string, receipt: any) => {
+            expect(receipt.clientDeviceId).toBe(authenticated.deviceId);
+            if (!terminal) return false;
+            if (result === "unknown") throw Error("incomplete proof");
+            return result === "delivered";
+          },
+          sendTurn: async () => {
+            attempts++;
+            throw Object.assign(Error("no response"), { code: "ROOM_INPUT_ACCEPTED" });
+          },
+        },
+      };
+      const actions = roomPhoneActions(rooms as never, {
+        authorize: async () => {},
+        send: (_, __, event) => sent.push(event),
+        uploads: {} as never,
+        settle: async () => {},
+        projects: async () => {},
+        history: {} as never,
+        read: async () => ({}) as never,
+      });
+      const signal = new AbortController().signal;
+      const input = {
+        ...authenticated,
+        type: "room.send",
+        roomId: room.id,
+        clientMessageId: "input",
+        text: "same",
+        queue: true,
+      } as const;
+      const state = () =>
+        sent.findLast((event) => event.type === "queue.state") as Extract<
+          MobileServerEvent,
+          { type: "queue.state" }
+        >;
+      try {
+        actions.presence([authenticated.deviceId]);
+        await actions.handle(input, signal);
+        for (let i = 0; i < 100 && state()?.entries[0]?.status !== "uncertain"; i++)
+          await Bun.sleep(5);
+        expect(state()?.entries[0]?.status).toBe("uncertain");
+        await actions.handle(input, signal);
+        expect(sent.at(-1)).toMatchObject({ type: "room.error", uncertain: true });
+        terminal = true;
+        actions.observed(room.id, { from: "agent", type: "turn_end", reason: "completed" });
+        for (let i = 0; i < 30 && state()?.entries[0]?.status === "uncertain"; i++)
+          await Bun.sleep(5);
+        expect(state().entries.map((e) => e.status)).toEqual(
+          result === "delivered" ? [] : [result === "absent" ? "draft" : "uncertain"],
+        );
+        expect(sent.filter((e) => e.type === "room.accepted")).toHaveLength(
+          result === "delivered" ? 1 : 0,
+        );
+        if (result === "absent") {
+          const entryId = state().entries[0]!.id;
+          await actions.handle(
+            {
+              ...authenticated,
+              deviceId: "other",
+              viewerId: "other",
+              type: "queue.retry",
+              target: { kind: "room", roomId: room.id },
+              entryId,
+            },
+            signal,
+          );
+          expect(sent.at(-1)?.type).toBe("queue.state");
+          expect(sent.some((e) => e.type === "queue.error")).toBe(true);
+        }
+        expect(attempts).toBe(1);
+      } finally {
+        actions.close();
+      }
+    },
+  );
+}

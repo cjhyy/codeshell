@@ -23,6 +23,7 @@ type Scenario = {
   summaryCalls: number;
   judgeCalls: number;
   mainCallsAtFirstSummary?: number;
+  onFirstSummary?: () => void;
   judgePrompts: string[];
   mainTokens: number;
   summaryTokens: number;
@@ -71,6 +72,7 @@ class AutoCompactionGoalClient extends LLMClientBase {
     if (options.systemPrompt.includes("conversation summarizer")) {
       scenario.summaryCalls++;
       scenario.mainCallsAtFirstSummary ??= scenario.mainCalls;
+      if (scenario.summaryCalls === 1) scenario.onFirstSummary?.();
       const summary = response(
         `A factual compacted history summary. ${"condensed context ".repeat(12)}`,
         undefined,
@@ -115,7 +117,7 @@ describe("Engine auto-compaction Goal accounting", () => {
     scenarios.clear();
   });
 
-  function setup(name: string, responses: LLMResponse[]) {
+  function setup(name: string, responses: LLMResponse[], isSubAgent = false) {
     const root = mkdtempSync(join(tmpdir(), `engine-auto-compact-goal-${name}-`));
     roots.push(root);
     mkdirSync(join(root, ".code-shell"), { recursive: true });
@@ -148,6 +150,7 @@ describe("Engine auto-compaction Goal accounting", () => {
       enabledBuiltinTools: [],
       preset: "general",
       headless: true,
+      isSubAgent,
       maxContextTokens: 10_000,
     });
     (engine as any).hooks.clear();
@@ -240,4 +243,102 @@ describe("Engine auto-compaction Goal accounting", () => {
     expect(scenario.summaryCalls).toBeGreaterThan(0);
     expect(scenario.mainCalls).toBeGreaterThan(scenario.mainCallsAtFirstSummary!);
   });
+
+  it("accepts and revokes follow-ups during a summary, then injects the survivors in order", async () => {
+    const { engine, root, scenario } = setup("queued", compactionResponses());
+    const sessionId = "auto-compact-queued";
+    const accepted: boolean[] = [];
+    const trace: string[] = [];
+    let boundaries = 0;
+    let runId: string | undefined;
+    const attempts: unknown[] = [];
+    scenario.onFirstSummary = () => {
+      trace.push("summarizing");
+      attempts.push("in summary call");
+      for (const id of ["first", "withdrawn", "second"]) {
+        accepted.push(engine.enqueueSteer(sessionId, id, id, "input-" + id).accepted);
+      }
+      accepted.push(engine.unsteer(sessionId, "withdrawn"));
+    };
+    const result = await engine.run("complete a long ordinary task", {
+      sessionId,
+      cwd: root,
+      onStream: (event) => {
+        if (event.type === "session_started") runId = event.runId;
+        if (event.type === "output_checkpoint" && event.autoCompact)
+          attempts.push([event.runId, event.autoCompact]);
+        if (event.type === "context_compact" && event.strategy === "summary") {
+          if (++boundaries === 1) trace.push("first summary complete");
+        }
+        if (event.type === "steer_injected") trace.push(event.sessionId + "/" + event.id);
+        if (event.type === "turn_complete") trace.push(event.reason);
+      },
+    });
+    expect(result.reason).toBe("completed");
+    expect(accepted).toEqual([true, true, true, true]);
+    // Multiple model steps can each trigger a real summary in one run.
+    expect(boundaries).toBe(scenario.summaryCalls);
+    expect(runId).toBeTruthy();
+    expect(boundaries).toBeGreaterThan(1);
+    expect(attempts).toEqual(
+      Array.from({ length: boundaries }, (_, i) => [
+        [runId, { sessionId, attempt: i + 1, phase: "started" }],
+        ...(i === 0 ? ["in summary call"] : []),
+        [runId, { sessionId, attempt: i + 1, phase: "completed" }],
+      ]).flat(),
+    );
+    expect(trace).toEqual([
+      "summarizing",
+      "first summary complete",
+      sessionId + "/first",
+      sessionId + "/second",
+      "completed",
+    ]);
+    const transcript = engine.getSessionManager().resume(sessionId).transcript;
+    expect(
+      transcript.getEvents("message").flatMap(({ data }) => (data.steerId ? [data.steerId] : [])),
+    ).toEqual(["first", "second"]);
+  });
+
+  for (const outcome of ["failed", "cancelled", "child"] as const) {
+    it("pairs real summary attempts on " + outcome, async () => {
+      const { engine, root, scenario } = setup(outcome, compactionResponses(), outcome === "child");
+      const abort = new AbortController();
+      const phases: string[] = [];
+      let atStop: string[] | undefined;
+      scenario.onFirstSummary = () => {
+        if (outcome === "failed") throw new Error("synthetic summary failure");
+        if (outcome === "cancelled") {
+          abort.abort();
+          // The client has not returned yet and will ignore cancellation.
+          atStop = phases.slice();
+        }
+      };
+      await engine.run("long bounded task", {
+        sessionId: "auto-compact-" + outcome,
+        cwd: root,
+        signal: abort.signal,
+        onStream: (event) => {
+          if (event.type === "output_checkpoint" && event.autoCompact)
+            phases.push(event.autoCompact.attempt + "/" + event.autoCompact.phase);
+          if (event.type === "context_compact" && event.strategy === "summary")
+            phases.push("boundary");
+        },
+      });
+      expect(scenario.summaryCalls).toBeGreaterThan(0);
+      if (outcome === "child") expect(phases.filter((phase) => phase !== "boundary")).toEqual([]);
+      else if (outcome === "cancelled") {
+        expect(atStop).toEqual(["1/started", "1/cancelled"]);
+        expect(phases).toEqual(atStop);
+      } else {
+        expect(phases.slice(0, 2)).toEqual(["1/started", "1/failed"]);
+        expect(phases.filter((phase) => phase.endsWith("/started"))).toHaveLength(
+          scenario.summaryCalls,
+        );
+        expect(phases.filter((phase) => phase.endsWith("/completed"))).toHaveLength(
+          scenario.summaryCalls - 1,
+        );
+      }
+    });
+  }
 });

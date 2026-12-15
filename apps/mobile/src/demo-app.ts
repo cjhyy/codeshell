@@ -48,8 +48,15 @@ export type PhoneApp = Pick<
   Partial<
     Pick<
       RemoteApp,
+      | "composerApproval"
+      | "composerChanging"
+      | "composerCatalog"
+      | "refreshComposer"
       | "loadHistoryDetail"
       | "roomItemDetails"
+      | "checkRoomWriter"
+      | "roomWriter"
+      | "checkDelivery"
       | "runtimeModels"
       | "runtimeModelsLoading"
       | "runtimeModelsError"

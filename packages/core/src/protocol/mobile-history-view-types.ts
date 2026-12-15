@@ -7,6 +7,12 @@ export interface MobileHistoryAttachment {
   size: number;
   path?: string;
   absPath?: string;
+  attachmentId?: string;
+  offset?: number;
+  roomSeq?: number;
+  width?: number;
+  height?: number;
+  preview?: "thumbnail" | "original" | "file" | "unavailable";
 }
 export type MobileHistoryItem =
   | {

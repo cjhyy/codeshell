@@ -308,6 +308,8 @@ export const digitalHumans = {
         runtimeNone: "不指定（使用会话或项目默认）",
         runtimeModel: "模型",
         runtimeModelAuto: "由底座决定（仅当它只有一个模型）",
+        runtimeEffort: "推理强度",
+        runtimeEffortDefault: "按模型默认",
         runtimeHint: "导入的定义建议使用 {name}，尚未批准。",
         runtimeAdopt: "采用这个建议",
         runtimeMissing: "当前目录里找不到执行底座 {name}，保存时会被拒绝。",
@@ -854,6 +856,8 @@ export const digitalHumans = {
         runtimeNone: "Not set (use the Session or project default)",
         runtimeModel: "Model",
         runtimeModelAuto: "Let the base decide (only when it has one model)",
+        runtimeEffort: "Reasoning effort",
+        runtimeEffortDefault: "Model default",
         runtimeHint: "The imported definition suggests {name}; not approved yet.",
         runtimeAdopt: "Adopt this suggestion",
         runtimeMissing:

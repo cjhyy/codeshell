@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useId, useRef, useState } from "react";
+import React, { Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -10,6 +10,7 @@ import {
   WrapText,
   GitCompareArrows,
 } from "lucide-react";
+import type { ReviewGitTarget } from "../../shared/review";
 import type { DiffFile } from "./parseUnifiedDiff";
 import { groupReviewSnapshot } from "./reviewSnapshot";
 import { diffFileStats, splitDiffSections, type DiffSection } from "./diffSections";
@@ -66,6 +67,8 @@ interface Props {
   /** Bounds of the scroll container, which Pierre virtualizes. */
   scrollClassName?: string;
   viewOnly?: boolean;
+  /** A single manifest entry may contain two patch sections for a type change. */
+  manifestCount?: number;
 }
 
 interface LoadedDiffFile {
@@ -79,6 +82,7 @@ interface LoadedDiffFile {
 }
 
 interface LoadedDiff {
+  targets: Array<{ repoRoot: string; target?: ReviewGitTarget }>;
   files: LoadedDiffFile[];
   errors: ReviewRepositoryError[];
 }
@@ -135,10 +139,26 @@ export function UnifiedDiffViewer({
   diffStyle = "unified",
   scrollClassName,
   viewOnly = false,
+  manifestCount,
 }: Props) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const localActions = useLocalRuntimeActions();
-  const [diff, setDiff] = useState<LoadedDiff | null>(null);
+  const [live, setDiff] = useState<LoadedDiff | null>(null);
+  const snapshot = useMemo<LoadedDiff | null>(
+    () =>
+      diffText === undefined
+        ? null
+        : {
+            files: loadedFiles(
+              { rootId: "snapshot", repoRoot: cwd },
+              viewOnly ? diffText : groupReviewSnapshot(diffText),
+            ),
+            targets: [],
+            errors: [],
+          },
+    [cwd, diffText, viewOnly],
+  );
+  const diff = snapshot ?? live;
   const [error, setError] = useState<string | null>(null);
 
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -148,16 +168,7 @@ export function UnifiedDiffViewer({
 
   useEffect(() => {
     let cancelled = false;
-    if (diffText !== undefined) {
-      setDiff({
-        files: loadedFiles({ rootId: "snapshot", repoRoot: cwd }, groupReviewSnapshot(diffText)),
-        errors: [],
-      });
-      setError(null);
-      return () => {
-        cancelled = true;
-      };
-    }
+    if (diffText !== undefined) return;
     setError(null);
     setDiff(null);
     if (!localActions) return;
@@ -175,6 +186,7 @@ export function UnifiedDiffViewer({
           files: result.repositories.flatMap((repository) =>
             loadedFiles(repository, repository.diff),
           ),
+          targets: result.repositories.map(({ repoRoot, target }) => ({ repoRoot, target })),
           errors: result.errors,
         });
       })
@@ -189,7 +201,7 @@ export function UnifiedDiffViewer({
   }, [cwd, reviewSessionId, reviewRequest, file, diffText, range, mode, localActions]);
 
   if (!localActions && diffText === undefined) return null;
-  if (error)
+  if (error && !snapshot)
     return (
       <div className="rounded-md bg-status-err/10 p-3 text-sm text-status-err">
         {t("panels.diff.gitDiffFailed", { error })}
@@ -197,15 +209,38 @@ export function UnifiedDiffViewer({
     );
   if (!diff)
     return <div className="p-3 text-sm text-muted-foreground">{t("panels.diff.loadingDiff")}</div>;
+  const targets = diff.targets.length > 0 && (
+    <div className="max-h-32 shrink-0 space-y-1 overflow-auto border-b border-border/60 px-3 py-1 text-xs">
+      {diff.targets.map(({ repoRoot, target }) => (
+        <div className="break-all" key={repoRoot}>
+          <div>{repoRoot}</div>
+          {target && (
+            <div className="font-mono text-muted-foreground">
+              {target.branch ?? "HEAD (detached)"} · {target.baseRef}..{target.headRef}
+            </div>
+          )}
+          {repoRoot !== cwd && (
+            <div className="text-muted-foreground">
+              {lang === "zh" ? "会话目录 " : "Session folder "}
+              {cwd}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
   const visible = onlyPath
     ? diff.files.filter((loaded) => (loaded.file.newPath ?? loaded.file.oldPath) === onlyPath)
     : diff.files;
   if (visible.length === 0 && diff.errors.length === 0) {
     return (
-      <div className="flex min-h-36 flex-1 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-        <GitCompareArrows className="size-6 opacity-60" />
-        {t("panels.diff.noChanges")}
-      </div>
+      <>
+        {targets}
+        <div className="flex min-h-36 flex-1 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+          <GitCompareArrows className="size-6 opacity-60" />
+          {t("panels.diff.noChanges")}
+        </div>
+      </>
     );
   }
   const showRepository = new Set(visible.map((entry) => entry.repoRoot)).size > 1;
@@ -217,8 +252,9 @@ export function UnifiedDiffViewer({
     }),
     { added: 0, removed: 0 },
   );
-  const fileCount = t(visible.length === 1 ? "panels.review.oneFile" : "panels.review.fileCount", {
-    count: visible.length,
+  const count = manifestCount ?? visible.length;
+  const fileCount = t(count === 1 ? "panels.review.oneFile" : "panels.review.fileCount", {
+    count,
   });
   function toggleFiles(keys: string[], fold: boolean) {
     setCollapsed((previous) => {
@@ -266,6 +302,7 @@ export function UnifiedDiffViewer({
   const wrapLabel = t("panels.files.wrapLines");
   return (
     <div className={cn("flex min-h-0 min-w-0 flex-col text-sm", scrollClassName)}>
+      {targets}
       {visible.length > 0 && (
         <div className="flex min-h-10 shrink-0 items-center gap-2 px-3 py-1">
           {visible.length > 1 ? (

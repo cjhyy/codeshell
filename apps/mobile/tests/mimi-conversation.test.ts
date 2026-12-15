@@ -1,11 +1,18 @@
 import { expect, test } from "bun:test";
 import { mimiTurnStarts } from "../src/mimi-avatar";
-import { EMPTY_MIMI_CHAT_VIEW, mergeMimiChatPage, type MimiChatEntry } from "../src/mimi-chat";
+import {
+  EMPTY_MIMI_CHAT_VIEW,
+  mergeMimiChatPage,
+  readMimiChatPage,
+  applyMimiChatLines,
+  type MimiChatEntry,
+} from "../src/mimi-chat";
 import {
   mimiDeliveryNote,
   mimiNotices,
   mimiPhoneRows,
   mimiTurnKinds,
+  mimiWork,
   type MimiPhoneRow,
 } from "../src/mimi-conversation";
 
@@ -18,13 +25,9 @@ function row(entry: Partial<MimiChatEntry> & Pick<MimiChatEntry, "id" | "who">):
 const view = (entries: MimiChatEntry[], hasMore = false) =>
   mergeMimiChatPage(EMPTY_MIMI_CHAT_VIEW, { entries, hasMore });
 const brief = (rows: MimiPhoneRow[]) =>
-  rows.map((item) =>
-    item.kind === "message"
-      ? [item.who, item.item.kind, item.id, ...item.notes.map((note) => note.text)]
-      : [item.kind, item.id],
-  );
+  rows.map((item) => [item.who, item.item.kind, item.id, ...item.notes.map((note) => note.text)]);
 
-test("Mimi's page is her chat, row for row, then this phone's messages it does not show yet", () => {
+test("only conversation bubbles and pending inputs appear, with no system or work rows", () => {
   const entries = [
     row({ id: "im:wechat:a", who: "you", from: "wechat", text: "帮我看看测试" }),
     row({ id: "p1", who: "mimi", kind: "progress", text: "我先看看。", answers: "im:wechat:a" }),
@@ -62,10 +65,7 @@ test("Mimi's page is her chat, row for row, then this phone's messages it does n
     ["you", "user", "im:wechat:a"],
     ["mimi", "assistant", "p1"],
     ["mimi", "assistant", "r1", "已发送到微信"],
-    ["work", "w1"],
     ["you", "user", "mobile-0001", "已排队，将在下一个执行步骤加入当前回复"],
-    ["system", "system_error", "e1"],
-    ["divider", "d1"],
     ["you", "user", "mobile-0002", "发送中…"],
     ["you", "user", "mobile-0003", "连接已失效"],
   ]);
@@ -73,22 +73,17 @@ test("Mimi's page is her chat, row for row, then this phone's messages it does n
   expect(first.kind === "message" && first.from).toBe("微信");
   expect(rows[1]!.kind === "message" && rows[1]!.progress).toBe(true);
   // The phone's own messages carry no source label.
-  expect(rows[4]!.kind === "message" && rows[4]!.from).toBeUndefined();
-  expect(rows[3]).toEqual({
-    kind: "work",
-    id: "w1",
-    title: "登录修复",
-    text: "修登录",
-    resumed: false,
-  });
+  expect(rows[3]!.kind === "message" && rows[3]!.from).toBeUndefined();
+  expect(mimiWork(view(entries))).toEqual([
+    { sessionId: "s1", title: "登录修复", text: "修登录", at: entries[3]!.at },
+  ]);
 });
 
-test("a divider placed before a row shows right before it, wherever it was written", () => {
+test("a divider stays in the log without creating a chat bubble", () => {
   const owner = row({ id: "o1", who: "you", text: "新话题" });
   const divider = row({ id: "d1", who: "system", kind: "divider", text: "", before: "o1" });
   const rows = mimiPhoneRows(view([owner, divider]));
-  expect(rows.map((item) => item.id)).toEqual(["d1", "o1"]);
-  expect(rows[0]).toEqual({ kind: "divider", id: "d1", text: "" });
+  expect(rows.map((item) => item.id)).toEqual(["o1"]);
 });
 
 test("files travel with the row: inline for an owner message, beside Mimi's reply", () => {
@@ -206,4 +201,70 @@ test("her avatar heads each of her turns, not every row inside one", () => {
     ]),
   );
   expect([...mimiTurnStarts(mimiTurnKinds(rows))]).toEqual(["p1", "r2"]);
+});
+
+test("Mimi activity follows the latest explicit work link without inventing task state", () => {
+  const work = { sessionId: "same", title: "第一版" };
+  const entries = [
+    row({ id: "a", who: "mimi", kind: "work", work }),
+    row({ id: "b", who: "mimi", kind: "progress", text: "还在核对" }),
+    row({ id: "c", who: "mimi", kind: "work", work: { ...work, sessionId: "other" } }),
+    row({ id: "d", who: "mimi", kind: "work", work: { ...work, title: "第二版", resumed: true } }),
+    row({ id: "e", who: "mimi", kind: "text", text: "已完成" }),
+  ];
+  const log = view(entries);
+  expect(mimiWork(log).map((item) => [item.sessionId, item.title, item.resumed])).toEqual([
+    ["same", "第二版", true],
+    ["other", "第一版", undefined],
+  ]);
+  expect(mimiPhoneRows(log).map((row) => row.id)).toEqual(["b", "e"]);
+});
+
+test("only visible owner and Mimi messages survive mixed pages, pushes, edits and replay", () => {
+  const entries = [
+    row({ id: "question", who: "you" }),
+    row({ id: "first", who: "mimi", kind: "progress", text: "中途", answers: "question" }),
+    ...["reasoning", "tool", "log", "subagent", "approval"].map((kind) => ({
+      ...row({ id: kind, who: "mimi" }),
+      kind,
+      attachments: [{ kind: "file", name: "internal", path: "/fixture/log" }],
+    })),
+    { ...row({ id: "other", who: "mimi" }), agentId: "child" },
+    {
+      ...row({ id: "private", who: "mimi" }),
+      hidden: true,
+      attachments: [{ kind: "file", name: "internal", path: "/fixture/private" }],
+    },
+    row({ id: "blank", who: "mimi", text: "  " }),
+    row({ id: "bad-work", who: "mimi", kind: "work" }),
+    row({ id: "second", who: "mimi", kind: "progress", text: "中途", answers: "question" }),
+    row({ id: "final", who: "mimi", text: "最后", answers: "question" }),
+  ];
+  const page = readMimiChatPage({ petSessionId: "pet", entries, hasMore: false })!;
+  const final = page.entries.at(-1)!;
+  const pushed = applyMimiChatLines(EMPTY_MIMI_CHAT_VIEW, [
+    { op: "add", seq: final.seq, entry: final },
+    { op: "set", seq: final.seq + 1, id: "final", at: AT, patch: { text: "已更正" } },
+  ]);
+  const merged = mergeMimiChatPage(mergeMimiChatPage(pushed, page), page);
+  const rows = mimiPhoneRows(merged);
+  expect(rows.map((row) => row.id)).toEqual(["question", "first", "second", "final"]);
+  expect(rows.map((row) => row.kind === "message" && "text" in row.item && row.item.text)).toEqual([
+    "question",
+    "中途",
+    "中途",
+    "已更正",
+  ]);
+});
+
+test("Mimi's own follow-up about linked work is a reply and updates activity", () => {
+  const work = { sessionId: "story", title: "整理文档" };
+  const entries = [
+    row({ id: "sent", who: "mimi", kind: "work", work }),
+    row({ id: "closure", who: "mimi", text: "已经整理好。", work }),
+  ];
+  expect(mimiWork(view(entries))).toEqual([
+    { ...work, at: entries[1]!.at, text: "已经整理好。", reply: true },
+  ]);
+  expect(mimiPhoneRows(view(entries)).map((item) => item.id)).toEqual(["closure"]);
 });

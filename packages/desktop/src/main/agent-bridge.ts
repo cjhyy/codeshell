@@ -154,6 +154,8 @@ import {
   bindGoalControlWorker,
   claimColdGoalControl,
   handleGoalControlClaim,
+  revokePendingGoalResume,
+  revokeWorkerGoalControls,
 } from "./goal-control-admission.js";
 import { QuickChatForkRouter, type QuickChatForkLifecycle } from "./quick-chat-fork-router.js";
 import {
@@ -441,6 +443,11 @@ export class AgentBridge implements PetStateBridge {
 
   private readonly hostActionHandlers = new HostActionHandlers();
 
+  private readonly pluginCapability = createNativePluginHostCapabilities(
+    (line) => this.core.sendLine(line),
+    () => this.workerGeneration(),
+  );
+
   private readonly workerHost = createDesktopWorkerHost({
     operationBatch: (line, parsedLine) => this.maybeHandleOperationBatch(line, parsedLine),
     credentials: (line, parsedLine) => this.maybeHandleCredentialAccessMessage(line, parsedLine),
@@ -450,10 +457,7 @@ export class AgentBridge implements PetStateBridge {
     panel: (line, parsedLine) => this.maybeHandlePanelAction(line, parsedLine),
     hostAction: (line, parsedLine) => this.maybeHandleHostAction(line, parsedLine),
     automation: (line, parsedLine) => this.maybeHandleAutomationAuthorityMessage(line, parsedLine),
-    pluginCapability: createNativePluginHostCapabilities(
-      (line) => this.core.sendLine(line),
-      () => this.workerGeneration(),
-    ),
+    pluginCapability: this.pluginCapability,
     sendLine: (line) => this.core.sendLine(line),
   });
 
@@ -501,6 +505,7 @@ export class AgentBridge implements PetStateBridge {
         this.emitPetProjection({ kind: "lifecycle", state: "active" });
       },
       onSpawnFailed: () => {
+        this.withdrawWorkerControls();
         this.emitPetProjection({ kind: "lifecycle", state: "disconnected" });
         this.safeSend("agent:lifecycle", {
           type: "gave_up",
@@ -508,6 +513,7 @@ export class AgentBridge implements PetStateBridge {
         });
       },
       onSpawnError: () => {
+        this.withdrawWorkerControls();
         const sessionIds = this.workerRuns.endWorker();
         this.abortLocalOAuthLinkActions();
         this.webConfiguration.workerExited();
@@ -521,6 +527,7 @@ export class AgentBridge implements PetStateBridge {
         this.safeSend("agent:lifecycle", { type: "gave_up", sessionIds });
       },
       onExit: ({ code, clean, gaveUp }) => {
+        this.withdrawWorkerControls();
         const sessionIds = this.workerRuns.endWorker();
         this.abortLocalOAuthLinkActions();
         this.webConfiguration.workerExited();
@@ -607,7 +614,7 @@ export class AgentBridge implements PetStateBridge {
       | undefined;
     if (
       message?.method === "desktop/goalControlClaim" &&
-      handleGoalControlClaim(this, message, this.workerGeneration(), (reply) =>
+      handleGoalControlClaim(this, message, () => this.workerGeneration(), (reply) =>
         this.core.sendLine(reply),
       )
     )
@@ -1020,6 +1027,7 @@ export class AgentBridge implements PetStateBridge {
     if (typeof parsed.params?.sessionId === "string" && meta.producer !== "output-history-recovery")
       assertOutputHistoryWriteAvailable(parsed.params.sessionId);
     observeRunStopFrame(parsed);
+    revokePendingGoalResume(this, parsed);
     cancelBrowserActionsForStoppedRun(parsed);
     beginBrowserRunForStartedRun(parsed);
     observeComputerUseRunControl(parsed);
@@ -1037,8 +1045,10 @@ export class AgentBridge implements PetStateBridge {
     }
     const resumeId = goalResumeSessionId(parsed);
     if (resumeId) this.core.ensureWorker(this.sessionsForFallback().readSessionMainRoot(resumeId));
-    if (parsed.method === "agent/admittedGoalControl")
+    if (parsed.method === "agent/admittedGoalControl") {
       bindGoalControlWorker(this, parsed, this.workerGeneration());
+      outLine = JSON.stringify(parsed);
+    }
     return { line: outLine, method: parsed.method };
   }
 
@@ -2490,7 +2500,7 @@ export class AgentBridge implements PetStateBridge {
       if (!this.core.canSend() && parsed.id !== undefined) {
         this.webConfiguration.settleRun(parsed.id);
         const fallback = buildNoChildFallbackReply(parsed, this.sessionsForFallback(), () =>
-          claimColdGoalControl(this, parsed, this.workerGeneration()),
+          claimColdGoalControl(this, parsed, () => this.workerGeneration()),
         );
         if (fallback !== null) this.publishFallbackReply(fallback);
       }
@@ -2955,7 +2965,13 @@ export class AgentBridge implements PetStateBridge {
     );
   }
 
+  private withdrawWorkerControls(): void {
+    revokeWorkerGoalControls(this);
+    this.pluginCapability.workerExited();
+  }
+
   kill(): void {
+    this.withdrawWorkerControls();
     this.modelRequestSigner?.dispose?.();
     this.core.kill();
   }

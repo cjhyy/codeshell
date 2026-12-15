@@ -30,7 +30,12 @@ export function sameWorkAttempt(
 }
 export function nativeWorkActions(task: PetLongTask, native: boolean): ImmediateWorkAction[] {
   if (!native || task.attempt !== 1) return ["inspect"];
-  if (task.status === "running") return ["inspect", "append", "correct", "cancel"];
+  // An acknowledged launch may still be waiting for session_started. A steer
+  // must be pinned to the physical run, even when its input ID is replayed.
+  if (task.status === "running")
+    return task.runId
+      ? ["inspect", "append", "correct", "cancel"]
+      : ["inspect", "append", "cancel"];
   if (task.status === "waiting" && (task.runtimeWait || task.phase === "waiting-user"))
     return ["inspect", "append", "cancel"];
   return ["inspect"];

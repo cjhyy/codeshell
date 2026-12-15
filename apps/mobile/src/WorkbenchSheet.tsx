@@ -1,3 +1,4 @@
+import { usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
 import type { ReactNode } from "react";
@@ -10,24 +11,33 @@ export function WorkbenchSheet({
   subtitle,
   side,
   children,
+  overlay,
+  action,
+  animationType = "fade",
+  closeLabel,
   onClose,
   onBack,
-  backLabel = "返回 Dot",
+  backLabel,
 }: {
   title: string;
   subtitle: string;
   side: "left" | "right" | "full";
   children: ReactNode;
+  overlay?: ReactNode;
+  action?: ReactNode;
+  animationType?: "fade" | "none";
+  closeLabel?: string;
   onClose: () => void;
   onBack?: () => void;
   backLabel?: string;
 }) {
+  const { t } = usePhoneLanguage();
   const inset = useSafeAreaInsets();
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onBack ?? onClose}>
+    <Modal visible transparent animationType={animationType} onRequestClose={onBack ?? onClose}>
       <View style={[styles.overlay, { alignItems: side === "left" ? "flex-start" : "flex-end" }]}>
         <Pressable
-          accessibilityLabel="关闭面板"
+          accessibilityLabel={closeLabel ?? t("closePanel")}
           onPress={onClose}
           style={StyleSheet.absoluteFill}
         />
@@ -43,7 +53,7 @@ export function WorkbenchSheet({
             {onBack && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={backLabel}
+                accessibilityLabel={backLabel ?? t("backDot")}
                 onPress={onBack}
                 style={styles.icon}
               >
@@ -54,20 +64,29 @@ export function WorkbenchSheet({
               <Text style={ui.muted} numberOfLines={1}>
                 {subtitle}
               </Text>
-              <Text accessibilityRole="header" style={styles.title}>
+              <Text accessibilityRole="header" numberOfLines={2} style={styles.title}>
                 {title}
               </Text>
             </View>
+            {action}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭面板"
+              accessibilityLabel={closeLabel ?? t("closePanel")}
               onPress={onClose}
               style={styles.icon}
             >
               <Feather name="x" size={20} color={colors.text} />
             </Pressable>
           </View>
-          {children}
+          <View
+            style={overlay ? styles.covered : { flex: 1 }}
+            aria-hidden={!!overlay}
+            pointerEvents={overlay ? "none" : "auto"}
+            importantForAccessibility={overlay ? "no-hide-descendants" : "auto"}
+          >
+            {children}
+          </View>
+          {overlay}
         </View>
         <EdgeBack onBack={onBack ?? onClose} />
       </View>
@@ -75,20 +94,21 @@ export function WorkbenchSheet({
   );
 }
 const styles = StyleSheet.create({
+  covered: { ...StyleSheet.absoluteFill, opacity: 0 },
   overlay: { flex: 1, backgroundColor: "rgba(6,7,17,0.64)" },
-  sheet: { flex: 1, width: "90%", maxWidth: 440, backgroundColor: colors.bg },
+  sheet: { flex: 1, width: "94%", maxWidth: 440, backgroundColor: colors.bg },
   full: { width: "100%", maxWidth: undefined },
   heading: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    padding: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
     borderBottomColor: colors.border,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 24, fontWeight: "700", color: colors.text },
+  title: { fontSize: 21, fontWeight: "700", color: colors.text },
   icon: {
-    backgroundColor: colors.panel,
     borderRadius: 15,
     width: 44,
     height: 44,

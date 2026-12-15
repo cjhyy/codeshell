@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { listFocusNativeSessions } from "./focus-native-sessions.js";
+import { HostBusinessCalls } from "./business-calls.js";
+import { focusDigestOperation, listFocusNativeSessions } from "./focus-native-sessions.js";
 
 const NOW = Date.UTC(2026, 11, 8, 4);
 const HOUR = 60 * 60_000;
@@ -47,4 +48,48 @@ describe("CodeShell sessions pinned to a Focus", () => {
     // Without a pin an automation run stays out.
     expect((await listFocusNativeSessions(list, { since })).map((one) => one.id)).toEqual(["desk"]);
   });
+});
+
+test("withdrawal during a catalog page stops pagination", async () => {
+  const controller = new AbortController();
+  let pages = 0;
+  const query = listFocusNativeSessions(
+    async () => {
+      controller.abort();
+      return { sessions: [], nextCursor: ++pages === 1 ? "more" : null } as never;
+    },
+    { since: NOW - HOUR },
+    controller.signal,
+  );
+  await expect(query).rejects.toThrow();
+  expect(pages).toBe(1);
+});
+
+test("business withdrawal revokes the history thread's own permit, without poisoning a retry", async () => {
+  const entered = Promise.withResolvers<Int32Array>();
+  const release = Promise.withResolvers<void>();
+  const permits: Int32Array[] = [];
+  const calls = new HostBusinessCalls({
+    "focus/digests": focusDigestOperation(onePage([]), {
+      async focusDigests(_, permit) {
+        permits.push(permit!);
+        entered.resolve(permit!);
+        await release.promise;
+        return {
+          segments: [],
+          left: 0,
+          sources: { claude: { enabled: false }, codex: { enabled: false } },
+        };
+      },
+    }),
+  });
+  const input = { now: NOW, since: NOW - HOUR, seen: {}, ignored: [], limit: 60 };
+  const scan = calls.run("first", "focus/digests", input);
+  const permit = await entered.promise;
+  calls.revoke("first");
+  expect(Atomics.load(permit, 0)).toBe(-1);
+  release.resolve();
+  await expect(scan).rejects.toThrow("no longer owns");
+  await expect(calls.run("second", "focus/digests", input)).resolves.toMatchObject({ left: 0 });
+  expect(Atomics.load(permits[1]!, 0)).toBe(0);
 });

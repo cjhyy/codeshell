@@ -113,3 +113,29 @@ export function switchProfileRuntimeBase(
   if (current?.id === id) return current;
   return { id };
 }
+
+/**
+ * Effort for a bound Session whose model came from its digital human: carried
+ * on every run while the bound model is still the profile's preference. An
+ * explicit Session model (source "session") never inherits a profile effort.
+ */
+export function boundProfileEffort<
+  P extends { name: string; active?: boolean; runtime?: ProfileRuntimePreference },
+>(input: {
+  modelKey: string | null | undefined;
+  modelSource: ExecutionModelSource | undefined;
+  choice: Parameters<typeof effectiveProfileRuntime>[0];
+  profiles: readonly P[];
+  availableKeys: readonly string[];
+}): string | undefined {
+  if (input.modelSource !== "profile" || !input.modelKey) return undefined;
+  const runtime = effectiveProfileRuntime(input.choice, input.profiles);
+  if (!runtime?.effort) return undefined;
+  try {
+    return profileRuntimeModelKey(runtime, input.availableKeys) === input.modelKey
+      ? runtime.effort
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}

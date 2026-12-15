@@ -1,4 +1,5 @@
 /** Host-only Skill file management shared by Desktop and the Hub. */
+import { readBoundedDescriptor } from "../utils/bounded-file.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -9,17 +10,15 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
-  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { promises as fs } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
 import { userHome } from "../utils/paths.js";
-import { acquireFileLock } from "../utils/file-mutex.js";
+import { acquireFileLock, replacePrivateFile } from "../utils/file-mutex.js";
 import { invalidateSkillCache } from "./scanner.js";
 import { parseFrontmatter, quoteProblematicValues } from "./frontmatter.js";
 
@@ -169,8 +168,8 @@ export function readBoundedSkillFile(
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > maxBytes)
       throw new Error("Skill 文件不是受支持的普通文件，或超过大小限制。");
-    const data = readFileSync(fd);
-    if (data.length > maxBytes) throw new Error("Skill 文件超过大小限制。");
+    const data = readBoundedDescriptor(fd, maxBytes, info.size + 1);
+    if (!data) throw new Error("Skill 文件超过大小限制。");
     return data;
   } finally {
     closeSync(fd);
@@ -346,12 +345,7 @@ export function editSkillMarkdown(
     assertOwnedSkillDirectory(filePath, roots);
     if (readSkillBundle(dir).revision !== expectedRevision) throw new SkillConflictError();
     const temporary = join(dir, `.SKILL-${randomUUID()}.tmp`);
-    try {
-      writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
-      renameSync(temporary, filePath);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
+    replacePrivateFile(filePath, temporary, content);
     invalidateSkillCache();
     return readSkillBundle(dir);
   });

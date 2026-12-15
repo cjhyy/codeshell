@@ -1,5 +1,15 @@
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -25,6 +35,27 @@ describe("installed plugin registry persistence", () => {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     rmSync(home, { recursive: true, force: true });
+  });
+
+  test("plugin registry growth at open cannot bypass its byte budget", () => {
+    const path = installedPluginsPath();
+    writeInstalledPlugins({
+      version: 2,
+      plugins: {
+        "demo@local": [
+          {
+            scope: "user",
+            installPath: join(home, "demo"),
+            version: "1",
+            installedAt: "a",
+            lastUpdated: "b",
+          },
+        ],
+      },
+    });
+    writeFileSync(path, readFileSync(path, "utf8").padEnd(16 * 1024 * 1024));
+    expect(Object.keys(readInstalledPlugins().plugins)).toEqual(["demo@local"]);
+    expect(Object.keys(growAtOpen(path, readInstalledPlugins).plugins)).toEqual([]);
   });
 
   test("replaces the registry atomically without leaving temporary files", () => {
@@ -188,9 +219,9 @@ describe("installed plugin registry persistence", () => {
         stderr: "pipe",
       });
     });
-    expect((await Promise.all(children.map((child) => child.exited))).every((code) => code === 0)).toBe(
-      true,
-    );
+    expect(
+      (await Promise.all(children.map((child) => child.exited))).every((code) => code === 0),
+    ).toBe(true);
     expect(Object.keys(readInstalledPlugins().plugins)).toHaveLength(total);
   }, 60_000);
 });

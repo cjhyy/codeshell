@@ -687,3 +687,88 @@ test("zero-hunk files all stay listed without pages or a line budget", async () 
   expect(rendered).not.toContain("下一组文件");
   expect(rendered.split("没有文本改动").length - 1).toBe(205);
 });
+
+test("a legacy turn with only paths never presents a live diff as that turn", async () => {
+  const calls: unknown[] = [];
+  Object.assign(window, {
+    codeshell: {
+      getReviewDiff: async (...args: unknown[]) => {
+        calls.push(args);
+        return { repositories: [], errors: [] };
+      },
+    },
+  });
+  const container = document.createElement("div");
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<ReviewPanel cwd="/repo" sessionId="session" files={["lost.ts"]} />);
+    await flushMicrotasks();
+  });
+  expect(calls).toEqual([]);
+  expect(text(container)).toContain("没有可用的本轮快照");
+});
+
+test("switching targets resets a still-existing turn file filter, even for identical path sets", async () => {
+  const container = document.createElement("div");
+  root = createRoot(container);
+  const render = async (sessionId: string, suffix: string) => {
+    const patch = snapshot.replace("after-note", "after-note" + suffix);
+    await act(async () => {
+      root?.render(
+        <ReviewPanel
+          cwd="/repo"
+          sessionId={sessionId}
+          files={["note.txt", "other.txt"]}
+          turnDiff={patch + patch.replaceAll("note.txt", "other.txt")}
+        />,
+      );
+      await flushMicrotasks();
+    });
+  };
+  await render("a", "1");
+  await chooseReviewFile(container, "other.txt");
+  expect(visiblePaths(container)).toEqual(["other.txt"]);
+  await render("b", "1");
+  expect(visiblePaths(container)).toEqual(["note.txt", "other.txt"]);
+  await chooseReviewFile(container, "other.txt");
+  await render("b", "2");
+  expect(visiblePaths(container)).toEqual(["note.txt", "other.txt"]);
+});
+
+test("empty Git results still identify the Host checkout and never pick up a late old target", async () => {
+  const old = deferred<any>();
+  const response = (name: string, diff: string) => ({
+    repositories: [
+      {
+        rootId: name,
+        rootIds: [name],
+        repoRoot: "/authoritative/" + name,
+        target: { branch: name, baseRef: "a".repeat(40), headRef: "WORKTREE" },
+        diff,
+      },
+    ],
+    errors: [],
+  });
+  Object.assign(window, {
+    codeshell: {
+      getReviewDiff: async (id: string) => (id === "old" ? old.promise : response("main", "")),
+    },
+  });
+  const container = document.createElement("div");
+  root = createRoot(container);
+  for (const id of ["old", "new"]) {
+    await act(async () => {
+      root?.render(<ReviewPanel cwd="/display" sessionId={id} />);
+      await flushMicrotasks();
+    });
+  }
+  await act(async () => {
+    old.resolve(response("old", snapshot));
+    await flushMicrotasks();
+  });
+  expect(text(container)).toContain("/authoritative/main");
+  expect(text(container)).toContain("a".repeat(40));
+  expect(text(container)).toContain("WORKTREE");
+  expect(text(container)).toContain("当前范围没有改动");
+  expect(text(container)).not.toContain("after-note");
+});

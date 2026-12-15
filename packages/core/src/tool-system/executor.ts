@@ -633,8 +633,19 @@ export class ToolExecutor {
       !!clientHosted,
     );
     const interrupted = repeatedInput || matchesInterrupted(call.args);
+    // Merge the checkout and command into a single explicit decision. Denials
+    // and the interrupted-operation warning still take precedence.
+    const isolatedShell =
+      call.toolName === "Bash" &&
+      toolDef?.source === "builtin" &&
+      call.args.isolation === "worktree" &&
+      call.args.run_in_background === true &&
+      call.args.background_behavior !== undefined &&
+      call.args.service_port === undefined &&
+      !!this.toolCtx?.prepareShellTask;
+    const explicit = interrupted || isolatedShell;
     const classifierDecision =
-      (clientHosted || interrupted) && classified === "allow" ? "ask" : classified;
+      (clientHosted || explicit) && classified === "allow" ? "ask" : classified;
     this.log.info("permission.classify", {
       cat: "permission",
       tool: call.toolName,
@@ -705,7 +716,14 @@ export class ToolExecutor {
       }
       const origin = clientHosted
         ? `Client-hosted tool · ${clientHosted.label} · this call only`
-        : constraint?.origin;
+        : isolatedShell
+          ? [
+              constraint?.origin,
+              `Create and retain a dedicated task worktree from ${this.toolCtx?.cwd} and run this command there. Its committed range will be available for review.`,
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : constraint?.origin;
       const reason = permissionAskReason(
         hookResult.decision === "ask" ? hookResult.messages : undefined,
         permHook.decision === "ask" ? permHook.messages : undefined,
@@ -721,12 +739,12 @@ export class ToolExecutor {
       const approval = await trace.timing.approve(() =>
         this.permission.handleAskResult(
           call.toolName,
-          clientHosted ? structuredClone(call.args) : call.args,
+          clientHosted || isolatedShell ? structuredClone(call.args) : call.args,
           reason,
           {
             sessionId: this.toolCtx?.sessionId,
-            ...(interrupted ? { requireExplicitApproval: true } : {}),
-            ...(constraint || clientHosted || interrupted
+            ...(explicit ? { requireExplicitApproval: true } : {}),
+            ...(constraint || clientHosted || explicit
               ? { signal: this.signal ?? this.toolCtx?.signal }
               : {}),
             ...(clientHosted
@@ -857,6 +875,7 @@ export class ToolExecutor {
           ? {
               ...this.toolCtx,
               toolCallId: call.id,
+              shellTaskApproved: isolatedShell,
               previewToolPermission: (name, args) => {
                 if (this.toolCtx?.allowedToolNames && !this.toolCtx.allowedToolNames.has(name))
                   return "deny";

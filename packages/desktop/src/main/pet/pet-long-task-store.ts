@@ -7,6 +7,7 @@ import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 import {
   PET_LONG_TASK_SCHEMA_VERSION,
   createPetLongTask,
+  samePetTarget,
   parsePetLongTask,
   transitionPetLongTask,
   type CreatePetLongTaskInput,
@@ -202,7 +203,12 @@ export class PetLongTaskStore {
     return this.enqueueMutation(async () => {
       const existing = this.findByOriginClientMessageId(input.originClientMessageId);
       if (existing) {
-        if (existing.launchDigest && existing.launchDigest !== input.launchDigest)
+        if (
+          !samePetTarget(existing.executionTarget, input.executionTarget) ||
+          existing.executionBackend !== input.executionBackend ||
+          (existing.executionTarget && !existing.launchDigest) ||
+          (existing.launchDigest && existing.launchDigest !== input.launchDigest)
+        )
           throw new Error("The delegation id is already bound to a different request");
         return { task: existing, created: false };
       }

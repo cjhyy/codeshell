@@ -16,6 +16,7 @@ export type BackgroundWaitState =
 
 export interface BackgroundWaitSnapshot {
   work_ref: string;
+  shell_delivery?: import("./background-shell-delivery.js").ShellDeliveryRef;
   status: BackgroundWaitState;
   exit_code?: number;
   signal?: string;

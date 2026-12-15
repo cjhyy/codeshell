@@ -45,6 +45,9 @@ export interface UserMessage {
    *  engine.run boundaries still summarizes ALL its edits, not just the last
    *  run's (TODO-background-panel #9). */
   injected?: boolean;
+  /** A visible Goal answer taken into the run that asked. It is injected for
+   *  turn boundaries, yet the run's later output must stay below it. */
+  answersGoal?: boolean;
   /** Stable queued-steer id for optimistic step-in bubbles. */
   steerId?: string;
   /** Stable submit-intent id used to merge duplicate local/server echoes. */
@@ -477,6 +480,8 @@ export interface MessagesReducerState {
 }
 
 export interface StreamRunProjection {
+  /** A visible Goal answer moves userMessageId, but earlier tools still belong to this run. */
+  firstUserMessageId?: string;
   runId?: string;
   clientMessageId?: string;
   userMessageId: string;

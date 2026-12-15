@@ -18,6 +18,13 @@ import type {
   UserMessage,
 } from "../messageTypes";
 
+/** A reply is the display anchor, not a new owner for outstanding tools. */
+export function streamRunStart(messages: Message[], anchor: number, firstUserId?: string): number {
+  if (!firstUserId || messages[anchor]?.id === firstUserId) return anchor;
+  const first = messages.findIndex((m) => m.id === firstUserId);
+  return first >= 0 && first < anchor ? first : anchor;
+}
+
 let _counter = 0;
 export function freshId(prefix: string): string {
   _counter += 1;
@@ -85,6 +92,40 @@ export function sealStreamingThinking(messages: Message[], thinkingId: string | 
   const next = messages.slice();
   next[found.index] = { ...found.message, done: true };
   return next;
+}
+
+/** Tools and mid-run answers split one provider stream into visible segments.
+ * Keep the pointer: a delta without a new request start opens the next row. */
+export function sealStreamSegment(
+  state: MessagesReducerState,
+  startedAt: number | undefined,
+): MessagesReducerState {
+  const sealed = sealStreamingThinking(state.messages, state.streamingThinkingId);
+  const messages = state.streamingAssistantId
+    ? sealed.flatMap((message) => {
+        if (
+          message.kind !== "assistant" ||
+          message.id !== state.streamingAssistantId ||
+          message.done
+        ) {
+          return [message];
+        }
+        return message.text.length === 0
+          ? []
+          : [{ ...message, done: true, doneAt: message.doneAt ?? startedAt }];
+      })
+    : sealed;
+  // Removing an empty assistant can shift agents that were started before
+  // this boundary. Keep indexed child events attached to their owner.
+  const agentMessageIndex =
+    messages.length === state.messages.length
+      ? state.agentMessageIndex
+      : Object.fromEntries(
+          messages.flatMap((message, index) =>
+            message.kind === "agent" ? [[message.id, index]] : [],
+          ),
+        );
+  return { ...state, messages, agentMessageIndex };
 }
 
 export function validTime(value: number | undefined): number | undefined {

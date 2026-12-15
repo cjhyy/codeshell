@@ -1,8 +1,8 @@
+import "./react-native-fixture";
 import { expect, mock, test } from "bun:test";
 import { hostStorageKey } from "../src/host-target";
 
 const storage = new Map<string, string>();
-mock.module("react-native", () => ({ Platform: { OS: "ios" } }));
 mock.module("expo-secure-store", () => ({
   getItemAsync: async (key: string) => storage.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => {

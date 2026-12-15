@@ -1,4 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import {
   appendFileSync,
   mkdtempSync,
@@ -207,4 +209,112 @@ test("an up-to-date catch-up answers from the tail without freezing a snapshot",
   // A torn tail is never trusted by the fast path.
   appendFileSync(f.file, "{broken");
   expect(() => f.manager.getHistoryPage(f.room.id, { sinceSeq: latest })).toThrow();
+});
+
+const FIXED = "00000000-0000-4000-8000-0000000000ff";
+function withFixedUuid<T>(run: () => T): T {
+  const uuid = spyOn(crypto, "randomUUID").mockReturnValue(FIXED as never);
+  try {
+    return run();
+  } finally {
+    uuid.mockRestore();
+  }
+}
+
+test("room metadata writes never adopt or remove a same-name temporary file", () => {
+  const f = fixture();
+  const meta = join(f.root, f.room.id, "room.json");
+  const before = readFileSync(meta, "utf8");
+  const foreign = `${meta}.${process.pid}.${FIXED}.tmp`;
+  writeFileSync(foreign, "foreign");
+  withFixedUuid(() =>
+    expect(() => f.manager.setRoomSessionId(f.room.id, "session-1")).toThrow(
+      expect.objectContaining({ code: "EEXIST" }),
+    ),
+  );
+  expect(readFileSync(foreign, "utf8")).toBe("foreign");
+  expect(readFileSync(meta, "utf8")).toBe(before);
+  rmSync(foreign);
+  f.manager.setRoomSessionId(f.room.id, "session-1");
+  expect(JSON.parse(readFileSync(meta, "utf8")).claudeSessionId).toBe("session-1");
+  expect(readdirSync(join(f.root, f.room.id)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+});
+
+test("a failed snapshot freeze removes only the files it created", () => {
+  const f = fixture();
+  f.append("one");
+  const directory = join(f.root, f.room.id, "history-snapshots");
+  fs.mkdirSync(directory, { mode: 0o700 });
+  for (const suffix of ["jsonl", "json"])
+    writeFileSync(join(directory, `${FIXED}.${suffix}`), suffix);
+  withFixedUuid(() =>
+    expect(() => f.manager.getHistoryPage(f.room.id, { limit: 1 })).toThrow(
+      expect.objectContaining({ code: "EEXIST" }),
+    ),
+  );
+  expect(readFileSync(join(directory, `${FIXED}.jsonl`), "utf8")).toBe("jsonl");
+  expect(readFileSync(join(directory, `${FIXED}.json`), "utf8")).toBe("json");
+
+  for (const suffix of ["jsonl", "json"]) rmSync(join(directory, `${FIXED}.${suffix}`));
+  writeFileSync(join(directory, `${FIXED}.tmp`), "tmp");
+  withFixedUuid(() =>
+    expect(() => f.manager.getHistoryPage(f.room.id, { limit: 1 })).toThrow(
+      expect.objectContaining({ code: "EEXIST" }),
+    ),
+  );
+  expect(readdirSync(directory).sort()).toEqual([`${FIXED}.tmp`]);
+  expect(readFileSync(join(directory, `${FIXED}.tmp`), "utf8")).toBe("tmp");
+});
+
+test("snapshot cleanup failures do not replace the freeze failure", () => {
+  const f = fixture();
+  f.append("one");
+  const rename = spyOn(fs, "renameSync").mockImplementation(() => {
+    throw Error("publish fault");
+  });
+  const remove = spyOn(fs, "rmSync").mockImplementation(() => {
+    throw Error("cleanup fault");
+  });
+  try {
+    expect(() => f.manager.getHistoryPage(f.room.id, { limit: 1 })).toThrow("publish fault");
+  } finally {
+    rename.mockRestore();
+    remove.mockRestore();
+  }
+  expect(f.manager.getHistoryPage(f.room.id, { limit: 1 }).messages.length).toBe(1);
+});
+
+test("a manifest that grows while resuming is rejected before it is read past its budget", () => {
+  const f = fixture();
+  f.append("one");
+  f.append("two");
+  const page = f.manager.getHistoryPage(f.room.id, { limit: 1 });
+  const manifest = join(f.root, f.room.id, "history-snapshots", `${page.snapshotId}.json`);
+  const target = statSync(manifest);
+  const fstat = fs.fstatSync;
+  const read = fs.readFileSync;
+  let largest = 0;
+  let checks = 0;
+  // Grow right after the reader's size check (the second fstat; the first proves the open).
+  const grow = spyOn(fs, "fstatSync").mockImplementation(((...args: Parameters<typeof fstat>) => {
+    const info = fstat(...args);
+    if (info.ino === target.ino && ++checks === 2)
+      appendFileSync(manifest, " ".repeat(1024 * 1024));
+    return info;
+  }) as typeof fstat);
+  const measure = spyOn(fs, "readFileSync").mockImplementation(((
+    ...args: Parameters<typeof read>
+  ) => {
+    const value = read(...args);
+    largest = Math.max(largest, value.length);
+    return value;
+  }) as typeof read);
+  try {
+    expect(() => f.manager.getHistoryPage(f.room.id, { cursor: page.nextCursor })).toThrow();
+  } finally {
+    grow.mockRestore();
+    expect(checks).toBeGreaterThanOrEqual(2);
+    measure.mockRestore();
+  }
+  expect(largest).toBeLessThanOrEqual(512 * 1024 + 1);
 });

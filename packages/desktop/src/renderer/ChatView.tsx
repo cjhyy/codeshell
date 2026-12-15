@@ -198,6 +198,8 @@ interface Props {
   onStop: () => void;
   busy: boolean;
   compacting?: boolean;
+  /** Automatic summaries leave the running turn in control of follow-ups. */
+  autoCompacting?: boolean;
   pendingGoalAnswer?: { goalReplyKey?: string; text: string };
   onCancelGoalAnswer?: () => void;
   queuedInputCount?: number;
@@ -465,6 +467,7 @@ export function ChatView({
   onStop,
   busy,
   compacting = false,
+  autoCompacting = false,
   queuedInputCount = 0,
   pendingGoalAnswer,
   onCancelGoalAnswer,
@@ -2211,7 +2214,7 @@ export function ChatView({
               ))}
             </div>
           )}
-          {compacting && (
+          {(compacting || autoCompacting) && (
             <div
               role="status"
               className="mx-auto flex w-full items-center gap-3 px-3 py-2 text-xs text-muted-foreground"

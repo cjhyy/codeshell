@@ -93,7 +93,10 @@ export async function recoverDesktopOutputJournal(args: {
         state = applyTranscriptStreamEvent(state, delta);
         delta = undefined;
       };
-      const complete = applyOutputJournalPage(recovery, journalPage, (event) => {
+      const complete = applyOutputJournalPage(recovery, journalPage, (event, frame) => {
+        // Older running Goal answers only carried the run on the journal frame.
+        if (event.type === "session_user_message" && !event.runId && frame.runId)
+          event = { ...event, runId: frame.runId };
         if (
           (event.type === "text_delta" || event.type === "thinking_delta") &&
           typeof event.text === "string" &&

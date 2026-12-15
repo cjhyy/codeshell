@@ -420,8 +420,7 @@ export class MobileTurnQueueHost {
       // that any unresolved input was absent.
       if (msg.reason === "replay_incomplete") this.pauseForStop(target);
       else this.queue.terminal(target);
-    }
-    else if (msg.from !== "user") void this.queue.pump(target);
+    } else if (msg.from !== "user") void this.queue.pump(target);
   }
 
   /** Direct room sends share the Stop fence while their attachments are staging. */
@@ -511,7 +510,9 @@ export class MobileTurnQueueHost {
               message,
               ...(uncertain ? { uncertain } : {}),
             }
-          : { type: "error", clientMessageId, message },
+          : uncertain && event.sessionId
+            ? { type: "chat.uncertain", sessionId: event.sessionId, clientMessageId, message }
+            : { type: "error", clientMessageId, message },
       );
     };
     const accept = () =>
@@ -527,6 +528,16 @@ export class MobileTurnQueueHost {
         if (found.outcome === "cancelled") reject("这条消息已从队列中取消，没有执行。");
         // A replay of an admitted turn gets its original receipt, never a rerun.
         else accept();
+      } else if (
+        found.entry.status === "uncertain" ||
+        (event.type === "room.send" &&
+          found.entry.transient &&
+          found.entry.status === "dispatching")
+      ) {
+        // A duplicate on the same live viewer is already awaiting the original
+        // physical reply. Do not transfer its draft to a transient queue entry.
+        if (found.entry.status === "uncertain" || found.entry.viewerId !== viewerId)
+          reject("尚未确认这条消息是否送达，请核对发送状态。", true);
       } else {
         this.deps.remote.sendToViewer(viewerId, {
           type: "chat.queued",

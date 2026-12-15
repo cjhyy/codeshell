@@ -1,3 +1,4 @@
+import { phoneText } from "./phone-messages";
 import { fetch as nativeFetch } from "expo/fetch";
 import { Platform } from "react-native";
 import { readAccountFeatures } from "@codeshell/web/account/features";
@@ -31,10 +32,10 @@ async function fetchService(url: string, init?: RequestInit): Promise<Response> 
 
 const accountFetch: typeof fetch = async (path, init) => {
   if (typeof path !== "string" || !path.startsWith("/api/v1/account/"))
-    throw new Error("账号请求地址无效。");
+    throw new Error(phoneText("invalidAccountAddress"));
   const url = new URL(path, ACCOUNT_ORIGIN);
   if (url.origin !== ACCOUNT_ORIGIN || !url.pathname.startsWith("/api/v1/account/"))
-    throw new Error("账号请求地址无效。");
+    throw new Error(phoneText("invalidAccountAddress"));
   return fetchService(url.href, init);
 };
 
@@ -51,7 +52,7 @@ export const cloudFetch: typeof fetch = async (path, init) => {
       "/api/v1/projects",
     ].includes(path)
   )
-    throw new Error("云端请求地址无效。");
+    throw new Error(phoneText("invalidCloudAddress"));
   return fetchService(ACCOUNT_ORIGIN + path, init);
 };
 
@@ -61,10 +62,10 @@ export function mobileAccountClient() {
 
 export async function registrationPolicy(signal: AbortSignal) {
   const response = await accountFetch("/api/v1/account/status", { credentials: "omit", signal });
-  if (!response.ok) throw new Error("暂时无法读取注册方式，请重试。");
+  if (!response.ok) throw new Error(phoneText("registrationReadFailed"));
   const data = await response.json();
   if (typeof data.registrationAllowed !== "boolean")
-    throw new Error("账号服务返回的注册方式无效。");
+    throw new Error(phoneText("invalidRegistrationOptions"));
   const features = readAccountFeatures(data);
   return {
     cloudChat: features["cloud.chat"],

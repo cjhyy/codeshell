@@ -13,11 +13,11 @@ export interface CurrentComputer extends RecentComputer {
 
 export type Reachability = "reachable" | "protected" | "unreachable" | "unknown";
 export const addressStatus = {
-  reachable: "可达",
-  protected: "需要验证",
-  unreachable: "暂不可达",
-  unknown: "未能确认",
-  checking: "检测中",
+  reachable: "addressReachable",
+  protected: "addressProtected",
+  unreachable: "addressOffline",
+  unknown: "addressUnknown",
+  checking: "addressChecking",
 } as const;
 
 function friendlyName(item: RecentComputer) {

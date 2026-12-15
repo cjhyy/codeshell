@@ -417,3 +417,51 @@ test("event-only executions and scoped timelines are reachable through authentic
   expect((await f.request(path)).status).toBe(401);
   await store.flushMaintenance();
 });
+
+test("event-only pages apply project and session together before breaking timestamp ties", async () => {
+  const f = await fixture();
+  const store = new ModelTraceStore({ storageDir: f.storageDir });
+  const startedAt = Date.now() - 37;
+  for (const traceId of ["first", "second", "third"]) {
+    for (const [id, sessionId, workspacePath] of [
+      ["ours", "same", f.cwd],
+      ["other-session", "different", f.cwd],
+      ["other-project", "same", f.other],
+      ["unattributed", "same", undefined],
+    ] as const)
+      store.writeEvent({
+        id,
+        sessionId,
+        workspacePath,
+        traceId,
+        kind: "lifecycle",
+        name: "execution",
+        startedAt,
+        endedAt: startedAt + 37,
+        status: "cancelled",
+        inputState: "not-recorded",
+        outputState: "not-recorded",
+      });
+  }
+  f.setScopes([{ workspacePath: f.other, sourcePrefix: "panel:" }]);
+  const read = async (suffix: string) => {
+    const response = await f.request("/executions/events?sessionId=same" + suffix);
+    expect(response.status).toBe(200);
+    return (await response.json()) as Awaited<ReturnType<ModelTraceStore["executionEvents"]>>;
+  };
+  let cursor = "";
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const page = await read("&limit=1" + (cursor ? "&cursor=" + cursor : ""));
+    expect(page.items).toHaveLength(1);
+    const row = page.items[0]!;
+    expect(row).toMatchObject({ id: "ours", sessionId: "same", status: "cancelled" });
+    expect(row.endedAt! - row.startedAt).toBe(37);
+    expect((await read("&traceId=" + row.traceId)).items).toEqual(page.items);
+    ids.push(row.traceId);
+    cursor = page.nextCursor ?? "";
+    expect(Boolean(cursor)).toBe(i < 2);
+  }
+  expect(ids.sort()).toEqual(["first", "second", "third"]);
+  await store.flushMaintenance();
+});

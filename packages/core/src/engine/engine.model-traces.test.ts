@@ -317,3 +317,53 @@ test("ephemeral Engine runs and out-of-run summary/compact helpers respect expli
   expect(traces.list({ sessionId: "trace-ephemeral-private" }).total).toBe(0);
   expect(traces.events(visible.runId).some((event) => event.kind === "lifecycle")).toBe(true);
 });
+
+test("a cancelled execution without a model call persists only its lifecycle and reason", async () => {
+  const { withEngineRunTrace } = await import("./model-trace-scope.js");
+  const manager = engine().getSessionManager();
+  const { state } = manager.create(root, "gpt-4o", provider, "lifecycle-only");
+  const controller = new AbortController();
+  const started = Date.now();
+  await expect(
+    withEngineRunTrace(state, root, "no-call", { signal: controller.signal }, async () => {
+      controller.abort();
+      throw new Error("private cancellation detail");
+    }),
+  ).rejects.toThrow("private cancellation detail");
+  const ended = Date.now();
+  await traces.flushMaintenance();
+  const { ModelTraceStore } = await import("../model-traces/store.js");
+  const reader = new ModelTraceStore({ storageDir: traces.storageDir });
+  const query = { sessionId: state.sessionId };
+  const page = await reader.executionEvents(query);
+  expect(page.items).toHaveLength(1);
+  const event = page.items[0]!;
+  expect(event).toMatchObject({
+    kind: "lifecycle",
+    traceId: "no-call",
+    runId: "no-call",
+    status: "cancelled",
+  });
+  expect(event.startedAt).toBeGreaterThanOrEqual(started);
+  expect(event.endedAt!).toBeGreaterThanOrEqual(event.startedAt);
+  expect(event.endedAt!).toBeLessThanOrEqual(ended);
+  expect(Object.keys(event).sort()).toEqual([
+    "endedAt",
+    "id",
+    "kind",
+    "name",
+    "runId",
+    "sessionId",
+    "startedAt",
+    "status",
+    "traceId",
+  ]);
+  expect(await reader.executionEvents({ ...query, traceId: event.traceId })).toEqual(page);
+  expect(
+    (await reader.executionEvents({ traceId: event.traceId, sessionId: "other" })).items,
+  ).toEqual([]);
+  expect(reader.list().total).toBe(0);
+  expect(reader.sessions().total).toBe(0);
+  expect(calls).toEqual([]);
+  await reader.flushMaintenance();
+});

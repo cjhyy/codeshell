@@ -18,6 +18,7 @@ test("manager retries recover exact launches, journal refusals and keep later ca
   const directory = await mkdtemp(join(tmpdir(), "mimi-immediate-"));
   const tasks = new Map<string, PetLongTask>();
   const starts: string[] = [];
+  const corrections: (string | undefined)[] = [];
   let current = true;
   const filename = join(directory, "receipts.json");
   const setup = (
@@ -39,11 +40,17 @@ test("manager retries recover exact launches, journal refusals and keep later ca
       refreshWorkspace: async () => true,
       refreshSession: async () => false,
       native: async () => true,
-      control: async () => ({
-        status: "stopped",
-        detail: "worker stopped original",
-        allowedActions: ["inspect"],
-      }),
+      control: async (task, action) => {
+        if (action === "correct") {
+          corrections.push(task.runId);
+          return { status: "correction_queued", detail: "", allowedActions: ["inspect"] };
+        }
+        return {
+          status: "stopped",
+          detail: "worker stopped original",
+          allowedActions: ["inspect"],
+        };
+      },
       receipts: new PetHostActionReceiptStore(filename),
       readTask: async (id) => tasks.get(id),
       start: async (request: PetAutoDelegation) => {
@@ -110,6 +117,36 @@ test("manager retries recover exact launches, journal refusals and keep later ca
     const elsewhere = await setup(false, "im:other:user", "next-user-input");
     expect(await elsewhere.previousWork(shared)).toEqual([]);
     const oldTask = tasks.get(a.taskId)!;
+    // The launch has been acknowledged but the Host hasn't bound session_started yet.
+    tasks.set(a.taskId, { ...oldTask, runId: undefined });
+    const [binding] = await later.previousWork(shared);
+    const correction = {
+      token: later.token,
+      callId: "edit-before-run",
+      control: { ...stop.control, selector: binding!.selector, action: "correct", text: "revise" },
+    };
+    const early = await later.control("manager", correction);
+    expect(binding!.allowedActions).toEqual(["inspect", "append", "cancel"]);
+    expect(early).toMatchObject({ status: "unavailable", allowedActions: binding!.allowedActions });
+    tasks.set(a.taskId, { ...oldTask, runId: "other-run" });
+    expect(
+      await later.control("manager", {
+        ...correction,
+        callId: "edit-after-replacement",
+        control: { ...correction.control, selector: prior!.selector },
+      }),
+    ).toMatchObject({ status: "stale" });
+    tasks.set(a.taskId, oldTask);
+    expect(
+      await later.control("manager", {
+        ...correction,
+        control: { ...correction.control, action: "inspect" },
+      }),
+    ).toMatchObject({ allowedActions: ["inspect", "append", "correct", "cancel"] });
+    expect(await later.control("manager", { ...correction, callId: "edit-bound" })).toMatchObject({
+      status: "correction_queued",
+    });
+    expect(corrections).toEqual([oldTask.runId]);
     tasks.set(a.taskId, { ...oldTask, attempt: 2, runId: "successor" });
     expect(await turn.control("manager", { ...stop, callId: "new-stop" })).toMatchObject({
       status: "stale",

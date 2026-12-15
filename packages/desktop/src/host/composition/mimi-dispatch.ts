@@ -333,6 +333,7 @@ export class HostedMimiDispatch {
           };
         },
         listWorkspaces: native("workspaces"),
+        listExecutionTargets: native("executionTargets"),
         listFollowUps: native("followUps"),
         listOutboundTargets: native("targets"),
         replyAttachmentRoots: native("roots"),

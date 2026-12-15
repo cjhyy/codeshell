@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { phoneText } from "./phone-messages";
+import { HostAccessLost } from "./display-state";
+import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import type { WorkbenchApi } from "./workbench-api";
 
 /**
@@ -76,29 +78,19 @@ export interface HostConfiguration {
 
 const PATH = "/api/v1/configuration";
 
-/**
- * The last snapshot read per computer and workspace, so returning to Settings
- * shows it at once while a fresh read runs. Keyed by the computer's API object:
- * another computer never sees this one's settings.
- */
-const snapshots = new WeakMap<WorkbenchApi, Map<string, HostConfiguration>>();
+// An implicit "current workspace" can change on the desktop without a path change.
 const snapshotKey = (path: string, cwd: string | undefined) => JSON.stringify([path, cwd ?? null]);
-export function cachedHostConfiguration(
-  api: WorkbenchApi,
-  path: string,
-  cwd: string | undefined,
-): HostConfiguration | null {
-  return snapshots.get(api)?.get(snapshotKey(path, cwd)) ?? null;
+export function cachedHostConfiguration(api: WorkbenchApi, path: string, cwd: string | undefined) {
+  return api.display.get<HostConfiguration>(snapshotKey(path, cwd)) ?? null;
 }
 export function rememberHostConfiguration(
   api: WorkbenchApi,
   path: string,
   cwd: string | undefined,
   value: HostConfiguration,
-): void {
-  let entries = snapshots.get(api);
-  if (!entries) snapshots.set(api, (entries = new Map()));
-  entries.set(snapshotKey(path, cwd), value);
+) {
+  if (path === PATH + "/global" || (cwd && value.workspace.path === cwd))
+    api.display.remember(snapshotKey(path, cwd), value);
 }
 
 function valid(value: HostConfiguration, global: boolean): HostConfiguration {
@@ -115,7 +107,7 @@ function valid(value: HostConfiguration, global: boolean): HostConfiguration {
     (value.plugins !== undefined && !Array.isArray(value.plugins)) ||
     !Array.isArray(value.mcpServers)
   )
-    throw new Error("电脑返回了无效的设置，请刷新后重试。");
+    throw new Error(phoneText("invalidHostSettings"));
   return value;
 }
 
@@ -140,37 +132,71 @@ export function useHostConfiguration(
   global = false,
 ) {
   const path = global ? PATH + "/global" : PATH;
-  const [value, setValue] = useState<HostConfiguration | null>(() =>
-    enabled ? cachedHostConfiguration(api, path, cwd) : null,
+  const resource = useMemo(
+    () => ({ path, cwd, display: api.display, enabled }),
+    [api.display, path, cwd, enabled],
   );
+  const [snapshot, setSnapshot] = useState<{
+    resource: typeof resource;
+    value: HostConfiguration | null;
+    verified: boolean;
+  }>();
+  const current = snapshot?.resource === resource ? snapshot : undefined;
+  const value = current ? current.value : enabled ? cachedHostConfiguration(api, path, cwd) : null;
+  const verified = current?.verified === true;
+  const [pulling, setPulling] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const request = useRef(0);
   const writing = useRef(false);
 
-  const refresh = useCallback(async () => {
-    if (!enabled || writing.current) return;
-    const id = ++request.current;
-    setLoading(true);
-    setError("");
-    try {
-      const next = valid(await api.read<HostConfiguration>(path, cwd), global);
-      if (id === request.current) {
-        rememberHostConfiguration(api, path, cwd, next);
-        setValue(next);
-        return next;
+  const refresh = useCallback(
+    async (manual = false) => {
+      if (!enabled || writing.current) return;
+      const id = ++request.current;
+      setLoading(true);
+      setPulling(manual);
+      setSnapshot((previous) => ({
+        resource,
+        verified: false,
+        value:
+          api.display.owner && (global || cwd) && previous?.resource === resource
+            ? previous.value
+            : cachedHostConfiguration(api, path, cwd),
+      }));
+      setError("");
+      try {
+        const load = () => api.read<HostConfiguration>(path, cwd);
+        const next = valid(
+          await (global || cwd ? api.display.read(snapshotKey(path, cwd), load) : load()),
+          global,
+        );
+        if (!global && cwd && next.workspace.path !== cwd)
+          throw new HostAccessLost(phoneText("settingsProjectChanged"));
+        if (id === request.current) {
+          rememberHostConfiguration(api, path, cwd, next);
+          setSnapshot({ resource, value: next, verified: true });
+          return next;
+        }
+      } catch (cause) {
+        if (id === request.current) {
+          if (cause instanceof HostAccessLost) {
+            api.display.forget(snapshotKey(path, cwd));
+            setSnapshot({ resource, value: null, verified: false });
+          }
+          setError(cause instanceof Error ? cause.message : phoneText("hostSettingsUnavailable"));
+        }
+      } finally {
+        if (id === request.current) setLoading(false);
       }
-    } catch (cause) {
-      if (id === request.current)
-        setError(cause instanceof Error ? cause.message : "无法读取电脑设置。");
-    } finally {
-      if (id === request.current) setLoading(false);
-    }
-  }, [api, cwd, enabled, path, global]);
+    },
+    [api, cwd, enabled, path, global, resource],
+  );
 
   useEffect(() => {
-    setValue(enabled ? cachedHostConfiguration(api, path, cwd) : null);
+    setError("");
+    setSnapshot(undefined);
     setSaving(false);
     setLoading(false);
     writing.current = false;
@@ -191,7 +217,7 @@ export function useHostConfiguration(
         | { resource: "defaults"; text?: string; auxText?: string | null }
         | { resource: "skills" | "plugins" | "mcp"; name: string; enabled: boolean },
     ) => {
-      if (!enabled || !value || writing.current) return false;
+      if (!enabled || !verified || !value || writing.current) return false;
       const workspace = value.workspace.path;
       const id = ++request.current;
       writing.current = true;
@@ -210,10 +236,10 @@ export function useHostConfiguration(
             workspace,
           );
           if (result.workspacePath !== workspace || !Array.isArray(result.servers))
-            throw new Error("电脑返回的 MCP 设置无效，请刷新。");
+            throw new Error(phoneText("invalidMcpSettings"));
           const server = result.servers.find((item) => item.name === change.name);
           if (!server || server.enabled !== change.enabled)
-            throw new Error("电脑未应用此更改，请刷新后查看服务状态。");
+            throw new Error(phoneText("mcpUpdateFailed"));
           next = {
             ...value,
             mcpServers: value.mcpServers.map((item) =>
@@ -228,12 +254,18 @@ export function useHostConfiguration(
           );
         }
         if (id !== request.current) return false;
-        if (next.workspace.path !== workspace) throw new Error("项目已切换，请刷新设置。");
+        if (next.workspace.path !== workspace) throw new Error(phoneText("settingsProjectChanged"));
         rememberHostConfiguration(api, path, cwd, next);
-        setValue(next);
+        setSnapshot({ resource, value: next, verified: true });
         return true;
       } catch (cause) {
-        if (id === request.current) setError(cause instanceof Error ? cause.message : "保存失败。");
+        if (id === request.current) {
+          if (cause instanceof HostAccessLost) {
+            api.display.forget(snapshotKey(path, cwd));
+            setSnapshot({ resource, value: null, verified: false });
+          }
+          setError(cause instanceof Error ? cause.message : phoneText("couldNotSave"));
+        }
         return false;
       } finally {
         if (id === request.current) {
@@ -242,8 +274,8 @@ export function useHostConfiguration(
         }
       }
     },
-    [api, enabled, value, global, path, cwd],
+    [api, enabled, value, global, path, cwd, verified, resource],
   );
 
-  return { value, error, loading, saving, refresh, write };
+  return { value, error, loading, pulling: pulling && loading, saving, verified, refresh, write };
 }

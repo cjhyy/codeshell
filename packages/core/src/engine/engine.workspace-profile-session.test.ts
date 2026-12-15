@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import {
   saveWorkspaceProfile,
   workspaceProfileDir,
 } from "../profile/store.js";
+import { setLogsDir } from "../logging/logger.js";
 import { MemoryManager } from "../session/memory.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import { registerProvider } from "../llm/client-factory.js";
@@ -134,7 +135,19 @@ class ProfileSessionClient extends LLMClientBase {
 
 registerProvider(provider, ProfileSessionClient);
 
+// The preload pins its own log sink independently of CODE_SHELL_HOME. Keep
+// real logging, but don't reopen the growing log from all preceding Engines.
+let previousLogs: string | null;
+let previousHome: string | undefined;
+beforeEach(() => {
+  previousHome = process.env.CODE_SHELL_HOME;
+  const logs = mkdtempSync(join(tmpdir(), "cs-profile-logs-"));
+  dirs.push(logs);
+  previousLogs = setLogsDir(logs);
+});
+
 afterEach(() => {
+  setLogsDir(previousLogs);
   prompts.length = 0;
   requests.length = 0;
   auxiliaryProfileWires.length = 0;
@@ -142,7 +155,8 @@ afterEach(() => {
   nextChildTool = undefined;
   nextChildSkill = undefined;
   memoryToolScenarios.clear();
-  delete process.env.CODE_SHELL_HOME;
+  if (previousHome === undefined) delete process.env.CODE_SHELL_HOME;
+  else process.env.CODE_SHELL_HOME = previousHome;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 

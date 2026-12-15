@@ -3,6 +3,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   sessionAttachmentParams,
+  mobileRoomAttachmentParams,
+  type MobileRoomAttachmentParams,
   type SessionAttachmentParams,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionAttachmentRead } from "@cjhyy/code-shell-host/session-v2";
@@ -11,6 +13,11 @@ import { MAX_STAGED_FILE_BYTES } from "../attachment-service.js";
 import { isMobileImage } from "../mobile-remote/mobile-limits.js";
 
 export const sessionAttachmentPath = "/api/v1/session-attachments/content";
+export type RoomAttachmentLoader = (
+  deviceId: string,
+  input: MobileRoomAttachmentParams,
+  signal: AbortSignal,
+) => Promise<SessionAttachmentRead>;
 export type SessionAttachmentLoader = (
   deviceId: string,
   input: SessionAttachmentParams,
@@ -24,6 +31,7 @@ export type SessionAttachmentThumbnail = (image: {
 export function createSessionAttachmentHttp(
   load: SessionAttachmentLoader | undefined,
   thumbnail?: SessionAttachmentThumbnail,
+  roomLoad?: RoomAttachmentLoader,
 ) {
   let active = 0;
   return async (
@@ -34,7 +42,7 @@ export function createSessionAttachmentHttp(
     isAuthorized: () => boolean,
   ) => {
     res.setHeader("cache-control", "no-store");
-    if (!load) throw new HubConfigurationError(404, "这台电脑尚未提供会话附件读取。");
+
     if (req.method !== "GET") {
       res.setHeader("allow", "GET");
       throw new HubConfigurationError(405, "附件读取只接受 GET。");
@@ -42,10 +50,11 @@ export function createSessionAttachmentHttp(
     const params = new URLSearchParams(url.searchParams);
     const variants = params.getAll("variant");
     params.delete("variant");
-    const parsed = sessionAttachmentParams.safeParse(Object.fromEntries(params));
+    const schema = params.has("roomId") ? mobileRoomAttachmentParams : sessionAttachmentParams;
+    const parsed = schema.safeParse(Object.fromEntries(params));
     if (
       !parsed.success ||
-      params.size !== Object.keys(sessionAttachmentParams.shape).length ||
+      params.size !== Object.keys(schema.shape).length ||
       (variants.length !== 0 && (variants.length !== 1 || variants[0] !== "thumbnail"))
     )
       throw new HubConfigurationError(400, "会话附件引用无效。");
@@ -62,7 +71,11 @@ export function createSessionAttachmentHttp(
     try {
       if (res.destroyed) return;
       if (!isAuthorized()) throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
-      const result = await load(deviceId, parsed.data, controller.signal);
+      const result =
+        "roomId" in parsed.data
+          ? await roomLoad?.(deviceId, parsed.data, controller.signal)
+          : await load?.(deviceId, parsed.data, controller.signal);
+      if (!result) throw new HubConfigurationError(404, "这台电脑尚未提供会话附件读取。");
       if (res.destroyed) return;
       if (!isAuthorized()) throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
       if (controller.signal.aborted) throw new HubConfigurationError(504, "读取附件超时，请重试。");

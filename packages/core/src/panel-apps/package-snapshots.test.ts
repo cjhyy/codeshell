@@ -1,3 +1,7 @@
+import { growAtOpen } from "../../../../tests/helpers/grow-open-file.js";
+import { installedPanelAppUpdatedAt } from "./project-packages.js";
+import { panelAppInstallDir } from "./paths.js";
+import { PANEL_APP_META_FILE } from "./package-content.js";
 import { writeFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -606,4 +610,13 @@ test("Skill execution paths resolve to each project's retained package, never th
   const unavailable = await skillTool({ skill: `${id}:check` }, { cwd: a } as ToolContext);
   expect(unavailable).toContain("not found");
   expect(unavailable).not.toContain("Program directory:");
+});
+
+test("package metadata growth at open cannot supply a catalog update time", async () => {
+  const dir = panelAppInstallDir(id);
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, PANEL_APP_META_FILE);
+  await writeFile(path, JSON.stringify({ lastUpdated: "2026-07-10" }).padEnd(64 * 1024));
+  expect(installedPanelAppUpdatedAt(id)).toBe(Date.parse("2026-07-10"));
+  expect(growAtOpen(path, () => installedPanelAppUpdatedAt(id))).toBeUndefined();
 });

@@ -1,3 +1,4 @@
+import { readTurnSource, type TurnReviewCapture } from "../../shared/turn-diff-source";
 import type { FileRevealRequest } from "../chat/fileReveal";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
@@ -834,14 +835,28 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
   // review panel in the dock, focused on those files.
   useEffect(() => {
     const onReview = (e: Event): void => {
-      const detail = (e as CustomEvent<{ files?: string[]; diff?: string }>).detail;
+      const detail = (
+        e as CustomEvent<{ files?: string[]; diff?: string; capture?: TurnReviewCapture }>
+      ).detail;
       const files = detail?.files;
+      const capture = detail?.capture;
       if (!gitReviewAvailableRef.current && typeof detail?.diff !== "string") return;
       updatePanelBucket(activeBucketRef.current, (state) => ({
         ...state,
         open: true,
         reviewFiles: Array.isArray(files) && files.length > 0 ? files : undefined,
         reviewDiff: typeof detail?.diff === "string" ? detail.diff : undefined,
+        reviewCapture:
+          typeof detail?.diff === "string" &&
+          typeof capture?.cwd === "string" &&
+          Array.isArray(files)
+            ? {
+                cwd: capture.cwd,
+                complete: capture.complete === true,
+                capturedAt: capture.capturedAt,
+                captureSource: readTurnSource(capture.captureSource, capture.cwd, files),
+              }
+            : undefined,
         requestNonce: state.requestNonce + 1,
         requestKind: "review",
       }));
