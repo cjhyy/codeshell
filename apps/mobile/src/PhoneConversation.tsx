@@ -9,7 +9,7 @@ import { RoomDetailContext } from "./RoomToolDetail";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
-import { RoomTurnQueue } from "./RoomTurnQueue";
+import { RoomTurnQueue, SessionTurnQueue } from "./RoomTurnQueue";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
@@ -51,8 +51,6 @@ export function PhoneConversation({
       : !approval.roomId &&
         (!approval.sessionId || !app.activeSessionId || approval.sessionId === app.activeSessionId),
   );
-  const queue = app.turnQueue;
-
   useEffect(() => {
     if (composer.reconcile(app, sessionId, kind)) refreshDraft();
   }, [
@@ -182,32 +180,7 @@ export function PhoneConversation({
         />
       ))}
       {roomId && <RoomTurnQueue app={app} roomId={roomId} />}
-      {!roomId &&
-        queue?.target.kind === "session" &&
-        queue.target.sessionId === sessionId &&
-        queue.entries
-          .filter(
-            (entry) =>
-              entry.ownDevice && (entry.status === "draft" || entry.status === "uncertain"),
-          )
-          .map((entry) => (
-            <View key={entry.id} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-              <Text style={ui.muted} numberOfLines={2}>
-                {entry.status === "draft" ? t("draftToRetry") : t("checkingDelivery")} ·{" "}
-                {entry.text || t("image")}
-              </Text>
-              {entry.status === "draft" && (
-                <Pressable
-                  accessibilityRole="button"
-                  style={ui.ghostButton}
-                  disabled={!canSend}
-                  onPress={() => app.retryQueuedTurn?.(entry.id)}
-                >
-                  <Text style={ui.ghostText}>{t("retrySend")}</Text>
-                </Pressable>
-              )}
-            </View>
-          ))}
+      {!roomId && <SessionTurnQueue app={app} sessionId={sessionId} />}
       {rememberScope &&
         (room
           ? app.setCcRoomPermissionMode || app.ccRoomModelSelection
