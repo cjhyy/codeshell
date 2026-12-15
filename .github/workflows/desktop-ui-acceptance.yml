@@ -153,6 +153,11 @@ jobs:
           set -euo pipefail
           node scripts/run-isolated-node-smoke.mjs packages/web/scripts/test-subagent-state-browser.mjs --evidence-dir "$ACCEPTANCE_ROOT/subagent-state" 2>&1 | tee "$ACCEPTANCE_ROOT/subagent-state.log"
 
+      # The annotation bundle imports Core's session-v2 runtime via the Web hooks.
+      - name: build workspace exports for Desktop annotations
+        run: |
+          bun run --filter '@cjhyy/code-shell-link' build
+          bun run --filter '@cjhyy/code-shell-core' build
       - name: actual Desktop annotation input, save and narrow browser layout
         timeout-minutes: 3
         shell: bash
