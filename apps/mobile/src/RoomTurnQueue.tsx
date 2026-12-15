@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import type { MobileTurnQueueEntry } from "@cjhyy/code-shell-core";
+import type { MobileTurnQueueEntry, MobileTurnQueueState } from "@cjhyy/code-shell-core";
 import { invokeRoomQueueControl } from "@codeshell/web/hooks/roomQueueControl";
 import type { PhoneApp } from "./demo-app";
 import { usePhoneLanguage } from "./phone-language";
 import type { PhoneMessageKey } from "./phone-messages";
-import { RoomQueueFrame, roomQueueStamp, roomQueueView } from "./room-queue-view";
+import { RoomQueueFrame, roomQueueStamp, roomQueueView, sessionQueueView } from "./room-queue-view";
 import { colors, ui } from "./theme";
 
 const status: Record<MobileTurnQueueEntry["status"], PhoneMessageKey> = {
@@ -17,21 +17,89 @@ const status: Record<MobileTurnQueueEntry["status"], PhoneMessageKey> = {
   uncertain: "checkingDelivery",
 };
 type Pending = { frame: RoomQueueFrame; notice: PhoneApp["notice"] };
+type QueueAction =
+  | { type: "queue.resume" }
+  | { type: "queue.cancel" | "queue.retry"; entryId: string };
+/** Sends one control for exactly the snapshot that rendered it; false when it is stale. */
+type InvokeQueueControl = (
+  state: MobileTurnQueueState,
+  action: QueueAction,
+  invoke: () => void,
+) => boolean;
 
 export function RoomTurnQueue({ app, roomId }: { app: PhoneApp; roomId: string }) {
-  const { t } = usePhoneLanguage();
   const view = roomQueueView(app, roomId);
-  const { state, room, entries = [], canControl = false, canResume } = view ?? {};
-  const roomIdentity = room
+  const room = view?.room;
+  const identity = room
     ? [room.id, room.kind, room.cwd, room.sessionId, room.modelKey, room.permissionMode]
     : [];
-  const stamp = state ? JSON.stringify([roomQueueStamp(state), roomIdentity]) : "";
+  return (
+    <TurnQueuePanel
+      app={app}
+      view={view}
+      scope={roomId}
+      identity={identity}
+      invokeControl={invokeRoomQueueControl}
+    />
+  );
+}
+
+/**
+ * Every input this device queued on the visible Session: queued, waiting (with
+ * the Host's reason), failed, being submitted, or awaiting a delivery check.
+ * Without it an admitted input that has not run yet had no visible trace.
+ */
+export function SessionTurnQueue({ app, sessionId }: { app: PhoneApp; sessionId: string }) {
+  const view = sessionQueueView(app, sessionId);
+  // The shared controls act on the app's current target, which is this
+  // Session while its snapshot is the one on screen. The frame still refuses a
+  // press from a render the Host has since replaced.
+  const invokeControl: InvokeQueueControl = (state, _action, invoke) => {
+    if (app.turnQueue !== state) return false;
+    invoke();
+    return true;
+  };
+  return (
+    <TurnQueuePanel
+      app={app}
+      view={view}
+      scope={sessionId}
+      identity={[sessionId]}
+      invokeControl={invokeControl}
+    />
+  );
+}
+
+function TurnQueuePanel({
+  app,
+  view,
+  scope,
+  identity,
+  invokeControl,
+}: {
+  app: PhoneApp;
+  view:
+    | {
+        state: MobileTurnQueueState;
+        entries: MobileTurnQueueEntry[];
+        canControl: boolean;
+        canResume: boolean;
+      }
+    | undefined;
+  /** Room or Session ID: an expanded item belongs to one conversation. */
+  scope: string;
+  identity: readonly unknown[];
+  invokeControl: InvokeQueueControl;
+}) {
+  const { t } = usePhoneLanguage();
+  const { state, entries = [], canControl = false, canResume } = view ?? {};
+  const stamp = state ? JSON.stringify([roomQueueStamp(state), identity]) : "";
   const frame = useMemo(() => new RoomQueueFrame(canControl), [stamp, canControl]);
   useLayoutEffect(() => frame.mount(), [frame]);
   const pending = useRef<Pending>(undefined);
   const [, showPending] = useState<Pending>();
   const [feedback, setFeedback] = useState<{ frame: RoomQueueFrame; key: PhoneMessageKey }>();
-  const [expanded, setExpanded] = useState<{ roomId: string; epoch: string; entryId: string }>();
+  const [expanded, setExpanded] = useState<{ scope: string; epoch: string; entryId: string }>();
 
   const busy = pending.current?.frame === frame && pending.current.notice === app.notice;
   useEffect(() => {
@@ -61,9 +129,9 @@ export function RoomTurnQueue({ app, roomId }: { app: PhoneApp; roomId: string }
     try {
       const sent =
         action === "queue.resume"
-          ? invokeRoomQueueControl(state, { type: action }, () => app.resumeTurnQueue?.())
+          ? invokeControl(state, { type: action }, () => app.resumeTurnQueue?.())
           : !!entryId &&
-            invokeRoomQueueControl(state, { type: action, entryId }, () => {
+            invokeControl(state, { type: action, entryId }, () => {
               if (action === "queue.cancel") app.cancelQueuedTurn?.(entryId);
               else app.retryQueuedTurn?.(entryId);
             });
@@ -123,7 +191,7 @@ export function RoomTurnQueue({ app, roomId }: { app: PhoneApp; roomId: string }
       <ScrollView style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
         {entries.map((entry, index) => {
           const full =
-            expanded?.roomId === roomId &&
+            expanded?.scope === scope &&
             expanded.epoch === state.epoch &&
             expanded.entryId === entry.id;
           return (
@@ -137,9 +205,7 @@ export function RoomTurnQueue({ app, roomId }: { app: PhoneApp; roomId: string }
                   accessibilityLabel={t(full ? "collapseMessage" : "showMessage")}
                   accessibilityState={{ expanded: full }}
                   onPress={() =>
-                    setExpanded(
-                      full ? undefined : { roomId, epoch: state.epoch, entryId: entry.id },
-                    )
+                    setExpanded(full ? undefined : { scope, epoch: state.epoch, entryId: entry.id })
                   }
                 >
                   <Text selectable={full} numberOfLines={full ? undefined : 2} style={ui.text}>

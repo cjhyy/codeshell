@@ -69,6 +69,7 @@ import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
 import { PhoneConversation } from "./PhoneConversation";
+import { SessionTurnQueue } from "./RoomTurnQueue";
 import { RecentTranscripts, transcriptPreview } from "./session-preview";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
 import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
@@ -1583,31 +1584,7 @@ function ChatView({
           respond={app.respondApproval}
         />
       ))}
-      {app.turnQueue?.target.kind === "session" &&
-        app.turnQueue.target.sessionId === sessionId &&
-        app.turnQueue.entries
-          .filter(
-            (entry) =>
-              entry.ownDevice && (entry.status === "draft" || entry.status === "uncertain"),
-          )
-          .map((entry) => (
-            <View key={entry.id} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-              <Text style={ui.muted} numberOfLines={2}>
-                {entry.status === "draft" ? "待重发的草稿" : "等待核对送达记录"} ·{" "}
-                {entry.text || "图片"}
-              </Text>
-              {entry.status === "draft" && (
-                <Pressable
-                  accessibilityRole="button"
-                  style={ui.ghostButton}
-                  disabled={!online}
-                  onPress={() => app.retryQueuedTurn?.(entry.id)}
-                >
-                  <Text style={ui.ghostText}>重新发送</Text>
-                </Pressable>
-              )}
-            </View>
-          ))}
+      <SessionTurnQueue app={app} sessionId={sessionId} />
       <SessionChatControls
         app={app}
         sessionId={sessionId}

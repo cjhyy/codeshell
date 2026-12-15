@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { MobileClientEvent, MobileTurnQueueState } from "@cjhyy/code-shell-core";
 import { MobileMessageDraft } from "../src/message-draft";
-import { RoomQueueFrame, roomQueueView } from "../src/room-queue-view";
+import { RoomQueueFrame, roomQueueView, sessionQueueView } from "../src/room-queue-view";
 import {
   invokeRoomQueueControl,
   RoomQueueControlFence,
@@ -188,7 +188,8 @@ test("switching rooms or resetting the socket releases the selected room's prote
   fence.observe(state);
   // A failed synchronization of another room does not unpin the actual open room.
   fence.send({ type: "queue.sync", target: other }, () => false);
-  for (let index = 0; index < 128; index++) fence.observe(snapshot({ target: backgroundTarget(index) }));
+  for (let index = 0; index < 128; index++)
+    fence.observe(snapshot({ target: backgroundTarget(index) }));
   expect(click(state)).toBe(true);
 
   fence.send({ type: "ccRoom.unsubscribeTranscript", roomId: target.roomId }, send);
@@ -205,7 +206,8 @@ test("switching rooms or resetting the socket releases the selected room's prote
   fence.reset();
   expect(click(snapshot({ revision: 6 }))).toBe(false);
   fence.observe(snapshot({ epoch: "reconnected", revision: 1 }));
-  for (let index = 0; index < 128; index++) fence.observe(snapshot({ target: backgroundTarget(index) }));
+  for (let index = 0; index < 128; index++)
+    fence.observe(snapshot({ target: backgroundTarget(index) }));
   expect(click(snapshot({ epoch: "reconnected", revision: 1 }))).toBe(false);
 });
 
@@ -310,4 +312,86 @@ test("the original room composer releases accepted inputs to the visible Host qu
   const view = roomQueueView(app(snapshot({ entries: [accepted] })), "room-a");
   expect(view?.entries).toEqual([accepted]);
   expect(view?.canResume).toBe(true);
+});
+
+test("a Session lists every input this device queued, including why one is waiting", () => {
+  const sessionTarget = { kind: "session", sessionId: "session-a" } as const;
+  const own = (status: MobileTurnQueueState["entries"][number]["status"], id: string) => ({
+    ...entry(status),
+    id,
+    clientMessageId: id,
+  });
+  const waiting = {
+    ...own("waiting", "waiting-1"),
+    message: "外部运行时或所选模型需要提交设备在此会话中在线后才能继续；Host 不会代为授权。",
+  };
+  const state = snapshot({
+    target: sessionTarget,
+    paused: undefined,
+    entries: [
+      own("queued", "queued-1"),
+      waiting,
+      own("failed", "failed-1"),
+      own("dispatching", "dispatching-1"),
+      { ...own("queued", "other-device"), ownDevice: false },
+    ],
+  });
+  const sessionApp = {
+    turnQueue: state,
+    activeSessionId: "session-a",
+    status: "online" as const,
+    loading: { sessions: false, sessionHistory: false },
+  };
+
+  const view = sessionQueueView(sessionApp, "session-a");
+  // Previously only draft and uncertain inputs were shown: a queued, waiting or
+  // failed input vanished from the phone with no reason and no way to remove it.
+  expect(view?.entries.map((row) => row.status)).toEqual([
+    "queued",
+    "waiting",
+    "failed",
+    "dispatching",
+  ]);
+  expect(view?.entries.find((row) => row.status === "waiting")?.message).toBe(waiting.message);
+  expect(view?.canControl).toBe(true);
+  expect(view?.canResume).toBe(false);
+
+  expect(sessionQueueView(sessionApp, "session-b")).toBeUndefined();
+  expect(
+    sessionQueueView({ ...sessionApp, activeSessionId: "session-b" }, "session-a"),
+  ).toBeUndefined();
+  expect(sessionQueueView({ ...app(), activeSessionId: "room-a" }, "room-a")).toBeUndefined();
+  expect(
+    sessionQueueView({ ...sessionApp, status: "offline" as const }, "session-a")?.canControl,
+  ).toBe(false);
+  expect(
+    sessionQueueView({ ...sessionApp, accountAccessRequired: true }, "session-a")?.canControl,
+  ).toBe(false);
+  expect(
+    sessionQueueView(
+      { ...sessionApp, loading: { sessions: false, sessionHistory: true } },
+      "session-a",
+    )?.canControl,
+  ).toBe(false);
+});
+
+test("a stopped or failed Session queue offers resume on the Host's rules", () => {
+  const sessionTarget = { kind: "session", sessionId: "session-a" } as const;
+  const view = (
+    paused: MobileTurnQueueState["paused"],
+    status: MobileTurnQueueState["entries"][number]["status"],
+  ) =>
+    sessionQueueView(
+      {
+        turnQueue: snapshot({ target: sessionTarget, paused, entries: [entry(status)] }),
+        activeSessionId: "session-a",
+        status: "online" as const,
+        loading: { sessions: false, sessionHistory: false },
+      },
+      "session-a",
+    );
+  expect(view("failed", "failed")?.canResume).toBe(true);
+  expect(view("stopped", "queued")?.canResume).toBe(true);
+  expect(view(undefined, "queued")?.canResume).toBe(false);
+  expect(view("failed", "uncertain")?.canResume).toBe(false);
 });
