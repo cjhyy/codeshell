@@ -188,6 +188,48 @@ describe("Panel confirmations", () => {
     expect(await other).toBe(true);
   });
 
+  test("revoking a Panel with several waiting never opens one of its own; another Panel's still opens", async () => {
+    const f = fixture();
+    const first = f.confirmations.ask(f.request({ guestId: 7 }), f.show("mine-1"));
+    const second = f.confirmations.ask(f.request({ guestId: 7 }), f.show("mine-2"));
+    const third = f.confirmations.ask(f.request({ guestId: 7 }), f.show("mine-3"));
+    const other = f.confirmations.ask(f.request({ guestId: 8 }), f.show("other"));
+    f.confirmations.cancelGuest(7);
+    expect(await first).toBe(false);
+    expect(await second).toBe(false);
+    expect(await third).toBe(false);
+    // No dialog of the revoked Panel opened after the first; the other Panel's did.
+    expect(f.open.map((dialog) => dialog.label)).toEqual(["mine-1", "other"]);
+    expect(f.confirmations.list(101).map((row) => row.presented)).toEqual([true]);
+    f.open[1]!.answer(true);
+    expect(await other).toBe(true);
+    expect(f.windows.get(1)!.listeners()).toBe(0);
+  });
+
+  test("revoking a Panel whose confirmations only wait opens nothing", async () => {
+    const f = fixture();
+    const shown = f.confirmations.ask(f.request({ guestId: 8 }), f.show("other"));
+    void f.confirmations.ask(f.request({ guestId: 7 }), f.show("mine-1"));
+    void f.confirmations.ask(f.request({ guestId: 7 }), f.show("mine-2"));
+    f.confirmations.cancelGuest(7);
+    expect(f.open.map((dialog) => dialog.label)).toEqual(["other"]);
+    expect(f.confirmations.list(101)).toHaveLength(1);
+    f.open[0]!.answer(false);
+    expect(await shown).toBe(false);
+    expect(f.open).toHaveLength(1);
+  });
+
+  test("revoking only waiting ones does not open another that waits for its window", async () => {
+    const f = fixture();
+    f.windows.get(1)!.state.focused = false;
+    void f.confirmations.ask(f.request({ guestId: 7 }), f.show("mine"));
+    void f.confirmations.ask(f.request({ guestId: 8 }), f.show("other"));
+    f.windows.get(1)!.state.focused = true;
+    f.confirmations.cancelGuest(7);
+    expect(f.open).toEqual([]);
+    expect(f.confirmations.list(101)).toEqual([expect.objectContaining({ presented: false })]);
+  });
+
   test("a dialog that fails settles as cancelled", async () => {
     const f = fixture();
     expect(

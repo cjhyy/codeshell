@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { RendererBrowserSessionAccess } from "../renderer-browser-session-access.js";
-import { announceTakeoverChanges, pendingTakeoversFor } from "./pending-takeovers.js";
+import { createTakeoverNotices, pendingTakeoversFor } from "./pending-takeovers.js";
 import { BrowserTakeovers, type TakeoverTarget } from "./takeover.js";
 
 const ID_A = "11111111-1111-4111-8111-111111111111";
@@ -25,6 +25,8 @@ function target(): TakeoverTarget & { close(): void } {
     close: () => closed?.(),
   };
 }
+
+const settled = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
 function fixture() {
   const owners = new Map<string, number>();
@@ -158,16 +160,142 @@ describe("waiting browser handoffs listed for a window", () => {
   test("every start and end tells live windows, with nothing in the message", async () => {
     const { windows, takeovers } = fixture();
     windows.get(SECOND)!.life.destroyed = true;
-    const stop = announceTakeoverChanges(takeovers, () => windows.values());
+    const notices = createTakeoverNotices(takeovers, () => windows.values());
     await takeovers.start("headless", "owner-h", ID_A, "login", async () => target());
+    await settled();
     await takeovers.present("headless", ID_A, "cancel");
+    await settled();
     expect(windows.get(FIRST)!.webContents.sent).toEqual([
       ["browser-runtime:takeovers-changed"],
       ["browser-runtime:takeovers-changed"],
     ]);
     expect(windows.get(SECOND)!.webContents.sent).toEqual([]);
-    stop();
+    notices.dispose();
     await takeovers.start("headless", "owner-2", ID_B, "login", async () => target());
+    await settled();
     expect(windows.get(FIRST)!.webContents.sent).toHaveLength(2);
+  });
+});
+
+describe("a waiting handoff changing hands", () => {
+  async function waitingIn(sessionId: string, owner: number) {
+    const f = fixture();
+    f.owners.set(sessionId, owner);
+    const notices = createTakeoverNotices(f.takeovers, () => f.windows.values());
+    await f.takeovers.start(sessionId, `owner-${sessionId}`, ID_A, "login", async () => target());
+    await settled();
+    // Owner claims, as Main's real claim point reports them.
+    const claim = (by: number) => {
+      f.owners.set(sessionId, by);
+      f.access.sessionOwnerClaimed(sessionId, by);
+      notices.ownerClaimed(sessionId, by);
+    };
+    const sent = (id: number) => f.windows.get(id)!.webContents.sent.length;
+    return { ...f, notices, claim, sent };
+  }
+
+  test("another window claiming the session tells both at once; each then reads its own list", async () => {
+    const f = await waitingIn("session-a", FIRST);
+    f.claim(FIRST);
+    await settled();
+    expect(f.listFor(FIRST)).toHaveLength(1);
+    const [first, second] = [f.sent(FIRST), f.sent(SECOND)];
+    f.claim(SECOND);
+    await settled();
+    // No focus change: the notice alone makes the first window read again.
+    expect(f.sent(FIRST)).toBe(first + 1);
+    expect(f.sent(SECOND)).toBe(second + 1);
+    expect(f.windows.get(FIRST)!.webContents.sent.at(-1)).toEqual([
+      "browser-runtime:takeovers-changed",
+    ]);
+    expect(f.listFor(FIRST)).toEqual([]);
+    expect(f.listFor(SECOND)).toEqual([{ sessionId: "session-a", id: ID_A, reason: "login" }]);
+  });
+
+  test("the same window claiming again, or a session without a waiting handoff, sends nothing", async () => {
+    const f = await waitingIn("session-a", FIRST);
+    f.claim(FIRST);
+    await settled();
+    const before = f.sent(FIRST);
+    f.claim(FIRST);
+    f.claim(FIRST);
+    f.owners.set("session-b", SECOND);
+    f.access.sessionOwnerClaimed("session-b", SECOND);
+    f.notices.ownerClaimed("session-b", SECOND);
+    f.notices.sessionForgotten("session-b");
+    await settled();
+    expect(f.sent(FIRST)).toBe(before);
+  });
+
+  test("quick A-B-A: one notice for one turn, two for two, and the list ends with A", async () => {
+    const f = await waitingIn("session-a", FIRST);
+    f.claim(FIRST);
+    await settled();
+    const before = f.sent(FIRST);
+    f.claim(SECOND);
+    f.claim(FIRST);
+    await settled();
+    expect(f.sent(FIRST)).toBe(before + 1);
+    expect(f.listFor(FIRST)).toHaveLength(1);
+    expect(f.listFor(SECOND)).toEqual([]);
+    f.claim(SECOND);
+    await settled();
+    f.claim(FIRST);
+    await settled();
+    expect(f.sent(FIRST)).toBe(before + 3);
+    expect(f.listFor(FIRST)).toHaveLength(1);
+    expect(f.listFor(SECOND)).toEqual([]);
+  });
+
+  test("a window closing tells the others only while a handoff waits", async () => {
+    const f = await waitingIn("headless", FIRST);
+    const before = f.sent(FIRST);
+    const closedBefore = f.sent(SECOND);
+    f.windows.get(SECOND)!.life.destroyed = true;
+    f.access.forgetWindow(SECOND);
+    f.notices.windowForgotten();
+    await settled();
+    expect(f.sent(FIRST)).toBe(before + 1);
+    expect(f.sent(SECOND)).toBe(closedBefore);
+    await f.takeovers.present("headless", ID_A, "cancel");
+    await settled();
+    const after = f.sent(FIRST);
+    f.notices.windowForgotten();
+    await settled();
+    expect(f.sent(FIRST)).toBe(after);
+  });
+
+  test("deleting a session with a waiting handoff tells windows, and the reread leaves it out", async () => {
+    const f = await waitingIn("session-a", FIRST);
+    const deleting = new Set<string>();
+    const listFor = (senderId: number) =>
+      pendingTakeoversFor(f.takeovers, (sessionId) => {
+        if (deleting.has(sessionId)) return false;
+        f.access.assertAccess(sessionId, senderId);
+        return true;
+      });
+    const before = f.sent(FIRST);
+    deleting.add("session-a");
+    f.access.forgetSession("session-a");
+    f.notices.sessionForgotten("session-a");
+    await settled();
+    expect(f.sent(FIRST)).toBe(before + 1);
+    expect(listFor(FIRST)).toEqual([]);
+    // Forgetting the run ends the handoff; still one notice per turn.
+    f.takeovers.forgetSession("session-a");
+    f.notices.sessionForgotten("session-a");
+    await settled();
+    expect(f.sent(FIRST)).toBe(before + 2);
+  });
+
+  test("an ended handoff stops tracking its session's owner", async () => {
+    const f = await waitingIn("session-a", FIRST);
+    f.claim(FIRST);
+    await f.takeovers.present("session-a", ID_A, "cancel");
+    await settled();
+    const before = f.sent(FIRST);
+    f.claim(SECOND);
+    await settled();
+    expect(f.sent(FIRST)).toBe(before);
   });
 });

@@ -1,10 +1,7 @@
 import { readBrowserActivity } from "./browser-runtime/activity.js";
 import { BrowserWindow, ipcMain } from "electron";
 import { browserTakeovers } from "./browser-runtime/takeover.js";
-import {
-  announceTakeoverChanges,
-  pendingTakeoversFor,
-} from "./browser-runtime/pending-takeovers.js";
+import { createTakeoverNotices, pendingTakeoversFor } from "./browser-runtime/pending-takeovers.js";
 import { AgentBridge } from "./agent-bridge.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { migrateCredentialStore } from "./credential-migration.js";
@@ -225,7 +222,7 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
       return true;
     }),
   );
-  announceTakeoverChanges(browserTakeovers, () => mainWindows);
+  const takeoverNotices = createTakeoverNotices(browserTakeovers, () => mainWindows);
 
   ipcMain.handle("browser-runtime:handoff-status", async (event, rawSessionId: unknown) => {
     const { sessionId } = await prepareRendererBrowserSession(event, rawSessionId);
@@ -319,5 +316,10 @@ export function registerBrowserSessionIpc(deps: BrowserSessionIpcDeps) {
       });
     },
   );
-  return { assertRendererSessionAccess, deletingBrowserSessions, rendererBrowserSessionAccess };
+  return {
+    assertRendererSessionAccess,
+    deletingBrowserSessions,
+    rendererBrowserSessionAccess,
+    takeoverNotices,
+  };
 }

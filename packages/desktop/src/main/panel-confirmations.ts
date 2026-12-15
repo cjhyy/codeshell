@@ -110,16 +110,28 @@ export class PanelConfirmations {
     return true;
   }
 
-  /** The Panel closed, was revoked or changed scope: its confirmations are cancelled. */
+  /**
+   * The Panel closed, was revoked or changed scope: all its confirmations are
+   * cancelled together, so none of them is opened as the next in line while
+   * the others are being retired. Another Panel's waiting one then opens.
+   */
   cancelGuest(guestId: number): void {
-    for (const entry of [...this.entries.values()])
-      if (entry.request.guestId === guestId) this.cancel(entry);
+    this.cancelAll([...this.entries.values()].filter((entry) => entry.request.guestId === guestId));
   }
 
   private cancel(entry: Entry): void {
-    entry.controller.abort();
+    this.cancelAll([entry]);
+  }
+
+  private cancelAll(retired: Entry[]): void {
+    for (const entry of retired) entry.controller.abort();
     // Settle now: a dialog that ignores the signal can no longer approve it.
-    this.finish(entry, false);
+    for (const entry of retired) this.settle(entry, false);
+    for (const window of new Set(retired.map((entry) => entry.window)))
+      this.advance(
+        window,
+        retired.some((entry) => entry.window === window && entry.presented),
+      );
   }
 
   private present(entry: Entry): void {
@@ -138,15 +150,23 @@ export class PanelConfirmations {
   }
 
   private finish(entry: Entry, approved: boolean): void {
-    if (this.entries.get(entry.id) !== entry) return;
+    if (this.settle(entry, approved)) this.advance(entry.window, entry.presented);
+  }
+
+  /** Remove and resolve once; false if it was already settled. */
+  private settle(entry: Entry, approved: boolean): boolean {
+    if (this.entries.get(entry.id) !== entry) return false;
     this.entries.delete(entry.id);
-    const { window } = entry;
-    window.removeListener("closed", entry.onClosed);
+    entry.window.removeListener("closed", entry.onClosed);
     entry.resolve(approved);
+    return true;
+  }
+
+  /** After a settlement: open the next one if the person is at this window, else tell it. */
+  private advance(window: PanelConfirmationWindow, dialogClosed: boolean): void {
     if (window.isDestroyed()) return;
-    // The next one waiting opens only while the person is at this window.
     const next = this.forWindow(window).find((other) => !other.presented);
-    if (entry.presented && next && this.inFront(window) && !this.presenting(window))
+    if (dialogClosed && next && this.inFront(window) && !this.presenting(window))
       this.present(next);
     else this.changed(window);
   }

@@ -524,6 +524,7 @@ async function createWindow(): Promise<BrowserWindow> {
     releaseDocumentAccess(id) {
       mediaPreviewService.releaseOwner(id);
       rendererBrowserSessionAccess.forgetWindow(id);
+      takeoverNotices.windowForgotten();
     },
     ownedSessionIds: (id) => externalRuntime.mirror.ownedSessionIds(id),
     releaseWindow(id, parentId) {
@@ -569,7 +570,10 @@ async function createWindow(): Promise<BrowserWindow> {
         hasActiveHostTaskOwner: (sessionId) => panelAppBridge.hasActiveAgentTaskOwner(sessionId),
       }),
       captureLinkAccount,
-      (sessionId, ownerId) => rendererBrowserSessionAccess.sessionOwnerClaimed(sessionId, ownerId),
+      (sessionId, ownerId) => {
+        rendererBrowserSessionAccess.sessionOwnerClaimed(sessionId, ownerId);
+        takeoverNotices.ownerClaimed(sessionId, ownerId);
+      },
       desktopHost.setOwner,
       desktopHost.sessionsChanged,
       userContinuedTask,
@@ -990,15 +994,24 @@ const { remoteLinkIpc } = registerLinkCredentialIpc({
   captureLinkAccount,
 });
 prepareAccountGitHubLink = remoteLinkIpc.prepareGitHubLink;
-const { assertRendererSessionAccess, deletingBrowserSessions, rendererBrowserSessionAccess } =
-  registerBrowserSessionIpc({
-    mainWindows,
-    bridge: () => bridge,
-  });
+const {
+  assertRendererSessionAccess,
+  deletingBrowserSessions,
+  rendererBrowserSessionAccess,
+  takeoverNotices,
+} = registerBrowserSessionIpc({
+  mainWindows,
+  bridge: () => bridge,
+});
 const deleteDesktopSession = registerSessionLifecycle({
   desktopHost,
   deletingBrowserSessions,
-  rendererBrowserSessionAccess,
+  rendererBrowserSessionAccess: {
+    forgetSession(id) {
+      rendererBrowserSessionAccess.forgetSession(id);
+      takeoverNotices.sessionForgotten(id);
+    },
+  },
   mediaPreviewService,
   bridge: () => bridge,
   external: () => externalRuntime.control,
