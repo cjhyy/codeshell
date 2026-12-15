@@ -1537,12 +1537,21 @@ ${legacyChatGuard}
   await body(page, "上次读取位置已过期。").waitFor();
   const recoveryStart = sent.length;
   await page.getByRole("button", { name: "从电脑仍保留的记录重新读取", exact: true }).click();
-  await body(page, "较早的会话记录已缺失，以下显示电脑仍保留的记录。").waitFor();
   await body(page, "retained ending").first().waitFor();
   const recovery = sent.slice(recoveryStart).find((event) => event.method === outputRequest);
   assert.deepEqual(recovery.params.history, {});
   assert.equal(recovery.params.after, undefined);
   assert.equal(recovery.params.through, undefined);
+  // Expiry blocks the stale view. After an explicit reload the gap remains
+  // diagnostic data, while the phone shows the retained rows without a banner.
+  const recoveredPage = received.find(
+    (event) => event.requestId === recovery.requestId && event.generation === recovery.generation,
+  )?.result;
+  assert.equal(recoveredPage?.journal.status, "ok");
+  assert.equal(recoveredPage.journal.historicalGap, true);
+  assert.ok(recoveredPage.items.some((item) => item.preview === "retained ending"));
+  assert.equal(await body(page, "上次读取位置已过期。").count(), 0);
+  assert.equal(await page.getByText(/较早的会话记录已缺失|较早的部分输出不完整/).count(), 0);
   assert.equal(await body(page, prompts[2]).count(), 0);
   assert.equal(
     await compareDetail(

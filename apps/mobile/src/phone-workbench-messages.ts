@@ -550,10 +550,6 @@ export const workbenchMessages = {
     "Work session unavailable. Tap Load latest to retry.",
   ],
   historyOffline: ["连接恢复后继续读取工作会话。", "Session history will resume when reconnected."],
-  earlierHistoryMissing: [
-    "较早的会话记录已缺失，以下显示电脑仍保留的记录。",
-    "Earlier messages are missing. Only the history still on this computer is shown.",
-  ],
   reloadRetainedHistory: ["从电脑仍保留的记录重新读取", "Reload retained history"],
   couldNotLoadEarlierRecords: ["暂时无法加载较早记录。", "Could not load earlier records."],
   loadingEarlierRecords: ["正在加载较早记录…", "Loading earlier records…"],

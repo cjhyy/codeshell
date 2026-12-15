@@ -187,12 +187,6 @@ function SessionRows({
     );
   return (
     <View style={{ flex: 1 }}>
-      {(historicalPage?.historicalGap ||
-        (live?.journal.status === "ok" && live.journal.historicalGap)) && (
-        <Text style={ui.muted} accessibilityRole="alert">
-          {t("earlierHistoryMissing")}
-        </Text>
-      )}
       <FlatList
         key={historicalPage?.through ?? "live"}
         ref={list}
