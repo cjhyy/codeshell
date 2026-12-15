@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { readBoundedFileSync } from "../panels/bounded-file-read.js";
 import { parseOneShotGitHubConfig } from "./one-shot-github.js";
 import { parseOneShotRepositoryLease } from "./one-shot-git.js";
 import { parseOneShotSchedules } from "./one-shot-scheduler.js";
@@ -11,7 +12,10 @@ function readOwnerConfig(path: string, description: string): unknown {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.mode & 0o077 || stat.size > 96_000)
       throw new Error(`Invalid ${description} configuration file`);
-    return JSON.parse(readFileSync(fd, "utf8"));
+    // The size and content come from this descriptor; a file that grows is rejected.
+    const bytes = readBoundedFileSync(fd, 96_000);
+    if (!bytes) throw new Error(`Invalid ${description} configuration file`);
+    return JSON.parse(bytes.toString("utf8"));
   } finally {
     closeSync(fd);
   }

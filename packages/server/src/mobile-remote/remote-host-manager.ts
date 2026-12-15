@@ -1298,9 +1298,12 @@ export class RemoteHostManager extends EventEmitter {
     this.publicBaseUrl = undefined;
     this.passcode = undefined;
     // releaseSocket normally empties this map. Retain a defensive fallback for
-    // manually injected bookkeeping (tests / future non-WS transports).
-    for (const deviceId of this.onlineCounts.keys()) this.emit("device-offline", deviceId);
+    // manually injected bookkeeping (tests / future non-WS transports). Publish
+    // the empty set like markOffline, so presence holders such as keep-awake release.
+    const leftover = [...this.onlineCounts.keys()];
     this.onlineCounts.clear();
+    for (const deviceId of leftover) this.emit("device-offline", deviceId);
+    if (leftover.length) this.emit("online-change", this.onlineDeviceIds());
     // A failed service cleanup must not strand an unreachable HTTP listener or
     // prevent another service from releasing its uploads/resources.
     const cleanup = await Promise.allSettled([

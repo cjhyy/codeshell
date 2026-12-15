@@ -196,6 +196,11 @@ async function click(node: any) {
 function section(index: number) {
   return nodes(container).filter((node) => node.tagName === "SECTION")[index];
 }
+function pendingItems() {
+  return nodes(section(0)).filter(
+    (node) => node.tagName === "LI" && props(node)["data-pending-request"],
+  );
+}
 function historyItems() {
   return nodes(section(1)).filter(
     (node) => node.tagName === "LI" && props(node)["data-approval-record"],
@@ -551,5 +556,118 @@ describe("ApprovalsView", () => {
       [first, "approve", undefined, "once", undefined],
       [second, "deny", undefined, undefined, undefined],
     ]);
+  });
+
+  test.each(["zh", "en"] as const)(
+    "in %s each pending request says what kind it is and which session and project it belongs to",
+    async (locale) => {
+      language = locale;
+      const listed = { ...envelope("listed"), sessionId: "engine-1" };
+      const unlisted = {
+        ...envelope("unlisted"),
+        source: "external-runtime",
+        sessionId: "external-session-abcdef",
+        request: {
+          toolName: "Computer use: click",
+          args: { pid: 412 },
+          description: "click",
+          riskLevel: "high",
+          computerUse: { runtime: "codex", action: "click", pid: 412 },
+        },
+      } as unknown as ApprovalRequestEnvelope;
+      await render([listed, unlisted]);
+      const items = pendingItems();
+      expect(items).toHaveLength(2);
+      const [first, second] = items.map(textOf);
+      if (locale === "zh") {
+        expect(first).toContain("工具审批");
+        expect(first).toContain("Fix the build");
+        expect(first).toContain("Release work");
+        expect(second).toContain("电脑操控");
+        expect(second).toContain("会话未在本窗口列出");
+      } else {
+        expect(first).toContain("Tool approval");
+        expect(first).toContain("Fix the build");
+        expect(second).toContain("Computer control");
+        expect(second).toContain("Session not listed in this window");
+      }
+      expect(second).toContain("external");
+      expect(decisions).toEqual([]);
+    },
+  );
+
+  test("a pending request's session opens through the window's session navigation", async () => {
+    const opened: unknown[] = [];
+    const listener = (event: Event) => opened.push((event as CustomEvent).detail);
+    window.addEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+    try {
+      await render([{ ...envelope("a"), sessionId: "engine-1" }]);
+      await click(button(pendingItems()[0], "打开会话"));
+    } finally {
+      window.removeEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+    }
+    expect(opened).toEqual([{ sessionId: "engine-1" }]);
+    expect(decisions).toEqual([]);
+  });
+
+  test.each(["zh", "en"] as const)(
+    "in %s an expired request offers no decision and is never submitted",
+    async (locale) => {
+      language = locale;
+      const expired = { ...envelope("old"), expiresAt: Date.now() - 1 };
+      const live = { ...envelope("live"), expiresAt: Date.now() + 60_000 };
+      await render([expired, live]);
+      const [first, second] = pendingItems();
+      expect(textOf(first)).toContain(locale === "zh" ? "已过期" : "Expired");
+      expect(button(first, locale === "zh" ? "仅本次批准" : "Approve once")).toBeUndefined();
+      expect(button(first, locale === "zh" ? "拒绝" : "Deny")).toBeUndefined();
+      await click(button(second, locale === "zh" ? "仅本次批准" : "Approve once"));
+      expect(decisions).toEqual([[live, "approve", undefined, "once", undefined]]);
+    },
+  );
+
+  test("a request that expires while shown loses its decisions", async () => {
+    const soon = { ...envelope("soon"), expiresAt: Date.now() + 40 };
+    await render([soon]);
+    expect(button(pendingItems()[0], "仅本次批准")).toBeDefined();
+    await wait(80);
+    expect(button(pendingItems()[0], "仅本次批准")).toBeUndefined();
+    expect(textOf(pendingItems()[0])).toContain("已过期");
+    expect(decisions).toEqual([]);
+  });
+
+  test("the same request delivered twice is shown once; the same id in another session stays separate", async () => {
+    const first = envelope("same");
+    const again = { ...envelope("same") };
+    const other = { ...envelope("same"), sessionId: "session-2" };
+    await render([first, again, other]);
+    expect(pendingItems()).toHaveLength(2);
+    expect(textOf(section(0))).toContain("2");
+    await click(button(pendingItems()[1], "拒绝"));
+    expect(decisions).toEqual([[other, "deny", undefined, undefined, undefined]]);
+  });
+
+  test("a question that reaches the queue is never offered as an approval", async () => {
+    const question = {
+      sessionId: "engine-1",
+      requestId: "question",
+      request: { toolName: "__ask_user__", args: { question: "Which branch?" }, riskLevel: "low" },
+    } as unknown as ApprovalRequestEnvelope;
+    await render([question, envelope("tool")]);
+    const items = pendingItems();
+    expect(items).toHaveLength(1);
+    expect(textOf(items[0])).toContain("command-tool");
+    expect(textOf(section(0))).not.toContain("Which branch?");
+    expect(decisions).toEqual([]);
+  });
+
+  test("decision buttons are reached from the keyboard in queue order", async () => {
+    await render([envelope("a"), envelope("b")]);
+    const buttons = nodes(section(0)).filter(
+      (node) => node.tagName === "BUTTON" && textOf(node) === "仅本次批准",
+    );
+    expect(buttons).toHaveLength(2);
+    for (const node of buttons) expect(props(node).disabled).toBeFalsy();
+    expect(pendingItems().map((item) => textOf(item).includes("command-a"))).toEqual([true, false]);
   });
 });

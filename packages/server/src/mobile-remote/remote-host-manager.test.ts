@@ -252,6 +252,28 @@ describe("RemoteHostManager", () => {
     },
   );
 
+  test("stopping publishes the empty online set, so keep-awake holders are released", async () => {
+    dir = mkdtempSync(join(tmpdir(), "remote-host-online-stop-"));
+    const host = new RemoteHostManager({
+      devices: new TrustedDeviceStore(join(dir, "devices.json")),
+      onClientEvent: () => {},
+    });
+    await host.start({ host: "127.0.0.1", port: 0 });
+    const changes: string[][] = [];
+    const offline: string[] = [];
+    host.on("online-change", (ids: string[]) => changes.push(ids));
+    host.on("device-offline", (id: string) => offline.push(id));
+    // Presence recorded outside a WebSocket (the documented non-WS fallback).
+    host.markOnline("phone-a");
+    await host.stop();
+    expect(host.onlineDeviceIds()).toEqual([]);
+    expect(offline).toEqual(["phone-a"]);
+    expect(changes).toEqual([["phone-a"], []]);
+    // Nothing is left to release: a second stop publishes no further change.
+    await host.stop();
+    expect(changes).toHaveLength(2);
+  });
+
   test("starts, serves mobile HTML, and stops", async () => {
     dir = mkdtempSync(join(tmpdir(), "remote-host-"));
     const host = new RemoteHostManager({

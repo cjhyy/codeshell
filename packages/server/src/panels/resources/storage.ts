@@ -1,8 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { readBoundedFile } from "../bounded-file-read.js";
+import {
+  assertStaged,
+  discardStaged,
+  stagedIdentity,
+  type StagedIdentity,
+} from "../staged-file.js";
 import type { MediaScope } from "./types.js";
 
 export const MAX_MEDIA_JSON_BYTES = 4 * 1024 * 1024;
@@ -96,12 +102,17 @@ export async function writeMediaJson(file: string, value: unknown): Promise<void
   const temporary = `${file}.${randomUUID()}.tmp`;
   // Only a temporary file this call created exclusively may be removed below.
   let handle: Awaited<ReturnType<typeof open>> | undefined = await open(temporary, "wx", 0o600);
+  let identity: StagedIdentity | undefined;
+  let published = false;
   try {
+    identity = stagedIdentity(await handle.stat());
     await handle.writeFile(serialized);
     await handle.sync();
     await handle.close();
     handle = undefined;
+    await assertStaged(temporary, identity);
     await rename(temporary, file);
+    published = true;
     // Sync the rename on platforms that permit directory file descriptors.
     const directory = await open(dirname(file), "r").catch(() => null);
     if (directory) {
@@ -110,6 +121,6 @@ export async function writeMediaJson(file: string, value: unknown): Promise<void
     }
   } finally {
     await handle?.close().catch(() => {});
-    await rm(temporary, { force: true }).catch(() => {});
+    if (!published) await discardStaged(temporary, identity);
   }
 }

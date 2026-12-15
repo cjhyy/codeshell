@@ -12,13 +12,17 @@ import {
   realpathSync,
   readdirSync,
   renameSync,
-  writeFileSync,
   appendFileSync,
   rmSync,
 } from "node:fs";
 import {
+  assertStagedSync,
+  discardStagedSync,
   scanRoomHistory,
   scanRoomHistoryAsync,
+  stagedIdentity,
+  writeFlushClose,
+  type StagedIdentity,
 } from "./room-history.js";
 export type { RoomHistoryPage, RoomHistoryRequest } from "./room-history.js";
 import { randomUUID } from "node:crypto";
@@ -590,25 +594,29 @@ export class RoomManager extends RoomHistoryReader {
   private writeRoomMeta(id: string, meta: RoomMeta): void {
     const target = this.metaPath(id);
     const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
-    // Exclusive create: never adopt, publish or remove another writer's file.
+    // Exclusive create, then identity: never adopt, publish or remove another writer's file.
     const fd = openSync(temporary, "wx", 0o600);
+    let identity: StagedIdentity | undefined;
     let published = false;
     try {
       try {
-        writeFileSync(fd, `${JSON.stringify(meta, null, 2)}\n`, "utf-8");
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+        identity = stagedIdentity(fd);
+      } catch (error) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* the identity failure is the one reported */
+        }
+        throw error;
       }
+      writeFlushClose(fd, `${JSON.stringify(meta, null, 2)}\n`);
+      assertStagedSync(temporary, identity);
       renameSync(temporary, target);
       published = true;
       syncRoomDirectory(this.roomDir(id));
     } finally {
-      try {
-        if (!published) rmSync(temporary, { force: true });
-      } catch {
-        // Preserve the original metadata persistence error.
-      }
+      // Preserve the original metadata persistence error.
+      if (!published) discardStagedSync(temporary, identity);
     }
   }
 

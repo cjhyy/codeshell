@@ -284,3 +284,36 @@ test("a failed bookmark write keeps the store and reports the write failure, not
     expect(new PanelAppDirectoryBookmarks(file).restore("download", root, id)).toBe(chosen);
   });
 });
+
+test("a bookmark write never publishes or removes a replaced staging file", async () => {
+  await bookmarkFixture(async (root, file, chosen) => {
+    const id = new PanelAppDirectoryBookmarks(file).remember("download", root, chosen);
+    const before = await readFile(file, "utf8");
+    const other = join(root, "other");
+    await mkdir(other);
+    const fixed = "00000000-0000-4000-8000-0000000000ff";
+    const staged = `${file}.${process.pid}.${fixed}.tmp`;
+    const write = fs.writeFileSync;
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(((
+      ...args: Parameters<typeof write>
+    ) => {
+      write(...args);
+      if (typeof args[0] === "number") {
+        write(`${staged}.next`, "replacement");
+        fs.renameSync(`${staged}.next`, staged);
+      }
+    }) as typeof write);
+    const uuid = spyOn(crypto, "randomUUID").mockReturnValue(fixed as never);
+    try {
+      expect(() => new PanelAppDirectoryBookmarks(file).remember("download", root, other)).toThrow(
+        "replaced",
+      );
+    } finally {
+      uuid.mockRestore();
+      spy.mockRestore();
+    }
+    expect(await readFile(staged, "utf8")).toBe("replacement");
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect(new PanelAppDirectoryBookmarks(file).restore("download", root, id)).toBe(chosen);
+  });
+});

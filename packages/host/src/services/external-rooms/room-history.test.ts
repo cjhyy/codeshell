@@ -318,3 +318,119 @@ test("a manifest that grows while resuming is rejected before it is read past it
   }
   expect(largest).toBeLessThanOrEqual(512 * 1024 + 1);
 });
+
+/** Another writer replaces a staged name with a new generation of the file. */
+function replaceStaged(path: string, content = "replacement") {
+  writeFileSync(`${path}.next`, content);
+  renameSync(`${path}.next`, path);
+}
+
+/** Runs `run` while each fsyncSync first syncs, then lets `after` act on the synced descriptor. */
+function afterFsync<T>(after: (fd: number) => void, run: () => T): T {
+  const fsync = fs.fsyncSync;
+  const spy = spyOn(fs, "fsyncSync").mockImplementation((fd: number) => {
+    fsync(fd);
+    after(fd);
+  });
+  try {
+    return run();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+test("room metadata never publishes or removes a replaced staging file", () => {
+  const f = fixture();
+  const meta = join(f.root, f.room.id, "room.json");
+  const before = readFileSync(meta, "utf8");
+  const staged = `${meta}.${process.pid}.${FIXED}.tmp`;
+  withFixedUuid(() =>
+    afterFsync(
+      () => {
+        if (fs.existsSync(staged)) replaceStaged(staged);
+      },
+      () => expect(() => f.manager.setRoomSessionId(f.room.id, "session-1")).toThrow("replaced"),
+    ),
+  );
+  expect(readFileSync(staged, "utf8")).toBe("replacement");
+  expect(readFileSync(meta, "utf8")).toBe(before);
+});
+
+test("room metadata reports the flush failure when close also fails, and removes its own file", () => {
+  const f = fixture();
+  const meta = join(f.root, f.room.id, "room.json");
+  const before = readFileSync(meta, "utf8");
+  let armed = false;
+  const fsync = spyOn(fs, "fsyncSync").mockImplementation(() => {
+    armed = true;
+    throw Error("flush fault");
+  });
+  const close = fs.closeSync;
+  const closeSpy = spyOn(fs, "closeSync").mockImplementation((fd: number) => {
+    close(fd);
+    if (armed) throw Error("close fault");
+  });
+  try {
+    expect(() => f.manager.setRoomSessionId(f.room.id, "session-1")).toThrow("flush fault");
+  } finally {
+    fsync.mockRestore();
+    closeSpy.mockRestore();
+  }
+  expect(readFileSync(meta, "utf8")).toBe(before);
+  expect(readdirSync(join(f.root, f.room.id)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+});
+
+for (const target of ["manifest", "data"] as const) {
+  test(`a snapshot freeze never publishes or removes a replaced ${target} staging file`, () => {
+    const f = fixture();
+    f.append("one");
+    const directory = join(f.root, f.room.id, "history-snapshots");
+    const staged = join(directory, `${FIXED}.${target === "manifest" ? "tmp" : "jsonl"}`);
+    let replaced = false;
+    withFixedUuid(() =>
+      afterFsync(
+        () => {
+          if (replaced || !fs.existsSync(staged)) return;
+          replaced = true;
+          replaceStaged(staged, "not a room record\n");
+        },
+        () => expect(() => f.manager.getHistoryPage(f.room.id, { limit: 1 })).toThrow(),
+      ),
+    );
+    expect(replaced).toBe(true);
+    expect(readFileSync(staged, "utf8")).toBe("not a room record\n");
+    expect(readdirSync(directory).sort()).toEqual([
+      `${FIXED}.${target === "manifest" ? "tmp" : "jsonl"}`,
+    ]);
+  });
+}
+
+test("a snapshot manifest flush failure is reported over a close failure", () => {
+  const f = fixture();
+  f.append("one");
+  const directory = join(f.root, f.room.id, "history-snapshots");
+  let armed = false;
+  const fsync = fs.fsyncSync;
+  const fsyncSpy = spyOn(fs, "fsyncSync").mockImplementation((fd: number) => {
+    if (!fs.existsSync(join(directory, `${FIXED}.tmp`))) return fsync(fd);
+    armed = true;
+    throw Error("manifest flush fault");
+  });
+  const close = fs.closeSync;
+  const closeSpy = spyOn(fs, "closeSync").mockImplementation((fd: number) => {
+    close(fd);
+    if (armed) throw Error("close fault");
+  });
+  try {
+    withFixedUuid(() =>
+      expect(() => f.manager.getHistoryPage(f.room.id, { limit: 1 })).toThrow(
+        "manifest flush fault",
+      ),
+    );
+  } finally {
+    fsyncSpy.mockRestore();
+    closeSpy.mockRestore();
+  }
+  expect(readdirSync(directory)).toEqual([]);
+  expect(f.manager.getHistoryPage(f.room.id, { limit: 1 }).messages.length).toBe(1);
+});

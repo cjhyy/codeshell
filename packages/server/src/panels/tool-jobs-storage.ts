@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, readdir, rename, rm, rmdir, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { assertStaged, discardStaged, stagedIdentity, type StagedIdentity } from "./staged-file.js";
 
 export function toolJobJson<T>(value: T, limit: number): T {
   let text: string | undefined;
@@ -206,10 +207,12 @@ export class ToolJobStorage {
   ): Promise<void> {
     const temporary = join(directory, `${randomUUID()}.tmp`);
     const file = await open(temporary, "wx", 0o600);
+    let identity: StagedIdentity | undefined;
     let published = false;
     try {
       let failure: { error: unknown } | undefined;
       try {
+        identity = stagedIdentity(await file.stat());
         await file.writeFile(text);
         await file.sync();
       } catch (error) {
@@ -220,6 +223,7 @@ export class ToolJobStorage {
       });
       if (failure) throw failure.error;
       await recheck();
+      await assertStaged(temporary, identity!);
       await rename(temporary, path);
       published = true;
       const parent = await open(directory, "r").catch(() => null);
@@ -228,7 +232,7 @@ export class ToolJobStorage {
         await parent.close();
       }
     } finally {
-      if (!published) await rm(temporary, { force: true }).catch(() => {});
+      if (!published) await discardStaged(temporary, identity);
     }
   }
 

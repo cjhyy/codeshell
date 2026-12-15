@@ -9,13 +9,18 @@ import {
   openSync,
   realpathSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import type { InstalledPanelApp } from "@cjhyy/code-shell-core";
 import { dirname, isAbsolute, join } from "node:path";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
 import { readBoundedFileSync } from "./bounded-file-read.js";
+import {
+  assertStagedSync,
+  discardStagedSync,
+  stagedIdentity,
+  type StagedIdentity,
+} from "./staged-file.js";
 import { createHubPanelBinding } from "./hub-binding.js";
 
 export type PanelDirectoryAuthorizer = (
@@ -210,23 +215,22 @@ function write(file: string, bookmarks: Bookmark[]): void {
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
   // Only a temporary file this call created exclusively may be removed below.
   const staged = openSync(temporary, "wx", 0o600);
+  let identity: StagedIdentity | undefined;
   let published = false;
   try {
     try {
+      identity = stagedIdentity(fstatSync(staged));
       writeFileSync(staged, serialized, "utf8");
     } finally {
       closeSync(staged);
     }
+    assertStagedSync(temporary, identity);
     renameSync(temporary, file);
     published = true;
     if (process.platform !== "win32") chmodSync(file, 0o600);
   } finally {
-    if (!published)
-      try {
-        rmSync(temporary, { force: true });
-      } catch {
-        /* the original write failure is the one reported */
-      }
+    // The original write failure is the one reported.
+    if (!published) discardStagedSync(temporary, identity);
   }
 }
 

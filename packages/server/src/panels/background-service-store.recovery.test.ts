@@ -512,3 +512,81 @@ test("a record commit never removes a same-name temporary file it did not create
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const [point, message] of [
+  ["file-fsync", "replaced"],
+  ["write", "record write fault"],
+] as const) {
+  test(`a record commit never publishes or removes a staging file replaced at ${point}`, () => {
+    const fixed = "00000000-0000-4000-8000-0000000000ff";
+    let armed = false;
+    let temp = "";
+    const { root, store, key } = ownedStore((boundary) => {
+      if (!armed || boundary !== point) return;
+      writeFileSync(`${temp}.next`, "replacement");
+      fs.renameSync(`${temp}.next`, temp);
+      if (boundary === "write") throw Error("record write fault");
+    });
+    temp = join(root, `.${key}-${fixed}.tmp`);
+    const record = { format: "panel.background-service/1" };
+    try {
+      store.commit(key, record);
+      const before = readFileSync(join(root, `${key}.json`), "utf8");
+      armed = true;
+      const uuid = spyOn(crypto, "randomUUID").mockReturnValue(fixed as never);
+      try {
+        expect(() => store.commit(key, record)).toThrow(message);
+      } finally {
+        uuid.mockRestore();
+      }
+      expect(store.available()).toBe(false);
+      expect(readFileSync(temp, "utf8")).toBe("replacement");
+      expect(readFileSync(join(root, `${key}.json`), "utf8")).toBe(before);
+    } finally {
+      store.release();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("lock owner reads stop at 8 KiB when the token grows after its size check", () => {
+  const root = mkdtempSync(join(tmpdir(), "service-owner-grow-"));
+  const first = new BackgroundServiceStore(root, undefined, identities);
+  const second = new BackgroundServiceStore(root, undefined, identities);
+  try {
+    first.acquire();
+    const lock = join(root, "coordinator.lock");
+    const [token] = readdirSync(lock);
+    const owner = join(lock, token!);
+    // Grow right after whichever size check the reader makes (path or descriptor).
+    const target = fs.statSync(owner);
+    let grown = false;
+    const grow = <T extends { ino: number }>(info: T, matches: boolean): T => {
+      if (!grown && matches) {
+        grown = true;
+        fs.appendFileSync(owner, " ".repeat(16 * 1024));
+      }
+      return info;
+    };
+    const lstat = fs.lstatSync;
+    const fstat = fs.fstatSync;
+    const spies = [
+      spyOn(fs, "lstatSync").mockImplementation(((...args: Parameters<typeof lstat>) =>
+        grow(lstat(...args) as fs.Stats, args[0] === owner)) as typeof lstat),
+      spyOn(fs, "fstatSync").mockImplementation(((...args: Parameters<typeof fstat>) => {
+        const info = fstat(...args) as fs.Stats;
+        return grow(info, info.ino === target.ino);
+      }) as typeof fstat),
+    ];
+    try {
+      expect(() => second.acquire()).toThrow("SERVICE_COORDINATOR_LOCK_CORRUPT");
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    expect(grown).toBe(true);
+  } finally {
+    second.release();
+    first.release();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -227,12 +227,19 @@ export function ApprovalLogRow({
   );
 }
 
-function SessionLine({ session }: { session: ApprovalLogSessionView }) {
+export function SessionLine({
+  session,
+  pending = false,
+}: {
+  session: ApprovalLogSessionView;
+  /** A live request: its session exists, this window just does not list it. */
+  pending?: boolean;
+}) {
   const { t } = useT();
   if (session.kind === "missing")
     return (
       <span className="min-w-0 [overflow-wrap:anywhere]">
-        {t("activityApprovals.sessionMissing")}{" "}
+        {t(pending ? "activityApprovals.sessionUnlisted" : "activityApprovals.sessionMissing")}{" "}
         <span className="font-mono" title={session.sessionId}>
           {session.shortId}
         </span>

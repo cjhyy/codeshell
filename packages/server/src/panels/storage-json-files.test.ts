@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import * as crypto from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +121,80 @@ test("media metadata writes never remove a same-name temporary file they did not
       await expect(writeMediaJson(file, { version: 2 })).rejects.toMatchObject({ code: "EEXIST" });
     });
     expect(await readFile(foreign, "utf8")).toBe("foreign");
+    expect(await readMediaJson(file)).toEqual({ version: 1 });
+  });
+});
+
+/** Another writer replaces the staged name with a new generation of the file. */
+function replaceStaged(path: string): void {
+  writeFileSync(`${path}.next`, "replacement");
+  renameSync(`${path}.next`, path);
+}
+
+async function afterSync(path: () => string, run: () => Promise<unknown>) {
+  const prototype = await fileHandlePrototype();
+  const sync = prototype.sync;
+  let swapped = false;
+  const spy = spyOn(prototype, "sync").mockImplementation(async function (this: unknown) {
+    await sync.call(this);
+    if (!swapped) {
+      swapped = true;
+      replaceStaged(path());
+    }
+  });
+  try {
+    return await run();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+for (const fenced of [false, true]) {
+  test(`Panel App storage never publishes or removes a replaced staging file (${fenced ? "fenced" : "async"} commit)`, async () => {
+    await withRoot(async (root) => {
+      const file = join(root, "panel-app-storage", "store.json");
+      await writePanelAppStorage(file, { key: 1 }, 1024);
+      const staged = `${file}.${process.pid}.${FIXED}.tmp`;
+      let fences = 0;
+      await withFixedUuid(async () => {
+        await expect(
+          writePanelAppStorage(
+            file,
+            { key: 2 },
+            1024,
+            async () => replaceStaged(staged),
+            fenced ? () => void fences++ : undefined,
+          ),
+        ).rejects.toThrow("replaced");
+        await rm(staged);
+        await expect(
+          writePanelAppStorage(file, { key: 3 }, 1024, async () => {
+            replaceStaged(staged);
+            throw new Error("binding lost");
+          }),
+        ).rejects.toThrow("binding lost");
+      });
+      expect(fences).toBe(0);
+      expect(await readFile(staged, "utf8")).toBe("replacement");
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ key: 1 });
+    });
+  });
+}
+
+test("media metadata never publishes or removes a replaced staging file", async () => {
+  await withRoot(async (root) => {
+    const file = join(root, "media.json");
+    await writeMediaJson(file, { version: 1 });
+    const staged = `${file}.${FIXED}.tmp`;
+    await withFixedUuid(async () => {
+      await expect(
+        afterSync(
+          () => staged,
+          () => writeMediaJson(file, { version: 2 }),
+        ),
+      ).rejects.toThrow("replaced");
+    });
+    expect(await readFile(staged, "utf8")).toBe("replacement");
     expect(await readMediaJson(file)).toEqual({ version: 1 });
   });
 });

@@ -7,12 +7,19 @@ import type { TrackedProject } from "../projects";
 import { ApprovalCard } from "./ApprovalCard";
 import {
   ApprovalLogRow,
+  SessionLine,
   approvalLogSessionText,
   approvalLogSource,
   approvalLogTool,
 } from "./ApprovalLogRow";
 import { approvalLogMatches, approvalLogSession } from "./approvalLogView";
-import { approvalKey, approvalMatches } from "./approvalRecords";
+import {
+  actionableApprovals,
+  approvalExpired,
+  approvalKey,
+  approvalMatches,
+} from "./approvalRecords";
+import { readComputerUseApprovalPresentation } from "../../shared/computer-use-approval";
 import type { ApproveChoice, ApprovePathScope } from "./approvalDecision";
 import { useApprovalLog } from "./useApprovalLog";
 import { importLegacyApprovalHistoryOnce } from "./legacyApprovalImport";
@@ -73,10 +80,39 @@ export function ApprovalsView({
   }, [queue, settle]);
 
   const query = search.trim().toLocaleLowerCase();
-  const filteredQueue = useMemo(
-    () => queue.filter((envelope) => approvalMatches(envelope, query)),
-    [queue, query],
+  const pending = useMemo(
+    () =>
+      actionableApprovals(queue).map((envelope) => ({
+        envelope,
+        session: envelope.sessionId
+          ? approvalLogSession({ sessionId: envelope.sessionId }, sessionIndices, projects)
+          : undefined,
+      })),
+    [queue, sessionIndices, projects],
   );
+  const filteredQueue = useMemo(
+    () =>
+      pending.filter(
+        ({ envelope, session }) =>
+          approvalMatches(envelope, query) ||
+          approvalLogSessionText(session, t).some((text) =>
+            text.toLocaleLowerCase().includes(query),
+          ),
+      ),
+    [pending, query, t],
+  );
+  // Re-render when the next shown request reaches its deadline.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const next = Math.min(
+      ...pending
+        .map(({ envelope }) => envelope.expiresAt)
+        .filter((at): at is number => at !== undefined && at > now),
+    );
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, next - Date.now()) + 1);
+    return () => clearTimeout(timer);
+  }, [pending, now]);
   const rows = useMemo(
     () =>
       log.records.map((record) => {
@@ -164,33 +200,48 @@ export function ApprovalsView({
               >
                 {t("auto.approvals.pending")}
                 <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs tabular-nums text-primary">
-                  {queue.length}
+                  {pending.length}
                 </span>
               </h2>
               {query && (
                 <p className="text-xs text-muted-foreground" role="status">
                   {t("activityApprovals.matching", {
                     count: filteredQueue.length,
-                    total: queue.length,
+                    total: pending.length,
                   })}
                 </p>
               )}
             </div>
             {visibleQueue.length === 0 ? (
               <div className="flex items-center gap-3 rounded-2xl border border-border/70 bg-card/70 p-5 text-sm text-muted-foreground">
-                {queue.length === 0 ? (
+                {pending.length === 0 ? (
                   <CheckCircle2 size={20} className="shrink-0 text-status-ok" aria-hidden />
                 ) : (
                   <Search size={20} className="shrink-0" aria-hidden />
                 )}
-                {t(queue.length === 0 ? "auto.approvals.noPending" : "activityApprovals.noMatches")}
+                {t(
+                  pending.length === 0 ? "auto.approvals.noPending" : "activityApprovals.noMatches",
+                )}
               </div>
             ) : (
               <ul className="min-w-0 space-y-3">
-                {visibleQueue.map((env) => (
-                  <li key={approvalKey(env)} className="min-w-0">
+                {visibleQueue.map(({ envelope: env, session }) => (
+                  <li key={approvalKey(env)} className="min-w-0 space-y-1.5" data-pending-request>
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 font-medium text-foreground">
+                        {t(
+                          readComputerUseApprovalPresentation(
+                            (env.request as { computerUse?: unknown }).computerUse,
+                          )
+                            ? "activityApprovals.kindComputer"
+                            : "activityApprovals.kindTool",
+                        )}
+                      </span>
+                      {session && <SessionLine session={session} pending />}
+                    </div>
                     <ApprovalCard
                       envelope={env}
+                      expired={approvalExpired(env, now)}
                       onDecide={async (d, r, s, ps) => {
                         await onDecide(env, d, r, s, ps);
                         // Accepted: the Host records it a moment after it answers.

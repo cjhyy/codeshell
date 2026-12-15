@@ -1,6 +1,6 @@
 import { test, expect, spyOn } from "bun:test";
 import * as crypto from "node:crypto";
-import { mkdtemp, writeFile, rm, readFile, mkdir, open, readdir } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readFile, mkdir, open, readdir, rename } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -163,6 +163,35 @@ for (const target of ["job", "queue catalog"] as const) {
         uuid.mockRestore();
       }
       expect(await readFile(join(directory, `${FIXED}.tmp`), "utf8")).toBe("foreign");
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1 });
+    });
+  });
+}
+
+for (const target of ["job", "queue catalog"] as const) {
+  test(`a ${target} write never publishes or removes a replaced staging file`, async () => {
+    await withStorage(async (storage, root) => {
+      const directory = target === "job" ? join(root, JOB) : root;
+      const file = join(directory, target === "job" ? "job.json" : "queues.json");
+      const write = (value: unknown) =>
+        target === "job" ? storage.write(JOB, value, 1024) : storage.writeQueueCatalog(value, 1024);
+      await write({ version: 1 });
+      const staged = join(directory, `${FIXED}.tmp`);
+      const prototype = await fileHandlePrototype();
+      const sync = prototype.sync;
+      const spy = spyOn(prototype, "sync").mockImplementation(async function (this: unknown) {
+        await sync.call(this);
+        await writeFile(`${staged}.next`, "replacement");
+        await rename(`${staged}.next`, staged);
+      });
+      const uuid = spyOn(crypto, "randomUUID").mockReturnValue(FIXED as never);
+      try {
+        await expect(write({ version: 2 })).rejects.toThrow("replaced");
+      } finally {
+        uuid.mockRestore();
+        spy.mockRestore();
+      }
+      expect(await readFile(staged, "utf8")).toBe("replacement");
       expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1 });
     });
   });
