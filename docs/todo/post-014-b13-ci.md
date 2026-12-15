@@ -19,6 +19,21 @@
 
 **待验**：重试脚本的 `HTTP[^[:alnum:]]*(429|502|503|504)` 匹配不到标准状态行 `HTTP/1.1 503`（`1.1` 中的数字会阻断匹配）。Gradle 的 `Could not GET` 和 curl 退出码已经覆盖，所以要对照真实 runner 日志确认是否漏掉了可重试的失败，再决定是否扩充，不按猜测修改。SIGKILL 仍未确证来源。
 
+### PR #828 的 Linux 复验证据
+
+上表保留最初的本地核查记录。下面按 GitHub 日志中的用例和步骤核算，同一作业里的其他失败单列。
+
+| 项目                                  | [第一轮 `5c9e1eb84`](https://github.com/cjhyy/codeshell/actions/runs/49553527024)                                      | [第二轮 `3f590d268`](https://github.com/cjhyy/codeshell/actions/runs/49560995974)                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 优化实验六例、Chat 两账号同一消息编号 | [3 条目标用例通过](https://github.com/cjhyy/codeshell/actions/runs/49553527024/job/152573881869)                       | [3 条目标用例通过](https://github.com/cjhyy/codeshell/actions/runs/49560995974/job/152600347664)                                     |
+| Hook 来源并发读写                     | [并发增长和截断用例通过](https://github.com/cjhyy/codeshell/actions/runs/49553527024/job/152573881804)                 | [同一用例通过](https://github.com/cjhyy/codeshell/actions/runs/49560995974/job/152600347882)                                         |
+| Hub 生命周期和部署                    | [前置步骤失败，未执行](https://github.com/cjhyy/codeshell/actions/runs/49553527024/job/152573881895)                   | [部署冒烟通过](https://github.com/cjhyy/codeshell/actions/runs/49560995974/job/152600347675)                                         |
+| Web 目录选择器                        | [电脑选择按钮重复，未取得选择器通过记录](https://github.com/cjhyy/codeshell/actions/runs/49553527024/job/152573881761) | [生产和开发模式均通过](https://github.com/cjhyy/codeshell/actions/runs/49560995974/job/152600347843)，两份回执的错误与阻断列表都为空 |
+
+第二轮还有两处桌面失败。自动化保存失败时两个区块共用了同一条错误，现按发起保存的区块显示。ACP 的 macOS 场景曾依赖宿主的系统文件，现使用隔离测试数据，并在 macOS 保留真文件复核。本地合并后 Host 622 项、自动化目录 187 项通过，仍需在 Linux 复验。
+
+同一提交的 Android [首次构建](https://github.com/cjhyy/codeshell/actions/runs/49560995223/job/152600343174)在单测通过后未能解析 Foojay 插件。[第二次运行](https://github.com/cjhyy/codeshell/actions/runs/49560995223/attempts/2)成功。没有变更构建依赖或重试次数。
+
 ## PF-11 “18 处 Bun 1.3.11”
 
 `c521fa95a`（12-03）与 HEAD 都是 18 条注释，这是注释数，不是隔离数。按实际作用分为三类：
