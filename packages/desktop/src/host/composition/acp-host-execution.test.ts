@@ -1,8 +1,10 @@
 // In-process only: every "process" here is a fake child built from PassThrough
 // streams handed out by an injected spawn. Nothing is executed, signalled or
-// connected; the real /bin/cat and /usr/bin/sandbox-exec files are only stat'ed
-// or read as bytes.
-import { afterEach, expect, test } from "bun:test";
+// connected. /bin/cat and /usr/bin/sandbox-exec are synthetic stand-ins on every
+// host (see __fixtures__/acp-system-files.ts), so the scenarios do not depend on
+// the machine being a Mac; on macOS the real files are additionally stat'ed and
+// read as bytes.
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -23,14 +25,8 @@ import {
   createExternalRuntimeRegistry,
   parseExternalRuntimeDescriptor,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import {
-  acpSeatbeltProfile,
-  assertSelfContainedMachO,
-  createSeatbeltAcpExecution,
-  SANDBOX_EXEC,
-  type SandboxChild,
-  type SeatbeltDependencies,
-} from "./acp-seatbelt-execution.js";
+import type { SandboxChild, SeatbeltDependencies } from "./acp-seatbelt-execution.js";
+import { loadSeatbeltOnSyntheticHost, machO } from "./__fixtures__/acp-system-files.js";
 import { HostBusinessCalls } from "./business-calls.js";
 import { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
 import { externalRuntimeSettingsOperation } from "./external-runtime-settings.js";
@@ -40,7 +36,13 @@ import type {
   RuntimeSettingsSnapshot,
 } from "../../shared/runtime-settings.js";
 
-const ARM64 = 0x0100000c;
+const host = await loadSeatbeltOnSyntheticHost();
+const { acpSeatbeltProfile, assertSelfContainedMachO, createSeatbeltAcpExecution, SANDBOX_EXEC } =
+  host.seatbelt;
+afterAll(() => host.restore());
+/** The real system files exist, and are worth checking, only on a Mac. */
+const realSystemFiles = process.platform === "darwin";
+
 const roots: string[] = [];
 afterEach(() => {
   for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
@@ -50,45 +52,6 @@ function temp(prefix: string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   roots.push(root);
   return root;
-}
-
-function padded(text: string) {
-  const bytes = Buffer.from(text + "\0");
-  return Buffer.concat([bytes, Buffer.alloc((8 - (bytes.length % 8)) % 8)]);
-}
-
-/** A syntactically valid, never-executed 64-bit Mach-O header. */
-function machO({
-  cpu = ARM64,
-  filetype = 2,
-  dylinker = "/usr/lib/dyld", // "" omits the loader command
-  dylibs = ["/usr/lib/libSystem.B.dylib"],
-} = {}) {
-  const commands: Buffer[] = [];
-  if (dylinker) {
-    const name = padded(dylinker);
-    const head = Buffer.alloc(12);
-    head.writeUInt32LE(0xe, 0);
-    head.writeUInt32LE(12 + name.length, 4);
-    head.writeUInt32LE(12, 8);
-    commands.push(head, name);
-  }
-  for (const dylib of dylibs) {
-    const name = padded(dylib);
-    const head = Buffer.alloc(24);
-    head.writeUInt32LE(0xc, 0);
-    head.writeUInt32LE(24 + name.length, 4);
-    head.writeUInt32LE(24, 8);
-    commands.push(head, name);
-  }
-  const body = Buffer.concat(commands);
-  const header = Buffer.alloc(32);
-  header.writeUInt32LE(0xfeedfacf, 0);
-  header.writeUInt32LE(cpu, 4);
-  header.writeUInt32LE(filetype, 12);
-  header.writeUInt32LE((dylinker ? 1 : 0) + dylibs.length, 16);
-  header.writeUInt32LE(body.length, 20);
-  return Buffer.concat([header, body]);
 }
 
 class FakeChild extends EventEmitter implements SandboxChild {
@@ -214,8 +177,15 @@ test("only canonical self-contained Mach-O programs for this CPU are launchable"
     chmodSync(path, mode);
     return path;
   };
-  // The real system binary used by the self-check is read as bytes, never run.
+  // The self-check binary is read as bytes, never run. The stand-in is arm64 only;
+  // the real macOS one is universal, so the x64 refusal proves which file was read.
   expect(() => assertSelfContainedMachO("/bin/cat", "arm64")).not.toThrow();
+  expect(() => assertSelfContainedMachO("/bin/cat", "x64")).toThrow("does not match this CPU");
+  if (realSystemFiles)
+    host.real(() => {
+      expect(() => assertSelfContainedMachO("/bin/cat", "arm64")).not.toThrow();
+      expect(() => assertSelfContainedMachO("/bin/cat", "x64")).not.toThrow();
+    });
   expect(() => assertSelfContainedMachO(write("ok", machO()), "arm64")).not.toThrow();
   const rejected: Array<[string, string]> = [
     [write("script", "#!/usr/bin/env node\n"), "Scripts and interpreters"],
@@ -259,8 +229,11 @@ test("the environment decides availability without running anything", () => {
       sandboxExecutable: join(root, "missing"),
     }).state(),
   ).toBe("sandbox-unavailable");
-  const darwin = createSeatbeltAcpExecution({ platform: "darwin" });
-  expect(darwin.state()).toBe(process.platform === "darwin" ? "unverified" : "sandbox-unavailable");
+  // The default launcher path is trusted when it is a root-owned system file...
+  expect(createSeatbeltAcpExecution({ platform: "darwin" }).state()).toBe("unverified");
+  // ...which, without the stand-in, only a real Mac has.
+  const darwin = host.real(() => createSeatbeltAcpExecution({ platform: "darwin" }));
+  expect(darwin.state()).toBe(realSystemFiles ? "unverified" : "sandbox-unavailable");
 });
 
 function agentFixture() {
@@ -273,7 +246,7 @@ function agentFixture() {
   return { root, workspace, command };
 }
 
-test("open and probe both start only through the Seatbelt launcher after the self-check", async () => {
+async function openAndProbe() {
   const f = agentFixture();
   const p = execution((child) => {
     enforcingSelfCheck(child);
@@ -315,6 +288,12 @@ test("open and probe both start only through the Seatbelt launcher after the sel
   expect(p.signals).toContainEqual([agent.pid, "SIGTERM"]);
   await transport.close();
   expect(agent.stdin.destroyed && agent.stdout.destroyed).toBe(true);
+}
+
+test("open and probe both start only through the Seatbelt launcher after the self-check", async () => {
+  await openAndProbe();
+  // On a Mac the same flow also holds against the real /bin/cat and launcher files.
+  if (realSystemFiles) await host.real(openAndProbe);
 });
 
 test("a failed or unprovable self-check keeps every launch and probe closed", async () => {
