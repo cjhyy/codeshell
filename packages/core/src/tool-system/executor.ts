@@ -706,6 +706,8 @@ export class ToolExecutor {
       };
     }
 
+    // Per call: only this call's own prompt can set it, never a cached grant.
+    let approvalBinding: unknown;
     if (decision === "ask") {
       if (clientHosted) {
         const failure = clientHosted.isAuthorized()
@@ -767,6 +769,7 @@ export class ToolExecutor {
           isError: true,
         };
       }
+      approvalBinding = approval.binding;
     }
 
     // 2. Pre-tool hook
@@ -875,6 +878,7 @@ export class ToolExecutor {
           ? {
               ...this.toolCtx,
               toolCallId: call.id,
+              approvalBinding,
               shellTaskApproved: isolatedShell,
               previewToolPermission: (name, args) => {
                 if (this.toolCtx?.allowedToolNames && !this.toolCtx.allowedToolNames.has(name))

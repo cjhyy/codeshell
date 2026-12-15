@@ -123,6 +123,9 @@ async function mountChatView(options: {
   onDraftChange?: (next: React.SetStateAction<string>) => void;
   onAttachmentsChange?: (next: React.SetStateAction<ImageAttachment[]>) => void;
   onSend?: (text: string) => void;
+  messages?: unknown[];
+  sendBucket?: string;
+  onAskUserAnswer?: (...args: unknown[]) => void | Promise<void>;
 }) {
   ensureMiniDom();
   Object.defineProperty(window, "codeshell", {
@@ -146,7 +149,9 @@ async function mountChatView(options: {
     return (
       <ChatView
         variant="quickChat"
-        messages={[]}
+        messages={(options.messages ?? []) as never}
+        sendBucket={options.sendBucket}
+        onAskUserAnswer={options.onAskUserAnswer}
         engineSessionId="qchat-lifecycle"
         onSend={(text) => options.onSend?.(text)}
         onStop={() => undefined}
@@ -239,6 +244,49 @@ afterEach(async () => {
 });
 
 describe("ChatView ephemeral async lifecycle", () => {
+  test("an answered question says which session asked it and the bucket that shows it", async () => {
+    const answers: unknown[][] = [];
+    const view = await mountChatView({
+      codeshell: { sttAvailable: async () => ({ available: false }) },
+      sendBucket: "repo::session-b",
+      messages: [
+        {
+          kind: "ask_user",
+          id: "q-b",
+          requestId: "shared",
+          engineSessionId: "engine-b",
+          question: "Which branch?",
+          multiSelect: false,
+        },
+      ],
+      onAskUserAnswer: (...args) => {
+        answers.push(args);
+      },
+    });
+    const card = descendants(view).find(
+      (node) => node.getAttribute?.("data-request-id") === "shared",
+    );
+    const input = descendants(card).find((node) => node.tagName === "INPUT");
+    await act(async () => {
+      reactProps(input).onChange({ target: { value: "main" } });
+      await flushMicrotasks();
+    });
+    const send =
+      descendants(card).find(
+        (node) => node.tagName === "BUTTON" && reactProps(node).type === "submit",
+      ) ??
+      descendants(card)
+        .filter((node) => node.tagName === "BUTTON")
+        .at(-1);
+    await act(async () => {
+      reactProps(send).onClick?.({ preventDefault() {} });
+      await flushMicrotasks();
+    });
+    expect(answers).toEqual([
+      ["shared", "main", undefined, { engineSessionId: "engine-b", bucket: "repo::session-b" }],
+    ]);
+  });
+
   test("clears the file-drop overlay when a drag leaves from a child element", async () => {
     const mounted = await mountChatView({
       codeshell: { sttAvailable: async () => ({ available: false }) },

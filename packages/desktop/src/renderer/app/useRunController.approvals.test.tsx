@@ -5,6 +5,7 @@ import type { ApprovalRequestEnvelope } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { INITIAL_STATE } from "../types";
 import { useRunController } from "./useRunController";
+import { approvalKey } from "../approvals/approvalRecords";
 
 type Params = Parameters<typeof useRunController>[0];
 function envelope(sessionId: string, requestId = sessionId): ApprovalRequestEnvelope {
@@ -130,7 +131,8 @@ async function mount(initial: ApprovalRequestEnvelope[]) {
   const hook = await renderStrictHook(() => {
     const [queue, setQueue] = useState(initial);
     const [approval, setApproval] = useState<ApprovalRequestEnvelope | null>(initial[0] ?? null);
-    const buckets = useRef(new Map(initial.map((entry) => [entry.requestId, "bucket"])));
+    // Routes are keyed by request identity, as useHostSubscriptions records them.
+    const buckets = useRef(new Map(initial.map((entry) => [approvalKey(entry), "bucket"])));
     const controller = useRunController({
       ...base,
       approvals: {
@@ -275,7 +277,8 @@ describe("accepted approval decisions", () => {
     });
     expect(hook.result.current.queue).toEqual([second, newest]);
     expect(hook.result.current.approval).toBe(second);
-    expect(hook.result.current.buckets.current.has("shared-id")).toBe(true);
+    expect(hook.result.current.buckets.current.has(approvalKey(second))).toBe(true);
+    expect(hook.result.current.buckets.current.has(approvalKey(first))).toBe(false);
     await act(async () => {
       secondResponse.resolve({ result: {} });
       await b;

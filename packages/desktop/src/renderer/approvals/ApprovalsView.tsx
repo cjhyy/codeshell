@@ -20,6 +20,9 @@ import {
   approvalMatches,
 } from "./approvalRecords";
 import { readComputerUseApprovalPresentation } from "../../shared/computer-use-approval";
+import type { PendingQuestion } from "../app/questionCards";
+import { formatRemaining } from "../messages/countdown";
+import { PendingNoticeRow } from "./PendingNoticeRow";
 import type { ApproveChoice, ApprovePathScope } from "./approvalDecision";
 import { useApprovalLog } from "./useApprovalLog";
 import { importLegacyApprovalHistoryOnce } from "./legacyApprovalImport";
@@ -40,7 +43,11 @@ interface Props {
   ) => void | Promise<void>;
   /** Runs before the page's first read; by default the window's one import of its former history. */
   importLegacyHistory?: () => Promise<unknown>;
+  /** Live questions waiting for an answer; answered on their own cards, never here. */
+  questions?: readonly PendingQuestion[];
 }
+
+const NO_QUESTIONS: readonly PendingQuestion[] = [];
 
 const PAGE_SIZE = 50;
 const SELECT =
@@ -52,6 +59,7 @@ export function ApprovalsView({
   projects,
   onDecide,
   importLegacyHistory = importLegacyApprovalHistoryOnce,
+  questions = NO_QUESTIONS,
 }: Props) {
   const { t } = useT();
   const pendingHeadingId = useId();
@@ -105,14 +113,43 @@ export function ApprovalsView({
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const next = Math.min(
-      ...pending
-        .map(({ envelope }) => envelope.expiresAt)
-        .filter((at): at is number => at !== undefined && at > now),
+      ...[
+        ...pending.map(({ envelope }) => envelope.expiresAt),
+        ...questions.map((question) => question.expiresAt),
+      ].filter((at): at is number => at !== undefined && at > now),
     );
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, next - Date.now()) + 1);
     return () => clearTimeout(timer);
-  }, [pending, now]);
+  }, [pending, questions, now]);
+  const asked = useMemo(
+    () =>
+      questions
+        .filter((question) => question.expiresAt === undefined || question.expiresAt > now)
+        .map((question) => ({
+          question,
+          session: question.sessionId
+            ? approvalLogSession({ sessionId: question.sessionId }, sessionIndices, projects)
+            : undefined,
+        })),
+    [questions, now, sessionIndices, projects],
+  );
+  const filteredAsked = useMemo(
+    () =>
+      query
+        ? asked.filter(({ question, session }) =>
+            [
+              question.question,
+              question.header,
+              question.requestId,
+              question.sessionId,
+              ...approvalLogSessionText(session, t),
+            ].some((text) => text?.toLocaleLowerCase().includes(query)),
+          )
+        : asked,
+    [asked, query, t],
+  );
+  const waiting = asked.length + pending.length;
   const rows = useMemo(
     () =>
       log.records.map((record) => {
@@ -200,31 +237,47 @@ export function ApprovalsView({
               >
                 {t("auto.approvals.pending")}
                 <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs tabular-nums text-primary">
-                  {pending.length}
+                  {waiting}
                 </span>
               </h2>
               {query && (
                 <p className="text-xs text-muted-foreground" role="status">
                   {t("activityApprovals.matching", {
-                    count: filteredQueue.length,
-                    total: pending.length,
+                    count: filteredAsked.length + filteredQueue.length,
+                    total: waiting,
                   })}
                 </p>
               )}
             </div>
-            {visibleQueue.length === 0 ? (
+            {visibleQueue.length === 0 && filteredAsked.length === 0 ? (
               <div className="flex items-center gap-3 rounded-2xl border border-border/70 bg-card/70 p-5 text-sm text-muted-foreground">
-                {pending.length === 0 ? (
+                {waiting === 0 ? (
                   <CheckCircle2 size={20} className="shrink-0 text-status-ok" aria-hidden />
                 ) : (
                   <Search size={20} className="shrink-0" aria-hidden />
                 )}
-                {t(
-                  pending.length === 0 ? "auto.approvals.noPending" : "activityApprovals.noMatches",
-                )}
+                {t(waiting === 0 ? "auto.approvals.noPending" : "activityApprovals.noMatches")}
               </div>
             ) : (
               <ul className="min-w-0 space-y-3">
+                {filteredAsked.map(({ question, session }) => (
+                  <li key={question.key} className="min-w-0" data-pending-request="question">
+                    <PendingNoticeRow
+                      kind={t("activityApprovals.kindQuestion")}
+                      session={session}
+                      title={question.question}
+                      detail={question.header}
+                      note={t("activityApprovals.answerInSession")}
+                      status={
+                        question.expiresAt === undefined
+                          ? undefined
+                          : t("activityApprovals.expiresIn", {
+                              time: formatRemaining(question.expiresAt - now),
+                            })
+                      }
+                    />
+                  </li>
+                ))}
                 {visibleQueue.map(({ envelope: env, session }) => (
                   <li key={approvalKey(env)} className="min-w-0 space-y-1.5" data-pending-request>
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">

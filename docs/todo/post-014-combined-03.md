@@ -246,3 +246,41 @@ Core 复用 `utils/bounded-file.ts`，新增内部函数 `readHandleTextWithin`�
 - 实际发行与安装记录：哪些版本真正发出、用户装的是哪版、是否 pinned。源码标签不能证明这一点。
 - 每个新增工具的读写性与数据影响说明，供逐项审核。
 - 上面第 3 条（必然失败的审批）是否需要在宿主侧提前拦截，需产品决定。
+
+### 批准后到执行前换代：按次绑定审批声明（2026-12-15）
+
+提交：`b54354fb01d69bd3115b6174b6154833fe5cf339`（Core 透传）、`5160e4b6a9660f691d8a85fb2851e66372b2ce04`（执行处复核）、`cf2a8d0004758ecba7e8574d08b5d7b6b21f56f4`（接线与端到端测试）。
+
+**缺口**：上一条只在审批前后各查一次声明。批准后复查通过、请求发到 guest 之前，同名工具的 inputSchema 或 readOnly 变了，旧批准仍会用于新工具。下面的端到端测试在去掉任一环节时都能复现：被换代的工具照样执行。
+
+**链路与单次请求身份**：`approval/request` 和 `tool/execute` 之间没有共享 id（后者的 `id` 只是执行计数）。唯一可靠的单次关联在 Core `ToolExecutor` 里：同一次调用先拿审批结果、再构造这次调用的 ctx。绑定沿这条线逐跳传递，没有按 session 或工具名建表：
+
+1. Main `askWithCurrentPanelDeclaration`：批准且复查一致后，返回 `{ ...decision, binding: { kind: "panel-tool", panelId, tool } }`，`tool` 只取四个字段（name/description/inputSchema/readOnly）。
+2. Host `externalRuntimeApprovalOptions` 和 Core `rememberSessionApprovals` 原样透传（JSON 端口）。
+3. Core：`ApprovalResult` 增加可选字段 `binding`，`ToolContext` 增加 `approvalBinding`。executor 中这次调用自己的审批弹窗结果写入局部变量，只放进这次调用的 ctx，并且总是显式赋值，不会从会话 ctx 继承。命中会话缓存或无需询问的调用拿不到绑定。
+4. Host `delegateExternalMainTools`：有绑定时把 `approvalBinding` 加入 `tool/execute` 请求；没有绑定时请求形状不变。
+5. Main `createExternalMainToolDispatch` → `bindApprovedPanelTool`：只允许调用绑定里那一个 panel/tool，并改走 `createPanelHostBridge().invokeApproved`。如果工具不是 Panel、绑定格式不对、或桥接不支持 `invokeApproved`，直接拒绝（"cannot be checked by this host; it was not run"），不会降级成不复核执行。
+6. `AgentPanelHostRequest.approvedDeclaration` → 渲染层 `panelAppAgentToolInvocation`（App.tsx 只把面板派发处的对象字面量换成这个函数）→ `PanelAppAgentToolInvocation.approvedDeclaration`。
+7. Main `panelInvokeAgentTool`：查到当前声明后、发送 guest 请求前做深比较，不一致就抛出 "changed after it was approved; it was not run. Ask again."，guest 收不到请求。
+
+绑定只用来收窄，不授予任何权限。模型、面板、渲染层都无法凭它获得批准：渲染层能伪造的只有"更严格"的结果；把字段丢掉，效果等同于旧路径（见下面的限制）。
+
+**测试**（`external-runtime-panel-approval.test.ts` 新增 2 项，scope scenarios 新增 1 项）：
+
+- 子进程夹具 `__fixtures__/agent-bridge-panel-approval.mjs`，不含 mock.module，复用 native-bridge-services。真实组件：AgentBridge（owner 路由、`panelBridgeForSession`、`panelToolDeclarationForSession`、`panel:agent-response` 入口）、Core 外部 SessionToolHost、Host 审批选项与 delegate、Main 审批包装、`toolRequest` 校验、`createExternalMainToolDispatch` + 生产用的 `externalRuntimeToolContextForSession`、渲染层 `resolveAgentPanelHostRequest`、真实 `panelInvokeAgentTool`。替换的只有：端口（JSON 往返）、窗口 IPC、用户弹窗计数、guest。结果：
+  - 按版本 审批/执行 = 0.9.0 9/9、1.25.0 9/9、4.2.1 8/8、5.1.0 8/8、降级 0.9.0 9/9。
+  - 复查之后、执行之前换代：声明不变则执行；inputSchema 增加可选字段（入参仍合法）或 readOnly 翻转，都拒绝，guest 0 次。
+  - 同名工具两次并发调用：第 1 次批准后在派发处挂起，此时换代，第 2 次按新声明批准并执行；放行第 1 次后被拒绝，两次绑定没有串用。
+  - 无需询问的路径：无绑定，换代后照旧执行（与原行为一致）。
+  - 拒绝审批：不执行；已移除的工具：不弹窗、不执行。全部 owner 路由，结束时没有挂起的调用。
+- `bindApprovedPanelTool` 单测：非 Panel、绑定格式不对、无桥接、桥接不支持 `invokeApproved` 都拒绝；调用其他 panel 或工具不执行。
+- 真实 PanelAppBridge 场景：携带的声明与当前声明在 readOnly、inputSchema、description 任一项不同或格式不对时拒绝；相同或不携带时照旧送达。HEAD 上先跑为红，修复后转绿。
+- 变异（每次改完即还原）：去掉 Host 转发、去掉 `panelInvokeAgentTool` 的比对、把 Core dist 中的 `approvalBinding` 置空，端到端测试都变红，被换代的工具被执行。
+- 回归：Desktop 13 个文件 160 过（含 panel-app-protocol、agent-bridge.nochild、external-runtime-port/directory/approvals/tool-context/tool-profile/withdrawal、panel-host-*、AgentPanelHost）；Core executor/permission/session-tool-host 33 个文件 598 过；architecture-budgets 6 过；`lint:test-shards` 2,974 个文件。Core/Desktop typecheck 通过，测试文件另用私有 tsconfig 检查 0 错；改动文件 eslint 0 错，`git diff --check` 通过。prettier 只格式化了新夹具；executor.ts、panel-app-bridge-agent-tools.ts、App.tsx、agent-panels.ts 在 HEAD 就有格式差异，差异行数本次没有变化。Core dist 已重建。
+
+**限制**：
+
+- 依赖渲染层转发 `approvedDeclaration`。渲染层是受信的宿主代码，本来就能直接发起调用；如果旧渲染层不转发这个字段，就退回上一条的行为（Main 审批前后各查一次 + 桥接严格校验入参），不会扩大授权。
+- 用户选择"本会话/本项目总是允许"之后，后续调用命中缓存，没有绑定，行为与以前一样。
+- 只覆盖 Panel App（`panel-app:`）的 guest 执行。ACP 自身审批、rooms、automation 等其他入口没有改。
+- 没有在真实 Electron 窗口和真实 Host 进程里运行，未装机。

@@ -134,9 +134,12 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
     setSubmitFailed(false);
     void (async () => {
       try {
+        const origin = message.engineSessionId
+          ? { engineSessionId: message.engineSessionId }
+          : undefined;
         await (skip
-          ? onAnswer(message.requestId, t("msg.ask.skipped"), true)
-          : onAnswer(message.requestId, v));
+          ? onAnswer(message.requestId, t("msg.ask.skipped"), true, origin)
+          : onAnswer(message.requestId, v, undefined, origin));
       } catch {
         // Keep every draft/selection intact so a failed send is retryable.
         setSubmitFailed(true);

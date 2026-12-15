@@ -8,7 +8,7 @@ import type { ModelOption } from "../chat/ModelPill";
 import type { PermissionMode } from "../chat/PermissionPill";
 import { useT } from "../i18n/I18nProvider";
 import type { QuickChatSessionRef } from "../quickChatSession";
-import type { MessagesReducerState } from "../types";
+import type { AskUserAnswerHandler, MessagesReducerState } from "../types";
 import { quickChatLiveTurnActive } from "../app/appUtils";
 import { QuickChatPanel } from "./QuickChatPanel";
 
@@ -36,7 +36,7 @@ interface QuickChatPanelHostProps {
     opts?: { attachments?: InputAttachmentMeta[]; displayText?: string },
   ) => void;
   onStop: (bucket: string) => void;
-  onAskUserAnswer: (requestId: string, answer: string) => void | Promise<void>;
+  onAskUserAnswer: AskUserAnswerHandler;
   pendingApproval?: ApprovalRequestEnvelope | null;
   onApprovalDecide?: (
     decision: "approve" | "deny",
@@ -111,7 +111,9 @@ export function QuickChatPanelHost({
       onStop={() => onStop(session.bucket)}
       onRetry={() => onRetry(session)}
       onUseBlank={() => onUseBlank(session)}
-      onAskUserAnswer={onAskUserAnswer}
+      onAskUserAnswer={(requestId, answer, skip, origin) =>
+        onAskUserAnswer(requestId, answer, skip, { ...origin, bucket: session.bucket })
+      }
       pendingApproval={pendingApproval}
       onApprovalDecide={onApprovalDecide}
     />

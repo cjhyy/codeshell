@@ -89,6 +89,19 @@ export async function panelInvokeAgentTool(
   if (!declaration) {
     throw new Error(`Panel App tool '${input.toolName}' is not declared`);
   }
+  if (
+    input.approvedDeclaration !== undefined &&
+    !isDeepStrictEqual(input.approvedDeclaration, {
+      name: declaration.name,
+      description: declaration.description,
+      inputSchema: declaration.inputSchema,
+      readOnly: declaration.readOnly,
+    })
+  ) {
+    throw new Error(
+      `Panel App tool '${input.toolName}' changed after it was approved; it was not run. Ask again.`,
+    );
+  }
   const validationError = validateToolArgsStrict(
     input.toolName,
     input.arguments,

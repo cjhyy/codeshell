@@ -293,6 +293,58 @@ export function registerAgentToolScopeScenarios(fixture: AgentToolScopeFixture):
     }
   });
 
+  test("D15: an approved declaration is re-checked where the guest request is sent", async () => {
+    arrange();
+    try {
+      await load("1.25.0");
+      const current = VERSIONS["1.25.0"]!.find((entry) => entry.name === "save_candidate_context")!;
+      const approved = { ...current, description: "synthetic save_candidate_context" };
+      const before = guest!.sent.length;
+      const attempt = async (approvedDeclaration?: unknown) => {
+        try {
+          await panelAppElectronMock.ipcHandlers.get("panel-apps:invoke-agent-tool")!(
+            { sender: panelAppElectronMock.trustedSender },
+            {
+              appDescriptorId: DESCRIPTOR_ID,
+              bucket: BUCKET,
+              toolName: "save_candidate_context",
+              arguments: { note: "synthetic" },
+              ...(approvedDeclaration === undefined ? {} : { approvedDeclaration }),
+            },
+          );
+          return "delivered";
+        } catch (error) {
+          return (error as Error).message;
+        }
+      };
+      const outcomes = {
+        same: await attempt(structuredClone(approved)),
+        readOnly: await attempt({ ...approved, readOnly: !approved.readOnly }),
+        // Still accepts the arguments; only the declaration differs.
+        inputSchema: await attempt({
+          ...approved,
+          inputSchema: { ...approved.inputSchema, properties: { note: { type: "number" } } },
+        }),
+        description: await attempt({ ...approved, description: "other" }),
+        malformed: await attempt("save_candidate_context"),
+        absent: await attempt(),
+      };
+      const refused = "Panel App tool 'save_candidate_context' changed after it was approved";
+      expect(outcomes.same).toBe("delivered");
+      expect(outcomes.absent).toBe("delivered");
+      for (const key of ["readOnly", "inputSchema", "description", "malformed"] as const)
+        expect(outcomes[key]).toContain(refused);
+      expect(
+        guest!.sent
+          .slice(before)
+          .filter((message) => message.channel === "panel-app:agent-tool-request")
+          .map((message) => message.payload.arguments),
+      ).toEqual([{ note: "synthetic" }, { note: "synthetic" }]);
+    } finally {
+      cleanup();
+    }
+  });
+
   test("D15: arguments are re-validated against the currently loaded declaration", async () => {
     arrange();
     try {

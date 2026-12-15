@@ -1,4 +1,5 @@
 import type { BuiltinTool, ToolContext } from "@cjhyy/code-shell-core/extension";
+import { bindApprovedPanelTool } from "./external-runtime-panel-approval.js";
 
 type MainToolHandler = NonNullable<BuiltinTool["executeOnInteractiveHost"]>;
 type MainContext = Parameters<MainToolHandler>[1];
@@ -9,6 +10,8 @@ export interface ExternalMainToolRequest {
   name: string;
   args: Record<string, unknown>;
   modelSupportsVision: boolean;
+  /** This call's own ToolContext.approvalBinding; Main refuses one it cannot honour. */
+  approvalBinding?: unknown;
 }
 
 export type ExternalMainToolDispatch = (
@@ -32,7 +35,7 @@ export function createExternalMainToolDispatch(
     ),
   );
   return async (
-    { name, args, modelSupportsVision },
+    { name, args, modelSupportsVision, approvalBinding },
     { signal, streamCallback, beginUserDecisionWait, beforeUserDecision },
   ) => {
     const handler = handlers.get(name);
@@ -45,9 +48,15 @@ export function createExternalMainToolDispatch(
     }
     assertActive();
     const context = bindings();
+    // A binding only narrows what this call may run; it never grants anything.
+    const approved =
+      approvalBinding === undefined
+        ? {}
+        : { panels: bindApprovedPanelTool(name, approvalBinding, context.panels) };
     try {
       const result = await handler(args, {
         ...context,
+        ...approved,
         signal,
         modelSupportsVision,
         askUser:
@@ -112,6 +121,9 @@ export function delegateExternalMainTools(
             name: definition.name,
             args: input,
             modelSupportsVision: context?.modelSupportsVision === true,
+            ...(context?.approvalBinding === undefined
+              ? {}
+              : { approvalBinding: context.approvalBinding }),
           },
           {
             signal: context?.signal ?? (__signal instanceof AbortSignal ? __signal : undefined),

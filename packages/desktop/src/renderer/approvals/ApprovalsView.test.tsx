@@ -12,6 +12,7 @@ import type { TrackedProject } from "../projects";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { UI_LANGUAGE_STORAGE_KEY } from "../uiLanguage";
 import { OPEN_NOTIFICATION_SESSION_EVENT } from "../app/notificationSessionNavigation";
+import type { PendingQuestion } from "../app/questionCards";
 
 ensureMiniDom();
 const { ApprovalsView } = await import("./ApprovalsView");
@@ -169,6 +170,7 @@ async function render(
     decisions.push(args);
   },
   importLegacyHistory: () => Promise<unknown> = async () => {},
+  questions?: PendingQuestion[],
 ) {
   await act(async () => {
     root.render(
@@ -178,6 +180,7 @@ async function render(
         projects={[project]}
         onDecide={onDecide as never}
         importLegacyHistory={importLegacyHistory}
+        questions={questions}
       />,
     );
     await flushMicrotasks();
@@ -224,7 +227,7 @@ describe("ApprovalsView", () => {
   test("labels pending and history separately and shows both empty states without decisions", async () => {
     await render();
     expect(textOf(nodes(container).find((node) => node.tagName === "H1"))).toBe("审批记录");
-    expect(textOf(section(0))).toContain("没有待处理的工具调用");
+    expect(textOf(section(0))).toContain("没有等你处理的请求");
     expect(textOf(section(1))).toContain("暂无记录");
     for (const region of [section(0), section(1)]) {
       const heading = nodes(region).find((node) => node.tagName === "H2");
@@ -659,6 +662,114 @@ describe("ApprovalsView", () => {
     expect(textOf(items[0])).toContain("command-tool");
     expect(textOf(section(0))).not.toContain("Which branch?");
     expect(decisions).toEqual([]);
+  });
+
+  describe("questions waiting for an answer", () => {
+    function question(
+      requestId: string,
+      sessionId: string | undefined,
+      patch: Partial<PendingQuestion> = {},
+    ): PendingQuestion {
+      return {
+        key: JSON.stringify([sessionId ?? null, requestId]),
+        requestId,
+        sessionId,
+        bucket: `project-1::${sessionId ?? "unknown"}`,
+        question: `Which branch for ${requestId}?`,
+        ...patch,
+      };
+    }
+    function questionItems() {
+      return pendingItems().filter((node) => props(node)["data-pending-request"] === "question");
+    }
+    const show = (queue: ApprovalRequestEnvelope[], questions: PendingQuestion[]) =>
+      render(queue, undefined, undefined, questions);
+
+    test.each(["zh", "en"] as const)(
+      "in %s a question names its kind, session, summary and expiry, and only points to its card",
+      async (locale) => {
+        language = locale;
+        await show(
+          [envelope("tool")],
+          [question("q", "engine-1", { header: "Release", expiresAt: Date.now() + 90_000 })],
+        );
+        expect(pendingItems()).toHaveLength(2);
+        const [item] = questionItems();
+        const text = textOf(item);
+        expect(text).toContain(locale === "zh" ? "等你回答" : "Question");
+        expect(text).toContain("Fix the build");
+        expect(text).toContain("Release");
+        expect(text).toContain("Which branch for q?");
+        expect(text).toContain(locale === "zh" ? "后过期" : "Expires in");
+        expect(text).toContain(locale === "zh" ? "原提问卡上回答" : "on its card");
+        expect(textOf(section(0))).toContain(locale === "zh" ? "等你处理" : "Waiting for you");
+        const heading = nodes(section(0)).find((node) => node.tagName === "H2");
+        expect(textOf(heading)).toContain("2");
+        for (const label of locale === "zh"
+          ? ["仅本次批准", "拒绝", "始终批准"]
+          : ["Approve once", "Deny", "Always approve"])
+          expect(button(item, label)).toBeUndefined();
+        expect(decisions).toEqual([]);
+      },
+    );
+
+    test("a question's session opens through the window's session navigation", async () => {
+      const opened: unknown[] = [];
+      const listener = (event: Event) => opened.push((event as CustomEvent).detail);
+      window.addEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+      try {
+        await show([], [question("q", "engine-1")]);
+        await click(button(questionItems()[0], "打开会话"));
+      } finally {
+        window.removeEventListener(OPEN_NOTIFICATION_SESSION_EVENT, listener);
+      }
+      expect(opened).toEqual([{ sessionId: "engine-1" }]);
+      expect(decisions).toEqual([]);
+    });
+
+    test("only questions alone are still not the empty state, and none is a decision", async () => {
+      await show([], [question("q", "engine-1")]);
+      expect(textOf(section(0))).not.toContain("没有等你处理的请求");
+      expect(questionItems()).toHaveLength(1);
+      expect(
+        nodes(section(0)).some((node) => node.tagName === "BUTTON" && textOf(node) === "拒绝"),
+      ).toBe(false);
+    });
+
+    test("the same id in two sessions is two questions, each under its own session", async () => {
+      await show([], [question("same", "engine-1"), question("same", "engine-archived")]);
+      const items = questionItems();
+      expect(items).toHaveLength(2);
+      expect(textOf(items[0])).toContain("Fix the build");
+      expect(textOf(items[1])).toContain("Old work");
+    });
+
+    test("a question that expires while shown leaves the page, and the count with it", async () => {
+      await show(
+        [envelope("tool")],
+        [question("soon", "engine-1", { expiresAt: Date.now() + 40 })],
+      );
+      expect(questionItems()).toHaveLength(1);
+      await wait(80);
+      expect(questionItems()).toHaveLength(0);
+      const heading = nodes(section(0)).find((node) => node.tagName === "H2");
+      expect(textOf(heading)).toContain("1");
+      expect(textOf(heading)).not.toContain("2");
+    });
+
+    test("search narrows questions by what is asked and by session", async () => {
+      await show([envelope("tool")], [question("a", "engine-1"), question("b", "engine-archived")]);
+      const search = nodes(container).find((node) => node.tagName === "INPUT");
+      await act(async () => {
+        props(search).onChange({ target: { value: "Old work" } });
+        await flushMicrotasks();
+      });
+      await wait();
+      expect(questionItems().map((node) => textOf(node))).toEqual([
+        expect.stringContaining("Which branch for b?"),
+      ]);
+      expect(pendingItems()).toHaveLength(1);
+    });
   });
 
   test("decision buttons are reached from the keyboard in queue order", async () => {

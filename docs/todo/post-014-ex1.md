@@ -37,9 +37,9 @@ Task Inbox 的 `status: "waiting"` 没有说明在等什么，也不带请求 id
 1. 待处理的审批卡不显示属于哪个项目、哪个会话，也没有跳转，跨会话时分不清。（第 1 阶段修）
 2. 待处理分区不认 `expiresAt`：过期后到移出队列之前，仍显示批准按钮。（第 1 阶段：显示为已过期，不再提交）
 3. 卡片不显示请求类型（工具审批还是电脑操控）。（第 1 阶段修）
-4. 渲染层入队时按 `requestId` 去重，`useHostSubscriptions.ts` 约第 1024 行：`q.some(queued => queued.requestId === env.requestId)`；resolved 时也按 `requestId` 移除，约第 1157 行。两个会话的请求 id 相同时，后来的会被吞掉，结算一个会把两个都删掉。视图层已经按 `approvalKey` 区分，但入队就丢了。（第 2 阶段：该文件不在本批范围）
-5. 提问、接管和面板授权都不在 `ApprovalsView` 能拿到的数据里。（第 2 阶段）
-6. 活动导航和 Dock 角标只计 `approvalQueue.length`，不含提问。（第 2 阶段）
+4. 渲染层入队时按 `requestId` 去重，`useHostSubscriptions.ts` 约第 1024 行：`q.some(queued => queued.requestId === env.requestId)`；resolved 时也按 `requestId` 移除，约第 1157 行。两个会话的请求 id 相同时，后来的会被吞掉，结算一个会把两个都删掉。视图层已经按 `approvalKey` 区分，但入队就丢了。（已修，见下文“第 2 阶段第一批”）
+5. 提问、接管和面板授权都不在 `ApprovalsView` 能拿到的数据里。（提问已接入，见“第 2 阶段第二批”；接管和面板授权留给下一批）
+6. 活动导航和 Dock 角标只计 `approvalQueue.length`，不含提问。（已修，见“第 2 阶段第二批”）
 
 ## 布局示意
 
@@ -67,8 +67,70 @@ Task Inbox 的 `status: "waiting"` 没有说明在等什么，也不带请求 id
 
 **第 2 阶段**：统一接线，需要改 App、`useHostSubscriptions` 和 Main，下一轮做。
 
-- 入队和移除改按 `(sessionId, requestId)`，修缺口 4，补 hook 测试：同 id 不同会话两条都在，结算一个只删一个。
-- `useHostSubscriptions` 向上暴露只读的待答提问列表（`pending` 投影：会话、问题摘要、截止时间）。`ApprovalsView` 新增 `questions` prop，只显示和跳转到原卡片回答，不在这里提交。缺口 6 的角标改为把审批和提问合计。需在含 #825 的主线上接线，并验证运行中答题后下一张卡仍在。
+- ~~入队和移除改按 `(sessionId, requestId)`，修缺口 4~~：已完成，见下一节。
+- ~~`useHostSubscriptions` 向上暴露只读的待答提问列表，`ApprovalsView` 显示提问，角标合计~~：已完成，见“第 2 阶段第二批”。运行中答题后下一张卡仍在，要在含 #825 的主线上验证。
 - 接管：Host 提供跨会话列出进行中接管的读接口（带 sessionId、receipt id、状态），页面只跳转。
 - 面板授权：Main 把对话框改为结构化请求，带唯一 id 和回执，才进统一入口。在此之前保留系统对话框，不做未接线的 UI。
 - 验收：四类各用离线夹具覆盖真实到达、被别处处理后消失、过期、跨会话同 id；问答和接管在审批历史里不计为“批准”。
+
+## 第 2 阶段第一批：同 id 不同会话（缺口 4）
+
+渲染层的审批状态全部改为以请求身份 `approvalKey`（会话 + 请求 id）作键，涉及以下几处：
+
+- 入队和重复判断。
+- 结算、截止计时器、断连重读快照、Core 退出清理。
+- 待答提问的投影和已结算记录。
+- 外部运行时请求的待处理与已结算集合。
+- 路由表 `approvalBucketsRef`，以及 `useRunController`、`usePanelBuckets` 里对它的读写。
+
+结算只按结构化字段匹配，不看任何文字：
+
+- **结算带会话 id**：只结算该会话的请求。如果只有一个当时没带会话 id 的旧请求，就结算那一条。
+- **结算不带会话 id**（旧发送方）：只有唯一匹配时才结算。有多个匹配时一个都不动，记一条日志，然后重读 Host 的待处理列表，列表里已经没有的那条才被结算。匹配为零时，按 id 留下记录，用来挡住随后到达的旧快照（沿用旧行为）。
+- **提问卡**：按会话找。不带会话的旧卡片只在唯一候选时使用对应的结算结果。
+
+新增测试共 13 条：`useHostSubscriptions.test.tsx` 的 “two sessions reusing one request id” 一组 12 条（正序、反序各算 1 条），加上新文件 `usePanelBuckets.approvals.test.tsx` 1 条。
+
+- 覆盖：A/B 两个会话同 id 都保留；同会话重复送达只留一条；正序和反序到达；一方到期；断连重读快照；快照在途时实时请求和结算交错；旧的不带会话结算（唯一匹配和歧义）；外部运行时请求的结算先到时只挡住该会话后到的请求；Core 退出时保留外部运行时的同 id 请求；同 id 的提问只结算该会话的卡片；关闭快速对话只清它自己的同 id 请求。
+- 除“旧结算唯一匹配”那条在旧代码上本来就是绿的，其余新测试都先在旧代码上确认失败。
+- `useRunController.approvals.test.tsx` 的夹具改为按身份预置路由，并断言同 id 的两条路由各自独立。
+
+### `App.tsx` 接线（第二批已做，`8e2bae80d`）
+
+1. `App.tsx` 约第 878 行，侧栏的“正在询问”状态点，`approvalBucketsRef.current.get(env.requestId)` 改为 `get(approvalKey(env))`。在改之前，这里查不到路由，会退回按 `sessionId` 解析会话；带会话的请求不受影响，快速对话里的请求可能把状态点标到正在运行的会话或当前会话上。
+2. `App.tsx` 约第 1800 行，`handleAskUserAnswer(requestId, …)` 用 `findAskUserOrigin(transcripts, requestId)` 找卡片：两个会话出现同 id 提问时，答案会发给先找到的那个会话。需要提问卡把自己的会话（或所在会话）一并传上来，要同时改 `ChatView` 和提问卡的回调签名。
+
+## 第 2 阶段第二批
+
+### 一、提问按原会话作答（`8e2bae80d`）
+
+- 侧栏状态点按 `approvalKey(env)` 查路由（上节第 1 条）。
+- 提问卡的回调多传一个来源 `{ engineSessionId, bucket }`。卡片给出自己的会话；`ChatView` 和快速对话补上所在的 bucket。后台标签、切换后的会话和快速对话都走这条路。
+- `App` 用 `findOwnedAskUserOrigin` 只在来源会话里找卡片，不再跨会话取第一个匹配。
+  - 找不到，或者不带会话的旧卡片有多个候选：不发送，提示“无法确定这个问题属于哪个会话”，也不退回当前会话。
+  - 卡片已答：不重复提交。卡片已过期：提示已超时。
+  - 同一张卡在途时重复提交：只发一次。
+- 手动批准、拒绝和运行栅栏都按请求身份（会话 + id）取路由，在第一批已改，本批复核没有只按 `requestId` 匹配的地方。
+- 测试：`AppQuickChat.test.tsx` 新增 4 条，走真实 App 状态，覆盖两个会话同 id 各自回答、切换会话、同一运行的下一张卡保留、歧义拒绝、跨 bucket 拒绝、侧栏标记。`ChatView.ephemeral-lifecycle.test.tsx` 新增 1 条，用真实提问卡确认来源被传上来。都先在旧代码上确认失败。
+- 第一批让 `useHostSubscriptions.ts` 超过了 1500 行上限（1573 行），本批把提问卡的对账逻辑拆到 `app/questionCards.ts`，没有放宽上限。
+
+### 二、待处理页接入待答提问与角标
+
+- 数据来源：`useHostSubscriptions` 已有的实时待答提问状态（Host 快照与实时事件），不读历史卡片。只列出还在等、没过期、卡片上没答过的提问，到期由已有的截止计时器移除，不用等事件。
+- `ApprovalsView` 新增 `questions`。提问用新的只读行 `approvals/PendingNoticeRow.tsx` 显示：类型“等你回答”、会话（沿用“打开会话”跳转）、问题摘要、剩余时间，以及“到提问的会话里，在原提问卡上回答”。没有批准、拒绝按钮，不会调用 `onDecide`，也不进审批记录。
+- 分区标题改为“等你处理”，计数是提问加审批；只有两者都为空才显示空状态。搜索同时匹配问题、标题和会话。
+- 活动导航的“审批记录”页签和 Dock 角标都用 `waitingForYouCount`：可处理的审批与有效提问，按请求身份去重后合计。
+- 测试：`useHostSubscriptions.test.tsx` 5 条（冷读、快照在途、两会话同 id 与别处已答、到期、卡上已答）；`ApprovalsView.test.tsx` 7 条（中英文、跳转、仅有提问、同 id 两会话、显示中到期、搜索）；新文件 `activity/ActivityNavigation.test.tsx` 3 条；`AppQuickChat.test.tsx` 1 条（角标去重合计，答完一条只减一）。都先在旧代码上确认失败。
+- 已知限制：已过期但 Host 尚未移出队列的审批仍计入角标，与改动前一致。
+
+### 下一批
+
+- 接管：Host 提供跨会话列出进行中接管的读接口（sessionId、receipt id、状态），用 `PendingNoticeRow` 显示，只跳转。
+- 面板授权：Main 改为结构化请求（唯一 id、回执）之后，同样接入 `PendingNoticeRow`。
+- `ActivityNavigation` 的 `counts` 的无障碍文字目前是“{count} 项等你处理”，只适用于审批页；以后别的页签用计数时要按页签给文字。
+
+### 需在含 #825 的候选上联合验证
+
+- 同 id 的两个会话里，运行中回答 Goal 提问（`withinRun`）后，另一会话的卡片和下一张卡都还在。
+- 从磁盘恢复的提问卡（不带会话的旧卡片）在 #825 的处理下，仍按唯一候选规则结算。
+- 上面第 2 条 `App.tsx` 改动之后，要在 #825 合入的状态下回归“运行中答题后下一张卡不消失”。

@@ -30,7 +30,38 @@ export function describePanelFailure(result: AgentPanelHostResult): string {
  * A failed discovery must surface as `failed`, never as an empty list —
  * "(no panels available)" would read to the model as a definitive answer.
  */
-export function createPanelHostBridge(call: PanelHostCall): PanelHostBridge {
+/** Invoke a Panel tool only if the loaded panel still declares `approved` exactly. */
+export type ApprovedPanelInvoke = (
+  panelId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  approved: AgentPanelToolDescriptorWire,
+) => ReturnType<NonNullable<PanelHostBridge["invoke"]>>;
+
+export function createPanelHostBridge(
+  call: PanelHostCall,
+): PanelHostBridge & { invokeApproved: ApprovedPanelInvoke } {
+  const invoke = async (
+    panelId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    approved?: AgentPanelToolDescriptorWire,
+  ) => {
+    const result = await call("invoke", {
+      panelId,
+      toolName,
+      arguments: args,
+      ...(approved ? { approvedDeclaration: approved } : {}),
+    });
+    return result.ok === true && "result" in result
+      ? { ok: true as const, panelId, toolName, result: result.result }
+      : {
+          ok: false as const,
+          panelId,
+          toolName,
+          detail: describePanelFailure(result),
+        };
+  };
   return {
     list: async () => {
       const result = await call("list");
@@ -50,17 +81,9 @@ export function createPanelHostBridge(call: PanelHostCall): PanelHostBridge {
         ? { items: result.tools as never[] }
         : { items: [], failed: describePanelFailure(result) };
     },
-    invoke: async (panelId: string, toolName: string, args: Record<string, unknown>) => {
-      const result = await call("invoke", { panelId, toolName, arguments: args });
-      return result.ok === true && "result" in result
-        ? { ok: true as const, panelId, toolName, result: result.result }
-        : {
-            ok: false as const,
-            panelId,
-            toolName,
-            detail: describePanelFailure(result),
-          };
-    },
+    invoke: (panelId: string, toolName: string, args: Record<string, unknown>) =>
+      invoke(panelId, toolName, args),
+    invokeApproved: invoke,
   };
 }
 

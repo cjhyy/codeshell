@@ -67,6 +67,34 @@ export function resolveBucket(
  * Returns undefined bucket/engineSessionId when the prompt isn't found (caller
  * falls back to the active-bucket derivation for legacy prompts).
  */
+/**
+ * The card a person answered, by owner. Two sessions may reuse one request
+ * id, so a card is looked up in the bucket that shows it, and by the session
+ * that asked when it was stamped. A caller that names neither (older
+ * surfaces) gets a card only when exactly one exists: with several the
+ * result is "ambiguous" and nothing may be sent on a guess.
+ */
+export function findOwnedAskUserOrigin(
+  transcripts: Parameters<typeof findAskUserOrigin>[0],
+  requestId: string,
+  owner: { bucket?: string; engineSessionId?: string } = {},
+): ReturnType<typeof findAskUserOrigin> | "ambiguous" {
+  const matches = Object.keys(transcripts)
+    .filter((bucket) => owner.bucket === undefined || bucket === owner.bucket)
+    .flatMap((bucket) => {
+      const origin = findAskUserOrigin({ [bucket]: transcripts[bucket]! }, requestId);
+      return origin ? [origin] : [];
+    })
+    .filter(
+      (origin) =>
+        !owner.engineSessionId ||
+        !origin.engineSessionId ||
+        origin.engineSessionId === owner.engineSessionId,
+    );
+  if (matches.length > 1) return "ambiguous";
+  return matches[0];
+}
+
 export function findAskUserOrigin(
   transcripts: Record<
     string,

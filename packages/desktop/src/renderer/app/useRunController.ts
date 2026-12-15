@@ -195,7 +195,8 @@ export function useRunController({
   const approvalSubmissionsRef = useRef(
     new Map<string, { signature: string; promise: Promise<void> }>(),
   );
-  const acknowledgedApprovalIdsRef = useRef(new Set<string>());
+  // Request identities (`approvalKey`), like the keys of approvalBucketsRef.
+  const acknowledgedApprovalKeysRef = useRef(new Set<string>());
   const retiredApprovalKeysRef = useRef(new Set<string>());
   const retiredQuestionKeysRef = useRef(new Set<string>());
   // Project the legacy focused approval from the committed queue. Queue
@@ -211,10 +212,10 @@ export function useRunController({
       }
       return liveQueue[0] ?? null;
     });
-    for (const requestId of acknowledgedApprovalIdsRef.current) {
-      if (!approvalQueue.some((entry) => entry.requestId === requestId)) {
-        approvalBucketsRef.current.delete(requestId);
-        acknowledgedApprovalIdsRef.current.delete(requestId);
+    for (const key of acknowledgedApprovalKeysRef.current) {
+      if (!approvalQueue.some((entry) => approvalKey(entry) === key)) {
+        approvalBucketsRef.current.delete(key);
+        acknowledgedApprovalKeysRef.current.delete(key);
       }
     }
   }, [approvalQueue, setApproval, approvalBucketsRef]);
@@ -319,7 +320,7 @@ export function useRunController({
     const belongs = (entry: ApprovalRequestEnvelope) =>
       engineId && entry.sessionId
         ? entry.sessionId === engineId
-        : approvalBucketsRef.current.get(entry.requestId) === bucket;
+        : approvalBucketsRef.current.get(approvalKey(entry)) === bucket;
     for (const entry of approvalQueue)
       if (belongs(entry)) retiredApprovalKeysRef.current.add(approvalKey(entry));
     for (const message of transcriptsRef.current[bucket]?.messages ?? [])
@@ -1861,7 +1862,7 @@ export function useRunController({
   ): Promise<void> => {
     const bucket =
       (env.sessionId ? engineToBucketRef.current.get(env.sessionId) : undefined) ??
-      approvalBucketsRef.current.get(env.requestId);
+      approvalBucketsRef.current.get(approvalKey(env));
     const generation = bucket ? recoveryGenerationsRef.current.get(bucket) : undefined;
     const key = approvalKey(env);
     const isCurrent = () =>
@@ -1898,7 +1899,7 @@ export function useRunController({
       if (response?.error) throw new Error(response.error.message);
       // The Host logs the accepted decision; the approvals page reads it from there.
       timePhase("approval.decide", () => {
-        acknowledgedApprovalIdsRef.current.add(env.requestId);
+        acknowledgedApprovalKeysRef.current.add(key);
         setApprovalQueue((current) => current.filter((entry) => approvalKey(entry) !== key));
       });
       // Mirroring is best-effort after acceptance; a disconnected mobile peer
@@ -1949,7 +1950,7 @@ export function useRunController({
     approvalQueue.find(
       (env) =>
         !retiredApprovalKeysRef.current.has(approvalKey(env)) &&
-        approvalBucketsRef.current.get(env.requestId) === bucket,
+        approvalBucketsRef.current.get(approvalKey(env)) === bucket,
     ) ?? null;
   // Settings reads can finish out of order across Sessions. A different
   // Session's earlier queue entry must not hide this conversation's approval.

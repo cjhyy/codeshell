@@ -175,8 +175,8 @@ export const automation = {
       approvals: {
         title: "审批记录",
         subtitle: "处理需要你确认的工具调用，并回看保存在本机的批准与拒绝记录。",
-        pending: "待批准",
-        noPending: "没有待处理的工具调用",
+        pending: "等你处理",
+        noPending: "没有等你处理的请求",
         history: "历史",
         noHistory: "暂无记录",
         approved: "已批准",
@@ -499,8 +499,8 @@ export const automation = {
         title: "Approvals",
         subtitle:
           "Review tool calls that need your confirmation and approval or denial records saved on this device.",
-        pending: "Pending approval",
-        noPending: "No pending tool calls",
+        pending: "Waiting for you",
+        noPending: "Nothing is waiting for you",
         history: "History",
         noHistory: "No records",
         approved: "Approved",

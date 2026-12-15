@@ -87,6 +87,7 @@ export const messagesNs = {
         answerPlaceholder: "输入你的回答…",
         sendAnswer: "发送回答",
         questionUnavailable: "未收到问题内容，暂时无法回答。",
+        ownerUnknown: "无法确定这个问题属于哪个会话，回答没有发送。请到提问的会话里作答。",
         submit: "提交",
         answer: "回答",
         timedOut: "未回答,已自动继续",
@@ -312,6 +313,8 @@ export const messagesNs = {
         answerPlaceholder: "Type your answer…",
         sendAnswer: "Send answer",
         questionUnavailable: "The question text is missing, so it cannot be answered yet.",
+        ownerUnknown:
+          "Could not tell which session asked this question, so the answer was not sent. Answer it in the session that asked.",
         submit: "Submit",
         answer: "Answer",
         timedOut: "No answer — continued automatically",

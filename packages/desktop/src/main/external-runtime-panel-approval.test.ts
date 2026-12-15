@@ -15,6 +15,7 @@
  * synthetic (see job-hunt-hq-manifest-history.ts).
  */
 import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +29,11 @@ import { resolveAgentPanelHostRequest } from "../renderer/panels/AgentPanelHost"
 import { replacePanelApps } from "../renderer/panels/PanelRegistry";
 import type { AgentPanelHostRequest } from "../shared/agent-panels";
 import { externalRuntimeApprovalOptions } from "./external-runtime-native-approvals";
-import { askWithCurrentPanelDeclaration } from "./external-runtime-panel-approval";
+import {
+  askWithCurrentPanelDeclaration,
+  bindApprovedPanelTool,
+} from "./external-runtime-panel-approval";
+import { createBunTestEnvironment } from "../../../../scripts/bun-test-completion.mjs";
 import { createPanelHostBridge, readPanelToolDeclaration } from "./panel-host-bridge";
 import {
   PanelHostWindowRoutes,
@@ -455,4 +460,93 @@ test("other actions, unreviewed panels and old-shape arguments trigger no extra 
   await h.invoke("save_candidate_context", { note: "synthetic" });
   expect(h.seen.approvals).toEqual(["save_candidate_context"]);
   expect(v1.required).toEqual(["note"]);
+});
+
+test("real AgentBridge: an approval runs only the declaration it was given", () => {
+  const directory = mkdtempSync(join(tmpdir(), "d15-bridge-"));
+  try {
+    const child = spawnSync(
+      process.execPath,
+      [join(import.meta.dir, "__fixtures__/agent-bridge-panel-approval.mjs")],
+      { env: createBunTestEnvironment(process.env, directory), encoding: "utf8", timeout: 30000 },
+    );
+    if (child.status !== 0) throw new Error(`fixture failed: ${child.stderr}\n${child.stdout}`);
+    const out = JSON.parse(child.stdout.trim().split("\n").at(-1)!);
+    const tool = "save_candidate_context";
+    expect(out).toEqual({
+      versions: {
+        "0.9.0": [9, 9],
+        "1.25.0": [9, 9],
+        "4.2.1": [8, 8],
+        "5.1.0": [8, 8],
+        "0.9.0 (downgrade)": [9, 9],
+      },
+      // The declaration is swapped after Main's post-approval re-check passed
+      // and before the renderer hands the call to the Panel bridge.
+      changedBeforeRun: {
+        unchanged: { outcome: "ran", approvals: [`approved:${tool}`], ran: [`next:${tool}`] },
+        inputSchema: {
+          outcome: "refused: changed after approval",
+          approvals: [`approved:${tool}`],
+          ran: [],
+        },
+        readOnly: {
+          outcome: "refused: changed after approval",
+          approvals: [`approved:${tool}`],
+          ran: [],
+        },
+      },
+      concurrent: {
+        first: "refused: changed after approval",
+        second: "ran",
+        approvals: [`A:${tool}`, `B:${tool}`],
+        ran: [`B:${tool}`],
+      },
+      noPrompt: { outcome: "ran", approvals: [], ran: [`next:${tool}`] },
+      refusedEarly: {
+        denied: "denied",
+        removed: "not declared, not asked",
+        approvals: [`5.1.0:${tool}`],
+        ran: [],
+      },
+      allOwnerRouted: true,
+      pendingAfter: 0,
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 40000);
+
+test("a binding the host cannot honour refuses instead of running unchecked", async () => {
+  const tool = { name: "t", description: "d", inputSchema: { type: "object" }, readOnly: true };
+  const binding = { kind: "panel-tool", panelId: "panel-app:x", tool };
+  const calls: unknown[] = [];
+  const panels = {
+    list: async () => ({ items: [] }),
+    open: async (panelId: string) => ({ ok: true as const, panelId }),
+    invoke: async () => ({ ok: true as const, panelId: "", toolName: "", result: "plain" }),
+    invokeApproved: async (...args: unknown[]) => {
+      calls.push(args);
+      return { ok: true as const, panelId: "panel-app:x", toolName: "t", result: "checked" };
+    },
+  };
+  const refused = /cannot be checked by this host; it was not run/;
+  expect(() => bindApprovedPanelTool("Read", binding, panels)).toThrow(refused);
+  expect(() => bindApprovedPanelTool("Panel", { ...binding, tool: "t" }, panels)).toThrow(refused);
+  expect(() => bindApprovedPanelTool("Panel", binding, undefined)).toThrow(refused);
+  const { invokeApproved: _drop, ...plain } = panels;
+  expect(() => bindApprovedPanelTool("Panel", binding, plain)).toThrow(refused);
+
+  const bound = bindApprovedPanelTool("Panel", binding, panels);
+  expect(await bound.invoke!("panel-app:x", "t", { a: 1 })).toMatchObject({ result: "checked" });
+  expect(calls).toEqual([["panel-app:x", "t", { a: 1 }, tool]]);
+  for (const [panelId, toolName] of [
+    ["panel-app:y", "t"],
+    ["panel-app:x", "u"],
+  ])
+    expect(await bound.invoke!(panelId, toolName, {})).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("is not the one that was approved"),
+    });
+  expect(calls).toHaveLength(1);
 });

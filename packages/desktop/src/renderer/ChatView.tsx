@@ -1756,6 +1756,16 @@ export function ChatView({
     if (m.asynchronous) openAsyncAsks.unshift(m);
     else if (!openAsk) openAsk = m;
   }
+  // A card names the session that asked; this view adds the bucket it shows,
+  // so an answer never goes to another session that reused the request id.
+  const answerQuestion = useCallback<AskUserAnswerHandler>(
+    (requestId, answer, skip, origin) =>
+      onAskUserAnswer?.(requestId, answer, skip, {
+        ...origin,
+        ...(sendBucket ? { bucket: sendBucket } : {}),
+      }),
+    [onAskUserAnswer, sendBucket],
+  );
   const keepWaitingOnQuestion = useCallback(async (question: AskUserMessage) => {
     if (!question.engineSessionId) throw new Error("question has no session route");
     const response = (await window.codeshell.keepWaitingForQuestion(
@@ -2204,7 +2214,7 @@ export function ChatView({
                   key={question.requestId}
                   embedded
                   message={question}
-                  onAnswer={onAskUserAnswer ?? (() => undefined)}
+                  onAnswer={answerQuestion}
                   onKeepWaiting={
                     question.engineSessionId && question.source !== "external-runtime"
                       ? (onKeepWaitingQuestion ?? keepWaitingOnQuestion)

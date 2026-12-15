@@ -705,6 +705,13 @@ export type ApprovalResult =
       scope?: ApprovalScope;
       pathScope?: ApprovalPathScope;
       /** Used by AskUserQuestion to carry the user's free-text answer. */ answer?: string;
+      /**
+       * Approver-defined description of what this one prompt approved. The
+       * executor passes it only to the same call's tool context, so the host
+       * that runs the tool can refuse when it no longer matches. It never
+       * grants anything and is not remembered with a session or project rule.
+       */
+      binding?: unknown;
     }
   | {
       approved: false;

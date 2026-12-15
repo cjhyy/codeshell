@@ -1,4 +1,5 @@
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../../shared/agent-panels";
+import type { PanelAppAgentToolInvocation } from "../../shared/panel-apps";
 import type { PanelAvailabilityContext } from "./PanelRegistry";
 import { getEnabledPanelEntries, getPanelEntry, panelEntryTitle } from "./PanelRegistry";
 
@@ -25,6 +26,26 @@ export function agentPanelHostErrorResponse(
       panelId: request.panelId,
       detail: error instanceof Error ? error.message : String(error),
     },
+  };
+}
+
+/**
+ * The Main invocation for one Panel App tool request. Main's own authority
+ * fields are forwarded untouched; Main re-checks them before the guest runs.
+ */
+export function panelAppAgentToolInvocation(
+  request: AgentPanelHostRequest,
+  panelId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+): PanelAppAgentToolInvocation {
+  return {
+    appDescriptorId: panelId,
+    bucket: request.bucket,
+    toolName,
+    arguments: args,
+    ...(request.nativePlugin ? { nativePlugin: request.nativePlugin } : {}),
+    ...(request.approvedDeclaration ? { approvedDeclaration: request.approvedDeclaration } : {}),
   };
 }
 

@@ -334,6 +334,11 @@ export interface ToolContext {
   };
   /** Executor-stamped physical tool invocation, distinct from user-intent identity. */
   toolCallId?: string;
+  /**
+   * Executor-stamped `binding` from the approval this call itself prompted for;
+   * undefined when no prompt was answered for this call. Never inherited.
+   */
+  approvalBinding?: unknown;
   /** Forecast only; actual dispatch must still pass executor hooks/approval/live guards. */
   previewToolPermission?(
     toolName: string,

@@ -562,10 +562,21 @@ function applyStreamEventToTurn(
  * Answer one pending question. With `skip`, decline it without an answer;
  * `answer` is then only the local record label (e.g. 已跳过).
  */
+/**
+ * Whose question a card answers. Another session may reuse the request id, so
+ * a card says which session asked (`engineSessionId`, when it was stamped)
+ * and the surface rendering it adds the bucket it shows.
+ */
+export interface AskUserAnswerOrigin {
+  bucket?: string;
+  engineSessionId?: string;
+}
+
 export type AskUserAnswerHandler = (
   requestId: string,
   answer: string,
   skip?: boolean,
+  origin?: AskUserAnswerOrigin,
 ) => void | Promise<void>;
 
 export type ApprovalState = ApprovalRequestEnvelope | null;

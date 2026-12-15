@@ -9,10 +9,13 @@ export function ActivityNavigation({
   page,
   onNavigate,
   taskInboxEnabled,
+  counts,
 }: {
   page: ActivityPage;
   onNavigate: (page: ActivityPage) => void;
   taskInboxEnabled: boolean;
+  /** How many items wait on a page, e.g. requests waiting for a person on "approvals". */
+  counts?: Partial<Record<ActivityPage, number>>;
 }) {
   const { t } = useT();
   const shown = ACTIVITY_PAGES.filter((entry) => entry.page !== "task_inbox" || taskInboxEnabled);
@@ -36,6 +39,14 @@ export function ActivityNavigation({
         >
           <Icon size={14} aria-hidden />
           {t(label)}
+          {!!counts?.[target] && (
+            <span
+              className="rounded-full bg-primary/10 px-1.5 text-[11px] tabular-nums text-primary"
+              aria-label={t("activityApprovals.waitingCount", { count: counts[target] })}
+            >
+              {counts[target]}
+            </span>
+          )}
         </Button>
       ))}
     </nav>

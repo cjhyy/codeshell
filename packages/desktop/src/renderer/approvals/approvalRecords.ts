@@ -2,7 +2,18 @@ import type { ApprovalRequestEnvelope } from "../../preload/types";
 
 /** Request IDs can be reused by separate worker sessions. */
 export function approvalKey(envelope: ApprovalRequestEnvelope): string {
-  return JSON.stringify([envelope.sessionId ?? null, envelope.requestId]);
+  return approvalIdentity(envelope.sessionId, envelope.requestId);
+}
+
+/** The same identity from its parts, e.g. a resolution's optional session and its request id. */
+export function approvalIdentity(sessionId: string | undefined, requestId: string): string {
+  return JSON.stringify([sessionId ?? null, requestId]);
+}
+
+/** The parts of an identity made by `approvalIdentity`. */
+export function approvalIdentityParts(key: string): { sessionId?: string; requestId: string } {
+  const [sessionId, requestId] = JSON.parse(key) as [string | null, string];
+  return sessionId === null ? { requestId } : { sessionId, requestId };
 }
 
 /**
@@ -21,6 +32,20 @@ export function actionableApprovals(
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * How many requests wait for a person: each approval this page can act on and
+ * each live question, once per identity. The navigation and the Dock badge
+ * show this one number.
+ */
+export function waitingForYouCount(
+  queue: readonly ApprovalRequestEnvelope[],
+  questions: readonly { key: string }[],
+): number {
+  const keys = new Set(actionableApprovals(queue).map(approvalKey));
+  for (const question of questions) keys.add(question.key);
+  return keys.size;
 }
 
 /** Past the deadline its runtime supplied: a decision would no longer be heard. */
