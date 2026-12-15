@@ -33,10 +33,23 @@ export function contentTypeFor(extname: string): string {
   return CONTENT_TYPES[extname.toLowerCase()] ?? "application/octet-stream";
 }
 
+/**
+ * Strip RFC 9110 optional whitespace (SP / HTAB) with index scans. A regex
+ * alternation anchored at the end backtracks quadratically on a long run of
+ * spaces, and this header arrives before any authentication.
+ */
+function trimOptionalWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && (value[start] === " " || value[start] === "\t")) start++;
+  while (end > start && (value[end - 1] === " " || value[end - 1] === "\t")) end--;
+  return value.slice(start, end);
+}
+
 /** RFC 9110 entity-tag lists allow commas inside opaque tags and empty list items. */
 function matchesIfNoneMatch(value: string | undefined, etag: string): boolean {
   if (typeof value !== "string") return false;
-  const header = value.replace(/^[ \t]+|[ \t]+$/g, "");
+  const header = trimOptionalWhitespace(value);
   if (header === "*") return true;
   const tag = /(?:W\/)?("[\x21\x23-\x7e\x80-\xff]*")/y;
   const opaque = etag.slice(2);

@@ -94,7 +94,7 @@ try {
   await completed;
   const beforeConditionalReads = reads.length;
   for (const method of ["GET", "HEAD"]) {
-    for (const condition of [etag, etag.slice(2), '"other,tag", ' + etag, ', ' + etag + ',,', '*']) {
+    for (const condition of [etag, etag.slice(2), '"other,tag", ' + etag, ', ' + etag + ',,', '*', ' \t' + etag + '\t ']) {
       const response = await fixtureFetch(origin + "/assets/app.js", { method, headers: { "if-none-match": condition } });
       await completed;
       assert.equal(response.status, 304, method + " " + condition);
@@ -107,7 +107,7 @@ try {
       assert.equal(opened.at(-1).fd, -1, "304 must close the validated file");
     }
   }
-  for (const condition of ['"different"', '"other,' + etag.slice(3, -1) + '"', 'w/' + etag.slice(2), etag + ' junk', etag + ',broken', etag + ',"unfinished', '*,' + etag, '"has space",' + etag]) {
+  for (const condition of ['x' + ' '.repeat(8000) + 'x', '"different"', '"other,' + etag.slice(3, -1) + '"', 'w/' + etag.slice(2), etag + ' junk', etag + ',broken', etag + ',"unfinished', '*,' + etag, '"has space",' + etag]) {
     const response = await fixtureFetch(origin + "/assets/app.js", { headers: { "if-none-match": condition } });
     assert.equal(response.status, 200, "unmatched or invalid condition: " + condition);
     assert.equal(await response.text(), "original bytes");

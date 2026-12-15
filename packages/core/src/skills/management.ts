@@ -69,7 +69,9 @@ export function validateSkillMarkdown(content: unknown): string {
   if (Buffer.byteLength(content) > MAX_SKILL_MARKDOWN_BYTES)
     throw new Error("SKILL.md 不得超过 2 MiB。");
   if (/^---\s*(?:\r?\n|$)/.test(content)) {
-    const match = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(content);
+    // `[ \t]*` rather than `\s*` after the opening marker: `\s` also matches
+    // the newline that follows, which backtracks quadratically.
+    const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(content);
     if (!match) throw new Error("Frontmatter 缺少结束的 ---。");
     let parsed = parseDocument(match[1]!);
     if (parsed.errors.length) parsed = parseDocument(quoteProblematicValues(match[1]!));

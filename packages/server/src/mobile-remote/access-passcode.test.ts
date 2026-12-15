@@ -330,6 +330,29 @@ describe("AccessPasscode", () => {
     expect(res.ended).toBe(true);
   });
 
+  test("gate: a scheme-relative request path cannot send the browser to another host", () => {
+    for (const path of ["//evil.example/x", "/\\evil.example/x", "\\\\evil.example"]) {
+      const ap = new AccessPasscode({ filePath: freshFile() });
+      ap.set("correct");
+      const granted = fakeReqRes({ url: `${path}?passcode=correct` });
+      granted.req.headers.accept = "text/html";
+      expect(ap.gate(granted.req, granted.res)).toBe(false);
+      const location = String(granted.res.headers.Location);
+      expect(location.startsWith("/")).toBe(true);
+      expect(location.startsWith("//")).toBe(false);
+      expect(location.startsWith("/\\")).toBe(false);
+
+      const challenged = fakeReqRes({ url: `${path}?pairing=tok` });
+      challenged.req.headers.accept = "text/html";
+      expect(ap.gate(challenged.req, challenged.res)).toBe(false);
+      const action = /<form[^>]*action="([^"]*)"/.exec(challenged.res.body)?.[1];
+      expect(action?.startsWith("/")).toBe(true);
+      expect(action?.startsWith("//")).toBe(false);
+      expect(action?.startsWith("/\\")).toBe(false);
+      expect(challenged.res.body).not.toContain('replace("//');
+    }
+  });
+
   test("gate: a correct passcode in the x-access-passcode header allows", () => {
     const ap = new AccessPasscode({ filePath: freshFile() });
     ap.set("correct");

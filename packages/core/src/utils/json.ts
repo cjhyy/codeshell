@@ -8,7 +8,9 @@
 /** Extract JSON from text that might have markdown fences or surrounding text. */
 export function extractJSON(text: string): string {
   // Try fenced code blocks — use GREEDY match to handle nested backticks
-  const fenced = text.match(/```(?:json)?\s*\n([\s\S]*)\n\s*```/);
+  // `[ \t\r]*` rather than `\s*` beside the newlines: the overlap made this
+  // cubic on a reply of bare newlines. The result is trimmed either way.
+  const fenced = text.match(/```(?:json)?[ \t\r]*\n([\s\S]*)\n[ \t\r]*```/);
   if (fenced) return fenced[1].trim();
 
   // Try to find the outermost { ... } pair with balanced braces
