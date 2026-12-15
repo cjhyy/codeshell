@@ -15,12 +15,14 @@ breaking.
 ### Added
 
 - Open an edited file from a conversation to see the patch recorded for that turn. Task review shows the actual worktree, branch and commit range when CodeShell can verify them. Older snapshots without this information are marked as unknown.
-- Review pending approvals by project and session, open the originating conversation and see when a request has expired.
+- Find approvals, unanswered questions, browser handoffs and Panel confirmations together. Open the original conversation to answer a question or take over the browser. Expired requests no longer count towards the badge.
+- Background Panel confirmations wait in the window that owns the request. Open the confirmation there to review it in the native dialog.
 - On a compatible phone, inspect queued messages, check delivery after a disconnect, revisit images and jump to a source line from a file link. Supported work sessions also let you continue or replace a Goal and choose a model and reasoning effort for one message.
 - On servers with cloud chat enabled, the web client streams replies and accepts supported images and text files. One-shot task results show the recorded steps and downloadable attachments.
 
 ### Fixed
 
+- Desktop distinguishes commands it could not send from commands whose result is unknown after a disconnect. It never resends either automatically.
 - Replies and tool calls after a Goal answer stay below that answer. Late output after Stop stays with the original turn, even if you send another message right away.
 - Desktop waits for confirmation before showing a run as stopped. If a web stop request fails, the reply can continue and you can try again.
 - A stale Goal edit can no longer overwrite a newer change from another device. If delivery is uncertain, check the receipt before resending.
