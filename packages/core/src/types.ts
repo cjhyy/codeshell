@@ -880,6 +880,11 @@ type StreamEventPayload =
       clientMessageId?: string;
       sessionId?: string;
       injected?: boolean;
+      /**
+       * The user's answer to a Goal question, taken into the run that asked it.
+       * It is shown, but it continues that run instead of starting a turn.
+       */
+      withinRun?: boolean;
       authority?: "user" | "agent" | "system" | "policy";
     } & UserMessageDisplayPayload)
   // Emitted once, fire-and-forget, after the FIRST turn of a session

@@ -81,6 +81,8 @@ export function appendUserMessage(
   clientMessageId?: string,
   attachments?: PetChatAttachment[],
   sourceEventId?: string,
+  /** An injected message that still answers the Goal's open question. */
+  answersGoal?: boolean,
 ): MessagesReducerState {
   const existing = clientMessageId
     ? state.messages.find(
@@ -90,7 +92,7 @@ export function appendUserMessage(
   // New replies and accepted pending sends answer the ask; a delayed echo of
   // an older accepted message must not answer a question asked afterwards.
   if (
-    !(injected ?? existing?.injected) &&
+    (!(injected ?? existing?.injected) || answersGoal) &&
     !pending &&
     (state.activeGoal?.waitingForUser || state.activeGoal?.openQuestion) &&
     (!existing || (existing.pending === true && pending === false))

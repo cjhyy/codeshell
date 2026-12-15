@@ -59,16 +59,21 @@ export function applySessionUserMessage(
     event.authority === "system" ||
     event.authority === "policy";
   if (hidden && !event.clientMessageId) return state;
+  // A Goal answer joins the run that asked: shown, and it answers the open
+  // question, but the run's later output stays in the same turn.
+  const withinRun = !hidden && event.withinRun === true;
   return appendUserMessage(
     state,
     hidden ? "" : event.text,
     now(),
     undefined,
-    hidden || undefined,
+    hidden || withinRun || undefined,
     undefined,
     undefined,
     event.clientMessageId,
     hidden ? undefined : outputUserAttachments(state, event),
+    undefined,
+    withinRun || undefined,
   );
 }
 

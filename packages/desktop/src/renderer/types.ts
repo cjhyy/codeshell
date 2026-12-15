@@ -333,6 +333,9 @@ export function applyStreamEvent(
     messages,
     streamRuns,
     activeAgents,
+    // The Goal belongs to the session, not to the turn slice: a marker folded
+    // into an earlier turn still moves it (its rounds and its open question).
+    ...(next.activeGoal !== scoped.activeGoal ? { activeGoal: next.activeGoal } : {}),
     agentMessageIndex: Object.fromEntries(
       messages.flatMap((message, index) => (message.kind === "agent" ? [[message.id, index]] : [])),
     ),
