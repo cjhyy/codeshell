@@ -929,8 +929,15 @@ describe("external Goal questions", () => {
     expect(text).toContain("Only one wait_for_user call is accepted per turn");
     expect(text).toContain("L0, a reversible engineering or quality decision");
     expect(text).toContain("state the default you are taking, proceed with it");
-    expect(text).toContain('you must ask with level "consent"');
-    expect(text).toContain("is not consent");
+    // The objective and the user's own words authorize the steps it asks for:
+    // no second confirmation layer on top of the session's permission settings.
+    expect(text).toContain(
+      "the objective and what the user said in this conversation are the authorization",
+    );
+    expect(text).toContain("do not add a confirmation of your own");
+    expect(text).toContain("never ask about it again");
+    expect(text).not.toContain('you must ask with level "consent"');
+    expect(text).not.toContain("is not consent");
     // The old blanket rule stopped every outward action, including L1 ones.
     expect(text).not.toContain("publishing or other outward actions), do not take that step");
     expect(text).toContain("mcp__codeshell_tools__wait_for_background");

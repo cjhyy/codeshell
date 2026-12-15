@@ -463,6 +463,6 @@
     "status": "exposed",
     "requires": "goal-controller",
     "reason": "Host-owned persisted Goal controller with goalId/revision checks. Available only with Host tools in execution mode; native Engine acknowledgement handlers remain excluded.",
-    "contractFingerprint": "9252ef4e787a9a908f2a2725f38dc9aee1482c6393dfb40908b6b4acc6b8277a"
+    "contractFingerprint": "824b01506405429b8f5c14454bcabd74a4f78afa4702fd834319d2fde040572b"
   }
 ]

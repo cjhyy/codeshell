@@ -106,7 +106,7 @@ export const GOAL_WAIT_FOR_USER_PROPERTIES = {
     type: "string",
     enum: ["preference", "consent"],
     description:
-      '"preference": a choice with a sensible default. "consent": an irreversible, outward-facing, production, credential or spending action that needs the user\'s explicit agreement; it must be a single question, is shown as agree / disagree, and options and defaults are ignored.',
+      '"preference": a choice with a sensible default. "consent": an irreversible step (spending money, deleting data that cannot be restored, an action outside the objective) that neither the objective nor the user has authorized, never an action the user already allowed; it must be a single question, is shown as agree / disagree, and options and defaults are ignored.',
   },
 } as const;
 
