@@ -11,7 +11,7 @@
 
 | 原项 | 0.12 已有入口 | 剩余交付与验收 |
 | --- | --- | --- |
-| 8b、11 输出与协议 | 工作台已用 journal cursor 补输出、epoch 与 stateVersion 补待审批。Hub 有独立的回放缓存。[Desktop 输出](../../packages/desktop/src/main/desktop-host/output-methods.ts) · [Hub 回放](../../packages/server/src/hub/run-replay.ts) | 两种续传分别测试。对齐 Hub 的 cursor 和快照回退，补通用 AgentServer、TUI 的版本协商与 v1 兼容；沿用工作台现有协议。 |
+| 8b、11 输出与协议 | 工作台已用 journal cursor 补输出、epoch 与 stateVersion 补待审批。Hub 记录流游标和各会话的输出覆盖状态，保留缺口和发布顺序，不保存事件副本。[Desktop 输出](../../packages/desktop/src/main/desktop-host/output-methods.ts) · [Hub 输出覆盖](../../packages/server/src/hub/stream-coverage.ts) | 两种续传分别测试。对齐 Hub 的 cursor 和快照回退，补通用 AgentServer、TUI 的版本协商与 v1 兼容；沿用工作台现有协议。 |
 | 9 凭据、MCP OAuth | 两个宿主共用 skills、MCP 探测与 Session 文件服务。[共享服务](../../packages/host/src/services) | 核对凭据与 OAuth 的存储、加密与刷新归属，分别验证 Desktop 和 serve 的账号隔离。 |
 | 10 单一调度者 | HO-7 已合入定时任务 worker 和共享调度。Node 与 Bun 选出同一执行者，接管后原任务只执行一次。[共享调度 #549](https://github.com/cjhyy/codeshell/pull/549) | 从平台待建清单移除。正式候选沿用 HO-7 的双宿主验收。 |
 | 12、13、S2-B 权限与执行 | Core 工具、浏览器和受约束的原生进程各有权限入口。[工具执行器](../../packages/core/src/tool-system/executor.ts) · [浏览器策略](../../packages/desktop/src/main/browser-driver/policy.ts) | 逐入口对齐授权、拒绝和取消。report-only 把静态预检、单次实际观察和结果未知分开记录，再验收 enforce。 |

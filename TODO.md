@@ -1,12 +1,12 @@
 # CodeShell 待办
 
-核对日期 2026-12-15，基于本树本地集成候选（分支 `codex/integration/post014-combined02-2q52qril`，含[组合 03](docs/todo/post-014-combined-03.md)及其续作 `ec980f4d3`/`ee981f439`、MO-1/WE-1 的 `737174d85`、首页与图片模型检查 `d6c6fa406`；未发布，根包仍为 0.13.0-rc.1）。这里只列还没做完的具体行动，分四类：要开发或核查的、待决定的、发版与真机验收、建议后置。已完成和已覆盖的移出原因、旧编号去向见[清理对照](docs/todo/post-014-todo-triage.md)；源码核查历史和计数见[分批台账](docs/todo/post-014-batch-audit.md)、[第二次组合](docs/todo/post-014-combined-02.md)和[组合 03](docs/todo/post-014-combined-03.md)；原始范围见[0.12 路线图](docs/todo/roadmap-0.12.0-20261203.md)。“未核”只表示还没查，不等于要开发。
+2026-12-15 核对。0.14.0-rc.1 候选已整合 #825 的运行中答题和 #827 的手机队列。下文区分代码、决策、发行验收和暂缓项。旧编号与原始证据见[清理对照](docs/todo/post-014-todo-triage.md)、[分批台账](docs/todo/post-014-batch-audit.md)、[第二次组合](docs/todo/post-014-combined-02.md)、[组合 03](docs/todo/post-014-combined-03.md)和[原始路线图](docs/todo/roadmap-0.12.0-20261203.md)。历史统计中的“未核”表示当时尚未核查。
 
 ## 一、开发与核查（M 及以下）
 
-- **PF-5**　B09b、B09c 已随组合 03 合入（`9ecfc1cb8`）。已合入的读写：B09b 第 103 行 6 个读取入口读到上限加 1 字节即停（`898895cd1`、`b8d8a44ed`，随 `ec980f4d3`）；插件 MCP 配置 `loadPluginMcp` 有界读取、Mimi 宠物 JSON 有界读取且不碰非自建暂存文件、Chat 投递队列与通知进度共用有界读取和安全暂存发布（`ee981f439`，合入 `41c0d50a9`，定向 68 过）。余项在独立支线：Desktop 其他存储、Host/Server 的写者与严格/宽松读取差异；D15 面板声明需外部面板仓配套。保留旧装授权与回滚要求
+- **PF-5**　核对跨包严格与宽松读取的差异、旧版面板升级与回滚。Desktop 设置、项目、快照、终端，Host 房间及 Server 面板、后台服务等路径已纳入候选。临时文件在发布前核对身份，核对与改名之间仍有竞态窗口。[D15 的单次批准](docs/todo/post-014-combined-03.md)已接入实际调用，持久授权和新增工具审核另验。
 - **IN-11**　稳定 CI，[B13 核查](docs/todo/post-014-b13-ci.md)。已修：测试隔离（`8178a2639`、`98333ea00`，Git 工作树四文件两次各 42 过，第 89 组默认入口两次各 76 过）；account-github-link 偶发（回归 `00edc9363`，修复 `108783541`，本地 30/30；读取早于回调的反向交错，回归 `edc11ba49`、修复 `9f6028ac4`）。模拟 DOM 混跑污染（OpenAI SDK 误判浏览器环境）：`withoutMiniDom` 按作用域恢复安装前全局描述符，替代 `f318ae763` 的裸删 window（`028d12096`，原 12 文件同序反序各 359 过）。已过时：手机 workflow 已有下载重试和 App typecheck，lint 基线已按文件和规则计数（#522）。待 runner 连续绿：Hub 部署冒烟 lock_conflict、optimization-lab six-case、chat 两账号同消息 ID、core-rest Hook provenance（#522/#619，本地回归 77 过），desktop UI (web) Owned revoked（需真实 Chromium）。待验：重试脚本匹配不到 `HTTP/1.1 503` 状态行，先对照 runner 日志；SIGKILL 未确证
-- **PF-11**　名义 18 处是注释数：6 条纯历史解释，10 条测试内写法（其中 3 条因产品实际运行 Node 而保留），真正的进程隔离只剩 2 处，都依赖 Linux：core-rest 的 plugins/session 各自单独进程，rest-server 的 Hub Panel 分批。需在 runner 上逐处并回，各 8 次对比后再撤；无可合并的重复入口。真实 worker 和 node:test 套件留在 Node，HOME 防护不变
+- **PF-11**　保留 Linux 下的进程隔离。按当前 2,983 个测试文件模拟撤并，Core 插件并回后少一个进程，Session 单独并回不减少进程。撤除前仍需在 Linux 各做 8 次对比。Server 面板直接并回会让同一进程运行 41 个文件，超出 10 个文件的上限，保留分批。详见 [B13](docs/todo/post-014-b13-ci.md)。
 - **HO-11**　阶段出口检查
   - **J1 / O20**　Mimi 工作会话恢复：查清历史接管原因与写入权变更后持续无法恢复的触发条件（J2–J7 已修）。12-15 已与 B09c 联查：在合入组合 03 后的树上，复用现有 owner、run-stream 与输出日志用例 10 个文件 221 过，覆盖旧运行被接管后的迟到失败不标坏、同 ID 目录重建后旧写手被拒、新运行冷重开后继续写读，以及真实损坏仍被拦截。未发现可复现缺陷，未改代码。仍为「部」：历史接管者与长时间阻塞原因缺脱敏时序证据，不猜根因；绕过写锁的连续并发篡改未证明事务隔离（[B09c](docs/todo/post-014-b09c-plugin-replay.md)）。[核查记录](docs/todo/post-014-batch-audit.md)
   - HO-4–7 漂移复核（12-15，不重做）：Host 外部运行时端口与提交、输出收件人、主进程只读观察 Host 输出、共享调度、Dream、规则调度与目标派发 8 个定向文件 74 过，未见漂移；真机验收仍归 RL-7
@@ -14,9 +14,9 @@
 
 ## 二、L 分期（先出方案再拆）
 
-- **EX-1**　统一“需要你”入口：提问、审批、接管、面板授权合一。需 UI 设计
+- **EX-1**　[统一待处理入口](docs/todo/post-014-ex1.md)已有审批与提问。继续接入浏览器接管、面板授权，并验证角标到期、同号跨会话与运行中答题的恢复。
 - **HO-8**　主进程瘦身：设置写入、目录编辑、记忆、Room 常用操作、关闭房间已合入。余下技能与插件、Mimi 域，命令准入改由 Host 持授权快照，断线“未发送 / 核对中”两态，插件写入移进 Host。按域逐个 PR
-- **FE-10**　平台计划 S2-C 保持在线、S2-D 手机派任务（#631 已合入，余项未核）、S3-C 一任务一容器（1.0 草案保留）
+- **FE-10**　[在线与一次性任务](docs/todo/post-014-fe10.md)已修复服务停止后防休眠未释放的问题，支持本地回执、步骤回放与附件读取。用真实 Docker 和 Linux 验证取消与回收，手机四项归 RL-7。远端对象存储仍在 1.0 草案内。
 
 ## 三、待决定
 
@@ -27,7 +27,6 @@
 只在准确的最终候选上做，未过不关闭。源码已核但只差实机的项都挂在这里，不能凭源码宣称验收通过。Windows 保留冷启动、真实更新、打包原生插件和 Server 正式包验收。
 
 - **RL-1**　macOS 签名与公证（D22：Windows 不签名）。需证书
-- **RL-2**　定版本号，补 CHANGELOG 和发布说明（D23：降级口径不处理；不沿用旧号）。用 `scripts/release-panel-sources.ts` 填四个面板的源版本（D24，见 `docs/release-checklist-beta.md`）
 - **RL-5**　用最终候选重跑 release UI acceptance
   - **MO-1**　共享 Web 与手机的本地提示按语言重绘、Host 原话保留（`b950e5180`，随 `737174d85` 合入）。手机缺跑的两文件已补（native-terminal、paired-display-wiring 19 过，`apps/mobile/tests` 25 文件 161 过，见组合 03 续作），双语与 M1–M6 本地均有证据；按源码范围转候选验收，设备与账号见 RL-7、RL-8
   - **WE-1**　客户端按 `cloud.chat` 能力启用，流式、仅在服务端确认后停止、附件读取守护已实现（`b8b81a4ef`、`737174d85`）；换成不支持图片的模型后零发送并保留草稿和图片，切回正常发送（`d6c6fa406`，三文件 54 过、0 act 警告）。本地源码完成，真机与正式包验收另列于 RL-7
