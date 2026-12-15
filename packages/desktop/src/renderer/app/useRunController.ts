@@ -43,6 +43,7 @@ import {
   type SerialTaskQueue,
 } from "../queuedInput";
 import { goalReplyKey } from "../../shared/goal-questions";
+import { readRunDelivery, reconcileRunDelivery } from "./runDeliveryReconcile";
 import { goalQuestionOf } from "../goalClock";
 import { resolveStopBucket } from "../stopRouting";
 import { runAfterModelSwitch } from "../modelSwitchRun";
@@ -1000,13 +1001,24 @@ export function useRunController({
           playThemeSound("error");
         }
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;
         if (pendingLaunchesRef.current.get(bucket) === pendingLaunch) {
           pendingLaunchesRef.current.delete(bucket);
         }
         // Put the confirmed unsent head back before the queue can observe idle.
         if (routeRevoked || startupFailed) restoreUnsentInput();
+        const delivery = inputSubmitted && !externalRuntime && readRunDelivery(err, clientMessageId);
+        if (delivery) {
+          const scope = {
+            delivery, bucket, sessionId: engineSessionId, clientMessageId, previousRunIds,
+            current: () => !pendingLaunch.cancelled && ownsCurrentLaunch(),
+            streamedTerminal: hasStreamedTerminal, transcript: () => transcriptsRef.current[bucket],
+            setBusyForKey, runningBucketRef, dispatch, toast, t,
+          };
+          if ((await reconcileRunDelivery(scope)) && restoreUnsentGoalReply()) throw err;
+          return;
+        }
         // Server crashed / RPC rejected / non-abort error. Without this
         // the run promise silently rejects, busy never clears, and the
         // composer stays disabled until the user reloads. Cancellation

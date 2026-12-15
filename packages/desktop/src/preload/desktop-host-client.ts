@@ -18,6 +18,12 @@ import type { ExternalWorkbenchMethod } from "../shared/external-runtime-rpc";
 import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
 import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {
+  agentDeliveryMessage,
+  SESSION_INPUT_NOT_POSTED,
+  SESSION_INPUT_PORT_CHANGED,
+  sessionInputAwaitingConfirmation,
+} from "../shared/agent-delivery.js";
+import {
   DesktopHostErrors,
   isRpcResponse,
   type DesktopHostDelivery,
@@ -96,16 +102,14 @@ function agentDeliveryError(
   const code = typeof cause.code === "number" ? cause.code : DesktopHostErrors.reconnecting;
   // rpcError appends "(code)"; keep one copy of it.
   const detail = String(cause.message ?? "").replace(/ \(-?\d+\)$/, "");
-  const message =
-    delivery === "not_sent"
-      ? `${method} was not sent: ${detail}`
-      : `${method} delivery is unknown; check the session before trying again: ${detail}`;
+  // The window reads this text back: see shared/agent-delivery.
+  const message = agentDeliveryMessage(method, delivery, detail);
   return Object.assign(rpcError(code, message), { data: { delivery } });
 }
 
 class SessionInputNotSent extends Error {
   constructor(cause: unknown) {
-    super("Session input could not be posted to the Host", { cause });
+    super(SESSION_INPUT_NOT_POSTED, { cause });
   }
 }
 
@@ -623,7 +627,7 @@ export class DesktopHostClient {
         throw new Error(receipt.message);
       }
       if (digestChanged) throw conflict();
-      throw new Error(`Session input ${key.inputId} is awaiting confirmation. Check its receipt.`);
+      throw new Error(sessionInputAwaitingConfirmation(key.inputId));
     };
 
     // Even a full profile can look up an operation that already has a receipt.
@@ -640,7 +644,7 @@ export class DesktopHostClient {
     if (!ownsClaim) return settle(receipt);
     if (this.port !== port) {
       await retire();
-      throw rpcError(DesktopHostErrors.revoked, "Session connection changed before send");
+      throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
     }
 
     let result: Awaited<ReturnType<SessionV2Reader["submitInput"]>>;

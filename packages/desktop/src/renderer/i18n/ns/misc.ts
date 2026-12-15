@@ -111,6 +111,13 @@ export const misc = {
         openSession: "打开会话",
         sessionUnavailable: "对应会话已删除、已归档或暂时无法读取，请在通知详情中查看任务记录。",
       },
+      runDelivery: {
+        notSent: "连接中断，这条消息没有发出，会话没有收到。连接恢复后可以重新发送。",
+        checking: "连接中断，正在核对这条消息的结果…",
+        running: "连接曾中断。已确认会话收到了这条消息，这一轮仍在运行。",
+        finished: "连接曾中断。已确认会话收到了这条消息，这一轮已经结束，请以会话记录为准。",
+        unknown: "连接中断，无法确认这条消息是否已执行。请先查看会话，确认后再决定是否重新发送。",
+      },
       app: {
         requestRejected: "本轮请求被拒绝",
         stopUnconfirmed: "未能确认停止，本轮可能仍在运行。请检查会话状态后重试。",
@@ -265,6 +272,17 @@ export const misc = {
         openSession: "Open conversation",
         sessionUnavailable:
           "This conversation was deleted, archived, or could not be read. Task details remain in the notification.",
+      },
+      runDelivery: {
+        notSent:
+          "The connection dropped before this message was sent, so the session did not receive it. Send it again once the connection is back.",
+        checking: "The connection dropped. Checking what happened to this message…",
+        running:
+          "The connection dropped. The session did receive this message and the turn is still running.",
+        finished:
+          "The connection dropped. The session did receive this message and the turn has ended; rely on the session record.",
+        unknown:
+          "The connection dropped and it could not be confirmed whether this message ran. Check the session before sending it again.",
       },
       app: {
         requestRejected: "This request was rejected",
