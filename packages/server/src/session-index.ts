@@ -3,6 +3,11 @@ import { resolve } from "node:path";
 import { openStateStorage, type StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { assertSessionFileId } from "@cjhyy/code-shell-host/session-files";
 import { sessionHistoryNotifications } from "./session-history-notifications.js";
+import {
+  requestSessionHistoryRead,
+  type SessionHistoryReadCommand,
+  type SessionHistoryReadReply,
+} from "./session-history-read.js";
 import { listDiskSessions, listSessions, type DesktopSessionSummary } from "./sessions-service.js";
 import type { SessionHistoryRow, SessionIndexPage } from "./session-index-reads.js";
 
@@ -27,6 +32,15 @@ export interface SessionIndex {
   list(options: ListOptions): ReturnType<typeof listDiskSessions>;
   changed(id: string): Promise<void>;
   outputPublished(sessionId: string): void;
+  /**
+   * 历史索引的私有读取（四个 v3 读方法和附件定位），在业务存储线程里先续投
+   * 再查询。调用方是已核对登记、访问权限和根目录的 Host：`command.context`
+   * 只放它自己核实的事实，`command.params` 才是客户端参数。没有配置
+   * `historyDirectory`、存储不可用或已关闭时为 `unavailable`。
+   */
+  readHistory<Command extends SessionHistoryReadCommand>(
+    command: Command,
+  ): Promise<SessionHistoryReadReply<Command>>;
   reconcile(): Promise<void>;
   close(): Promise<void>;
 }
@@ -241,6 +255,10 @@ export function createSessionIndex(
     changed,
     outputPublished(sessionId) {
       if (!closed) notifications?.publish(sessionId);
+    },
+    async readHistory(command) {
+      if (closed || !options.historyDirectory) return { status: "unavailable" };
+      return requestSessionHistoryRead(storage, command);
     },
     reconcile: reconcileAll,
     async close() {

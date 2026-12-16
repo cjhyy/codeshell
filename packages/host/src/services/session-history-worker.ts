@@ -1,13 +1,25 @@
+import {
+  prepareSessionHistoryRead,
+  type SessionHistoryReadCommand,
+  type SessionHistoryReadReply,
+} from "./session-history-commands.js";
+import { HistoryCursorCodec } from "./session-history-cursor.js";
 import { SessionHistoryIndex } from "./session-history-index.js";
+import { SessionHistoryPages } from "./session-history-pages.js";
+
+export type { SessionHistoryReadCommand, SessionHistoryReadReply };
 
 /** 每个业务存储线程持有一个实例。 */
 export function createSessionHistoryWorker(directory: string, sessionsRoot: string) {
   let index: SessionHistoryIndex | undefined;
+  let pages: SessionHistoryPages | undefined;
   let closed = false;
+  // 游标密钥随实例长驻。索引连接失败后重开，已发出的游标仍然有效。
+  const cursors = new HistoryCursorCodec();
 
   function release() {
     const current = index;
-    index = undefined;
+    index = pages = undefined;
     try {
       current?.close();
     } catch {
@@ -31,6 +43,22 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
   return {
     project(sessionId: string) {
       return withIndex((current) => ({ status: current.project(sessionId).status }));
+    },
+    /**
+     * 四个私有读操作和附件定位，见 `session-history-commands.ts`。命令先整体
+     * 核对，通过后才打开历史库并投影。应答只有状态和普通数据。
+     */
+    read<Command extends SessionHistoryReadCommand>(
+      command: Command,
+    ): SessionHistoryReadReply<Command> {
+      type Reply = SessionHistoryReadReply<Command>;
+      if (closed) return { status: "unavailable" };
+      const prepared = prepareSessionHistoryRead(command);
+      if (typeof prepared !== "function") return prepared as Reply;
+      return withIndex((current) => {
+        pages ??= new SessionHistoryPages(current, cursors);
+        return prepared(pages, current, sessionsRoot);
+      }) as Reply;
     },
     close() {
       closed = true;
