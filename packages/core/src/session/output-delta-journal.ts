@@ -33,6 +33,12 @@ export const OUTPUT_DELTA_FLUSH_MS = 1000;
 function sameRun(a: Delta, b: Delta): boolean {
   if (a.type !== b.type || a.agentId !== b.agentId) return false;
   if (a.runId !== b.runId || a.clientMessageId !== b.clientMessageId) return false;
+  if (
+    a.itemSource?.channel !== b.itemSource?.channel ||
+    a.itemSource?.itemId !== b.itemSource?.itemId ||
+    a.itemSource?.blockIndex !== b.itemSource?.blockIndex
+  )
+    return false;
   if (a.type === "tool_use_args_delta")
     return a.toolCallId === (b as Extract<Delta, { type: "tool_use_args_delta" }>).toolCallId;
   return true;

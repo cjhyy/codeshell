@@ -1,7 +1,11 @@
 import {
+  mobilePrepareInputAttachments,
+  mobileReadWorkspaceFile,
   sessionAccessRevoked,
+  sessionHostMethodAvailable,
+  SessionNegotiation,
   sessionUpgradeRequired,
-  type MobileSessionReadMethod,
+  type MobileHostReadMethod,
   type MobileSessionReadReply,
 } from "@cjhyy/code-shell-core/session-v2";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
@@ -103,7 +107,7 @@ export interface RemoteHostManagerOptions {
       input: {
         deviceId: string;
         viewerId: string;
-        method: MobileSessionReadMethod;
+        method: MobileHostReadMethod | typeof mobilePrepareInputAttachments;
         params: unknown;
       },
       signal: AbortSignal,
@@ -155,11 +159,10 @@ export interface RemoteHostManagerOptions {
 export class RemoteHostManager extends EventEmitter {
   private server?: Server;
   private sessionReadHostId?: string;
-  private readonly sessionReaders = new WeakMap<WebSocket, {
-    lifetime: AbortController;
-    pending: Set<string>;
-    initialized: boolean;
-  }>();
+  private readonly sessionReaders = new WeakMap<
+    WebSocket,
+    { lifetime: AbortController; pending: Set<string>; session: SessionNegotiation }
+  >();
   private hostIdentity?: { environmentId: string; name: string };
   private wss?: WebSocketServer;
   private started?: RemoteHostStarted;
@@ -702,7 +705,7 @@ export class RemoteHostManager extends EventEmitter {
           this.sessionReaders.set(ws, {
             lifetime: new AbortController(),
             pending: new Set(),
-            initialized: false,
+            session: new SessionNegotiation(),
           });
         }
         // Pairing also yields a live, identified socket → count it online.
@@ -1188,7 +1191,8 @@ export class RemoteHostManager extends EventEmitter {
       return;
     }
     const reader = this.sessionReaders.get(ws);
-    if (!reader || (!reader.initialized && event.method !== "initialize")) {
+    const { method, params } = event;
+    if (!reader || (!reader.session.version && method !== "initialize")) {
       refuse(-32600, "Initialize the session reader first");
       return;
     }
@@ -1197,10 +1201,22 @@ export class RemoteHostManager extends EventEmitter {
       refuse(-32012, "Session reader is busy");
       return;
     }
+    const { session } = reader;
+    const mobileOnly =
+      method === mobilePrepareInputAttachments || method === mobileReadWorkspaceFile;
+    if (
+      method !== "initialize" &&
+      !mobileOnly &&
+      !sessionHostMethodAvailable(method, session.version)
+    ) {
+      refuse(-32601, "Session method not available");
+      return;
+    }
     reader.pending.add(event.requestId);
     try {
+      const finish = method === "initialize" ? session.begin(params) : undefined;
       const response = await service.read(
-        { deviceId, viewerId: viewer, method: event.method, params: event.params },
+        { deviceId, viewerId: viewer, method, params },
         reader.lifetime.signal,
       );
       if (reader.lifetime.signal.aborted) return;
@@ -1208,7 +1224,16 @@ export class RemoteHostManager extends EventEmitter {
         refuse(sessionAccessRevoked, "Device authorization expired");
         return;
       }
-      if (event.method === "initialize") reader.initialized = "result" in response;
+      if ("result" in response) {
+        if (finish && !finish(response.result, this.sessionReadHostId)) {
+          refuse(-32600, "Session initialization superseded");
+          return;
+        }
+        if (!finish && !mobileOnly && !session.acceptsResult(method, response.result)) {
+          refuse(-32601, "Session method not available");
+          return;
+        }
+      }
       reply(response);
     } catch {
       if (!reader.lifetime.signal.aborted) refuse(-32603, "Session read failed");

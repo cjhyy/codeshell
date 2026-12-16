@@ -28,6 +28,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CONTRACTS, SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore, readOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { sessionVersion3, validateSessionV3HostResult } from "@cjhyy/code-shell-core/session-v2";
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { streamStaticFile } from "../static-files.js";
@@ -60,6 +61,7 @@ import {
   createHubSessionInput,
   hubSqliteUnavailable,
   isHubSessionMethod,
+  type HubSessionConnection,
 } from "./hub-session-input.js";
 import { authorizeServeRequest, hostQueryError, readOptionalHubSessionState } from "./worker-request-policy.js";
 import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
@@ -1027,6 +1029,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     wss.handleUpgrade(req, socket, head, (ws) => {
       connections.delete(socket);
       tabs.add(ws);
+      const sessionProtocol: HubSessionConnection = {};
       if (session) tabAuth.set(ws, { sessionId: session.id, request: req });
       const holderId = String(tabId);
       if (hubAuth) {
@@ -1077,16 +1080,30 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           return;
         }
         if (!identity || !hubInputs || !isHubSessionMethod(parsed.method)) return routeMessage(parsed);
-        const { id } = parsed;
+        const { id, method } = parsed;
         if (typeof id !== "string" && typeof id !== "number") {
           sendToTab(ws, hostQueryError(null, -32600, "request id required"), "session-input");
           return;
         }
         try {
-          const action = hubInputs.handle(parsed.method, parsed.params, identity.username);
+          const action = hubInputs.handle(
+            method,
+            parsed.params,
+            identity.username,
+            sessionProtocol,
+          );
           if (!action) return;
+          const reply = (answer: { result: unknown } | { error: unknown }) => {
+            if (
+              sessionProtocol.version === sessionVersion3 &&
+              method !== "initialize" &&
+              "result" in answer
+            )
+              validateSessionV3HostResult(method, answer.result);
+            sendToTab(ws, JSON.stringify({ jsonrpc: "2.0", id, ...answer }), "session-input");
+          };
           if (!("run" in action) || !action.run) {
-            sendToTab(ws, JSON.stringify({ jsonrpc: "2.0", id, ...action }), "session-input");
+            reply(action);
             return;
           }
           const input: InputDispatch = { workerParams: action.run.workerParams, dispatched: false };
@@ -1098,7 +1115,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             if (!closing) {
               const result = action.run.finish(input.dispatched ? undefined :
                 input.rejection ?? "发送前连接或工作区已改变，请重试。");
-              sendToTab(ws, JSON.stringify({ jsonrpc: "2.0", id, result }), "session-input");
+              reply({ result });
             }
           }
         } catch {
@@ -1206,20 +1223,24 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           return;
         }
-        const hostReply = replyToHostSessionQuery(parsed, {
-          storage: sessionStorage,
-          workspaceCwd,
-          isRunning,
-          inputProtocol: sessionInputProtocol,
-          coverage: streamCoverage,
-          list: () =>
-            listHubSessionEntries(
-              sessionRootDir,
-              100,
-              { cwd: workspaceCwd, archived: false, rootsOnly: true },
-              getSessionIndex(),
-            ),
-        });
+        // This helper only serves legacy Session list, transcript and journal queries.
+        // Without that surface, the normal worker policy rejects them as unavailable.
+        const hostReply =
+          sessionProtocol.version !== sessionVersion3 &&
+          replyToHostSessionQuery(parsed, {
+            storage: sessionStorage,
+            workspaceCwd,
+            isRunning,
+            inputProtocol: sessionInputProtocol,
+            coverage: streamCoverage,
+            list: () =>
+              listHubSessionEntries(
+                sessionRootDir,
+                100,
+                { cwd: workspaceCwd, archived: false, rootsOnly: true },
+                getSessionIndex(),
+              ),
+          });
         if (hostReply) {
           const reply = typeof hostReply === "string" ? hostReply : await hostReply;
           if (typeof hostReply !== "string" && hubAuth && !(await hubAuth.authenticate(req))) {
