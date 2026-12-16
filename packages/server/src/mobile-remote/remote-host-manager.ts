@@ -2,7 +2,6 @@ import {
   mobilePrepareInputAttachments,
   mobileReadWorkspaceFile,
   sessionAccessRevoked,
-  sessionHostMethodAvailable,
   SessionNegotiation,
   sessionUpgradeRequired,
   type MobileHostReadMethod,
@@ -1204,17 +1203,14 @@ export class RemoteHostManager extends EventEmitter {
     const { session } = reader;
     const mobileOnly =
       method === mobilePrepareInputAttachments || method === mobileReadWorkspaceFile;
-    if (
-      method !== "initialize" &&
-      !mobileOnly &&
-      !sessionHostMethodAvailable(method, session.version)
-    ) {
+    if (method !== "initialize" && !mobileOnly && !session.methodAvailable(method)) {
       refuse(-32601, "Session method not available");
       return;
     }
     reader.pending.add(event.requestId);
     try {
       const finish = method === "initialize" ? session.begin(params) : undefined;
+      const grant = session.readGrant(method);
       const response = await service.read(
         { deviceId, viewerId: viewer, method, params },
         reader.lifetime.signal,
@@ -1229,7 +1225,7 @@ export class RemoteHostManager extends EventEmitter {
           refuse(-32600, "Session initialization superseded");
           return;
         }
-        if (!finish && !mobileOnly && !session.acceptsResult(method, response.result)) {
+        if (!finish && !mobileOnly && !session.acceptsResult(method, response.result, grant)) {
           refuse(-32601, "Session method not available");
           return;
         }

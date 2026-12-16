@@ -5,11 +5,7 @@ import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
 import { isTerminalCommand } from "../../shared/pty.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
-import {
-  isSessionMethod,
-  sessionHostMethodAvailable,
-  SessionNegotiation,
-} from "@cjhyy/code-shell-core/session-v2";
+import { isSessionMethod, SessionNegotiation } from "@cjhyy/code-shell-core/session-v2";
 import {
   DESKTOP_HOST_REQUEST_LIMIT_MESSAGE,
   DesktopHostErrors,
@@ -658,8 +654,7 @@ export class DesktopHostServer {
     let handler: DesktopHostMethod | undefined;
     if (sessionInitialize) handler = this.sessionV2?.initialize;
     else if (!sessionRequest) handler = this.methods.get(method);
-    else if (sessionHostMethodAvailable(method, session.version))
-      handler = this.sessionV2?.reads.get(method);
+    else if (session.methodAvailable(method)) handler = this.sessionV2?.reads.get(method);
     if (!handler) {
       sendError(port, id, -32601, "Method not found");
       return;
@@ -699,6 +694,7 @@ export class DesktopHostServer {
           })
         : guard;
       const finish = sessionInitialize ? session.begin(params) : undefined;
+      const grant = sessionRequest ? session.readGrant(method) : undefined;
       const result = await handler.run(context, params);
       guard.assertCurrent();
       if (finish) {
@@ -706,7 +702,7 @@ export class DesktopHostServer {
           sendError(port, id, -32600, "Session initialization superseded");
           return;
         }
-      } else if (sessionRequest && !session.acceptsResult(method, result)) {
+      } else if (sessionRequest && !session.acceptsResult(method, result, grant)) {
         sendError(port, id, -32601, "Method not found");
         return;
       }

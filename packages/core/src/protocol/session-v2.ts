@@ -22,6 +22,20 @@ export const sessionReadMethods = [
   "session-v2/sessions/readItem",
 ] as const;
 export type SessionReadMethod = (typeof sessionReadMethods)[number];
+
+/** The v3 history handlers a Host may opt into independently of the directory. */
+export const sessionHistoryReadMethods = Object.freeze([
+  "session-v2/sessions/open",
+  "session-v2/turns/list",
+  "session-v2/items/list",
+  "session-v2/items/read",
+] as const satisfies readonly (keyof typeof sessionV3Methods)[]);
+export type SessionHistoryReadMethod = (typeof sessionHistoryReadMethods)[number];
+
+export function isSessionHistoryReadMethod(method: unknown): method is SessionHistoryReadMethod {
+  return sessionHistoryReadMethods.some((name) => name === method);
+}
+
 export const sessionInputMethods = [
   "session-v2/sessions/submitInput",
   "session-v2/sessions/getInputReceipt",
@@ -37,7 +51,10 @@ export const unassignedSessionProject = "session-v2:unassigned";
 /** Mobile transport routing. The Host alone decides if a Session has a v2 registration. */
 export const mobilePrepareInputAttachments = "session-v2/sessions/prepareAttachments";
 export const mobileReadWorkspaceFile = "session-v2/sessions/readWorkspaceFile";
-export type MobileHostReadMethod = SessionV2Method | typeof mobileReadWorkspaceFile;
+export type MobileHostReadMethod =
+  | SessionV2Method
+  | SessionHistoryReadMethod
+  | typeof mobileReadWorkspaceFile;
 export type MobileSessionReadMethod =
   | MobileHostReadMethod
   | SessionV3Method
@@ -450,23 +467,28 @@ export function isSessionMethod(method: unknown): method is SessionV2Method | Se
   );
 }
 
-// Only these read handlers are wired for v3. In particular, the v2 sessions/list
-// handler cannot serve the directory contract with the same name in v3.
-const hostV3Reads = ["session-v2/projects/list"] as const;
+// The v2 sessions/list handler cannot serve the directory contract with the same name in v3.
+const projectsMethod = "session-v2/projects/list";
+const hostV3Reads = [projectsMethod, ...sessionHistoryReadMethods] as const;
 const hostV3Methods = [...hostV3Reads, ...sessionInputMethods];
+type SessionHostMethod = Exclude<SessionV2Method, "initialize"> | SessionHistoryReadMethod;
 
+/** Synchronous Hosts use the same enabled history subset here and in initialize. */
 export function sessionHostMethodAvailable(
   method: string,
   version: SupportedSessionVersion | undefined,
-): method is Exclude<SessionV2Method, "initialize"> {
+  history: readonly SessionHistoryReadMethod[] = [],
+): method is SessionHostMethod {
+  if (version === sessionVersion) return sessionMethodAvailable(method, version);
   return (
-    version !== undefined &&
-    sessionMethodAvailable(method, version) &&
-    (version === sessionVersion || hostV3Methods.some((name) => name === method))
+    version === sessionVersion3 &&
+    (method === projectsMethod ||
+      sessionInputMethods.some((name) => name === method) ||
+      (isSessionHistoryReadMethod(method) && Array.isArray(history) && history.includes(method)))
   );
 }
 
-/** Validate the shared handlers' results before they leave a v3 connection. */
+/** Validate the selected handler's result before it leaves a v3 connection. */
 export function validateSessionV3HostResult(method: string, result: unknown) {
   const name = hostV3Methods.find((name) => name === method);
   if (!name) throw new Error("Unavailable session method");
@@ -480,6 +502,7 @@ export function sessionHostInitialize(
     inputReceipts,
     ordinaryInput,
   }: Pick<SessionV2Params<"initialize">, "inputReceipts" | "ordinaryInput">,
+  history: readonly SessionHistoryReadMethod[] = [],
 ) {
   const input = {
     ...(inputReceipts && { inputReceipts }),
@@ -489,7 +512,7 @@ export function sessionHostInitialize(
     version === sessionVersion
       ? { methods: sessionReadMethods, maxPageFrames: 64, ...input }
       : {
-          methods: hostV3Reads,
+          methods: hostV3Reads.filter((m) => sessionHostMethodAvailable(m, version, history)),
           push: false,
           maxTurnsPage: sessionItemLimits.turnsPageMax,
           maxItemsPage: sessionItemLimits.itemsPageMax,
@@ -507,14 +530,26 @@ export function sessionHostInitialize(
 export class SessionNegotiation {
   private attempt = 0;
   private selected?: SupportedSessionVersion;
+  private reads = new Map<string, symbol>();
 
   get version() {
     return this.selected;
   }
 
+  methodAvailable(method: string): method is SessionHostMethod {
+    if (this.selected !== sessionVersion3) return sessionHostMethodAvailable(method, this.selected);
+    return this.reads.has(method) || sessionInputMethods.some((name) => name === method);
+  }
+
+  /** A read keeps its grant only while continuously advertised, even across repeated hellos. */
+  readGrant(method: string) {
+    return this.reads.get(method);
+  }
+
   /** A new hello may have completed while this request was awaiting the Host. */
-  acceptsResult(method: string, result: unknown): boolean {
-    if (!sessionHostMethodAvailable(method, this.selected)) return false;
+  acceptsResult(method: string, result: unknown, grant?: symbol): boolean {
+    if (grant !== undefined && grant !== this.reads.get(method)) return false;
+    if (!this.methodAvailable(method)) return false;
     if (this.selected === sessionVersion3) validateSessionV3HostResult(method, result);
     return true;
   }
@@ -529,6 +564,14 @@ export class SessionNegotiation {
       const reply = sessionTables[version].initialize.result.parse(result);
       if (expectedHostId !== undefined && reply.hostId !== expectedHostId)
         throw new Error("Unexpected session Host");
+      const reads = new Map<string, symbol>();
+      if (reply.sessionVersion === sessionVersion3) {
+        for (const method of hostV3Reads) {
+          if (reply.capabilities.methods.includes(method))
+            reads.set(method, this.reads.get(method) ?? Symbol(method));
+        }
+      }
+      this.reads = reads;
       this.selected = version;
       return true;
     };
