@@ -155,6 +155,7 @@ CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId,
 - **进行中的条目也入库**：日志里每秒合并落一次增量，投影把它折成 `status: inProgress` 的条目。断线重连能拿到已经写出的那部分。
 - **身份变了就重建**。目录以 `outputCoverageIncarnation` 核对登记。投影和分页还要区分 `readHeader` 给出的日志身份。投影的 `incarnation` 同时绑定这两者，正常轮转不变。只有通过当前会话和日志的身份校验后，发现索引的 `incarnation` 对不上，才清除这个会话的索引行，从归档和日志重新投影。文件被替换、哈希链损坏或登记失效时拒绝读取，不能用旧索引回包或自动登记。
 - **读取绑定到本次登记**。Host 按会话反查已登记的项目，核对访问权限、根目录和当前登记。将核实的登记身份随内部读命令传给存储线程，与本次日志读取实际验证的 `coverageIdentity` 比对，再查首屏、轮、条目、详情或附件。回包前复查权限与原登记。只读请求不认未登记的输入草稿，不补登记。登记身份不进入公开协议。
+  - 桌面会话可在独立工作树执行。核对登记使用已授权的项目主根 `mainRoot` 和对应的根标识。读取附件使用本次核实的执行目录 `workspace.root`。两者都要在读取期间保持有效，工作区变化后不能沿用原访问范围的游标。
 
 **日志有容量上限，淘汰前先归档（不出「历史缺口」提示）。** 现有日志是分段存的：每段约 16 MiB，最多 16 段，总预算 256 MiB，超了就删最老的段并推进保留起点 `floor`（`output-journal-storage.ts:56-63`），而且轮转时 `incarnation` 不变。如果索引只能从日志重建，长会话删库后最早的几轮就没了。做法：
 
@@ -245,6 +246,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `sessions/updateMeta` | 自定义标题、置顶、归档 | 同上 |
 
 - `sessions/open` 取代 `resolve`，一个来回就能显示。
+  - 第 2 步接入首屏查询和存储线程。会话记录由 Host 的目录提供，`pending` 来自仍有等待方的请求。第 3 步补齐目录时接入这两项，按 §13.1 公布 `sessions/open`。此前可独立公布已接通的 `turns/list`、`items/list` 和 `items/read`，不得用旧目录行、臆测的来源或固定空队列拼出首屏。
 - `open` 从最新一轮开始倒序返回，`backwardsCursor` 供 `turns/list` 接着读更早的轮，排除刚读到的最早一轮。没有更早的轮就省略。`turns/list` 无游标默认倒序，`items/list` 无游标按展示顺序升序。两个列表的 `nextCursor` 沿本页方向继续，排除末行。`backwardsCursor` 从本页首行向相反方向读，包含首行，便于更新边界。方向和是否含锚点由游标认证。带游标时可省略方向，显式指定的方向必须与游标一致。改变页长不改变位置。
 - `full` 只标在顶层条目已经给全的轮上。后续轮放不下时先结束该页，游标指向还没返回的轮。单独一轮也超过 200 条或 1 MiB 时，该轮返回实际的 `itemsView: "summary"`，由需要全文的客户端按 `turnId` 调 `items/list` 续读。若摘要本身也无法装入单页，用 `notLoaded` 和同一分页入口。不得把截断的数组标成 `full`，也不得反复返回相同的空页。
 - `summary` 每轮给：第一条用户消息、最终回复，再加还在等人处理的提问和审批。
@@ -782,6 +784,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 §13.4 区分引擎直接提交和独立发布。隔离 HOME 使用 `buildWrappedOnStream` 与 `SessionOutputPublisher` 复验，`agent_backgrounded` 在子代理路径已带游标，下一轮开始后才返回的 `session_title` 经独立发布取得游标，日志各一条。`context_transfer` 还需从分叉的 transcript 接入输出日志。§9.1 补明旧日志缺少新事件时的逐条来源标注和故障注入方式。
 
+§5.2、§9、§13.4 在隔离 HOME 复验。`SessionV2Directory.list` 的现有记录只有六个字段，`source` 是字符串，缺少 `lastActivityAt`、`effective` 等。用 `AgentServer` 同时发起两次内容相同的审批和一次提问，桌面 `HostApprovalState` 与 Hub `ApprovalLeases` 都能按 `requestId` 结清，但请求没有 `turnId` 和 `itemId`。第 3 步接入目录时须将请求与实际条目地址关联，不能按文案或顺序推测。
+
 §13.1 重复握手保留上次成功选择的版本，异步握手以最后发起的尝试为准。Hub 对未尝试握手的旧标签保留原有 v2 调用，同一套接字的请求由 `headless-server.ts` 串行处理。第 9 步一并移除旧入口。
 
 §13.1 用两个桌面测试端口和合成握手应答复验，一个只公布项目，另一个只公布轮与条目。原 `SessionNegotiation` 仅记版本，两端都能调项目，都不能调轮。按连接保存实际公布的读取方法，并与已接入的方法取交集，避免错用同名旧处理器。
@@ -807,6 +811,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §4.2 核实 `outputCoverageIncarnation` 和 `readHeader` 分别使用登记身份与日志身份。两者都要参与投影校验，打开受损源文件失败与可信的新日志替换旧投影分开处理。`nextSequence` 是已提交事件最后一帧序号加一。
 
 §4.2 在 Node 22 和 24 上用两个同名合成会话复验。取到原登记后暂时换入另一个会话，让索引投影，再放回原会话。前后两次 `canRead` 都通过，中间投影的 `coverageIdentity` 与原登记不同。补明存储线程要比对实际日志的登记身份，不能只靠排队前后检查。
+
+§4.2、§13.1 用 `setSessionWorkspace` 将已登记的合成会话切换到工作树，`state.cwd` 仍是主根。`historyIdentity` 传主根成功，传工作树路径失败。用 `stageFileBytes` 在执行目录暂存文件并投影后，`readSessionAttachment` 从工作树读回原文，从主根读取返回 `unavailable`。切回主根后登记身份不变，须另行复核工作区。
 
 §4.1 将 `summarizeTurn` 的候选查询放到一轮一万条的合成样本上检验。Node 和 Bun 原先都对待处理项使用临时排序，最后一条顶层回复的查找也会扫描其后的工具条目。增加两条局部索引后，`ANALYZE` 前后均命中相应索引，回包仍包含子提问和顶层错误，不含普通通知。
 

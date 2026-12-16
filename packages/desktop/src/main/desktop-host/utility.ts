@@ -418,6 +418,9 @@ async function captureSessionWorkspace(
     if ((session.projectId ?? unassignedSessionProject) !== projectId) throw new HostRevokedError();
     return {
       cwd: session.cwd,
+      mainRoot: session.mainRoot,
+      rootId: session.rootId,
+      stamp: session.stamp,
       assertCurrent() {
         try {
           session.assertCurrent();
@@ -440,6 +443,7 @@ function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
     assertCurrent,
     projects: (projectId?: string) => readSessionProjects(projectId, true),
     visible: () => true,
+    historyVisible: (id: string) => hostSessionVisible((options) => catalog.list(options), id),
     capture: (scope: { projectId: string; sessionId: string }) =>
       captureSessionWorkspace(scope, "operationId" in scope),
   };
@@ -454,6 +458,13 @@ const sessionReads = sessionV2Methods(
       ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
       if (!answer) throw new Error("Session registration is unavailable");
       return answer.projectId;
+    },
+    async historyIdentity(scope, rootIds, mainRoot) {
+      return (await storage).request<string>("session-v2/historyIdentity", [
+        scope,
+        rootIds,
+        mainRoot,
+      ]);
     },
     async recoverMobileProject(sessionId) {
       let session: Awaited<ReturnType<typeof mobileSessionCommandAuthority>>;
@@ -505,7 +516,7 @@ const sessionReads = sessionV2Methods(
   historyFence,
   () => server!.sessionV2VisibilityRevision(),
   watchSessionTrust,
-  (scope) => captureSessionWorkspace(scope, true),
+  captureSessionWorkspace,
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
 );
 
