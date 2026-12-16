@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   isSessionHistoryReadMethod,
   SessionNegotiation,
+  sessionHistoryEnvelopeBytes,
   sessionHistoryReadMethods,
   sessionHostInitialize,
   sessionHostMethodAvailable,
@@ -25,6 +26,33 @@ const offer = (...methods: Offer["capabilities"]["methods"]): Offer => ({
   sessionVersion: 3,
   hostId,
   capabilities: { methods, push: false, maxTurnsPage: 100, maxItemsPage: 200 },
+});
+
+test("历史读取的信封按 JSON 转义后的 UTF-8 字节计量，不含结果值", () => {
+  expect(sessionHistoryEnvelopeBytes).toBeFunction();
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  const result = { text: "文\n字" };
+  for (const id of [
+    0,
+    -1,
+    Number.MIN_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER,
+    1.5,
+    "request-42",
+    "汉é字",
+    '"\\\b\f\n\r\t\u0000\u001f',
+    "\ud800",
+    "\udfff",
+    "\ud83d\ude00",
+    "a".repeat(256),
+    "\u0001".repeat(256),
+  ]) {
+    expect(sessionHistoryEnvelopeBytes(id)).toBe(
+      bytes({ jsonrpc: "2.0", id, result }) - bytes(result),
+    );
+  }
+  expect(sessionHistoryEnvelopeBytes("a".repeat(256))).toBe(291);
+  expect(sessionHistoryEnvelopeBytes("\u0001".repeat(256))).toBe(1571);
 });
 
 test("a Host opts into only the history methods it serves, independently of input", () => {

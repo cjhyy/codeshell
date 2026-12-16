@@ -470,6 +470,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
   - 桌面直连、中继和独立 Hub 使用同一路径 `/api/v1/session-attachments/content`。v3 只传 `hostId`、`sessionId`、`turnId`、`itemId`、`attachmentId`，可另带 `variant=thumbnail`。项目和读取根目录由已登记会话及当前授权确定。集成期桌面原有的 v2、房间地址与 v3 分别校验，拒绝混用、重复或多余字段。独立 Hub 走已有登录态和工作区授权，仅接 v3 条目寻址。
 - **长度单位**：正文、工具参数和结果、diff、摘要预算、`items/read` 的 `range` 和大字段的 `totalLength` 统一按 UTF-8 字节计算，预览只保留完整字符。实时文字的 `offset` 用客户端字符串下标（UTF-16 码元），与按字节读取的 `range.offset` 分开。
 - **摘要视图的大小预算**：`summary` 里用户消息正文最多 1 KiB、最终回复最多 2 KiB，超出带 `truncated`，全文用 `items/read` 取。手机首页请求 20 轮，正文合计最多约 60 KiB。`sessions/open` 以 `summary` 打开时（含默认视图），整个首屏按 100 KiB 计，包含会话记录、`pending`、JSON 转义、游标和响应信封。放不下 20 轮时先返回能装下的轮，按 §5.2 续读。没有轮或轮内没有条目也要核对预算。不得删减 `pending` 或标识，必要的元数据本身超限时返回明确的超限错误。`turns/list` 续页仍按 1 MiB 计。桌面首页用 `full` 取最近 10 轮，受单页 1 MiB 上限约束。
+  - 历史读取为响应信封预留 1 KiB。桌面端口和独立 Hub 的 JSON-RPC 请求标识可能更长。传输层按实际标识序列化后的 UTF-8 字节数算出成功响应的信封开销，通过内部上下文传给读接口，按实际开销和预留值的较大者计算剩余空间。不得截断标识或把字节预算放入客户端参数。
 - `capabilities` 新增 `push: boolean`（这条连接能不能收服务端主动消息）和 `maxTurnsPage`、`maxItemsPage`。
 - 上限：
 
@@ -782,6 +783,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §13.1 重复握手保留上次成功选择的版本，异步握手以最后发起的尝试为准。Hub 对未尝试握手的旧标签保留原有 v2 调用，同一套接字的请求由 `headless-server.ts` 串行处理。第 9 步一并移除旧入口。
 
 §13.1 用两个桌面测试端口和合成握手应答复验，一个只公布项目，另一个只公布轮与条目。原 `SessionNegotiation` 仅记版本，两端都能调项目，都不能调轮。按连接保存实际公布的读取方法，并与已接入的方法取交集，避免错用同名旧处理器。
+
+§5.2、§13.1 用桌面 `DesktopHostServer.bind` 和通过 v3 校验的 101,376 字节合成摘要结果复验。256 个普通 ASCII 字符的请求标识使整个响应为 101,667 字节，换成 256 个 U+0001 后为 102,947 字节，超过首屏上限 547 字节。桌面 `isRpcRequest` 与独立 Hub 都没有限制标识的转义开销。补记按实际信封计量，手机现有标识的最大开销仍在预留内。
 
 §4.1、§4.3、§5.1、§13.1 补上帧内条目顺序。用同一帧包含 12 个文字块的 CLI 消息复验，旧索引按 `itemId` 排序时把 `block:10` 排在 `block:2` 前面，实时折叠则按消息原序。新增 `ordinalInFrame` 保存首次显示顺序，保持 CLI 标识和变化游标不变。
 

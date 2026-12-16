@@ -5,7 +5,13 @@ import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
 import { isTerminalCommand } from "../../shared/pty.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
-import { isSessionMethod, SessionNegotiation } from "@cjhyy/code-shell-core/session-v2";
+import {
+  isSessionHistoryReadMethod,
+  isSessionMethod,
+  sessionHistoryResponseBudget,
+  sessionHistorySizeError,
+  SessionNegotiation,
+} from "@cjhyy/code-shell-core/session-v2";
 import {
   DESKTOP_HOST_REQUEST_LIMIT_MESSAGE,
   DesktopHostErrors,
@@ -659,6 +665,14 @@ export class DesktopHostServer {
       sendError(port, id, -32601, "Method not found");
       return;
     }
+    const history =
+      sessionRequest && isSessionHistoryReadMethod(method)
+        ? sessionHistoryResponseBudget(method, params, id)
+        : undefined;
+    if (history && !history.errorFits) {
+      sendError(port, null, -32600, "Invalid request");
+      return;
+    }
     if (atRequestLimit(connection, method, "port")) {
       sendError(port, id, DesktopHostErrors.requestLimit, DESKTOP_HOST_REQUEST_LIMIT_MESSAGE);
       return;
@@ -693,6 +707,8 @@ export class DesktopHostServer {
             },
           })
         : guard;
+      if (history)
+        Object.defineProperty(context, "historyEnvelopeBytes", { value: history.envelopeBytes });
       const finish = sessionInitialize ? session.begin(params) : undefined;
       const grant = sessionRequest ? session.readGrant(method) : undefined;
       const result = await handler.run(context, params);
@@ -704,6 +720,10 @@ export class DesktopHostServer {
         }
       } else if (sessionRequest && !session.acceptsResult(method, result, grant)) {
         sendError(port, id, -32601, "Method not found");
+        return;
+      }
+      if (history && !history.fitsResult(result)) {
+        sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
         return;
       }
       if (sessionId && method === "session-v2/sessions/readOutput") {

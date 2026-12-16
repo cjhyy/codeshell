@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { sessionItemLimits } from "../session/item-fold/limits.js";
+import { utf8Length } from "../session/item-fold/utf8.js";
+import { createResponse, ErrorCodes, type RpcRequest } from "./types.js";
 import {
   sessionV3CapabilityFields,
   sessionV3Methods,
@@ -34,6 +36,53 @@ export type SessionHistoryReadMethod = (typeof sessionHistoryReadMethods)[number
 
 export function isSessionHistoryReadMethod(method: unknown): method is SessionHistoryReadMethod {
   return sessionHistoryReadMethods.some((name) => name === method);
+}
+
+export const sessionHistoryEnvelopeReserve = 1024;
+export const sessionHistorySizeError = Object.freeze({
+  code: ErrorCodes.InternalError,
+  message: "会话历史读取响应超过字节上限",
+});
+
+/** 只扣掉 null 占位值，保留实际标识的 JSON 转义和整个成功信封。 */
+export function sessionHistoryEnvelopeBytes(id: RpcRequest["id"]): number {
+  return utf8Length(JSON.stringify(createResponse(id, null))) - 4;
+}
+
+// 同一标识在两种信封中的编码相同，固定差值只需计算一次。
+const historyErrorExtraBytes =
+  utf8Length(JSON.stringify({ jsonrpc: "2.0", id: 0, error: sessionHistorySizeError })) -
+  sessionHistoryEnvelopeBytes(0);
+
+/** 按请求视图确定整包上限，单轮降级不会改变本次请求的预算。 */
+export function sessionHistoryPageBytes(
+  method: SessionHistoryReadMethod,
+  params: RpcRequest["params"],
+) {
+  if (method !== "session-v2/sessions/open") return sessionItemLimits.pageBytes;
+  const page = params?.initialTurnsPage;
+  const view = page && typeof page === "object" && "itemsView" in page ? page.itemsView : undefined;
+  return view === "full" || view === "notLoaded" ? sessionItemLimits.pageBytes : 100 * 1024;
+}
+
+export function sessionHistoryResponseBudget(
+  method: SessionHistoryReadMethod,
+  params: RpcRequest["params"],
+  id: RpcRequest["id"],
+) {
+  const envelopeBytes = sessionHistoryEnvelopeBytes(id);
+  const limit = sessionHistoryPageBytes(method, params);
+  return {
+    envelopeBytes,
+    errorFits: envelopeBytes + historyErrorExtraBytes <= limit,
+    fitsResult(result: unknown) {
+      // 分页已经为普通信封留出了空间。
+      return (
+        envelopeBytes <= sessionHistoryEnvelopeReserve ||
+        envelopeBytes + utf8Length(JSON.stringify(result)) <= limit
+      );
+    },
+  };
 }
 
 export const sessionInputMethods = [
