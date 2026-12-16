@@ -6,7 +6,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
-import { join, win32, posix } from "node:path";
+import { basename, join, win32, posix } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 
@@ -663,10 +663,10 @@ test("only the receipted archive can resume after exclusive creation or manifest
     backupOutputJournal(f.root, f.id, f.backup);
     fs.unlinkSync(f.archive);
     const link = fs.linkSync;
-    let fired = false;
+    let target: string | undefined;
     const fault = spyOn(fs, "linkSync").mockImplementation(((from: string, to: string) => {
-      if (!fired && (mode === "manifest" ? to.endsWith("/result.json") : to === f.archive)) {
-        fired = true;
+      if (!target && (mode === "manifest" ? basename(to) === "result.json" : to === f.archive)) {
+        target = to;
         if (mode === "unknown") fs.writeFileSync(to, "unrelated", { flag: "wx" });
         link(from, to);
         throw new Error("archive publication cut");
@@ -678,8 +678,11 @@ test("only the receipted archive can resume after exclusive creation or manifest
     } finally {
       fault.mockRestore();
     }
-    expect(fired).toBe(true);
     expect(fs.existsSync(f.pending)).toBe(true);
+    const { evidence } = JSON.parse(fs.readFileSync(f.pending, "utf8")).value;
+    expect(target).toBe(
+      mode === "manifest" ? join(f.directory, evidence, "result.json") : f.archive,
+    );
     if (mode === "unknown") {
       expect(() => restoreOutputJournalBackup(f.root, f.id, f.backup)).toThrow();
       expect(fs.readFileSync(f.archive, "utf8")).toBe("unrelated");

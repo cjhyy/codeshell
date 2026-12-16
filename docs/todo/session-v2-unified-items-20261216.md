@@ -148,7 +148,7 @@ CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId,
 ### 4.2 投影怎么跑
 
 - **只投影到已发布的位置。** 由 `state.json` 的 `outputJournalHead` 固定水位文件身份和初始位置。用 `readPublishedOutputHead` 读取该文件里已发布的 `sequence`、`offset` 和 `hash`，只处理到这个完整事件边界。投影沿用现有读取的全部校验：分段清单、哈希链、完整事件边界（一个事件被拆成多个分片时，分片齐了才算）。
-- **续投**：从 `projection_state` 记的位置开始，只读新增的完整记录，每批一个事务并同时推进位置和 `foldState`。校验只在投影时做一次，读索引时不再读日志。
+- **续投**：从 `projection_state` 记的位置开始，只读新增的完整记录，每批一个事务并同时推进位置和 `foldState`。校验只在投影时做一次，读索引时不再读日志。若已分批写入，最后却没能验证到冻结的发布水位，不能从这次未通过校验的位置继续，也不能据此向客户端回包。源文件恢复后重新投影受影响的会话。正常投影和 SQLite 写事务失败仍按已提交的有效批次续投。
 - **触发**：Host 收到带 `outputCursor` 的事件时通知存储 worker 续投；任何读请求进来也先续投到当前已发布位置再查库。
 - **不依赖写者是谁**：投影只按位置读文件，不用给引擎 worker、Host 发布者、外部运行时记录器各加钩子。
 - **进行中的条目也入库**：日志里每秒合并落一次增量，投影把它折成 `status: inProgress` 的条目。断线重连能拿到已经写出的那部分。
@@ -243,6 +243,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `sessions/updateMeta` | 自定义标题、置顶、归档 | 同上 |
 
 - `sessions/open` 取代 `resolve`，一个来回就能显示。
+- `open` 从最新一轮开始倒序返回，`backwardsCursor` 供 `turns/list` 接着读更早的轮，排除刚读到的最早一轮。没有更早的轮就省略。`turns/list` 无游标默认倒序，`items/list` 无游标按展示顺序升序。两个列表的 `nextCursor` 沿本页方向继续，排除末行。`backwardsCursor` 从本页首行向相反方向读，包含首行，便于更新边界。方向和是否含锚点由游标认证。带游标时可省略方向，显式指定的方向必须与游标一致。改变页长不改变位置。
 - `full` 只标在顶层条目已经给全的轮上。后续轮放不下时先结束该页，游标指向还没返回的轮。单独一轮也超过 200 条或 1 MiB 时，该轮返回实际的 `itemsView: "summary"`，由需要全文的客户端按 `turnId` 调 `items/list` 续读。若摘要本身也无法装入单页，用 `notLoaded` 和同一分页入口。不得把截断的数组标成 `full`，也不得反复返回相同的空页。
 - `summary` 每轮给：第一条用户消息、最终回复，再加还在等人处理的提问和审批。
 
@@ -477,7 +478,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `items/read` 取大输出的一段 | 每段 256 KiB，按字节范围 |
 | 附件 | 沿用现状：每条消息 12 个，每个 20 MiB，图片按 `attachmentId` 走现有的 `/api/v1/session-attachments/content` |
 
-- 游标对客户端不透明，包含 `{sessionId, incarnation, ordinal, includeAnchor}` 和对应分页的排序字段，加签名（沿用目录列表游标现有的加密做法）。条目分页的边界包含 `ordinalInFrame` 和 `itemId`，同一帧中途切页也能接上。`incarnation` 对不上时返回 -32021，客户端整会话重新 `open`。
+- 游标对客户端不透明，包含 `{sessionId, incarnation, ordinal, includeAnchor}` 和对应分页的排序字段，加签名（沿用目录列表游标现有的加密做法）。条目分页的边界包含 `ordinalInFrame` 和 `itemId`，同一帧中途切页也能接上。`turns/list` 和 `items/list` 的游标最多 1024 个字符。长标识可用原始排序位置和完整业务标识的摘要表示，按位置查索引后核对摘要，继续沿用原始标识排序。筛选条件和会话身份都要参与认证。若条目已撤销，从其首次位置继续，不把同名新条目认作旧锚点。`incarnation` 对不上时返回 -32021，客户端整会话重新 `open`。
 
 ### 13.2 轮
 
@@ -800,3 +801,11 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §4.2 在合成会话中实际淘汰原段后，`backupOutputJournal` 备份了 16 个存活段和 4 个控制文件，漏掉已提交的归档。等长改写归档后执行 `restoreOutputJournalBackup`，返回 `repaired` 和 `coverage: ok`，而 `restoreOutputHistoryArchive` 仍报告 `damaged`。补充当前格式的手动备份和恢复校验。旧身份迁移明确拒绝分段日志，本步不改迁移范围。
 
 §5.2 经 `foldEvent` 和 v3 schema 实测，单条 512 个长路径的文件变更或 160 条长待办均可能超过 1 MiB。合成的 256 KiB 控制字符按范围返回时，JSON 转义后达到约 1.5 MiB。补明整包计量、单条缩减和批量拆分规则，保留原有大小上限。
+
+§13.1 用 `foldEvent` 生成同一帧的 12 个文字块。第 11 条的 `itemId` 长 512 个字符、1518 个 UTF-8 字节，`items/list` 结果校验通过。按目录的加密开销测算，完整标识连同排序位置编码后是 2280 个字符，超过 `v3Cursor` 上限。保留排序位置并用完整标识的摘要核对锚点时，样例为 315 个字符。业务标识、排序和游标大小上限都不变。
+
+§4.2 用两份同一会话、同一已验证前缀、等长且各自完整的合成日志模拟恢复中断。日志正文和发布水位不一致时，按每批一个事件投影能检出损坏，但先前写入的错误位置会让原件恢复后仍然读不出历史。补明校验失败时的续投边界。无效 UTF-8 或损坏的元数据也应按源文件损坏处理，不能和调用参数错误、消费函数异常混淆。
+
+§5.2、§13.1 核对 v3 契约后补明翻页方向。`open` 只有 `backwardsCursor`，该游标须能直接取到更早的轮。`items/list` 没有方向参数，反向读取的方向由游标携带。两个列表的普通续页都不重复边界，反向重读包含边界。
+
+§4.1、§13.1 在 1,400 轮、16,800 个条目的合成索引上核对跨轮游标。尚无 `ANALYZE` 统计时，按会话、父项和帧内位置查 `itemId, turnId`，Node 和 Bun 都可能选 `items_page` 且只用到 `sessionId`。只查 `itemId` 即可用 `items_session_page` 定位到 `ordinalInFrame`。验收包括锚点回查，不能只检查是否出现了 `SEARCH` 字样。

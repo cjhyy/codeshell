@@ -15,7 +15,6 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join } from "node:path";
-import { readDescriptorInto } from "../utils/bounded-file.js";
 import { isDeepStrictEqual } from "node:util";
 import type { StreamEvent, TranscriptEvent } from "../types.js";
 import { lockSyncWithBoundedRetry } from "../utils/lockfile.js";
@@ -23,17 +22,13 @@ import {
   acknowledgeOutputCoverageAnchor,
   outputCoverageIncarnation,
 } from "./output-coverage-state.js";
-import {
-  repairUncommittedOutputTail,
-  isOutputJournalRepairPending,
-} from "./output-journal-repair.js";
+import { repairUncommittedOutputTail } from "./output-journal-repair.js";
 import {
   admitPersistentPublishedOutputHead,
   initializePublishedOutputHead,
   outputJournalHeadName,
   readPublishedOutputHead,
   updatePublishedOutputHead,
-  type OutputHeadPin,
   type PublishedOutputHead,
 } from "./output-journal-head.js";
 import {
@@ -52,19 +47,16 @@ import {
 } from "./output-journal-storage.js";
 import {
   appendHistoryArchive,
+  applyHistoryArchiveOps,
   HistoryArchiveError,
   readHistoryArchive,
+  type ArchivedFoldOp,
   type HistoryArchiveBatch,
   type HistoryArchiveProgress,
   type HistoryArchiveReplay,
 } from "./output-history-archive.js";
 import { createFoldState, serializeFoldState } from "./item-fold/index.js";
-import {
-  createOutputJournalBinding,
-  outputJournalAnchorName,
-  validateOutputJournalBinding,
-  type OutputJournalBinding,
-} from "./output-journal-binding.js";
+import { createOutputJournalBinding, type OutputJournalBinding } from "./output-journal-binding.js";
 import { capturePersistentFileIdentity } from "./persistent-file-identity.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
 import { outputEventForJournal, restoreOutputUserMessages } from "./output-history-events.js";
@@ -74,8 +66,6 @@ import {
   CHUNK_BYTES,
   JournalError,
   MAX_EVENT_BYTES,
-  MAX_RECORD_BYTES,
-  SAFE_ID,
   digest,
   invalid,
   lines,
@@ -89,28 +79,35 @@ import {
   type RecordValue,
 } from "./output-journal-records.js";
 
+import {
+  LEGACY_BASE_MAX_BYTES,
+  metadataStamp,
+  openRegular,
+  readHeader,
+  sessionLocation,
+  type Header,
+} from "./output-journal-location.js";
+
 export type { OutputJournalProducer };
+// The Host history index reads through these; none of them takes a lock or writes.
+export {
+  readPublishedOutputStream,
+  type OutputStreamEvent,
+  type OutputStreamIdentity,
+  type OutputStreamOptions,
+  type OutputStreamPosition,
+  type OutputStreamRead,
+} from "./output-journal-stream.js";
+export { foldHistoryEvent, type HistoryAttachmentRef } from "./output-history-attachments.js";
+export { applyHistoryArchiveOps, type ArchivedFoldOp, type HistoryArchiveBatch };
 
 const MAX_JOURNAL_BYTES = 128 * 1024 * 1024;
 const MAX_PAGE_BYTES = 1024 * 1024;
 const MAX_PAGE_FRAMES = 512;
 const MAX_REQUESTED_PAGE_FRAMES = 2048;
 // A frozen transcript base has its own budget; transport pages/cutover stay small.
-const LEGACY_BASE_MAX_BYTES = 32 * 1024 * 1024;
 const LEGACY_BASE_MAX_EVENTS = 262144;
 
-interface Header {
-  version: 1;
-  storageScope: string;
-  sessionIncarnation: string;
-  journalId: string;
-  sessionId: string;
-  startedAt: number;
-  legacyBaseThroughEventId?: string;
-  legacyBaseEndOffset?: number;
-  legacyBaseSha256?: string;
-  durableHead?: 1;
-}
 interface Checkpoint extends Position {
   committed: boolean;
 }
@@ -141,16 +138,6 @@ function fileStamp(fd: OutputFile): string {
 interface OwnerKey {
   base: string;
   head: string;
-}
-function metadataStamp(path: string): string {
-  try {
-    const at = lstatSync(path, { bigint: true });
-    if (at.isSymbolicLink()) return "symlink";
-    return stampOutputFileStats(at);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-    throw cause;
-  }
 }
 function headStamp(
   location: ReturnType<typeof sessionLocation>,
@@ -251,94 +238,6 @@ function cursor(value: unknown, identity: string): Cursor {
   )
     invalid("Output cursor belongs to another journal");
   return result;
-}
-function openRegular(path: string, flags: number): number {
-  const fd = openSync(
-    path,
-    flags | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-    0o600,
-  );
-  try {
-    if (!fstatSync(fd).isFile())
-      throw new JournalError("unavailable", "Output journal is not a regular file");
-    return fd;
-  } catch (error) {
-    closeSync(fd);
-    throw error;
-  }
-}
-function readBounded(fd: number, path: string, size: number): string {
-  // Allocate exactly the size we checked. A second stat before allocating
-  // would allow concurrent growth to bypass the metadata budget.
-  const opened = fstatSync(fd, { bigint: true });
-  if (opened.size > BigInt(size))
-    throw new JournalError("incomplete", "Session metadata exceeds its bound");
-  const length = Number(opened.size);
-  const buffer = Buffer.alloc(length);
-  if (
-    readDescriptorInto(fd, buffer, 0) !== length ||
-    metadataStamp(path) !== stampOutputFileStats(opened)
-  )
-    invalid("Session metadata changed");
-  return buffer.toString("utf8");
-}
-function sessionLocation(root: string, sessionId: string) {
-  if (!SAFE_ID.test(sessionId) || sessionId.includes("..")) invalid("Invalid Session id");
-  const canonicalRoot = realpathSync(root);
-  const directory = join(canonicalRoot, sessionId);
-  const stat = lstatSync(directory);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) invalid("Invalid Session directory");
-  if (isOutputJournalRepairPending(directory))
-    throw new JournalError("incomplete", "Output journal repair is pending");
-  const statePath = join(directory, "state.json");
-  const stateFd = openRegular(statePath, constants.O_RDONLY);
-  let state: {
-    sessionId?: string;
-    startedAt?: number;
-    runId?: string;
-    ephemeral?: boolean;
-    outputRecoveryIncomplete?: boolean;
-    outputJournalIdentity?: string;
-    outputJournalHead?: OutputHeadPin;
-    outputJournalStorage?: OutputStoragePin;
-    outputJournalBinding?: OutputJournalBinding;
-  };
-  try {
-    state = JSON.parse(readBounded(stateFd, statePath, 1024 * 1024));
-  } finally {
-    closeSync(stateFd);
-  }
-  if (state.sessionId !== sessionId || !Number.isFinite(state.startedAt))
-    invalid("Invalid Session identity");
-  if (
-    state.outputJournalIdentity !== undefined &&
-    !/^[a-f0-9]{64}$/.test(state.outputJournalIdentity)
-  )
-    throw new JournalError("incomplete", "Invalid output journal identity pin");
-  if (state.ephemeral || sessionId.startsWith("qchat-"))
-    throw Object.assign(
-      new JournalError("unavailable", "Ephemeral Session output is process-local"),
-      {
-        code: "CODESHELL_EPHEMERAL_OUTPUT",
-      },
-    );
-  if (state.outputJournalBinding !== undefined) {
-    try {
-      validateOutputJournalBinding(canonicalRoot, directory, undefined, state.outputJournalBinding);
-    } catch {
-      invalid("Output journal persistent Session identity changed");
-    }
-  }
-  if (state.outputJournalBinding?.anchorName && !hasHistoricalOutputGap(state))
-    throw new JournalError("incomplete", "Output epoch lost its historical gap receipt");
-  return {
-    root: canonicalRoot,
-    directory,
-    statePath,
-    state,
-    stat,
-    file: join(directory, outputJournalAnchorName(state.outputJournalBinding)),
-  };
 }
 
 /** Includes BOM, CR and LF exactly as stored. Never decodes a partial record. */
@@ -558,63 +457,6 @@ export function readOutputJournalLegacyBase(
     if (journalFd !== undefined) closeSync(journalFd);
   }
   return { complete: false, events: [] };
-}
-function readHeader(fd: number, location: ReturnType<typeof sessionLocation>) {
-  // The header is a few hundred bytes; read it in small chunks, not a full
-  // 64 KiB record chunk, since every sibling append re-proves it.
-  const first = lines(
-    fd,
-    0,
-    Math.min(fstatSync(fd).size, MAX_RECORD_BYTES + 1),
-    MAX_RECORD_BYTES,
-    4096,
-  ).next();
-  if (first.done) throw new JournalError("incomplete", "Missing output journal header");
-  const header = JSON.parse(first.value.text) as Header;
-  if (
-    header.version !== 1 ||
-    header.sessionId !== location.state.sessionId ||
-    header.startedAt !== location.state.startedAt ||
-    !/^[a-f0-9]{64}$/.test(header.storageScope) ||
-    typeof header.sessionIncarnation !== "string" ||
-    typeof header.journalId !== "string" ||
-    (header.durableHead !== undefined && header.durableHead !== 1) ||
-    (header.legacyBaseThroughEventId !== undefined &&
-      (typeof header.legacyBaseThroughEventId !== "string" ||
-        !header.legacyBaseThroughEventId.length ||
-        header.legacyBaseThroughEventId.length > 512)) ||
-    ((header.legacyBaseEndOffset !== undefined || header.legacyBaseSha256 !== undefined) &&
-      (!header.legacyBaseThroughEventId ||
-        !Number.isSafeInteger(header.legacyBaseEndOffset) ||
-        header.legacyBaseEndOffset! < 1 ||
-        header.legacyBaseEndOffset! > LEGACY_BASE_MAX_BYTES ||
-        typeof header.legacyBaseSha256 !== "string" ||
-        !/^[a-f0-9]{64}$/.test(header.legacyBaseSha256)))
-  )
-    invalid("Output journal identity changed");
-  const file = fstatSync(fd);
-  // Chain integrity is intrinsic to the file. Cursor ownership additionally
-  // binds its current canonical root and inode: a restored/copied Session can
-  // retain its verified output but must restart recovery in a new cursor domain.
-  const seed = digest(first.value.text + "\n");
-  if (
-    location.state.outputJournalIdentity !== undefined &&
-    location.state.outputJournalIdentity !== seed
-  )
-    invalid("Pinned output journal identity changed");
-  const legacyIdentity = digest(
-    `${digest(location.root)}\n${first.value.text}\n${location.stat.dev}:${location.stat.ino}\n${file.dev}:${file.ino}`,
-  );
-  const binding = location.state.outputJournalBinding;
-  if (binding !== undefined) {
-    try {
-      validateOutputJournalBinding(location.root, location.directory, fd, binding);
-    } catch {
-      invalid("Output journal persistent anchor identity changed");
-    }
-  }
-  const identity = binding?.journalIdentity ?? legacyIdentity;
-  return { header, identity, start: { sequence: 0, offset: first.value.end, hash: seed } };
 }
 function journalFrame(
   { value, position }: ReturnType<typeof parseRecord>,
