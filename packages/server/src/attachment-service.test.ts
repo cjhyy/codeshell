@@ -160,6 +160,29 @@ describe("attachment-service", () => {
     }
   }
 
+  test("ordinary tool image uploads preserve rewrites and reuse the verified copy", async () => {
+    const input = {
+      cwd,
+      sessionId: "pet-work-target",
+      name: "wechat screenshot.png",
+      origin: "tool" as const,
+      mime: "image/png",
+      bytes: IMAGE_FIXTURES["image/png"],
+    };
+    const first = await stageImageBytes(input);
+    const changed = Buffer.from(input.bytes);
+    changed[changed.length - 1] ^= 1;
+    writeFileSync(first.absPath, changed);
+
+    const retry = await stageImageBytes(input);
+    expect(retry.absPath).not.toBe(first.absPath);
+    expect(readFileSync(retry.absPath)).toEqual(input.bytes);
+    const again = await stageImageBytes(input);
+    expect(again.absPath).toBe(retry.absPath);
+    expect(again.id).not.toBe(retry.id);
+    expect(readFileSync(first.absPath)).toEqual(changed);
+  });
+
   test("concurrent same-name uploads preserve an occupied path and leave one good copy", async () => {
     const input = {
       cwd,
@@ -238,6 +261,37 @@ describe("attachment-service", () => {
           (await fs.readdir(dirname(first.absPath))).sort(),
           [basename(first.absPath), basename(retry.absPath), "manifest.jsonl"].sort(),
         );
+      `);
+    });
+  }
+
+  for (const linkError of ["EEXIST", "ENOTSUP"]) {
+    test(`strict image staging verifies a path occupied after the scan (link ${linkError})`, () => {
+      runWithLinkError(`
+        const jpeg = Buffer.from("${IMAGE_FIXTURES["image/jpeg"].toString("base64")}", "base64");
+        const bytes = Buffer.concat([jpeg, Buffer.of(0)]);
+        let occupied;
+        const stage = (sessionId, competingBytes) => {
+          beforeLink = (target) => {
+            beforeLink = undefined;
+            occupied = target;
+            writeFileSync(target, competingBytes, { flag: "wx" });
+            throw Object.assign(new Error("link failed"), { code: "${linkError}" });
+          };
+          return stageImageBytes(
+            { ...input, sessionId, mime: "image/jpeg", bytes },
+            { onPrefixMismatch: "reject" },
+          );
+        };
+        const match = await stage("matching", jpeg);
+        assert.equal(match.absPath, occupied);
+        const changed = Buffer.from(jpeg);
+        changed[changed.length - 1] ^= 1;
+        await assert.rejects(stage("conflict", changed), {
+          message: "existing attachment does not match staged content",
+        });
+        assert.deepEqual(await fs.readdir(dirname(occupied)), [basename(occupied)]);
+        assert.deepEqual(await fs.readFile(occupied), changed);
       `);
     });
   }

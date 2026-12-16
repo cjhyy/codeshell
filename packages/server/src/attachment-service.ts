@@ -189,11 +189,19 @@ export async function stageImageDataUrl(
   if (input.mime && normalizeMime(input.mime) !== parsed.mime) {
     throw new Error(`data URL MIME ${parsed.mime} does not match declared MIME ${input.mime}`);
   }
-  return stageImageBuffer(input, parsed.mime, parsed.buffer, beforeCommit);
+  return stageImageBuffer(input, parsed.mime, parsed.buffer, { beforeCommit });
 }
 
-/** Stage already-transferred bytes without expanding them back through base64. */
-export async function stageImageBytes(input: StageImageBytesInput): Promise<InputAttachmentMeta> {
+type PrefixMismatchPolicy = "skip" | "reject";
+
+/**
+ * Stage already-transferred bytes without expanding them back through base64.
+ * Only the host can opt into rejecting prefix conflicts, independently of upload metadata.
+ */
+export async function stageImageBytes(
+  input: StageImageBytesInput,
+  options?: { onPrefixMismatch?: PrefixMismatchPolicy },
+): Promise<InputAttachmentMeta> {
   assertAttachmentLabels(input);
   const mime = normalizeMime(input.mime);
   if (!ALLOWED_IMAGE_MIMES.has(mime)) throw new Error(`unsupported image MIME ${input.mime}`);
@@ -204,7 +212,7 @@ export async function stageImageBytes(input: StageImageBytesInput): Promise<Inpu
     input.sourceFile !== undefined
       ? await readAttachmentSpool(input.sourceFile, MAX_STAGED_IMAGE_BYTES)
       : Buffer.from(input.bytes!);
-  return stageImageBuffer(input, mime, buffer);
+  return stageImageBuffer(input, mime, buffer, options);
 }
 
 async function readAttachmentSpool(sourceFile: string, limit: number): Promise<Buffer> {
@@ -235,7 +243,7 @@ async function stageImageBuffer(
   },
   mime: string,
   buffer: Buffer,
-  beforeCommit?: () => void,
+  options?: { beforeCommit?: () => void; onPrefixMismatch?: PrefixMismatchPolicy },
 ): Promise<InputAttachmentMeta> {
   assertAttachmentLabels(input);
   const cwd = await resolveExistingDirectory(input.cwd, "cwd");
@@ -247,11 +255,17 @@ async function stageImageBuffer(
   buffer = sanitized.bytes;
   const image = sanitized.image;
 
-  const attachmentsRoot = await ensureAttachmentsRoot(cwd, beforeCommit);
+  const attachmentsRoot = await ensureAttachmentsRoot(cwd, options?.beforeCommit);
   const sessionDir = await ensureSessionDir(attachmentsRoot, input.sessionId);
   const ext = IMAGE_MIME_EXT[mime] ?? ".bin";
   const safeBase = safeSlug(input.name, "image");
-  const { id, absPath, sha256 } = await stageSessionFile(sessionDir, buffer, safeBase, ext);
+  const { id, absPath, sha256 } = await stageSessionFile(
+    sessionDir,
+    buffer,
+    safeBase,
+    ext,
+    options?.onPrefixMismatch,
+  );
 
   const relPath = normalizePath(relative(cwd, absPath));
   const createdAt = Date.now();
@@ -743,7 +757,13 @@ async function publishAttachment(tmpPath: string, absPath: string): Promise<bool
   }
 }
 
-async function stageSessionFile(sessionDir: string, bytes: Buffer, base: string, ext: string) {
+async function stageSessionFile(
+  sessionDir: string,
+  bytes: Buffer,
+  base: string,
+  ext: string,
+  onPrefixMismatch: PrefixMismatchPolicy = "skip",
+) {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const sha16 = sha256.slice(0, 16);
   const id = `att_${sha16}_${randomUUID()}`;
@@ -754,11 +774,25 @@ async function stageSessionFile(sessionDir: string, bytes: Buffer, base: string,
   if (candidates.some((entry) => entry.isSymbolicLink() || !entry.isFile())) {
     throw new Error("existing attachment hash entry must be a regular file, not a symlink");
   }
+
+  async function canReuse(absPath: string): Promise<boolean> {
+    const matches = await matchesAttachment(absPath, bytes);
+    if (!matches && onPrefixMismatch === "reject") {
+      throw new Error("existing attachment does not match staged content");
+    }
+    return matches;
+  }
+
   const names = new Set(candidates.map((entry) => entry.name).sort());
+  let existing: string | undefined;
   for (const name of names) {
     const absPath = await safeJoin(sessionDir, name, sessionDir);
-    if (await matchesAttachment(absPath, bytes)) return { id, absPath, sha256 };
+    if (!(await canReuse(absPath))) continue;
+    existing ??= absPath;
+    // A valid copy must not mask a later conflict during a strict handoff.
+    if (onPrefixMismatch === "skip") break;
   }
+  if (existing) return { id, absPath: existing, sha256 };
 
   const tmpPath = await safeJoin(sessionDir, `.${randomUUID()}.tmp`, sessionDir);
   const tmp = await open(tmpPath, "wx");
@@ -770,7 +804,7 @@ async function stageSessionFile(sessionDir: string, bytes: Buffer, base: string,
       if (names.has(name)) continue;
       const absPath = await safeJoin(sessionDir, name, sessionDir);
       const published = await publishAttachment(tmpPath, absPath);
-      if (published || (await matchesAttachment(absPath, bytes))) {
+      if (published || (await canReuse(absPath))) {
         return { id, absPath, sha256 };
       }
     }
