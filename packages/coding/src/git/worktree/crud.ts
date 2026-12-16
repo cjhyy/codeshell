@@ -6,7 +6,6 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   symlinkSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -613,43 +612,11 @@ export function removeWorktree(
   return removeBranch ? { dirRemoved: true, branch, branchDeleted: true } : { dirRemoved: true };
 }
 
-/**
- * Symlink large directories (node_modules, .venv, etc.) from main repo to
- * worktree. Also links each monorepo workspace package's private
- * `node_modules` (e.g. `packages/desktop/node_modules`, where bun keeps
- * un-hoisted deps like electron) so a fresh worktree can build/run the whole
- * workspace, not just the packages whose deps happen to be hoisted to the root.
- */
 function symlinkLargeDirectories(sourceRoot: string, worktreePath: string): void {
-  const largeDirs = ["node_modules", ".venv", "vendor", ".pnpm-store"];
-  for (const dir of largeDirs) {
+  // Keep root and package node_modules local. Shared workspace links would
+  // resolve imports to the original checkout's sources.
+  for (const dir of [".venv", "vendor", ".pnpm-store"]) {
     linkDir(join(sourceRoot, dir), join(worktreePath, dir));
-  }
-
-  // Monorepo workspace packages keep private node_modules that are NOT hoisted
-  // to the root. Link `<pkg>/node_modules` for each package under `packages/`.
-  const packagesDir = join(sourceRoot, "packages");
-  if (!dirExists(packagesDir)) return;
-  let pkgNames: string[];
-  try {
-    pkgNames = readdirSync(packagesDir);
-  } catch {
-    return;
-  }
-  for (const pkg of pkgNames) {
-    const source = join(packagesDir, pkg, "node_modules");
-    if (!dirExists(source)) continue;
-    const targetPkgDir = join(worktreePath, "packages", pkg);
-    // The worktree only has package dirs that exist in this branch's tree; a
-    // package present in the main repo but not checked out here is skipped.
-    if (!dirExists(targetPkgDir)) {
-      try {
-        mkdirSync(targetPkgDir, { recursive: true });
-      } catch {
-        continue;
-      }
-    }
-    linkDir(source, join(targetPkgDir, "node_modules"));
   }
 }
 

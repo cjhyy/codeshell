@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { createShellWorkspace } from "./background-shell.js";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { subAgentWorktree } from "./subagent.js";
 import {
   copyWorktreeIncludes,
@@ -310,31 +310,98 @@ printf 'token\\0/\\0'
     expect(git(repo, ["worktree", "list", "--porcelain"])).toContain(winner.worktreePath);
   });
 
-  test("symlinks root node_modules and workspace package node_modules into the worktree", async () => {
-    // Root-level shared dir (existing behavior).
-    mkdirSync(join(repo, "node_modules", "left-pad"), { recursive: true });
-    // Monorepo workspace packages, each with its own private node_modules
-    // that is NOT hoisted to the root (e.g. electron in packages/desktop).
-    mkdirSync(join(repo, "packages", "core", "node_modules", "dep-a"), { recursive: true });
+  test("resolves workspace exports and private dependencies independently in each checkout", async () => {
+    // Unique names keep an ancestor's node_modules from satisfying either import.
+    const lib = basename(root).toLowerCase();
+    const privateDep = `${lib}-private`;
+    const consumer = join("packages", "consumer");
+    const provider = join("packages", "lib");
+    const source = join(provider, "index.cjs");
+    const privateModules = join(consumer, "node_modules");
+    mkdirSync(join(repo, provider), { recursive: true });
+    mkdirSync(join(repo, consumer), { recursive: true });
+    writeFileSync(join(repo, "package.json"), '{"private":true,"workspaces":["packages/*"]}');
+    writeFileSync(
+      join(repo, provider, "package.json"),
+      JSON.stringify({ name: lib, version: "1.0.0", exports: "./index.cjs" }),
+    );
+    writeFileSync(join(repo, source), 'module.exports = "main";');
+    writeFileSync(
+      join(repo, consumer, "package.json"),
+      JSON.stringify({
+        name: "consumer",
+        dependencies: { [lib]: "workspace:*", [privateDep]: "1.0.0" },
+      }),
+    );
+    writeFileSync(
+      join(repo, consumer, "index.cjs"),
+      `function read(name) {
+  try { return require(name); } catch (err) {
+    if (err.code === "MODULE_NOT_FOUND") return "missing";
+    throw err;
+  }
+}
+console.log(read("${lib}"), read("${privateDep}"));`,
+    );
+    writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
+    git(repo, ["add", ".gitignore", "package.json", "packages"]);
+    git(repo, ["commit", "-qm", "two workspaces"]);
+
+    // Build the local dependency layout directly, without a registry or lifecycle scripts.
+    function provision(checkout: string, value: string) {
+      mkdirSync(join(checkout, "node_modules"));
+      symlinkSync(
+        join(checkout, provider),
+        join(checkout, "node_modules", lib),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const dep = join(checkout, privateModules, privateDep);
+      mkdirSync(dep, { recursive: true });
+      writeFileSync(join(dep, "index.js"), `module.exports = "${value}";`);
+    }
+    function consume(cwd: string) {
+      return execFileSync("node", ["--no-global-search-paths", join(consumer, "index.cjs")], {
+        cwd,
+        encoding: "utf8",
+      }).trim();
+    }
+
+    provision(repo, "main-private");
+    expect(consume(repo)).toBe("main main-private");
+    const { worktreePath } = await createWorktree(repo, "mono", "abcd1234ef");
+    writeFileSync(join(worktreePath, source), 'module.exports = "worktree";');
+    expect(consume(worktreePath)).toBe("missing missing");
+    for (const path of ["node_modules", privateModules, join(provider, "node_modules")]) {
+      expect(lstatSync(join(worktreePath, path), { throwIfNoEntry: false })).toBeUndefined();
+    }
+
+    provision(worktreePath, "worktree-private");
+    expect(consume(worktreePath)).toBe("worktree worktree-private");
+    expect(consume(repo)).toBe("main main-private");
+    for (const checkout of [repo, worktreePath]) {
+      expect(lstatSync(join(checkout, "node_modules")).isDirectory()).toBe(true);
+      expect(realpathSync(join(checkout, "node_modules", lib))).toBe(
+        realpathSync(join(checkout, provider)),
+      );
+      expect(lstatSync(join(checkout, privateModules)).isDirectory()).toBe(true);
+    }
+  });
+
+  test("shares other large directories without creating packages absent from the checkout", async () => {
+    const shared = [".venv", "vendor", ".pnpm-store"];
+    for (const dir of shared) mkdirSync(join(repo, dir));
     mkdirSync(join(repo, "packages", "desktop", "node_modules", "electron"), { recursive: true });
-    // A package WITHOUT node_modules must not gain a broken/empty link.
     mkdirSync(join(repo, "packages", "cdp"), { recursive: true });
 
-    const wt = await createWorktree(repo, "mono", "abcd1234ef");
-
-    const rootLink = join(wt.worktreePath, "node_modules");
-    expect(lstatSync(rootLink).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(rootLink, "left-pad"))).toBe(true);
-
-    const coreLink = join(wt.worktreePath, "packages", "core", "node_modules");
-    expect(lstatSync(coreLink).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(coreLink, "dep-a"))).toBe(true);
-
-    const desktopLink = join(wt.worktreePath, "packages", "desktop", "node_modules");
-    expect(lstatSync(desktopLink).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(desktopLink, "electron"))).toBe(true);
-
-    expect(existsSync(join(wt.worktreePath, "packages", "cdp", "node_modules"))).toBe(false);
+    const wt = await createWorktree(repo, "shared", "abcd1234ef");
+    const bare = await createWorktree(repo, "bare", "abcd1234ef", { checkoutOnly: true });
+    for (const dir of shared) {
+      expect(lstatSync(join(wt.worktreePath, dir)).isSymbolicLink()).toBe(true);
+      expect(realpathSync(join(wt.worktreePath, dir))).toBe(realpathSync(join(repo, dir)));
+      expect(existsSync(join(bare.worktreePath, dir))).toBe(false);
+    }
+    expect(existsSync(join(wt.worktreePath, "packages"))).toBe(false);
+    expect(existsSync(join(repo, "packages", "desktop", "node_modules", "electron"))).toBe(true);
   });
 
   test("removeBranch=true deletes managed branches with the default prefix", async () => {
