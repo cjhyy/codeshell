@@ -327,6 +327,23 @@ export class SessionHistoryIndex {
   }
 
   /**
+   * The read entry of this package's query modules: projects the Session to
+   * its published head, then lends this one connection for queries of that
+   * state. Nothing is queried unless the projection is `ok`.
+   */
+  read<T>(
+    sessionId: string,
+    query: (
+      db: StorageDatabase,
+      projection: Extract<SessionHistoryProjection, { status: "ok" }>,
+    ) => T,
+  ): { status: "ok"; value: T } | Exclude<SessionHistoryProjection, { status: "ok" }> {
+    const projection = this.project(sessionId);
+    if (projection.status !== "ok") return projection;
+    return { status: "ok", value: query(this.db, projection) };
+  }
+
+  /**
    * Where an item's full content lies in the journal, after projecting to the
    * current head. The range covers the item's own first and last retained
    * events; other items' events between them are inside it, so a reader must
