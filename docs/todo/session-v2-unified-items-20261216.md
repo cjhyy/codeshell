@@ -112,7 +112,7 @@ CREATE TABLE items (
   updatedOrdinal INTEGER NOT NULL,     -- 最后一次变化的序号
   type TEXT NOT NULL, status TEXT NOT NULL,
   json TEXT NOT NULL,                  -- 类型化内容；大字段截到 64 KiB 并标记
-  detailFrom TEXT, detailThrough TEXT, -- 完整内容在日志里的游标范围；已归档的为 NULL
+  detailFrom TEXT, detailThrough TEXT, -- 日志游标范围及必要的字段来源位置，全部淘汰后重建为 NULL
   attachmentRefs TEXT,                 -- 仅 Host 读取的附件定位与校验信息，随条目替换、撤销
   startedAt INTEGER, completedAt INTEGER,
   PRIMARY KEY (sessionId, turnId, itemId)
@@ -251,6 +251,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 单页按完整结果序列化后的 UTF-8 字节计量，包含 JSON 转义、游标和其余元数据。下一条放不下时，结束当前非空页，从该条继续。单条本身就超限时，先将可分段读取的内容改成带长度的预览，逐文件 diff 可置 `diffDeferred`。文件或待办列表仍超限时，只保留放得下的完整元素，标记 `filesTruncated` 或 `tasksTruncated`。不缩短业务标识、路径和统计值，不改库中原条目。没有安全缩减方式时明确返回超限错误，避免空页循环。
 
 `items/read` 没有分页游标。多条请求合计超限时，明确返回批量过大，由客户端拆成更小的批次重试，不把未返回的条目标为 `missing`。按范围读允许因转义开销缩短实际回包，按返回正文的 UTF-8 字节数推进。起点不在字符边界、长度连下一个字符都装不下时，返回参数错误。
+
+同一帧可以有多条消息，一个条目的起止事件之间也可以穿插其他条目。对索引没放全的字段，投影时依据实际生效的折叠操作，在详情游标中记录重取所需的来源位置，例如事件序号、块序号或文字增量的有效区间。只存定位信息，不复制正文或每条事件的折叠状态。整条替换、字段覆盖、清除、回执转移和撤销同步更新定位。读取时在同一会话、同一轮内按条目核对字段，逐文件 diff 还要核对路径。只在原始区间的身份和哈希链验证成功后返回结果。不得按预览或长度猜测归属，也不得从头重放整个会话。已完整保存在索引里的内容可直接分段返回。所需的原始内容已淘汰时，保留条目预览并在范围结果返回 `archived`。跨淘汰边界的条目仍能取回保留段内完整写入的新字段。
 - **`sessions/changes` 是唯一的增量接口**，断线恢复和手机轮询都用它。之前设计的 `items/list { updatedAfter }` 取消，因为它漏四种情况：
   1. `open` 返回后、订阅建立前，一轮刚好结束。
   2. 断线期间只有轮结束，条目没变。
@@ -463,7 +465,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - `source.runtime` 取值 `native`、`codex`、`claude-code`、`acp`，另留一个通用兜底（未知运行时原样带名字），和现有协议里外部运行时的取值一致。
 - **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
   - 引擎在给模型拼附件说明前已经记录了 `historyAttachments.text`。带有效附件记录的用户条目优先使用这段展示正文，空字符串也有效。摘要、全文和实时推送使用同一规则，不从模型输入里解析路径或补正文。
-  - `userMessage.attachments` 只传展示字段。写归档和投影时，对实际生成的用户条目按 `attachmentId` 关联经 `parseHistoryAttachmentInput` 验证的文件记录，把文件名 `leaf` 和完整 `sha256` 等校验信息留在 Host 内部。归档操作携带相同的私有引用，删库重建后仍可核对。不得向客户端传这份引用或把文件内容写进索引、归档。附件本身沿用原有清理期限。
+  - `userMessage.attachments` 只传展示字段。写归档和投影时，对实际生成的用户条目按 `attachmentId` 关联经 `parseHistoryAttachmentInput` 验证的文件记录，把文件名 `leaf` 和完整 `sha256` 等校验信息留在 Host 内部。归档操作携带相同的私有引用，删库重建后仍可核对。不得向客户端传这份引用或把文件内容写进索引、归档。下载时核对同一条目里公开附件和私有引用的一一对应关系。读取文件仍用私有的 `leaf`、大小和摘要，响应中的下载名只取该条目的展示名。附件本身沿用原有清理期限。
+  - 桌面直连、中继和独立 Hub 使用同一路径 `/api/v1/session-attachments/content`。v3 只传 `hostId`、`sessionId`、`turnId`、`itemId`、`attachmentId`，可另带 `variant=thumbnail`。项目和读取根目录由已登记会话及当前授权确定。集成期桌面原有的 v2、房间地址与 v3 分别校验，拒绝混用、重复或多余字段。独立 Hub 走已有登录态和工作区授权，仅接 v3 条目寻址。
 - **长度单位**：正文、工具参数和结果、diff、摘要预算、`items/read` 的 `range` 和大字段的 `totalLength` 统一按 UTF-8 字节计算，预览只保留完整字符。实时文字的 `offset` 用客户端字符串下标（UTF-16 码元），与按字节读取的 `range.offset` 分开。
 - **摘要视图的大小预算**：`summary` 里用户消息正文最多 1 KiB、最终回复最多 2 KiB，超出带 `truncated`，全文用 `items/read` 取。手机首页取 20 轮，正文合计最多约 60 KiB，加上元数据控制在 100 KiB 内。桌面首页用 `full` 取最近 10 轮，受单页 1 MiB 上限约束。
 - `capabilities` 新增 `push: boolean`（这条连接能不能收服务端主动消息）和 `maxTurnsPage`、`maxItemsPage`。
@@ -797,6 +800,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 §4.1、§13.1 对照了 `outputUserMessage`、`userText` 和 `readSessionAttachment`。用合成文件和图片复现了模型附件说明混入气泡、仅附件输入丢失展示语义的问题。公开条目没有 `leaf` 和完整 `sha256`，仅归档公开条目会使日志淘汰后的附件无法校验。补明展示正文优先级和私有文件引用的保存位置。
 
+§13.1 用合成附件依次经过投影、`readSessionAttachment` 和 `createSessionAttachmentHttp`。直接传私有引用，缺少原名时 `Content-Disposition` 会包含暂存文件名，原名含完整摘要时也会照发。改用条目的展示名后，两种情况都只显示 `attachment`，普通文件名和响应正文保持原样。
+
+§13.1 核对 `desktop-web/http-api.ts` 与 `serve/headless-server.ts`。原附件路径仅接在桌面 HTTP 服务。用通过 v3 校验的合成条目地址请求原件和缩略图，均得到 400，旧会话和房间地址正常。独立 Hub 已有上传和登录校验，尚未注册这条下载路由。补明相同路径下各自的授权和寻址边界。
+
 §5.2 用真实折叠器与 v3 schema 复验，201 条顶层条目不能装入一个 `sessionTurn`，20 条含长输出的示例虽通过 schema 却已超过 1 MiB。补明超大轮的返回视图和按轮续读方式，保留原上限。
 
 §4.2 在临时会话封满 16 段后，等长改写首段归档中的一个字节。仅核对文件身份和长度会让 `floor` 前移，重建时才发现损坏。补入淘汰前对相应归档段的内容校验。
@@ -814,3 +821,5 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.2、§13.1 核对 v3 契约后补明翻页方向。`open` 只有 `backwardsCursor`，该游标须能直接取到更早的轮。`items/list` 没有方向参数，反向读取的方向由游标携带。两个列表的普通续页都不重复边界，反向重读包含边界。
 
 §4.1、§13.1 在 1,400 轮、16,800 个条目的合成索引上核对跨轮游标。尚无 `ANALYZE` 统计时，按会话、父项和帧内位置查 `itemId, turnId`，Node 和 Bun 都可能选 `items_page` 且只用到 `sessionId`。只查 `itemId` 即可用 `items_session_page` 定位到 `ordinalInFrame`。验收包括锚点回查，不能只检查是否出现了 `SEARCH` 字样。
+
+§4.1、§5.2 用真实分片日志核对了明细归属。同一帧的 `m:block:0` 和 `m:block:1` 共用从位置 1 到 4 的区间，预览均为相同的 64 KiB，总长均为 65,543 字节，末尾文字不同。工具 A、B 依次启动，B 先返回，A 的区间同时读到 B 和 A 的结果。补明按生效的折叠操作保存字段位置和原文回读的校验边界，保持原表结构和公开协议。

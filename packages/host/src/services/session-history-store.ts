@@ -32,6 +32,11 @@ import {
   type SessionItem,
   type TurnRow,
 } from "@cjhyy/code-shell-core/session-v2";
+import {
+  sourceChecksum,
+  updateDetailSources,
+  type DetailSources,
+} from "./session-history-detail-sources.js";
 
 /** The version is part of the name: a new projection format is a new file. */
 export const SESSION_HISTORY_FILE = "history-1.sqlite";
@@ -47,7 +52,11 @@ export type HistoryDriver = () =>
  * `items.detailFrom`. `partial`: the range does not begin with the event that
  * wrote the whole item, because that event was already archived.
  */
-export type HistoryDetailStart = HistoryPosition & { partial?: true };
+export type HistoryDetailStart = HistoryPosition & {
+  partial?: true;
+  sources?: DetailSources;
+  sourceHash?: string;
+};
 
 const SCHEMA = `
 CREATE TABLE turns (
@@ -259,6 +268,12 @@ export class HistoryBatch {
       attachmentRefs: row?.attachmentRefs ? JSON.parse(row.attachmentRefs as string) : null,
       dirty: false,
     };
+    const start = meta.detailFrom;
+    if (
+      start?.sources &&
+      start.sourceHash !== sourceChecksum(this.sessionId, turnId, itemId, start.sources)
+    )
+      throw new Error("Damaged Session history field selector");
     this.items.set(id, meta);
     if (row) (this.scratch.items[turnId] ??= {})[itemId] = historyItemOf(row);
     const gone = this.db.get<Row>(`SELECT removedOrdinal FROM removed_items ${AT}`, at);
@@ -310,17 +325,37 @@ export class HistoryBatch {
         meta.dirty = true;
         if (!now) {
           meta.detailFrom = meta.detailThrough = meta.attachmentRefs = null;
-        } else if (op.op === "upsertItem") {
-          const owned = refs.filter((ref) => ref.turnId === turnId && ref.itemId === meta.itemId);
-          meta.attachmentRefs = owned.length ? owned.map((ref) => ref.file) : null;
-          meta.detailFrom = span ? { ...span.from } : null;
-          meta.detailThrough = span ? { ...span.through } : null;
-        } else if (span) {
-          let from: HistoryDetailStart = meta.detailFrom ?? { ...span.from, partial: true };
-          // A receipt indexed before its owner brings the event that carried it.
+        } else if (op.op !== "removeItems") {
+          if (op.op === "upsertItem") {
+            const owned = refs.filter((ref) => ref.turnId === turnId && ref.itemId === meta.itemId);
+            meta.attachmentRefs = owned.length ? owned.map((ref) => ref.file) : null;
+            meta.detailFrom = meta.detailThrough = null;
+          }
+          if (!span) continue;
+          const sources = updateDetailSources(
+            op,
+            span.from.sequence,
+            before[index],
+            now,
+            meta.detailFrom?.sources,
+            receipt?.detailFrom?.sources,
+          );
+          let from: HistoryDetailStart =
+            op.op === "upsertItem"
+              ? span.from
+              : (meta.detailFrom ?? { ...span.from, partial: true });
+          // A receipt indexed before its owner brings its physical boundary,
+          // never its entire field map. The temporary row will be removed.
           if (receipt?.detailFrom && receipt.detailFrom.sequence < from.sequence)
             from = receipt.detailFrom;
-          meta.detailFrom = from;
+          const { sequence, offset, hash, partial } = from;
+          meta.detailFrom = {
+            sequence,
+            offset,
+            hash,
+            ...(partial ? { partial } : {}),
+            ...(sources ? { sources } : {}),
+          };
           meta.detailThrough = { ...span.through };
         }
       }
@@ -361,6 +396,13 @@ export class HistoryBatch {
       const { turnId, itemId } = meta;
       const at = [this.sessionId, turnId, itemId];
       const item = this.scratch.items[turnId]?.[itemId];
+      if (meta.detailFrom?.sources)
+        meta.detailFrom.sourceHash = sourceChecksum(
+          this.sessionId,
+          turnId,
+          itemId,
+          meta.detailFrom.sources,
+        );
       if (!item) this.db.run(`DELETE FROM items ${AT}`, at);
       else
         this.db.run(
