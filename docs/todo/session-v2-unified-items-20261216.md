@@ -150,6 +150,7 @@ CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId,
 - **只投影到已发布的位置。** 由 `state.json` 的 `outputJournalHead` 固定水位文件身份和初始位置。用 `readPublishedOutputHead` 读取该文件里已发布的 `sequence`、`offset` 和 `hash`，只处理到这个完整事件边界。投影沿用现有读取的全部校验：分段清单、哈希链、完整事件边界（一个事件被拆成多个分片时，分片齐了才算）。
 - **续投**：从 `projection_state` 记的位置开始，只读新增的完整记录，每批一个事务并同时推进位置和 `foldState`。校验只在投影时做一次，读索引时不再读日志。若已分批写入，最后却没能验证到冻结的发布水位，不能从这次未通过校验的位置继续，也不能据此向客户端回包。源文件恢复后重新投影受影响的会话。正常投影和 SQLite 写事务失败仍按已提交的有效批次续投。
 - **触发**：Host 收到带 `outputCursor` 的事件时通知存储 worker 续投；任何读请求进来也先续投到当前已发布位置再查库。
+- **历史库故障单独处理**。存储线程按需打开 `history-1.sqlite`。在历史命令内部处理该库的打开、读写和关闭错误，向调用方报告历史暂不可用，保留重试机会，不回传未验证的数据。`state.sqlite` 的读写和原有故障处理保持独立。
 - **不依赖写者是谁**：投影只按位置读文件，不用给引擎 worker、Host 发布者、外部运行时记录器各加钩子。
 - **进行中的条目也入库**：日志里每秒合并落一次增量，投影把它折成 `status: inProgress` 的条目。断线重连能拿到已经写出的那部分。
 - **身份变了就重建**。目录以 `outputCoverageIncarnation` 核对登记。投影和分页还要区分 `readHeader` 给出的日志身份。投影的 `incarnation` 同时绑定这两者，正常轮转不变。只有通过当前会话和日志的身份校验后，发现索引的 `incarnation` 对不上，才清除这个会话的索引行，从归档和日志重新投影。文件被替换、哈希链损坏或登记失效时拒绝读取，不能用旧索引回包或自动登记。
@@ -785,6 +786,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §4.2 核对 `publishedHead`、`initializeOutputStorage` 和 `rotateOutputStorage` 后补明水位文件与首段的处理。封口时归档，淘汰时才推进 `floor`。重建只用归档覆盖已淘汰的前缀，避免重复应用仍在日志中的增量。
 
 §4.1、§10 核对了桌面和独立 Hub 的目录调用方。Hub 的目录与回执目前由服务线程同步处理，历史投影复用 `createSessionIndex` 已有的业务存储线程。该线程的会话根目录与 Hub 数据目录可以不同，启动时单独指定索引目录。
+
+§4.2 在 `serveSessionIndexWorker` 中用损坏的合成 `history-1.sqlite` 复验。直接抛出 SQLite 错误码 26 时，`serveStorageWorker` 会停用同线程正常的 `state.sqlite`，会话目录查询返回 `null`。在历史命令内处理该错误后，原目录查询和写事务仍然可用。
+
+§13.10 接线前做了排队对照。用 25 轮、600 个事件、约 67 MiB 的合成日志，在 `serveSessionIndexWorker` 内一次调用 `project`。Node 24 和 22 上各测一次，冷建分别用时 431 和 554 毫秒，最长写事务分别为 14 和 17 毫秒。另一个已有索引的小会话单独投影约 2 毫秒，排在冷建后分别等到第 434 和 556 毫秒才返回。任务写入分别在第 435 和 557 毫秒完成，独立目录读取均不足 1 毫秒。`serveStorageWorker` 按命令串行处理，事务提交不会交还命令队列。接线后要分别记录热会话单独打开和排在冷建之后打开的耗时。
 
 §4.2 核实 `outputCoverageIncarnation` 和 `readHeader` 分别使用登记身份与日志身份。两者都要参与投影校验，打开受损源文件失败与可信的新日志替换旧投影分开处理。`nextSequence` 是已提交事件最后一帧序号加一。
 
