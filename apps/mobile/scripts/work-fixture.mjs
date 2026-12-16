@@ -75,24 +75,29 @@ export function workRead(
           ...extra,
         };
       });
+      const end = Number(params.history?.before?.slice(1) ?? items.length);
+      const start = params.history ? Math.max(0, end - 64) : Number(params.after?.slice(1) ?? 0);
       const steps = content.flatMap(([, , , step], i) =>
-        step && i >= Number(params.after?.slice(1) ?? 0) ? [{ ...step, itemId: "i" + i }] : [],
+        step && i >= start && i < end ? [{ ...step, itemId: "i" + i }] : [],
       );
-      const cursor = "c" + items.length;
+      const cursor = "c" + end;
       return send(
         {
           ...scope,
           state: { stateVersion, status },
           journal: {
             status: "ok",
-            from: params.after ?? "c0",
+            from: "c" + start,
             next: cursor,
             through: cursor,
             complete: true,
+            ...(params.history && { earlier: start > 0 }),
             historicalGap: gap,
           },
-          turns: items.length ? [{ turnId: "turn", sequence: items.length, status, source }] : [],
-          items: items.slice(Number(params.after?.slice(1) ?? 0)),
+          turns: end > start && (start === 0 || (!active && end === items.length))
+            ? [{ turnId: "turn", sequence: end, status, source }]
+            : [],
+          items: items.slice(start, end),
         },
         { steps, live: active },
       );

@@ -78,6 +78,10 @@ function SessionRows({
   const live = selection?.output;
   const history = selection?.history;
   const output = history ?? live;
+  const lastTurn = live?.turns.at(-1);
+  const runningTurnId = lastTurn
+    ? lastTurn.status.kind === "active" ? lastTurn.turnId : undefined
+    : live?.items.at(-1)?.turnId;
   const journal = output?.journal;
   const historicalPage = history && journal?.status === "ok" ? journal : undefined;
   const earlier = historicalPage ? historicalPage.earlier : !!live?.historyBefore;
@@ -242,8 +246,8 @@ function SessionRows({
                 running={
                   !history &&
                   selection?.live === true &&
-                  live?.turns.at(-1)?.turnId === item.turnId &&
-                  live?.turns.at(-1)?.status.kind === "active"
+                  runningTurnId !== undefined &&
+                  runningTurnId === item.turnId
                 }
               />
             );

@@ -33,7 +33,10 @@ export class MobileActivityCache {
     }
     if (method !== "session-v2/sessions/readOutput") return;
     const scope = JSON.stringify([hostId, projectId, sessionId]);
-    if (!params.history) {
+    // Only a page before an explicit cursor is browsing older records.
+    // An unbounded history request seeds the live window with the latest page.
+    const history = params.history as { before?: string } | undefined;
+    if (!history?.before) {
       this.live.delete(scope);
       if (parsed.data?.live !== undefined) this.live.set(scope, parsed.data.live);
       if (this.live.size > 32) this.live.delete(this.live.keys().next().value!);
