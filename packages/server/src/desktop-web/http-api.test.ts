@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { open } from "node:fs/promises";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { ModelTraceStore, type ModelTraceRecord } from "@cjhyy/code-shell-core/internal";
+import { sessionAttachmentParamsV3 } from "@cjhyy/code-shell-core/session-v2";
 import { createDesktopWebApi, type DesktopWebApiOptions } from "./http-api.js";
 import { RemoteHostManager } from "../mobile-remote/remote-host-manager.js";
 import { TrustedDeviceStore } from "../mobile-remote/trusted-device-store.js";
@@ -1382,4 +1383,65 @@ test("room originals and thumbnails never use the work-session or generic file r
   query.set("workspace", f.other);
   expect((await f.request(path(), cookie)).status).toBe(403);
   expect(calls).toBe(3);
+});
+
+test("桌面 HTTP 用已配对设备和完整 v3 地址读取原图与缩略图", async () => {
+  const address = sessionAttachmentParamsV3.parse({
+    hostId: "主机 +&%",
+    sessionId: "session-1",
+    turnId: "轮次:一/二?#",
+    itemId: "条目 +&=%2F🖼️",
+    attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
+  });
+  const path = "/api/v1/session-attachments/content?" + new URLSearchParams(address);
+  const original = Buffer.from("原图");
+  const reads: [string, typeof address][] = [];
+  let conversions = 0;
+  let otherReads = 0;
+  function wrongReader(): never {
+    otherReads++;
+    throw new Error("非 v3 读取器");
+  }
+  const f = await fixture({
+    resolveWorkspace: wrongReader,
+    sessionAttachment: wrongReader,
+    roomAttachment: wrongReader,
+    async sessionAttachmentV3(deviceId, input, signal) {
+      reads.push([deviceId, input]);
+      expect(signal.aborted).toBe(false);
+      if (input.itemId === "failed") throw new Error("private/fixture.png");
+      return { status: "ok", name: "图 (1)'*.png", mime: "image/png", bytes: original };
+    },
+    sessionAttachmentThumbnail({ bytes, mime }) {
+      conversions++;
+      expect(bytes).toBe(original);
+      return { bytes: Buffer.from("缩略图"), mime };
+    },
+  });
+  expect((await f.request(path)).status).toBe(401);
+  const cookie = await f.authenticate();
+  const file = await f.request(path, cookie);
+  const thumb = await f.request(path + "&variant=thumbnail", cookie);
+  expect([file.status, thumb.status]).toEqual([200, 200]);
+  expect(reads).toEqual([
+    [f.device.id, address],
+    [f.device.id, address],
+  ]);
+  expect(file.headers.get("content-disposition")).toBe(
+    "attachment; filename*=UTF-8''%E5%9B%BE%20%281%29%27%2a.png",
+  );
+  expect(thumb.headers.get("content-disposition")).toBe("inline");
+  for (const response of [file, thumb]) {
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  }
+  expect(await file.text()).toBe("原图");
+  expect(await thumb.text()).toBe("缩略图");
+  const failed = new URLSearchParams({ ...address, itemId: "failed", variant: "thumbnail" });
+  const error = await f.request("/api/v1/session-attachments/content?" + failed, cookie);
+  expect(error.status).toBe(500);
+  expect(await error.json()).toEqual({ error: "桌面远程请求失败，请稍后重试。" });
+  expect(conversions).toBe(1);
+  expect(otherReads).toBe(0);
 });
