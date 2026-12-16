@@ -5,8 +5,7 @@
  * an in-process MCP server — a second transport alongside Codex's HTTP one.
  * It does not. `claude --mcp-config` accepts an HTTP MCP server with an
  * `Authorization` header, exactly as Codex does, so both runtimes share one bridge
- * and CodeShell takes on no new dependency. Verified against real `claude 2.1.220`
- * (`docs/todo/evidence/e2e-claude-product-bridge.mjs`).
+ * and CodeShell takes on no new dependency. Verified against real `claude 2.1.220`.
  *
  * Two behaviours worth knowing, both observed:
  *

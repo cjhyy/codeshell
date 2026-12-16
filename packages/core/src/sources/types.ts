@@ -1,6 +1,5 @@
 /**
- * Workspace 数据源三层模型的数据定义。语义决策见
- * docs/todo/workspace-datasource-binding-adr.md（ADR-1/2/4）。
+ * Workspace 数据源三层模型的数据定义。
  * project settings 只存 binding（ref/scope/readPolicy），绝不存 secret。
  */
 import { z } from "zod";

@@ -147,7 +147,7 @@ export type { TaskToolRoutingPolicy, TaskToolRoutingRule } from "./preset/task-t
 export { BUILTIN_TOOLS, derivePresetExposure } from "./tool-system/builtin/index.js";
 export type { BuiltinTool } from "./tool-system/builtin/index.js";
 export { SessionManager, codeShellHome } from "./session/session-manager.js";
-// Reviewed Optimization Lab foundations (docs/todo/optimization-lab-mvp.md §5.2):
+// Reviewed Optimization Lab foundations:
 // read-only Skill snapshots, shared cross-process persistence, and the existing
 // text-connection resolver. Skill editing remains on the host-only surface.
 export { readSkillSnapshot, type SkillSnapshot } from "./skills/snapshot.js";

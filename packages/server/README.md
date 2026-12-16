@@ -77,7 +77,6 @@ Desktop Web 不会创建第二个 Hub Worker，也不需要再建 Hub 管理员�
 `createDesktopWebApi` 将配对设备换成短期 HttpOnly Cookie，用于同一套受限 HTTP
 管理服务。宿主注入已知 Workspace 解析、运行门禁和热更新回调；业务服务复用
 `hub/` 与 `/links` 实现。Electron 原生 renderer 仍使用原来的 IPC。
-具体文件与环境差异见 [共享 Web 工作台](../../docs/todo/shared-web-workbench.md)。
 
 Desktop Web 和 Hub 在注销或显式撤销会话时，会关闭该会话尚未完成的受保护 HTTP
 响应，包括正在下载的文件，并停止源文件读取、释放句柄。其他会话的下载不受影响；

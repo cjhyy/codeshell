@@ -81,9 +81,7 @@ Do not treat hidden windows and Electron offscreen rendering as equivalent.
 
 ## Current production integration
 
-The migration is implemented. See the
-[production architecture and verification record](../../../../docs/todo/browser-automation-library-reuse.md)
-for the current source paths, permissions, rollout requirements and Chrome smoke.
+The migration is implemented.
 
 - Electron uses a stable debugger facade with a unique routing token for each
   connection generation, target-scoped child-session routing, cancellation and explicit

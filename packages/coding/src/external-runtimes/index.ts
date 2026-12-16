@@ -8,7 +8,7 @@
  * accepts an HTTP MCP server with an `Authorization` header, exactly as Codex
  * does, so both runtimes share one transport and CodeShell takes on no new
  * dependency. Verified end-to-end against real `codex-cli 0.145.0` and real
- * `claude 2.1.220` — see `docs/todo/evidence/`.
+ * `claude 2.1.220`.
  *
  * The one real difference: Codex injects a per-call `_meta.threadId`, so a single
  * bridge can serve many concurrent threads. Claude Code sends no equivalent, so

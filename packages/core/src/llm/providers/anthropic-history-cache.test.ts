@@ -4,7 +4,7 @@ import type { CreateMessageOptions } from "../types.js";
 import type { Message } from "../../types.js";
 
 /**
- * Prompt-cache optimization step 3 (docs/todo/prompt-cache-optimization.md §四):
+ * Prompt-cache optimization step 3:
  * put ONE cache_control breakpoint on the LAST content block of the LAST
  * message, so the whole conversation history becomes a cached prefix. CC does
  * exactly this (markerIndex = messages.length - 1, last content block) and

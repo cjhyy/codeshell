@@ -32,7 +32,7 @@ export interface BrowserElement {
  * The model cannot otherwise tell a throwaway sandbox partition from the user's
  * real logged-in browser, and the consequences of a click differ sharply
  * between them. Optional so a host that only ever drives its own sandbox need
- * not supply it. See docs/todo/browser-profile-workspace-lease-design.md §8.3.
+ * not supply it.
  */
 export interface BrowserIdentity {
   /** Profile the partition is derived from (e.g. "p:<project>" / "u:<name>"). */

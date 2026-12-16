@@ -3,7 +3,7 @@
  * behavior matches a Native Engine call."
  *
  * The fake caller speaks the shape a real Codex MCP `tools/call` arrives in —
- * verified against codex-cli 0.145.0, see docs/todo/evidence/:
+ * verified against codex-cli 0.145.0:
  *
  *   { name, arguments, _meta: { threadId, "x-codex-turn-metadata": { thread_id, turn_id, … } } }
  *
@@ -189,7 +189,7 @@ describe("SessionToolHost via a fake MCP caller", () => {
   test("a session id in tool ARGUMENTS cannot redirect the call", async () => {
     // §22.4: identity must come from the closure / trusted metadata, never from
     // model-supplied args. Verified against real Codex behavior — the model can
-    // set arguments freely but cannot touch `_meta` (docs/todo/evidence/).
+    // set arguments freely but cannot touch `_meta`.
     const recA: string[] = [];
     const recB: string[] = [];
     const hosts = new Map([

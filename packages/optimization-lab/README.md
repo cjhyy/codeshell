@@ -97,7 +97,7 @@ a new ID while retaining its source group. Unsupported structure and invalid JSO
 remain editable as raw text without silently discarding fields. Backend validation
 is authoritative; editing invalidates old results and never changes frozen plans.
 Native JSON import/export is bounded to 16 MiB regular UTF-8 files and makes no
-model requests. See [editor delivery](../../docs/todo/optimization-lab-editor-2026-10-08.md).
+model requests.
 
 ## Development
 
@@ -107,5 +107,3 @@ package-local typechecking. Runtime Core imports use `/extension` only.
 After building the root and Desktop, run
 `bun run --cwd packages/desktop test:e2e:optimization-lab` for real Electron +
 production worker acceptance with a local fake HTTP provider and isolated HOME.
-See [delivery evidence](../../docs/todo/optimization-lab-acceptance-2026-10-08.md)
-and [design](../../docs/todo/optimization-lab-mvp.md).

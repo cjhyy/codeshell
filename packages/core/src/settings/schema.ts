@@ -495,7 +495,7 @@ export const SettingsSchema = z
 
     /**
      * Workspace 数据源绑定（只存 ref/scope/readPolicy，绝不存 secret）。
-     * 语义见 docs/todo/workspace-datasource-binding-adr.md §1.2。
+     *
      * 只存在于 PROJECT settings。
      */
     sources: z.array(WorkspaceSourceBindingSchema).optional(),

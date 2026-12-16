@@ -16,7 +16,6 @@
  * - Quick Chat is always process-local and can never be pointed at a
  *   persistent jar.
  *
- * See docs/todo/browser-profile-workspace-lease-design.md §3.1.
  */
 
 import {
@@ -122,8 +121,7 @@ export function isProfileBrowserPartition(partition: string): boolean {
 /**
  * Electron partition for one browser bucket, via that bucket's profile.
  *
- * The partition is derived from the PROFILE, never from the sessionId — that is
- * Phase 1 of docs/todo/browser-profile-workspace-lease-design.md. A second
+ * The partition is derived from the PROFILE, never from the sessionId. A second
  * Session in the same project therefore reuses the first one's login state
  * instead of starting from an empty cookie jar.
  *

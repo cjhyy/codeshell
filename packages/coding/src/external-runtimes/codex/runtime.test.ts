@@ -1,6 +1,5 @@
 /**
  * Runtime tests against a FAKE app-server, so CI needs no Codex binary or login.
- * The real-binary proof lives in `docs/todo/evidence/`.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";

@@ -3,7 +3,7 @@ import { OpenAIClient } from "./openai.js";
 import type { CreateMessageOptions } from "../types.js";
 
 /**
- * Prompt-cache visibility (docs/todo/prompt-cache-optimization.md §一/§四 step 1).
+ * Prompt-cache visibility.
  *
  * OpenAI caching is automatic — the API reports cache hits under
  * `usage.prompt_tokens_details.cached_tokens`. The client previously read a

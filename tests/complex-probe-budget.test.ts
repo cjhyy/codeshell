@@ -14,11 +14,11 @@ import {
   openBudgetLedger,
   runReservationArchiveCli,
   sendExact,
-} from "../docs/todo/prompt-cache-probes-20261111/complex-probe-budget-20261112.mjs";
+} from "./fixtures/prompt-cache-probes/complex-probe-budget-20261112.mjs";
 
 const PRIOR = resolve(
   import.meta.dir,
-  "../docs/todo/prompt-cache-probes-20261111/native-tool-reference-evidence-20261111.json",
+  "./fixtures/prompt-cache-probes/native-tool-reference-evidence-20261111.json",
 );
 const KEY = "synthetic-credential-never-print-this";
 const directories: string[] = [];

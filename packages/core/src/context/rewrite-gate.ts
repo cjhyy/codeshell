@@ -9,7 +9,6 @@
  * speculatively and says when applying them — all together — is free
  * (cache already cold) or worth the miss.
  *
- * See docs/todo/prompt-cache-cross-run-context-ledger-20261112.md §3.3.
  */
 
 import type { Message } from "../types.js";
