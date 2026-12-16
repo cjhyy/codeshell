@@ -1847,8 +1847,13 @@ function ChatView({
   );
   const readOnly = selectedRead?.phase === "legacy";
   const v2View = read && !readOnly;
+  // A long running turn can start before the latest page. In that case the
+  // Host's live flag is the only current evidence for offering Stop.
+  const lastTurn = selectedRead?.output?.turns.at(-1);
   const running = v2View
-    ? selectedRead?.live !== false && selectedRead?.output?.turns.at(-1)?.status.kind === "active"
+    ? lastTurn
+      ? selectedRead?.live !== false && lastTurn.status.kind === "active"
+      : selectedRead?.live === true
     : app.chat.run === "running" || app.chat.run === "waiting";
   const fresh = useMemo(
     () => transcriptRows(app.chat.items, running).reverse(),
@@ -1883,16 +1888,15 @@ function ChatView({
     if (composer.reconcile(app, sessionId)) refreshDraft();
   }, [composer, app.chat, app.turnQueue, app.activeSessionId, sessionId, refreshDraft, sending]);
 
-  const terminal = selectedRead?.output?.turns.at(-1);
   useEffect(() => {
-    if (online && terminal?.status.kind === "terminal")
+    if (online && lastTurn?.status.kind === "terminal")
       void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
   }, [
     composer,
     composer.deliveryUncertain,
     online,
-    terminal?.turnId,
-    terminal?.status.kind,
+    lastTurn?.turnId,
+    lastTurn?.status.kind,
     sessionId,
     app.checkDelivery,
     refreshDraft,

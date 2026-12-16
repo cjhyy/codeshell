@@ -141,7 +141,6 @@ export class MobileSessionReads {
     registered?: RegisteredWorkRead;
     scope?: Scope;
     bound?: NonNullable<MobileSessionReads["connection"]>;
-    retained?: true;
     historyRead?: object;
   };
   private catalogRead?: Promise<void>;
@@ -583,13 +582,10 @@ export class MobileSessionReads {
       }
       if (previous?.coverage && previous.coverage !== "unavailable") return;
       const expected = this.checkpointKey(scope, connection.deviceId);
-      let through =
-        selected.retained || this.reader.checkpoint(scope)
-          ? undefined
-          : this.checkpoints().get(expected);
-      const history = selected.retained ? {} : undefined;
-      let page = await this.reader.readOutput({ ...scope, through, history });
-      if (page.journal.status === "ok") selected.retained = undefined;
+      // A saved cursor alone has no rows to display. Seed a cold view with the
+      // latest page. A warm reader can resume its in-memory window incrementally.
+      const history = this.reader.checkpoint(scope) ? undefined : {};
+      let page = await this.reader.readOutput({ ...scope, history });
       // Bound catch-up per tick to keep active app work responsive. The shared
       // reader carries the pinned upper bound over to the next tick.
       for (let index = 0; current(); index++) {
@@ -597,7 +593,25 @@ export class MobileSessionReads {
           show({ phase: "v2", coverage: page.journal.status, cwd: route.cwd });
           return;
         }
-        if (!through || page.journal.complete) this.saveCheckpoint(expected, page.journal.next);
+        this.saveCheckpoint(expected, page.journal.next);
+        if (!page.journal.complete && index < 7) {
+          page = await this.reader.readOutput(scope);
+          continue;
+        }
+        // A poll at the same cursor can still change run state or liveness.
+        // Keep the visible window stable when the Host has nothing new.
+        const visible = this.snapshot.selection;
+        if (
+          page.journal.complete &&
+          !page.items.length &&
+          !page.turns.length &&
+          visible?.output?.journal.status === "ok" &&
+          visible.output.cursor === page.journal.next &&
+          visible.output.state.stateVersion === page.state.stateVersion &&
+          visible.output.journal.historicalGap === page.journal.historicalGap &&
+          visible.cwd === route.cwd &&
+          visible.live === this.activity.output(scope, page.items).live
+        ) return;
         const output = this.reader.output(scope);
         if (output) {
           const { history, historyLoading, historyError, historySteps, historyMedia } =
@@ -614,9 +628,7 @@ export class MobileSessionReads {
             ...this.activity.output(scope, output.items),
           });
         }
-        if (index >= 7 || (page.journal.complete && !through)) return;
-        if (page.journal.complete) through = undefined;
-        page = await this.reader.readOutput(scope);
+        return;
       }
     } catch (error) {
       if (!current()) return;
@@ -892,7 +904,7 @@ export class MobileSessionReads {
     const selected = this.selected;
     if (!selected?.scope || !this.snapshot.selection?.coverage) return;
     this.clearSelectedCheckpoint(selected);
-    this.selected = { ...selected, retained: true, historyRead: undefined };
+    this.selected = { ...selected, historyRead: undefined };
     this.selectionRead = undefined;
     this.publish({ selection: { sessionId: selected.sessionId, phase: "loading" } });
     void this.refresh();

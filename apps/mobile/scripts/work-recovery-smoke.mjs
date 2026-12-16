@@ -33,6 +33,10 @@ try {
     ["session_user_message", "整理资料"],
     ["text_delta", "正在整理"],
   ];
+  const longReply = [
+    ...Array.from({ length: 70 }, (_, i) => ["assistant_message", "历史条目 " + i]),
+    ["assistant_message", "另一个会话的回复"],
+  ];
   let socket,
     generation = 0,
     active = true,
@@ -75,9 +79,9 @@ try {
         workRead(ws, e, {
           content:
             e.params.sessionId === "s1"
-              ? [["assistant_message", "另一个会话的回复"]]
+              ? longReply
               : content.slice(0, e.params.through ? Number(e.params.through.slice(1)) : undefined),
-          active: e.params.sessionId === "s0" && active,
+          active,
         });
       if (e.method === "session-v2/sessions/readOutput" && e.params.sessionId === "s0" && pause) {
         late = read;
@@ -114,10 +118,26 @@ try {
   assert.ok(late);
   await show(1);
   await see("另一个会话的回复");
+  // The running turn began outside the latest 64 frames.
+  const otherReads = () => events.filter((e) =>
+    e.method === "session-v2/sessions/readOutput" && e.params.sessionId === "s1");
+  assert.deepEqual(otherReads()[0].params.history, {});
+  await button("停止").waitFor();
+  await page.getByTestId("work-session-transcript").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dispatchEvent(new globalThis.Event("scroll"));
+  });
+  await button("加载较早记录").click();
+  await see("历史条目 0");
+  assert.ok(otherReads().some((e) => e.params.history?.before === "c7"));
+  await button("回到最新消息").click();
+  await see("另一个会话的回复");
   const final = "甲会话恢复完成";
   active = false;
   content.push(["assistant_message", final], ["turn_complete", final]);
   late();
+  // A live-only update arrives without another journal entry.
+  await button("停止").waitFor({ state: "hidden" });
   await see("另一个会话的回复");
   assert.equal(await page.getByText(final).count(), 0);
   await screenshot("switch");
@@ -133,11 +153,13 @@ try {
   await see(final);
   await see("🎯 核对资料");
   assert.equal(await page.getByText(final, { exact: true }).count(), 1);
-  assert.ok(
-    events.some(
-      (e) => e.generation >= 3 && e.params?.sessionId === "s0" && e.params.through === "c6",
-    ),
+  const coldRead = events.find(
+    (e) => e.generation >= 3 && e.method === "session-v2/sessions/readOutput" &&
+      e.params.sessionId === "s0",
   );
+  assert.deepEqual(coldRead?.params.history, {});
+  assert.equal(coldRead.params.through, undefined);
+  assert.equal(coldRead.params.after, undefined);
   assert.equal(
     events.filter((e) => e.method === "session-v2/sessions/submitInput" || e.type === "chat.send")
       .length,
@@ -146,7 +168,7 @@ try {
   assert.deepEqual(errors, []);
   await screenshot("cold");
   console.log(
-    "PASS: V2 live deltas, offline catch-up, late prior session, page restart at pinned through, restored Goal and zero writes.",
+    "PASS: V2 live deltas, offline catch-up, late prior session, latest page on cold start, restored Goal and zero writes.",
   );
 } finally {
   await browser.close();

@@ -880,7 +880,7 @@ test("a real native Engine creation receipt reaches registration through worker 
   ).toContainEqual(expect.objectContaining({ preview: fixture.outputText }));
 });
 
-test("the mobile reader verifies the authenticated Host, restores its persisted prefix, and retires refused output", async () => {
+test("the mobile reader opens the latest page even after a cold start and retires refused output", async () => {
   const { MobileSessionReads } = await import("../packages/web/src/hooks/mobileSessionReads.js");
   offline();
   const host = await temporaryHost();
@@ -920,12 +920,25 @@ test("the mobile reader verifies the authenticated Host, restores its persisted 
   const legacy = () => {
     throw new Error("registered Session fell back to legacy");
   };
+  const outputReads = () =>
+    requests.filter(({ method }) => method === "session-v2/sessions/readOutput").map(({ params }) => params);
+  for (let i = 0; i < 140; i++) a.journal.append({ type: "text_delta", text: "initial-" + i });
   const reader = new MobileSessionReads(storage);
   connect(reader);
+  await reader.refreshCatalog();
+  const shown: string[] = [];
+  reader.subscribe(() => {
+    const latest = reader.getSnapshot().selection?.output?.items.at(-1)?.preview;
+    if (latest) shown.push(latest);
+  });
   await reader.select(a.sessionId, legacy, () => {});
   await reader.refreshCatalog();
   const first = reader.getSnapshot().selection?.output;
-  expect(first?.items.map((item) => item.kind)).toEqual(["session_started"]);
+  expect(shown).toEqual(["initial-139"]);
+  expect(outputReads()).toHaveLength(1);
+  expect(outputReads()[0].history).toEqual({});
+  expect(first?.items).toHaveLength(64);
+  expect(first?.historyBefore).toBeDefined();
   expect(reader.getSnapshot().sessions.map((item) => item.sessionId)).toEqual([a.sessionId]);
   const checkpoint = first?.cursor;
   expect(checkpoint).toBeDefined();
@@ -933,19 +946,24 @@ test("the mobile reader verifies the authenticated Host, restores its persisted 
   reader.disconnect();
   expect(reader.getSnapshot().selection?.output).toBeUndefined();
 
+  for (let i = 0; i < 100; i++) a.journal.append({ type: "text_delta", text: "offline-" + i });
+  requests.length = 0;
   const reopened = new MobileSessionReads(storage);
   connect(reopened);
   await reopened.select(a.sessionId, legacy, () => {});
-  expect(
-    requests
-      .filter(({ method }) => method === "session-v2/sessions/readOutput")
-      .slice(-2)
-      .map(({ params }) => [params.after, params.through]),
-  ).toEqual([
-    [undefined, checkpoint],
-    [checkpoint, undefined],
-  ]);
-  expect(reopened.getSnapshot().selection?.output?.items).toEqual(first?.items);
+  expect(outputReads()).toHaveLength(1);
+  expect(outputReads()[0].history).toEqual({});
+  expect(outputReads()[0].through).toBeUndefined();
+  const latest = reopened.getSnapshot().selection!.output!;
+  expect(latest.items.at(-1)?.preview).toBe("offline-99");
+  await reopened.loadEarlier();
+  expect(outputReads().at(-1)?.history).toEqual({ before: latest.historyBefore });
+  expect(reopened.getSnapshot().selection?.history?.items.at(-1)?.preview).toBe("offline-35");
+  a.journal.append({ type: "text_delta", text: "while browsing" });
+  await reopened.refresh();
+  expect(outputReads().at(-1)?.after).toBe(latest.cursor);
+  expect(reopened.getSnapshot().selection?.output?.items.at(-1)?.preview).toBe("while browsing");
+  expect(reopened.getSnapshot().selection?.history?.items.at(-1)?.preview).toBe("offline-35");
 
   let oldOpened = 0;
   await reopened.select(
@@ -1008,6 +1026,10 @@ test("a mobile input scope survives live refresh but expires on reconnect or pro
   };
   await reader.select(work.sessionId, onLegacy, () => {});
   const first = (await reader.inputScope(work.sessionId))!;
+  await reader.refreshCatalog();
+  const opened = reader.getSnapshot();
+  await reader.refresh();
+  expect(reader.getSnapshot()).toBe(opened);
   work.journal.append({ type: "text_delta", text: "another live refresh" });
   await reader.refresh();
   expect(await reader.submitInput(first, "ordinary-input", { text: "draft" })).toMatchObject({

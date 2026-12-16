@@ -3606,7 +3606,7 @@ describe("v2 empty draft replacement authority", () => {
       const output = frames(ws).findLast((frame) => frame.method === "session-v2/sessions/readOutput");
       reply(ws, output, {
         hostId, projectId, sessionId: "old", turns: [], items: [],
-        journal: { status: "ok", from: "zero", next: "zero", through: "zero",
+        journal: { status: "ok", from: "zero", next: "zero", through: "zero", earlier: false,
           complete: true, historicalGap: false },
         state: { stateVersion: 1, status: { kind: "active" } },
       });
@@ -3844,7 +3844,7 @@ describe("v2 empty draft replacement authority", () => {
         await act(async () => {
           reply(next, output, {
             hostId, projectId: root.projectId, sessionId: "old", turns: [], items: [],
-            journal: { status: "ok", from: "zero", next: "zero", through: "zero",
+            journal: { status: "ok", from: "zero", next: "zero", through: "zero", earlier: false,
               complete: true, historicalGap: false },
             state: { stateVersion: 1, status: { kind: "active" } },
           });
