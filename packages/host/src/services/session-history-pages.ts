@@ -60,6 +60,16 @@ export interface HistoryReadContext {
   hostId: string;
   /** The access domain the caller authenticated for this connection. Cursors are bound to it. */
   access: string;
+  /**
+   * 上游核实的登记身份，随本次唯一一次投影核对。实际日志属于别的会话时，
+   * 不查任何行，按 `sourceFailed`/`unavailable` 返回。内部测试和仅通知的续投可省略。
+   */
+  expectedCoverageIdentity?: string;
+  /**
+   * 传输层实测的回包信封字节数，只来自受信任的上层，不属于公开参数。
+   * 实际预留为它与 1024 中的较大者；省略时预留 1024。
+   */
+  historyEnvelopeBytes?: number;
 }
 
 export interface HistoryOpenContext extends HistoryReadContext {
@@ -74,7 +84,8 @@ export type HistoryReadFailure =
   | { status: "empty" }
   /** The cursor is from another incarnation: `sessionDirectoryChanged`, open again. */
   | { status: "expired"; code: -32021 }
-  | { status: "invalid"; reason: "params" | "address" | "cursor" | "direction" }
+  /** `context`：受信任的上层给出的上下文本身不合法，与客户端参数无关。 */
+  | { status: "invalid"; reason: "params" | "address" | "cursor" | "direction" | "context" }
   /** The row the page must start with cannot be returned within one page. */
   | { status: "tooLarge"; turnId: string; itemId?: string }
   /** 仅会话记录和待处理请求就已超限，且没有轮可定位。 */
@@ -92,20 +103,21 @@ type Items = SessionV3Result<"session-v2/items/list">;
 type Current = Extract<SessionHistoryProjection, { status: "ok" }>;
 type Position = { ordinal: number; ordinalInFrame: number; id: string };
 
-/** Room left for the JSON-RPC wrapper around a result. */
+/** Room left for the JSON-RPC wrapper around a result, unless the transport measured more. */
 const ENVELOPE_BYTES = 1024;
 const SUMMARY_OPEN_BYTES = 100 * 1024;
 /** open 仅在还有更早的轮时带一个固定 128 字符的游标。 */
 const OPEN_CURSOR_BYTES = ',"backwardsCursor":""'.length + 128;
 /** `,"backwardsCursor":"…"` twice; a cursor is 128 characters. */
 const CURSOR_BYTES = 2 * 160;
-const PAGE_BYTES = limits.pageBytes - ENVELOPE_BYTES - CURSOR_BYTES;
 /** `{"data":[]}` and `,"items":[]`. */
 const LIST_BYTES = 11;
 const TURN_CHUNK = 16;
 const ITEM_CHUNK = 32;
 const INVALID_PARAMS = { status: "invalid", reason: "params" } as const;
 const INVALID_ADDRESS = { status: "invalid", reason: "address" } as const;
+const INVALID_CONTEXT = { status: "invalid", reason: "context" } as const;
+const TOO_LARGE = { status: "tooLarge" } as const;
 const SMALLER_VIEWS: Record<ItemsView, ItemsView[]> = {
   full: ["summary", "notLoaded"],
   summary: ["notLoaded"],
@@ -115,6 +127,24 @@ const opposite = (direction: PageDirection) => (direction === "asc" ? "desc" : "
 /** `,"name":"token"` */
 const fieldBytes = (name: string, token: string | undefined) =>
   token === undefined ? 0 : name.length + token.length + 6;
+
+/**
+ * The bytes to keep free for the wrapper of this response: the transport's own
+ * figure when it is larger than the default. Nothing else may be assumed of a
+ * value that is not a count, so such a context is refused before any read.
+ */
+export function historyEnvelopeBytes(
+  context: Pick<HistoryReadContext, "historyEnvelopeBytes">,
+): number | undefined {
+  const given = context.historyEnvelopeBytes;
+  if (given === undefined) return ENVELOPE_BYTES;
+  return Number.isSafeInteger(given) && given >= 0 ? Math.max(ENVELOPE_BYTES, given) : undefined;
+}
+/** 空列表只有 `{"data":[]}`，有行时才为两个游标预留空间。 */
+const listRoom = (envelope: number) => {
+  const emptyRoom = limits.pageBytes - envelope - LIST_BYTES;
+  return { emptyRoom, room: emptyRoom - CURSOR_BYTES };
+};
 
 interface Sized<T> {
   value: T;
@@ -138,6 +168,8 @@ export class SessionHistoryPages {
     if (!parsed.success) return INVALID_PARAMS;
     const { hostId, sessionId, initialTurnsPage: first } = parsed.data;
     const { session, pending } = context;
+    const envelope = historyEnvelopeBytes(context);
+    if (envelope === undefined) return INVALID_CONTEXT;
     if (hostId !== context.hostId || session.hostId !== hostId || session.sessionId !== sessionId)
       return INVALID_ADDRESS;
     const scope: HistoryCursorScope = {
@@ -146,7 +178,7 @@ export class SessionHistoryPages {
       access: context.access,
       method: "turns",
     };
-    return this.read(sessionId, (db, current) => {
+    return this.read(sessionId, context, (db, current) => {
       const { incarnation, watermark } = current;
       const shell: Open = { session, incarnation, turns: [], watermark, pending };
       const fixed = historyJsonBytes(shell);
@@ -156,7 +188,7 @@ export class SessionHistoryPages {
         direction: "desc",
         limit: first?.limit ?? limits.turnsPageDefault,
         view,
-        room: budget - ENVELOPE_BYTES - fixed,
+        room: budget - envelope - fixed,
         continuationBytes: OPEN_CURSOR_BYTES,
       });
       if ("status" in page) return page;
@@ -178,6 +210,8 @@ export class SessionHistoryPages {
     const parsed = sessionV3["session-v2/turns/list"].params.safeParse(params);
     if (!parsed.success) return INVALID_PARAMS;
     const { hostId, sessionId, cursor, sortDirection, limit, itemsView } = parsed.data;
+    const envelope = historyEnvelopeBytes(context);
+    if (envelope === undefined) return INVALID_CONTEXT;
     if (hostId !== context.hostId) return INVALID_ADDRESS;
     const scope: HistoryCursorScope = {
       hostId,
@@ -185,7 +219,7 @@ export class SessionHistoryPages {
       access: context.access,
       method: "turns",
     };
-    return this.read(sessionId, (db, current) => {
+    return this.read(sessionId, context, (db, current) => {
       const from = this.start(db, turnListing(sessionId), scope, current, cursor);
       if ("status" in from) return from;
       if (from.direction && sortDirection && sortDirection !== from.direction)
@@ -196,7 +230,7 @@ export class SessionHistoryPages {
         start: from.start,
         limit: limit ?? limits.turnsPageDefault,
         view: itemsView ?? "summary",
-        room: PAGE_BYTES - LIST_BYTES,
+        ...listRoom(envelope),
       });
       if ("status" in page) return page;
       return this.listed(scope, current, direction, page, turnPosition);
@@ -208,6 +242,8 @@ export class SessionHistoryPages {
     const parsed = sessionV3["session-v2/items/list"].params.safeParse(params);
     if (!parsed.success) return INVALID_PARAMS;
     const { hostId, sessionId, turnId, parentItemId, cursor, deferOutput } = parsed.data;
+    const envelope = historyEnvelopeBytes(context);
+    if (envelope === undefined) return INVALID_CONTEXT;
     if (hostId !== context.hostId) return INVALID_ADDRESS;
     const limit = parsed.data.limit ?? limits.itemsPageDefault;
     const scope: HistoryCursorScope = {
@@ -218,12 +254,12 @@ export class SessionHistoryPages {
       turnId,
       parentItemId,
     };
-    return this.read(sessionId, (db, current) => {
+    return this.read(sessionId, context, (db, current) => {
       const listing = itemListing({ sessionId, turnId, parentItemId });
       const from = this.start(db, listing, scope, current, cursor);
       if ("status" in from) return from;
       const direction = from.direction ?? "asc";
-      const room = PAGE_BYTES - LIST_BYTES;
+      const { room, emptyRoom } = listRoom(envelope);
       const data: SessionItem[] = [];
       let bytes = 0;
       let more = false;
@@ -244,15 +280,18 @@ export class SessionHistoryPages {
         data.push(fitted.item);
         bytes += size;
       }
+      if (emptyRoom < 0) return TOO_LARGE;
       return this.listed(scope, current, direction, { data, bytes, more }, itemPosition);
     });
   }
 
+  /** 一次读取只投影一次，登记身份随这次投影核对，之后才查询。 */
   private read<T>(
     sessionId: string,
+    context: HistoryReadContext,
     query: (db: StorageDatabase, current: Current) => HistoryRead<T>,
   ): HistoryRead<T> {
-    const read = this.index.read(sessionId, query);
+    const read = this.index.read(sessionId, query, context.expectedCoverageIdentity);
     if (read.status === "ok") return read.value;
     return read.status === "empty"
       ? { status: "empty" }
@@ -329,6 +368,7 @@ export class SessionHistoryPages {
       limit: number;
       view: ItemsView;
       room: number;
+      emptyRoom?: number;
       continuationBytes?: number;
     },
   ): { data: SessionTurn[]; bytes: number; more: boolean } | HistoryReadFailure {
@@ -344,10 +384,9 @@ export class SessionHistoryPages {
       chunk,
     );
     let next = rows.next();
-    if (options.room < 0) {
-      return next.done
-        ? { status: "tooLarge" }
-        : { status: "tooLarge", turnId: next.value.turnId as string };
+    const emptyRoom = options.emptyRoom ?? options.room;
+    if ((next.done ? emptyRoom : options.room) < 0) {
+      return next.done ? TOO_LARGE : { status: "tooLarge", turnId: next.value.turnId as string };
     }
     while (!next.done && data.length < limit) {
       const row = next.value;

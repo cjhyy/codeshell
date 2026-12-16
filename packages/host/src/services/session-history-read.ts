@@ -5,14 +5,19 @@ import {
   type SessionItem,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
+import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { readSessionHistoryRange, type HistoryRange } from "./session-history-detail.js";
-import type { SessionHistoryIndex } from "./session-history-index.js";
+import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-history-index.js";
 import { fitHistoryItem, historyJsonBytes } from "./session-history-item-size.js";
-import type { HistoryRead, HistoryReadContext } from "./session-history-pages.js";
+import {
+  historyEnvelopeBytes,
+  type HistoryRead,
+  type HistoryReadContext,
+} from "./session-history-pages.js";
 import { readItemById } from "./session-history-queries.js";
 
 type ItemsRead = SessionV3Result<"session-v2/items/read">;
-const RESULT_BYTES = sessionItemLimits.pageBytes - 1024; // JSON-RPC 信封
+type Projection = Extract<SessionHistoryProjection, { status: "ok" }>;
 const EMPTY_BYTES = historyJsonBytes({ data: [], missing: [] });
 const RANGE_KEY_BYTES = Buffer.byteLength(',"range":');
 
@@ -39,12 +44,16 @@ export function readSessionHistoryItems(
   const parsed = sessionV3["session-v2/items/read"].params.safeParse(params);
   if (!parsed.success) return { status: "invalid", reason: "params" };
   const { hostId, sessionId, turnId, itemIds, range } = parsed.data;
+  const envelope = historyEnvelopeBytes(context);
+  if (envelope === undefined) return { status: "invalid", reason: "context" };
   if (hostId !== context.hostId) return { status: "invalid", reason: "address" };
+  // 扣除 JSON-RPC 信封的实际开销。不足时下面的各项核对都会得到 tooLarge。
+  const resultBytes = sessionItemLimits.pageBytes - envelope;
 
-  const read = index.read<HistoryRead<ItemsRead>>(sessionId, (db, projection) => {
+  const query = (db: StorageDatabase, projection: Projection): HistoryRead<ItemsRead> => {
     const result: ItemsRead = { data: [], missing: [] };
     let bytes = EMPTY_BYTES + (range ? RANGE_KEY_BYTES : 0);
-    const itemBudget = RESULT_BYTES - bytes - (range ? rangeReserve(range) : 0);
+    const itemBudget = resultBytes - bytes - (range ? rangeReserve(range) : 0);
     const cache = new Map<string, { item?: SessionItem; bytes: number }>();
     for (const itemId of itemIds) {
       let entry = cache.get(itemId);
@@ -73,7 +82,7 @@ export function readSessionHistoryItems(
         result.missing.push(itemId);
       }
       bytes += entry.bytes;
-      if (bytes > RESULT_BYTES) return { status: "tooLarge", turnId };
+      if (bytes > resultBytes) return { status: "tooLarge", turnId };
     }
 
     if (range) {
@@ -85,7 +94,7 @@ export function readSessionHistoryItems(
         turnId,
         itemId,
         range,
-        RESULT_BYTES - bytes,
+        resultBytes - bytes,
       );
       switch (part.status) {
         case "invalidParams":
@@ -100,10 +109,12 @@ export function readSessionHistoryItems(
       }
       result.range = part;
       bytes += historyJsonBytes(part);
-      if (bytes > RESULT_BYTES) return { status: "tooLarge", turnId, itemId };
+      if (bytes > resultBytes) return { status: "tooLarge", turnId, itemId };
     }
     return { status: "ok", result, bytes };
-  });
+  };
+  // 登记身份随这一次投影核对，批读和范围都只用它的结果。
+  const read = index.read(sessionId, query, context.expectedCoverageIdentity);
 
   if (read.status === "ok") return read.value;
   return read.status === "empty"

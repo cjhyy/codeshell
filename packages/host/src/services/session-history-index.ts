@@ -342,7 +342,8 @@ export class SessionHistoryIndex {
   /**
    * The read entry of this package's query modules: projects the Session to
    * its published head, then lends this one connection for queries of that
-   * state. Nothing is queried unless the projection is `ok`.
+   * state. Nothing is queried unless the projection is `ok`. The one projection
+   * of a read also proves `expectedCoverageIdentity`, as in `project`.
    */
   read<T>(
     sessionId: string,
@@ -350,8 +351,9 @@ export class SessionHistoryIndex {
       db: StorageDatabase,
       projection: Extract<SessionHistoryProjection, { status: "ok" }>,
     ) => T,
+    expectedCoverageIdentity?: string,
   ): { status: "ok"; value: T } | Exclude<SessionHistoryProjection, { status: "ok" }> {
-    const projection = this.project(sessionId);
+    const projection = this.project(sessionId, expectedCoverageIdentity);
     if (projection.status !== "ok") return projection;
     return { status: "ok", value: query(this.db, projection) };
   }

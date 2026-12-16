@@ -10,6 +10,7 @@ import {
 } from "@cjhyy/code-shell-core/internal/storage";
 import { reconcileSessionIndex } from "./session-index-reconcile.js";
 import { projectHistoryCommand } from "./session-history-notifications.js";
+import { readHistoryCommand } from "./session-history-read.js";
 
 /** Business-commit lane for this data root, shared by every registered domain.
  * Index reconciliation runs on its own lane (`serveSessionIndexMaintenance`). */
@@ -33,6 +34,11 @@ export function serveSessionIndexWorker(
         if (!ctx.db || !history || typeof payload !== "string") return { status: "unavailable" };
         assertSessionFileId(payload);
         return history.project(payload);
+      }
+      if (command === readHistoryCommand) {
+        // 与续投共用同一个历史实例。命令在其中整体核对，应答只有状态和普通数据。
+        if (!ctx.db || !history) return { status: "unavailable" };
+        return history.read(payload as never);
       }
       if (!extra.handle) throw new Error("Unknown storage command");
       return extra.handle(ctx, command, payload);
