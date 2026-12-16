@@ -464,7 +464,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - `source.runtime` 取值 `native`、`codex`、`claude-code`、`acp`，另留一个通用兜底（未知运行时原样带名字），和现有协议里外部运行时的取值一致。
 - **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
   - 引擎在给模型拼附件说明前已经记录了 `historyAttachments.text`。带有效附件记录的用户条目优先使用这段展示正文，空字符串也有效。摘要、全文和实时推送使用同一规则，不从模型输入里解析路径或补正文。
-  - `userMessage.attachments` 只传展示字段。写归档和投影时，对实际生成的用户条目按 `attachmentId` 关联经 `parseHistoryAttachmentInput` 验证的文件记录，把文件名 `leaf` 和完整 `sha256` 等校验信息留在 Host 内部。归档操作携带相同的私有引用，删库重建后仍可核对。不得向客户端传这份引用或把文件内容写进索引、归档。附件本身沿用原有清理期限。
+  - `userMessage.attachments` 只传展示字段。写归档和投影时，对实际生成的用户条目按 `attachmentId` 关联经 `parseHistoryAttachmentInput` 验证的文件记录，把文件名 `leaf` 和完整 `sha256` 等校验信息留在 Host 内部。归档操作携带相同的私有引用，删库重建后仍可核对。不得向客户端传这份引用或把文件内容写进索引、归档。下载时核对同一条目里公开附件和私有引用的一一对应关系。读取文件仍用私有的 `leaf`、大小和摘要，响应中的下载名只取该条目的展示名。附件本身沿用原有清理期限。
 - **长度单位**：正文、工具参数和结果、diff、摘要预算、`items/read` 的 `range` 和大字段的 `totalLength` 统一按 UTF-8 字节计算，预览只保留完整字符。实时文字的 `offset` 用客户端字符串下标（UTF-16 码元），与按字节读取的 `range.offset` 分开。
 - **摘要视图的大小预算**：`summary` 里用户消息正文最多 1 KiB、最终回复最多 2 KiB，超出带 `truncated`，全文用 `items/read` 取。手机首页取 20 轮，正文合计最多约 60 KiB，加上元数据控制在 100 KiB 内。桌面首页用 `full` 取最近 10 轮，受单页 1 MiB 上限约束。
 - `capabilities` 新增 `push: boolean`（这条连接能不能收服务端主动消息）和 `maxTurnsPage`、`maxItemsPage`。
@@ -793,6 +793,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §4.1 将 `summarizeTurn` 的候选查询放到一轮一万条的合成样本上检验。Node 和 Bun 原先都对待处理项使用临时排序，最后一条顶层回复的查找也会扫描其后的工具条目。增加两条局部索引后，`ANALYZE` 前后均命中相应索引，回包仍包含子提问和顶层错误，不含普通通知。
 
 §4.1、§13.1 对照了 `outputUserMessage`、`userText` 和 `readSessionAttachment`。用合成文件和图片复现了模型附件说明混入气泡、仅附件输入丢失展示语义的问题。公开条目没有 `leaf` 和完整 `sha256`，仅归档公开条目会使日志淘汰后的附件无法校验。补明展示正文优先级和私有文件引用的保存位置。
+
+§13.1 用合成附件依次经过投影、`readSessionAttachment` 和 `createSessionAttachmentHttp`。直接传私有引用，缺少原名时 `Content-Disposition` 会包含暂存文件名，原名含完整摘要时也会照发。改用条目的展示名后，两种情况都只显示 `attachment`，普通文件名和响应正文保持原样。
 
 §5.2 用真实折叠器与 v3 schema 复验，201 条顶层条目不能装入一个 `sessionTurn`，20 条含长输出的示例虽通过 schema 却已超过 1 MiB。补明超大轮的返回视图和按轮续读方式，保留原上限。
 

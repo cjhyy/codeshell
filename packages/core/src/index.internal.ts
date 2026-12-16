@@ -661,7 +661,9 @@ export { inspectRuntimePanelApp } from "./panel-apps/installer.js";
 export {
   historyBlockIndex,
   historyDetailField,
+  displayHistoryFile,
   historyAttachmentInput,
+  itemHistoryAttachments,
   parseHistoryAttachmentInput,
   type HistoryAttachmentInput,
 } from "./session/output-history-attachments.js";

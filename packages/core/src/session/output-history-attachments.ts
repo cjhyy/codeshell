@@ -7,7 +7,9 @@ import { foldEvent, type FoldInput, type FoldOp, type FoldState } from "./item-f
 
 export { historyBlockIndex, historyDetailField } from "./item-fold/detail.js";
 export {
+  displayHistoryFile,
   historyAttachmentInput,
+  itemHistoryAttachments,
   parseHistoryAttachmentInput,
   type HistoryAttachmentInput,
 } from "./history-attachments.js";
