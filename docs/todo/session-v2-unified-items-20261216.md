@@ -461,7 +461,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 ### 13.1 协议
 
 - `sessionVersion: 3`。最终发版时 Host 只认 3，不认就回现有的 -32020「需要升级」。**集成分支的第 1–5 步期间新旧并存**：现有 v2 方法（`readOutput`、`readItem`、`resolve`）原样保留，`initialize` 同时接受 2 和 3，新方法只在协商到 3 时可用。各端在第 6、7 步切到 3，第 9 步删掉 v2 方法和对 2 的接受。发到用户手里的版本不带兼容层。
-- 协商结果按桌面端口、手机连接（直连和中继）、Hub WebSocket 分别保存。重连后重新协商。`sessions/list` 两版同名但响应不同，必须按版本选处理器。第 1 步起按连接实际可用的方法公布能力，索引、目录和推送陆续接入时再开放相应方法。
+- 协商结果按桌面端口、手机连接（直连和中继）、Hub WebSocket 分别保存。重连后重新协商。`sessions/list` 两版同名但响应不同，必须按版本选处理器。第 1 步起按连接实际可用的方法公布能力，索引、目录和推送陆续接入时再开放相应方法。v3 连接只分派本端已经接入且最近一次成功握手明确公布的读取方法，返回时再核对。重复握手失败不清空原有能力。输入、回执和手机专用方法仍沿用各自的协商规则。
 - 方法名统一加前缀 `session-v2/`：`sessions/list`、`sessions/open`、`sessions/subscribe`、`sessions/unsubscribe`、`sessions/changes`、`sessions/updateSettings`、`sessions/updateMeta`、`turns/list`、`items/list`、`items/read`。输入的 `sessions/submitInput`、`sessions/getInputReceipt` 和手机专用的 `prepareAttachments`、`readWorkspaceFile` 不变。
 - `source.runtime` 取值 `native`、`codex`、`claude-code`、`acp`，另留一个通用兜底（未知运行时原样带名字），和现有协议里外部运行时的取值一致。
 - **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
@@ -780,6 +780,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §13.4 区分引擎直接提交和独立发布。隔离 HOME 使用 `buildWrappedOnStream` 与 `SessionOutputPublisher` 复验，`agent_backgrounded` 在子代理路径已带游标，下一轮开始后才返回的 `session_title` 经独立发布取得游标，日志各一条。`context_transfer` 还需从分叉的 transcript 接入输出日志。§9.1 补明旧日志缺少新事件时的逐条来源标注和故障注入方式。
 
 §13.1 重复握手保留上次成功选择的版本，异步握手以最后发起的尝试为准。Hub 对未尝试握手的旧标签保留原有 v2 调用，同一套接字的请求由 `headless-server.ts` 串行处理。第 9 步一并移除旧入口。
+
+§13.1 用两个桌面测试端口和合成握手应答复验，一个只公布项目，另一个只公布轮与条目。原 `SessionNegotiation` 仅记版本，两端都能调项目，都不能调轮。按连接保存实际公布的读取方法，并与已接入的方法取交集，避免错用同名旧处理器。
 
 §4.1、§4.3、§5.1、§13.1 补上帧内条目顺序。用同一帧包含 12 个文字块的 CLI 消息复验，旧索引按 `itemId` 排序时把 `block:10` 排在 `block:2` 前面，实时折叠则按消息原序。新增 `ordinalInFrame` 保存首次显示顺序，保持 CLI 标识和变化游标不变。
 
