@@ -1,5 +1,9 @@
 import { codeShellHome } from "@cjhyy/code-shell-core";
-import { SessionV2Directory, type SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
+import {
+  createSessionHistoryWorker,
+  SessionV2Directory,
+  type SessionV2Registration,
+} from "@cjhyy/code-shell-host/session-v2";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { isApprovalLogCommand, runApprovalLog } from "../../host/composition/approval-log.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
@@ -99,6 +103,7 @@ let sessionV2: SessionV2Directory | undefined;
 installDefaultLinkProviders();
 await serveSessionIndexWorker({
   ...tasks,
+  createHistory: createSessionHistoryWorker,
   close(ctx) {
     sessionV2?.close();
     sessionV2 = undefined;

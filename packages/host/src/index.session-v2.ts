@@ -1,5 +1,8 @@
+import { createSessionHistoryWorker } from "./services/session-history-worker.js";
+import { SessionV2Directory, type SessionV2Registration } from "./services/session-v2-directory.js";
+
 export {
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
-export { SessionV2Directory, type SessionV2Registration } from "./services/session-v2-directory.js";
+export { createSessionHistoryWorker, SessionV2Directory, type SessionV2Registration };

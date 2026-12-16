@@ -175,7 +175,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   );
   const sessionRootDir = resolve(opts.sessionRootDir ?? join(workerDataRoot, "sessions"));
   let sessionIndex: SessionIndex | undefined;
-  const getSessionIndex = () => (sessionIndex ??= createSessionIndex(sessionRootDir));
+  const getSessionIndex = () =>
+    (sessionIndex ??= createSessionIndex(sessionRootDir, {
+      historyDirectory: join(opts.dataDir, "session-v2"),
+    }));
   const expectedSessionRootDir = resolve(join(workerDataRoot, "sessions"));
   if (sessionRootDir !== expectedSessionRootDir) {
     throw new Error(
@@ -346,6 +349,18 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     } catch {
       log("stream.coverage_unavailable", { sessionId });
       return false;
+    }
+    if (
+      hubInputs &&
+      !closing &&
+      typeof output?.outputCursor === "string" &&
+      output.outputCursor.trim()
+    ) {
+      try {
+        getSessionIndex().outputPublished(sessionId);
+      } catch {
+        log("session-history.unavailable", { sessionId });
+      }
     }
     notify("agent/streamEvent", {
       sessionId,

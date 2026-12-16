@@ -3,9 +3,11 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   sessionAttachmentParams,
+  sessionAttachmentParamsV3,
   mobileRoomAttachmentParams,
   type MobileRoomAttachmentParams,
   type SessionAttachmentParams,
+  type SessionAttachmentParamsV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionAttachmentRead } from "@cjhyy/code-shell-host/session-v2";
 import { HubConfigurationError } from "../hub/configuration.js";
@@ -13,16 +15,14 @@ import { MAX_STAGED_FILE_BYTES } from "../attachment-service.js";
 import { isMobileImage } from "../mobile-remote/mobile-limits.js";
 
 export const sessionAttachmentPath = "/api/v1/session-attachments/content";
-export type RoomAttachmentLoader = (
+type AttachmentLoader<Input> = (
   deviceId: string,
-  input: MobileRoomAttachmentParams,
+  input: Input,
   signal: AbortSignal,
 ) => Promise<SessionAttachmentRead>;
-export type SessionAttachmentLoader = (
-  deviceId: string,
-  input: SessionAttachmentParams,
-  signal: AbortSignal,
-) => Promise<SessionAttachmentRead>;
+export type RoomAttachmentLoader = AttachmentLoader<MobileRoomAttachmentParams>;
+export type SessionAttachmentLoader = AttachmentLoader<SessionAttachmentParams>;
+export type SessionAttachmentLoaderV3 = AttachmentLoader<SessionAttachmentParamsV3>;
 export type SessionAttachmentThumbnail = (image: {
   bytes: Uint8Array;
   mime: string;
@@ -32,6 +32,7 @@ export function createSessionAttachmentHttp(
   load: SessionAttachmentLoader | undefined,
   thumbnail?: SessionAttachmentThumbnail,
   roomLoad?: RoomAttachmentLoader,
+  loadV3?: SessionAttachmentLoaderV3,
 ) {
   let active = 0;
   return async (
@@ -50,8 +51,13 @@ export function createSessionAttachmentHttp(
     const params = new URLSearchParams(url.searchParams);
     const variants = params.getAll("variant");
     params.delete("variant");
-    const schema = params.has("roomId") ? mobileRoomAttachmentParams : sessionAttachmentParams;
+    const schema = params.has("roomId")
+      ? mobileRoomAttachmentParams
+      : params.has("turnId")
+        ? sessionAttachmentParamsV3
+        : sessionAttachmentParams;
     const parsed = schema.safeParse(Object.fromEntries(params));
+    // 三种严格地址的字段均为必填，按原始参数总数检查被 fromEntries 合并的重复键。
     if (
       !parsed.success ||
       params.size !== Object.keys(schema.shape).length ||
@@ -74,7 +80,9 @@ export function createSessionAttachmentHttp(
       const result =
         "roomId" in parsed.data
           ? await roomLoad?.(deviceId, parsed.data, controller.signal)
-          : await load?.(deviceId, parsed.data, controller.signal);
+          : "turnId" in parsed.data
+            ? await loadV3?.(deviceId, parsed.data, controller.signal)
+            : await load?.(deviceId, parsed.data, controller.signal);
       if (!result) throw new HubConfigurationError(404, "这台电脑尚未提供会话附件读取。");
       if (res.destroyed) return;
       if (!isAuthorized()) throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");

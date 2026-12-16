@@ -150,6 +150,7 @@ CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId,
 - **只投影到已发布的位置。** 由 `state.json` 的 `outputJournalHead` 固定水位文件身份和初始位置。用 `readPublishedOutputHead` 读取该文件里已发布的 `sequence`、`offset` 和 `hash`，只处理到这个完整事件边界。投影沿用现有读取的全部校验：分段清单、哈希链、完整事件边界（一个事件被拆成多个分片时，分片齐了才算）。
 - **续投**：从 `projection_state` 记的位置开始，只读新增的完整记录，每批一个事务并同时推进位置和 `foldState`。校验只在投影时做一次，读索引时不再读日志。若已分批写入，最后却没能验证到冻结的发布水位，不能从这次未通过校验的位置继续，也不能据此向客户端回包。源文件恢复后重新投影受影响的会话。正常投影和 SQLite 写事务失败仍按已提交的有效批次续投。
 - **触发**：Host 收到带 `outputCursor` 的事件时通知存储 worker 续投；任何读请求进来也先续投到当前已发布位置再查库。
+- **历史库故障单独处理**。存储线程按需打开 `history-1.sqlite`。在历史命令内部处理该库的打开、读写和关闭错误，向调用方报告历史暂不可用，保留重试机会，不回传未验证的数据。`state.sqlite` 的读写和原有故障处理保持独立。
 - **不依赖写者是谁**：投影只按位置读文件，不用给引擎 worker、Host 发布者、外部运行时记录器各加钩子。
 - **进行中的条目也入库**：日志里每秒合并落一次增量，投影把它折成 `status: inProgress` 的条目。断线重连能拿到已经写出的那部分。
 - **身份变了就重建**。目录以 `outputCoverageIncarnation` 核对登记。投影和分页还要区分 `readHeader` 给出的日志身份。投影的 `incarnation` 同时绑定这两者，正常轮转不变。只有通过当前会话和日志的身份校验后，发现索引的 `incarnation` 对不上，才清除这个会话的索引行，从归档和日志重新投影。文件被替换、哈希链损坏或登记失效时拒绝读取，不能用旧索引回包或自动登记。
@@ -466,6 +467,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
   - 引擎在给模型拼附件说明前已经记录了 `historyAttachments.text`。带有效附件记录的用户条目优先使用这段展示正文，空字符串也有效。摘要、全文和实时推送使用同一规则，不从模型输入里解析路径或补正文。
   - `userMessage.attachments` 只传展示字段。写归档和投影时，对实际生成的用户条目按 `attachmentId` 关联经 `parseHistoryAttachmentInput` 验证的文件记录，把文件名 `leaf` 和完整 `sha256` 等校验信息留在 Host 内部。归档操作携带相同的私有引用，删库重建后仍可核对。不得向客户端传这份引用或把文件内容写进索引、归档。下载时核对同一条目里公开附件和私有引用的一一对应关系。读取文件仍用私有的 `leaf`、大小和摘要，响应中的下载名只取该条目的展示名。附件本身沿用原有清理期限。
+  - 桌面直连、中继和独立 Hub 使用同一路径 `/api/v1/session-attachments/content`。v3 只传 `hostId`、`sessionId`、`turnId`、`itemId`、`attachmentId`，可另带 `variant=thumbnail`。项目和读取根目录由已登记会话及当前授权确定。集成期桌面原有的 v2、房间地址与 v3 分别校验，拒绝混用、重复或多余字段。独立 Hub 走已有登录态和工作区授权，仅接 v3 条目寻址。
 - **长度单位**：正文、工具参数和结果、diff、摘要预算、`items/read` 的 `range` 和大字段的 `totalLength` 统一按 UTF-8 字节计算，预览只保留完整字符。实时文字的 `offset` 用客户端字符串下标（UTF-16 码元），与按字节读取的 `range.offset` 分开。
 - **摘要视图的大小预算**：`summary` 里用户消息正文最多 1 KiB、最终回复最多 2 KiB，超出带 `truncated`，全文用 `items/read` 取。手机首页请求 20 轮，正文合计最多约 60 KiB。`sessions/open` 以 `summary` 打开时（含默认视图），整个首屏按 100 KiB 计，包含会话记录、`pending`、JSON 转义、游标和响应信封。放不下 20 轮时先返回能装下的轮，按 §5.2 续读。没有轮或轮内没有条目也要核对预算。不得删减 `pending` 或标识，必要的元数据本身超限时返回明确的超限错误。`turns/list` 续页仍按 1 MiB 计。桌面首页用 `full` 取最近 10 轮，受单页 1 MiB 上限约束。
 - `capabilities` 新增 `push: boolean`（这条连接能不能收服务端主动消息）和 `maxTurnsPage`、`maxItemsPage`。
@@ -789,6 +791,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 §4.1、§10 核对了桌面和独立 Hub 的目录调用方。Hub 的目录与回执目前由服务线程同步处理，历史投影复用 `createSessionIndex` 已有的业务存储线程。该线程的会话根目录与 Hub 数据目录可以不同，启动时单独指定索引目录。
 
+§4.2 在 `serveSessionIndexWorker` 中用损坏的合成 `history-1.sqlite` 复验。直接抛出 SQLite 错误码 26 时，`serveStorageWorker` 会停用同线程正常的 `state.sqlite`，会话目录查询返回 `null`。在历史命令内处理该错误后，原目录查询和写事务仍然可用。
+
+§13.10 接线前做了排队对照。用 25 轮、600 个事件、约 67 MiB 的合成日志，在 `serveSessionIndexWorker` 内一次调用 `project`。Node 24 和 22 上各测一次，冷建分别用时 431 和 554 毫秒，最长写事务分别为 14 和 17 毫秒。另一个已有索引的小会话单独投影约 2 毫秒，排在冷建后分别等到第 434 和 556 毫秒才返回。任务写入分别在第 435 和 557 毫秒完成，独立目录读取均不足 1 毫秒。`serveStorageWorker` 按命令串行处理，事务提交不会交还命令队列。接线后要分别记录热会话单独打开和排在冷建之后打开的耗时。
+
 §4.2 核实 `outputCoverageIncarnation` 和 `readHeader` 分别使用登记身份与日志身份。两者都要参与投影校验，打开受损源文件失败与可信的新日志替换旧投影分开处理。`nextSequence` 是已提交事件最后一帧序号加一。
 
 §4.2 在 Node 22 和 24 上用两个同名合成会话复验。取到原登记后暂时换入另一个会话，让索引投影，再放回原会话。前后两次 `canRead` 都通过，中间投影的 `coverageIdentity` 与原登记不同。补明存储线程要比对实际日志的登记身份，不能只靠排队前后检查。
@@ -798,6 +804,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §4.1、§13.1 对照了 `outputUserMessage`、`userText` 和 `readSessionAttachment`。用合成文件和图片复现了模型附件说明混入气泡、仅附件输入丢失展示语义的问题。公开条目没有 `leaf` 和完整 `sha256`，仅归档公开条目会使日志淘汰后的附件无法校验。补明展示正文优先级和私有文件引用的保存位置。
 
 §13.1 用合成附件依次经过投影、`readSessionAttachment` 和 `createSessionAttachmentHttp`。直接传私有引用，缺少原名时 `Content-Disposition` 会包含暂存文件名，原名含完整摘要时也会照发。改用条目的展示名后，两种情况都只显示 `attachment`，普通文件名和响应正文保持原样。
+
+§13.1 核对 `desktop-web/http-api.ts` 与 `serve/headless-server.ts`。原附件路径仅接在桌面 HTTP 服务。用通过 v3 校验的合成条目地址请求原件和缩略图，均得到 400，旧会话和房间地址正常。独立 Hub 已有上传和登录校验，尚未注册这条下载路由。补明相同路径下各自的授权和寻址边界。
 
 §5.2 用真实折叠器与 v3 schema 复验，201 条顶层条目不能装入一个 `sessionTurn`，20 条含长输出的示例虽通过 schema 却已超过 1 MiB。补明超大轮的返回视图和按轮续读方式，保留原上限。
 
