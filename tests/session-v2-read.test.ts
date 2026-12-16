@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   sessionV2,
+  sessionV3,
+  sessionV3ReadMethods,
+  sessionHostMethodAvailable,
+  mobileReadWorkspaceFile,
   sessionReadMethods,
   sessionV2JsonSchema,
   type SessionV2Method,
@@ -28,7 +32,7 @@ function offline() {
   cleanups.push(guard.restore);
 }
 
-async function temporaryHost() {
+async function temporaryHost(beforeHostId?: () => Promise<void>) {
   const { SessionManager } = await import("@cjhyy/code-shell-core");
   const { SessionOutputJournal } = await import("@cjhyy/code-shell-core/internal");
   const { SessionV2Directory } = await import("../packages/host/src/index.session-v2.js");
@@ -56,7 +60,10 @@ async function temporaryHost() {
   let beforeRead: (() => Promise<void>) | undefined;
   const methods = sessionV2Methods(
     {
-      hostId: async () => directory.hostId,
+      hostId: async () => {
+        await beforeHostId?.();
+        return directory.hostId;
+      },
       registeredProject: async (id) => directory.registeredProject(id) ?? null,
       inputReservation: async (...args) => directory.inputReservation(...args),
       inputEvidence: async () => null,
@@ -166,6 +173,12 @@ async function temporaryHost() {
       visible: boolean | readonly string[] = true,
       withWorkspace = false,
     ) {
+      if (
+        method !== "initialize" &&
+        method !== mobileReadWorkspaceFile &&
+        !sessionHostMethodAvailable(method, 2)
+      )
+        throw Error("Unexpected method at the mobile Host");
       return methods.mobileRead(method, params, {
         key: "fixture-phone",
         principal: "fixture-phone",
@@ -201,7 +214,7 @@ async function temporaryHost() {
 
 type Received = { method: SessionV2Method; params: Record<string, unknown>; reply: RpcResponse };
 
-function wire(port: MessagePort, received?: Received[]) {
+function portRequest(port: MessagePort) {
   let id = 0;
   const pending = new Map<RpcResponse["id"], (reply: RpcResponse) => void>();
   port.addEventListener("message", ({ data }: MessageEvent<RpcResponse>) => {
@@ -210,12 +223,8 @@ function wire(port: MessagePort, received?: Received[]) {
     finish?.(data);
   });
   port.start();
-  return function call<M extends SessionV2Method>(
-    method: M,
-    params: SessionV2Params<M>,
-  ): Promise<SessionV2Result<M>> {
-    sessionV2[method].params.parse(params);
-    return new Promise((resolve, reject) => {
+  return (method: string, params: object): Promise<RpcResponse> =>
+    new Promise((resolve, reject) => {
       const requestId = ++id;
       const timeout = setTimeout(() => {
         pending.delete(requestId);
@@ -223,19 +232,23 @@ function wire(port: MessagePort, received?: Received[]) {
       }, 2_500);
       pending.set(requestId, (data) => {
         clearTimeout(timeout);
-        received?.push({ method, params, reply: data });
-        if (data.error) {
-          reject(Object.assign(new Error(data.error.message), data.error));
-          return;
-        }
-        try {
-          resolve(sessionV2[method].result.parse(data.result) as SessionV2Result<M>);
-        } catch (error) {
-          reject(error);
-        }
+        resolve(data);
       });
       port.postMessage({ jsonrpc: "2.0", id: requestId, method, params });
     });
+}
+
+function wire(port: MessagePort, received?: Received[]) {
+  const request = portRequest(port);
+  return async function call<M extends SessionV2Method>(
+    method: M,
+    params: SessionV2Params<M>,
+  ): Promise<SessionV2Result<M>> {
+    sessionV2[method].params.parse(params);
+    const reply = await request(method, params);
+    received?.push({ method, params, reply });
+    if (reply.error) throw Object.assign(new Error(reply.error.message), reply.error);
+    return sessionV2[method].result.parse(reply.result) as SessionV2Result<M>;
   };
 }
 
@@ -385,6 +398,109 @@ test("one validated Host receive sequence drives desktop preload and native mobi
   }
 });
 
+type SessionCall = (
+  method: string,
+  params: object,
+) => Promise<Pick<RpcResponse, "result" | "error">>;
+
+async function checkSessionVersions(hostId: string, old: SessionCall, next: SessionCall) {
+  const project = { hostId, projectId: fixture.projectB };
+  const list = "session-v2/sessions/list";
+  const projects = "session-v2/projects/list";
+  for (const sessionVersions of [[], ["3"], [3.5], Array(17).fill(2)]) {
+    expect((await next("initialize", { sessionVersions })).error?.code).toBe(-32602);
+  }
+  expect((await next("initialize", { sessionVersions: [1, 4] })).error?.code).toBe(-32020);
+  expect((await next(projects, { hostId })).error?.code).toBe(-32600);
+  const hello = await old("initialize", { sessionVersions: [2] });
+  expect(sessionV2.initialize.result.parse(hello.result)).toEqual({
+    sessionVersion: 2,
+    hostId,
+    capabilities: { methods: [...sessionReadMethods], maxPageFrames: 64 },
+  });
+  for (const sessionVersions of [[3], [2, 3], [3, 2], [1, 3]]) {
+    const answer = await next("initialize", {
+      sessionVersions,
+      inputReceipts: true,
+      ordinaryInput: true,
+    });
+    expect(sessionV3.initialize.result.parse(answer.result)).toEqual({
+      sessionVersion: 3,
+      hostId,
+      capabilities: {
+        methods: [projects],
+        maxTurnsPage: 100,
+        maxItemsPage: 200,
+        push: false,
+        inputReceipts: true,
+        ordinaryInput: true,
+      },
+    });
+  }
+  expect((await next("initialize", { sessionVersions: [2], extra: true })).error?.code).toBe(
+    -32602,
+  );
+  expect((await next("initialize", { sessionVersions: [4] })).error?.code).toBe(-32020);
+  expect(sessionV3[projects].result.parse((await next(projects, { hostId })).result).hostId).toBe(
+    hostId,
+  );
+  expect((await next(projects, { hostId: "other" })).error?.code).toBe(-32010);
+  for (const method of [
+    "session-v2/resolve",
+    "session-v2/sessions/readItem",
+    "session-v2/sessions/readOutput",
+    ...sessionV3ReadMethods,
+  ]) {
+    expect((await next(method, project)).error?.code).toBe(-32601);
+  }
+  for (const method of sessionV3ReadMethods) {
+    if (method !== list) expect((await old(method, project)).error?.code).toBe(-32601);
+  }
+  expect((await old(list, project)).result).toMatchObject({ ...project, sessions: [] });
+  expect((await next("initialize", { sessionVersions: [2] })).result).toMatchObject({
+    sessionVersion: 2,
+  });
+  expect((await next(list, project)).result).toMatchObject({ ...project, sessions: [] });
+}
+
+test("session negotiation belongs to one desktop port, independently of Desktop Host", async () => {
+  offline();
+  const h = await temporaryHost();
+  const old = portRequest(h.connect());
+  const next = portRequest(h.connect(2));
+  await checkSessionVersions(h.hostId, old, next);
+  const hello = await next("initialize", { sessionVersions: [3], ordinaryInput: true });
+  expect(sessionV3.initialize.result.parse(hello.result).capabilities.ordinaryInput).toBe(true);
+  const { frame, sessionId } = h.session(fixture.otherSession, fixture.projectB);
+  expect(h.register(frame, fixture.projectB)).toBe(true);
+  h.server.setOwner(sessionId, 2);
+  const key = {
+    hostId: h.hostId,
+    projectId: fixture.projectB,
+    sessionId,
+    inputId: "i",
+    operationId: "op",
+  };
+  const receipt = "session-v2/sessions/getInputReceipt";
+  expect((await next(receipt, key)).result).toEqual({ ...key, status: "missing" });
+  expect(
+    (await next("session-v2/sessions/submitInput", { ...key, channel: "mobile", input: {} })).error
+      ?.code,
+  ).toBe(-32602);
+  h.server.setOwner(sessionId, 1);
+  expect((await next(receipt, key)).error?.code).toBe(-32010);
+  expect((await next("sessions/listDisk", {})).error?.code).toBe(-32600);
+  expect((await next("initialize", { protocolVersions: ["2.0"] })).result).toMatchObject({
+    protocolVersion: "2.0",
+  });
+  expect((await next("sessions/listDisk", {})).result).toMatchObject({ sessions: [] });
+  expect((await next("session-v2/sessions/list", {})).error?.code).toBe(-32601);
+  const replacement = portRequest(h.connect(2));
+  expect((await replacement("session-v2/projects/list", { hostId: h.hostId })).error?.code).toBe(
+    -32600,
+  );
+});
+
 test("normal dispatch fences Host, project, window, version and old catalog access", async () => {
   offline();
   const host = await temporaryHost();
@@ -404,10 +520,10 @@ test("normal dispatch fences Host, project, window, version and old catalog acce
   const port = host.connect();
   const ask = wire(port);
   expect(
-    await ask("initialize", { sessionVersions: [1, 3] }).catch((error: unknown) => error),
+    await ask("initialize", { sessionVersions: [1, 4] }).catch((error: unknown) => error),
   ).toMatchObject({
     code: -32020,
-    data: { supportedSessionVersions: [2] },
+    data: { supportedSessionVersions: [2, 3] },
     message: expect.stringContaining("Upgrade"),
   });
   expect(
@@ -1604,6 +1720,14 @@ test("authenticated phone Goal intent survives socket and directory restart exac
   ).toMatchObject({ activity: { sessions: [{ sessionId }] } });
   const c = await connect(other.id, "synthetic-2");
   expect(await c.call(submit, intent)).toHaveProperty("error");
+  expect(
+    await b.call("initialize", { sessionVersions: [3], inputReceipts: true, ordinaryInput: true }),
+  ).toMatchObject({ result: { sessionVersion: 3 } });
+  expect(await b.call("session-v2/sessions/getInputReceipt", key)).toMatchObject({
+    result: accepted.result.receipt,
+  });
+  expect(await b.call(submit, intent)).toMatchObject(accepted);
+  expect(await b.call(submit, { ...intent, channel: "native" })).toHaveProperty("error");
   expect(dispatches).toEqual([[phone.id, input]]);
 });
 
@@ -1641,6 +1765,9 @@ test("one mixed turn survives cold storage and a second phone's local native rel
     size: file.length,
   }));
   const key = { ...scope, operationId: "mixed-input", inputId: "mixed-input" };
+  const peer = await direct.open();
+  await peer.call("initialize", { sessionVersions: [3] });
+  expect((await peer.call("session-v2/sessions/prepareAttachments", {})).error.code).toBe(-32602);
   const prepared = await direct.command("prepareAttachments", { ...key, uploads });
   expect(prepared.result).toHaveLength(3);
   const attachments = await Promise.all(
@@ -1906,63 +2033,130 @@ async function historyPhone(
   if (relay)
     headers["x-codeshell-desktop-session"] = JSON.parse(login.bytes.toString()).desktopSession;
   else headers.Cookie = login.headers["set-cookie"]![0]!.split(";")[0]!;
-  const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws", { headers });
-  cleanups.push(() => ws.close());
-  await new Promise<void>((resolve, reject) => {
-    ws.onopen = () => resolve();
-    ws.onerror = reject;
-  });
-  const exchange = (message: object) =>
-    new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => reject(Error("no reply")), 3000);
-      ws.onmessage = (event) => {
-        clearTimeout(timer);
-        resolve(JSON.parse(String(event.data)));
-      };
-      ws.send(JSON.stringify(message));
+  async function open() {
+    const ws = new WebSocket(url.replace(/^http/, "ws") + "/ws", { headers });
+    cleanups.push(() => ws.close());
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = reject;
     });
+    const exchange = (message: { type: string; requestId?: string; [key: string]: unknown }) =>
+      new Promise<any>((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error("no reply")), 3000);
+        const receive = (event: MessageEvent) => {
+          const answer = JSON.parse(String(event.data));
+          if (answer.requestId !== message.requestId) return;
+          ws.removeEventListener("message", receive);
+          clearTimeout(timer);
+          resolve(answer);
+        };
+        ws.addEventListener("message", receive);
+        ws.send(JSON.stringify(message));
+      });
+    const auth = async () => {
+      expect(
+        await exchange({ type: "auth.device", deviceId: id, secretHash: phone.secretHash }),
+      ).toMatchObject({ type: "auth.ok", sessionReadHostId: h.hostId, workFilePreview: 1 });
+    };
+    await auth();
+    let n = 0;
+    const call = async (method: string, params: object) => {
+      const requestId = String(++n);
+      const reply = await exchange({ type: "session.v2.read", requestId, method, params });
+      expect(reply).toMatchObject({ type: "session.v2.reply", requestId });
+      return reply;
+    };
+    return { call, auth };
+  }
+  const { call } = await open();
   expect(
-    await exchange({ type: "auth.device", deviceId: id, secretHash: phone.secretHash }),
-  ).toMatchObject({ type: "auth.ok", sessionReadHostId: h.hostId, workFilePreview: 1 });
-  expect(
-    await exchange({
-      type: "session.v2.read",
-      requestId: "init",
-      method: "initialize",
-      params: { sessionVersions: [2], inputReceipts: true, ordinaryInput: true },
-    }),
-  ).toHaveProperty("result");
+    await call("initialize", { sessionVersions: [2], inputReceipts: true, ordinaryInput: true }),
+  ).toMatchObject({ result: { sessionVersion: 2 } });
   return {
     id,
+    call,
+    open,
     visit,
     stop,
     revoke: () => {
       devices.revoke(id);
       host.revokeDevice(id);
     },
-    command: (name: string, params: object) =>
-      exchange({
-        type: "session.v2.read",
-        requestId: name,
-        method: "session-v2/sessions/" + name,
-        params,
-      }),
-    file: (params: object) =>
-      exchange({
-        type: "session.v2.read",
-        requestId: "file",
-        method: "session-v2/sessions/readWorkspaceFile",
-        params,
-      }),
-    read: (params: object) =>
-      exchange({
-        type: "session.v2.read",
-        requestId: "history",
-        method: "session-v2/sessions/readOutput",
-        params,
-      }),
+    command: (name: string, params: object) => call("session-v2/sessions/" + name, params),
+    file: (params: object) => call(mobileReadWorkspaceFile, params),
+    read: (params: object) => call("session-v2/sessions/readOutput", params),
   };
 }
+
+test.each([false, true])(
+  "one phone negotiates per socket and per authentication (relay=%s)",
+  async (relay) => {
+    const network = installFixtureNetworkGuard();
+    cleanups.push(network.restore);
+    const h = await temporaryHost();
+    const phone = await historyPhone(h, network, relay);
+    const second = await phone.open();
+    await checkSessionVersions(h.hostId, phone.call, second.call);
+    await second.call("initialize", { sessionVersions: [3] });
+    expect((await second.call("session-v2/sessions/readWorkspaceFile", {})).error.code).toBe(
+      -32602,
+    );
+    const list = "session-v2/sessions/list";
+    const project = { hostId: h.hostId, projectId: fixture.projectA };
+    await second.auth();
+    expect((await second.call(list, project)).error.code).toBe(-32600);
+    expect((await second.call("initialize", { sessionVersions: [2] })).result.sessionVersion).toBe(
+      2,
+    );
+    expect((await second.call(list, project)).result.sessions).toEqual([]);
+    expect((await (await phone.open()).call(list, project)).error.code).toBe(-32600);
+  },
+);
+
+test.each(["desktop", "phone"])(
+  "late %s handshakes and pages cannot cross version changes",
+  async (transport) => {
+    const network = installFixtureNetworkGuard();
+    cleanups.push(network.restore);
+    let delay: (() => Promise<void>) | undefined;
+    const h = await temporaryHost(async () => delay?.());
+    const { frame, sessionId } = h.session();
+    expect(h.register(frame)).toBe(true);
+    const call =
+      transport === "desktop"
+        ? portRequest(h.connect())
+        : (await historyPhone(h, network, false)).call;
+    const start = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    delay = () => {
+      delay = undefined;
+      start.resolve();
+      return finish.promise;
+    };
+    const pending = call("initialize", { sessionVersions: [2] });
+    await start.promise;
+    const latest = await call("initialize", { sessionVersions: [3] });
+    finish.resolve();
+    const stale = await pending;
+    expect(latest.result).toMatchObject({ sessionVersion: 3 });
+    expect(stale.error?.code).toBe(-32600);
+    const project = { hostId: h.hostId, projectId: fixture.projectA };
+    expect((await call("session-v2/sessions/list", project)).error?.code).toBe(-32601);
+
+    await call("initialize", { sessionVersions: [2] });
+    const reading = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    h.beforeOutput(() => {
+      reading.resolve();
+      return resume.promise;
+    });
+    const page = call("session-v2/sessions/readOutput", { ...project, sessionId });
+    await reading.promise;
+    await call("initialize", { sessionVersions: [3] });
+    resume.resolve();
+    expect((await page).error?.code).toBe(-32601);
+  },
+);
 
 test("message file links require the original item and current workspace on direct and local relay", async () => {
   const network = installFixtureNetworkGuard();

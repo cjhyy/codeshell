@@ -9,6 +9,13 @@ import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
 export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
 import type { ProfileChoice } from "./session/profile-choice.js";
+import type {
+  BackgroundWorktree,
+  SessionItemEventMetadata,
+  UserMessageDisplayPayload,
+  TurnUsage,
+} from "./session/item-fold/events.js";
+import type { ToolPresentation } from "./session/item-fold/limits.js";
 
 export interface SubAgentWorktree {
   root: string;
@@ -98,6 +105,8 @@ export interface ToolCall {
   invalidArguments?: true;
   /** Host-projected UI visibility. Does not affect execution or transcript retention. */
   uiVisibility?: "hidden" | "milestones" | "full";
+  /** The tool definition's declared history presentation. Absent folds to `toolCall`. */
+  presentation?: ToolPresentation;
 }
 
 export interface ToolResult {
@@ -105,6 +114,13 @@ export interface ToolResult {
   toolName: string;
   /** Host-projected UI visibility. Does not affect the model-facing result. */
   uiVisibility?: "hidden" | "milestones" | "full";
+  /** Echo of the call's declared presentation, for a result seen without its start. */
+  presentation?: ToolPresentation;
+  /**
+   * The result body was removed before this event reached the Session output
+   * journal (`redactEventForJournal`). History shows a placeholder only.
+   */
+  withheld?: true;
   /**
    * Sensitive tool results keep `result` as the model-facing value for the
    * current model round only. Persisted/displayed/streamed observers must use
@@ -215,6 +231,8 @@ export interface RegisteredTool {
   pathResolver?: ToolPathResolver;
   /** Declaratively marks result bodies as sensitive for retained Goal evidence. */
   sensitiveResult?: boolean;
+  /** How Session history presents this tool's calls. Undeclared tools are `toolCall`. */
+  presentation?: ToolPresentation;
   /**
    * Calling this tool is communication or bookkeeping (asking the user,
    * arranging a notice, loading a tool schema), not work on the task. A run
@@ -826,31 +844,7 @@ export interface TurnOutcome {
   trigger?: SessionRunTrigger;
 }
 
-export type StreamEvent = StreamEventMetadata & StreamEventPayload;
-
-type UserMessageDisplayPayload = {
-  /** Host-only attachment custody. Remote Item projection omits storage names and digests. */
-  historyAttachments?: import("./session/history-attachments.js").HistoryAttachmentInput;
-  /** Journal replay projection. Image bytes remain in the canonical input. */
-  transcriptMessage?: {
-    cwd?: string;
-    content:
-      | string
-      | (
-          | { type: "text"; text: string }
-          | { type: "image"; source: { media_type: string; byteLength: number } }
-        )[];
-    displayText?: string;
-  };
-  /** Browser-projected attachment display metadata, never file contents. */
-  attachments?: {
-    name: string;
-    size: number;
-    path?: string;
-    absPath?: string;
-    mime?: string;
-  }[];
-};
+export type StreamEvent = StreamEventMetadata & SessionItemEventMetadata & StreamEventPayload;
 
 type StreamEventPayload =
   | ({ type: "turn_diff"; agentId?: string } & TurnDiffSnapshot)
@@ -874,6 +868,8 @@ type StreamEventPayload =
        * core waking an idle Session to act on finished background work.
        */
       trigger?: SessionRunTrigger;
+      /** Finished background work this `background_wake` run continues from. */
+      backgroundWorkIds?: string[];
       promptTokens: number;
       promptTokensSource?: PromptTokenSource;
       promptTokensConfidence?: PromptTokenConfidence;
@@ -946,6 +942,8 @@ type StreamEventPayload =
       completedAt?: number;
       /** Monotonic elapsed milliseconds; unaffected by wall-clock adjustments. */
       durationMs?: number;
+      /** This run's own usage, never the Session's cumulative counters. */
+      usage?: TurnUsage;
     }
   // Goal mode visibility: emitted each time the goal judge re-prompts the
   // model ("not_met", carries the judge's `gaps` + the running round count),
@@ -1068,7 +1066,17 @@ type StreamEventPayload =
       agentId?: string;
     }
   | { type: "thinking_delta"; text: string; agentId?: string }
-  | { type: "agent_start"; agentId: string; name?: string; description: string; agentType?: string }
+  | {
+      type: "agent_start";
+      agentId: string;
+      name?: string;
+      description: string;
+      agentType?: string;
+      /** The tool call that spawned this agent, when the producer knows it. */
+      toolCallId?: string;
+      /** The agent that spawned this one, for nested sub-agents. */
+      parentAgentId?: string;
+    }
   | {
       // A sync sub-agent crossed the auto-background threshold and was detached
       // (handoffToBackground): still RUNNING, just no longer blocking the parent
@@ -1213,6 +1221,8 @@ type StreamEventPayload =
       permissionDenials?: number;
       /** Operations the worker's sandbox refused without asking; also degraded. */
       sandboxBlocked?: number;
+      /** Isolated worktree the work ran in, and what happened to it. */
+      worktree?: BackgroundWorktree;
       /** When the bg agent finished (Date.now() value). */
       enqueuedAt: number;
     };

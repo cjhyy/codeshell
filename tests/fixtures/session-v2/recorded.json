@@ -1,0 +1,3190 @@
+[
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["native"],
+    "gaps": ["filtered"],
+    "events": [
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id3", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id3",
+        "message": { "role": "assistant", "content": "x" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "x", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["codex"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "trigger": "background_wake",
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "turn_complete", "reason": "completed", "text": "x", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "claude-code",
+    "scenes": ["claude-code"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "turn_complete", "reason": "completed", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["input"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id4",
+        "message": { "role": "assistant", "content": "x" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "x", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["stream"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "trigger": "user",
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "turn_complete", "reason": "aborted_streaming", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["agent"],
+    "gaps": ["filtered", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id5", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id7", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id7", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id8", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id9", "toolName": "Agent", "presentation": "subAgent", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id9", "args": {}, "runId": "id2" },
+      { "type": "agent_start", "agentId": "id10", "description": "Task" },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id11" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": {
+          "id": "id12",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id12", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id12",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id13" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": { "id": "id14", "toolName": "Read", "presentation": "fileRead", "args": {} }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id14", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id14",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id15" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": { "id": "id16", "toolName": "Read", "presentation": "fileRead", "args": {} }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id16", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id16",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id17" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": { "id": "id18", "toolName": "Read", "presentation": "fileRead", "args": {} }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id18", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id18",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id19" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": { "id": "id20", "toolName": "Read", "presentation": "fileRead", "args": {} }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id20", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id20",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id21" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": { "id": "id22", "toolName": "Read", "presentation": "fileRead", "args": {} }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id22", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id22",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id23" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": {
+          "id": "id24",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id24", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id24",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id25" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id10",
+        "toolCall": {
+          "id": "id26",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id10", "toolCallId": "id26", "args": {} },
+      {
+        "type": "tool_result",
+        "agentId": "id10",
+        "result": {
+          "id": "id26",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        }
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id10", "messageId": "id27" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      { "type": "text_delta", "text": "x", "agentId": "id10" },
+      {
+        "type": "assistant_message",
+        "agentId": "id10",
+        "messageId": "id27",
+        "message": { "role": "assistant", "content": "xxxx" }
+      },
+      { "type": "turn_complete", "agentId": "id10", "reason": "completed", "text": "xxxx" },
+      { "type": "agent_end", "agentId": "id10", "description": "Task", "text": "Result" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id9",
+          "toolName": "Agent",
+          "presentation": "subAgent",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id28", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id29",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id29", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id29",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id30", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id31",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id31", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id31",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id32", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id32",
+        "message": { "role": "assistant", "content": "xxxx" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "xxxx", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["agent-background"],
+    "gaps": ["filtered", "text-unverified", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "agent_start", "agentId": "id4", "description": "Task" },
+      { "type": "agent_backgrounded", "agentId": "id4", "description": "Task" },
+      {
+        "type": "turn_complete",
+        "reason": "completed",
+        "completionKind": "background_wait",
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "agentId": "id4", "reason": "completed", "text": "x" },
+      { "type": "agent_end", "agentId": "id4", "description": "Task", "text": "Result" },
+      {
+        "type": "background_agent_completed",
+        "agentId": "id4",
+        "description": "Task",
+        "enqueuedAt": 0,
+        "status": "completed",
+        "finalText": "Result"
+      }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["agent-cross-turn"],
+    "gaps": ["filtered", "no-work-link", "text-unverified", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "agent_start", "agentId": "id4", "description": "Task" },
+      { "type": "agent_backgrounded", "agentId": "id4", "description": "Task" },
+      {
+        "type": "turn_complete",
+        "reason": "completed",
+        "completionKind": "background_wait",
+        "text": "x",
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "agentId": "id4", "messageId": "id5" },
+      {
+        "type": "tool_use_start",
+        "agentId": "id4",
+        "toolCall": { "id": "id6", "toolName": "Grep", "presentation": "search", "args": {} }
+      },
+      { "type": "tool_use_args_delta", "agentId": "id4", "toolCallId": "id6", "args": {} },
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id7",
+        "clientMessageId": "id8"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id7",
+        "clientMessageId": "id8"
+      },
+      {
+        "type": "tool_result",
+        "agentId": "id4",
+        "result": { "id": "id6", "toolName": "Grep", "presentation": "search", "result": "Result" }
+      },
+      {
+        "type": "turn_complete",
+        "reason": "completed",
+        "completionKind": "background_wait",
+        "text": "x",
+        "runId": "id7"
+      },
+      { "type": "turn_complete", "agentId": "id4", "reason": "completed", "text": "x" },
+      { "type": "agent_end", "agentId": "id4", "description": "Task", "text": "Result" },
+      {
+        "type": "background_agent_completed",
+        "agentId": "id4",
+        "description": "Task",
+        "enqueuedAt": 0,
+        "status": "completed",
+        "finalText": "Result"
+      }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "claude-code",
+    "scenes": ["question"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "AskUserQuestion",
+          "presentation": "question",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id5",
+        "args": { "question": "Example?" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "AskUserQuestion",
+          "presentation": "question",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id6",
+        "message": { "role": "assistant", "content": "x" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "x", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["async-call"],
+    "gaps": ["filtered", "no-request", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "ask-user-id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "ask-user-id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "AskUserQuestionAsync",
+          "presentation": "question",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id5",
+        "args": { "question": "Example?" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "AskUserQuestionAsync",
+          "presentation": "question",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id6",
+        "message": { "role": "assistant", "content": "xxxx" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "xxxx", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["compact"],
+    "gaps": ["filtered", "no-item-source", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "context_compact", "strategy": "micro", "before": 0, "after": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id5", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id7", "toolName": "Glob", "presentation": "search", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id7", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id8", "toolName": "Glob", "presentation": "search", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id8", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id9", "toolName": "Glob", "presentation": "search", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id9", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id10", "toolName": "Glob", "presentation": "search", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id10", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": { "id": "id7", "toolName": "Glob", "presentation": "search", "result": "Result" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": { "id": "id8", "toolName": "Glob", "presentation": "search", "result": "Result" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": { "id": "id9", "toolName": "Glob", "presentation": "search", "result": "Result" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id10",
+          "toolName": "Glob",
+          "presentation": "search",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id11", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id12",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id12",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id12",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id13", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id14",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id14",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id14",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id15", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id16",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id16",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id16",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id17", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id18",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id18",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id18",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id19", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id20",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id20",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id20",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id21", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id22",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id22",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id22",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id23", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id24",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id24",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id24",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id25", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id26",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id26",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id26",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id27", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id28",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id28",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id28",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id29", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id30",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id30",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id30",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id31", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id31",
+        "message": { "role": "assistant", "content": "xxxx" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "xxxx", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["retry"],
+    "gaps": ["filtered", "no-work-link", "origin-missing", "trimmed"],
+    "events": [
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id3", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id4",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id4", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id5", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id6",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id6",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id6",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id7", "runId": "id2" },
+      {
+        "type": "background_agent_completed",
+        "agentId": "id8",
+        "description": "Task",
+        "enqueuedAt": 0,
+        "status": "completed",
+        "workKind": "shell"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id9",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id9",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id9",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id10", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id11",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id11", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id11",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id12", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id13",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id13",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id13",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id14", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id15",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id15", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id15",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id16", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id17",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id17", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id17",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id18", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "tombstone", "messageId": "id18", "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id18", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id18",
+        "message": { "role": "assistant", "content": "x" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "x", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["parallel"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "trigger": "user",
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id4",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id5",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id4",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id6",
+          "toolName": "webSearch",
+          "presentation": "webSearch",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id8",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id7",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id6", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": { "id": "id6", "toolName": "webSearch", "presentation": "webSearch" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id8",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id8",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id9",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id10",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id10", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id10",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id11",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id12",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id12",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id12",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id11", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id11",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id9",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id9",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id13",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id13",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id13",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id14",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id14",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id14",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "turn_complete", "reason": "completed", "text": "xxx", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["turn-diff"],
+    "gaps": ["filtered"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id5", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id5", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id7",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id8", "toolName": "Grep", "presentation": "search", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id8", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": { "id": "id8", "toolName": "Grep", "presentation": "search", "result": "Result" },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id9", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id10",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id10",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id10",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id11", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id12", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id12", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id12",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id13", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id14", "toolName": "Edit", "presentation": "fileChange", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id14", "args": {}, "runId": "id2" },
+      {
+        "type": "turn_diff",
+        "turnId": "id2",
+        "cwd": "sample",
+        "complete": true,
+        "files": [
+          {
+            "path": "sample/id15.ts",
+            "status": "modified",
+            "diff": "Example diff",
+            "added": 0,
+            "removed": 0
+          }
+        ],
+        "trackedPaths": ["sample/id15.ts"],
+        "omissions": [],
+        "toolCallIds": ["id14"],
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id14",
+          "toolName": "Edit",
+          "presentation": "fileChange",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id16", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id17",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id17",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id17",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id18", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id19",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id19",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id19",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id20", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id21",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id21",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id21",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id22", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id22",
+        "message": { "role": "assistant", "content": "xx" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "xx", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["large-result"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "trigger": "user",
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id4",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id5", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id6",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id6", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id6",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id7", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "aborted_streaming", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "claude-code",
+    "scenes": ["interrupted"],
+    "gaps": ["filtered", "no-item-source"],
+    "events": [
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "turn_complete", "reason": "aborted_streaming", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["drive", "drive-background"],
+    "gaps": ["filtered", "no-work-link"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id5", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id7",
+        "args": { "cli": "codex", "background": true },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "turn_complete",
+        "reason": "completed",
+        "completionKind": "background_wait",
+        "runId": "id2"
+      }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["drive-foreground"],
+    "gaps": ["filtered", "no-item-source", "no-work-link", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id4",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id6", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id6",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id7", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id8",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id8",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "isError": true,
+          "error": "Error"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id9",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id9",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id10", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id10",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id11",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id11",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id12", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id12",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id13", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id13",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id14", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id14",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id15", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id15",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id16",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id16",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id17",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id17",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id18",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": { "id": "id18", "toolName": "OtherTool", "presentation": "toolCall" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id19",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id19",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id20", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id20",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id21",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id21",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id22",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": { "id": "id22", "toolName": "OtherTool", "presentation": "toolCall" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id23",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "args": { "cli": "claude", "isolation": "none", "background": false }
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id23",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "turn_complete", "reason": "completed", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["drive-worktree"],
+    "gaps": ["filtered", "no-item-source", "no-work-link"],
+    "events": [
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "trigger": "background_wake",
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id3",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id3",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id4",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id4",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id5",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id6",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id6",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id6",
+          "toolName": "commandExecution",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "args": { "cli": "codex", "isolation": "worktree", "background": true }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "turn_complete",
+        "reason": "completed",
+        "completionKind": "background_wait",
+        "text": "x",
+        "runId": "id2"
+      }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "codex",
+    "scenes": ["drive-cancel-call", "cc-cancelled"],
+    "gaps": ["filtered", "no-item-source", "no-work-link", "origin-missing", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id4",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id5", "toolName": "Glob", "presentation": "search", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": { "id": "id5", "toolName": "Glob", "presentation": "search", "result": "Result" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id6",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id6",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id8", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id8",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id9", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id9",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id10", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id10",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id11", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id11",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id12",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id12",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id13",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "args": { "action": "cancel" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "background_agent_completed",
+        "agentId": "id14",
+        "description": "Task",
+        "enqueuedAt": 0,
+        "status": "cancelled",
+        "workKind": "cc",
+        "originClientMessageId": "id15",
+        "ccSessionId": "id16",
+        "error": "Error"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id13",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id17",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": { "command": "echo sample" }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id17",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id18",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {
+            "command": "echo sample",
+            "run_in_background": true,
+            "background_behavior": "wait_for_exit"
+          }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id18",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "turn_complete", "reason": "completed", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["cc-receipt", "cc-after-turn"],
+    "gaps": ["filtered", "no-work-link"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id5", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "TodoWrite",
+          "presentation": "todoList",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id7", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id8",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id8",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id8",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id9", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id10",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id10", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id10",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id11", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id12",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id12",
+        "args": { "command": "echo sample" },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id12",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id13", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id14",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id14",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id15", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id16",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "args": { "cli": "claude", "background": true }
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id16",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "turn_complete",
+        "reason": "completed",
+        "completionKind": "background_wait",
+        "runId": "id2"
+      },
+      {
+        "type": "background_agent_completed",
+        "agentId": "id17",
+        "description": "Task",
+        "enqueuedAt": 0,
+        "status": "completed",
+        "workKind": "cc",
+        "originClientMessageId": "id3",
+        "ccSessionId": "id18",
+        "finalText": "Result",
+        "changedFiles": ["sample/id19.ts", "sample/id20.ts"]
+      }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["shell-launch"],
+    "gaps": ["filtered", "no-work-link"],
+    "events": [
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id3", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": { "id": "id4", "toolName": "Read", "presentation": "fileRead", "args": {} },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id4", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "Read",
+          "presentation": "fileRead",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id5", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id6",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id6",
+        "args": {
+          "command": "echo sample",
+          "run_in_background": true,
+          "background_behavior": "wait_for_exit"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id6",
+          "toolName": "Bash",
+          "presentation": "commandExecution",
+          "isError": true,
+          "error": "Error"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id7", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      { "type": "text_delta", "text": "x", "runId": "id2" },
+      {
+        "type": "assistant_message",
+        "messageId": "id7",
+        "message": { "role": "assistant", "content": "xxx" },
+        "runId": "id2"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "xxx", "runId": "id2" }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["shell-receipt"],
+    "gaps": ["filtered", "no-work-link", "origin-missing"],
+    "events": [
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id2" },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id3", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id4",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id4",
+          "toolName": "OtherTool",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id5", "runId": "id2" },
+      { "type": "turn_complete", "reason": "aborted_streaming", "runId": "id2" },
+      {
+        "type": "background_agent_completed",
+        "agentId": "id6",
+        "description": "Task",
+        "enqueuedAt": 0,
+        "status": "failed",
+        "workKind": "shell",
+        "error": "Error"
+      }
+    ]
+  },
+  {
+    "source": "recorded",
+    "runtime": "native",
+    "scenes": ["cc-origin-later"],
+    "gaps": ["filtered", "no-work-link", "trimmed"],
+    "events": [
+      {
+        "type": "session_user_message",
+        "text": "Input",
+        "sessionId": "id1",
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      {
+        "type": "session_started",
+        "sessionId": "id1",
+        "promptTokens": 0,
+        "runId": "id2",
+        "clientMessageId": "id3"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id4", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id5",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      { "type": "tool_use_args_delta", "toolCallId": "id5", "args": {}, "runId": "id2" },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id5",
+          "toolName": "DriveAgentJobs",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id6", "runId": "id2" },
+      {
+        "type": "tool_use_start",
+        "toolCall": {
+          "id": "id7",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "args": {}
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_use_args_delta",
+        "toolCallId": "id7",
+        "args": { "cli": "codex", "background": true },
+        "runId": "id2"
+      },
+      {
+        "type": "tool_result",
+        "result": {
+          "id": "id7",
+          "toolName": "DriveAgent",
+          "presentation": "toolCall",
+          "result": "Result"
+        },
+        "runId": "id2"
+      },
+      {
+        "type": "turn_complete",
+        "reason": "completed",
+        "completionKind": "background_wait",
+        "runId": "id2"
+      },
+      { "type": "session_started", "sessionId": "id1", "promptTokens": 0, "runId": "id8" },
+      { "type": "stream_request_start", "turnNumber": 0, "messageId": "id9", "runId": "id8" },
+      { "type": "text_delta", "text": "x", "runId": "id8" },
+      { "type": "text_delta", "text": "x", "runId": "id8" },
+      { "type": "text_delta", "text": "x", "runId": "id8" },
+      { "type": "text_delta", "text": "x", "runId": "id8" },
+      {
+        "type": "assistant_message",
+        "messageId": "id9",
+        "message": { "role": "assistant", "content": "xxxx" },
+        "runId": "id8"
+      },
+      { "type": "turn_complete", "reason": "completed", "text": "xxxx", "runId": "id8" },
+      {
+        "type": "background_agent_completed",
+        "agentId": "id10",
+        "description": "Task",
+        "enqueuedAt": 0,
+        "status": "completed",
+        "workKind": "cc",
+        "originClientMessageId": "id3",
+        "ccSessionId": "id11",
+        "finalText": "Result"
+      }
+    ]
+  }
+]

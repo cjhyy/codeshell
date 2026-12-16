@@ -6,6 +6,11 @@ import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-s
 import { isTerminalCommand } from "../../shared/pty.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
 import {
+  isSessionMethod,
+  sessionHostMethodAvailable,
+  SessionNegotiation,
+} from "@cjhyy/code-shell-core/session-v2";
+import {
   DESKTOP_HOST_REQUEST_LIMIT_MESSAGE,
   DesktopHostErrors,
   type DesktopHostDelivery,
@@ -77,6 +82,7 @@ interface Connection {
   port: HostPort;
   authority: HostPortAuthority;
   initialized: boolean;
+  session: SessionNegotiation;
   sessionV2Sessions?: Set<string>;
   commits: Map<Int32Array, { guard?: HostRequestContext; abort?: () => void }>;
   pending: Map<
@@ -266,6 +272,7 @@ export class DesktopHostServer {
       port,
       authority: new HostPortAuthority(identity, this.sessions),
       initialized: false,
+      session: new SessionNegotiation(),
       commits: new Map(),
       pending: new Map(),
       compatibilityReads: new Set(),
@@ -641,19 +648,18 @@ export class DesktopHostServer {
       });
       return;
     }
-    const sessionRead = this.sessionV2?.reads.get(method);
-    if (sessionRead ? !connection.sessionV2Sessions : !sessionInitialize && !connection.initialized) {
-      sendError(
-        port,
-        id,
-        -32600,
-        sessionRead ? "Initialize the session protocol first" : "Initialize the Desktop Host port first",
-      );
+    const sessionRequest = this.sessionV2 !== undefined && isSessionMethod(method);
+    const { session } = connection;
+    if (!sessionInitialize && !(sessionRequest ? session.version : connection.initialized)) {
+      const protocol = sessionRequest ? "session protocol" : "Desktop Host port";
+      sendError(port, id, -32600, `Initialize the ${protocol} first`);
       return;
     }
-    const handler = sessionInitialize
-      ? this.sessionV2?.initialize
-      : sessionRead ?? this.methods.get(method);
+    let handler: DesktopHostMethod | undefined;
+    if (sessionInitialize) handler = this.sessionV2?.initialize;
+    else if (!sessionRequest) handler = this.methods.get(method);
+    else if (sessionHostMethodAvailable(method, session.version))
+      handler = this.sessionV2?.reads.get(method);
     if (!handler) {
       sendError(port, id, -32601, "Method not found");
       return;
@@ -692,11 +698,20 @@ export class DesktopHostServer {
             },
           })
         : guard;
+      const finish = sessionInitialize ? session.begin(params) : undefined;
       const result = await handler.run(context, params);
       guard.assertCurrent();
-      if (sessionInitialize) connection.sessionV2Sessions ??= new Set();
-      const seen = connection.sessionV2Sessions;
-      if (seen && sessionId && method === "session-v2/sessions/readOutput") {
+      if (finish) {
+        if (!finish(result)) {
+          sendError(port, id, -32600, "Session initialization superseded");
+          return;
+        }
+      } else if (sessionRequest && !session.acceptsResult(method, result)) {
+        sendError(port, id, -32601, "Method not found");
+        return;
+      }
+      if (sessionId && method === "session-v2/sessions/readOutput") {
+        const seen = (connection.sessionV2Sessions ??= new Set());
         seen.delete(sessionId);
         seen.add(sessionId);
         if (seen.size > 128) seen.delete(seen.values().next().value!);

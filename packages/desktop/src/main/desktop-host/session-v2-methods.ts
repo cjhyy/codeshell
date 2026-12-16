@@ -5,6 +5,7 @@ import {
   encodeSessionInputIntent,
   mobileReadWorkspaceFile,
   mobileWorkspaceFile,
+  negotiateSessionVersion,
   type MobileHostReadMethod,
   type SessionAttachmentParams,
   sessionAccessRevoked,
@@ -16,11 +17,11 @@ import {
   type MobileActivity,
   type MobileSessionReadReply,
   type MobileSessionReadRoute,
-  sessionReadMethods,
+  sessionHostInitialize,
   sessionUpgradeRequired,
+  supportedSessionVersions,
   unassignedSessionProject,
   sessionV2,
-  sessionVersion,
   type SessionReadMethod,
   type SessionV2Method,
   type SessionV2Params,
@@ -239,25 +240,17 @@ export function sessionV2Methods(
 
   async function initializeRead(ctx: SessionReadAuthority, params: unknown) {
     const hello = parse("initialize", params);
-    if (!hello.sessionVersions.includes(sessionVersion))
+    const version = negotiateSessionVersion(hello.sessionVersions);
+    if (!version)
       throw new WorkerCommandError({
         code: sessionUpgradeRequired,
         message:
           "Session protocol version mismatch. Upgrade the client and Host to matching versions.",
-        data: { supportedSessionVersions: [sessionVersion] },
+        data: { supportedSessionVersions },
       });
     const hostId = await storage.hostId();
     ctx.assertCurrent();
-    return sessionV2.initialize.result.parse({
-      sessionVersion,
-      hostId,
-      capabilities: {
-        methods: sessionReadMethods,
-        maxPageFrames: 64,
-        ...(hello.inputReceipts && { inputReceipts: true }),
-        ...(hello.ordinaryInput && { ordinaryInput: true }),
-      },
-    });
+    return sessionHostInitialize(version, hostId, hello);
   }
   handlers.set("initialize", initializeRead);
   const initialize: DesktopHostMethod = {

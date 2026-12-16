@@ -1,0 +1,428 @@
+/**
+ * Session v3: turns and typed items read through one surface.
+ *
+ * Only the methods that are new in v3 are declared here. `session-v2.ts`
+ * composes the complete v3 table with the input methods both versions share,
+ * and owns version selection. Nothing here is reachable under version 2.
+ */
+import { z } from "zod";
+import { utf8Length } from "../session/item-fold/utf8.js";
+import { sessionItemLimits as limits } from "../session/item-fold/limits.js";
+import {
+  byteString,
+  itemsView,
+  largeText,
+  sessionItem,
+  sessionTurn,
+  toolArguments,
+  v3Id,
+  v3Ordinal,
+} from "./session-v3-items.js";
+
+export const sessionVersion3 = 3;
+
+const hostId = z.string().min(1).max(256);
+const projectId = z.string().min(1).max(256);
+const sessionId = z.string().regex(/^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/);
+const time = z.number().int().nonnegative();
+const revision = z.number().int().nonnegative();
+const count = z.number().int().nonnegative();
+const operationId = z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/);
+/** Opaque and signed by the Host. A cursor from another incarnation fails with -32021. */
+export const v3Cursor = z.string().min(1).max(1024);
+const address = { hostId, sessionId };
+
+const origin = z.enum(["desktop", "mobile", "hub", "automation", "cli-room", "drive-agent"]);
+const runtimeName = z.string().min(1).max(128);
+export const sessionSource = z.discriminatedUnion("runtime", [
+  z.strictObject({
+    runtime: z.enum(["native", "codex", "claude-code", "acp"]),
+    runtimeName: runtimeName.optional(),
+    origin,
+  }),
+  z.strictObject({ runtime: z.literal("other"), runtimeName, origin }),
+]);
+
+const sessionSettings = z.strictObject({
+  permission: z.string().min(1).max(128).optional(),
+  model: z.string().min(1).max(512).optional(),
+  effort: z.string().min(1).max(64).optional(),
+});
+
+/** A request that still has a live waiter on the Host, so it can be acted on now. */
+const pendingRequest = z.strictObject({ requestId: v3Id, turnId: v3Id, itemId: v3Id });
+export const sessionPending = z.strictObject({
+  questions: z.array(pendingRequest).max(limits.pendingRequests),
+  approvals: z.array(pendingRequest).max(limits.pendingRequests),
+});
+
+/** Whether CodeShell only watches an external CLI, drives it, or is locked out. */
+const linkState = z.enum(["observing", "controlled", "occupied"]);
+
+export const directoryEntry = z.strictObject({
+  hostId,
+  projectId,
+  sessionId,
+  kind: z.literal("work"),
+  source: sessionSource,
+  title: z.string().max(512),
+  titleSource: z.enum(["custom", "generated", "firstMessage", "sessionId"]),
+  createdAt: time,
+  /** Time of the newest indexed item, never a file modification time. */
+  lastActivityAt: time,
+  runState: z.enum(["idle", "running", "waiting", "failed", "unknown"]),
+  settings: sessionSettings,
+  effective: sessionSettings,
+  workspace: z
+    .strictObject({
+      root: z.string().min(1).max(32_768),
+      kind: z.enum(["main", "worktree"]),
+      branch: z.string().max(512).optional(),
+    })
+    .optional(),
+  pinnedAt: time.optional(),
+  archivedAt: time.optional(),
+  pendingQuestions: count,
+  pendingApprovals: count,
+  /** Linked Sessions are opened from an item and never listed. */
+  parentSessionId: sessionId.optional(),
+  link: linkState.optional(),
+});
+export type SessionDirectoryEntry = z.infer<typeof directoryEntry>;
+
+const itemRef = z.strictObject({ turnId: v3Id, itemId: v3Id });
+const removedItem = z.strictObject({ turnId: v3Id, itemId: v3Id, removedOrdinal: v3Ordinal });
+/** A watermark, or the cursor a previous `changes` page returned. */
+const changePosition = z.union([v3Ordinal, v3Cursor]);
+const turnsPage = {
+  limit: z.number().int().min(1).max(limits.turnsPageMax).optional(),
+  itemsView: itemsView.optional(),
+};
+const rangeField = z.enum(["text", "result", "error", "command", "diff", "args", "action"]);
+
+export const sessionV3Methods = {
+  "session-v2/sessions/list": {
+    params: z.strictObject({
+      hostId,
+      projectId,
+      cursor: v3Cursor.optional(),
+      limit: z.number().int().min(1).max(64).optional(),
+      includeArchived: z.boolean().optional(),
+    }),
+    result: z.strictObject({
+      hostId,
+      projectId,
+      directoryVersion: revision,
+      sessions: z.array(directoryEntry).max(64),
+      nextCursor: v3Cursor.optional(),
+    }),
+  },
+  "session-v2/sessions/open": {
+    params: z.strictObject({
+      ...address,
+      initialTurnsPage: z.strictObject(turnsPage).optional(),
+    }),
+    result: z.strictObject({
+      session: directoryEntry,
+      incarnation: z.string().min(1).max(256),
+      turns: z.array(sessionTurn).max(limits.turnsPageMax),
+      backwardsCursor: v3Cursor.optional(),
+      /** The ordinal the index was projected to. Start `subscribe` and `changes` here. */
+      watermark: v3Ordinal,
+      pending: sessionPending,
+    }),
+  },
+  "session-v2/turns/list": {
+    params: z.strictObject({
+      ...address,
+      cursor: v3Cursor.optional(),
+      sortDirection: z.enum(["asc", "desc"]).optional(),
+      ...turnsPage,
+    }),
+    result: z.strictObject({
+      data: z.array(sessionTurn).max(limits.turnsPageMax),
+      nextCursor: v3Cursor.optional(),
+      backwardsCursor: v3Cursor.optional(),
+    }),
+  },
+  "session-v2/items/list": {
+    params: z.strictObject({
+      ...address,
+      turnId: v3Id.optional(),
+      /** Absent lists top-level items only. */
+      parentItemId: v3Id.optional(),
+      cursor: v3Cursor.optional(),
+      limit: z.number().int().min(1).max(limits.itemsPageMax).optional(),
+      /** Leave command output, results and diffs out; titles and status only. */
+      deferOutput: z.boolean().optional(),
+    }),
+    result: z.strictObject({
+      data: z.array(sessionItem).max(limits.itemsPageMax),
+      nextCursor: v3Cursor.optional(),
+      backwardsCursor: v3Cursor.optional(),
+    }),
+  },
+  "session-v2/items/read": {
+    params: z
+      .strictObject({
+        ...address,
+        turnId: v3Id,
+        itemIds: z.array(v3Id).min(1).max(limits.itemsReadMax),
+        /** One slice of one large field, read back from the journal. */
+        range: z
+          .strictObject({
+            field: rangeField,
+            /** For `diff`: which file. */
+            path: z.string().min(1).max(4096).optional(),
+            offset: count.describe("UTF-8 byte offset"),
+            length: z.number().int().min(1).max(limits.readRangeBytes),
+          })
+          .optional(),
+      })
+      .refine(({ range, itemIds }) => !range || itemIds.length === 1)
+      .refine(({ range }) => !range || (range.field === "diff") === (range.path !== undefined)),
+    result: z.strictObject({
+      data: z.array(sessionItem).max(limits.itemsReadMax),
+      missing: z.array(v3Id).max(limits.itemsReadMax),
+      range: z
+        .discriminatedUnion("status", [
+          z
+            .strictObject({
+              status: z.literal("ok"),
+              field: rangeField,
+              offset: count,
+              text: byteString(limits.readRangeBytes),
+              totalLength: count,
+              end: z.boolean(),
+            })
+            .refine(({ offset, text, totalLength, end }) => {
+              const through = offset + utf8Length(text);
+              return end ? through === totalLength : through < totalLength;
+            }),
+          /** The journal segment was retired; only the indexed 64 KiB remains. */
+          z.strictObject({ status: z.enum(["archived", "withheld", "missing"]) }),
+        ])
+        .optional(),
+    }),
+  },
+  "session-v2/sessions/changes": {
+    params: z.strictObject({
+      ...address,
+      since: changePosition,
+      limit: z.number().int().min(1).max(limits.changesBudgetEntries).optional(),
+    }),
+    result: z.discriminatedUnion("reset", [
+      z.strictObject({
+        reset: z.literal(false),
+        turns: z.array(sessionTurn).max(limits.changesBudgetEntries),
+        items: z.array(sessionItem).max(limits.changesBudgetEntries),
+        removed: z.array(removedItem).max(limits.changesBudgetEntries),
+        /** The next page's cursor; the current watermark once `more` is false. */
+        next: changePosition,
+        more: z.boolean(),
+      }),
+      /** Too much changed to replay: drop local state and `open` the newest page. */
+      z.strictObject({ reset: z.literal(true), watermark: v3Ordinal }),
+    ]),
+  },
+  "session-v2/sessions/updateSettings": {
+    params: z
+      .strictObject({
+        ...address,
+        operationId,
+        permission: sessionSettings.shape.permission,
+        model: sessionSettings.shape.model,
+        effort: sessionSettings.shape.effort,
+      })
+      .refine((value) => value.permission ?? value.model ?? value.effort),
+    result: z.strictObject({
+      settings: sessionSettings,
+      effective: sessionSettings,
+      directoryVersion: revision,
+    }),
+  },
+  "session-v2/sessions/updateMeta": {
+    params: z
+      .strictObject({
+        ...address,
+        operationId,
+        /** `null` clears a custom title and falls back to the generated one. */
+        customTitle: z.string().min(1).max(512).nullable().optional(),
+        pinned: z.boolean().optional(),
+        archived: z.boolean().optional(),
+      })
+      .refine(
+        (value) =>
+          value.customTitle !== undefined ||
+          value.pinned !== undefined ||
+          value.archived !== undefined,
+      ),
+    result: z.strictObject({ session: directoryEntry, directoryVersion: revision }),
+  },
+  "session-v2/sessions/subscribe": {
+    params: z.strictObject({
+      ...address,
+      since: v3Ordinal,
+      /** `summary` leaves out tool, output and reasoning deltas. */
+      view: z.enum(["summary", "full"]).optional(),
+      /** Under `summary`: turns the user expanded, delivered in full. */
+      fullTurnIds: z.array(v3Id).max(limits.turnsPageMax).optional(),
+    }),
+    result: z.strictObject({
+      subscriptionId: v3Id,
+      /** Changes with the Host process. A different epoch means resubscribe. */
+      epoch: z.string().min(1).max(256),
+      watermark: v3Ordinal,
+      /** A connection over its limit loses its oldest subscription. */
+      evicted: sessionId.optional(),
+    }),
+  },
+  "session-v2/sessions/unsubscribe": {
+    params: z.strictObject({ hostId, subscriptionId: v3Id }),
+    result: z.strictObject({}),
+  },
+  "session-v2/sessions/subscribeDirectory": {
+    params: z.strictObject({ hostId, projectId: projectId.optional() }),
+    result: z.strictObject({
+      subscriptionId: v3Id,
+      epoch: z.string().min(1).max(256),
+      directoryVersion: revision,
+    }),
+  },
+  "session-v2/sessions/unsubscribeDirectory": {
+    params: z.strictObject({ hostId, subscriptionId: v3Id }),
+    result: z.strictObject({}),
+  },
+  /** Open the external CLI transcript behind a DriveAgent item, read-only. */
+  "session-v2/sessions/openLinked": {
+    params: z.strictObject({ ...address, turnId: v3Id, itemId: v3Id }),
+    result: z.discriminatedUnion("status", [
+      z.strictObject({ status: z.literal("ready"), sessionId, projectId }),
+      /** The external session id is not known yet. */
+      z.strictObject({ status: z.literal("starting") }),
+      z.strictObject({
+        status: z.literal("unavailable"),
+        reason: z.enum(["not-linked", "denied", "transcript-missing", "discarded"]),
+      }),
+    ]),
+  },
+} as const;
+export type SessionV3OnlyMethod = keyof typeof sessionV3Methods;
+export const sessionV3ReadMethods = Object.keys(sessionV3Methods) as SessionV3OnlyMethod[];
+
+/** Attachment bytes are addressed by item; the Host checks the item carries the attachment. */
+export const sessionAttachmentParamsV3 = z.strictObject({
+  ...address,
+  turnId: v3Id,
+  itemId: v3Id,
+  attachmentId: z.string().regex(/^att_[0-9a-f]{16}_[0-9a-f-]{36}$/),
+});
+export type SessionAttachmentParamsV3 = z.infer<typeof sessionAttachmentParamsV3>;
+
+/** Every notification of one subscription carries the next `n`, starting at 1. */
+const notice = { subscriptionId: v3Id, n: z.number().int().positive() };
+const textDelta = z.strictObject({
+  ...notice,
+  ...itemRef.shape,
+  /** Where `delta` starts in the item's text. Equal to the local length means append. */
+  offset: count.describe("UTF-16 code unit offset"),
+  delta: byteString(limits.largeField),
+});
+
+export const sessionStatus = z.strictObject({
+  sessionId,
+  runState: directoryEntry.shape.runState,
+  thread: z.enum(["waiting_approval", "waiting_input", "active", "system_error"]).optional(),
+  backgroundTasks: z
+    .array(z.strictObject({ id: v3Id, kind: z.enum(["shell", "subagent", "other"]) }))
+    .max(limits.pendingRequests)
+    .optional(),
+  backgroundTerminals: z
+    .array(z.strictObject({ processId: v3Id, pid: z.number().int().positive().optional() }))
+    .max(limits.pendingRequests)
+    .optional(),
+  /** Live progress of background work, matched to items by `workId`. Never in history. */
+  backgroundWork: z
+    .array(
+      z.strictObject({
+        workId: v3Id,
+        phase: z.string().max(128).optional(),
+        lastActivity: z.string().max(2048).optional(),
+        waitingApproval: z.boolean().optional(),
+        permissionDenials: count.optional(),
+        sandboxBlocked: count.optional(),
+      }),
+    )
+    .max(limits.pendingRequests)
+    .optional(),
+  context: z.strictObject({ promptTokens: count, cacheReadTokens: count.optional() }).optional(),
+  pending: sessionPending,
+  link: linkState.optional(),
+});
+
+export const sessionV3Notifications = {
+  "session-v2/turn/started": z.strictObject({ ...notice, turn: sessionTurn }),
+  "session-v2/turn/completed": z.strictObject({ ...notice, turn: sessionTurn }),
+  "session-v2/item/started": z.strictObject({ ...notice, item: sessionItem }),
+  "session-v2/item/completed": z.strictObject({ ...notice, item: sessionItem }),
+  "session-v2/item/updated": z.strictObject({ ...notice, item: sessionItem }),
+  "session-v2/item/removed": z.strictObject({
+    ...notice,
+    turnId: v3Id,
+    itemIds: z.array(v3Id).min(1).max(limits.itemsPageMax),
+    removedOrdinal: v3Ordinal,
+  }),
+  "session-v2/item/agentMessage/delta": textDelta,
+  "session-v2/item/reasoning/delta": textDelta,
+  "session-v2/item/toolCall/argsDelta": z.strictObject({
+    ...notice,
+    ...itemRef.shape,
+    /** The producer sends cumulative objects. Replace from zero, never concatenate JSON. */
+    offset: z.literal(0),
+    args: toolArguments,
+  }),
+  "session-v2/item/commandExecution/outputDelta": z.strictObject({
+    ...notice,
+    ...itemRef.shape,
+    offset: count,
+    delta: byteString(limits.largeField),
+    /** Past the live budget only the running total is sent. */
+    suppressedBytes: count.optional(),
+  }),
+  "session-v2/item/fileChange/patchUpdated": z.strictObject({
+    ...notice,
+    ...itemRef.shape,
+    path: z.string().min(1).max(4096),
+    diff: largeText,
+  }),
+  "session-v2/session/status": z.strictObject({ ...notice, status: sessionStatus }),
+  /** Everything after the subscription's watermark has been sent; what follows is live. */
+  "session-v2/synchronized": z.strictObject({ ...notice, watermark: v3Ordinal }),
+  "session-v2/session/unsubscribed": z.strictObject({
+    ...notice,
+    sessionId,
+    reason: z.enum(["limit", "revoked", "removed"]),
+  }),
+  "session-v2/session/upserted": z.strictObject({
+    ...notice,
+    session: directoryEntry,
+    directoryVersion: revision,
+  }),
+  "session-v2/session/removed": z.strictObject({
+    ...notice,
+    hostId,
+    sessionId,
+    directoryVersion: revision,
+  }),
+} as const;
+export type SessionV3NotificationName = keyof typeof sessionV3Notifications;
+export type SessionV3Notification<N extends SessionV3NotificationName> = z.infer<
+  (typeof sessionV3Notifications)[N]
+>;
+
+export const sessionV3CapabilityFields = {
+  /** This connection can receive server-initiated messages. Otherwise poll `changes`. */
+  push: z.boolean(),
+  maxTurnsPage: z.number().int().min(1).max(limits.turnsPageMax),
+  maxItemsPage: z.number().int().min(1).max(limits.itemsPageMax),
+};

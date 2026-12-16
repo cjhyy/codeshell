@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { nativeNodeWorkerFixture } from "../../test-utils/native-node-worker.js";
 import { CONTRACTS, SessionManager } from "@cjhyy/code-shell-core";
+import { sessionV2, sessionV3, sessionV3ReadMethods } from "@cjhyy/code-shell-core/session-v2";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import {
   existsSync,
@@ -282,6 +283,89 @@ test.each(["before output", "after completion", "cold after user row"])(
     }
   },
 );
+
+test("Hub session versions are isolated across tabs sharing a login and across reconnects", async () => {
+  const { server } = await fixture();
+  const { cookie } = await login(server, true);
+  const old = await connect(server, cookie);
+  const next = await connect(server, cookie);
+  let sequence = 0;
+  const ask = (tab: typeof old, method: string, params: object) => {
+    const id = String(++sequence);
+    tab.send(id, method, params);
+    return tab.wait((message) => message.id === id);
+  };
+  const [a, b] = await Promise.all([
+    ask(old, "initialize", { sessionVersions: [2] }),
+    ask(next, "initialize", { sessionVersions: [3, 2], inputReceipts: true, ordinaryInput: true }),
+  ]);
+  const { hostId } = sessionV2.initialize.result.parse(a.result);
+  const projects = "session-v2/projects/list";
+  const list = "session-v2/sessions/list";
+  expect(sessionV3.initialize.result.parse(b.result)).toEqual({
+    sessionVersion: 3,
+    hostId,
+    capabilities: {
+      methods: [projects],
+      maxTurnsPage: 100,
+      maxItemsPage: 200,
+      push: false,
+      inputReceipts: true,
+      ordinaryInput: true,
+    },
+  });
+  const { projectId } = (await ask(next, projects, { hostId })).result.projects[0];
+  const project = { hostId, projectId };
+  const scope = { ...project, sessionId: "unregistered" };
+  expect((await ask(next, "initialize", { sessionVersions: [1, 4] })).error.code).toBe(-32020);
+  expect((await ask(next, "initialize", { sessionVersions: [2], unknown: true })).error.code).toBe(
+    -32602,
+  );
+  const methods = [
+    "session-v2/resolve",
+    "session-v2/sessions/readOutput",
+    "session-v2/sessions/readItem",
+    "serve/sessionOutputPage",
+    ...sessionV3ReadMethods,
+  ];
+  const [legacy, ...unavailable] = await Promise.all([
+    ask(old, list, project),
+    ...methods.map((method) => ask(next, method, method === list ? project : scope)),
+    ask(old, "session-v2/sessions/open", scope),
+    ask(next, "session-v2/unknown", {}),
+    ask(next, "constructor", {}),
+  ]);
+  expect(legacy.result.sessions).toEqual([]);
+  for (const reply of unavailable) expect(reply.error?.code).toBe(-32601);
+  for (const type of ["session_detail", "output_journal", "output_coverage", "sessions"]) {
+    expect((await ask(next, "agent/query", { type, sessionId: scope.sessionId })).error?.code).toBe(
+      -32601,
+    );
+  }
+  expect(
+    (await ask(next, "serve/sessionRunStatus", { sessionIds: [scope.sessionId] })).result,
+  ).toBeDefined();
+  const key = { ...scope, operationId: "op", inputId: "input" };
+  const submit = "session-v2/sessions/submitInput";
+  const input = { ...key, channel: "native", input: { task: "t", uploadIds: ["x".repeat(32)] } };
+  const rejected = sessionV3[submit].result.parse((await ask(next, submit, input)).result);
+  expect(rejected.receipt.status).toBe("rejected");
+  expect((await ask(next, "session-v2/sessions/getInputReceipt", key)).result).toEqual(
+    rejected.receipt,
+  );
+  expect((await ask(old, submit, input)).result).toEqual(rejected);
+  next.ws.terminate();
+  const replacement = await connect(server, cookie);
+  expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
+  expect((await ask(replacement, "initialize", { sessionVersions: [] })).error.code).toBe(-32602);
+  expect((await ask(replacement, list, project)).error.code).toBe(-32600);
+  expect(
+    (await ask(replacement, "initialize", { sessionVersions: [3] })).result.sessionVersion,
+  ).toBe(3);
+  expect((await ask(replacement, list, project)).error.code).toBe(-32601);
+  await ask(replacement, "initialize", { sessionVersions: [2] });
+  expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
+});
 
 test("Hub ordinary input receipts survive missing output, competing tabs and restart", async () => {
   expect(realpathSync(process.execPath)).toBe(realpathSync(Bun.which("bun")!));

@@ -26,6 +26,13 @@ import {
 } from "./output-journal.js";
 import { buildWrappedOnStream } from "../engine/run-stream.js";
 import type { StreamEvent } from "../types.js";
+import {
+  applyFoldOps,
+  createFoldSnapshot,
+  createFoldState,
+  foldEvent,
+  listTurns,
+} from "./item-fold/index.js";
 import { OutputDeltaJournal } from "./output-delta-journal.js";
 
 const directories: string[] = [];
@@ -1018,6 +1025,78 @@ describe("OutputDeltaJournal", () => {
     });
     return { journal, committed, live };
   }
+
+  for (const type of ["text_delta", "thinking_delta", "tool_use_args_delta"] as const) {
+    test(`${type} keeps the CLI channel and item boundaries on commit and flush`, () => {
+      const { journal, committed, live } = deltaHarness();
+      const push = (channel: "roomAgent" | "fileTracker", itemId: string, text: string) => {
+        const meta = { runId: "r", itemSource: { channel, itemId } };
+        journal.push(
+          type === "tool_use_args_delta"
+            ? { type, toolCallId: "t", args: { text }, ...meta }
+            : { type, text, ...meta },
+        );
+      };
+      push("roomAgent", "one", "one");
+      push("roomAgent", "two", "two");
+      push("fileTracker", "two", "a");
+      push("fileTracker", "two", "ab");
+      expect(live.map((e) => e.outputCursor)).toEqual([undefined, undefined, undefined, undefined]);
+      expect(committed).toHaveLength(0);
+      journal.flush();
+      expect(
+        committed
+          .flat()
+          .map((e) => [
+            e.itemSource?.channel,
+            e.itemSource?.itemId,
+            "args" in e ? e.args.text : "text" in e ? e.text : undefined,
+          ]),
+      ).toEqual([
+        ["roomAgent", "one", "one"],
+        ["roomAgent", "two", "two"],
+        ["fileTracker", "two", type === "tool_use_args_delta" ? "ab" : "aab"],
+      ]);
+      expect(live.at(-1)).toEqual({ type: "output_checkpoint", outputCursor: "c3" });
+      push("roomAgent", "one", "one");
+      push("roomAgent", "two", "two");
+      expect(journal.commitWith({ type: "turn_complete", reason: "completed" })).toBe("c6");
+      expect(committed[1]!.map((e) => e.itemSource?.itemId)).toEqual(["one", "two", undefined]);
+    });
+  }
+
+  test("folding committed CLI blocks agrees with live fragments across JSON checkpoints", () => {
+    const { journal, committed, live } = deltaHarness();
+    const source = { channel: "roomAgent", itemId: "m" } as const;
+    const chunks = ["中".repeat(21844), "😀", "甲", "乙"];
+    for (const [blockIndex, parts] of [chunks, ["x", "y"]].entries()) {
+      for (const text of parts)
+        journal.push({
+          type: "text_delta",
+          text,
+          runId: "r",
+          itemSource: { ...source, blockIndex },
+        });
+    }
+    journal.flush();
+    const project = (events: StreamEvent[]) => {
+      const snapshot = createFoldSnapshot();
+      let state = createFoldState("s");
+      for (const event of events) {
+        // One authoritative journal position per merged run, independent of chunk count.
+        const ordinal = (event.itemSource?.blockIndex ?? 0) + 1;
+        applyFoldOps(snapshot, foldEvent(state, { event, ordinal }));
+        state = JSON.parse(JSON.stringify(state));
+      }
+      return listTurns(snapshot);
+    };
+    const durable = project(committed.flat());
+    expect(durable[0]!.items).toMatchObject([
+      { itemId: "m:block:0", text: { truncated: true, totalLength: 65542 } },
+      { itemId: "m:block:1", text: { text: "xy" } },
+    ]);
+    expect(project(live)).toEqual(durable);
+  });
 
   test("contiguous deltas of one slot merge; a slot change starts a new record", () => {
     const { journal, committed, live } = deltaHarness();

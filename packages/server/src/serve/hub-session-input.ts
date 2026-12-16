@@ -6,16 +6,20 @@ import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import {
   encodeSessionInputIntent,
+  isSessionMethod,
+  negotiateSessionVersion,
   sessionAccessRevoked,
   sessionDirectoryChanged,
+  sessionHostInitialize,
+  sessionHostMethodAvailable,
   sessionInputConflict,
-  sessionReadMethods,
   sessionUpgradeRequired,
   sessionV2,
   sessionVersion,
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
+  type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 
@@ -30,8 +34,12 @@ const outputPageMethod = "serve/sessionOutputPage";
 const inputFields = new Set(["task", "displayText", "modelTraceSource", "uploadIds"]);
 
 export function isHubSessionMethod(method: unknown): method is string {
-  return typeof method === "string" &&
-    (method === "initialize" || method.startsWith("session-v2/") || method === outputPageMethod);
+  return method === outputPageMethod || isSessionMethod(method);
+}
+
+export interface HubSessionConnection {
+  /** Legacy tabs can send v2 requests without a hello. A failed first hello grants nothing. */
+  version?: SupportedSessionVersion | null;
 }
 
 function nativeInput(input: SessionInput["input"]) {
@@ -138,21 +146,34 @@ export function createHubSessionInput(
       if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
     },
     close: () => directory.close(),
-    handle(method: string | undefined, params: unknown, username: string) {
+    handle(
+      method: string | undefined,
+      params: unknown,
+      username: string,
+      connection: HubSessionConnection = {},
+    ) {
       if (!isHubSessionMethod(method)) return;
       if (!current()) return denied();
       if (method === "initialize") {
+        connection.version ??= null;
         const parsed = sessionV2.initialize.params.safeParse(params);
         if (!parsed.success) return invalid();
-        if (!parsed.data.sessionVersions.includes(sessionVersion))
+        const version = negotiateSessionVersion(parsed.data.sessionVersions);
+        if (!version)
           return error(sessionUpgradeRequired, "Hub and Web require a compatible session protocol");
-        return { result: { sessionVersion, hostId, capabilities: {
-          methods: [...sessionReadMethods],
-          maxPageFrames: 64,
-          ...(parsed.data.inputReceipts && { inputReceipts: true }),
-          ...(parsed.data.ordinaryInput && parsed.data.inputReceipts && { ordinaryInput: true }),
-        } } };
+        const { inputReceipts, ordinaryInput } = parsed.data;
+        const result = sessionHostInitialize(version, hostId, {
+          inputReceipts,
+          ordinaryInput: inputReceipts && ordinaryInput,
+        });
+        connection.version = version;
+        return { result };
       }
+      if (connection.version === null)
+        return error(-32600, "Initialize the session protocol first");
+      const version = connection.version ?? sessionVersion;
+      if (!sessionHostMethodAvailable(method === outputPageMethod ? outputMethod : method, version))
+        return error(-32601, "Session method is not available in Hub");
       if (method === projectsMethod) {
         const parsed = sessionV2[projectsMethod].params.safeParse(params);
         if (!parsed.success) return invalid();

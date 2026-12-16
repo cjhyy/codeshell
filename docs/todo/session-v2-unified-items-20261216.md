@@ -1,0 +1,766 @@
+# 会话读取统一：v2 重写成「按轮、按条目」的唯一读口
+
+2026-12-16。方案评审基于 `424cae39e`，实施从 `origin/main` 的 `7d551cea5`（PR #835）开始。对照 Codex 源码 `8703d32bd0`（2026-11-09）及 `codex-cli 0.177.3` 生成的协议类型。S1–S6 已于 12-16 定下。实施进度见 §9，两轮评审和实施修订见 §14。
+
+本文取代 `session-settings-authority-and-mobile-open-20261215.md` 的 §3.3 第 5 条、§3.7、§3.8、§3.9，并把那份方案的其余步骤并进来一起做（见 §9）。1.0 路线图里的 CR-1、CR-2、CR-3、DK-10、MB-11、MB-12 因此提前，合并成这一件事。
+
+## 0. 一句话
+
+会话日志仍是唯一事实来源。Host 在日志旁边维护一份可重建的 SQLite 索引，把流事件折叠成「轮 → 条目」。桌面、网页、手机都只读这一份，实时更新也按条目寻址。三套各自拼气泡的代码删掉。
+
+## 1. 起因
+
+12-16 手机会话暴露的三个现象，根因是同一个：
+
+| 现象 | 直接原因 | 共同根因 |
+|---|---|---|
+| 手机发的图片，电脑端不显示 | 图片记在 `historyAttachments`；手机的显示代码读它，电脑渲染层只读 `attachments` | 同一条事件，各端各自拼气泡 |
+| 手机上标题显示成 `mobile-xxx` | 外部运行时跑完不生成标题；手机列表没标题就显示会话 ID，电脑侧栏另存了一份本地标题 | 标题有两处来源 |
+| 手机「外部」列表切到 Claude / Codex 为空 | **已定位，与读口无关。** `0f076e42e`（12-14）把可见性开关从 `pet.showExternalCodexSessions` / `showExternalClaudeSessions` 改名为 `pet.externalSessions.visible.{codex,claude-code}`，没有迁移，旧字段被明确忽略（`external-session-visibility.test.ts` 有断言）。本机 `~/.code-shell/settings.json` 只有旧字段且都是 true，于是两个来源都被判为关闭，`externalSessionPage` 返回空 | 设置改名没迁移。用户 12-16 定：不补迁移，手动在电脑上重开开关 |
+
+「统一 host」只统一了写（`submitInput` 和回执）。读现在有三套：
+
+| 端 | 数据从哪来 | 谁拼成气泡 | 打开一个会话的代价 |
+|---|---|---|---|
+| 桌面 | Host 推原始流事件 `agent/streamEvent`；历史走 IPC `sessions:outputJournal` | 渲染层 `messages-reducer/`（8 个文件 2283 行，测试 11 个文件约 9100 行） | 从头重放整份日志，每页 2048 帧 |
+| 手机（v2 会话） | `session-v2/sessions/readOutput`，每 1.5 秒轮询一次 | Host 的 `projectJournal`：一帧一条，`kind` 就是事件类型名 | 每次读都回放日志；文件一追加就可能整份重算校验链 |
+| 网页 Hub | `serve/sessionOutputPage`（投影 + 原始帧） | `packages/web` 的 `reduceStream` | 同上 |
+| CLI 房间（桌面和手机） | 房间自己的 `messages.jsonl`，`room.history` | 桌面用的也是 `packages/web` 的 `reduceStream` | 首次打开把整个房间历史下载一遍 |
+
+现在的 v2 只覆盖了「手机翻历史」，而且条目不是真正的条目：
+
+- 一帧一条。一次工具调用会拆成 `tool_use_start`、若干 `tool_use_args_delta`、`tool_result` 好几条，客户端自己再拼。
+- `readItem` 只返回文本，上限 65536 字；工具的参数和结果根本取不到。
+- 没有推送。手机靠轮询，流式文字是日志里每秒合并一次的增量。
+- 只登记原生引擎新建的会话。桌面上建的外部运行时会话、自动化任务、CLI 房间都不在里面。
+
+所以电脑端迁不过去，两套只能并存，每加一个字段就可能只改一边。
+
+## 2. Codex 是怎么做的（核实过的事实）
+
+| 方面 | Codex 的做法 | 出处 |
+|---|---|---|
+| 事实来源 | rollout JSONL。SQLite 是「可重建的视图，可以落后，不会超前」 | `thread-store/src/local/live_writer.rs:440` |
+| 什么时候写索引 | 每次追加写完文件后，在同一把写锁里顺手投影；失败只告警 | `live_writer.rs:414-452` |
+| 投影怎么续 | 记住上次的字节偏移，只读新增的完整行，每批一个事务并同时推进偏移 | `thread_history_materialization.rs:71-119` |
+| 表 | `thread_turns`（状态、起止时间、第一条用户消息 id、最终回复 id）、`thread_items`（类型、JSON、序号、更新序号）、`thread_history_projection_state` | `state/thread_history_migrations/0001…0008` |
+| 落盘什么 | 轮的开始和结束、完成的条目。`item/started` 和所有增量只走实时 | `rollout/src/policy.rs:133-159` |
+| 读 | `thread/turns/list`：默认倒序、每页 25（上限 100）、`itemsView` 默认 `summary` | `app-server-protocol/.../v2/thread.rs:1817` |
+| `summary` 是什么 | 每轮最多两条：第一条用户消息和最终回复 | `thread_history.rs:373-417` |
+| 取明细 | `thread/items/list` 按轮分页；`thread/items/read` 按 id 取；`deferOutput` 先不带命令输出 | `v2/thread.rs:1851-1962` |
+| 一个来回打开 | `thread/resume` 附带 `initialTurnsPage` | `v2/thread.rs:419-487` |
+| 实时 | `turn/started`、`turn/completed`、`item/started`、`item/completed`，加按 `{threadId, turnId, itemId}` 寻址的各类增量 | 0.177.3 生成类型 |
+| 断线后对账 | 通知没有序号。客户端按 `(turnId, itemId)` 覆盖，再用「包含锚点的反向游标」重读一次 | 同上 |
+| 子代理 | 每个子代理是独立线程；父线程里只有一条活动条目 | `thread_history_materialization.rs:278` |
+| 会话设置 | 跟线程记录一起存，所有客户端同一套接口 | `persisted_resume_settings.rs:19` |
+| 旧会话 | 不在读取时迁移，旧格式退回整份重放；后台迁移默认关 | `read.rs:228`、`thread_processor.rs:3407` |
+
+两点更正之前的理解：
+
+- **「压缩」不是压缩返回。** 它指把超过 7 天的冷会话文件压成 `.jsonl.zst`，默认关闭。让返回变小的是 `summary` 视图、落盘时把命令输出截到 64 KiB、以及 `deferOutput`。
+- **分页模式在 0.177.3 已基本转正。** 新会话默认就是分页模式；只有 `initialTurnsPage`、`thread/items/read`、`deferOutput` 还标着实验。
+
+我们比 Codex 多一样可以直接用的东西：Host 已经给每个事件打了 `{seq, epoch}`，积压过多会发 `host/streamResync` 让客户端回读。所以断线对账可以做得比 Codex 更确定（§5.3）。
+
+## 3. 目标与范围
+
+**做到：**
+
+1. 桌面渲染层、网页 Hub、手机 App 读同一组方法，拿到同一份「轮 → 条目」。
+2. 条目带类型和完整内容：命令和输出、文件改动和 diff、子代理、提问、Goal 等，各端只负责画。
+3. 打开会话一个来回，只取最近一页；往上滑再取。代价与会话总长度无关。
+4. 实时更新按条目寻址。手机在连接支持推送时收推送；经中继且中继还没改成消息级时，仍轮询 `sessions/changes`（§13.5）。
+4a. 手机默认按轮折叠：每轮只显示你的话、一行执行摘要、最终回复和本轮改动汇总，工具明细点开才加载（§13.11）。
+5. 所有会话来源都在同一个目录里：原生、外部运行时、无项目、自动化、CLI 房间。
+6. 标题、置顶、归档、权限、模型以 Host 为准，各端一致（并入 12-15 方案）。
+7. 删掉：渲染层 reducer、`reduceStream`、`projectJournal` 的一帧一条、`serve/sessionOutputPage`、旧手机历史接口、`room.history`。
+
+**不做：**
+
+- 不动写入侧：`submitInput`、回执、输出日志格式、哈希链都保持。
+- 不改日志的事实来源地位，SQLite 索引删掉可以重建。
+- Mimi（pet）会话本期不进目录。
+- 已读状态、「需要你」聚合（CR-5 的后半）不在本期；本期只保证目录里有它们需要的字段位置。
+- 不做兼容层。按 12-10「直接改协议」，桌面和手机同一版切换。
+
+## 4. 存储
+
+### 4.1 索引文件
+
+`<home>/session-v2/history-1.sqlite`，和现有的 `directory.sqlite` 分开。文件名带版本号：投影规则变了就换文件名，旧文件直接删，从「归档 + 日志」重建。由现有的存储 worker 独占读写，不引入新的跨进程写者。
+
+```sql
+CREATE TABLE turns (
+  sessionId TEXT NOT NULL, turnId TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,            -- 这一轮第一帧的日志序号
+  endOrdinal INTEGER,                  -- 结束帧的序号；进行中为 NULL
+  updatedOrdinal INTEGER NOT NULL,     -- 这一轮自身字段最后一次变化的序号
+  status TEXT NOT NULL,                -- inProgress / completed / interrupted / failed
+  reason TEXT, completionKind TEXT, error TEXT,
+  startedAt INTEGER, completedAt INTEGER, durationMs INTEGER,
+  trigger TEXT, wakeWorkIds TEXT,      -- 后台唤醒时的工作 id 数组（JSON）
+  firstUserItemId TEXT, finalAgentItemId TEXT,
+  usage TEXT,
+  stats TEXT,                          -- 本轮汇总：操作数、子代理数、按类型计数、改动文件数和增删行（§13.11）
+  PRIMARY KEY (sessionId, turnId)
+);
+CREATE TABLE items (
+  sessionId TEXT NOT NULL, turnId TEXT NOT NULL, itemId TEXT NOT NULL,
+  parentItemId TEXT,
+  ordinal INTEGER NOT NULL,            -- 首次出现的日志序号
+  ordinalInFrame INTEGER NOT NULL,     -- 同一帧内的首次出现顺序，从 0 开始
+  updatedOrdinal INTEGER NOT NULL,     -- 最后一次变化的序号
+  type TEXT NOT NULL, status TEXT NOT NULL,
+  json TEXT NOT NULL,                  -- 类型化内容；大字段截到 64 KiB 并标记
+  detailFrom TEXT, detailThrough TEXT, -- 完整内容在日志里的游标范围；已归档的为 NULL
+  startedAt INTEGER, completedAt INTEGER,
+  PRIMARY KEY (sessionId, turnId, itemId)
+);
+CREATE TABLE removed_items (           -- 被撤销的条目，供增量对账用
+  sessionId TEXT NOT NULL, turnId TEXT NOT NULL, itemId TEXT NOT NULL,
+  removedOrdinal INTEGER NOT NULL,
+  PRIMARY KEY (sessionId, turnId, itemId)
+);
+CREATE TABLE projection_state (
+  sessionId TEXT PRIMARY KEY,
+  incarnation TEXT NOT NULL,
+  archivedThrough INTEGER NOT NULL,    -- 归档文件已经读到哪
+  nextSequence INTEGER NOT NULL, nextOffset INTEGER NOT NULL,
+  hash TEXT NOT NULL,
+  foldState TEXT NOT NULL              -- 折叠器的续接状态（各轮的段计数、未闭合条目的映射）
+);
+CREATE INDEX turns_page    ON turns(sessionId, ordinal, turnId);
+CREATE INDEX turns_changes ON turns(sessionId, updatedOrdinal, turnId);
+CREATE INDEX items_page    ON items(sessionId, turnId, parentItemId, ordinal, ordinalInFrame, itemId);
+CREATE INDEX items_session_page ON items(sessionId, parentItemId, ordinal, ordinalInFrame, itemId);
+CREATE INDEX items_changes ON items(sessionId, updatedOrdinal, turnId, itemId);
+CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId, itemId);
+```
+
+第 2 步用 `EXPLAIN QUERY PLAN` 检查最近 25 轮、轮和条目及撤销记录的增量查询、子代理内部分页、跨轮条目分页。要求按索引定位和排序，不能出现临时排序。`items/list` 指定 `turnId` 时用 `items_page`，省略时用 `items_session_page`。`sessions/changes` 同时读取顶层和子条目，按 `sessionId` 和更新序号定位，索引中这两列必须相邻。
+
+### 4.2 投影怎么跑
+
+- **只投影到已发布的位置。** 日志的权威末尾是 `state.json` 里钉住的 published head，不是文件末尾。投影沿用现有读取的全部校验：分段清单、哈希链、完整事件边界（一个事件被拆成多个分片时，分片齐了才算）。
+- **续投**：从 `projection_state` 记的位置开始，只读新增的完整记录，每批一个事务并同时推进位置和 `foldState`。校验只在投影时做一次，读索引时不再读日志。
+- **触发**：Host 收到带 `outputCursor` 的事件时通知存储 worker 续投；任何读请求进来也先续投到当前已发布位置再查库。
+- **不依赖写者是谁**：投影只按位置读文件，不用给引擎 worker、Host 发布者、外部运行时记录器各加钩子。
+- **进行中的条目也入库**：日志里每秒合并落一次增量，投影把它折成 `status: inProgress` 的条目。断线重连能拿到已经写出的那部分。
+- **身份变了就重建**：`incarnation` 对不上时删掉这个会话的行，从归档和日志重新投影。
+
+**日志有容量上限，淘汰前先归档（不出「历史缺口」提示）。** 现有日志是分段存的：每段约 16 MiB，最多 16 段，总预算 256 MiB，超了就删最老的段并推进保留起点 `floor`（`output-journal-storage.ts:56-63`），而且轮转时 `incarnation` 不变。如果索引只能从日志重建，长会话删库后最早的几轮就没了。做法：
+
+- 每个会话多一个只追加的归档文件 `sessions/<id>/history-archive.jsonl`，存的是**折叠好的条目操作**（就是 §4.3 的 `fold` 输出，大字段已截到 64 KiB），外加末尾的折叠状态检查点。
+- 写日志的进程在删除一段之前，在同一把写锁里先把这一段过一遍 `fold`、追加进归档、落盘，然后才删。`fold` 是 core 里的纯函数，写者进程本来就能调，不需要跨进程协调。**归档提前做，不等到要删的时候**：一段写满封口时就归档它（此时离它被淘汰还隔着十几段），并把归档到的位置记进段清单；淘汰只允许删已经归档的段。封口时归档失败就在后续每次追加时重试。真到了要淘汰而最老一段仍未归档，就同步再试一次；还失败则这次追加按现有的日志写失败处理，不允许超预算（`output-journal-storage.ts:362` 打开时会拒绝超过保留上限的日志，所以「先超着」这条路不存在）。
+- 重建索引 = 先重放归档，再从日志的 `floor` 接着投影。跨越边界的条目（开始在归档里、结束在日志里）靠按 id 覆盖自然接上。
+- **对用户的表现**：往上翻永远翻得到头，没有缺口，也没有提示条。唯一的区别是：很早以前、原始日志已经淘汰的那部分，超过 64 KiB 的命令输出或工具结果只能看到截断后的内容，显示的是和任何超长输出一样的「已截断」标记，不单独解释为什么。
+- 归档里的条目带格式版本号。以后投影规则变了，归档部分保持归档时的样子，新读取端要能读旧版本的条目。
+- 归档体积：256 MiB 原始日志折叠截断后通常是几十 MiB 量级。归档本身这一版不设上限，体积量出来记进验收记录。
+- 协议里不再向界面暴露 `historicalGap`。游标过期（`expired`）只在客户端内部处理：静默重新 `open`。
+
+### 4.3 折叠规则只写一份
+
+新增一个纯函数模块 `packages/core/src/session/item-fold/`（按 `tests/architecture-budgets.test.ts` 的 `coreNode` 归入已登记的 `session` 层，不单列子目录，不向上层引入运行时依赖）：
+
+```
+fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / removeItems / startTurn / endTurn
+```
+
+写日志前也要保留条目边界。`OutputDeltaJournal` 只允许合并同一来源通道、同一条目 id、同一内容块内的相邻增量，原有的类型、子代理、轮、消息和工具调用隔离条件继续生效。实时未提交的增量不能推进落盘水位。对账用日志的权威序号校正顺序，流式分片数不作为日志序号。
+
+投影器和实时通知（§5.3）都调它，所以「落盘后读到的」和「实时推到的」不会两样。现在渲染层 reducer 里的归属判断（迟到输出、跨轮、Goal 回答并入原轮，`renderer/types.ts:149-435`）搬进这里，只此一处。
+
+**撤销（`tombstone`）。** 流式请求失败后，引擎会撤销已经显示的助手文字和没执行的工具占位，再重试（`turn-loop.ts:2595`）；现在的渲染层会删掉对应的消息、思考和子代理里的工具记录（`turnEndEvents.ts:90`）。所以 `fold` 要记住「每个 `messageId` 产生了哪些条目」，收到 `tombstone` 时发 `removeItems`。投影把它们从 `items` 删掉并记进 `removed_items`；实时发 `item/removed`。否则失败请求的半截回答会和重试成功的回答同时显示。
+
+**核心约束。** 同一份事件序列，经过实时折叠、分批历史投影、断线恢复、删除索引后重建，得到相同的条目、顺序和终态。第 1 步的测试直接验这句话。
+
+**条目 id 必须确定且稳定**，同一条在实时和历史里是同一个 id：
+
+| 条目 | id 取自 |
+|---|---|
+| 用户消息 | `clientMessageId`，没有则用 transcript 事件 id |
+| 工具调用 | `toolCallId` |
+| 子代理 | `agentId` |
+| 助手文字、思考 | `runId` + 这一轮里的段序号（被工具调用等硬边界切开一次加一） |
+| 提问、审批 | 请求 id / `toolCallId` |
+| 压缩边界、Goal、文件改动汇总 | `runId` + 类型 + 序号 |
+
+同一条 `assistant_message` 可能一次产生多个条目。`fold` 按帧内首次创建次序分配 `ordinalInFrame`，与 `ordinal` 一起保存。覆盖、补写和重放已有条目时保留首次位置。展示和条目分页按 `(ordinal, ordinalInFrame, itemId)` 排序。`updatedOrdinal` 仍是日志水位，§5.2 的 `changes` 游标保持原样，拿到变化后按首次位置还原展示顺序。
+
+现在的 `itemId = sha256(游标)` 废弃。
+
+## 5. 接口
+
+全部在 `packages/core/src/protocol/session-v2.ts`，`sessionVersion` 升到 3。旧的 `readOutput`、`readItem` 删除。`initialize` 的能力协商保留。
+
+### 5.1 条目类型
+
+`Item = { itemId, turnId, parentItemId?, ordinal, ordinalInFrame, updatedOrdinal, status, source, startedAt?, completedAt?, ...按类型的字段 }`
+
+| type | 内容 | 现在对应的事件 |
+|---|---|---|
+| `userMessage` | 文本、附件（名字、类型、大小、取图用的 id）、是否插话、`clientMessageId` | `session_user_message`、`steer_injected` |
+| `agentMessage` | 文本、是否最终回复 | `text_delta`、`assistant_message` |
+| `reasoning` | 文本 | `thinking_delta` |
+| `commandExecution` | 命令、目录、输出、退出码、耗时 | Bash 类工具的 `tool_use_*`、`tool_result` |
+| `fileChange` | 每个文件的路径、增删改、diff | Edit/Write 类工具；`turn_diff` |
+| `fileRead` / `search` / `webSearch` | 目标、摘要结果 | 对应工具 |
+| `mcpToolCall` | 服务器、工具、参数、结果、错误 | MCP 工具 |
+| `toolCall` | 工具名、参数、结果、是否出错 | 其余工具的通用兜底；`tool_summary` |
+| `subAgent` | `agentKind`（`native` / `externalCli`）、`agentId` 或 `workId`、状态、最后活动、结果；外部 CLI 另带 `cli`、外部会话 id、工作区信息（§13.12） | `agent_start/backgrounded/end`、`background_work_started/updated`、`background_agent_completed` |
+| `todoList` | 待办项和状态 | `task_update` |
+| `question` | 问题、选项、推荐项、回答、是否超时 | 现在走 `agent/approvalRequest` 旁路，不是流事件 |
+| `approval` | 请求了什么、决定、谁决定的 | 同上 |
+| `goal` | 设定、更新、清除、进度 | `goal_*` |
+| `contextCompaction` | 压缩或转移的边界 | `context_compact`、`context_transfer` |
+| `notice` | 错误和系统提示 | `error` |
+
+`tombstone` 不是条目：它撤销已经显示出来的条目（§4.3）。
+
+- **工具归到哪个类型不靠猜**：原生工具在工具定义上声明自己的展示类型；Codex 适配器直接用 app-server 给的条目类型（它本来就是 `commandExecution`、`fileChange`）；Claude Code 适配器按工具名的固定表映射。没声明的一律是 `toolCall`。
+- **大内容**：索引里每个大字段截到 64 KiB 并带 `truncated`。完整内容按 `detailFrom/detailThrough` 回日志取（§5.2 `items/read`）。
+- **不是条目的东西**：用量（挂在轮上）、标题（会话字段）、运行时状态和后台任务（会话级实时状态，§5.3）、`output_checkpoint`（内部）。
+
+### 5.2 读
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `sessions/list` | `projectId`、游标 | 每行：来源、运行时、标题、创建时间、`lastActivityAt`、运行状态、`settings`、`effective`、`workspace`、置顶、归档 |
+| `sessions/open` | `sessionId`、`initialTurnsPage?: { limit, itemsView }` | 会话记录 + 第一页轮 + `backwardsCursor` + **水位 `watermark`** + 当前仍可操作的提问和审批 `pending` |
+| `turns/list` | `cursor?`、`limit`、`sortDirection`（默认 `desc`）、`itemsView`：`notLoaded` / `summary` / `full`（默认 `summary`） | `data: Turn[]`、`nextCursor`、`backwardsCursor` |
+| `items/list` | `turnId?`、`parentItemId?`、`cursor?`、`limit`、`deferOutput?` | `data: Item[]`、`nextCursor`、`backwardsCursor` |
+| `items/read` | `turnId`、`itemIds`（1–100）、`range?` | 完整条目，或某一段输出 |
+| `sessions/changes` | `since`（水位或上一页的游标）、`limit` | `turns[]`、`items[]`、`removed[]`、`next`（下一页游标；没有更多时给当前水位）、`more: boolean`；变化量超过恢复预算时改回 `reset: true` |
+| `sessions/updateSettings` | 权限、模型、`operationId` | 写入后的 `settings`、`effective`、目录版本 |
+| `sessions/updateMeta` | 自定义标题、置顶、归档 | 同上 |
+
+- `sessions/open` 取代 `resolve`，一个来回就能显示。
+- `summary` 每轮给：第一条用户消息、最终回复，再加还在等人处理的提问和审批。
+- **`sessions/changes` 是唯一的增量接口**，断线恢复和手机轮询都用它。之前设计的 `items/list { updatedAfter }` 取消，因为它漏四种情况：
+  1. `open` 返回后、订阅建立前，一轮刚好结束。
+  2. 断线期间只有轮结束，条目没变。
+  3. 流式失败后撤销的条目。
+  4. 多个条目在同一帧更新（一个 `turn_complete` 会同时结束好几条），分页刚好从中间截断。
+- 所以 `changes` 同时返回变化的轮、变化的条目、被撤销的条目 id；游标是复合的 `(updatedOrdinal, 种类, turnId, itemId)`，同一个序号内也能续页。**不设固定的结束水位**：索引里每个条目只存最新版本，如果第一页把结束位置定在 12，而第二页里的某个条目在翻页期间更新到了 13，它就会从这次查询里消失。所以改成一直按 `updatedOrdinal` 升序往后翻，翻到 `more: false` 为止；翻页期间被更新的条目会带着新序号排到后面，同一轮翻页里就能再读到。
+- **恢复有预算**：`since` 之后的变化超过 500 条或 1 MiB（数字实测后定）时不再逐条补，返回 `reset: true`，客户端丢掉这个会话的本地状态重新 `open` 最近一页；正在看旧历史的保留滚动位置所在的那一页。
+- 水位就是索引当时投影到的序号。`open` 给的 `watermark` 直接作为订阅和 `changes` 的起点。
+
+### 5.3 实时
+
+`sessions/subscribe { sessionId, since: watermark }` 之后收到：
+
+| 通知 | 内容 |
+|---|---|
+| `turn/started`、`turn/completed` | 轮 |
+| `item/started`、`item/completed` | 完整条目 |
+| `item/updated` | 条目的非流式变化（子代理进展、提问被回答、待办变更） |
+| `item/removed` | 被撤销的条目 id |
+| `item/agentMessage/delta`、`item/reasoning/delta` | `{ turnId, itemId, offset, delta }`，`offset` 是这段文字在条目正文里的起始位置 |
+| `item/toolCall/argsDelta`、`item/commandExecution/outputDelta`、`item/fileChange/patchUpdated` | 同上寻址。只有生产侧本来就流式的才有（§13.3） |
+| `session/status` | 运行时线程状态、后台任务和终端、用量仪表、当前可操作的提问和审批。只走实时，不进历史 |
+| `synchronized` | 水位之后的补发已经发完，后面都是实时 |
+| `session/upserted`、`session/removed` | 目录订阅（`sessions/subscribeDirectory`）：直接带这一行的最新内容（标题、置顶、归档、最近活动、运行状态、模型、权限、有没有待处理的提问或审批），客户端不用重新拉列表。取代之前的 `sessions/changed` |
+
+- **订阅从水位接上，没有空档**：`subscribe` 带着 `open` 给的 `watermark`。Host 先把水位之后已经落盘的变化按 `changes` 的形状发一遍，再接实时。`open` 和 `subscribe` 之间结束的那一轮不会漏。
+- **由谁产生**：Host 里已有的事件流过同一个 `fold`，结果按订阅发出去。渲染层不再收到 `agent/streamEvent`。
+- **通知有自己的连续序号**：每个订阅一个从 1 开始、逐条加一的 `n`。原始事件的 `seq` 在 50/250 毫秒合并后必然跳号，不能拿来判断丢没丢。客户端发现 `n` 跳了、`epoch` 变了、或收到 `host/streamResync`，就用自己手里最后一个已落盘的水位调 `sessions/changes`，补齐后重新 `subscribe`。
+- **增量带偏移量**：现有日志是「实时先发、每秒合并落盘」（`output-delta-journal.ts`）。断线恢复时从索引读到的正文可能已经包含手里那几段增量，只靠订阅序号分不出来。客户端按 `offset` 处理：等于本地长度就追加；小于就丢掉重复的部分；大于说明中间缺了，用 `items/read` 重取这一条。命令输出和参数增量同样带 `offset`。
+- **手机**：通知经同一条通道推过去，连接支持推送时停掉 1.5 秒轮询。经中继时文字增量合并到 250 毫秒一发。没有推送能力时轮询 `sessions/changes`（§13.5）。
+- **审批和提问**：请求和结果作为条目进历史。「现在还能不能点」不看条目，看 `open` 的 `pending` 和 `session/status`（§13.4）。
+
+## 6. 哪些会话进目录
+
+| 来源 | 现在 | 改成 |
+|---|---|---|
+| 原生会话（有项目） | 登记 | 不变 |
+| 手机或 Hub 发起的会话 | 草稿 → 登记 | 不变 |
+| 桌面上建的外部运行时会话（Codex / CC） | 不登记 | `externalRuntime.start` 成功时登记。它们写的是同一种日志，可以直接投影 |
+| 无项目会话 | 不登记 | 登记到 `unassignedSessionProject` |
+| 自动化、定时任务的会话 | 未找到登记点 | 登记，`source` 标明来自自动化 |
+| 子代理的子会话 | 不登记 | 内部过程以父会话日志为准，折成 `subAgent` 的子条目（§13.3）。子会话自己有日志的才登记，不出现在列表里，只能从 `subAgent` 条目点进去 |
+| CLI 房间 | 独立的 `messages.jsonl` 和 `room.*` 接口 | 房间现有的驱动（已经和外部运行时共用 app-server 连接）保留；在它把流事件降成房间事件**之前**，把流事件写进会话日志，走同一套投影和读口（§13.6）。`room.history`、`room.itemDetail` 删除 |
+| Mimi 会话 | 不登记 | 本期不动 |
+
+`source` 从固定的 `"native"` 扩成 `{ runtime: native | codex | claude-code, origin: desktop | mobile | hub | automation | cli-room }`。
+
+目录里新增两张表（都在 `directory.sqlite`）：
+
+- `session_settings(sessionId, permission, model, updatedAt)`：照搬 12-15 方案 §3.1。
+- `session_meta(sessionId, customTitle, pinnedAt, archivedAt, updatedAt)`：取代桌面的 `desktop/session-catalog.json` 和渲染层 localStorage 里的会话索引。「侧栏归档」和「磁盘归档」两个标志合成这一个。
+
+**标题**：外部运行时第一轮结束后也用辅助模型生成一次，写 `state.title`。列表取值顺序是「自定义标题 → 生成的标题 → 第一条用户消息 → 会话 ID」。手机显示 `mobile-xxx` 的问题在这里解决。
+
+### 6.1 旧会话：脚本手动迁移（S2，12-16 已定）
+
+新目录从空开始。升级后列表里只有新版建的会话；旧会话不自动出现，也不在打开时自动登记。要哪些，自己跑脚本迁。
+
+脚本 `scripts/migrate-sessions-to-v2.ts`，在桌面退出后运行：
+
+- **选哪些**：`--session <id>`（可多个）、`--project <目录>`、`--since <日期>`、`--all`。默认 `--dry-run`，只列出会迁哪些、每个多大、哪些迁不了及原因；加 `--apply` 才写。
+- **做什么**：对每个选中的会话，校验输出日志的哈希链 → 写 `registered_sessions` → 跑一遍和线上相同的投影器建索引 → 把 `session-catalog.json` 里它的标题、置顶、归档，以及 localStorage 导出里的权限和模型，写进 `session_meta` / `session_settings`。
+- **迁不了的**：没有输出日志的更老会话（只有 transcript）、日志校验不过的、子代理和临时会话。脚本列出来并跳过，不猜、不补造日志。
+- **可重跑**：已登记的会话跳过；`--rebuild` 只重建索引。不改、不删任何旧文件，所以随时可以把新库删掉重来。
+- **不走线上读路径**：脚本直接调 Host 包里的登记和投影函数，不新增任何协议方法，Host 运行时也没有「遇到旧会话怎么办」的分支。
+
+旧读口删掉之后，没迁的旧会话在界面里看不到，文件原样留在 `sessions/` 下。「此旧会话仅供查看」这个状态随旧读口一起消失。
+
+**「新目录从空开始」不等于清空 `directory.sqlite`。** 这个库除了目录还存着 `hostId`、手机草稿、输入回执（`session_inputs`）和确认偏移。升级时原样保留，只加新表。里面已经登记的会话（0.14 之后新建的）本来就是新格式，升级后直接可用，索引在第一次读时建。「旧会话」只指没登记在这个库里的那些。
+
+**展示历史和输入回执分开处理。** 不迁移旧的展示历史，但回执必须连续，否则手机发送成功、还没收到确认时恰好升级，重试会让同一条指令执行两次：
+
+- 会话的回执在 `session_inputs`，不动。
+- 房间的回执现在是从 `messages.jsonl` 里恢复的（设备 id、消息 id、输入摘要，`room-manager.ts:1917`）。升级后第一次启动，把每个房间旧文件里的这三样导进新表 `room_inputs(roomId, deviceId, clientMessageId, intentHash)`，之后房间的去重查这张表。旧 `messages.jsonl` 只读这一次，不再追加，也不删。
+
+## 7. 各端怎么改
+
+**共用的客户端包**（路线图 MB-11）。新包 `packages/session-client`，只依赖协议类型，浏览器和 RN 都能跑：
+
+- 归一化存储：按 id 存轮和条目，页和通知都是按 id 覆盖。
+- **有限的内存缓存**：最近打开的 8 个会话保留快照和对应水位，切回去先显示快照，后台用 `changes` 对账。翻出来的更早历史按内存预算淘汰，只留最近几页。设备解绑、撤权、Host 身份或会话 `incarnation` 变化时清掉对应缓存。这一版不落盘；要删的是旧的磁盘 `transcript-cache/` 和各端自己的拼装缓存。
+- **四种状态分开**：空会话、加载中、加载失败、已登记但还没有内容，各有自己的状态值。加载失败不能显示成「发一条消息开始」。
+- 管打开、分页、订阅、断线对账、乐观显示自己刚发的消息（按 `clientMessageId` 和回执对上）。
+- 传输可换：桌面的 MessagePort、Hub 的 WebSocket、手机的直连或中继。
+
+| 端 | 换成 | 删掉 |
+|---|---|---|
+| 桌面渲染层 | 用客户端包的存储；现有消息组件改成按条目类型画 | `messages-reducer/`、`renderer/types.ts` 的 `applyStreamEvent`、`streamCoalescer.ts`、`outputJournalRecovery.ts`、`useTranscriptBuckets.ts` 里的三段式加载、`transcript-cache/`、IPC `sessions:outputJournal` / `sessions:transcriptPage`、localStorage 里的会话索引和权限/模型覆盖 |
+| 网页 Hub | 同上 | `serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
+| 手机 | 同上；`WorkSessionTranscript` 和 `ChatItemView` 合成一套按类型画的组件，命令画终端块、改动画 diff、子代理可点进去 | `mobileSessionReads.ts` 的轮询和追帧、`mobileOutputClient.ts` 的旧历史接口（`session.history*`、`session.outputJournal`、`session.stream`）、`MobileHistoryItem` |
+| CLI 房间界面 | 就是普通会话界面，加「只读观察 / 接管」的状态条 | `CCConversationView` 的 `roomMsgToEvent` / `ccHistoryToEvents` |
+
+渲染层只留在本地的状态：输入框草稿、排队中的消息、滚动位置、面板开合。
+
+## 8. 这次暴露的三个问题在新方案里怎么消失
+
+| 问题 | 新方案里 |
+|---|---|
+| 手机发的图电脑不显示 | `userMessage` 的附件只在 `fold` 里组一次，各端读到同一个字段 |
+| 手机标题是 `mobile-xxx` | 外部运行时也生成标题；列表有统一的回落顺序；标题只存 Host |
+| 手机「外部」列表为空 | 不靠本方案解决：原因是开关改名没迁移（见 §1），用户手动重开开关，不补迁移。房间内容进同一份日志和索引是另一件事 |
+
+按你 12-15「定了底层方案就不做界面补丁」，这三个不单独止血。
+
+## 9. 步骤
+
+集成分支 `feat/session-v2-items` 在第 1–5 步按 §13.1 同时提供 v2 和 v3，保留现有客户端的读路径。每一步一个 PR，CI 全绿后合进集成分支。第 9 步移除 v2，最终版本不带兼容层。真机验收通过后由用户一次合进 main，桌面和手机同一版发。
+
+| 步 | 内容 | 主要位置 | 怎么算过 |
+|---|---|---|---|
+| 1 | **协议和折叠规则**：条目类型、`item-fold` 模块、v3 方法的 schema（和现有 v2 方法并存，见 §13.1）；**四种数据来源的条目 id 规则和敏感内容过滤点在这一步定死**（§13.6） | `core/src/protocol/`、`core/src/session/item-fold/` | §9.1 验收完成 · [#836](https://github.com/cjhyy/codeshell/pull/836) |
+| 2 | **索引和读接口**：`history-1.sqlite`、投影器、`open` / `turns/list` / `items/list` / `items/read` | `packages/host/src/services/`、存储 worker | 追加一半时读、日志被换、索引文件删掉重建、65MB 会话首页耗时，各有测试 |
+| 3 | **目录补齐**：外部运行时、无项目、自动化会话登记；`session_settings`、`session_meta`、`updateSettings`、`updateMeta`、目录订阅；发送路径由主进程填权限和模型；外部运行时生成标题 | `host-worker.ts`、外部运行时启动路径、`agent-run-metadata.ts` | 12-15 方案的第 1–3 步原样并入 |
+| 4 | **实时**：`subscribe`、条目通知、`sessions/changes` 对账、中继限频 | `desktop-host/`、`mobile-remote/` | 断线、积压触发 resync、Host 重启换 `epoch` 三种情况下，客户端最终状态和直接读历史一致 |
+| 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 |
+| 6 | **桌面迁移** | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
+| 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） |
+| 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 |
+| 8.5 | **迁移脚本**（§6.1） | `scripts/`、`packages/host` 导出的登记和投影函数 | 拿本机真实旧会话目录的副本跑：dry-run 清单正确；apply 后能打开、能继续发消息；重跑不重复；迁不了的有明确原因 |
+| 9 | **删除旧层 + 验收** | 各处 | §7 的删除清单清零；全仓契约和预算测试；真机：电脑和 iPhone 同时开同一个会话，发图、跑长命令、断网重连、往上翻旧消息 |
+
+### 9.1 第 1 步的验收
+
+夹具用真实会话日志，**先脱敏再进仓**（路径、用户名、项目名、用量数字都替换掉；公开仓不带本机用量数据）。
+
+每份夹具都保留脱敏后的真实事件片段，按结构化字段选取、重编号和替换内容。现有日志还没有 §13.4 新增的审批、提问关闭、后台工作登记等事件。补入这类事件时逐条标明来源，断线、重启、丢回执等故障由回放器在指定帧注入，分别标出录制片段、补充事件和故障操作。仅有合成数据的单元测试不计入这组夹具。
+
+基础六类：原生、Codex、Claude Code、带子代理、带提问、带压缩。
+
+再加这些场景，每个一份夹具：
+
+- 流式回答失败、撤销、重试成功。
+- 两个并行工具，结果乱序返回。
+- 子代理跨父轮运行，父会话已经开始下一轮。
+- 异步提问在下一轮才回答；异步提问没回答就关了会话。
+- 审批等待期间 Host 重启。
+- `open` 和 `subscribe` 之间恰好结束一轮。
+- 日志轮转淘汰了最早的段、旧游标过期、删库重建。
+- 房间的长输出、逐文件 diff、敏感结果隐藏。
+- 输入成功但回执丢失，升级后重试。
+- 只读观察一个外部终端里的 Codex / Claude Code 会话，然后接管，同一条回复不出现两次。
+- 文字流到一半断线，重连后正文不重复、不缺字。
+- `changes` 翻页期间条目又被更新。
+- DriveAgent：后台跑、在父会话的下一轮才完成；在隔离 worktree 里跑；前台跑；被取消；跑到一半 Host 重启。
+- 后台命令在发起它的那一轮结束之后才退出。
+
+每份夹具都验 §4.3 那句核心约束：实时折叠、分批投影（在任意帧处切批）、断线后用 `changes` 恢复、删库重建，四条路得到相同的条目、顺序和终态。另外和现有渲染层 reducer 逐条对照，差异逐项有解释。
+
+**第 1 步的验证入口**
+
+- `tests/session-v2-fixture-capture.test.ts` 验证提取和脱敏。`tests/fixtures/session-v2/recorded.json` 包含 24 份已脱敏片段，共 586 帧。`tests/session-v2-scenarios.test.ts` 按来源、替换字段和故障触发帧核查 28 个场景，实际淘汰日志段、验证旧游标过期，并通过重新打开目录验证输入回执去重。
+- `tests/session-v2-replay.test.ts` 对原片和衍生场景逐帧切批，用临时 SQLite 索引、分页变化和归档检查点验证四路一致。第 2 步用生产投影和归档复验，第 4 步接入真实订阅和对账服务。
+- `tests/session-v2-reducer.test.ts` 对照桌面 `transcriptsReducer` 的 `stream` 入口。按输入去重后有 40 组、792 帧。旧入口能接收其中 782 帧，另 10 帧属于五类新增事件。旧 Host 单独派发的提问和审批不属于这条路径。用 `bun tests/helpers/session-v2/reducer-review.ts` 列出场景，命令后加场景名和可选的条目 id 即可查来源和差异理由。
+- 这批录制没有 `thinking_delta`，思考增量由单元测试覆盖。两处后台子轮缺少对应文字增量，无法从脱敏占位内容判断其原始终态文字是否与子代理结果相同。两条路径均按 `agent_end` 结算。
+
+规模：这是一件大事，不是一两个 PR。最重的是第 6 步（渲染层约 2300 行逻辑加 9100 行测试要搬），其次是第 1、2 步。步骤 5 之后，6、7、8 三步可以并行。
+
+## 10. 核实结果（12-16，含评审后的更正）
+
+| 事项 | 结果 | 依据 | 对方案的影响 |
+|---|---|---|---|
+| 子代理的子会话有没有自己的日志 | 不一定有。本机最近 400 个会话里 112 个子会话，只有 26 个有输出日志 | 本机实查 | 子代理过程以父会话日志为准（§13.3） |
+| 外部运行时会话能不能过目录的身份检查 | 能，本机库里已有登记成功的 | 本机 `registered_sessions` 实查 | 只加登记点 |
+| 同步提问 | 结果在工具结果上：回答、超时、跳过、取消 | `core/src/types.ts:147-155` | 直接折出 |
+| **异步提问**（更正） | 工具结果只有 `asked` 和 `requestId`。回答是后来的一条用户消息，`clientMessageId` 是 `ask-user-<requestId>`，可能插进当前轮也可能另起一轮；取消或关会话时可能根本没有回答 | 同上；`protocol/async-user-answer.ts:34` | 之前写「提问不用加事件」只对同步提问成立。异步的要补终态事件（§13.4） |
+| 审批 | 完全不落盘 | 检索无结果 | 新增两个事件（§13.4） |
+| 轮结束事件 | 有最终文本和起止时间，没有用量 | `core/src/types.ts:936-948` | 用量取 `getRunUsage()`（§13.2） |
+| **日志容量**（新增） | 分段存储，约 16 MiB 一段、最多 16 段、总预算 256 MiB，超出删老段并推进 `floor`，`incarnation` 不变 | `output-journal-storage.ts:56-63` | 淘汰前归档（§4.2） |
+| **CLI 房间现状**（更正） | 新版驱动已接线，Codex 房间和外部运行时共用 app-server 连接；逐文件 diff 和完整工具结果都保留，400 字只是预览；手机已有 diff 明细界面 | `desktop-host/utility.ts:792`、`host/rooms/codex-room-launch.ts:72`、`codex-room-items.ts:63`、`apps/mobile/src/RoomToolDetail.tsx` | §13.6 重写；Codex 房间 diff 从「不做」改成回归项 |
+| **房间的流事件在哪被降级**（新增） | `sessionRoomOutput` 把流事件转成房间事件时会过滤子代理事件、截断助手文本、忽略参数增量 | `desktop/src/host/rooms/session-room-shared.ts:67` | 统一投影接在它之前 |
+| **流式失败的撤销**（新增） | `tombstone` 会撤销已显示的文字和工具占位 | `turn-loop.ts:2595`、`turnEndEvents.ts:90` | `fold` 加 `removeItems`（§4.3） |
+| **原生 Bash 输出**（新增） | 写日志前已经头尾截断到 10 万字符，也不流式 | `tool-system/builtin/bash.ts:260` | 这次不承诺原生命令的完整输出和实时输出（§13.3） |
+| **自动化会话的登记点**（已确认） | 原生：第一次收到 `session_started` 时；外部运行时：`onAccepted` | `automation-host.ts:376`、`automation-external-run.ts:64` | 登记加在这两处 |
+| **白名单里三个陌生事件**（已确认） | `room_tool_result`、`user_message`、`assistant_text` 是旧房间消息和历史转换用的 | `packages/web/src/lib/messageMappers.ts:30-86` | 删旧转换层时一起清 |
+| **Web 客户端只声明 v2**（新增） | `initialize` 里写死 `sessionVersions: [2]` | `packages/web/src/session-v2.ts:173` | 前五步新旧方法并存（§13.1） |
+| 目录用的 SQLite | core 的 `sqliteDriver()`，存储 worker 独占 | `session-v2-directory.ts:15,92` | 索引库同驱动同 worker |
+
+仍要在实现后量的：投影器的事务耗时，以及它运行时其他存储请求的排队延迟。
+
+## 11. 风险
+
+| 风险 | 应对 |
+|---|---|
+| 渲染层 reducer 里有很多边角（迟到输出、Goal 回答并轮、插话），搬的时候丢行为 | 第 1 步的夹具对照就是为这个；差异必须逐条有解释才能往下走 |
+| 索引和日志不一致 | 索引只从「归档 + 日志」单向生成，只投影到已发布的位置，读前先续投，身份变了就重建；任何时候删库都能重建出同样的内容（§4.2） |
+| 大会话第一次建索引慢 | 只发生在索引重置（worker 里跑，不占主线程，界面显示进度）或跑迁移脚本时（离线，脚本打印进度） |
+| 升级后旧会话「不见了」 | 发版说明和升级后的首屏提示写明：旧会话文件都在，用迁移脚本按需迁入 |
+| 桌面和手机必须同版 | 集成分支一次切换；`initialize` 版本不匹配时明确提示升级（现有 -32020） |
+| 行数和契约预算 | `useHubController.tsx` 现在 1492/1500，这次只会变少；`session-v2.schema.json` 夹具随协议重新生成并在 PR 里说明；新模块遵守 `CORE_LAYERS` 中已有的 `session` 层约束；新测试不用 `mock.module` |
+| 范围大，中途被别的事打断 | 集成分支上每一步都自洽可停；1–5 步不动任何现有客户端 |
+
+## 12. 已定的决定（12-16）
+
+| 编号 | 问题 | 决定 |
+|---|---|---|
+| S1 | 以哪个读口为底 | 以本方案的条目接口为底。路线图 3.2「以桌面现有的 Host 方法为底，不重写」那一句作废，待同步改 |
+| S2 | 升级前的旧会话 | 写脚本手动迁移，不在打开时自动登记（§6.1） |
+| S3 | CLI 房间 | 这次一起把房间内容写进会话日志（§13.6）；两套进程驱动的合并仍等 D41 |
+| S4 | 切换方式 | 集成分支，全部做完一次合 main，桌面和手机同版发（§13.8） |
+| S5 | 手机推送 | 用能力位区分推送和轮询，接口同一套（§13.5） |
+| S6 | 已读、「需要你」聚合 | 这次不做（§13.9） |
+
+## 13. 细节
+
+### 13.1 协议
+
+- `sessionVersion: 3`。最终发版时 Host 只认 3，不认就回现有的 -32020「需要升级」。**集成分支的第 1–5 步期间新旧并存**：现有 v2 方法（`readOutput`、`readItem`、`resolve`）原样保留，`initialize` 同时接受 2 和 3，新方法只在协商到 3 时可用。各端在第 6、7 步切到 3，第 9 步删掉 v2 方法和对 2 的接受。发到用户手里的版本不带兼容层。
+- 协商结果按桌面端口、手机连接（直连和中继）、Hub WebSocket 分别保存。重连后重新协商。`sessions/list` 两版同名但响应不同，必须按版本选处理器。第 1 步起按连接实际可用的方法公布能力，索引、目录和推送陆续接入时再开放相应方法。
+- 方法名统一加前缀 `session-v2/`：`sessions/list`、`sessions/open`、`sessions/subscribe`、`sessions/unsubscribe`、`sessions/changes`、`sessions/updateSettings`、`sessions/updateMeta`、`turns/list`、`items/list`、`items/read`。输入的 `sessions/submitInput`、`sessions/getInputReceipt` 和手机专用的 `prepareAttachments`、`readWorkspaceFile` 不变。
+- `source.runtime` 取值 `native`、`codex`、`claude-code`、`acp`，另留一个通用兜底（未知运行时原样带名字），和现有协议里外部运行时的取值一致。
+- **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
+- **长度单位**：正文、工具参数和结果、diff、摘要预算、`items/read` 的 `range` 和大字段的 `totalLength` 统一按 UTF-8 字节计算，预览只保留完整字符。实时文字的 `offset` 用客户端字符串下标（UTF-16 码元），与按字节读取的 `range.offset` 分开。
+- **摘要视图的大小预算**：`summary` 里用户消息正文最多 1 KiB、最终回复最多 2 KiB，超出带 `truncated`，全文用 `items/read` 取。手机首页取 20 轮，正文合计最多约 60 KiB，加上元数据控制在 100 KiB 内。桌面首页用 `full` 取最近 10 轮，受单页 1 MiB 上限约束。
+- `capabilities` 新增 `push: boolean`（这条连接能不能收服务端主动消息）和 `maxTurnsPage`、`maxItemsPage`。
+- 上限：
+
+| 项 | 值 |
+|---|---|
+| `turns/list` 每页 | 默认 25，上限 100 |
+| `items/list` 每页 | 默认 50，上限 200 |
+| `items/read` 一次的条目数 | 1–100 |
+| 索引里单个大字段（命令输出、工具结果、diff） | 64 KiB，超出带 `truncated: true` 和总长度 |
+| 一页返回的总大小 | 1 MiB，装不下就提前结束并给 `nextCursor` |
+| `items/read` 取大输出的一段 | 每段 256 KiB，按字节范围 |
+| 附件 | 沿用现状：每条消息 12 个，每个 20 MiB，图片按 `attachmentId` 走现有的 `/api/v1/session-attachments/content` |
+
+- 游标对客户端不透明，包含 `{sessionId, incarnation, ordinal, includeAnchor}` 和对应分页的排序字段，加签名（沿用目录列表游标现有的加密做法）。条目分页的边界包含 `ordinalInFrame` 和 `itemId`，同一帧中途切页也能接上。`incarnation` 对不上时返回 -32021，客户端整会话重新 `open`。
+
+### 13.2 轮
+
+- `turnId = runId`。一次提交连同它引出的工具调用、插话、Goal 续跑算一轮，到顶层的 `turn_complete` 结束。
+- 运行中回答 Goal 的提问：回答是这一轮里的一条 `userMessage`，不开新轮（沿用现在的 `withinRun`）。
+- 插话（`steer_injected`）：当前轮里的一条 `userMessage`，带 `steer: true`。
+- 没有 `runId` 的事件（Host 在运行之外发的后台任务完成、迟到的错误）：挂到这个会话最近的一轮末尾；会话还没有任何一轮时，放进一个合成的轮 `pre:<sessionId>`。
+- 状态：`inProgress`、`completed`、`interrupted`（用户停止）、`failed`（带 `error`）。来自 `turn_complete.reason`，按现有 `TerminalReason` 的固定取值映射。
+- 最终回复：`turn_complete.text` 对应的那条 `agentMessage`，记进 `finalAgentItemId`；没有文本的轮（只跑了工具就被停掉）这一项为空。
+- 用量：`turn_complete` 上现在没有用量。结束时取 `getRunUsage()`（`run-finalize.ts:423`，只含本轮，不混会话累计值）并进 `turn_complete` 一起落盘，投影写进 `turns.usage`。`usage_update` 继续只走实时。
+- `summary` 视图每轮返回：第一条非插话的 `userMessage`、最终回复、所有 `status` 为等待中的 `question` 和 `approval`。
+
+### 13.3 条目
+
+- 状态统一为 `inProgress`、`completed`、`failed`、`declined`（被拒绝的工具调用）、`waiting`（提问和审批等人处理）。
+- **工具归类**：工具定义上加一个可选的 `presentation` 字段，取值就是 §5.1 的类型名。初始声明：
+
+| 展示类型 | 原生工具 | Codex | Claude Code |
+|---|---|---|---|
+| `commandExecution` | Bash、后台 shell 相关工具 | app-server 的 `commandExecution` | `Bash` |
+| `fileChange` | Edit、Write、NotebookEdit | `fileChange` | `Edit`、`Write`、`MultiEdit`、`NotebookEdit` |
+| `fileRead` | Read | — | `Read` |
+| `search` | Grep、Glob | — | `Grep`、`Glob` |
+| `webSearch` | WebSearch、WebFetch | `webSearch` | `WebSearch`、`WebFetch` |
+| `mcpToolCall` | 名字以 `mcp__` 开头的工具 | `mcpToolCall` | 名字以 `mcp__` 开头的工具 |
+| `question` | AskUserQuestion、AskUserQuestionAsync | — | — |
+| `todoList` | 待办工具（经 `task_update`） | `plan` | `TodoWrite` |
+| `subAgent` | 子代理工具（经 `agent_*`） | `collabAgentToolCall` | `Task` / `Agent` |
+| `toolCall` | 其余全部 | 其余全部 | 其余全部 |
+
+  工具名以实现时仓内的实际名字为准；原则是只按工具定义的声明和固定的名字表，不解析输出内容。
+
+- **命令输出的边界**：原生 Bash 在写日志前已经头尾截断到 10 万字符，也不产生流式输出（`bash.ts:260`）。所以原生会话的 `commandExecution` 这次只有工具记下的那部分输出，没有实时输出增量；Codex app-server 有命令输出增量，但现在的转换器（`codex/event-translator.ts:190` 起的分支）没有处理 `item/commandExecution/outputDelta`，第 8 步要补上这个分支才有实时输出。给原生命令补完整输出和流式输出是生产侧的另一件事，不在这次范围。
+- **子代理**：不依赖子会话的日志（§10）。父会话日志里带 `agentId` 的事件折成 `parentItemId = 子代理条目 id` 的子条目。
+  - **挂到哪一轮**：先按 `agentId` 找到它原来的 `subAgent` 条目，挂在那一条所在的轮下；找不到才用最近一轮兜底。后台子代理跑到父会话的下一轮时，内容仍然归在发起它的那一轮。
+  - 子条目的 id 带上所属的 `agentId`，不同子代理里相同的工具调用 id 不会撞。
+  - `turns/list` 和不带 `parentItemId` 的 `items/list` 只返回顶层条目。
+  - `subAgent` 条目自带：名字、任务描述、状态、子条目数量、最后一次活动的摘要、最终结果。
+  - 点开时调 `items/list { parentItemId }` 分页取内部过程。
+  - 子会话如果有自己的日志并且已登记，条目上额外给 `childSessionId`，界面可以「在新会话里打开」；没有就不显示这个入口。
+- **文件改动**：每次 Edit/Write 是一条 `fileChange`；`turn_diff` 折成这一轮末尾的一条 `fileChange`（`scope: "turn"`），就是现在的「本轮改动」卡片。diff 超过 64 KiB 的按文件用 `items/read` 取。
+- **助手文字的切段**：遇到工具调用、提问、压缩边界、插话就结束当前段，下一段是新条目。和现在渲染层 `sealStreamSegment` 的切法一致。
+
+### 13.4 要新增或改动的落盘事件
+
+| 事件 | 改动 | 原因 |
+|---|---|---|
+| `approval_requested` | 新增，Host 发，落盘。带请求 id、工具名、要做什么、风险档 | 审批现在完全不进历史 |
+| `approval_resolved` | 新增，Host 发，落盘。带请求 id、决定、谁决定的（用户在哪一端点的 / 超时） | 同上 |
+| `context_transfer` | 分叉时把转移边界写入新会话的输出日志，覆盖独立发布入口 | `session-fork.ts` 已生成 transcript 记录，旧桌面通过 `transcript-reader.ts` 转成展示事件。只改独立发布白名单不会为新读口生成事件 |
+| `agent_backgrounded` | 保留原生子代理在父会话日志中的事件，补齐独立发布入口 | `run-stream.ts` 对带 `agentId` 的原生事件直接提交并带回游标。独立发布只接没有游标且允许持久化的事件，已提交的不得再写 |
+| `turn_complete` | 加 `usage` | §13.2 |
+| `session_title` | 复用独立发布，目录按 `state.title` 发 `session/upserted` | `run-stream.ts` 在旧轮被取代且标题与已保存值一致时交出无游标事件。`output-publisher.ts` 已允许独立发布此事件，接入目录时核对各入口，避免重复写入 |
+| `background_work_started` | 新增，落盘。后台工作登记时发：`workId`、发起它的工具调用 id、种类、描述、`cli`、隔离方式、worktree 路径和分支、启动目录、发起它的那条用户消息 id | 现在日志里只有工具调用和完成事件，中间靠界面用正则从工具返回的文字里抠 `jobId` 再去查内存登记表（`driveAgentLink.ts:43`） |
+| `background_work_updated` | 新增，落盘，只记会长期有效的事实：外部会话 id 确定了、worktree 的去留结果 | 外部会话 id 是启动后才拿到的；进度不走这条 |
+| `background_agent_completed` | 加 worktree 路径、分支、去留结果。沿用 `observeOnly` 现有的完成事件，保持显式等待语义 | 现有完成事件缺少工作树元数据。有效的显式回执已经经过发布器，不能再发一遍（§13.12） |
+| `question_closed` | 新增，Host 发，落盘。带 `requestId` 和终态（取消、撤回、会话关闭） | 异步提问没人回答就结束时，现在没有任何记录 |
+
+**提问怎么折：**
+
+- `async-user-answer.ts` 目前将问题与答案拼成给模型的文本，另用 `clientMessageId` 关联。生产侧须将原始答案作为结构化字段传到用户消息和插话事件。折叠器按请求 id 关联，不能拆解自然语言模板。只有展示文本时保留可追溯的回答消息引用，不从中推测原始答案。
+- 同步提问（`AskUserQuestion`）：工具调用开出一条 `question`，工具结果给出终态。
+- 异步提问（`AskUserQuestionAsync`）：工具结果是 `asked` + `requestId`，条目进入 `waiting`。之后 `clientMessageId` 为 `ask-user-<requestId>` 的用户消息到来时，把原提问标成已回答并记下回答；这条用户消息本身照常是一条 `userMessage`，带 `answers: <提问条目 id>`，界面可以选择只画在提问卡片里。收到 `question_closed` 则标成对应终态。
+
+**历史记录和「现在还能点」分开：**
+
+- 条目的 `waiting` 只说明「日志里还没看到结果」。
+- 能不能操作，以 Host 当前的待处理队列为准：`sessions/open` 的 `pending` 和实时的 `session/status` 给出此刻有效的提问和审批 id。条目是 `waiting` 但不在 `pending` 里的，界面画成不可操作的「已失效」。
+- Host 启动时，对上次遗留、已经没有等待方的请求补写终态事件（审批写 `approval_resolved`，决定为 `expired`；提问写 `question_closed`），让历史最终收敛，不会永远挂着一张点不了的卡片。
+
+只有需要用户点的审批才产生条目。自动通过的不进会话，和 12-15「审批记录只记手点的」一致。
+
+继续只走实时、归到 `session/status` 的：`runtime_thread_status`、`runtime_background_tasks`、`runtime_background_terminals`、`agent_heartbeat`、`usage_update`、`tool_execution_settled`、`output_checkpoint`。
+
+### 13.5 实时和订阅（S5）
+
+- 一条连接可以同时订阅多个会话：桌面每个窗口不限（实际是它打开的那几个）；手机和 Hub 每条连接最多 4 个，超出时最早订阅的那个被退订并通知客户端。
+- `subscribe` 带 `open` 给的水位；Host 先补发水位之后的变化，再接实时（§5.3）。
+- 文字增量在 Host 侧合并后再发：本机连接 50 毫秒一发（等于现在渲染层的合并窗口，合并器从渲染层挪到 Host）；经中继的连接 250 毫秒一发，单条不超过 16 KiB。
+- 命令输出的增量同样合并；一条命令的实时输出累计超过 256 KiB 后停止推增量，只推「还在输出，已 N 字节」，完成时发 `item/completed`。
+- 积压保护沿用现在的规则：某条连接未确认的通知超过 4096 条就停发，排空后发 `host/streamResync`，客户端用 `sessions/changes` 补齐。
+- **手机没有推送时**（`capabilities.push` 为 false，即中继还没改成消息级）：客户端包自动改成轮询 `sessions/changes`，前台打开的会话 1.5 秒一次，后台停。上层界面代码不区分两种模式。
+- 中继的「服务端主动消息」做进 12-10 那份「中继改消息级」的方案里；它完成后只需要把能力位打开。
+
+### 13.6 CLI 房间（S3）
+
+现状比之前写的好得多（§10）：驱动已经统一到 app-server，diff 和完整结果都在。所以这一步**不改驱动、不改明细能力**，只统一日志和读口。
+
+- 每个房间对应一个会话记录：`kind: "work"`、`source.origin: "cli-room"`、`source.runtime` 取实际运行时，会话 id 用 `room-<roomId>`，登记进房间目录对应的项目（没有就进 `unassignedSessionProject`）。
+- 房间的会话代理（`codex-session-agent.ts`、`claude-session-agent.ts`）手里本来就是流事件。**在调用 `sessionRoomOutput` 之前**把流事件写进这个会话的输出日志。这样子代理事件、完整助手文本、参数增量都不会先被丢掉再去还原。
+- 工具归类、条目类型和外部运行时会话完全一样，因为进来的就是同一种流事件。Codex 的 `fileChange` 带逐文件 diff。
+- 敏感结果：现在房间对标记为隐藏的结果只留「结果已隐藏」（`codex-room-items.ts`）。**这个过滤放在写会话日志之前**，不放在 `fold`：日志里存的就是去掉正文、带 `withheld: true` 的事件。否则正文进了日志，`items/read` 就能把它重新读出来。
+- **只读观察是第四种数据来源**（第二轮评审指出，代码核实成立）。在外部终端里启动、CodeShell 只观察的会话不启动房间代理（`room-manager.ts` 的 `openLinkedSession`），内容来自跟踪 CLI 自己写的 transcript / rollout 文件（`cc-room/transcript-subscriptions.ts` → `ingestTranscriptMessages`），手机走单独的 `ccRoom.subscribeTranscript`。这条路不经过 `sessionRoomOutput`，上一条覆盖不到。做法：
+  - 文件跟踪器把读到的记录转成同一种流事件，写进这个房间对应会话的输出日志；跟踪位置沿用现有的检查点（`transcript-checkpoints.ts`）。
+  - 四种来源汇到同一处：原生引擎事件、外部运行时事件、房间代理事件、外部 CLI 文件跟踪 → 流事件 → 日志 → `fold` → 索引。
+  - **观察切到接管时不重复**：条目 id 一律取 CLI 自己的标识（Codex 的 item id、Claude Code 的消息 uuid 和 `tool_use` id），不用我们这边的序号。同一条内容不管从文件来还是从代理来，id 相同，按 id 覆盖。接管后文件跟踪停掉，由代理事件接着写；接管前文件里已有而代理会重放的部分靠 id 覆盖吸收。
+  - 一个 CLI 消息含多个内容块时，文字和思考使用消息标识加原始块序号（`itemSource.blockIndex`）区分。文件跟踪、流式增量、完整消息使用一致的序号，不能在过滤块后重新编号。工具仍使用 `tool_use` id。
+  - 删除清单加上：`ccRoom.subscribeTranscript` / `unsubscribeTranscript`、`TranscriptSubscriptionManager` 面向界面的订阅部分（文件跟踪本身保留，改成只写日志）。
+- 房间里超过 64 KiB 的结果：原始日志还在时用 `items/read` 取全文；日志那一段被淘汰后只剩归档里的 64 KiB（§4.2）。这是长期保留策略，对房间和普通会话相同。
+- 「只读观察 / 已接管 / 被别的 Codex 占着」是会话级状态，放在 `sessions/open` 的会话记录和 `session/status` 里。接管、发送这些和读无关的 `room.*` 命令这次不动。
+- 删除：`sessionRoomOutput` 及房间事件到消息的整条降级链、`room.history`、`room.itemDetail`、桌面的 `room:message` 推送、`messageMappers.ts` 里的旧房间事件转换、落盘白名单里那三个旧事件名。`room.json` 保留。
+- 旧 `messages.jsonl` 的展示历史不转换，升级后房间从空历史开始。它里面的输入回执按 §6.1 导入一次。
+- 两套 CLI 进程驱动是否还需要合并，等这一步做完再对照 D41 看还剩什么。
+
+### 13.7 目录和标题
+
+- 登记点：原生 `agent/run`（现有）、手机和 Hub 的草稿（现有）、`externalRuntime.start` 成功时（新增）、自动化任务创建会话时（新增，位置见 §10）、房间创建时（新增）。登记仍然只由 Host 根据可信事件发起。
+- 列表只返回 `kind: "work"` 的顶层会话。本机目录里已经登记着的 `pet-work-*` 会话保持现状：登记但不出现在工作台列表里。
+- `sessions/list` 默认按 `lastActivityAt` 倒序，置顶的在前；`includeArchived` 默认 false。`lastActivityAt` 取索引里最后一条条目的时间，不用文件修改时间。
+- 标题：`customTitle`（用户改的）→ `state.title`（生成的）→ 第一条用户消息的前 80 个字 → 会话 id。外部运行时和房间的会话在第一轮正常结束后，用和原生会话同一个 `buildSessionTitle` 生成一次；生成失败就留给回落规则。
+- 桌面的 `session-catalog.json` 和 localStorage 里的会话索引、权限和模型覆盖，升级后不再读写。要带过来就跑迁移脚本（§6.1）。
+
+### 13.8 集成分支和发版（S4）
+
+- 分支 `feat/session-v2-items`，从当时的 origin/main 切。每一步一个 PR，目标是集成分支，CI 照常跑全部检查。
+- 每周把 main 合进集成分支一次（merge，不 rebase），冲突当周解决。期间 main 上凡是改 `renderer/messages-reducer/`、`session-v2*.ts`、`mobileSessionReads.ts`、`external-rooms/` 的 PR，合之前先看集成分支上那块是否已经重写。
+- 第 1–5 步不改任何现有客户端行为，集成分支上的桌面和手机一直可用旧路径跑；第 6、7、8 步逐端切换，切完一端删一端的旧代码。
+- 第 8.5 步用本机真实旧会话目录的副本验证手动迁移。第 9 步清空删除清单，跑全仓测试、契约和预算检查，再用隔离 HOME 各跑一轮真实模型（原生、Codex、Claude Code、一个 CLI 房间）。
+- 自动验收通过且步骤 PR 全部合入集成分支后，开集成分支到 main 的 PR，保持未合并。用户安装桌面包和 iPhone 包，按 §9 验收真机并决定最终合并。桌面和手机同版发布。版本不配对时两端都会看到「需要升级」。
+
+### 13.9 这次不做的（S6）
+
+- 各端已读位置、Mimi 蓝点、「需要你」的跨会话聚合。届时加一张 `session_reads(sessionId, principal, ordinal)` 即可，现有表不用改。
+- 全文搜索。索引里的 `items.json` 之后可以直接建 FTS，这次不建。
+- 原生命令的完整输出和流式输出（需要改 Bash 工具的生产侧）。
+- 两套 CLI 进程驱动是否还要再合并（做完 §13.6 再对照 D41 评估）。
+- Mimi 会话的读取界面。
+
+### 13.10 验收指标
+
+真机验收时量一次，作为基线记进发版记录：
+
+| 场景 | 目标 |
+|---|---|
+| 桌面打开任意已建好索引的会话，到首屏显示 | 不随会话长度变化；Host 处理 ≤ 100 毫秒 |
+| 手机经中继打开会话 | 一个来回；首页负载 ≤ 100 KiB（`summary` 视图，20 轮，正文预算见 §13.1） |
+| 首页、增量、子代理分页三条查询 | 执行计划里没有临时排序（测试钉住） |
+| 往上翻到会话最开头 | 没有缺口、没有提示条，包括日志已经轮转过的长会话 |
+| 65 MB 的会话从零建索引（只在重建或迁移时发生） | 在 worker 里完成，不阻塞主线程；事务耗时和其他存储请求的排队延迟都量出来记录，不设硬指标 |
+| 运行中的会话追加输出后再读 | 代价只和新增部分有关 |
+| 断网 30 秒后重连 | 条目和一直在线的另一端完全一致 |
+| `bench:host-stream` | 不比现在差 |
+
+### 13.11 手机按轮折叠（12-16 用户定）
+
+手机上不默认显示工具内容。一轮的样子：
+
+```text
+你
+帮我重构会话读取模块
+
+▶ 已执行 2分31秒 · 18 个操作 · 2 个子代理
+
+助手
+已经完成会话读取模块的重构，主要修改了……
+
+┌ 本轮改动 ────────────────────┐
+│ 6 个文件          +328 -146  │
+│ › session-v2.ts              │
+│ › 其他 5 个文件               │
+└─────────────────────────────┘
+```
+
+- **首页只下发摘要**：`summary` 视图每轮给第一条用户消息、最终回复、等人处理的提问和审批，再加 `turns.stats`（耗时、操作数、子代理数、按条目类型的计数、改动文件名和增删行数）。不带任何工具条目，也不带 diff 正文。
+- **点开那一行才加载**：调 `items/list { turnId }` 取这一轮的条目，每条只有类型、一行标题、状态；再点某一条才用 `items/read` 取输出或 diff。点开「本轮改动」里的某个文件才取那个文件的 diff。
+- **始终可见、不被折叠**：最终回复、错误、等人处理的审批和提问。没有最终回复的轮（被停掉、失败）显示最后一段助手文字。执行过程中的中间助手文字在轮结束后收进折叠区。
+- **正在运行的轮**：显示最新一段助手文字，下面是按类型汇总的进度行（「读取 8 个文件」「搜索 3 次」「正在修改 session-v2.ts」「2 个子代理运行中」），加停止和补充指令。计数直接来自条目类型，不解析内容。
+- **摘要级订阅**：手机 `subscribe` 带 `view: "summary"`，只收轮的开始和结束、条目的开始和结束（不带正文）、最终回复所在条目的文字增量、`session/status`。工具参数、命令输出、思考过程的增量不推。用户点开某一轮后，客户端对这一轮改订 `full`。
+- 用户手动展开过的轮，在这次打开期间保持展开。
+- `stats` 由 `fold` 在轮结束时算好落进索引，运行中随条目变化更新；它是条目的汇总，四条路径（实时、投影、对账、重建）结果相同。
+- 桌面这次不改默认展示（仍是 `full`，逐条显示），折叠组件做在共用层，桌面以后要用可以直接开。
+- 工具的专用样式先做六种：命令、文件改动、通用工具、提问、审批、子代理。读文件、搜索、网页、MCP、待办先用通用样式，类型字段照常下发，样式以后再补。
+
+### 13.12 后台工作：DriveAgent、后台命令、视频任务（12-16 用户定：和子代理同一种体验）
+
+**现状（已对代码）。** 后台工作有四种，完成回执统一投射为 `background_agent_completed`，用 `workKind` 区分：`agent`（原生子代理，`resultEnvelopeToItem` 默认省略该字段，折叠时按 `agent` 处理）、`cc`（DriveAgent 驱动的 Codex / Claude Code）、`shell`（后台命令）、`video`。除原生子代理外，其余三种在日志里**没有开始事件**：
+
+- 界面把工具卡片和任务对上的办法，是用正则从工具返回的文字里找 `jobId`，再去查内存里的后台任务登记表（`driveAgentLink.ts`、`DriveAgentJobsContext.tsx`）。
+- 运行中的进度（阶段、最近活动、在等审批、被权限或沙箱挡住的次数）只在登记表里，不在日志里。
+- 点进去看过程是桌面独有的 `DriveAgentTaskView`，走只读观察的文件跟踪。手机没有任何对应界面。
+
+**显式回执的来源和去向（第 1 步核实）。** 调用方选择 `background_behavior: "observe_only"` 后，原生后台 Agent、后台 Bash、由原生会话启动的后台 DriveAgent 和 GenerateVideo 会标记 `observeOnly`。DriveAgent 拒绝前台或外部运行时使用该选项。这和 CLI 房间的只读观察模式无关。
+
+- 工具跳过的是普通完成通知。Agent 在 `agent-registry.ts` 结算，DriveAgent 和视频在 `background-jobs.ts` 的 `publishObservedResult` 结算，Bash 由 `background-shell.ts` 的 `settleWait` 结算。它们将带 `workRef` 的 `delivery: "observe-only"` 结果交给通知队列。Shell 被禁止投递或结果为 `unavailable` 时没有这种有效回执。
+- `agent-notifications.ts` 校验引用和工作种类，保留回执并向总线发布。在线的 `AgentServer` 将结果转为 `background_agent_completed`，经 `server-output.ts` 和 `SessionOutputPublisher` 写入可持久化会话的输出日志，再发给客户端。重启时恢复的邮箱记录不会重新广播。回执持久化和会话日志写入是两件事。
+- 只有 `idle-drain` 结果进入普通自动唤醒。显式回执供 `WaitBackground` 按引用读取，也可推进已显式登记的等待（`backgroundPark.update`）。第 8 步复用现有投递，补元数据和关联，不为显式回执再发一次完成事件，也不改变唤醒条件。
+
+**条目怎么折。**
+
+| 后台工作 | 折成 | 说明 |
+|---|---|---|
+| 原生子代理 | `subAgent`，`agentKind: "native"` | 已有（§13.3） |
+| DriveAgent | `subAgent`，`agentKind: "externalCli"`，带 `cli` | 发起它的那次工具调用不再单独出一条 `toolCall`，直接并进这一条，和原生子代理的做法一致 |
+| 后台命令 | 发起它的那条 `commandExecution`，带 `background: true` | 命令没退出前是 `inProgress`，退出后补上退出码或信号 |
+| 视频等其他后台任务 | 发起它的那条 `toolCall`，带 `background: true` | 同上 |
+| `DriveAgentJobs`、`WaitBackground` 这类管理工具 | 普通 `toolCall` | 不特殊处理，手机折叠行里只计数 |
+
+- **对应关系靠事件，不靠解析文字**：`background_work_started` 带着工具调用 id 和 `workId`，`fold` 用它把两者绑在一起。界面里那段正则删掉。
+- **前台运行的 DriveAgent**（`background: false`）也发同一对开始和完成事件，`fold` 只有一条路径。
+- **完成得晚也归回原处**：完成事件按 `workId` 找到原来那一条，更新它所在的那一轮，不挂到当前轮。和跨轮子代理同一条规则（§13.3）。
+- **被唤醒的那一轮**：后台工作完成后自动续跑的轮没有用户消息。这一轮带 `trigger: "backgroundWake"` 和对应的 `workId`，摘要视图里它的标题行显示「后台任务完成后继续」加任务名，不显示空的用户气泡。
+
+**卡片上直接能看到的（不用点开）。**
+
+- 任务描述、是哪个 CLI、状态、耗时。
+- 完成后：最终回复的前 2 KiB、改了几个文件；有被权限拒绝或被沙箱挡住的操作时标「已完成，但有 N 个操作被拒绝」。
+- 运行中：当前阶段、最近一次活动的一句话、是否在等审批、是否被挡住。这些来自 `session/status.backgroundWork[]`（按 `workId` 对应），只走实时，不进历史。
+- 手机折叠行里的「N 个子代理」把两种都算进去。一轮已经结束但它发起的后台工作还在跑时，这一轮下面保留一行「1 个后台任务运行中」，不折叠。
+
+**点开看过程。**
+
+- 原生子代理：`items/list { parentItemId }`，内容在父会话的日志里（§13.3）。
+- DriveAgent：过程在那个 CLI 自己的 transcript 里，不在父会话日志里。条目上带外部会话 id；点开时调 `sessions/openLinked { sessionId, itemId }`：
+  1. Host 核对这个条目确实属于这个会话，并且它的 `workId` 对应的任务记录里就是这个外部会话和目录。沿用现有 `DriveAgentTranscriptAccess` 的规则：只授予观察，不授予在那个目录执行命令或接管。
+  2. 把它登记成一个关联会话：`source.origin: "drive-agent"`、`parentSessionId` 指向父会话，不出现在会话列表里。
+  3. 启动文件跟踪，写进这个关联会话的日志（就是 §13.6 的第四种数据来源），返回会话 id。之后是普通的 `sessions/open`，用同一套会话界面，手机进入详情页，返回时保留父会话的滚动位置。
+- **按需登记**：只有用户点开过才登记和跟踪。没人订阅且任务已结束时停止跟踪；再次打开从检查点接着读。不为每一次 DriveAgent 运行都常驻一个跟踪器。
+- 外部会话 id 还没拿到时（刚启动的几秒），入口显示「正在启动」，不可点。
+- 从这个界面不能接管、不能发消息，这一版只读。
+
+**它改的文件。**
+
+- 并进**发起它的那一轮**的「本轮改动」汇总（用 `originClientMessageId` 定位，和现有 `external_file_changes` 的归属一致），不是完成时碰巧在跑的那一轮。
+- 在隔离 worktree 里跑的单独成组，标出分支名和去留结果（保留 / 已分离 / 已丢弃），不和当前工作区的改动合并计数。已丢弃的只列文件名，不提供 diff。
+- 完成事件里只有文件路径列表。增删行数能从生产侧现有的 git 改动信息拿到就显示，拿不到就只显示文件数，不估算。
+
+**重启后收敛。** Host 启动时，日志里还是 `inProgress`、但登记表和 `background-job-history` 里都查不到仍在运行的后台工作，补写一条失败的完成事件（原因：Host 重启时中断）。外部 CLI 进程脱离 Host 仍在跑、登记表认得的，保持运行中。
+
+**删除。** `driveAgentLink.ts` 里从文字里找 `jobId` 的逻辑、`DriveAgentJobsContext` 的任务查询、`DriveAgentTaskView` 的读取部分（界面换成通用会话界面）、`transcript-reader.ts` 里为回放重建 `background_agent_completed` 的那段。后台任务登记表本身、取消和清理这些写操作不动。
+
+**这次不做。** 在手机上停止或清理后台任务；从关联会话里接管外部 CLI。
+
+## 14. 修订记录
+
+**12-16 第一轮评审后。** 评审对照 `424cae39e` 提了 7 个主要问题和 5 个细节，我逐条回到代码核对，全部成立，已改进正文：
+
+| 评审意见 | 处理 | 改在哪 |
+|---|---|---|
+| CLI 房间现状判断过时：驱动已统一，diff 和完整结果都有 | 接受。第 8 步改成只统一日志和读口，现有能力列为回归项；投影接在降级之前 | §1、§10、§13.6、§9 |
+| 日志有 256 MiB 上限，索引不能保证随时完整重建 | 接受问题。**没有采用「界面提示历史缺口」**（用户明确不要这个提示），改成淘汰前先归档折叠后的条目，历史永远连续 | §4.2 |
+| `updatedAfter` 完不成断线对账 | 接受。换成 `sessions/changes`（轮、条目、撤销、固定结束水位、复合游标）；通知用独立的连续序号；订阅从 `open` 的水位接上 | §5.2、§5.3 |
+| `tombstone` 不能折成 `notice` | 接受。`fold` 加 `removeItems`，索引加 `removed_items`，实时加 `item/removed` | §4.3、§4.1、§5.1 |
+| 异步提问没有完整落在工具结果上 | 接受。补 `question_closed`；回答按 `ask-user-<requestId>` 关联；历史状态和当前可操作分开；Host 启动时收敛遗留请求 | §10、§13.4 |
+| 删旧存储会破坏输入幂等 | 接受。`directory.sqlite` 不清空；房间回执一次性导入 `room_inputs` | §6.1 |
+| SQL 缺分页索引；首页 100 KiB 没有预算 | 接受。加索引并钉执行计划；摘要正文设预算，手机首页改 20 轮 | §4.1、§13.1、§13.10 |
+| 附件接口依赖旧条目 id | 接受，随新寻址一起改 | §13.1 |
+| 原生 Bash 写日志前已截到 10 万字符 | 接受事实；**决定这次不补生产侧**，方案不再承诺原生命令的完整输出和实时输出 | §13.3、§13.9 |
+| 跨轮后台子代理可能挂错轮 | 接受。按 `agentId` 找原条目；子条目 id 带 `agentId` | §13.3 |
+| 用量别取最后一次 `usage_update` | 接受，取 `getRunUsage()` | §13.2 |
+| `source.runtime` 漏了 ACP | 接受 | §13.1 |
+| Host 只认 v3 与前五步旧客户端可用矛盾 | 接受。集成期新旧方法并存，最终发版不带兼容层 | §13.1 |
+| 第 1 步验收标准 | 接受全部场景和那句核心约束；夹具先脱敏 | §4.3、§9.1 |
+
+一处我自己的更正：§1 里把「手机看不了外部 CLI 内容」归因于房间结果截断，这个归因是错的。12-16 用户补了现象（外部列表切到 Claude / Codex 为空）后定位到开关改名没迁移，见 §1。
+
+**12-16 第二轮评审后。** 评审对照了 T3 Code 的做法。涉及本仓代码的事实我逐条核对过，都成立；T3 Code 那边的源码细节（128 条 / 1 MiB 的重放上限等）我没有去核对，只当作设计参考。
+
+| 评审意见 | 处理 | 改在哪 |
+|---|---|---|
+| 只读观察的外部 CLI 走文件跟踪，不经过房间代理，方案没覆盖 | 接受。列为第四种数据来源；条目 id 用 CLI 自己的标识，观察转接管靠 id 覆盖去重 | §13.6、§9 |
+| 流式增量要带偏移量 | 接受，加 `offset`。没有加 `revision`：撤销走 `item/removed`，完成走 `item/completed` 整条覆盖，用不上 | §5.3 |
+| `changes` 固定结束水位会漏掉翻页期间更新的条目 | 接受问题。没有加变更记录表，改成不设结束水位、按序号一直翻到头 | §5.2 |
+| 归档失败时「先超预算」与存储的硬上限冲突 | 接受。改成封口即归档，淘汰只删已归档的段 | §4.2 |
+| 敏感结果要在进日志前过滤 | 接受 | §13.6 |
+| 目录变化直接推行内容，不重新拉列表 | 接受，`sessions/changed` 换成目录订阅 | §5.3 |
+| 断线恢复设上限，加 `synchronized` | 接受，超预算就重新打开最近一页 | §5.2、§5.3 |
+| 统一客户端保留有限缓存；四种加载状态分开 | 接受，内存缓存，不落盘 | §7 |
+| 执行过程按轮折叠、本轮改动汇总、运行中显示进度 | 接受，并按用户 12-16 的要求定为手机默认 | §13.11、§4.1 |
+| 工具专用样式先做六种 | 接受 | §13.11 |
+| Codex 转换器没处理命令输出增量 | 接受，核实成立，第 8 步补 | §13.3 |
+| 手机「彻底不轮询」说得太满 | 接受，方案本来就有轮询回退（§13.5），目标里的措辞改了 | §3 |
+| 标题自动生成后移 | **没有采用**。它是「手机标题显示成会话 id」的修法，量也小，留在第 3 步 | — |
+| 整体步骤重排（目录提前、数据来源提前） | 部分采用：四种来源的 id 规则和过滤点提前到第 1 步定；实现仍在第 8 步，和第 6、7 步并行 | §9 |
+| 子代理桌面侧栏 | 没有单列。子代理卡片可点开分页看已在方案里，桌面用侧栏还是内联留到第 6 步做界面时定 | — |
+| 第 0 步复现手机外部 CLI 问题 | 已完成：原因是开关改名没迁移，用户定手动重开，不补迁移 | §1 |
+
+#833（手机首次打开已登记会话读最新一页）是现有 v2 路径上的改进，第 7 步换成 `sessions/open` 后由新路径覆盖，行为保持。
+
+**12-16 补充：后台工作。** 用户问 DriveAgent 等工具有没有覆盖。对代码后确认原方案只有一句笼统的「折进 `subAgent`」，开始事件、对应关系、点开入口、改动归属都没设计。按用户「和子代理同一种体验」补了 §13.12，新增 `background_work_started` / `background_work_updated` 两个落盘事件。两处是我定的：隔离 worktree 的改动单独成组；关联会话按需登记，不常驻跟踪。
+
+**12-16 第 1 步代码核对（`7d551cea5`）。** §13.4、§13.12 更正显式回执的来源和发布行为。隔离 HOME 向原生通知队列注入四类有效回执，实时事件和日志各四条，普通自动唤醒零次。原生子代理省略 `workKind`。相关基线见 `server.bg-shell-wakeup.test.ts`、`background-result-wakeup.test.ts` 和 `background-wait.test.ts`。
+
+§4.3、§11 更正分层登记要求。`coreNode` 只对 `tool-system/builtin` 细分目录，`session/item-fold` 已归入 `session`，保留原有预算和依赖检查。
+
+§4.3、§13.1 补明增量合并和长度单位。`output-delta-journal.ts` 原先不区分来源条目。用同轮不同 CLI 条目 id 的连续增量复验，实时两条，日志回读一条。第 1 步将来源通道与条目 id 加入合并条件，日志格式和哈希链保持不变。
+
+§13.4 补明异步回答的结构化来源。现有 `deliverAsyncUserAnswer` 将问题和回答拼接后进入插话或新轮，客户端不能从这段文本反推原始答案。
+
+§4.3、§13.6 补明多块消息的标识。Claude Code 的 `event-translator.ts` 从 `content_block_delta` 提取文字和思考时没有保留块序号。用同一消息的两个块复测，折叠和日志合并都要区分块，第 8 步在生产端补齐。
+
+§9、§13.1 统一集成期表述。桌面 `Connection` 和手机 `sessionReaders` 原先只记是否完成握手，Hub 的 `hubInputs` 跨连接共用。双版本需按连接保留协商结果，避免同名列表方法误走 v2。§13.8 按本次交付要求把手动迁移验收放回第 8.5 步，真机验收和最终合并留给用户。
+
+§13.4 区分引擎直接提交和独立发布。隔离 HOME 使用 `buildWrappedOnStream` 与 `SessionOutputPublisher` 复验，`agent_backgrounded` 在子代理路径已带游标，下一轮开始后才返回的 `session_title` 经独立发布取得游标，日志各一条。`context_transfer` 还需从分叉的 transcript 接入输出日志。§9.1 补明旧日志缺少新事件时的逐条来源标注和故障注入方式。
+
+§13.1 重复握手保留上次成功选择的版本，异步握手以最后发起的尝试为准。Hub 对未尝试握手的旧标签保留原有 v2 调用，同一套接字的请求由 `headless-server.ts` 串行处理。第 9 步一并移除旧入口。
+
+§4.1、§4.3、§5.1、§13.1 补上帧内条目顺序。用同一帧包含 12 个文字块的 CLI 消息复验，旧索引按 `itemId` 排序时把 `block:10` 排在 `block:2` 前面，实时折叠则按消息原序。新增 `ordinalInFrame` 保存首次显示顺序，保持 CLI 标识和变化游标不变。
+
+§4.1 以 `sessionTurn` 与 `fold.ts` 核实，轮表补入 `reason`、`completionKind`、`durationMs`、`trigger`、`wakeWorkIds`。用 SQLite 复验，原索引对父子条目一起对账和省略 `turnId` 的分页都会触发 `USE TEMP B-TREE FOR ORDER BY`。将 `items_changes` 改按会话和更新序号定位，新增 `items_session_page`，两条查询均消除临时排序。
+
+§9.1 补入回放、差异查询和验证边界。复核发现原分页测试仅在配置投递回调时递增请求计数，未触发预定的翻页更新。测试改为每次请求独立计数，断言更新触发一次且同一次恢复读到最新条目。

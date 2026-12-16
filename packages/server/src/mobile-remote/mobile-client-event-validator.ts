@@ -1,8 +1,7 @@
 import {
+  isSessionMethod,
   mobilePrepareInputAttachments,
   mobileReadWorkspaceFile,
-  sessionInputMethods,
-  sessionReadMethods,
 } from "@cjhyy/code-shell-core/session-v2";
 import { isRoomApprovalDecision } from "@cjhyy/code-shell-host/external-rooms";
 export { isRoomApprovalDecision };
@@ -37,12 +36,9 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
     case "session.v2.read":
       valid =
         boundedString(event.requestId, 128) &&
-        (event.method === "initialize" ||
-          event.method === "session-v2/resolve" ||
+        (isSessionMethod(event.method) ||
           event.method === mobilePrepareInputAttachments ||
-          event.method === mobileReadWorkspaceFile ||
-          sessionReadMethods.some((method) => method === event.method) ||
-          sessionInputMethods.some((method) => method === event.method)) &&
+          event.method === mobileReadWorkspaceFile) &&
         isRecord(event.params) &&
         Object.keys(event).every((key) => ["type", "requestId", "method", "params"].includes(key));
       break;

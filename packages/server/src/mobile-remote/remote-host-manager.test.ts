@@ -1388,6 +1388,94 @@ test("Goal controls are advertised on pairing and auth only after the handler is
   }
 });
 
+test("a phone socket checks Host replies and retires pending reads on same-device auth", async () => {
+  dir = mkdtempSync(join(tmpdir(), "session-reader-"));
+  const devices = new TrustedDeviceStore(join(dir, "devices.json"));
+  const device = devices.addDevice({ name: "phone", secretHash: "synthetic" });
+  const hostId = "fixture";
+  const projects = "session-v2/projects/list";
+  const hello = {
+    sessionVersion: 3,
+    hostId,
+    capabilities: { methods: [projects], maxTurnsPage: 100, maxItemsPage: 200, push: false },
+  };
+  const pending = Promise.withResolvers<AbortSignal>();
+  const resumed = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let result: unknown;
+  const host = new RemoteHostManager({
+    devices,
+    onClientEvent: () => {
+      throw Error("Unexpected fallback");
+    },
+    sessionRead: {
+      hostId: async () => hostId,
+      async read(request, signal) {
+        calls.push(request.method);
+        if (request.method === projects && !result) {
+          pending.resolve(signal);
+          await resumed.promise;
+          return { result: { hostId, projects: [] } };
+        }
+        return { result };
+      },
+    },
+  });
+  const started = await host.start({ host: "127.0.0.1", port: 0 });
+  const { WebSocket: WS } = await import("ws");
+  const socket = new WS(started.url.replace("http:", "ws:") + "/ws");
+  const auth = { type: "auth.device", deviceId: device.id, secretHash: "synthetic" };
+  const exchange = (event: object) =>
+    new Promise<Record<string, any>>((resolve) => {
+      socket.once("message", (raw) => resolve(JSON.parse(String(raw))));
+      socket.send(JSON.stringify(event));
+    });
+  const init = {
+    type: "session.v2.read",
+    requestId: "init",
+    method: "initialize",
+    params: { sessionVersions: [3] },
+  };
+  const read = { ...init, requestId: "read", method: projects, params: { hostId } };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+    expect((await exchange(auth)).type).toBe("auth.ok");
+    for (result of [
+      { ...hello, extra: true },
+      { ...hello, hostId: "another" },
+      { ...hello, sessionVersion: 2, capabilities: { methods: [projects], maxPageFrames: 64 } },
+    ]) {
+      expect((await exchange(init)).error.code).toBe(-32603);
+      expect((await exchange(read)).error.code).toBe(-32600);
+    }
+    result = hello;
+    expect((await exchange(init)).result).toEqual(hello);
+    expect((await exchange({ ...read, method: "session-v2/sessions/list" })).error.code).toBe(
+      -32601,
+    );
+    expect((await exchange({ ...read, method: "session-v2/sessions/open" })).error.code).toBe(
+      -32601,
+    );
+    expect(calls).toEqual(Array(4).fill("initialize"));
+    result = { hostId, projects: [], extra: true };
+    expect((await exchange(read)).error.code).toBe(-32603);
+    result = undefined;
+    socket.send(JSON.stringify(read));
+    const signal = await pending.promise;
+    expect((await exchange(auth)).type).toBe("auth.ok");
+    expect(signal.aborted).toBe(true);
+    resumed.resolve();
+    expect(await exchange(read)).toMatchObject({ requestId: "read", error: { code: -32600 } });
+  } finally {
+    resumed.resolve();
+    socket.terminate();
+    await host.stop();
+  }
+});
+
 test("composer is opt-in on real socket auth, with Host-owned identity for work and room requests", async () => {
   dir = mkdtempSync(join(tmpdir(), "composer-socket-"));
   const devices = new TrustedDeviceStore(join(dir, "devices.json"));

@@ -1,4 +1,18 @@
 import { z } from "zod";
+import { sessionItemLimits } from "../session/item-fold/limits.js";
+import {
+  sessionV3CapabilityFields,
+  sessionV3Methods,
+  sessionV3Notifications,
+  sessionV3ReadMethods,
+  sessionVersion3,
+} from "./session-v3.js";
+
+export * from "./session-v3.js";
+export * from "./session-v3-items.js";
+// The fold is pure and dependency-free, so the Host projector, the live layer
+// and the shared client reach it through this one entry.
+export * from "../session/item-fold/index.js";
 
 export const sessionVersion = 2;
 export const sessionReadMethods = [
@@ -24,7 +38,10 @@ export const unassignedSessionProject = "session-v2:unassigned";
 export const mobilePrepareInputAttachments = "session-v2/sessions/prepareAttachments";
 export const mobileReadWorkspaceFile = "session-v2/sessions/readWorkspaceFile";
 export type MobileHostReadMethod = SessionV2Method | typeof mobileReadWorkspaceFile;
-export type MobileSessionReadMethod = MobileHostReadMethod | typeof mobilePrepareInputAttachments;
+export type MobileSessionReadMethod =
+  | MobileHostReadMethod
+  | SessionV3Method
+  | typeof mobilePrepareInputAttachments;
 // Optional metadata on the phone transport envelope only. The strict method
 // results and their published Session v2 schema remain byte-compatible.
 export const mobileActivity = z.strictObject({
@@ -84,7 +101,11 @@ export const mobileSessionReadRoute = z.discriminatedUnion("kind", [
   }),
 ]);
 export type MobileSessionReadRoute = z.infer<typeof mobileSessionReadRoute>;
-export const mobileSessionResolveParams = z.strictObject({ hostId: id, sessionId, allowFresh: z.literal(true).optional() });
+export const mobileSessionResolveParams = z.strictObject({
+  hostId: id,
+  sessionId,
+  allowFresh: z.literal(true).optional(),
+});
 const cursor = z.string().min(1).max(1024);
 const revision = z.number().int().nonnegative();
 const scope = { hostId: id, projectId: id, sessionId };
@@ -290,7 +311,12 @@ export const sessionV2 = {
     result: z.strictObject({ receipt: inputReceipt, execution: z.json().optional() }),
   },
   "session-v2/sessions/getInputReceipt": {
-    params: inputKey.extend({ inputDigest: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+    params: inputKey.extend({
+      inputDigest: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+    }),
     result: inputReceipt,
   },
   "session-v2/projects/list": {
@@ -347,18 +373,191 @@ export type SessionInputKey = z.infer<typeof inputKey>;
 export type SessionInputReceipt = SessionV2Result<"session-v2/sessions/getInputReceipt">;
 
 /** Canonical intent encoding shared by receipt lookup and admission. */
-export function encodeSessionInputIntent({ channel, input }: Pick<SessionInput, "channel" | "input">) {
+export function encodeSessionInputIntent({
+  channel,
+  input,
+}: Pick<SessionInput, "channel" | "input">) {
   return JSON.stringify([channel, input], (_key, value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(
-          Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-        )
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : value,
   );
 }
 
-/** Snapshot the method payloads. JSON-RPC framing is inherited from Desktop Host. */
+/**
+ * The complete version 3 surface: the turn and item methods, plus the input
+ * and project methods that are the same in both versions. `sessions/list`
+ * keeps its name but returns v3 directory rows. Version 2's `resolve`,
+ * `readOutput` and `readItem` are not part of it.
+ */
+export const sessionV3 = {
+  initialize: {
+    params: sessionV2.initialize.params,
+    result: z.strictObject({
+      sessionVersion: z.literal(sessionVersion3),
+      hostId: id,
+      capabilities: z.strictObject({
+        methods: z.array(z.enum(["session-v2/projects/list", ...sessionV3ReadMethods])),
+        ...sessionV3CapabilityFields,
+        inputReceipts: z.literal(true).optional(),
+        ordinaryInput: z.literal(true).optional(),
+      }),
+    }),
+  },
+  "session-v2/sessions/submitInput": sessionV2["session-v2/sessions/submitInput"],
+  "session-v2/sessions/getInputReceipt": sessionV2["session-v2/sessions/getInputReceipt"],
+  "session-v2/projects/list": sessionV2["session-v2/projects/list"],
+  ...sessionV3Methods,
+} as const;
+export type SessionV3Method = keyof typeof sessionV3;
+export type SessionV3Params<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["params"]>;
+export type SessionV3Result<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["result"]>;
+
+/** Versions this build can speak while clients move from 2 to 3. */
+export const supportedSessionVersions = [sessionVersion, sessionVersion3] as const;
+export type SupportedSessionVersion = (typeof supportedSessionVersions)[number];
+
+/**
+ * The version an `initialize` settles on: the highest one both sides list.
+ * `undefined` means answer with `sessionUpgradeRequired`. A Host or client
+ * that has not moved yet passes its own `supported` list (`[2]`).
+ */
+export function negotiateSessionVersion(
+  offered: readonly number[],
+  supported: readonly SupportedSessionVersion[] = supportedSessionVersions,
+): SupportedSessionVersion | undefined {
+  return [...supported].sort((a, b) => b - a).find((version) => offered.includes(version));
+}
+
+const sessionTables = { [sessionVersion]: sessionV2, [sessionVersion3]: sessionV3 } as const;
+
+/** Request methods of one version, without `initialize`. */
+export function sessionMethodsForVersion(version: SupportedSessionVersion): string[] {
+  return Object.keys(sessionTables[version]).filter((method) => method !== "initialize");
+}
+
+/** The gate a dispatcher applies after `initialize`: a method outside the version is unknown. */
+export function sessionMethodAvailable(method: string, version: SupportedSessionVersion): boolean {
+  return method !== "initialize" && Object.hasOwn(sessionTables[version], method);
+}
+
+/** Recognize wire requests even when this Host cannot dispatch them yet. */
+export function isSessionMethod(method: unknown): method is SessionV2Method | SessionV3Method {
+  return (
+    typeof method === "string" &&
+    (method === "initialize" ||
+      supportedSessionVersions.some((version) => sessionMethodAvailable(method, version)))
+  );
+}
+
+// Only these read handlers are wired for v3. In particular, the v2 sessions/list
+// handler cannot serve the directory contract with the same name in v3.
+const hostV3Reads = ["session-v2/projects/list"] as const;
+const hostV3Methods = [...hostV3Reads, ...sessionInputMethods];
+
+export function sessionHostMethodAvailable(
+  method: string,
+  version: SupportedSessionVersion | undefined,
+): method is Exclude<SessionV2Method, "initialize"> {
+  return (
+    version !== undefined &&
+    sessionMethodAvailable(method, version) &&
+    (version === sessionVersion || hostV3Methods.some((name) => name === method))
+  );
+}
+
+/** Validate the shared handlers' results before they leave a v3 connection. */
+export function validateSessionV3HostResult(method: string, result: unknown) {
+  const name = hostV3Methods.find((name) => name === method);
+  if (!name) throw new Error("Unavailable session method");
+  sessionV3[name].result.parse(result);
+}
+
+export function sessionHostInitialize(
+  version: SupportedSessionVersion,
+  hostId: string,
+  {
+    inputReceipts,
+    ordinaryInput,
+  }: Pick<SessionV2Params<"initialize">, "inputReceipts" | "ordinaryInput">,
+) {
+  const input = {
+    ...(inputReceipts && { inputReceipts }),
+    ...(ordinaryInput && { ordinaryInput }),
+  };
+  const capabilities =
+    version === sessionVersion
+      ? { methods: sessionReadMethods, maxPageFrames: 64, ...input }
+      : {
+          methods: hostV3Reads,
+          push: false,
+          maxTurnsPage: sessionItemLimits.turnsPageMax,
+          maxItemsPage: sessionItemLimits.itemsPageMax,
+          ...input,
+        };
+  return sessionTables[version].initialize.result.parse({
+    sessionVersion: version,
+    hostId,
+    capabilities,
+  });
+}
+
+/** One per asynchronous transport connection. A later hello supersedes an
+ * outstanding one. Failed attempts never replace the last successful version. */
+export class SessionNegotiation {
+  private attempt = 0;
+  private selected?: SupportedSessionVersion;
+
+  get version() {
+    return this.selected;
+  }
+
+  /** A new hello may have completed while this request was awaiting the Host. */
+  acceptsResult(method: string, result: unknown): boolean {
+    if (!sessionHostMethodAvailable(method, this.selected)) return false;
+    if (this.selected === sessionVersion3) validateSessionV3HostResult(method, result);
+    return true;
+  }
+
+  begin(params: unknown) {
+    const attempt = ++this.attempt;
+    return (result: unknown, expectedHostId?: string) => {
+      if (attempt !== this.attempt) return false;
+      const hello = sessionV2.initialize.params.parse(params);
+      const version = negotiateSessionVersion(hello.sessionVersions);
+      if (!version) throw new Error("Unexpected session version");
+      const reply = sessionTables[version].initialize.result.parse(result);
+      if (expectedHostId !== undefined && reply.hostId !== expectedHostId)
+        throw new Error("Unexpected session Host");
+      this.selected = version;
+      return true;
+    };
+  }
+}
+
+function methodTableSchema(table: Record<string, { params: z.ZodType; result: z.ZodType }>) {
+  return z.strictObject(
+    Object.fromEntries(
+      Object.entries(table).map(([name, method]) => [name, z.strictObject(method)]),
+    ),
+  );
+}
+
+/**
+ * Snapshot of the payloads of both versions and the v3 notifications
+ * (`tests/fixtures/session-v2.schema.json`). JSON-RPC framing is inherited
+ * from Desktop Host. Regenerate after a contract change with:
+ *
+ *   bun -e 'import {sessionV2JsonSchema as s} from "./packages/core/src/protocol/session-v2.ts";
+ *   await Bun.write("tests/fixtures/session-v2.schema.json", JSON.stringify(s(), null, 2) + "\n")'
+ */
 export function sessionV2JsonSchema() {
-  const methods = Object.entries(sessionV2).map(([name, method]) => [name, z.strictObject(method)]);
-  return z.toJSONSchema(z.strictObject(Object.fromEntries(methods)), { reused: "ref" });
+  return z.toJSONSchema(
+    z.strictObject({
+      version2: methodTableSchema(sessionV2),
+      version3: methodTableSchema(sessionV3),
+      notifications3: z.strictObject(sessionV3Notifications),
+    }),
+    { reused: "ref" },
+  );
 }

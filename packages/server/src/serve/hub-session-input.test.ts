@@ -3,7 +3,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { createHubSessionInput } from "./hub-session-input.js";
+import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
 
 const MiB = 1024 * 1024;
 
@@ -50,6 +51,34 @@ function hub() {
     call("session-v2/sessions/getInputReceipt", key(sessionId, name)).result;
   return { root, workspace, sessions, handler, submit, receipt };
 }
+
+test("Hub accepts exact protocol names and only offers ordinary input with receipts", () => {
+  for (const method of ["initialize", "serve/sessionOutputPage", ...Object.keys(sessionV3)])
+    expect(isHubSessionMethod(method)).toBe(true);
+  for (const method of ["session-v2/unknown", "session-v2/resolve/", "toString", ["initialize"]])
+    expect(isHubSessionMethod(method)).toBe(false);
+  const h = hub();
+  try {
+    for (const sessionVersions of [[3], [2, 3], [3, 2]]) {
+      const hello = h.handler.handle(
+        "initialize",
+        { sessionVersions, ordinaryInput: true },
+        "synthetic",
+      );
+      expect(hello).toHaveProperty("result");
+      if (!hello || !("result" in hello)) throw Error("Missing initialize reply");
+      expect(sessionV3.initialize.result.parse(hello.result).capabilities).toEqual({
+        methods: ["session-v2/projects/list"],
+        maxTurnsPage: 100,
+        maxItemsPage: 200,
+        push: false,
+      });
+    }
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
 
 function userRow(name: string, token: string) {
   return (
