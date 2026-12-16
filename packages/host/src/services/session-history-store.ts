@@ -149,6 +149,8 @@ export function historyTurnOf(row: Row): TurnRow {
 /** The public item. Its private columns (`detail*`, `attachmentRefs`) are not part of it. */
 export function historyItemOf(row: Row): SessionItem {
   const { parentItemId: _, ...rest } = JSON.parse(row.json as string) as SessionItem;
+  if (rest.turnId !== row.turnId || rest.itemId !== row.itemId)
+    throw new Error("Damaged Session history item address");
   return {
     ...rest,
     ...(row.parentItemId !== null ? { parentItemId: row.parentItemId } : {}),
