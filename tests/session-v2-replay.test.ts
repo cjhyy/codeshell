@@ -10,16 +10,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionV3 } from "../packages/core/src/protocol/session-v2.js";
 import { sessionTurn } from "../packages/core/src/protocol/session-v3-items.js";
-import type { FoldEvent } from "../packages/core/src/session/item-fold/index.js";
+import { replayMatrix } from "./helpers/session-v2/projection-cases.js";
 import {
   foldLive,
   multiBlockCase,
   normalize,
-  recordedCases,
   recordedPool,
-  syntheticCase,
-  withSupplements,
-  type ReplayCase,
   type ReplayView,
 } from "./helpers/session-v2/replay-cases.js";
 import { expectSemantics } from "./helpers/session-v2/replay-expectations.js";
@@ -31,78 +27,12 @@ import {
   writeArchive,
   writeJournal,
 } from "./helpers/session-v2/replay-journal.js";
-import { replayScenarios } from "./helpers/session-v2/scenarios.js";
 import { ReplayClient, recover } from "./helpers/session-v2/replay-recovery.js";
 
 const work = mkdtempSync(join(realpathSync(tmpdir()), "session-v2-replay-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-/** Events the journal cannot carry yet, injected by name, plus one fragmented result. */
-function supplementCase(): ReplayCase {
-  const run = { runId: "r" };
-  const base = syntheticCase("supplement", [
-    { type: "session_started", sessionId: "replay-session", promptTokens: 0, ...run },
-    {
-      type: "session_user_message",
-      text: "Input",
-      sessionId: "replay-session",
-      clientMessageId: "c1",
-      ...run,
-    },
-    {
-      type: "tool_use_start",
-      toolCall: {
-        id: "t1",
-        toolName: "Bash",
-        args: { command: "echo sample" },
-        presentation: "commandExecution",
-      },
-      ...run,
-    },
-    {
-      type: "tool_result",
-      result: { id: "t1", toolName: "Bash", result: "x".repeat(150_000) },
-      ...run,
-    },
-    { type: "turn_complete", reason: "completed", text: "x", ...run },
-  ] as FoldEvent[]);
-  const note = "plan §13.4: the Host does not publish approval events yet";
-  return withSupplements(base, [
-    {
-      after: 3,
-      note,
-      event: {
-        type: "approval_requested",
-        requestId: "a1",
-        toolName: "Bash",
-        action: "echo sample",
-        toolCallId: "t1",
-        ...run,
-      },
-    },
-    {
-      after: 3,
-      note,
-      event: {
-        type: "approval_resolved",
-        requestId: "a1",
-        decision: "approved",
-        decidedBy: { kind: "user", surface: "desktop" },
-        ...run,
-      },
-    },
-  ]);
-}
-
-const recorded = recordedCases();
-// Unmodified scenes refer to the very same case (e.g. parallel and
-// changes-update). Run the original matrix exactly once for each input.
-const scenarios = replayScenarios(recorded);
-const cases = [
-  ...new Set([...recorded, ...Object.values(scenarios).map((entry) => entry.sample)]),
-  multiBlockCase(),
-  supplementCase(),
-];
+const { recorded, cases } = replayMatrix();
 const same = (actual: ReplayView, expected: ReplayView) =>
   expect(normalize(actual)).toEqual(normalize(expected));
 

@@ -174,14 +174,46 @@ function stored(h: Home, id: string) {
     for (const row of all("turns")) snapshot.turns[row.turnId] = historyTurnOf(row);
     const items = all("items");
     for (const row of items) {
-      (snapshot.items[row.turnId] ??= {})[row.itemId] = historyItemOf(row);
+      const item = historyItemOf(row);
+      (snapshot.items[row.turnId] ??= {})[row.itemId] = item;
       const id = key(row.turnId, row.itemId);
       expect(row.detailFrom === null).toBe(row.detailThrough === null);
-      if (row.detailFrom !== null)
-        detail.set(id, {
-          from: JSON.parse(row.detailFrom),
-          through: JSON.parse(row.detailThrough),
-        });
+      if (row.detailFrom !== null) {
+        const { sources, sourceHash, ...from } = JSON.parse(row.detailFrom);
+        const through = JSON.parse(row.detailThrough);
+        detail.set(id, { from, through });
+        // All old position checks below compare the whole physical cursor.
+        // Check the additional private selectors independently against the item.
+        const expected = ["text", "args", "command", "result", "error", "action"].filter(
+          (field) =>
+            (item as Record<string, any>)[field]?.truncated &&
+            !("withheld" in item && item.withheld && ["result", "error"].includes(field)),
+        );
+        if (
+          item.type === "fileChange" &&
+          item.files?.some((file) => file.diffDeferred || file.diff?.truncated)
+        )
+          expected.push("diff");
+        if (!expected.length) {
+          expect(sources).toBeUndefined();
+          expect(sourceHash).toBeUndefined();
+        } else {
+          expect(sourceHash).toMatch(/^[A-Za-z0-9_-]{22}$/);
+          expect(Object.keys(sources).sort()).toEqual(expected.sort());
+          for (const field of expected) {
+            const source = sources[field];
+            if ("at" in source) {
+              expect(source.at).toBeGreaterThan(from.sequence);
+              expect(source.at).toBeLessThanOrEqual(through.sequence);
+            } else {
+              expect(field).toBe("text");
+              expect(source.runs.length).toBeGreaterThan(0);
+              expect(source.runs[0][0]).toBeGreaterThanOrEqual(from.sequence);
+              expect(source.runs.at(-1)[1]).toBeLessThanOrEqual(through.sequence);
+            }
+          }
+        }
+      }
       if (row.attachmentRefs !== null) refs.set(id, JSON.parse(row.attachmentRefs));
     }
     snapshot.removed = all("removed_items").map(({ turnId, itemId, removedOrdinal }) => ({
