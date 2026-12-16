@@ -1,5 +1,6 @@
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { isOrdinaryWorkInput } from "./work-input-fields.js";
 import {
   encodeSessionInputIntent,
@@ -32,6 +33,7 @@ import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, WorkerCommandError, type DesktopHostMethod } from "./server.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { readCurrentWorkspace } from "./business-read.js";
+import { sessionHistoryAuthority } from "./session-history-authority.js";
 
 interface TrustWatch {
   assertCurrent(): void;
@@ -40,16 +42,20 @@ interface TrustWatch {
 
 interface ReadWorkspace {
   cwd: string;
+  mainRoot?: string;
+  rootId?: string | null;
+  stamp?: string;
   assertCurrent(): void;
 }
 
-interface SessionReadAuthority {
+export interface SessionReadAuthority {
   activity?(value: MobileActivity): void;
   key: string | number;
   principal: string;
   assertCurrent(): void;
   projects(projectId?: string): Promise<readonly ProjectGrant[]>;
   visible(sessionId: string): boolean;
+  historyVisible?(sessionId: string): Promise<boolean>;
   capture?(scope: { projectId: string; sessionId: string }): Promise<ReadWorkspace>;
 }
 
@@ -72,9 +78,23 @@ interface ProjectGrant {
   roots: readonly { id: string; path: string; identity: string }[];
 }
 
+export type ProjectRead<T> = (
+  rootIds: readonly string[],
+  scope: string,
+  workspace: ReadWorkspace | undefined,
+  assertCurrent: () => void,
+  roots: ProjectGrant["roots"],
+  checkProject: () => Promise<void>,
+) => Promise<T>;
+
 export interface SessionV2Storage {
   hostId(): Promise<string>;
   registeredProject(sessionId: string): Promise<string | null>;
+  historyIdentity?(
+    scope: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
+    rootIds: readonly string[],
+    mainRoot: string,
+  ): Promise<string | null>;
   recoverMobileProject?(sessionId: string): Promise<string | null>;
   inputReservation(
     key: SessionInputKey,
@@ -115,6 +135,7 @@ export function sessionV2Methods(
   watchTrust?: (path: string) => TrustWatch,
   workspace?: (
     scope: SessionInputKey | Pick<SessionInputKey, "projectId" | "sessionId">,
+    requireUnarchived: boolean,
   ) => Promise<ReadWorkspace>,
   dispatchDesktop?: (
     channel: "native" | "external",
@@ -132,7 +153,11 @@ export function sessionV2Methods(
     assertCurrent: () => ctx.assertCurrent(),
     projects: (id) => projects(ctx, id),
     visible: (id) => canReadOutput(ctx, id),
-    ...(input && { capture: workspace }),
+    ...(input && workspace && { capture: (scope) => workspace(scope, true) }),
+  });
+  const desktopHistoryAuthority = (ctx: HostRequestContext): SessionReadAuthority => ({
+    ...desktop(ctx),
+    capture: workspace && ((scope) => workspace(scope, false)),
   });
 
   function parse<M extends SessionV2Method>(method: M, params: unknown): SessionV2Params<M> {
@@ -149,13 +174,8 @@ export function sessionV2Methods(
   async function projectRead<T>(
     input: { hostId: string; projectId: string; sessionId?: string },
     ctx: SessionReadAuthority,
-    read: (
-      rootIds: readonly string[],
-      scope: string,
-      workspace: ReadWorkspace | undefined,
-      assertCurrent: () => void,
-      roots: ProjectGrant["roots"],
-    ) => Promise<T>,
+    read: ProjectRead<T>,
+    history?: () => void,
   ) {
     await assertHost(input.hostId, ctx);
     const lookup = async () => {
@@ -163,7 +183,7 @@ export function sessionV2Methods(
       if (!project?.roots.length) throw new HostRevokedError();
       return project;
     };
-    const checkHistory = input.sessionId ? fence.capture(input.sessionId) : undefined;
+    const checkHistory = history ?? (input.sessionId ? fence.capture(input.sessionId) : undefined);
     const checkSession = input.sessionId
       ? await ctx.capture?.({ projectId: input.projectId, sessionId: input.sessionId })
       : undefined;
@@ -193,6 +213,9 @@ export function sessionV2Methods(
             for (const watcher of trust) watcher.assertCurrent();
           },
           project.roots,
+          async () => {
+            if (!isDeepStrictEqual(project, await lookup())) throw new HostRevokedError();
+          },
         );
       });
       if (visibility !== undefined && visibility !== visibilityRevision()) throw directoryChanged();
@@ -581,5 +604,13 @@ export function sessionV2Methods(
       throw error;
     }
   }
-  return { initialize, reads, mobileRead, mobileReserve, mobileAttachment };
+  return {
+    initialize,
+    reads,
+    mobileRead,
+    mobileReserve,
+    mobileAttachment,
+    desktopHistoryAuthority,
+    ...sessionHistoryAuthority(storage, projectRead, fence),
+  };
 }

@@ -123,6 +123,10 @@ await serveSessionIndexWorker({
           return sessionV2.recover(payload as Parameters<SessionV2Directory["recover"]>[0]);
         case "session-v2/registeredProject":
           return { projectId: sessionV2.registeredProject(payload as string) ?? null };
+        case "session-v2/historyIdentity":
+          return sessionV2.historyIdentity(
+            ...(payload as Parameters<SessionV2Directory["historyIdentity"]>),
+          );
         case "session-v2/registeredSessions":
           return (payload as string[]).filter((id) => sessionV2!.ownsSession(id));
         case "session-v2/inputReservation":
