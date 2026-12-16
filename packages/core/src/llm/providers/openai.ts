@@ -82,7 +82,6 @@ import { wireToolInputSchema } from "../tool-wire-schema.js";
  *
  * Returns a spreadable partial so callers omit each key entirely when the API
  * reports no value — keeping the field `undefined` rather than a misleading 0.
- * See docs/todo/prompt-cache-optimization.md.
  */
 function cachedTokensOf(usage: unknown): {
   cacheReadTokens?: number;

@@ -4,8 +4,7 @@
  * order and the teardown, which are the parts that cannot be checked by reading
  * one module.
  *
- * Codex is driven through a FAKE app-server so CI needs no binary or login; the
- * real-binary proof lives in `docs/todo/evidence/`.
+ * Codex is driven through a FAKE app-server so CI needs no binary or login.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import {

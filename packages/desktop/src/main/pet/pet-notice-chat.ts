@@ -6,8 +6,7 @@ import type {
 import type { NoticeOutboxOutcome, NoticeRefusalReason } from "./pet-notice-types.js";
 
 /**
- * Mimi's chat log as the notice router writes it (design:
- * docs/todo/mimi-chat-log-20261211.md §7). Every notice the router sends over
+ * Mimi's chat log as the notice router writes it. Every notice the router sends over
  * IM is a row of her chat: a closure, report or brief its writer added before
  * submitting, or a `notice:<recordId>` row the router adds itself. The row
  * carries the send's delivery key, and every result is written back to it.

@@ -2160,8 +2160,7 @@ export class AgentBridge implements PetStateBridge {
    * Callers today are the renderer `agent/run` path and Panel App submissions,
    * which explicitly carry their host window. This is deliberately NOT wired
    * into `reserveHostSession`: pet work delegation is a headless run with no
-   * owning window, where claiming one would be a lie. See
-   * docs/todo/external-agent-runtime-tool-bridge-design.md §9.3.
+   * owning window, where claiming one would be a lie.
    */
   claimSessionPanelOwner(sessionId: string, webContentsId: number): void {
     // Retire browser UI grants immediately when another window starts owning

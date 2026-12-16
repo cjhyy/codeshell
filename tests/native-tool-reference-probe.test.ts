@@ -14,7 +14,7 @@ import {
   sendExact,
   usageEvidence,
   validateBody,
-} from "../docs/todo/prompt-cache-probes-20261111/native-tool-reference-probe.mjs";
+} from "./fixtures/prompt-cache-probes/native-tool-reference-probe.mjs";
 
 const dirs: string[] = [];
 afterEach(async () => {

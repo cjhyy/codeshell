@@ -14,7 +14,6 @@ installPromptPrefixGuard({ beforeEach, afterEach });
  * cacheCreationTokens) so the ring's hover tooltip can show a hit rate. Before
  * this, usage_update only carried promptTokens and the cache numbers — already
  * parsed by the providers and logged — never reached the renderer.
- * See docs/todo/prompt-cache-optimization.md.
  */
 function makeDeps(
   responses: LLMResponse[],

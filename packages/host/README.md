@@ -64,5 +64,4 @@ These explicit async methods do not change HostRuntime's synchronous lifecycle.
 Desktop retains path grants/cache/OAuth resolution; Hub retains HTTP authority,
 owner cancellation, review tokens, revision checks and mutation gates. Snapshot,
 journal, output replay, UI catalog and transcript formatting remain with their
-existing owners. See the [review evidence](../../../docs/todo/evidence/host-shared-services-cc-review-20261015.md)
-for review state and validation limits.
+existing owners.

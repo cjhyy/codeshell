@@ -3,7 +3,7 @@
  * CodeShell tools (§11.2).
  *
  * Shape and constraints are not guesswork — they were established against a real
- * `codex-cli 0.145.0` (probes in `docs/todo/evidence/`):
+ * `codex-cli 0.145.0`:
  *
  *  - Codex sends `accept: text/event-stream, application/json`. Answering with a
  *    plain JSON body makes it report `user cancelled MCP tool call` — a

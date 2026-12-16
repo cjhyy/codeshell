@@ -1,6 +1,5 @@
 /**
- * Rule 5 of docs/todo/prompt-cache-optimization.md §五: every break of a
- * session's request prefix must be attributable. Production code reports the
+ * Every break of a session's request prefix must be attributable. Production code reports the
  * retroactive rewrites it applies and the model requests it sends; the
  * test-only guard (testing/prompt-prefix-guard.ts) checks that consecutive
  * requests of a session extend each other unless a rewrite was reported in

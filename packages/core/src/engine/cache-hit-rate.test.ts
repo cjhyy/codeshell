@@ -2,7 +2,7 @@ import { describe, it, expect } from "bun:test";
 import { cacheHitRate } from "./model-facade.js";
 
 /**
- * cacheHitRate visibility helper (docs/todo/prompt-cache-optimization.md §四 step 1).
+ * cacheHitRate visibility helper.
  * Hit rate = cacheRead / (cacheRead + cacheCreation + uncachedInput).
  */
 describe("cacheHitRate", () => {

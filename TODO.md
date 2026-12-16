@@ -1,6 +1,6 @@
 # CodeShell 待办
 
-2026-12-15 核对。0.14.0-rc.1 候选已整合 #825 的运行中答题和 #827 的手机队列。下文区分代码、决策、发行验收和暂缓项。旧编号与原始证据见[清理对照](docs/todo/post-014-todo-triage.md)、[分批台账](docs/todo/post-014-batch-audit.md)、[第二次组合](docs/todo/post-014-combined-02.md)、[组合 03](docs/todo/post-014-combined-03.md)和[原始路线图](docs/todo/roadmap-0.12.0-20261203.md)。历史统计中的“未核”表示当时尚未核查。PF-11 已完成 [Linux 八轮对照](docs/todo/post-014-b13-ci.md)，保留当前隔离。
+2026-12-15 核对。0.14.0-rc.1 候选已整合 #825 的运行中答题和 #827 的手机队列。下文区分代码、决策、发行验收和暂缓项。旧编号与原始证据见[清理对照](docs/todo/post-014-todo-triage.md)、[分批台账](docs/todo/post-014-batch-audit.md)、[第二次组合](docs/todo/post-014-combined-02.md)和[组合 03](docs/todo/post-014-combined-03.md)。历史统计中的“未核”表示当时尚未核查。PF-11 已完成 [Linux 八轮对照](docs/todo/post-014-b13-ci.md)，保留当前隔离。
 
 ## 一、开发与核查（M 及以下）
 

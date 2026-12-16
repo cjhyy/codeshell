@@ -8,7 +8,6 @@
  * byte the same way; only the final message (the task) differs. The next run
  * of the session then reads this run's cached prefix (append-only transcript
  * rendering, memory-transcript.ts).
- * See docs/todo/prompt-cache-optimization.md §五 (head / ledger / tail).
  */
 import {
   memoryPromptSegments,

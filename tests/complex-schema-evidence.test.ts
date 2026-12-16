@@ -5,23 +5,20 @@ import { installFixtureNetworkGuard } from "./helpers/network-fixture.js";
 const network = installFixtureNetworkGuard(); // Evidence auditing never contacts a provider.
 afterAll(() => network.restore());
 const { scoreResponse } =
-  await import("../docs/todo/prompt-cache-probes-20261111/complex-schema-probe-20261112.ts");
+  await import("./fixtures/prompt-cache-probes/complex-schema-probe-20261112.ts");
 const { complexSchemaCases, compareComplexSchemaArgs } =
-  await import("../docs/todo/prompt-cache-probes-20261111/complex-schema-cases-20261112.mjs");
+  await import("./fixtures/prompt-cache-probes/complex-schema-cases-20261112.mjs");
 const { costNanoUsd, LIMITS } =
-  await import("../docs/todo/prompt-cache-probes-20261111/complex-probe-budget-20261112.mjs");
+  await import("./fixtures/prompt-cache-probes/complex-probe-budget-20261112.mjs");
 const evidenceText = readFileSync(
-  new URL(
-    "../docs/todo/prompt-cache-probes-20261111/complex-schema-evidence-20261112.json",
-    import.meta.url,
-  ),
+  new URL("./fixtures/prompt-cache-probes/complex-schema-evidence-20261112.json", import.meta.url),
   "utf8",
 );
 const evidence = JSON.parse(evidenceText);
 const prior = JSON.parse(
   readFileSync(
     new URL(
-      "../docs/todo/prompt-cache-probes-20261111/native-tool-reference-evidence-20261111.json",
+      "./fixtures/prompt-cache-probes/native-tool-reference-evidence-20261111.json",
       import.meta.url,
     ),
     "utf8",

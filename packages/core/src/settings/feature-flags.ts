@@ -70,7 +70,7 @@ export const FEATURE_FLAGS = {
     description: "Expose allowlisted CodeShell tools to an external Agent Runtime",
   },
   /**
-   * Optimization Lab (docs/todo/optimization-lab-mvp.md). Default OFF while the
+   * Optimization Lab. Default OFF while the
    * experimental capability is being evaluated. Desktop loads its module only
    * when this flag is enabled.
    */
@@ -79,7 +79,7 @@ export const FEATURE_FLAGS = {
     description: "Load the experimental Optimization Lab module in Desktop",
   },
   /**
-   * Experimental Computer Use spike (docs/todo/computer-runtime-cua-design.md).
+   * Experimental Computer Use spike.
    * Desktop main spawns an embedded Cua Driver daemon on macOS and exposes it
    * to sessions as the host-owned `host:cua-driver` MCP server. Default OFF;
    * read from user settings at app start, so toggling needs a restart.

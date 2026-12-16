@@ -19,11 +19,10 @@ const {
   summarize,
   surfaceFor,
   withoutMarkers,
-} = await import("../docs/todo/prompt-cache-probes-20261111/complex-schema-probe-20261112.ts");
+} = await import("./fixtures/prompt-cache-probes/complex-schema-probe-20261112.ts");
 const { complexSchemaCases, complexSchemaDefinitions } =
-  await import("../docs/todo/prompt-cache-probes-20261111/complex-schema-cases-20261112.mjs");
-const { LIMITS } =
-  await import("../docs/todo/prompt-cache-probes-20261111/complex-probe-budget-20261112.mjs");
+  await import("./fixtures/prompt-cache-probes/complex-schema-cases-20261112.mjs");
+const { LIMITS } = await import("./fixtures/prompt-cache-probes/complex-probe-budget-20261112.mjs");
 const { initializeRunToolSurface } = await import("../packages/core/src/engine/run-tooling.js");
 const { toolSearchToolDef } =
   await import("../packages/core/src/tool-system/builtin/tool-search.js");

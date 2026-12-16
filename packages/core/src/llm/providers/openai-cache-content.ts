@@ -8,7 +8,7 @@
  * provider resumes a cached prefix only when everything before the save point
  * is byte-identical. Probe (Claude via OpenRouter): string in one request and
  * marked array in the next lost the cache from that message on; arrays in
- * both restored a full read. See docs/todo/prompt-cache-probes-20261112.
+ * both restored a full read.
  *
  * Under a strategy that places markers, text content is therefore always
  * sent as a text-part array. That includes assistant messages: the stable

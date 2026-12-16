@@ -3,7 +3,7 @@ import { AnthropicClient } from "./anthropic.js";
 import type { CreateMessageOptions } from "../types.js";
 
 /**
- * Prompt-cache optimization step 2 (docs/todo/prompt-cache-optimization.md §四):
+ * Prompt-cache optimization step 2:
  * put ONE cache_control breakpoint on the LAST tool so the whole tools array
  * (all ~73 definitions) becomes a cached prefix. CC treats tools as a single
  * stable block and marks the tail, rather than one marker per tool. These tests

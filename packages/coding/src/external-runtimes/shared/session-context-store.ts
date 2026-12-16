@@ -3,8 +3,8 @@
  *
  * One loopback MCP bridge serves every concurrent Codex thread, so this map is
  * what keeps two sessions apart. Identity arrives as `_meta.threadId`, injected
- * by the Codex app-server and — verified empirically against codex-cli 0.145.0,
- * see `docs/todo/evidence/` — not influenceable by the model. Tool *arguments*
+ * by the Codex app-server and — verified empirically against codex-cli 0.145.0 —
+ * not influenceable by the model. Tool *arguments*
  * are the opposite: fully model-controlled, and therefore never consulted here.
  *
  * Every failure mode is a refusal. There is no "use the foreground session",

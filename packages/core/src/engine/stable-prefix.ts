@@ -14,7 +14,6 @@
  *     the run start lets the next run (or a retry after an in-run rewrite)
  *     resume from there.
  *
- * See docs/todo/prompt-cache-optimization.md §五.
  */
 import type { Message } from "../types.js";
 

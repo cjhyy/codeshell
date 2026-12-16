@@ -1,7 +1,6 @@
 /**
  * AgentModule — the single trusted product-module interface that unifies
- * CapabilityModule and ExtensionModule (design:
- * docs/todo/agent-module-resolved-composition-design.md). Hosts and Engines
+ * CapabilityModule and ExtensionModule. Hosts and Engines
  * consume frozen declarations and own activated resources through lifetime scopes.
  */
 import type {

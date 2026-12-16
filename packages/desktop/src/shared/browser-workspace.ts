@@ -7,7 +7,7 @@
  * workspace, so they never fight over each other's tabs.
  *
  * Both were previously the same key (`bucket`), which is why neither could vary
- * independently. See docs/todo/browser-profile-workspace-lease-design.md §2.
+ * independently.
  */
 
 import { browserProfileIdForBucket, resolveBrowserProfileId } from "./browser-profile.js";

@@ -1,5 +1,5 @@
 /**
- * Mimi's chat log (design: docs/todo/mimi-chat-log-20261211.md).
+ * Mimi's chat log.
  *
  * One append-only log per Mimi Session holds every bubble the owner sees in
  * her chat. The Desktop Host is its only writer; each line either adds

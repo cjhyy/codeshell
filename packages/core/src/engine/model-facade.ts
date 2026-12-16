@@ -83,7 +83,7 @@ function nextReqId(): string {
  * already includes the cached portion). Returns undefined when the provider
  * reported no cache info at all, so `llm.request` only carries the field when
  * it's meaningful. Makes hit-rate observable in logs — the prerequisite for
- * any caching tuning (docs/todo/prompt-cache-optimization.md §四 step 1).
+ * any caching tuning.
  */
 export function cacheHitRate(usage: LLMResponse["usage"]): number | undefined {
   return cacheHitRateFromUsage(usage);

@@ -10,7 +10,7 @@ import type { Message } from "../../types.js";
  * A provider resumes a cached prefix only when the bytes before the save point
  * are identical. A message sent as a marked text-block array in one request
  * and as a plain string in the next is NOT identical (verified on the Claude
- * route via OpenRouter: docs/todo/prompt-cache-probes-20261112/README.md), so
+ * route via OpenRouter), so
  * the representation of a message must not depend on whether it carries a
  * marker. Moving the marker may change the marker field and nothing else.
  */

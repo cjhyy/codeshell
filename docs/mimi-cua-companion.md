@@ -374,7 +374,7 @@ app's fullscreen Space, it no longer uses `moveTop()` on macOS (that left a whit
 backing on 1× displays), and the moving form no longer hides CodeShell's Dock
 icon. Still open: physical hot-unplug (only simulated), capture hiding through
 the real CUA driver channel, ⌘⇧Esc in a fullscreen Space, and packaged release
-acceptance (see `docs/todo/mimi-single-entry-movement-plan.md` §9).
+acceptance.
 Merged in PR #267; a local packaged candidate of that exact tree passed
 `e2e-mimi-presence-packaged` in a private HOME (plan §9.7).
 

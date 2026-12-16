@@ -3,7 +3,7 @@ import {
   complexSchemaCases,
   complexSchemaDefinitions,
   compareComplexSchemaArgs,
-} from "../docs/todo/prompt-cache-probes-20261111/complex-schema-cases-20261112.mjs";
+} from "./fixtures/prompt-cache-probes/complex-schema-cases-20261112.mjs";
 import {
   validateToolArgsStrict,
   validateToolInputSchemaStrict,

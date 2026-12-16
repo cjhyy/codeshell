@@ -11,7 +11,6 @@
  *   own profile, so a login done in one Session is available to the next
  *   (shared-auth) without leaking across projects.
  *
- * See docs/todo/browser-profile-workspace-lease-design.md §7.
  */
 
 import { join, resolve } from "node:path";

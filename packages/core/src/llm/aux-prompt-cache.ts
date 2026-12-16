@@ -3,7 +3,7 @@
  * summary, goal judge). These calls repeat most of their prompt on the next run of the
  * same session, but a provider only resumes from a save point at the end of a
  * message, so the repeated part is sent as its own messages with the stable
- * boundary after the last of them. See docs/todo/prompt-cache-optimization.md §五.
+ * boundary after the last of them.
  */
 import type { PromptCacheRequestContext, PromptCacheStrategy } from "./prompt-cache.js";
 import { usesExplicitCacheMarkers } from "./providers/openai-cache-content.js";
