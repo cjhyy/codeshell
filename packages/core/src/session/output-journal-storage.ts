@@ -43,6 +43,33 @@ interface Segment {
   start: OutputPosition;
   end?: OutputPosition;
 }
+/**
+ * Committed progress of `history-archive.jsonl`. Bytes past `bytes` are an
+ * unfinished attempt: readers ignore them and the next attempt reclaims them.
+ */
+export interface OutputArchiveProgress {
+  version: 1;
+  file: { dev: number; ino: number; stable?: PersistentFileIdentity };
+  /** The journal start, unless a prefix was retired before any archive existed. */
+  start: OutputPosition;
+  through: OutputPosition;
+  bytes: number;
+  /** The last checkpoint line; its hash chains every earlier section. */
+  checkpoint: { offset: number; sha256: string };
+  sections: number;
+  /** Only sections whose original records are still retained, in journal order. */
+  retained: OutputArchiveSection[];
+}
+/** SHA-256 covers [offset, next offset or progress.bytes), including the checkpoint. */
+export interface OutputArchiveSection extends SealedOutputRange {
+  offset: number;
+  sha256: string;
+}
+/** A whole-event range no append can change any more. */
+export interface SealedOutputRange {
+  from: OutputPosition;
+  through: OutputPosition;
+}
 interface Manifest {
   version: 1;
   identity: string;
@@ -50,7 +77,9 @@ interface Manifest {
   floor: OutputPosition;
   anchor: { end: OutputPosition; retained: boolean };
   segments: Segment[];
+  archive?: OutputArchiveProgress;
 }
+export const HISTORY_ARCHIVE_NAME = "history-archive.jsonl";
 const NAME = "output-journal-segments.json";
 const MANIFEST_BYTES = 32 * 1024;
 const SEGMENT_BYTES = 16 * 1024 * 1024; // Soft threshold; never split a whole event.
@@ -70,6 +99,36 @@ function valid(position: OutputPosition): boolean {
     Number.isSafeInteger(position.offset) &&
     position.offset >= 0 &&
     /^[a-f0-9]{64}$/.test(position.hash)
+  );
+}
+function validArchive(archive: OutputArchiveProgress): boolean {
+  return (
+    archive.version === 1 &&
+    Number.isSafeInteger(archive.file?.dev) &&
+    Number.isSafeInteger(archive.file.ino) &&
+    (archive.file.stable === undefined || isValidPersistentFileIdentity(archive.file.stable)) &&
+    valid(archive.start) &&
+    valid(archive.through) &&
+    archive.through.sequence > archive.start.sequence &&
+    Number.isSafeInteger(archive.sections) &&
+    archive.sections > 0 &&
+    Number.isSafeInteger(archive.bytes) &&
+    Number.isSafeInteger(archive.checkpoint?.offset) &&
+    archive.checkpoint.offset > 0 &&
+    archive.checkpoint.offset < archive.bytes &&
+    /^[a-f0-9]{64}$/.test(archive.checkpoint.sha256) &&
+    Array.isArray(archive.retained) &&
+    archive.retained.length <= MAX_SEGMENTS &&
+    archive.retained.length <= archive.sections &&
+    archive.retained.every(
+      (section, i) =>
+        valid(section?.from) &&
+        valid(section.through) &&
+        Number.isSafeInteger(section.offset) &&
+        section.offset > (archive.retained[i - 1]?.offset ?? -1) &&
+        section.offset < archive.checkpoint.offset &&
+        /^[a-f0-9]{64}$/.test(section.sha256),
+    )
   );
 }
 /** Persisted identities survive remounts; open-vs-name checks below stay boot-local. */
@@ -162,6 +221,7 @@ function readManifest(fd: number, identity: string, pin: OutputStoragePin): Mani
       !Array.isArray(manifest.segments) ||
       !manifest.segments.length ||
       manifest.segments.length > MAX_SEGMENTS ||
+      (manifest.archive !== undefined && !validArchive(manifest.archive)) ||
       value.sha256 !== hash(JSON.stringify(manifest))
     )
       throw new Error("Output storage manifest proof is damaged");
@@ -358,6 +418,7 @@ export class SegmentedOutputFile {
           throw new Error("Output segment was lost, truncated or replaced");
         if (segment.end) expected = segment.end;
       }
+      if (this.manifest.archive) pendingOutputArchive(this.manifest);
       this.size = this.regions.at(-1)!.end;
       if (this.size - this.floor.offset > PAYLOAD_BYTES)
         throw new Error("Output retained storage exceeds its bound");
@@ -593,13 +654,98 @@ export function admitPersistentOutputStorage(
     );
   }
 }
-/** Whole-event rotation. Durable floor precedes deletion; original anchor inode survives. */
+function sealedRanges(manifest: Manifest): SealedOutputRange[] {
+  const ranges: SealedOutputRange[] = [];
+  if (manifest.anchor.retained && manifest.anchor.end.sequence > manifest.floor.sequence)
+    ranges.push({ from: manifest.floor, through: manifest.anchor.end });
+  for (const segment of manifest.segments)
+    if (segment.end) ranges.push({ from: segment.start, through: segment.end });
+  return ranges;
+}
+
+/** The retained proofs must cover exactly the sealed prefix from floor to through. */
+export function pendingOutputArchive(manifest: Manifest): SealedOutputRange[] {
+  const ranges = sealedRanges(manifest);
+  const progress = manifest.archive;
+  if (!progress) {
+    if (manifest.floor.sequence)
+      throw new Error("Output history archive is missing its retired prefix");
+    return ranges;
+  }
+  const { retained, through } = progress;
+  if (
+    !same(retained.at(-1)?.through ?? manifest.floor, through) ||
+    retained.some((section, i) => {
+      const range = ranges[i];
+      return !range || !same(section.from, range.from) || !same(section.through, range.through);
+    })
+  )
+    throw new Error("Output history archive does not match retained ranges");
+  return ranges.slice(retained.length);
+}
+
+/**
+ * Under state.lock, before even creating a segment. Hash exactly the sections
+ * about to lose their originals, including their checkpoint lines. This also
+ * re-reads a synchronous catch-up after fsync, independent of the callback.
+ */
+function verifyRetirement(directory: string, progress: OutputArchiveProgress, count: number): void {
+  const path = join(directory, HISTORY_ARCHIVE_NAME);
+  const fd = open(path, constants.O_RDONLY);
+  try {
+    const before = stamp(fd);
+    const at = fstatSync(fd);
+    if (at.nlink !== 1 || at.size < progress.bytes || !matchesFile(path, progress.file, at))
+      throw new Error("Output history archive was lost, truncated or replaced");
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    for (let i = 0; i < count; i++) {
+      const section = progress.retained[i]!;
+      const end = progress.retained[i + 1]?.offset ?? progress.bytes;
+      const sha = createHash("sha256");
+      for (let pos = section.offset; pos < end; ) {
+        const n = readSync(fd, buffer, 0, Math.min(buffer.length, end - pos), pos);
+        if (!n) throw new Error("Output history archive truncated during retirement");
+        sha.update(buffer.subarray(0, n));
+        pos += n;
+      }
+      if (sha.digest("hex") !== section.sha256)
+        throw new Error("Output history archive section or checkpoint changed before retirement");
+    }
+    const named = lstatSync(path);
+    if (!named.isFile() || named.dev !== at.dev || named.ino !== at.ino || stamp(fd) !== before)
+      throw new Error("Output history archive changed during retirement");
+  } finally {
+    closeSync(fd);
+  }
+}
+/** Caller owns state.lock and has made the archive payload durable. */
+export function commitOutputArchive(
+  view: SegmentedOutputFile,
+  directory: string,
+  archive: OutputArchiveProgress,
+): void {
+  const fd = open(join(directory, NAME), constants.O_RDWR);
+  try {
+    if (!matchesFile(join(directory, NAME), view.pin.file, fstatSync(fd)))
+      throw new Error("Output storage manifest was replaced");
+    writeManifest(fd, { ...view.manifest, archive });
+    view.manifest.archive = archive;
+  } finally {
+    closeSync(fd);
+  }
+}
+/**
+ * Whole-event rotation. Durable floor precedes deletion; original anchor inode survives.
+ * A range leaves the journal only after `archive` made its folded form durable;
+ * this manifest write then commits that progress together with the new floor.
+ */
 export function rotateOutputStorage(
   view: SegmentedOutputFile,
   directory: string,
   headerEnd: number,
   head: OutputPosition,
   nextBytes: number,
+  archive: (ranges: SealedOutputRange[]) => OutputArchiveProgress,
 ): boolean {
   const manifest = structuredClone(view.manifest);
   const active = manifest.segments.at(-1)!;
@@ -609,11 +755,12 @@ export function rotateOutputStorage(
   )
     return false;
   active.end = { ...head };
-  manifest.segments.push(createSegment(directory, head));
+  const sealed = structuredClone(manifest);
   const removed: Segment[] = [];
   let retireAnchor = false;
+  // The new active segment counts, but exists only once the retired prefix is archived.
   while (
-    manifest.segments.length > MAX_SEGMENTS ||
+    manifest.segments.length + 1 > MAX_SEGMENTS ||
     head.offset - manifest.floor.offset + nextBytes > PAYLOAD_BYTES
   ) {
     if (manifest.anchor.retained) {
@@ -621,12 +768,32 @@ export function rotateOutputStorage(
       manifest.floor = { ...manifest.anchor.end };
       retireAnchor = true;
     } else {
-      const first = manifest.segments[0]!;
-      if (!first.end) throw new Error("Output event exceeds retained storage bound");
+      const first = manifest.segments[0];
+      if (!first?.end) throw new Error("Output event exceeds retained storage bound");
       removed.push(manifest.segments.shift()!);
       manifest.floor = { ...first.end };
     }
   }
+  const floor = manifest.floor.sequence;
+  if ((retireAnchor || removed.length) && floor > 0) {
+    if (typeof archive !== "function")
+      throw new Error("Output rotation requires a history archiver");
+    const needed = pendingOutputArchive(sealed).filter((range) => range.through.sequence <= floor);
+    if (needed.length) {
+      sealed.archive = archive(needed);
+      if (!sealed.archive || !validArchive(sealed.archive))
+        throw new Error("Invalid output history archive progress");
+      pendingOutputArchive(sealed);
+    }
+    const progress = sealed.archive;
+    const retiring =
+      progress?.retained.findIndex(({ through }) => same(through, manifest.floor)) ?? -1;
+    if (!progress || retiring < 0)
+      throw new Error("Output history archive does not cover the retention floor");
+    verifyRetirement(directory, progress, retiring + 1);
+    manifest.archive = { ...progress, retained: progress.retained.slice(retiring + 1) };
+  }
+  manifest.segments.push(createSegment(directory, head));
   const fd = open(join(directory, NAME), constants.O_RDWR);
   try {
     const at = fstatSync(fd);
@@ -659,3 +826,11 @@ export function rotateOutputStorage(
 export function shouldSegmentOutput(size: number, nextBytes: number): boolean {
   return size + nextBytes > SEGMENT_BYTES;
 }
+export {
+  directorySync as syncOutputDirectory,
+  matchesFile as matchesOutputFile,
+  open as openOutputFile,
+  same as sameOutputPosition,
+  valid as validOutputPosition,
+  write as writeOutputFile,
+};

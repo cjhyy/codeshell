@@ -51,6 +51,8 @@ const {
 } = await import("../packages/core/src/session/output-journal-manual-repair.js");
 const { initializeOutputStorage, rotateOutputStorage, SegmentedOutputFile } =
   await import("../packages/core/src/session/output-journal-storage.js");
+const { appendHistoryArchive } =
+  await import("../packages/core/src/session/output-history-archive.js");
 const { readPublishedOutputHead } =
   await import("../packages/core/src/session/output-journal-head.js");
 const { lockSync } = await import("../packages/core/src/utils/lockfile.js");
@@ -150,7 +152,16 @@ function segment(f: ReturnType<typeof fixture>, retire = false): void {
         head.identity,
       );
       try {
-        rotateOutputStorage(view, f.directory, end, head, 16 * 1024 * 1024);
+        rotateOutputStorage(view, f.directory, end, head, 16 * 1024 * 1024, (ranges) =>
+          appendHistoryArchive({
+            directory: f.directory,
+            sessionId: f.id,
+            identity: head.identity,
+            output: view,
+            progress: view.manifest.archive,
+            ranges,
+          }),
+        );
       } finally {
         view.close();
       }

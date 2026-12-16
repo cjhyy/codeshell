@@ -87,7 +87,7 @@
 
 ### 4.1 索引文件
 
-`<home>/session-v2/history-1.sqlite`，和现有的 `directory.sqlite` 分开。文件名带版本号：投影规则变了就换文件名，旧文件直接删，从「归档 + 日志」重建。由现有的存储 worker 独占读写，不引入新的跨进程写者。
+`<home>/session-v2/history-1.sqlite`，和现有的 `directory.sqlite` 分开。文件名带版本号：投影规则变了就换文件名，旧文件直接删，从「归档 + 日志」重建。由当前 Host 已有的存储 worker 独占读写，不引入新的跨进程写者。桌面和直连、经中继的手机共用 `task-storage-worker.ts`。独立 Hub 复用 `createSessionIndex` 的业务存储线程 `session-index-worker.ts`，用启动配置传入 Hub 的 `session-v2` 目录。两端都从这个线程调用 Host 共用的投影和读取实现。
 
 ```sql
 CREATE TABLE turns (
@@ -113,6 +113,7 @@ CREATE TABLE items (
   type TEXT NOT NULL, status TEXT NOT NULL,
   json TEXT NOT NULL,                  -- 类型化内容；大字段截到 64 KiB 并标记
   detailFrom TEXT, detailThrough TEXT, -- 完整内容在日志里的游标范围；已归档的为 NULL
+  attachmentRefs TEXT,                 -- 仅 Host 读取的附件定位与校验信息，随条目替换、撤销
   startedAt INTEGER, completedAt INTEGER,
   PRIMARY KEY (sessionId, turnId, itemId)
 );
@@ -125,34 +126,41 @@ CREATE TABLE projection_state (
   sessionId TEXT PRIMARY KEY,
   incarnation TEXT NOT NULL,
   archivedThrough INTEGER NOT NULL,    -- 归档文件已经读到哪
-  nextSequence INTEGER NOT NULL, nextOffset INTEGER NOT NULL,
-  hash TEXT NOT NULL,
+  nextSequence INTEGER NOT NULL, nextOffset INTEGER NOT NULL, -- 下一个物理帧的序号和起始字节位置
+  hash TEXT NOT NULL,                  -- 上一个完整事件结束处的链哈希
   foldState TEXT NOT NULL              -- 折叠器的续接状态（各轮的段计数、未闭合条目的映射）
 );
 CREATE INDEX turns_page    ON turns(sessionId, ordinal, turnId);
 CREATE INDEX turns_changes ON turns(sessionId, updatedOrdinal, turnId);
 CREATE INDEX items_page    ON items(sessionId, turnId, parentItemId, ordinal, ordinalInFrame, itemId);
 CREATE INDEX items_session_page ON items(sessionId, parentItemId, ordinal, ordinalInFrame, itemId);
+CREATE INDEX items_summary_pending ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId)
+  WHERE (type IN ('question', 'approval') AND status = 'waiting')
+     OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error');
+CREATE INDEX items_summary_reply ON items(sessionId, turnId, parentItemId, type, ordinal, ordinalInFrame, itemId)
+  WHERE type = 'agentMessage' AND parentItemId IS NULL;
 CREATE INDEX items_changes ON items(sessionId, updatedOrdinal, turnId, itemId);
 CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId, itemId);
 ```
 
-第 2 步用 `EXPLAIN QUERY PLAN` 检查最近 25 轮、轮和条目及撤销记录的增量查询、子代理内部分页、跨轮条目分页。要求按索引定位和排序，不能出现临时排序。`items/list` 指定 `turnId` 时用 `items_page`，省略时用 `items_session_page`。`sessions/changes` 同时读取顶层和子条目，按 `sessionId` 和更新序号定位，索引中这两列必须相邻。
+第 2 步用 `EXPLAIN QUERY PLAN` 检查最近 25 轮、摘要的候选条目、轮和条目及撤销记录的增量查询、子代理内部分页、跨轮条目分页。要求按索引定位和排序，不能出现临时排序。摘要按主键取首条用户消息和最终回复。未完成的轮没有最终回复时，用 `items_summary_reply` 逆序取最后一条顶层助手消息。用 `items_summary_pending` 取所有等待中的提问和审批以及顶层错误，保留子代理的待处理项。这些候选交给 `summarizeTurn`，不为摘要加载整轮工具内容。`items/list` 指定 `turnId` 时用 `items_page`，省略时用 `items_session_page`。`sessions/changes` 同时读取顶层和子条目，按 `sessionId` 和更新序号定位，索引中这两列必须相邻。
 
 ### 4.2 投影怎么跑
 
-- **只投影到已发布的位置。** 日志的权威末尾是 `state.json` 里钉住的 published head，不是文件末尾。投影沿用现有读取的全部校验：分段清单、哈希链、完整事件边界（一个事件被拆成多个分片时，分片齐了才算）。
+- **只投影到已发布的位置。** 由 `state.json` 的 `outputJournalHead` 固定水位文件身份和初始位置。用 `readPublishedOutputHead` 读取该文件里已发布的 `sequence`、`offset` 和 `hash`，只处理到这个完整事件边界。投影沿用现有读取的全部校验：分段清单、哈希链、完整事件边界（一个事件被拆成多个分片时，分片齐了才算）。
 - **续投**：从 `projection_state` 记的位置开始，只读新增的完整记录，每批一个事务并同时推进位置和 `foldState`。校验只在投影时做一次，读索引时不再读日志。
 - **触发**：Host 收到带 `outputCursor` 的事件时通知存储 worker 续投；任何读请求进来也先续投到当前已发布位置再查库。
 - **不依赖写者是谁**：投影只按位置读文件，不用给引擎 worker、Host 发布者、外部运行时记录器各加钩子。
 - **进行中的条目也入库**：日志里每秒合并落一次增量，投影把它折成 `status: inProgress` 的条目。断线重连能拿到已经写出的那部分。
-- **身份变了就重建**：`incarnation` 对不上时删掉这个会话的行，从归档和日志重新投影。
+- **身份变了就重建**。目录以 `outputCoverageIncarnation` 核对登记。投影和分页还要区分 `readHeader` 给出的日志身份。投影的 `incarnation` 同时绑定这两者，正常轮转不变。只有通过当前会话和日志的身份校验后，发现索引的 `incarnation` 对不上，才清除这个会话的索引行，从归档和日志重新投影。文件被替换、哈希链损坏或登记失效时拒绝读取，不能用旧索引回包或自动登记。
 
 **日志有容量上限，淘汰前先归档（不出「历史缺口」提示）。** 现有日志是分段存的：每段约 16 MiB，最多 16 段，总预算 256 MiB，超了就删最老的段并推进保留起点 `floor`（`output-journal-storage.ts:56-63`），而且轮转时 `incarnation` 不变。如果索引只能从日志重建，长会话删库后最早的几轮就没了。做法：
 
 - 每个会话多一个只追加的归档文件 `sessions/<id>/history-archive.jsonl`，存的是**折叠好的条目操作**（就是 §4.3 的 `fold` 输出，大字段已截到 64 KiB），外加末尾的折叠状态检查点。
 - 写日志的进程在删除一段之前，在同一把写锁里先把这一段过一遍 `fold`、追加进归档、落盘，然后才删。`fold` 是 core 里的纯函数，写者进程本来就能调，不需要跨进程协调。**归档提前做，不等到要删的时候**：一段写满封口时就归档它（此时离它被淘汰还隔着十几段），并把归档到的位置记进段清单；淘汰只允许删已经归档的段。封口时归档失败就在后续每次追加时重试。真到了要淘汰而最老一段仍未归档，就同步再试一次；还失败则这次追加按现有的日志写失败处理，不允许超预算（`output-journal-storage.ts:362` 打开时会拒绝超过保留上限的日志，所以「先超着」这条路不存在）。
-- 重建索引 = 先重放归档，再从日志的 `floor` 接着投影。跨越边界的条目（开始在归档里、结束在日志里）靠按 id 覆盖自然接上。
+- 每个封口段（含首次转为分段存储时的原文件前缀）在归档中都有对应的段末检查点。重建时只回放到与当前 `floor` 的序号、偏移、哈希均相符的检查点，恢复该点的 `foldState`，再从 `floor` 之后的完整事件续投到已发布水位。尚未淘汰的封口段按原日志投影一次，保留可读全文的位置。跨边界条目沿用原 id，继续处理补写和撤销。
+- 归档成功后到原段淘汰前，要能按段核实归档内容及其检查点。淘汰前在写锁内验证即将失去原件的区间，校验失败就保留原件和原 `floor`，本次追加失败。校验范围随本次淘汰的段数增长，不能为每次轮转扫描全部旧归档。
+- 手动备份和恢复覆盖清单所指向的 `history-archive.jsonl` 已提交部分，和已发布日志共同校验。恢复后须能从归档和日志重建同一份历史。归档记录损坏或备份超出现有单文件、总量限制时明确失败。保留原有的校验、证据留存和重试流程，不回退 `floor`，不复活过期游标。
 - **对用户的表现**：往上翻永远翻得到头，没有缺口，也没有提示条。唯一的区别是：很早以前、原始日志已经淘汰的那部分，超过 64 KiB 的命令输出或工具结果只能看到截断后的内容，显示的是和任何超长输出一样的「已截断」标记，不单独解释为什么。
 - 归档里的条目带格式版本号。以后投影规则变了，归档部分保持归档时的样子，新读取端要能读旧版本的条目。
 - 归档体积：256 MiB 原始日志折叠截断后通常是几十 MiB 量级。归档本身这一版不设上限，体积量出来记进验收记录。
@@ -235,7 +243,12 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `sessions/updateMeta` | 自定义标题、置顶、归档 | 同上 |
 
 - `sessions/open` 取代 `resolve`，一个来回就能显示。
+- `full` 只标在顶层条目已经给全的轮上。后续轮放不下时先结束该页，游标指向还没返回的轮。单独一轮也超过 200 条或 1 MiB 时，该轮返回实际的 `itemsView: "summary"`，由需要全文的客户端按 `turnId` 调 `items/list` 续读。若摘要本身也无法装入单页，用 `notLoaded` 和同一分页入口。不得把截断的数组标成 `full`，也不得反复返回相同的空页。
 - `summary` 每轮给：第一条用户消息、最终回复，再加还在等人处理的提问和审批。
+
+单页按完整结果序列化后的 UTF-8 字节计量，包含 JSON 转义、游标和其余元数据。下一条放不下时，结束当前非空页，从该条继续。单条本身就超限时，先将可分段读取的内容改成带长度的预览，逐文件 diff 可置 `diffDeferred`。文件或待办列表仍超限时，只保留放得下的完整元素，标记 `filesTruncated` 或 `tasksTruncated`。不缩短业务标识、路径和统计值，不改库中原条目。没有安全缩减方式时明确返回超限错误，避免空页循环。
+
+`items/read` 没有分页游标。多条请求合计超限时，明确返回批量过大，由客户端拆成更小的批次重试，不把未返回的条目标为 `missing`。按范围读允许因转义开销缩短实际回包，按返回正文的 UTF-8 字节数推进。起点不在字符边界、长度连下一个字符都装不下时，返回参数错误。
 - **`sessions/changes` 是唯一的增量接口**，断线恢复和手机轮询都用它。之前设计的 `items/list { updatedAfter }` 取消，因为它漏四种情况：
   1. `open` 返回后、订阅建立前，一轮刚好结束。
   2. 断线期间只有轮结束，条目没变。
@@ -411,7 +424,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | **自动化会话的登记点**（已确认） | 原生：第一次收到 `session_started` 时；外部运行时：`onAccepted` | `automation-host.ts:376`、`automation-external-run.ts:64` | 登记加在这两处 |
 | **白名单里三个陌生事件**（已确认） | `room_tool_result`、`user_message`、`assistant_text` 是旧房间消息和历史转换用的 | `packages/web/src/lib/messageMappers.ts:30-86` | 删旧转换层时一起清 |
 | **Web 客户端只声明 v2**（新增） | `initialize` 里写死 `sessionVersions: [2]` | `packages/web/src/session-v2.ts:173` | 前五步新旧方法并存（§13.1） |
-| 目录用的 SQLite | core 的 `sqliteDriver()`，存储 worker 独占 | `session-v2-directory.ts:15,92` | 索引库同驱动同 worker |
+| 目录用的 SQLite | 两端都用 core 的 `sqliteDriver()`。桌面在存储 worker 里打开目录，独立 Hub 的 `createHubSessionInput` 在服务线程同步打开目录 | `session-v2-directory.ts`、`task-storage-worker.ts`、`hub-session-input.ts`、`session-index.ts` | 历史索引只交给各自已有的业务存储 worker 读写 |
 
 仍要在实现后量的：投影器的事务耗时，以及它运行时其他存储请求的排队延迟。
 
@@ -447,6 +460,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - 方法名统一加前缀 `session-v2/`：`sessions/list`、`sessions/open`、`sessions/subscribe`、`sessions/unsubscribe`、`sessions/changes`、`sessions/updateSettings`、`sessions/updateMeta`、`turns/list`、`items/list`、`items/read`。输入的 `sessions/submitInput`、`sessions/getInputReceipt` 和手机专用的 `prepareAttachments`、`readWorkspaceFile` 不变。
 - `source.runtime` 取值 `native`、`codex`、`claude-code`、`acp`，另留一个通用兜底（未知运行时原样带名字），和现有协议里外部运行时的取值一致。
 - **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
+  - 引擎在给模型拼附件说明前已经记录了 `historyAttachments.text`。带有效附件记录的用户条目优先使用这段展示正文，空字符串也有效。摘要、全文和实时推送使用同一规则，不从模型输入里解析路径或补正文。
+  - `userMessage.attachments` 只传展示字段。写归档和投影时，对实际生成的用户条目按 `attachmentId` 关联经 `parseHistoryAttachmentInput` 验证的文件记录，把文件名 `leaf` 和完整 `sha256` 等校验信息留在 Host 内部。归档操作携带相同的私有引用，删库重建后仍可核对。不得向客户端传这份引用或把文件内容写进索引、归档。附件本身沿用原有清理期限。
 - **长度单位**：正文、工具参数和结果、diff、摘要预算、`items/read` 的 `range` 和大字段的 `totalLength` 统一按 UTF-8 字节计算，预览只保留完整字符。实时文字的 `offset` 用客户端字符串下标（UTF-16 码元），与按字节读取的 `range.offset` 分开。
 - **摘要视图的大小预算**：`summary` 里用户消息正文最多 1 KiB、最终回复最多 2 KiB，超出带 `truncated`，全文用 `items/read` 取。手机首页取 20 轮，正文合计最多约 60 KiB，加上元数据控制在 100 KiB 内。桌面首页用 `full` 取最近 10 轮，受单页 1 MiB 上限约束。
 - `capabilities` 新增 `push: boolean`（这条连接能不能收服务端主动消息）和 `maxTurnsPage`、`maxItemsPage`。
@@ -555,6 +570,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - 房间的会话代理（`codex-session-agent.ts`、`claude-session-agent.ts`）手里本来就是流事件。**在调用 `sessionRoomOutput` 之前**把流事件写进这个会话的输出日志。这样子代理事件、完整助手文本、参数增量都不会先被丢掉再去还原。
 - 工具归类、条目类型和外部运行时会话完全一样，因为进来的就是同一种流事件。Codex 的 `fileChange` 带逐文件 diff。
 - 敏感结果：现在房间对标记为隐藏的结果只留「结果已隐藏」（`codex-room-items.ts`）。**这个过滤放在写会话日志之前**，不放在 `fold`：日志里存的就是去掉正文、带 `withheld: true` 的事件。否则正文进了日志，`items/read` 就能把它重新读出来。
+  - 对 `sensitive` 的工具结果，日志只能保留生产者明确提供并通过校验的展示文本或安全占位。缺少 `displayResult` 和 `transcriptResult` 不能证明 `result` 已脱敏。引擎需在生成展示结果时保留可核实的来源，避免把模型正文当成展示文本。
 - **只读观察是第四种数据来源**（第二轮评审指出，代码核实成立）。在外部终端里启动、CodeShell 只观察的会话不启动房间代理（`room-manager.ts` 的 `openLinkedSession`），内容来自跟踪 CLI 自己写的 transcript / rollout 文件（`cc-room/transcript-subscriptions.ts` → `ingestTranscriptMessages`），手机走单独的 `ccRoom.subscribeTranscript`。这条路不经过 `sessionRoomOutput`，上一条覆盖不到。做法：
   - 文件跟踪器把读到的记录转成同一种流事件，写进这个房间对应会话的输出日志；跟踪位置沿用现有的检查点（`transcript-checkpoints.ts`）。
   - 四种来源汇到同一处：原生引擎事件、外部运行时事件、房间代理事件、外部 CLI 文件跟踪 → 流事件 → 日志 → `fold` → 索引。
@@ -764,3 +780,23 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §4.1 以 `sessionTurn` 与 `fold.ts` 核实，轮表补入 `reason`、`completionKind`、`durationMs`、`trigger`、`wakeWorkIds`。用 SQLite 复验，原索引对父子条目一起对账和省略 `turnId` 的分页都会触发 `USE TEMP B-TREE FOR ORDER BY`。将 `items_changes` 改按会话和更新序号定位，新增 `items_session_page`，两条查询均消除临时排序。
 
 §9.1 补入回放、差异查询和验证边界。复核发现原分页测试仅在配置投递回调时递增请求计数，未触发预定的翻页更新。测试改为每次请求独立计数，断言更新触发一次且同一次恢复读到最新条目。
+
+§4.2 核对 `publishedHead`、`initializeOutputStorage` 和 `rotateOutputStorage` 后补明水位文件与首段的处理。封口时归档，淘汰时才推进 `floor`。重建只用归档覆盖已淘汰的前缀，避免重复应用仍在日志中的增量。
+
+§4.1、§10 核对了桌面和独立 Hub 的目录调用方。Hub 的目录与回执目前由服务线程同步处理，历史投影复用 `createSessionIndex` 已有的业务存储线程。该线程的会话根目录与 Hub 数据目录可以不同，启动时单独指定索引目录。
+
+§4.2 核实 `outputCoverageIncarnation` 和 `readHeader` 分别使用登记身份与日志身份。两者都要参与投影校验，打开受损源文件失败与可信的新日志替换旧投影分开处理。`nextSequence` 是已提交事件最后一帧序号加一。
+
+§4.1 将 `summarizeTurn` 的候选查询放到一轮一万条的合成样本上检验。Node 和 Bun 原先都对待处理项使用临时排序，最后一条顶层回复的查找也会扫描其后的工具条目。增加两条局部索引后，`ANALYZE` 前后均命中相应索引，回包仍包含子提问和顶层错误，不含普通通知。
+
+§4.1、§13.1 对照了 `outputUserMessage`、`userText` 和 `readSessionAttachment`。用合成文件和图片复现了模型附件说明混入气泡、仅附件输入丢失展示语义的问题。公开条目没有 `leaf` 和完整 `sha256`，仅归档公开条目会使日志淘汰后的附件无法校验。补明展示正文优先级和私有文件引用的保存位置。
+
+§5.2 用真实折叠器与 v3 schema 复验，201 条顶层条目不能装入一个 `sessionTurn`，20 条含长输出的示例虽通过 schema 却已超过 1 MiB。补明超大轮的返回视图和按轮续读方式，保留原上限。
+
+§4.2 在临时会话封满 16 段后，等长改写首段归档中的一个字节。仅核对文件身份和长度会让 `floor` 前移，重建时才发现损坏。补入淘汰前对相应归档段的内容校验。
+
+§13.6 核对 `toolResultForDisplay` 和日志写入口。用合成结果复现了未带展示字段的敏感正文落盘并能回读。保留现有引擎的安全展示形式，取消按字段缺失放行的判断。
+
+§4.2 在合成会话中实际淘汰原段后，`backupOutputJournal` 备份了 16 个存活段和 4 个控制文件，漏掉已提交的归档。等长改写归档后执行 `restoreOutputJournalBackup`，返回 `repaired` 和 `coverage: ok`，而 `restoreOutputHistoryArchive` 仍报告 `damaged`。补充当前格式的手动备份和恢复校验。旧身份迁移明确拒绝分段日志，本步不改迁移范围。
+
+§5.2 经 `foldEvent` 和 v3 schema 实测，单条 512 个长路径的文件变更或 160 条长待办均可能超过 1 MiB。合成的 256 KiB 控制字符按范围返回时，JSON 转义后达到约 1.5 MiB。补明整包计量、单条缩减和批量拆分规则，保留原有大小上限。

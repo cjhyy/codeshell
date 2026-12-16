@@ -1,6 +1,8 @@
 import type { StreamEvent } from "../types.js";
 import type { OutputJournalFrame } from "./output-journal.js";
 
+export { redactEventForJournal as outputEventForJournal } from "./item-fold/index.js";
+
 /** Reassemble only a complete, already chain-verified journal; never skip a damaged group. */
 export function outputHistoryEvents(records: Array<Record<string, any>>): StreamEvent[] {
   return outputHistoryEventGroups(records).map((group) => group.event);

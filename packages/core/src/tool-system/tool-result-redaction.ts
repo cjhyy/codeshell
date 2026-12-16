@@ -1,3 +1,4 @@
+import { projectSensitiveToolDisplay } from "../session/item-fold/presentation.js";
 import type { Message, ToolResult } from "../types.js";
 
 import { SENSITIVE_TOOL_RESULT_PLACEHOLDER } from "../utils/sensitive-result.js";
@@ -14,13 +15,7 @@ export function toolResultTranscriptText(result: ToolResult): string | undefined
 }
 
 export function toolResultForDisplay(result: ToolResult): ToolResult {
-  if (!result.sensitive) return result;
-  const { displayResult: _displayResult, transcriptResult: _transcriptResult, ...rest } = result;
-  return {
-    ...rest,
-    result: toolResultDisplayText(result),
-    contentBlocks: undefined,
-  };
+  return result.sensitive ? projectSensitiveToolDisplay(result) : result;
 }
 
 export function toolResultsForDisplay(results: ToolResult[]): ToolResult[] {

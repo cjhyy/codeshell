@@ -38,15 +38,27 @@ import {
 } from "./output-journal-head.js";
 import {
   admitPersistentOutputStorage,
+  commitOutputArchive,
   initializeOutputStorage,
   isOutputStorageBarrier,
+  pendingOutputArchive,
   releaseOutputResources,
   rotateOutputStorage,
   OutputAppendFiles,
   SegmentedOutputFile,
   shouldSegmentOutput,
   type OutputStoragePin,
+  type SealedOutputRange,
 } from "./output-journal-storage.js";
+import {
+  appendHistoryArchive,
+  HistoryArchiveError,
+  readHistoryArchive,
+  type HistoryArchiveBatch,
+  type HistoryArchiveProgress,
+  type HistoryArchiveReplay,
+} from "./output-history-archive.js";
+import { createFoldState, serializeFoldState } from "./item-fold/index.js";
 import {
   createOutputJournalBinding,
   outputJournalAnchorName,
@@ -55,22 +67,37 @@ import {
 } from "./output-journal-binding.js";
 import { capturePersistentFileIdentity } from "./persistent-file-identity.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
-import { restoreOutputUserMessages } from "./output-history-events.js";
+import { outputEventForJournal, restoreOutputUserMessages } from "./output-history-events.js";
 import { isStagedFile, replaceFileAtomically } from "../utils/file-mutex.js";
 import { stampOutputDescriptor, stampOutputFileStats } from "./output-journal-file-stamp.js";
+import {
+  CHUNK_BYTES,
+  JournalError,
+  MAX_EVENT_BYTES,
+  MAX_RECORD_BYTES,
+  SAFE_ID,
+  digest,
+  invalid,
+  lines,
+  parseRecord,
+  validProducer,
+  type Fragment,
+  type OutputFile,
+  type OutputJournalProducer,
+  type OutputJournalStatus,
+  type Position,
+  type RecordValue,
+} from "./output-journal-records.js";
+
+export type { OutputJournalProducer };
 
 const MAX_JOURNAL_BYTES = 128 * 1024 * 1024;
-const MAX_RECORD_BYTES = 256 * 1024;
-const MAX_EVENT_BYTES = 16 * 1024 * 1024;
-const CHUNK_BYTES = 64 * 1024;
 const MAX_PAGE_BYTES = 1024 * 1024;
 const MAX_PAGE_FRAMES = 512;
 const MAX_REQUESTED_PAGE_FRAMES = 2048;
 // A frozen transcript base has its own budget; transport pages/cutover stay small.
 const LEGACY_BASE_MAX_BYTES = 32 * 1024 * 1024;
 const LEGACY_BASE_MAX_EVENTS = 262144;
-const SAFE_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 interface Header {
   version: 1;
@@ -83,11 +110,6 @@ interface Header {
   legacyBaseEndOffset?: number;
   legacyBaseSha256?: string;
   durableHead?: 1;
-}
-interface Position {
-  sequence: number;
-  offset: number;
-  hash: string;
 }
 interface Checkpoint extends Position {
   committed: boolean;
@@ -104,7 +126,6 @@ interface VerifiedFile {
 const verifiedFiles = new Map<string, VerifiedFile>();
 const MAX_VERIFIED_FILES = 16;
 const MAX_EXTENDED_CHECKPOINTS = 4096;
-type OutputFile = number | SegmentedOutputFile;
 const outputSize = (fd: OutputFile): number =>
   typeof fd === "number" ? fstatSync(fd).size : fd.currentSize();
 function fileStamp(fd: OutputFile): string {
@@ -159,27 +180,6 @@ function ownerKey(
 interface Cursor extends Position {
   identity: string;
 }
-interface Fragment {
-  id: string;
-  index: number;
-  total: number;
-  data: string;
-}
-/** A real publisher identity, independent of model-run ownership. */
-export interface OutputJournalProducer {
-  kind: "protocol" | "host";
-  id: string;
-}
-interface RecordValue {
-  version?: 2;
-  sequence: number;
-  runId?: string;
-  run?: { id: string };
-  producer?: OutputJournalProducer;
-  event?: StreamEvent;
-  fragment?: Fragment;
-  previousHash: string;
-}
 export interface OutputJournalFrame {
   cursor: string;
   sequence: number;
@@ -206,7 +206,7 @@ export interface OutputJournalPage {
   coverageIdentity?: string;
   historicalGap?: true;
   earlier?: boolean;
-  status: "ok" | "unavailable" | "cursor_invalid" | "incomplete";
+  status: OutputJournalStatus;
   /** All pages in a recovery use the same frozen through cursor. */
   from?: string;
   through?: string;
@@ -221,17 +221,6 @@ export interface OutputJournalPage {
   reason?: "retention_expired";
 }
 
-class JournalError extends Error {
-  constructor(
-    readonly status: OutputJournalPage["status"],
-    message: string,
-  ) {
-    super(message);
-  }
-}
-function invalid(message: string): never {
-  throw new JournalError("cursor_invalid", message);
-}
 function boundedInt(value: unknown, fallback: number, maximum: number): number {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > maximum) {
@@ -352,40 +341,6 @@ function sessionLocation(root: string, sessionId: string) {
   };
 }
 
-/** Constant-memory, bounded-record reader. It never skips malformed committed records. */
-function* lines(
-  fd: OutputFile,
-  start: number,
-  end: number,
-  maxRecordBytes = MAX_RECORD_BYTES,
-  chunkBytes = CHUNK_BYTES,
-): Generator<{ text: string; end: number; raw: Buffer }> {
-  let offset = start;
-  let pending = Buffer.alloc(0);
-  while (offset < end) {
-    const buffer = Buffer.alloc(Math.min(chunkBytes, end - offset));
-    const n =
-      typeof fd === "number"
-        ? readSync(fd, buffer, 0, buffer.length, offset)
-        : fd.read(buffer, 0, buffer.length, offset);
-    if (!n) invalid("Output journal was truncated");
-    offset += n;
-    pending = Buffer.concat([pending, buffer.subarray(0, n)]);
-    let newline: number;
-    while ((newline = pending.indexOf(0x0a)) >= 0) {
-      const record = pending.subarray(0, newline);
-      if (record.length > maxRecordBytes)
-        throw new JournalError("incomplete", "Output record exceeds its bound");
-      // Fatal decoding prevents a split/corrupt UTF-8 record from changing its identity.
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(record);
-      const raw = pending.subarray(0, newline + 1);
-      pending = pending.subarray(newline + 1);
-      yield { text, end: offset - pending.length, raw };
-    }
-    if (pending.length > maxRecordBytes)
-      throw new JournalError("incomplete", "Output record exceeds its bound");
-  }
-}
 /** Includes BOM, CR and LF exactly as stored. Never decodes a partial record. */
 function scanLegacyBase(fd: number, end: number, throughId: string) {
   const events: TranscriptEvent[] = [];
@@ -660,55 +615,6 @@ function readHeader(fd: number, location: ReturnType<typeof sessionLocation>) {
   }
   const identity = binding?.journalIdentity ?? legacyIdentity;
   return { header, identity, start: { sequence: 0, offset: first.value.end, hash: seed } };
-}
-function validProducer(value: unknown): value is OutputJournalProducer {
-  const producer = value as OutputJournalProducer | undefined;
-  return (
-    !!producer &&
-    ["protocol", "host"].includes(producer.kind) &&
-    typeof producer.id === "string" &&
-    SAFE_ID.test(producer.id)
-  );
-}
-function parseRecord(
-  line: { text: string; end: number },
-  previous: Position,
-): { value: RecordValue; position: Position } {
-  const stored = JSON.parse(line.text) as RecordValue & { hash: string };
-  const { hash, ...value } = stored;
-  if (
-    value.sequence !== previous.sequence + 1 ||
-    value.previousHash !== previous.hash ||
-    !(
-      (value.version === undefined &&
-        !value.run &&
-        ((typeof value.runId === "string" && !value.producer) ||
-          (value.runId === undefined && validProducer(value.producer)))) ||
-      (value.version === 2 &&
-        value.runId === undefined &&
-        ((typeof value.run?.id === "string" && !!value.run.id && !value.producer) ||
-          (!value.run && validProducer(value.producer))))
-    ) ||
-    !!value.event === !!value.fragment ||
-    hash !== digest(JSON.stringify(value))
-  )
-    throw new JournalError("incomplete", "Output journal continuity failed");
-  if (value.event && (typeof value.event !== "object" || typeof value.event.type !== "string"))
-    throw new JournalError("incomplete", "Invalid output event");
-  if (
-    value.fragment &&
-    (typeof value.fragment.id !== "string" ||
-      !Number.isSafeInteger(value.fragment.index) ||
-      !Number.isSafeInteger(value.fragment.total) ||
-      value.fragment.total < 2 ||
-      value.fragment.total > MAX_EVENT_BYTES / CHUNK_BYTES ||
-      value.fragment.index < 0 ||
-      value.fragment.index >= value.fragment.total ||
-      typeof value.fragment.data !== "string" ||
-      value.fragment.data.length > Math.ceil(CHUNK_BYTES / 3) * 4)
-  )
-    throw new JournalError("incomplete", "Invalid output fragment");
-  return { value, position: { sequence: value.sequence, offset: line.end, hash } };
 }
 function journalFrame(
   { value, position }: ReturnType<typeof parseRecord>,
@@ -1232,6 +1138,96 @@ function readOutputJournalAttempt(
   }
 }
 
+export type OutputHistoryArchiveRestore =
+  | (HistoryArchiveReplay & {
+      status: "ok";
+      /** The retained floor the archive was replayed to. Sequence 0 is the journal start. */
+      floor: Position;
+      /** Cursor at `floor`: `readOutputJournal({ after })` continues with the next record. */
+      after: string;
+    })
+  | { status: "gap" | "damaged" | "unavailable"; reason: string };
+
+/**
+ * Replays the retired prefix of a Session from its history archive: `apply`
+ * receives the archived operations of each event up to the checkpoint at
+ * exactly the current retention floor. Sealed ranges still in the journal are
+ * not replayed, so folding the journal after `after` counts nothing twice.
+ * Verification completes only when this returns: unless the status is `ok`,
+ * discard whatever `apply` received. `gap` and `damaged` never mean "empty".
+ * A consumer error is rethrown as it is. Takes no lock, like a journal read.
+ */
+export function restoreOutputHistoryArchive(
+  root: string,
+  sessionId: string,
+  apply: (batch: HistoryArchiveBatch) => void,
+): OutputHistoryArchiveRestore {
+  let fd: number | undefined;
+  let storage: SegmentedOutputFile | undefined;
+  let consumer: { error: unknown } | undefined;
+  try {
+    const location = sessionLocation(root, sessionId);
+    if (location.state.outputRecoveryIncomplete || !location.state.outputJournalIdentity)
+      throw new JournalError("incomplete", "Session output is not recoverable");
+    fd = openRegular(location.file, constants.O_RDONLY);
+    const { identity, start } = readHeader(fd, location);
+    const pin = location.state.outputJournalStorage;
+    if (pin)
+      storage = new SegmentedOutputFile(
+        fd,
+        location.directory,
+        location.file,
+        start.offset,
+        pin,
+        identity,
+      );
+    const { sequence, offset, hash } = storage?.floor ?? start;
+    const floor = { sequence, offset, hash };
+    let replay: HistoryArchiveReplay = {
+      archivedThrough: 0,
+      foldState: serializeFoldState(createFoldState(sessionId)),
+      sections: 0,
+      batches: 0,
+      bytes: 0,
+    };
+    if (sequence > 0) {
+      const progress = storage!.manifest.archive;
+      if (!progress)
+        throw new HistoryArchiveError("gap", "The retired output prefix was never archived");
+      replay = readHistoryArchive({
+        directory: location.directory,
+        sessionId,
+        identity,
+        progress,
+        floor,
+        apply: (batch) => {
+          try {
+            apply(batch);
+          } catch (error) {
+            consumer = { error };
+            throw error;
+          }
+        },
+      });
+      storage!.assertNamed();
+    }
+    return { status: "ok", floor, after: token(identity, floor), ...replay };
+  } catch (error) {
+    if (consumer) throw consumer.error;
+    return {
+      status: error instanceof HistoryArchiveError ? error.code : "unavailable",
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    releaseOutputResources(
+      () => storage?.close(),
+      () => {
+        if (fd !== undefined) closeSync(fd);
+      },
+    );
+  }
+}
+
 /** One run owner. Each append holds the same short synchronous lock as state CAS. */
 export class SessionOutputJournal {
   private readonly location: ReturnType<typeof sessionLocation>;
@@ -1246,6 +1242,7 @@ export class SessionOutputJournal {
   private ownerMemo?: { key: OwnerKey; current: ReturnType<typeof sessionLocation> };
   /** Header proof of the anchor file, valid while its stamp and the owner proof hold. */
   private headerMemo?: { stamp: string; loaded: ReturnType<typeof readHeader> };
+  private archiveDeferred?: unknown;
   readonly identityPin: string;
   constructor(
     root: string,
@@ -1595,6 +1592,63 @@ export class SessionOutputJournal {
       written += n;
     }
   }
+  private archiveSealed(
+    storage: SegmentedOutputFile,
+    current: ReturnType<typeof sessionLocation>,
+    ranges: SealedOutputRange[],
+  ): HistoryArchiveProgress {
+    const progress = storage.manifest.archive;
+    return appendHistoryArchive({
+      directory: current.directory,
+      sessionId: current.state.sessionId!,
+      identity: this.identity,
+      output: storage,
+      progress,
+      ranges,
+    });
+  }
+  /**
+   * After publication, still under the state lock: archive the oldest sealed
+   * range not archived yet (the one this append sealed, or an earlier failure)
+   * and commit that progress to the manifest. A failure never fails the append
+   * that is already published; the next append retries, and retention refuses
+   * to retire the range until it succeeds. Returns the stamp to carry forward.
+   */
+  private archiveEarly(
+    storage: SegmentedOutputFile,
+    current: ReturnType<typeof sessionLocation>,
+    written: string,
+  ): string {
+    try {
+      const [oldest] = pendingOutputArchive(storage.manifest);
+      if (!oldest) {
+        this.archiveDeferred = undefined;
+        return written;
+      }
+      commitOutputArchive(
+        storage,
+        current.directory,
+        this.archiveSealed(storage, current, [oldest]),
+      );
+      this.archiveDeferred = undefined;
+    } catch (error) {
+      this.archiveDeferred = error;
+    }
+    try {
+      // Only our own manifest write may differ from the stamp just published.
+      const before = written.split("|");
+      const after = storage.stamp().split("|");
+      if (after.length === before.length && after.every((part, i) => i === 1 || part === before[i]))
+        return after.join("|");
+    } catch {
+      // An unverifiable stamp makes the next append re-prove the prefix.
+    }
+    return written;
+  }
+  /** Why the oldest sealed range is not archived yet; every append retries it. */
+  get historyArchiveDeferred(): unknown {
+    return this.archiveDeferred;
+  }
   append(event: StreamEvent): string {
     return this.appendBatch([event])[0];
   }
@@ -1604,8 +1658,10 @@ export class SessionOutputJournal {
     const values: Array<Pick<RecordValue, "event" | "fragment"> & { eventEnd: boolean }> = [];
     let bytes = 0;
     for (const event of events) {
+      // Hidden, withheld and sensitive bodies stop here: neither the journal
+      // nor anything derived from it (history archive, item reads) has them.
       const serialized = JSON.stringify({
-        ...event,
+        ...outputEventForJournal(event),
         outputCursor: undefined,
         outputRecovery: undefined,
       });
@@ -1761,6 +1817,8 @@ export class SessionOutputJournal {
           loaded.start.offset,
           this.position,
           nextBytes,
+          // Retiring a range that was not archived early: archive it now or fail this append.
+          this.archiveSealed.bind(this, storage, current),
         )
       ) {
         reshaped = true;
@@ -1832,7 +1890,7 @@ export class SessionOutputJournal {
       // under this lock just before our write.
       const previous = this.position;
       this.position = next;
-      this.verifiedStamp = written;
+      this.verifiedStamp = storage ? this.archiveEarly(storage, current, written) : written;
       if (this.ownerMemo?.current === current)
         this.headerMemo = { stamp: storage ? fileStamp(fd) : written, loaded };
       extendVerifiedFile(this.location.file, stamp, previous, next, this.verifiedStamp, reshaped);

@@ -9,6 +9,7 @@
  */
 import type { SessionItemOf } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
+import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
 import { trackReply, terminalSegment, segmentId } from "./segments.js";
 import { updateChanges } from "./changes.js";
 import { utf8Length, utf8Prefix } from "./utf8.js";
@@ -289,6 +290,7 @@ function userMessage(
   if ("agentId" in event && (event as { agentId?: string }).agentId) return;
   const typed = event.type === "session_user_message" ? event : undefined;
   if (typed?.injected || (typed?.authority && typed.authority !== "user")) return;
+  const history = itemHistoryAttachments(event.historyAttachments);
   // Server display echoes precede run admission. Only the admitted event owns
   // a new client id. Journal inputs, steers and Goal answers can be runless.
   if (
@@ -298,7 +300,7 @@ function userMessage(
     !typed.sessionId &&
     !typed.withinRun &&
     !typed.transcriptMessage &&
-    !typed.historyAttachments &&
+    !history &&
     !typed.asyncAnswer &&
     !typed.itemSource &&
     !typed.outputCursor &&
@@ -307,8 +309,9 @@ function userMessage(
     return;
   const turn = c.turnFor(event.runId);
   const target: FoldTarget = { turnId: turn.turnId, turn, scope: turn.scope };
-  const text = userText(event);
-  const files = event.historyAttachments?.files ?? [];
+  // With an attachment payload, the transcript can contain model-only
+  // instructions. A malformed payload cannot authorize a fallback to it.
+  const text = history?.text ?? (event.historyAttachments === undefined ? userText(event) : "");
   const steer = event.type === "steer_injected";
   const clientMessageId = event.clientMessageId;
   const itemId =
@@ -328,20 +331,8 @@ function userMessage(
   c.add(turn.turnId, undefined, itemId, "completed", {
     type: "userMessage",
     text: boundedText(text),
-    ...(files.length
-      ? {
-          attachments: files
-            .slice(0, sessionItemLimits.attachmentsPerMessage)
-            .map(({ attachmentId, name, mime, size, width, height }) => ({
-              attachmentId,
-              name,
-              mime,
-              size,
-              ...(width && height ? { width, height } : {}),
-            })),
-        }
-      : {}),
-    ...(event.historyAttachments?.unavailable ? { attachmentsUnavailable: true as const } : {}),
+    ...(history?.files.length ? { attachments: history.files.map(displayHistoryFile) } : {}),
+    ...(history?.unavailable ? { attachmentsUnavailable: true as const } : {}),
     ...(clientMessageId !== undefined ? { clientMessageId } : {}),
     ...(steer ? { steer: true as const } : {}),
     ...(typed?.withinRun ? { withinRun: true as const } : {}),
