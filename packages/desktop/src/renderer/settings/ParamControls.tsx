@@ -3,7 +3,6 @@
  * catalog) into widgets. The connection page never branches on provider; it
  * switches on ParamSpec.control. One declaration → both the UI control here and
  * the tool-description doc on the core side.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §5.
  */
 import React from "react";
 import { SimpleSelect } from "@/components/ui/simple-select";

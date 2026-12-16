@@ -8,8 +8,6 @@
  *                 absence of a key === inherit)
  * Unknown/garbage values are treated as inherit so a bad config never makes
  * every capability vanish (spec §9).
- *
- * See docs/superpowers/specs/2026-06-01-project-scoped-capabilities-and-session-isolation-design.md
  */
 import {
   PortableCapabilityOverridesSchema,

@@ -3,7 +3,6 @@
  * the runtime shape any capability entry (chat / GenerateImage / GenerateVideo)
  * consumes. The key comes from the referenced credential (credentialId), not
  * from the connection itself.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §6.
  */
 import { describe, test, expect } from "bun:test";
 import { resolveInstance } from "./resolve.js";

@@ -24,8 +24,6 @@ export interface AgentDockProps {
  * AgentDock — vertical list of running and recently-finished sub-agents,
  * pinned at the very bottom of the UI. Updates elapsed text once per
  * second; redraws are local to this subtree (no app-wide re-render).
- *
- * See docs/superpowers/specs/2026-05-18-subagent-dock-revisions-design.md.
  */
 // Memoized: App re-renders on every stream flush; the dock has its own registry
 // subscription and 1 Hz tick, so it only needs props-driven renders.

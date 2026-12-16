@@ -455,8 +455,7 @@ export function buildDesktopAutomationRunner(
  * model. The resumed run is a real chat, so it inherits that session's own cwd /
  * permission mode / tools / background-completion wakeup — none of the isolated
  * headless-automation framing applies. Resolves with the run outcome (or a
- * failure result the scheduler can log). See
- * docs/superpowers/specs/2026-07-01-cron-resume-as-fed-input-and-fold-fix-design.md.
+ * failure result the scheduler can log).
  */
 export type ResumeInjector = (
   sessionId: string,

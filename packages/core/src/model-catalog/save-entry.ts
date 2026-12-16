@@ -4,7 +4,6 @@
  * validates the entry against the schema, and only writes on success. The
  * agent-facing catalog edit tool wraps this; key/credentials are NOT touched
  * here (those go through the user's own Edit, by design).
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §7.
  */
 import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";

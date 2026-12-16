@@ -9,7 +9,7 @@ PACK_CHARACTER=<asset folder> builds another character (default mimi-papillon).
 
 Generation itself is generate.sh (Codex image tool). Extraction and chroma
 despill reuse Codex's hatch-pet scripts so cells match the base atlas exactly.
-See docs/superpowers/specs/2026-10-30-mimi-character-pack-guideline.md.
+See docs/mimi-character-pack-guideline.md.
 """
 
 from __future__ import annotations

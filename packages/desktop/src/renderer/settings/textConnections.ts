@@ -3,7 +3,6 @@
  * by id (the key lives on the credential, an independent entity) — so deleting
  * a connection never loses a key, and many connections share one key by
  * pointing at the same credential. No React, no window — unit-testable.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §3.3.
  */
 import type { CatalogEntry } from "../../preload/types";
 

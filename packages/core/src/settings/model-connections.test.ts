@@ -5,7 +5,6 @@
  * and many connections share one key by referencing the same credential
  * (LiteLLM credential_list model). Replaces providers[]/models[]/imageGen/
  * videoGen + the old per-connection apiKey/apiKeyRef.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §3.3.
  */
 import { describe, it, expect } from "bun:test";
 import { SettingsSchema } from "./schema.js";

@@ -50,12 +50,9 @@ follow normal input speed, never slow real work to extend a gesture.
 - Stopping work is an execution-side action, not a character state: the
   character menu, Command/Ctrl+Shift+Escape and Settings → Computer Use all
   hold the input gate until the user resumes. Opening the Mimi chat holds only
-  foreground input. See
-  `docs/superpowers/specs/2026-10-28-mimi-cua-execution-boundary-design.md`.
+  foreground input.
 
 ## Signals and yielding (P1, 2026-11-30)
-
-Design: `docs/superpowers/specs/2026-11-28-cua-smoothness-design.md` §4–5.
 
 - **Start targets.** An element token or a pixel of the latest read's
   screenshot (same `capture_id`, no mutation since) gives the landing point when

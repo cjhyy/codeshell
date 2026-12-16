@@ -17,7 +17,6 @@ import { resolveContainedPluginSubpath } from "./sourcePath.js";
  *
  * Guarantees: on any failure nothing is left behind — the temp clone is always
  * removed, and `installPluginFromPath` itself leaves no half-built install dir.
- * See spec docs/superpowers/specs/2026-05-29-plugin-remote-install-design.md.
  */
 export async function installPluginFromSource(
   parsed: ParsedSource,

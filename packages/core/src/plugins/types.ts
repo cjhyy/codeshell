@@ -1,8 +1,7 @@
 /**
  * Plugin marketplace type definitions for codeshell. Schemas mirror Claude
  * Code's plugin system (see claude-code-sourcemap/restored-src/src/utils/plugins/schemas.ts)
- * at the MVP subset documented in
- * docs/superpowers/specs/2026-05-19-plugin-marketplace-design.md.
+ * at the MVP subset.
  */
 
 export type MarketplaceSource =

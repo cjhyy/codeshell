@@ -78,8 +78,7 @@ packages/desktop/.preview/
 
 # Project-local Archify installation. `npx skills add --agent "*"` fans the
 # third-party runtime out to multiple agent-compatible locations and writes a
-# local provenance lock. The generated diagrams under docs/architecture/ stay
-# tracked; only the reinstallable Skill runtime is machine-local.
+# local provenance lock. The reinstallable Skill runtime is machine-local.
 /.agents/skills/archify/
 /agent/skills/archify/
 /.claude/skills/archify
@@ -132,21 +131,6 @@ video-output/
 # workspace data, not product fixtures or documentation.
 /.code-shell-feishu-*
 
-# Archify scratch for the full-repository sequence diagrams. Only the two
-# selected source/viewer pairs (final-global, workflow-wide) are tracked under
-# docs/architecture/archify/; every other iteration, visual-check run and
-# coverage note is a local regeneration product. Never put diagram output at
-# the repo root — always target docs/architecture/archify/.
-/docs/architecture/archify/full-repo-*.visual-check.*
-/docs/architecture/archify/full-repo-run-steer-stop-coverage-lite.sequence.*
-/docs/architecture/archify/full-repo-run-steer-stop-filecoverage.sequence.json
-/docs/architecture/archify/full-repo-run-steer-stop-fullchain.sequence.*
-/docs/architecture/archify/full-repo-run-steer-stop-global-coverage.sequence.*
-/docs/architecture/archify/full-repo-run-steer-stop-global.sequence.*
-/docs/architecture/archify/full-repo-run-steer-stop.sequence.*
-/docs/architecture/archify/full-repo-run-steer-stop.workflow.json
-/docs/architecture/archify/full-repo-file-coverage.txt
-/docs/architecture/archify/full-repo-file-list.txt
-/docs/architecture/archify/run-steer-stop-flow-coverage.txt
+# Archify scratch: never commit diagram output at the repo root.
 /full-repo-*
 /*.visual-check.*

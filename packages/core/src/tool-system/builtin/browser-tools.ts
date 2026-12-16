@@ -13,13 +13,11 @@
  *                      scroll / wait / list_tabs / switch_tab (action-dispatched).
  *   browser_navigate — load a URL (high-frequency, kept standalone).
  *
- * Spec: docs/superpowers/specs/2026-06-18-browser-module-redesign-design.md §4.1.
  *
  * snapshot returns interactive elements as a compact ref-tagged list (a11y tree,
  * token-economical, no screenshots); act references elements by the ref the
  * latest snapshot assigned. All tools degrade with a clear error when no browser
  * runtime is wired. isConcurrencySafe:false — one runtime tab is driven serially.
- *
  */
 
 import type { ToolDefinition } from "../../types.js";

@@ -8,8 +8,6 @@
  * Dependencies are injected (not imported) so the service is unit-testable
  * without touching disk: the engine / desktop wiring supplies the real
  * ToolRegistry, SettingsManager, and loaders.
- *
- * See docs/superpowers/specs/2026-05-29-capability-control-design.md
  */
 
 import type { ToolRegistry } from "../tool-system/registry.js";

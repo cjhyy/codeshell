@@ -6,7 +6,6 @@ import { registerLoginPopups } from "./login-popup.js";
  * 读 cookie + 销毁分区」的底层逻辑,让上层各种「用浏览器干嘛」(登录抓 cookie、popout、自动化)
  * 都建在同一基座上,而不是各自散写 `new BrowserWindow` / `<webview>`。
  *
- * 设计见 docs/superpowers/specs/2026-06-17-browser-host-and-login-window-design.md。
  * 分两步全收编:**第一步只实现 `window` 形态**(登录窗口要用);`webview` 形态 + 收编现有
  * 主窗/popout/BrowserPanel 留到第二步,接口已预留。
  *

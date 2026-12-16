@@ -3,7 +3,6 @@
  * video) + credentials into the {kind, baseUrl, apiKey, defaultModel} shape the
  * image/video runtime resolvers consume, so image/video also flow through the
  * unified credentials store. Key comes from the referenced credential.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §6.
  */
 import { describe, test, expect } from "bun:test";
 import { genInstancesFromConnections } from "./gen-connections.js";

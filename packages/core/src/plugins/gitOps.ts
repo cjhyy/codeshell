@@ -12,7 +12,7 @@
  * Trust: gitOps is invoked from marketplace install/update actions that the
  * user initiates by typing `/plugin install ...` (or the equivalent). It is
  * NOT exposed to the LLM via tool calls, so it does not need permission
- * classification. See docs/architecture/17 for the trust framing.
+ * classification.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";

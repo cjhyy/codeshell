@@ -129,8 +129,7 @@ When changing `src/render/`:
 2. Change to a `supported` export — update this README and the callers in the
    same commit.
 3. New abstraction — justify against an actual product need. This engine should
-   shrink over time, not grow. See `docs/architecture/11-render-tui-capability-plan.md`
-   for the roadmap.
+   shrink over time, not grow.
 
 ## What this directory is _not_
 

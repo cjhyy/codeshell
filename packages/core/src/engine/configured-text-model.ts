@@ -19,8 +19,7 @@ export function registerConfiguredTextModels(
   // Unified model catalog (统一模型接入方案 §6): register text
   // connections from settings.modelConnections[] into the pool — the
   // catalog-driven instance store is the sole source of model selection.
-  // A connection's instance id becomes its pool key. See
-  // docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md.
+  // A connection's instance id becomes its pool key.
   const connections = (settings as { modelConnections?: unknown[] }).modelConnections;
   if (Array.isArray(connections) && connections.length) {
     const catalog = getMergedCatalog();

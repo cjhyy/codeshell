@@ -3,7 +3,6 @@
  * (chat switcher, sub-agent model, aux). Maps text modelConnections → picker
  * options via the catalog; key = instance id (== engine pool key, so the
  * dropdown speaks the same ids the engine runs).
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §6.
  */
 import { describe, test, expect } from "bun:test";
 import { catalogModelOptions, type ModelInstance } from "./textConnections";

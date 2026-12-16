@@ -68,8 +68,7 @@ function isBlockedHost(hostname: string): boolean {
 
 // A3 hardening: per-IP block list. Used after DNS resolution to catch
 // public-looking hostnames that resolve to private/loopback addresses
-// (DNS rebinding, AWS metadata via DNS, etc.). See spec
-// docs/superpowers/specs/2026-05-26-a3-webfetch-ssrf-design.md.
+// (DNS rebinding, AWS metadata via DNS, etc.).
 function isBlockedIp(ip: string): boolean {
   // Normalize IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) so the IPv4
   // checks below catch it.

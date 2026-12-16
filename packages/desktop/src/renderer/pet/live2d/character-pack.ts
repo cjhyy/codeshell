@@ -26,7 +26,7 @@ export interface PackMove {
 }
 
 /** A data-only character pack: one atlas of 192x208 cells plus its moves.
- * See docs/superpowers/specs/2026-10-30-mimi-character-pack-guideline.md. */
+ * See docs/mimi-character-pack-guideline.md. */
 export interface CharacterPack {
   version: 1;
   atlas: string;

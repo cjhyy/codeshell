@@ -2,8 +2,6 @@
  * Pure projection functions: each turns one loader's output + the relevant
  * slice of current settings into CapabilityDescriptor[]. No I/O, no state —
  * the CapabilityService feeds them and composes the results.
- *
- * See docs/superpowers/specs/2026-05-29-capability-control-design.md
  */
 
 import type { RegisteredTool, MCPServerConfig } from "../types.js";

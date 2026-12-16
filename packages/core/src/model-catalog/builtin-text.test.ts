@@ -1,7 +1,6 @@
 /**
  * Built-in text (LLM) catalog entries — the unified catalog now seeds text
  * providers, with per-model params projected from the capability layer.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §4.
  */
 import { describe, test, expect } from "bun:test";
 import { BUILTIN_CATALOG } from "./builtin.js";

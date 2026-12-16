@@ -2,7 +2,6 @@
  * paramSpecsFromCapability — project the existing capability knowledge
  * (rules.ts, the single source of truth) into catalog ParamSpec[], so the
  * unified catalog reuses that vetted knowledge instead of re-hand-writing it.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §4.
  */
 import { describe, test, expect } from "bun:test";
 import { paramSpecsFromCapability } from "./param-specs.js";

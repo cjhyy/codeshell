@@ -2,7 +2,6 @@
  * paramSpecsFromCapability — bridge the capability layer (rules.ts, the vetted
  * single source of truth) into the unified catalog's ParamSpec[]. The catalog
  * reuses this knowledge instead of re-hand-writing reasoning/vision per model.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §4.
  */
 import type { ProviderKindName } from "../provider-kinds.js";
 import type { ParamSpec } from "../../model-catalog/types.js";
