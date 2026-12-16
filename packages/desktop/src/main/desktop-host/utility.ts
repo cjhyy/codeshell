@@ -116,6 +116,7 @@ import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { HostOutput } from "./host-output.js";
+import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
@@ -152,8 +153,10 @@ taskRefreshPorts.port1.on("message", (event) => {
 });
 taskRefreshPorts.port1.unref();
 const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);
+const historyDirectory = join(codeShellHome(), "session-v2");
 const storage = openStateStorage(sessionsRoot(), {
   workerConfig: {
+    historyDirectory,
     taskInboxDirectory: process.argv[2],
     schedulerPort: schedulerPorts.port2,
     taskRefreshPort: taskRefreshPorts.port2,
@@ -661,6 +664,7 @@ const business = new HostBusinessCalls({
 } satisfies BusinessMethods);
 const index = createSessionIndex(sessionsRoot(), {
   storage,
+  historyDirectory,
   maintenanceUrl: new URL("./session-index-maintenance.mjs", import.meta.url),
 });
 const catalog = new DesktopSessionListVisibility(index);
@@ -691,6 +695,7 @@ const output = new HostOutput(
     for (const frame of frames) {
       const { envelope } = frame;
       worker?.observeSessionCreation(frame);
+      notifySessionHistory(index, frame);
       server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
       taskChanges.sessionEvent(
