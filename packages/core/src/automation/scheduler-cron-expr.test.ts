@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { CronScheduler, isCronMisfire, type CronJob } from "./scheduler.js";
+import { CronScheduler, isCronMisfire, validateSchedule, type CronJob } from "./scheduler.js";
 
 describe("CronScheduler — cron expression schedules", () => {
   test("accepts a cron expression and computes a future nextRun", () => {
@@ -15,6 +15,13 @@ describe("CronScheduler — cron expression schedules", () => {
     expect(() => sched.create("bad", "99 9 * * *", "p")).toThrow();
     sched.stopAll();
   });
+
+  test.each(["*/5-9 * * * *", "1* 9 * * *", "0 9 * * 1-5*"])(
+    "rejects %s as malformed cron during schedule validation",
+    (schedule) => {
+      expect(() => validateSchedule(schedule)).toThrow("Invalid cron");
+    },
+  );
 
   test("a cron-expression job that is due fires the executor", async () => {
     // Build an expression that matches the current UTC minute so it fires soon.
