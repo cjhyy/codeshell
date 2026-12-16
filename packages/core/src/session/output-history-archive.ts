@@ -539,7 +539,7 @@ export function readHistoryArchive(options: {
   floor: OutputPosition;
   apply: (batch: HistoryArchiveBatch) => void;
 }): HistoryArchiveReplay {
-  const { sessionId, identity, progress, floor } = options;
+  const { progress, floor } = options;
   if (progress.start.sequence !== 0 || progress.through.sequence < floor.sequence)
     throw new HistoryArchiveError("gap", "History archive does not cover the retired prefix");
   const path = join(options.directory, HISTORY_ARCHIVE_NAME);
@@ -549,12 +549,39 @@ export function readHistoryArchive(options: {
   } catch (cause) {
     throw Object.assign(damaged("History archive is missing or not a regular file"), { cause });
   }
+  try {
+    return readArchiveDescriptor(fd, options, path);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Offline repair owns and pins the descriptor. A bundle copy has its own inode. */
+export function verifyHistoryArchiveDescriptor(
+  fd: number,
+  options: Omit<Parameters<typeof readHistoryArchive>[0], "directory" | "apply">,
+): void {
+  readArchiveDescriptor(fd, {
+    ...options,
+    floor: options.floor.sequence ? options.floor : options.progress.through,
+    apply: () => {},
+  });
+}
+
+function readArchiveDescriptor(
+  fd: number,
+  options: Omit<Parameters<typeof readHistoryArchive>[0], "directory">,
+  path?: string,
+): HistoryArchiveReplay {
+  const { sessionId, identity, progress, floor } = options;
+  // Offline verification must also prove the checkpoints used by later appends.
+  const verifyAll = path === undefined;
   // The consumer's own failure is not evidence about the archive.
   let failure: { cause: unknown } | undefined;
   try {
     const at = fstatSync(fd);
-    assertNamed(path, fd);
-    if (!matchesOutputFile(path, progress.file, at) || at.size < progress.bytes)
+    if (path) assertNamed(path, fd);
+    if ((path && !matchesOutputFile(path, progress.file, at)) || at.size < progress.bytes)
       throw damaged("History archive was lost, truncated or replaced");
     let section: { from: OutputPosition; sha: Hash; last: number; offset: number } | undefined;
     const retired = progress.sections - progress.retained.length;
@@ -637,13 +664,15 @@ export function readHistoryArchive(options: {
         lastCheckpoint = lineStart;
         sections++;
         section = undefined;
-        if (foldState === undefined && stored.through.sequence >= floor.sequence) {
+        const atFloor = foldState === undefined && stored.through.sequence >= floor.sequence;
+        if (atFloor) {
           if (!same(stored.through, floor))
             throw damaged("History archive has no checkpoint at the retention floor");
-          parseFoldState(stored.foldState, sessionId);
           foldState = stored.foldState;
           archivedThrough = line.end;
         }
+        if (atFloor || verifyAll) parseFoldState(stored.foldState, sessionId);
+        if (verifyAll) new ArchivedTexts(stored.texts);
       }
       lineStart = line.end;
     }
@@ -657,12 +686,10 @@ export function readHistoryArchive(options: {
       !same(expected, progress.through)
     )
       throw damaged("History archive does not match its committed progress");
-    assertNamed(path, fd);
+    if (path) assertNamed(path, fd);
     return { foldState, archivedThrough, sections, batches, bytes: progress.bytes };
   } catch (cause) {
     if (cause instanceof HistoryArchiveError || failure) throw cause;
     throw Object.assign(damaged("History archive is unreadable"), { cause });
-  } finally {
-    closeSync(fd);
   }
 }

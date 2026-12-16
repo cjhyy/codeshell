@@ -85,18 +85,27 @@ can append new output before discarding any separate operator backup.
 `backup` accepts only a new destination outside the Session. It verifies the
 actual reader from the current retention floor through the current published
 head, then copies all bytes of `state.json`, the anchor, the durable-head file,
-and, for segmented storage, the manifest and every retained segment. The bundle
-manifest records original file identities, lengths, SHA-256 values, the canonical
-root and Session incarnation, the exact head, and the retention floor. It
-independently verifies the copied chain and rechecks the actual reader and head
-before returning.
+and, for segmented storage, the manifest and every retained segment. When the
+manifest records a history archive, the bundle also includes exactly the
+committed prefix of `history-archive.jsonl`. Uncommitted tail bytes stay out of
+the bundle. Backup verifies the full checkpoint chain even before the first
+segment is retired. If the retention floor has advanced, the archive must
+include the checkpoint at that exact position.
+
+The manifest records source file identities, sizes, SHA-256 values, the canonical
+root and Session incarnation, the exact head, and the retention floor. Before
+returning, the backup command independently verifies the copied chain and
+rechecks the reader, the archive and the published head.
 
 Files are private regular files; symlinks, hard links, unsafe inventory names and
 unexpected bundle files are refused. Each file is bounded to 128 MiB and the
 whole bundle and each manual source-evidence attempt to 512 MiB. This is separate
-from the automatic unpublished-tail evidence budget of 128 MiB cumulative. Segmented storage retains its existing 16-segment and
-32 MiB segment bounds. Bundle creation is synchronous and can scan/copy the full
-retained journal. Keep the bundle in durable storage before damage occurs.
+from the automatic unpublished-tail evidence budget of 128 MiB cumulative.
+Segmented storage keeps its limit of 16 segments of up to 32 MiB each.
+The archive counts toward both repair limits. If the committed archive exceeds
+128 MiB, backup refuses to create an incomplete bundle. Bundle creation runs
+synchronously and can scan and copy both the archive and the retained journal.
+Keep the bundle in durable storage before damage occurs.
 
 A bundle is a precise checkpoint, rather than an arbitrary history import. If
 new output is published or rotation advances the manifest/floor, create a new
@@ -115,8 +124,10 @@ authority. Copying a bundle to a new root does not preserve the original cursor.
 
 Before modifying output bytes, repair saves the entire damaged source in a new
 `.output-manual-repair-UUID/source/` directory inside the Session. Its sealed
-`receipt.json` records full-byte hashes and explicitly records proved missing
-segments. These copies and the receipt are flushed before publication of
+`receipt.json` records full-byte hashes and explicitly records missing segments
+and a missing archive named by the verified manifest. Evidence includes the
+entire damaged archive, even its uncommitted tail.
+Repair flushes the copies and the receipt before publishing
 `output-journal-repair-pending.json`. A durable source-verification checkpoint
 prevents a rejected, subsequently changed source from gaining overwrite
 permission merely because a pending marker exists.
@@ -131,20 +142,22 @@ preserves that source before fencing it; it does not claim to fix an old reader
 before the durable evidence/barrier sequence. Current readers reject the damaged
 published prefix and the pending marker throughout. Stop historical clients as
 required above rather than relying on their unsupported pending-marker behavior.
-Existing output and manifest files are
-restored on the same inodes; the durable head and `state.json` are never rewritten.
-A missing retained segment named by the proved current manifest can be prepared
-from the complete bundle and published exclusively. A durable creation receipt
-pins its new inode before the manifest's physical pin is updated. Logical
+Repair restores existing output and manifest files on the same inodes.
+It leaves the durable head and `state.json` unchanged.
+Repair can recreate a missing retained segment or history archive named by the
+verified current manifest. It prepares the file from the complete bundle and
+publishes it exclusively. A durable creation receipt pins its new inode before
+the manifest's physical pin is updated. Logical
 positions, hashes, cursors and the retention floor remain unchanged. An unknown
 file appearing at that path is preserved and refused, including on retries.
 
 Only after all restored bytes and physical pins have been flushed and verified
 does repair restore the original header byte, flush it, publish `result.json`,
 and remove/flush the pending marker. The actual consumer then verifies the
-retained range. Old cursors continue to address retained pages; expired cursors
-remain expired. After a missing-segment repair, create a fresh bundle to capture
-the new physical segment identities.
+retained range. Repair also rechecks the live archive and the bundle before
+reporting success. Old cursors continue to address retained pages. Expired
+cursors remain expired. If repair recreated a segment or the archive, create
+a fresh bundle to capture the new file identities.
 
 ## Diagnose and retry
 

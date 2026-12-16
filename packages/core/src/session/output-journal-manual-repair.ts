@@ -6,6 +6,7 @@ import { lockSync } from "../utils/lockfile.js";
 import { STATE_LEASE_LOCK_OPTIONS } from "./output-journal-state-lease.js";
 import { readPublishedOutputHead, type OutputHeadPin } from "./output-journal-head.js";
 import { readOutputJournal } from "./output-journal.js";
+import { HISTORY_ARCHIVE_NAME, verifyHistoryArchiveDescriptor } from "./output-history-archive.js";
 import {
   capturePersistentFileIdentity,
   matchesPersistentFileIdentity,
@@ -21,13 +22,14 @@ import {
   OutputJournalRepairError,
   decodeJson,
   encodeRepairStorage,
-  logicalStorage,
   outputRepairCursor,
   parseRepairStorage,
+  repairInventory,
   requireRepair,
   sameRepairAuthority,
   sha256,
   validIdentity,
+  verifyArchiveProgress,
   verifyBackupChain,
   type BackupFile,
   type FileIdentity,
@@ -361,22 +363,76 @@ function currentStorage(at: Location): RepairStorageManifest | undefined {
     at.authority,
   );
 }
-function inventory(storage?: RepairStorageManifest): string[] {
-  return [
-    "state.json",
-    OUTPUT_ANCHOR,
-    OUTPUT_HEAD,
-    ...(storage ? [OUTPUT_SEGMENTS, ...storage.segments.map((s) => s.name)] : []),
-  ];
-}
-function copyFile(from: number, destination: string, name: string, sourcePath: string): BackupFile {
-  const before = stamp(from),
-    original = fs.fstatSync(from);
+function verifyArchive(
+  fd: number,
+  authority: RepairAuthority,
+  storage: RepairStorageManifest,
+): void {
+  const progress = storage.archive!;
   requireRepair(
-    original.size <= MAX_FILE,
+    progress.bytes <= MAX_FILE,
     "file_budget",
-    "Output evidence exceeds its per-file bound",
+    "History archive exceeds its repair bound",
   );
+  const before = stamp(fd);
+  verifyHistoryArchiveDescriptor(fd, {
+    sessionId: authority.sessionId,
+    identity: authority.head.identity,
+    progress,
+    floor: storage.floor,
+  });
+  requireRepair(before === stamp(fd), "source_changed", "History archive changed while reading");
+}
+function verifyLiveStorage(
+  at: Location,
+  storage: RepairStorageManifest | undefined,
+  headerEnd: number,
+  restored = false,
+): void {
+  if (!storage) return;
+  requireRepair(
+    JSON.stringify(currentStorage(at)) === JSON.stringify(storage),
+    "retention_mismatch",
+    "Segment manifest changed during manual repair",
+  );
+  verifyArchiveProgress(storage, {
+    sequence: 0,
+    offset: headerEnd,
+    hash: at.authority.identityPin,
+  });
+  if (!storage.archive) return;
+  const path = join(at.directory, HISTORY_ARCHIVE_NAME);
+  const fd = openFile(path, fs.constants.O_RDONLY, storage.archive.file);
+  try {
+    verifyArchive(fd, at.authority, storage);
+    const actual = fs.fstatSync(fd),
+      atPath = named(path);
+    requireRepair(
+      (!restored || actual.size === storage.archive.bytes) &&
+        actual.nlink === 1 &&
+        atPath?.isFile() &&
+        sameInode(atPath, actual),
+      "source_changed",
+      "History archive was replaced or changed",
+    );
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function copyFile(
+  from: number,
+  destination: string,
+  name: string,
+  sourcePath: string,
+  remaining = MAX_OUTPUT_REPAIR_BYTES,
+  committed?: number,
+): BackupFile {
+  const before = stamp(from),
+    original = fs.fstatSync(from),
+    bytes = committed ?? original.size;
+  requireRepair(bytes <= MAX_FILE, "file_budget", "Output evidence exceeds its per-file bound");
+  requireRepair(bytes <= remaining, "file_budget", "Output copy exceeds its total bound");
+  requireRepair(bytes <= original.size, "source_changed", "Committed output was truncated");
   const target = fs.openSync(
     destination,
     flags(fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL),
@@ -385,7 +441,7 @@ function copyFile(from: number, destination: string, name: string, sourcePath: s
   const hash = createHash("sha256");
   let offset = 0;
   try {
-    readRange(from, 0, original.size, (chunk) => {
+    readRange(from, 0, bytes, (chunk) => {
       hash.update(chunk);
       writeAll(target, chunk, offset);
       offset += chunk.length;
@@ -401,7 +457,7 @@ function copyFile(from: number, destination: string, name: string, sourcePath: s
       dev: original.dev,
       ino: original.ino,
       stable: capturePersistentFileIdentity(sourcePath, original),
-      bytes: original.size,
+      bytes,
       sha256: hash.digest("hex"),
     };
   } finally {
@@ -413,7 +469,32 @@ interface Bundle {
   manifest: OutputJournalBackupManifest;
   digest: string;
   fds: Map<string, number>;
+  stamps: Map<string, string>;
+  headerEnd: number;
   storage?: RepairStorageManifest;
+}
+function assertBundle(bundle: Bundle): void {
+  const { directory: dir, fds, stamps, digest } = bundle;
+  const names = fs.readdirSync(dir);
+  requireRepair(
+    names.length === fds.size + 1 &&
+      names.includes(OUTPUT_BACKUP_MANIFEST) &&
+      [...fds.keys()].every((name) => names.includes(name)) &&
+      sha256(readBytes(join(dir, OUTPUT_BACKUP_MANIFEST), 128 * 1024)) === digest,
+    "bundle_invalid",
+    "Backup inventory changed or contains unexpected files",
+  );
+  for (const [name, fd] of fds) {
+    const file = named(join(dir, name));
+    requireRepair(
+      file?.isFile() &&
+        file.nlink === 1 &&
+        sameInode(file, fs.fstatSync(fd)) &&
+        stamp(fd) === stamps.get(name),
+      "bundle_invalid",
+      "Verified backup file changed or was replaced",
+    );
+  }
 }
 function openBundle(path: string): Bundle {
   const dir = canonicalTarget(path);
@@ -425,23 +506,26 @@ function openBundle(path: string): Bundle {
       manifest.version === 1 &&
       Array.isArray(manifest.files) &&
       manifest.files.length >= 3 &&
-      manifest.files.length <= 20,
+      manifest.files.length <=
+        20 + Number(manifest.files.some((file) => file.name === HISTORY_ARCHIVE_NAME)),
     "bundle_invalid",
     "Unsupported or incomplete output backup",
   );
-  requireRepair(
-    fs.readdirSync(dir).sort().join() ===
-      [OUTPUT_BACKUP_MANIFEST, ...manifest.files.map((f) => f.name)].sort().join(),
-    "bundle_invalid",
-    "Backup contains unexpected or missing files",
-  );
+  const controls = [
+    "state.json",
+    OUTPUT_ANCHOR,
+    OUTPUT_HEAD,
+    OUTPUT_SEGMENTS,
+    HISTORY_ARCHIVE_NAME,
+  ];
   const fds = new Map<string, number>();
+  const stamps = new Map<string, string>();
   let total = 0;
   try {
     for (const file of manifest.files) {
       requireRepair(
-        ["state.json", OUTPUT_ANCHOR, OUTPUT_HEAD, OUTPUT_SEGMENTS].includes(file.name) ||
-          /^output-segment-[a-f0-9-]{36}\.jsonl$/.test(file.name),
+        typeof file.name === "string" &&
+          (controls.includes(file.name) || /^output-segment-[a-f0-9-]{36}\.jsonl$/.test(file.name)),
         "bundle_invalid",
         "Unsafe backup file name",
       );
@@ -449,22 +533,25 @@ function openBundle(path: string): Bundle {
         validIdentity(file) &&
           Number.isSafeInteger(file.bytes) &&
           file.bytes >= 0 &&
-          file.bytes <= MAX_FILE &&
-          /^[a-f0-9]{64}$/.test(file.sha256) &&
-          !fds.has(file.name),
+          /^[a-f0-9]{64}$/.test(file.sha256),
         "bundle_invalid",
         "Invalid backup descriptor",
       );
+      requireRepair(file.bytes <= MAX_FILE, "file_budget", "Backup exceeds its per-file bound");
       total += file.bytes;
       requireRepair(
         total <= MAX_OUTPUT_REPAIR_BYTES,
         "file_budget",
         "Backup exceeds its total bound",
       );
+    }
+    for (const file of manifest.files) {
+      requireRepair(!fds.has(file.name), "bundle_invalid", "Duplicate backup file");
       const fd = openFile(join(dir, file.name));
       fds.set(file.name, fd);
       const before = stamp(fd),
         hash = createHash("sha256");
+      stamps.set(file.name, before);
       requireRepair(
         fs.fstatSync(fd).size === file.bytes,
         "bundle_invalid",
@@ -482,7 +569,11 @@ function openBundle(path: string): Bundle {
     const checked = verifyBackupChain(manifest, (name, start, end, consume) =>
       readRange(fds.get(name)!, start, end, consume),
     );
-    return { directory: dir, manifest, digest: sha256(text), fds, storage: checked.storage };
+    if (checked.storage?.archive)
+      verifyArchive(fds.get(HISTORY_ARCHIVE_NAME)!, manifest.authority, checked.storage);
+    const bundle = { directory: dir, manifest, digest: sha256(text), fds, stamps, ...checked };
+    assertBundle(bundle);
+    return bundle;
   } catch (error) {
     for (const fd of fds.values()) fs.closeSync(fd);
     throw error;
@@ -533,6 +624,7 @@ export function backupOutputJournal(
       hash: at.authority.identityPin,
     };
     verifyConsumer(at, floor);
+    verifyLiveStorage(at, storage, end + 1);
     const target = canonicalTarget(destination);
     requireRepair(
       !outputRepairPathsOverlap(target, at.directory) && !named(target),
@@ -543,20 +635,23 @@ export function backupOutputJournal(
     const targetPin = directory(target),
       files: BackupFile[] = [];
     let total = 0;
-    for (const name of inventory(storage)) {
-      const source = openFile(join(at.directory, name));
+    for (const name of repairInventory(storage)) {
+      const archive = name === HISTORY_ARCHIVE_NAME ? storage?.archive : undefined;
+      const source = openFile(join(at.directory, name), fs.constants.O_RDONLY, archive?.file);
       try {
-        const item = copyFile(source, join(target, name), name, join(at.directory, name));
+        const item = copyFile(
+          source,
+          join(target, name),
+          name,
+          join(at.directory, name),
+          MAX_OUTPUT_REPAIR_BYTES - total,
+          archive?.bytes,
+        );
         total += item.bytes;
         files.push(item);
       } finally {
         fs.closeSync(source);
       }
-      requireRepair(
-        total <= MAX_OUTPUT_REPAIR_BYTES,
-        "file_budget",
-        "Backup exceeds its total bound",
-      );
       assertLock();
       assertAuthority(at);
       requireRepair(
@@ -581,6 +676,8 @@ export function backupOutputJournal(
     const bundle = openBundle(target);
     try {
       verifyConsumer(at, floor);
+      verifyLiveStorage(at, storage, end + 1);
+      assertBundle(bundle);
       assertAuthority(at);
       assertLock();
     } finally {
@@ -615,6 +712,11 @@ interface Created extends FileIdentity {
   bytes: number;
   sha256: string;
 }
+function mayBeMissing(storage: RepairStorageManifest | undefined, name: string): boolean {
+  return name === HISTORY_ARCHIVE_NAME
+    ? !!storage?.archive
+    : !!storage?.segments.some((segment) => segment.name === name);
+}
 function assertFreshEvidence(at: Location, evidence: Evidence): void {
   for (const file of evidence.files) {
     if (file.name === "state.json") continue; // Independent sticky flags are retained, never rewritten.
@@ -623,7 +725,7 @@ function assertFreshEvidence(at: Location, evidence: Evidence): void {
       requireRepair(
         !named(path),
         "source_changed",
-        "A missing segment appeared after evidence capture",
+        "A missing output file appeared after evidence capture",
       );
       continue;
     }
@@ -667,7 +769,7 @@ function captureEvidence(
     files: [],
   };
   let total = 0;
-  for (const name of inventory(bundle.storage)) {
+  for (const name of repairInventory(bundle.storage)) {
     if (missing.has(name)) {
       evidence.files.push({ name, missing: true });
       continue;
@@ -676,17 +778,24 @@ function captureEvidence(
       name === "state.json" ? undefined : bundle.manifest.files.find((file) => file.name === name);
     const fd = openFile(join(at.directory, name), fs.constants.O_RDONLY, expected);
     try {
-      const file = copyFile(fd, join(data, name), name, join(at.directory, name));
+      const file = copyFile(
+        fd,
+        join(data, name),
+        name,
+        join(at.directory, name),
+        MAX_OUTPUT_REPAIR_BYTES - total,
+      );
+      if (name === OUTPUT_SEGMENTS)
+        requireRepair(
+          file.sha256 === expected!.sha256,
+          "retention_mismatch",
+          "Segment manifest changed during evidence capture",
+        );
       evidence.files.push(file);
       total += file.bytes;
     } finally {
       fs.closeSync(fd);
     }
-    requireRepair(
-      total <= MAX_OUTPUT_REPAIR_BYTES,
-      "file_budget",
-      "Damaged-source evidence exceeds its complete-copy bound",
-    );
   }
   atomicReceipt(join(dir, "receipt.json"), evidence);
   syncDirectory(data);
@@ -731,24 +840,23 @@ function loadEvidence(
     "Original evidence receipt changed",
   );
   const evidence = unseal(join(dir, "receipt.json")) as Evidence;
+  const inventory = repairInventory(bundle.storage);
   requireRepair(
     evidence.version === 1 &&
       sameRepairAuthority(evidence.authority, at.authority) &&
       evidence.bundleDigest === bundle.digest &&
       Array.isArray(evidence.files) &&
-      evidence.files
-        .map((x) => x.name)
-        .sort()
-        .join() === inventory(bundle.storage).sort().join(),
+      evidence.files.length === inventory.length &&
+      inventory.every((name) => evidence.files.some((file) => file.name === name)),
     "evidence_invalid",
     "Original damaged-source inventory is incomplete",
   );
   for (const file of evidence.files) {
     if ("missing" in file) {
       requireRepair(
-        bundle.storage?.segments.some((x) => x.name === file.name),
+        mayBeMissing(bundle.storage, file.name),
         "evidence_invalid",
-        "Only a proved segment may have been missing",
+        "Only a proved segment or archive may have been missing",
       );
       continue;
     }
@@ -774,40 +882,54 @@ function loadEvidence(
   }
   return { pending, evidence, directory: dir };
 }
-function createdSegment(
+function readCreationReceipt(receiptPath: string, file: BackupFile): Created {
+  const created = unseal(receiptPath) as Created;
+  requireRepair(
+    created.version === 1 &&
+      created.name === file.name &&
+      validIdentity(created) &&
+      created.stable &&
+      /^\.segment-[a-f0-9-]{36}\.tmp$/.test(created.temp) &&
+      created.bytes === file.bytes &&
+      created.sha256 === file.sha256,
+    "evidence_invalid",
+    "Created output file receipt is invalid",
+  );
+  return created;
+}
+function pinCreatedFile(storage: RepairStorageManifest, created: Created): void {
+  const entry =
+    created.name === HISTORY_ARCHIVE_NAME
+      ? storage.archive!.file
+      : storage.segments.find((segment) => segment.name === created.name)!;
+  entry.dev = created.dev;
+  entry.ino = created.ino;
+  entry.stable = created.stable;
+}
+function createdOutputFile(
   dir: string,
-  segment: BackupFile,
+  item: BackupFile,
   source: number,
   sourcePath: string,
 ): Created {
-  const receiptPath = join(dir, `created-${segment.name}.json`);
+  const receiptPath = join(dir, `created-${item.name}.json`);
   if (named(receiptPath)) {
-    const created = unseal(receiptPath) as Created;
-    requireRepair(
-      created.version === 1 &&
-        created.name === segment.name &&
-        validIdentity(created) &&
-        /^\.segment-[a-f0-9-]{36}\.tmp$/.test(created.temp) &&
-        created.bytes === segment.bytes &&
-        created.sha256 === segment.sha256,
-      "evidence_invalid",
-      "Created segment receipt is invalid",
-    );
+    const created = readCreationReceipt(receiptPath, item);
     // Reflush before exclusive publication after any interrupted receipt fsync.
     atomicReceipt(receiptPath, created);
     return created;
   }
   const temp = `.segment-${randomUUID()}.tmp`,
-    file = copyFile(source, join(dir, temp), segment.name, sourcePath);
+    file = copyFile(source, join(dir, temp), item.name, sourcePath);
   requireRepair(
-    file.bytes === segment.bytes && file.sha256 === segment.sha256,
+    file.bytes === item.bytes && file.sha256 === item.sha256,
     "bundle_invalid",
-    "Backup segment changed while preparing its replacement",
+    "Backup file changed while preparing its replacement",
   );
   const actual = named(join(dir, temp))!;
   const created: Created = {
     version: 1,
-    name: segment.name,
+    name: item.name,
     temp,
     dev: actual.dev,
     ino: actual.ino,
@@ -876,11 +998,21 @@ export function restoreOutputJournalBackup(
           } catch {
             /* The pending receipt proves our pre-write manifest. */
           }
-          requireRepair(
-            !live || logicalStorage(live) === logicalStorage(current),
-            "retention_mismatch",
-            "Current retention floor advanced during the interrupted repair",
-          );
+          if (live && JSON.stringify(live) !== JSON.stringify(current)) {
+            // Only an already-published creation receipt can explain a different pin.
+            const published = structuredClone(current);
+            for (const item of attempt.evidence.files) {
+              if (!("missing" in item)) continue;
+              const receipt = join(attempt.directory, `created-${item.name}.json`);
+              const file = bundle.manifest.files.find((file) => file.name === item.name)!;
+              if (named(receipt)) pinCreatedFile(published, readCreationReceipt(receipt, file));
+            }
+            requireRepair(
+              JSON.stringify(live) === JSON.stringify(published),
+              "retention_mismatch",
+              "Retention floor or file identities changed during the interrupted repair",
+            );
+          }
         }
       } else {
         current = currentStorage(at);
@@ -895,7 +1027,7 @@ export function restoreOutputJournalBackup(
           if (file.name === "state.json") continue;
           const path = join(at.directory, file.name),
             stat = named(path);
-          if (!stat && current?.segments.some((s) => s.name === file.name)) {
+          if (!stat && mayBeMissing(current, file.name)) {
             missing.add(file.name);
             continue;
           }
@@ -904,6 +1036,12 @@ export function restoreOutputJournalBackup(
         }
         attempt = captureEvidence(at, bundle, missing);
         atomicReceipt(pendingPath, attempt.pending);
+        // Verify the durable copies, not just the bytes read from the damaged source.
+        requireRepair(
+          JSON.stringify(loadEvidence(at, bundle).pending) === JSON.stringify(attempt.pending),
+          "pending_mismatch",
+          "Published repair evidence differs from the captured source",
+        );
       }
       // Valid pending evidence can be retried; never erase a malformed pending marker.
       const marker = openFile(pendingPath),
@@ -939,6 +1077,7 @@ export function restoreOutputJournalBackup(
       // and this durable checkpoint must continue to preserve a changed source.
       if (!named(readyPath)) assertFreshEvidence(at, attempt.evidence);
       atomicReceipt(readyPath, readyProof);
+      assertBundle(bundle);
       assertLock();
       assertAuthority(at);
       assertMarker();
@@ -960,7 +1099,7 @@ export function restoreOutputJournalBackup(
           const path = join(at.directory, file.name);
           let identity: FileIdentity = file;
           if ("missing" in originalEvidence) {
-            const created = createdSegment(
+            const created = createdOutputFile(
               attempt.directory,
               file,
               bundle.fds.get(file.name)!,
@@ -974,7 +1113,7 @@ export function restoreOutputJournalBackup(
                 requireRepair(
                   fs.fstatSync(tempFd).size === file.bytes,
                   "evidence_invalid",
-                  "Prepared segment length changed",
+                  "Prepared output file length changed",
                 );
               } finally {
                 fs.closeSync(tempFd);
@@ -987,7 +1126,7 @@ export function restoreOutputJournalBackup(
                 ? matchesPersistentFileIdentity(path, created.stable, named(path)!)
                 : sameInode(named(path)!, created),
               "path_replaced",
-              "Missing segment was replaced during repair",
+              "Missing output file was replaced during repair",
             );
             if (named(temp)) {
               requireRepair(
@@ -995,16 +1134,13 @@ export function restoreOutputJournalBackup(
                   ? matchesPersistentFileIdentity(temp, created.stable, named(temp)!)
                   : sameInode(named(temp)!, created),
                 "path_replaced",
-                "Private prepared segment was replaced",
+                "Private prepared output file was replaced",
               );
               fs.unlinkSync(temp);
               syncDirectory(attempt.directory);
             }
             identity = created;
-            const entry = updated!.segments.find((x) => x.name === file.name)!;
-            entry.dev = created.dev;
-            entry.ino = created.ino;
-            entry.stable = created.stable;
+            pinCreatedFile(updated!, created);
           }
           const fd = openFile(path, fs.constants.O_RDWR, identity);
           targets.set(file.name, fd);
@@ -1049,6 +1185,8 @@ export function restoreOutputJournalBackup(
             "Restored file is not the complete proved backup",
           );
         }
+        verifyLiveStorage(at, updated, bundle.headerEnd, true);
+        assertBundle(bundle);
         assertLock();
         assertAuthority(at);
         assertMarker();
@@ -1066,9 +1204,26 @@ export function restoreOutputJournalBackup(
         assertLock();
         assertAuthority(at);
         assertMarker();
-        fs.unlinkSync(pendingPath);
         try {
+          fs.unlinkSync(pendingPath);
           syncDirectory(at.directory);
+          const final = assertAuthority(at);
+          if (!final.state.outputRecoveryIncomplete) verifyConsumer(final, bundle.manifest.floor);
+          verifyLiveStorage(final, updated, bundle.headerEnd, true);
+          assertBundle(bundle);
+          requireRepair(!named(pendingPath), "pending_mismatch", "Repair is still pending");
+          assertLock();
+          return {
+            status: "repaired",
+            through: outputRepairCursor(at.authority, at.authority.head),
+            evidenceDirectory: attempt.directory,
+            coverage:
+              final.state.outputRecoveryIncomplete ||
+              final.state.outputCoverage?.unpaired ||
+              final.state.outputCoverage?.inputIds?.length
+                ? "incomplete"
+                : "ok",
+          };
         } catch (error) {
           try {
             atomicReceipt(pendingPath, attempt.pending);
@@ -1076,24 +1231,12 @@ export function restoreOutputJournalBackup(
           } catch (barrierError) {
             throw new AggregateError(
               [error, barrierError],
-              "Restored output is proved, but pending-marker publication failed",
+              "Final verification and pending-marker publication failed",
               { cause: barrierError },
             );
           }
           throw error;
         }
-        const final = assertAuthority(at),
-          sticky =
-            !!final.state.outputRecoveryIncomplete ||
-            !!final.state.outputCoverage?.unpaired ||
-            !!final.state.outputCoverage?.inputIds?.length;
-        if (!final.state.outputRecoveryIncomplete) verifyConsumer(final, bundle.manifest.floor);
-        return {
-          status: "repaired",
-          through: outputRepairCursor(at.authority, at.authority.head),
-          evidenceDirectory: attempt.directory,
-          coverage: sticky ? "incomplete" : "ok",
-        };
       } finally {
         for (const fd of targets.values()) fs.closeSync(fd);
       }
@@ -1138,6 +1281,7 @@ export function inspectOutputJournalRepair(
           at,
           storage?.floor ?? { sequence: 0, offset: newline + 1, hash: at.authority.identityPin },
         );
+        verifyLiveStorage(at, storage, newline + 1);
       } else reason = pending ? "repair_pending" : "sticky_gap";
     } catch (error) {
       reason = error instanceof Error ? error.message : "unproved_output";
