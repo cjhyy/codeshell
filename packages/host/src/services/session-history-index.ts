@@ -237,7 +237,7 @@ export class SessionHistoryIndex {
       }
       if (
         expectedCoverageIdentity !== undefined &&
-        (read.status === "ok" || read.status === "restart") &&
+        (read.status === "ok" || read.status === "restart" || read.status === "absent") &&
         read.coverageIdentity !== expectedCoverageIdentity
       )
         return failed("unavailable", NOT_REGISTERED);

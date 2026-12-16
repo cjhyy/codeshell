@@ -94,8 +94,12 @@ export type OutputStreamRead =
    * another incarnation, or its records were retired. No event was delivered.
    */
   | (OutputStreamIdentity & { status: "restart"; reason: "identity" | "retention" })
-  /** `absent`: a valid Session that never published output. */
-  | { status: "absent" | "unavailable" | "damaged" | "changed"; reason: string };
+  /**
+   * A valid Session that never published output. `coverageIdentity` is what
+   * the state read by this call proves, for the caller to compare; internal only.
+   */
+  | { status: "absent"; reason: string; coverageIdentity: string }
+  | { status: "unavailable" | "damaged" | "changed"; reason: string };
 
 const at = ({ sequence, offset, hash }: Position): Position => ({ sequence, offset, hash });
 const broken = (message: string) => new JournalError("incomplete", message);
@@ -134,7 +138,16 @@ export function readPublishedOutputStream(
     if (!state.outputJournalIdentity) {
       if (lstatSync(location.file, { throwIfNoEntry: false }))
         throw broken("Output journal identity was never committed");
-      return { status: "absent", reason: "This Session has not published output" };
+      return {
+        status: "absent",
+        reason: "This Session has not published output",
+        coverageIdentity: outputCoverageIncarnation(
+          location.root,
+          sessionId,
+          state.startedAt!,
+          state.outputJournalBinding ?? null,
+        ),
+      };
     }
     const pin = state.outputJournalHead;
     if (!state.outputJournalBinding || !pin || pin.version === 1)
