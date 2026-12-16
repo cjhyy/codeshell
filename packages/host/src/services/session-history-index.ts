@@ -118,6 +118,7 @@ export type SessionHistoryDetailRead =
 
 const INCARNATION = /^[a-f0-9]{64}$/;
 const VERIFYING = "verifying:";
+const NOT_REGISTERED = "Session output does not belong to the verified registration";
 const UNSET: HistoryPosition = { sequence: 0, offset: 0, hash: "0".repeat(64) };
 const same = (a: HistoryPosition, b: HistoryPosition) =>
   a.sequence === b.sequence && a.offset === b.offset && a.hash === b.hash;
@@ -159,8 +160,14 @@ export class SessionHistoryIndex {
    * Brings one Session's rows to its published head. A storage or fold error
    * is thrown after its batch rolled back; earlier batches stay committed and
    * the next call continues from them.
+   *
+   * A read passes the coverage identity of the registration the Host verified
+   * for it. Output that verifies as any other Session's is `unavailable`, and
+   * rows already held for the id are neither replaced nor marked verified by
+   * that call. Without it (the internal continuation) whatever is on disk is
+   * projected: that form admits nobody.
    */
-  project(sessionId: string): SessionHistoryProjection {
+  project(sessionId: string, expectedCoverageIdentity?: string): SessionHistoryProjection {
     const totals = { rebuilt: false, events: 0, bytesRead: 0, batches: 0, archiveBatches: 0 };
     const failed = <Status extends string>(status: Status, reason: string) => ({
       status,
@@ -228,6 +235,12 @@ export class SessionHistoryIndex {
         );
         if (retryInterrupted) continue;
       }
+      if (
+        expectedCoverageIdentity !== undefined &&
+        (read.status === "ok" || read.status === "restart") &&
+        read.coverageIdentity !== expectedCoverageIdentity
+      )
+        return failed("unavailable", NOT_REGISTERED);
       switch (read.status) {
         case "ok": {
           if (pending.length) flush(read);
