@@ -212,7 +212,7 @@ OpenAI-compatible provider 会中止在 `CODESHELL_STREAM_IDLE_TIMEOUT_MS` 毫�
 ## 架构
 
 <p align="center">
-  <img src="docs/architecture/images/overview-runtime-layers.png" alt="CodeShell runtime layering and protocol flow architecture diagram" width="860" />
+  <img src="assets/overview-runtime-layers.png" alt="CodeShell runtime layering and protocol flow architecture diagram" width="860" />
 </p>
 
 高层来看，CodeShell 让 CLI、headless、SDK 和桌面客户端都走同一个 engine runtime：
@@ -286,14 +286,9 @@ bun run build
 
 ## 延伸阅读
 
-- [架构（函数级 00–10 章）与能力盘点](docs/architecture/README.md)
 - [Plugin panels v1](docs/plugin-panels.md)
 - [视频剪辑参考插件](examples/plugins/video-editor/README.md)
-- [包边界与 Pet 拆分理由](docs/architecture/12-package-boundaries-and-release-units.md)
-- [插件能力差距矩阵](docs/architecture/13-plugin-parity-and-video-editor.md)
-- [数字人与 Pet 架构](docs/architecture/14-digital-human-and-pet.md)
 - [Roadmap & TODO](docs/todo/README.md)
-- 已归档的架构文档：[2026-07 版](docs/archive/architecture-2026-07/README.md)、[2026-05 版](docs/archive/architecture/README.md)
 
 ---
 

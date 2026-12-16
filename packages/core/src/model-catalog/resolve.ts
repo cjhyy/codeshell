@@ -4,7 +4,6 @@
  * credentials + catalog into the runtime shape: which adapter, which key (from
  * the referenced credential), which preset, which param values. text/image/
  * video all share this — only adapterKind differs ("底层一套").
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §6.
  */
 import { findCatalogEntry, type CatalogEntry } from "./index.js";
 import type { ModelPreset } from "./types.js";

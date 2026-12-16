@@ -3,7 +3,6 @@
  *  - applyParams: user's chosen values → request-body fields (via wire.field).
  *  - buildParamsDoc: the param specs → a natural-language note injected into the
  *    tool description so the agent knows what a configured model accepts.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §4/§6.
  */
 import type { ParamSpec } from "./types.js";
 

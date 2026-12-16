@@ -6,8 +6,7 @@
  * sandboxing don't help here: a Write that an LLM points at ~/.aws/credentials
  * or a path outside the workspace gets silently honored.
  *
- * This module is the MVP boundary called out in
- * docs/superpowers/plans/2026-05-27-core-quality-iteration.md, Workstream B.
+ * This module is the MVP path boundary.
  *
  * Decision shape (aligned with Codex / Claude Code):
  *   "allow"  — every read; writes inside the workspace that touch no

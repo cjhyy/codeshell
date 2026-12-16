@@ -1,7 +1,6 @@
 /**
  * Param projection — applyParams (paramValues → request body via wire.field)
  * and buildParamsDoc (params[] → natural-language note injected into tools).
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §4/§6.
  */
 import { describe, test, expect } from "bun:test";
 import { applyParams, buildParamsDoc } from "./params.js";

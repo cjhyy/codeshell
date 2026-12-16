@@ -3,7 +3,6 @@
  * catalog template + picked model, generate a unique id, and list credential
  * candidates (a connection references a Credential by id; key lives on the
  * credential, not the connection — so deleting a connection never loses a key).
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §3.3.
  */
 import { describe, test, expect } from "bun:test";
 import type { CatalogEntry } from "../../preload/types";

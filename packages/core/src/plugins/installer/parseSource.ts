@@ -8,8 +8,7 @@ import { PluginInstallError } from "./types.js";
  * I/O, no execution. `local` resolves to an absolute path; `remote` carries a
  * git-cloneable URL plus optional ref/subdir and the original raw string
  * (written back into .cs-meta.json so `plugin list`/`update` see the git
- * source, not the throwaway clone path). See spec
- * docs/superpowers/specs/2026-05-29-plugin-remote-install-design.md §4–§5.
+ * source, not the throwaway clone path).
  */
 export type ParsedSource =
   | { kind: "local"; path: string }

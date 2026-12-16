@@ -2,7 +2,6 @@
  * WorkspaceProfile（数字人）— harness 元机制的数据定义。
  * 引用现有窄 AgentPreset，不修改它；plugins/skills/mcp/agents 在激活时
  * 展开为 capabilityOverrides 形状的 force-enable 快照（见 activation.ts）。
- * 设计稿：docs/superpowers/specs/2026-07-15-workspace-profile-design.md
  */
 import { z } from "zod";
 import { WORKSPACE_PROFILE_NAME_RE } from "../session/profile-choice.js";

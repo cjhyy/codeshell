@@ -228,7 +228,7 @@ The OpenAI-compatible provider aborts any LLM stream idle for `CODESHELL_STREAM_
 ## Architecture
 
 <p align="center">
-  <img src="docs/architecture/images/overview-runtime-layers.png" alt="CodeShell runtime layering and protocol flow architecture diagram" width="860" />
+  <img src="assets/overview-runtime-layers.png" alt="CodeShell runtime layering and protocol flow architecture diagram" width="860" />
 </p>
 
 At a high level, CodeShell routes CLI, headless, SDK, and desktop clients through the same engine runtime:
@@ -307,12 +307,7 @@ bun run build
 - [Design Studio reference Panel App](https://github.com/cjhyy/codeshell-panel-apps/tree/main/apps/design-studio)
 - [Quant Lab reference Panel App](https://github.com/cjhyy/codeshell-panel-apps/tree/main/apps/quant-lab)
 - [Video editor reference plugin](examples/plugins/video-editor/README.md)
-- [Package boundaries & Pet split rationale](docs/architecture/12-package-boundaries-and-release-units.md)
-- [Plugin parity matrix](docs/architecture/13-plugin-parity-and-video-editor.md)
-- [Digital humans & Pet architecture](docs/architecture/14-digital-human-and-pet.md)
-- [Architecture (function-level chapters 00–10) & feature inventory](docs/architecture/README.md)
 - [Roadmap & TODO](docs/todo/README.md)
-- Archived architecture sets: [2026-07 edition](docs/archive/architecture-2026-07/README.md) and [2026-05 set](docs/archive/architecture/README.md)
 
 ---
 

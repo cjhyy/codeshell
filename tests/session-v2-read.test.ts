@@ -16,7 +16,7 @@ import type { SessionV2Reader, SessionV2Request } from "../packages/web/src/sess
 import type { RpcResponse } from "../packages/desktop/src/shared/desktop-host-protocol.js";
 import { installFixtureNetworkGuard } from "./helpers/network-fixture.js";
 import fixture from "./fixtures/session-v2-receive.json";
-import schema from "../docs/architecture/session-v2.schema.json";
+import schema from "./fixtures/session-v2.schema.json";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {

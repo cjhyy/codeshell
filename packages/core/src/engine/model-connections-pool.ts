@@ -4,7 +4,6 @@
  * model selection. Pure: instances + catalog → ModelEntry[]. apiKeyRef is
  * dereferenced via resolveInstance; protocol/baseUrl/token limits come from the
  * resolved catalog entry + preset.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §6.
  */
 import { resolveInstance, type ModelInstance, type Credential } from "../model-catalog/resolve.js";
 import { applyParams } from "../model-catalog/params.js";

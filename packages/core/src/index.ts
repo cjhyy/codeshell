@@ -857,8 +857,7 @@ export {
 // ─── Browser automation bridge ───────────────────────────────────
 // Driver-agnostic contract + the pure a11y-tree flattener. The desktop host's
 // browser-driver module implements BrowserBridge on top of webContents.debugger
-// (CDP), reusing flattenAxTree. See the MVP spec
-// docs/superpowers/specs/2026-06-16-browser-automation-mvp.md.
+// (CDP), reusing flattenAxTree.
 export {
   flattenAxTree,
   renderElementList,

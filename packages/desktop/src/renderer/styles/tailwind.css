@@ -1100,8 +1100,7 @@
 }
 
 /*
- * shadcn/ui design tokens — neutral zinc theme (desktop UI overhaul,
- * docs/superpowers/specs/2026-05-31-desktop-shadcn-design.md).
+ * shadcn/ui design tokens — neutral zinc theme (desktop UI overhaul).
  * The background/card contrast is tuned slightly beyond the stock palette so
  * dense desktop panes keep clear depth without adding decorative chrome.
  */

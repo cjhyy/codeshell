@@ -2,7 +2,7 @@
  * Built-in model catalog (source A) — the official provider templates shipped
  * with the app. Migrated from the renderer's hardcoded ProviderMeta[] arrays
  * (ImageGenConnectionsPanel / VideoGenConnectionsPanel) and enriched with
- * `paramsDoc` + `shape`. See docs/superpowers/specs/2026-06-11-model-catalog-design.md.
+ * `paramsDoc` + `shape`.
  *
  * Adding a same-shaped provider = add a CatalogEntry here (or a user entry in
  * ~/.code-shell/model-catalog.user.json) — no UI / adapter changes, as long as

@@ -6,8 +6,6 @@
  * computed view, never a source of truth — the truth stays in the loaders +
  * settings. Each descriptor carries an inlined `control` describing how to
  * toggle it, so the switch router never has to branch on `kind`.
- *
- * See docs/superpowers/specs/2026-05-29-capability-control-design.md
  */
 
 /** A uniform, read-only projection of one extension capability. */

@@ -19,7 +19,7 @@
  *   - Permission classification. {@link ToolExecutor} already classifies
  *     builtin tools BEFORE the tool function runs; re-classifying here
  *     would double-prompt. Install/marketplace paths (gitOps) are consented
- *     at user-initiated install time; see docs/architecture/17.
+ *     at user-initiated install time.
  *   - Retries. The caller decides retry policy if any.
  *   - Output formatting. SafeSpawn returns structured fields and lets the
  *     caller compose its own user-facing string (Bash's "STDERR:\n…" /

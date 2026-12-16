@@ -220,8 +220,7 @@ export const SettingsSchema = z
       .default([]),
 
     /**
-     * Unified instance layer (统一模型接入方案, see
-     * docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §3.3).
+     * Unified instance layer (统一模型接入方案).
      * One store for text/image/video connections, each pointing at a catalog
      * entry (catalogId), a credential (credentialId), its chosen model, and the
      * param values the user picked. Replaces the legacy split of
@@ -699,8 +698,7 @@ export const SettingsSchema = z
      * Credential-use gate (凭证模块第二期). Controls whether the AI's
      * `UseCredential` tool prompts before handing a stored credential to a
      * command. `autoApprove: true` skips the prompt entirely (默认关 — every
-     * use asks, or is remembered for the session). See
-     * docs/superpowers/specs/2026-06-16-credential-use-gate-design.md §5.
+     * use asks, or is remembered for the session).
      */
     credentialUse: z
       .object({

@@ -1,6 +1,5 @@
 /**
  * Unified catalog schema — text tag + ParamSpec + per-model params.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §3.
  */
 import { describe, test, expect } from "bun:test";
 import { catalogEntrySchema, paramSpecSchema } from "./types.js";

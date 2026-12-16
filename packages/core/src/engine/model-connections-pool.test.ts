@@ -4,7 +4,6 @@
  * sends requests. modelEntriesFromConnections is the pure bridge: connections +
  * credentials + catalog → ModelEntry[] (key from credential, protocol resolved,
  * paramValues.reasoning mapped to the entry's reasoning field).
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §6.
  */
 import { describe, test, it, expect } from "bun:test";
 import { modelEntriesFromConnections } from "./model-connections-pool.js";

@@ -3,7 +3,6 @@
  * catalog array, keyed by id. The catalog edit tool wraps this with
  * backup + validate + write. Pure so the replace semantics are unit-tested
  * without touching disk.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §7.
  */
 import { describe, test, expect } from "bun:test";
 import { upsertCatalogEntry, upsertModelPreset } from "./upsert.js";

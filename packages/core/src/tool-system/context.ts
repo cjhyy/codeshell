@@ -699,8 +699,7 @@ export interface ToolContext {
    * scroll). The renderer implements it on top of the webview's CDP
    * (Accessibility.getFullAXTree + Input.dispatchMouseEvent). Undefined →
    * headless / no browser panel → the browser tools degrade with a clear error.
-   * See tool-system/browser-bridge.ts and the MVP spec
-   * docs/superpowers/specs/2026-06-16-browser-automation-mvp.md.
+   * See tool-system/browser-bridge.ts.
    */
   browser?: import("./browser-bridge.js").BrowserBridge;
   /** The reviewed browser tools execute on an interactive host outside this context. */

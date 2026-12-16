@@ -1,6 +1,5 @@
 /**
- * Model接入 Catalog — declarative provider templates (design doc:
- * docs/superpowers/specs/2026-06-11-model-catalog-design.md).
+ * Model接入 Catalog — declarative provider templates.
  *
  * A {@link CatalogEntry} is a *template* the user can pick in the 连接 page to
  * create a configured instance (stored in settings.imageGen/videoGen.providers[]).
@@ -37,7 +36,6 @@ export const wireSpecSchema = z.object({
  * `control: "number"` (Anthropic token budget), decided by the entry's data.
  * The connection page renders by `switch(control)`; `doc` is woven into the
  * tool description so the agent knows what a configured model accepts.
- * See docs/superpowers/specs/2026-06-15-unified-model-catalog-design.md §3.2.
  */
 export const paramSpecSchema = z.object({
   /** Logical name, e.g. "reasoning" / "size" / "quality" / "temperature". */

@@ -3,7 +3,6 @@
  * and whatever drives the actual browser (a renderer webview, hidden main-
  * process BrowserWindow, or external provider via CDP).
  *
- * Spec: docs/superpowers/specs/2026-06-16-browser-automation-mvp.md
  *
  * The core tools only know this interface. Desktop can implement it with a
  * provider-owned context or Electron `webContents.debugger`. Keeping it
