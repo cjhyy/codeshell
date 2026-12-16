@@ -5,6 +5,13 @@ import {
 } from "./history-attachments.js";
 import { foldEvent, type FoldInput, type FoldOp, type FoldState } from "./item-fold/index.js";
 
+export { historyBlockIndex, historyDetailField } from "./item-fold/detail.js";
+export {
+  historyAttachmentInput,
+  parseHistoryAttachmentInput,
+  type HistoryAttachmentInput,
+} from "./history-attachments.js";
+
 /** Host-only. Session identity comes from the containing journal or archive. */
 export interface HistoryAttachmentRef {
   turnId: string;

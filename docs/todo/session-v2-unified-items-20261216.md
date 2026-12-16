@@ -112,7 +112,7 @@ CREATE TABLE items (
   updatedOrdinal INTEGER NOT NULL,     -- 最后一次变化的序号
   type TEXT NOT NULL, status TEXT NOT NULL,
   json TEXT NOT NULL,                  -- 类型化内容；大字段截到 64 KiB 并标记
-  detailFrom TEXT, detailThrough TEXT, -- 完整内容在日志里的游标范围；已归档的为 NULL
+  detailFrom TEXT, detailThrough TEXT, -- 日志游标范围及必要的字段来源位置，全部淘汰后重建为 NULL
   attachmentRefs TEXT,                 -- 仅 Host 读取的附件定位与校验信息，随条目替换、撤销
   startedAt INTEGER, completedAt INTEGER,
   PRIMARY KEY (sessionId, turnId, itemId)
@@ -250,6 +250,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 单页按完整结果序列化后的 UTF-8 字节计量，包含 JSON 转义、游标和其余元数据。下一条放不下时，结束当前非空页，从该条继续。单条本身就超限时，先将可分段读取的内容改成带长度的预览，逐文件 diff 可置 `diffDeferred`。文件或待办列表仍超限时，只保留放得下的完整元素，标记 `filesTruncated` 或 `tasksTruncated`。不缩短业务标识、路径和统计值，不改库中原条目。没有安全缩减方式时明确返回超限错误，避免空页循环。
 
 `items/read` 没有分页游标。多条请求合计超限时，明确返回批量过大，由客户端拆成更小的批次重试，不把未返回的条目标为 `missing`。按范围读允许因转义开销缩短实际回包，按返回正文的 UTF-8 字节数推进。起点不在字符边界、长度连下一个字符都装不下时，返回参数错误。
+
+同一帧可以有多条消息，一个条目的起止事件之间也可以穿插其他条目。对索引没放全的字段，投影时依据实际生效的折叠操作，在详情游标中记录重取所需的来源位置，例如事件序号、块序号或文字增量的有效区间。只存定位信息，不复制正文或每条事件的折叠状态。整条替换、字段覆盖、清除、回执转移和撤销同步更新定位。读取时在同一会话、同一轮内按条目核对字段，逐文件 diff 还要核对路径。只在原始区间的身份和哈希链验证成功后返回结果。不得按预览或长度猜测归属，也不得从头重放整个会话。已完整保存在索引里的内容可直接分段返回。所需的原始内容已淘汰时，保留条目预览并在范围结果返回 `archived`。跨淘汰边界的条目仍能取回保留段内完整写入的新字段。
 - **`sessions/changes` 是唯一的增量接口**，断线恢复和手机轮询都用它。之前设计的 `items/list { updatedAfter }` 取消，因为它漏四种情况：
   1. `open` 返回后、订阅建立前，一轮刚好结束。
   2. 断线期间只有轮结束，条目没变。
@@ -809,3 +811,5 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.2、§13.1 核对 v3 契约后补明翻页方向。`open` 只有 `backwardsCursor`，该游标须能直接取到更早的轮。`items/list` 没有方向参数，反向读取的方向由游标携带。两个列表的普通续页都不重复边界，反向重读包含边界。
 
 §4.1、§13.1 在 1,400 轮、16,800 个条目的合成索引上核对跨轮游标。尚无 `ANALYZE` 统计时，按会话、父项和帧内位置查 `itemId, turnId`，Node 和 Bun 都可能选 `items_page` 且只用到 `sessionId`。只查 `itemId` 即可用 `items_session_page` 定位到 `ordinalInFrame`。验收包括锚点回查，不能只检查是否出现了 `SEARCH` 字样。
+
+§4.1、§5.2 用真实分片日志核对了明细归属。同一帧的 `m:block:0` 和 `m:block:1` 共用从位置 1 到 4 的区间，预览均为相同的 64 KiB，总长均为 65,543 字节，末尾文字不同。工具 A、B 依次启动，B 先返回，A 的区间同时读到 B 和 A 的结果。补明按生效的折叠操作保存字段位置和原文回读的校验边界，保持原表结构和公开协议。
