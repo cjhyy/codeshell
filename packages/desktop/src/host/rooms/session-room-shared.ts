@@ -69,6 +69,8 @@ export function sessionRoomOutput(
   toolResult: (result: ToolResult) => Extract<RoomAgentEvent, { type: "tool_result" }>,
 ) {
   let text = "";
+  let answer = "";
+  let failed = false;
   let reason: string | undefined;
   const flush = () => {
     if (text) context.emit({ type: "text", text });
@@ -79,9 +81,11 @@ export function sessionRoomOutput(
       if (reason || ("agentId" in event && event.agentId)) return;
       switch (event.type) {
         case "text_delta":
+          answer = (answer + event.text).slice(0, 2000);
           text = (text + event.text).slice(0, 128 * 1024);
           break;
         case "tool_use_start":
+          answer = "";
           if (event.toolCall.uiVisibility === "hidden") break;
           flush();
           context.emit({
@@ -93,18 +97,22 @@ export function sessionRoomOutput(
           });
           break;
         case "tool_result": {
+          answer = "";
           if (event.result.uiVisibility === "hidden") break;
           flush();
           context.emit(toolResult(event.result));
           break;
         }
         case "error":
+          failed = true;
           flush();
           context.emit({ type: "error", error: event.error.slice(0, 600) });
           break;
         case "turn_complete":
           flush();
           reason = event.reason;
+          if (!failed && reason === "completed" && !event.completionKind)
+            context.titleAnswer?.(answer || event.text || "");
           break;
       }
     },

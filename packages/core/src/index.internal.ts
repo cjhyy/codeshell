@@ -41,6 +41,9 @@ export {
 } from "./model-traces/index.js";
 export { createNativeModelTraceFrameDecoder } from "./model-traces/native-frames.js";
 
+import { creationMount } from "./session/creation.js";
+import { buildSessionTitle } from "./engine/session-title.js";
+export { buildSessionTitle, creationMount };
 export {
   SessionOutputCoverageStore,
   outputCoverageIncarnation,

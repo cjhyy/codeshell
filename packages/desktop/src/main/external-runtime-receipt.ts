@@ -1,3 +1,8 @@
+import {
+  textWithAttachmentReferences,
+  type ExternalRuntimeTurnInput,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { TranscriptEvent } from "@cjhyy/code-shell-core";
 import type { StreamEvent, TerminalReason, TurnCompletionKind } from "@cjhyy/code-shell-core";
 import { createHash } from "node:crypto";
 import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-lifecycle.js";
@@ -112,5 +117,67 @@ export function externalRunTerminal(
     completionKind === "limit_stop"
       ? { completionKind }
       : {}),
+  };
+}
+
+/** A legacy or incomplete submission still owns its ID without a replayable receipt. */
+export function findExternalSubmissionReceipt(
+  sessionId: string,
+  accepted: TranscriptEvent | undefined,
+  input: ExternalRuntimeTurnInput & { transcriptContent?: string },
+  inputDigest: string | undefined,
+  findReceipt: (turnId: string) => Record<string, unknown> | undefined,
+  orphaned?: OrphanedExternalReceipt,
+): ExternalRuntimeTurnOutcome | undefined {
+  const operationId = input.clientMessageId;
+  if (!operationId || (!accepted && !orphaned)) return undefined;
+
+  const turnId = accepted?.id ?? orphaned?.turnId;
+  const record = accepted ? findReceipt(accepted.id) : orphaned?.record;
+  const terminal =
+    record && record.operationId === operationId && record.turnId === turnId
+      ? externalRunTerminal(record)
+      : undefined;
+  const saved = accepted?.data.externalRuntimeSubmission as { inputDigest?: unknown } | undefined;
+  const savedDigest = accepted ? saved?.inputDigest : terminal && record?.inputDigest;
+  if (
+    (typeof savedDigest === "string" && savedDigest !== inputDigest) ||
+    (!saved &&
+      accepted?.data.role === "user" &&
+      (input.transcriptContent ?? textWithAttachmentReferences(input)) !== accepted.data.content)
+  ) {
+    throw Object.assign(
+      new Error("External operation ID was already recorded with different input or target"),
+      {
+        code: "EXTERNAL_RUNTIME_OPERATION_CONFLICT",
+      },
+    );
+  }
+  const receipt = turnId ? { operationId, sessionId, turnId } : undefined;
+  if (
+    !receipt ||
+    !record ||
+    !terminal ||
+    !inputDigest ||
+    savedDigest !== inputDigest ||
+    (typeof record.inputDigest === "string" && record.inputDigest !== inputDigest)
+  ) {
+    return { ok: false, reason: "replay_incomplete", streamed: true, ...(receipt && { receipt }) };
+  }
+  return {
+    ok: terminal.reason === "completed",
+    reason: terminal.reason,
+    streamed: true,
+    ...(terminal.completionKind ? { completionKind: terminal.completionKind } : {}),
+    ...(typeof record.text === "string" ? { text: record.text } : {}),
+    ...(record.profileResult &&
+    typeof record.profileResult === "object" &&
+    !Array.isArray(record.profileResult)
+      ? { profileResult: structuredClone(record.profileResult) as Record<string, unknown> }
+      : {}),
+    receipt: {
+      ...receipt,
+      ...(record.outputReferenced === true ? { outputReferenced: true } : {}),
+    },
   };
 }

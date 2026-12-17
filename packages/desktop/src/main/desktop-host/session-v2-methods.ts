@@ -1,3 +1,4 @@
+import { parseMobileWorkSessionInput } from "@cjhyy/code-shell-server/mobile-remote";
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -73,7 +74,12 @@ export type InputReservation =
   | { kind: "existing"; token: string; turnId: string | null; rejection: string | null }
   | { kind: "missing" | "conflict" };
 
-export type MobileDraftRoot = { rootId: string; identity: string };
+export type MobileDraftRoot = {
+  rootId: string;
+  identity: string;
+  cwd?: string;
+  settings?: import("@cjhyy/code-shell-core/session-v2").SessionSettingChoices;
+};
 
 export type MobileInputAdmission =
   | { token: string }
@@ -396,9 +402,7 @@ export function sessionV2Methods(
   ): Promise<MobileSessionReadRoute> {
     const { hostId, sessionId } = parse("session-v2/resolve", params);
     await assertHost(hostId, ctx);
-    let projectId = await storage.registeredProject(sessionId);
-    if (projectId === null && ctx.principal.startsWith("mobile:") && ctx.visible(sessionId))
-      projectId = (await storage.recoverMobileProject?.(sessionId)) ?? null;
+    const projectId = await storage.registeredProject(sessionId);
     ctx.assertCurrent();
     if (projectId === null) return { kind: "legacy" };
     if (!ctx.visible(sessionId)) throw new HostRevokedError();
@@ -535,7 +539,7 @@ export function sessionV2Methods(
             {
               ...intent,
               ...(channel === "native" && {
-                projectId: key.projectId,
+                projectId: key.projectId === unassignedSessionProject ? undefined : key.projectId,
                 cwd: currentWorkspace?.cwd,
                 requireExisting: true,
                 requireUnarchived: true,
@@ -651,7 +655,19 @@ export function sessionV2Methods(
       const authority = draft ? await mobileDraftAuthority(ctx, key.sessionId) : ctx;
       return await projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
         current();
-        const record = await reservation(key, ctx, roots, digest(input), true, draft, allowed);
+        const fields = draft && parseMobileWorkSessionInput(input.input);
+        const bound = draft && {
+          rootId: draft.rootId,
+          identity: draft.identity,
+          cwd: allowed.find(({ id }) => id === draft.rootId)?.path,
+          settings: fields
+            ? {
+                permission: fields.permissionMode,
+                model: fields.modelKey ?? fields.nativeConnectionId,
+              }
+            : {},
+        };
+        const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
         return record.kind === "reserved"
           ? { token: record.token }
           : { result: { receipt: await receipt(key, record) } };

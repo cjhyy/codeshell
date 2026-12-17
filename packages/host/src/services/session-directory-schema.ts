@@ -48,11 +48,23 @@ const TABLES = `
     sessionId TEXT PRIMARY KEY, customTitle TEXT, pinnedAt INTEGER, archivedAt INTEGER,
     updatedAt INTEGER NOT NULL
   );
-  -- Written with the registration by a trusted creation event, and only then.
+  -- Origin is fixed at creation. Runtime follows confirmed provider switches.
   -- A registered Session without a row has an origin that cannot be proven.
   CREATE TABLE IF NOT EXISTS session_sources (
     sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL,
     origin TEXT NOT NULL, runtime TEXT NOT NULL, runtimeName TEXT
+  );
+  -- Immutable evidence for a creation retry, distinct from input receipts.
+  CREATE TABLE IF NOT EXISTS session_creation_receipts (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, proofId TEXT NOT NULL, hiddenV2 INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS draft_creations (
+    token TEXT PRIMARY KEY, incarnation TEXT NOT NULL, origin TEXT NOT NULL,
+    mount TEXT, settings TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_title_attempts (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, runId TEXT NOT NULL,
+    PRIMARY KEY (sessionId, incarnation)
   );
   -- Replay receipts of settings and metadata writes. Input receipts stay in
   -- session_inputs; the two never share rows.

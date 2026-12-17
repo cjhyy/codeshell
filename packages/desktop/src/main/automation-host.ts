@@ -259,6 +259,7 @@ export function buildDesktopAutomationRunner(
     publish: (event: unknown) => void,
     signal?: AbortSignal,
   ) => Promise<{ input: string } | { cancelled: true }> | undefined,
+  creationId?: string,
 ): CronRunner {
   return async (req): Promise<CronRunResult> => {
     const workspace = await resolveDesktopAutomationWorkspace(req.job);
@@ -408,6 +409,7 @@ export function buildDesktopAutomationRunner(
       };
       try {
         const result = await engine.run(req.prompt, {
+          captureSessionV2Creation: creationId ?? true,
           cwd: jobCwd,
           workspaceContext: workspace.workspaceContext,
           onStream,
