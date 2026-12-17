@@ -149,68 +149,79 @@ describe("TelegramAdapter", () => {
     expect(logs[0]).not.toContain("secret");
   });
 
-  test("does not advance the polling cursor until the durable handler accepts an update", async () => {
-    const abort = new AbortController();
-    const offsets: Array<number | undefined> = [];
-    let attempts = 0;
-    const adapter = new TelegramAdapter(baseConfig(), {
-      fetch: async (_url, init) => {
-        offsets.push(JSON.parse(String(init?.body)).offset);
-        return Response.json({
-          ok: true,
-          result: [
-            {
-              update_id: 41,
-              message: { message_id: 9, text: "/status", chat: { id: 123 }, from: { id: 7 } },
-            },
-          ],
-        });
-      },
-    });
+  test("backs off to 30 seconds without acknowledging a repeatedly rejected update", async () => {
+    const batch = [textUpdate(41)];
+    const { attempts, offsets, sleeps } = await runPolls(Array(7).fill(batch));
 
-    await adapter.run(async () => {
-      attempts++;
-      if (attempts === 1) throw new Error("inbox full");
-      abort.abort();
-    }, abort.signal);
-
-    expect(attempts).toBe(2);
-    expect(offsets).toEqual([undefined, undefined]);
+    expect(attempts).toEqual([41, 41, 41, 41, 41, 41, 41]);
+    expect(offsets).toEqual(Array(7).fill(undefined));
+    expect(sleeps).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
   });
 
-  test("backs off before re-polling when the handler keeps failing", async () => {
-    const abort = new AbortController();
-    const sleeps: number[] = [];
-    let handlerCalls = 0;
-    const adapter = new TelegramAdapter(baseConfig(), {
-      sleep: async (ms) => {
-        sleeps.push(ms);
-      },
-      fetch: async () =>
-        Response.json({
-          ok: true,
-          result: [
-            {
-              update_id: 41,
-              message: { message_id: 9, text: "/status", chat: { id: 123 }, from: { id: 7 } },
-            },
-          ],
-        }),
-    });
+  test("advances only after acceptance and restarts backoff for the next update", async () => {
+    const first = textUpdate(41);
+    const { attempts, offsets, sleeps } = await runPolls(
+      [[first], [first], [textUpdate(42)]],
+      (_id, poll) => poll === 2,
+    );
 
-    await adapter.run(async () => {
-      handlerCalls++;
-      // Fail twice (offset never advances, so the same batch reprocesses),
-      // then stop. Each failure must insert a backoff sleep before re-polling.
-      if (handlerCalls >= 3) abort.abort();
-      throw new Error("inbox full");
-    }, abort.signal);
+    expect(attempts).toEqual([41, 41, 42]);
+    expect(offsets).toEqual([undefined, undefined, 42]);
+    expect(sleeps).toEqual([1_000, 1_000]);
+  });
 
-    // Without a backoff the loop hot-spins; with it every handler failure
-    // sleeps at least once before the next getUpdates.
-    expect(handlerCalls).toBeGreaterThanOrEqual(2);
-    expect(sleeps.length).toBeGreaterThanOrEqual(2);
-    expect(sleeps.every((ms) => ms >= 1_000)).toBe(true);
+  test("stops a batch at the first rejection and retries from the last accepted offset", async () => {
+    const batch = [40, 41, 42].map(textUpdate);
+    const { attempts, offsets, sleeps } = await runPolls(
+      [batch, batch.slice(1), batch.slice(1), batch.slice(2)],
+      (id, poll) => id === 40 || (id === 41 && poll === 3),
+    );
+
+    expect(attempts).toEqual([40, 41, 41, 41, 42, 42]);
+    expect(offsets).toEqual([undefined, 41, 41, 42]);
+    expect(sleeps).toEqual([1_000, 2_000, 1_000, 2_000]);
+  });
+
+  test("keeps delivery backoff independent of intervening polling failures", async () => {
+    const batch = [textUpdate(41)];
+    const failure = new Error("offline");
+    const polls = [batch, failure, failure, batch, batch];
+    const { attempts, offsets, sleeps, readiness } = await runPolls(polls);
+
+    expect(attempts).toEqual([41, 41, 41]);
+    expect(offsets).toEqual(Array(5).fill(undefined));
+    expect(readiness).toEqual([true, false, false, true, true]);
+    expect(sleeps).toEqual([1_000, 1_000, 2_000, 2_000, 4_000]);
+  });
+
+  test("resets polling backoff after a successful empty poll", async () => {
+    const failure = new Error("offline");
+    const { attempts, sleeps, readiness } = await runPolls([failure, failure, [], failure]);
+
+    expect(attempts).toEqual([]);
+    expect(readiness).toEqual([false, false, true, false]);
+    expect(sleeps).toEqual([1_000, 2_000, 1_000]);
+  });
+
+  test("keeps the pending update across an empty poll and stops on cancellation during backoff", async () => {
+    const batch = [textUpdate(41)];
+    const { attempts, offsets, sleeps } = await runPolls([batch, [], batch]);
+
+    expect(attempts).toEqual([41, 41]);
+    expect(offsets).toEqual([undefined, undefined, undefined]);
+    expect(sleeps).toEqual([1_000, 2_000]);
+  });
+
+  test("resets delivery backoff after skipping a stale or unsupported retry", async () => {
+    const first = textUpdate(41);
+    const stale = { ...first, message: { ...first.message, date: 100 } };
+    for (const skipped of [stale, { update_id: 41 }]) {
+      const { attempts, offsets, sleeps } = await runPolls([[first], [skipped], [textUpdate(42)]]);
+
+      expect(attempts).toEqual([41, 42]);
+      expect(offsets).toEqual([undefined, undefined, 42]);
+      expect(sleeps).toEqual([1_000, 1_000]);
+    }
   });
 
   test("does not replay stale control commands after a polling restart", async () => {
@@ -292,6 +303,63 @@ describe("TelegramAdapter", () => {
     }, abort.signal);
   });
 });
+
+function textUpdate(id: number) {
+  return {
+    update_id: id,
+    message: { message_id: id, text: "/status", chat: { id: 123 }, from: { id: 7 } },
+  };
+}
+
+async function runPolls(
+  polls: (Array<{ update_id: number }> | Error)[],
+  accept: (id: number, poll: number) => boolean = () => false,
+) {
+  const abort = new AbortController();
+  let pollCount = 0;
+  const offsets: Array<number | undefined> = [];
+  const attempts: number[] = [];
+  const sleeps: number[] = [];
+  const signals: Array<AbortSignal | null | undefined> = [];
+  const readiness: boolean[] = [];
+  const adapter = new TelegramAdapter(baseConfig(), {
+    now: () => 1_000_000,
+    fetch: async (_url, init) => {
+      const poll = polls[pollCount++];
+      if (poll === undefined) {
+        abort.abort();
+        throw new Error("unexpected extra poll");
+      }
+      offsets.push(JSON.parse(String(init?.body)).offset);
+      signals.push(init?.signal);
+      if (poll instanceof Error) throw poll;
+      return Response.json({ ok: true, result: poll });
+    },
+    sleep: async (ms, signal) => {
+      sleeps.push(ms);
+      signals.push(signal);
+      // Cancel during the final retry delay. No further poll should be sent.
+      if (pollCount === polls.length) {
+        abort.abort();
+        signal.throwIfAborted();
+      }
+    },
+  });
+
+  await adapter.run(
+    async ({ messageId }) => {
+      const id = Number(messageId);
+      attempts.push(id);
+      if (!accept(id, pollCount)) throw new Error("inbox full");
+    },
+    abort.signal,
+    { ready: () => readiness.push(true), unavailable: () => readiness.push(false) },
+  );
+
+  expect(pollCount).toBe(polls.length);
+  expect(signals.every((signal) => signal === abort.signal)).toBe(true);
+  return { attempts, offsets, sleeps, readiness };
+}
 
 function baseConfig() {
   return {

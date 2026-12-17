@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -11,7 +12,8 @@ import {
 } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import { bundleInSubprocess } from "../../../tests/helpers/bundle-in-subprocess.js";
 import {
   DRAFT_ATTACHMENT_TTL_MS,
   MAX_STAGED_IMAGE_BYTES,
@@ -114,6 +116,255 @@ describe("attachment-service", () => {
     expect(second.absPath).toBe(first.absPath);
     expect(second.relPath).toBe(first.relPath);
     expect(second.id).not.toBe(first.id);
+  });
+
+  for (const kind of ["image", "file"] as const) {
+    const ext = kind === "image" ? ".jpg" : ".bin";
+    const expected = kind === "image" ? IMAGE_FIXTURES["image/jpeg"] : Buffer.alloc(64 * 1024 + 1);
+    const stage = (name: string) => {
+      const input = { cwd, sessionId: "dedup", name: name + ext, origin: "picker" as const };
+      return kind === "image"
+        ? stageImageBytes({
+            ...input,
+            mime: "image/jpeg",
+            bytes: Buffer.concat([expected, Buffer.from([0])]),
+          })
+        : stageFileBytes({ ...input, bytes: expected });
+    };
+
+    for (const [scenario, name, grow] of [
+      ["same name", "first", false],
+      ["different name", "second", false],
+      ["different size", "first", true],
+    ] as const) {
+      test(`${kind} staging skips rewritten files and reuses a valid copy (${scenario})`, async () => {
+        const first = await stage("first");
+        const changed = grow ? Buffer.concat([expected, Buffer.from([1])]) : Buffer.from(expected);
+        if (!grow) changed[changed.length - 1] ^= 0xff;
+        writeFileSync(first.absPath, changed);
+
+        const retry = await stage(name);
+        const stored = readFileSync(retry.absPath);
+        expect(createHash("sha256").update(stored).digest("hex")).toBe(retry.sha256);
+        expect(stored).toEqual(expected);
+        expect(retry.absPath).not.toBe(first.absPath);
+        expect(basename(retry.absPath)).toStartWith(`${retry.sha256.slice(0, 16)}-`);
+        expect(retry.absPath).toEndWith(ext);
+        expect(retry.id).toStartWith(`att_${retry.sha256.slice(0, 16)}_`);
+
+        const again = await stage("third");
+        expect(again.absPath).toBe(retry.absPath);
+        expect(new Set([first.id, retry.id, again.id]).size).toBe(3);
+        expect(readFileSync(first.absPath)).toEqual(changed);
+      });
+    }
+  }
+
+  test("ordinary tool image uploads preserve rewrites and reuse the verified copy", async () => {
+    const input = {
+      cwd,
+      sessionId: "pet-work-target",
+      name: "wechat screenshot.png",
+      origin: "tool" as const,
+      mime: "image/png",
+      bytes: IMAGE_FIXTURES["image/png"],
+    };
+    const first = await stageImageBytes(input);
+    const changed = Buffer.from(input.bytes);
+    changed[changed.length - 1] ^= 1;
+    writeFileSync(first.absPath, changed);
+
+    const retry = await stageImageBytes(input);
+    expect(retry.absPath).not.toBe(first.absPath);
+    expect(readFileSync(retry.absPath)).toEqual(input.bytes);
+    const again = await stageImageBytes(input);
+    expect(again.absPath).toBe(retry.absPath);
+    expect(again.id).not.toBe(retry.id);
+    expect(readFileSync(first.absPath)).toEqual(changed);
+  });
+
+  test("concurrent same-name uploads preserve an occupied path and leave one good copy", async () => {
+    const input = {
+      cwd,
+      sessionId: "concurrent",
+      name: "same.txt",
+      origin: "picker" as const,
+      bytes: Buffer.from("original"),
+    };
+    const first = await stageFileBytes(input);
+    writeFileSync(first.absPath, "modified");
+    const copies = await Promise.all(Array.from({ length: 6 }, () => stageFileBytes(input)));
+    expect(new Set(copies.map((copy) => copy.id)).size).toBe(copies.length);
+    expect(new Set(copies.map((copy) => copy.absPath)).size).toBe(1);
+    const path = copies[0]!.absPath;
+    expect(readFileSync(path)).toEqual(input.bytes);
+    expect(readFileSync(first.absPath, "utf8")).toBe("modified");
+    expect(readdirSync(dirname(path)).sort()).toEqual(
+      [basename(first.absPath), basename(path), "manifest.jsonl"].sort(),
+    );
+  });
+
+  // Patch built-ins only in a disposable Node process, never in the shared Bun shard.
+  function runWithLinkError(scenario: string) {
+    bundleInSubprocess([join(import.meta.dir, "attachment-service.ts")], cwd, {
+      naming: "[name].mjs",
+    });
+    const script = `
+      import assert from "node:assert/strict";
+      import { writeFileSync } from "node:fs";
+      import fs from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
+      import { basename, dirname } from "node:path";
+
+      let code = "ENOTSUP";
+      let beforeLink;
+      fs.link = async (_, target) => {
+        beforeLink?.(target);
+        throw Object.assign(new Error(code), { code });
+      };
+      syncBuiltinESMExports();
+      const { stageFileBytes, stageImageBytes } = await import("./attachment-service.mjs");
+      const input = { cwd: process.cwd(), sessionId: "fallback", origin: "picker" };
+      ${scenario}
+    `;
+    const result = Bun.spawnSync(["node", "--input-type=module", "-e", script], {
+      cwd,
+      timeout: 10_000,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  }
+
+  for (const kind of ["image", "file"]) {
+    test(`${kind} staging without hard links preserves rewrites and reuses verified bytes`, () => {
+      runWithLinkError(`
+        const image = ${kind === "image"};
+        const expected = image
+          ? Buffer.from("${IMAGE_FIXTURES["image/jpeg"].toString("base64")}", "base64")
+          : Buffer.alloc(64 * 1024 + 1);
+        const bytes = image ? Buffer.concat([expected, Buffer.of(0)]) : expected;
+        const stage = (name) => image
+          ? stageImageBytes({ ...input, name, mime: "image/jpeg", bytes })
+          : stageFileBytes({ ...input, name, bytes });
+        const first = await stage("first");
+        assert.deepEqual(await fs.readFile(first.absPath), expected);
+        const changed = Buffer.from(expected);
+        changed[changed.length - 1] ^= 0xff;
+        await fs.writeFile(first.absPath, changed);
+        const retry = await stage("first");
+        assert.notEqual(retry.absPath, first.absPath);
+        assert.deepEqual(await fs.readFile(retry.absPath), expected);
+        const again = await stage("second");
+        assert.equal(again.absPath, retry.absPath);
+        assert.notEqual(again.id, retry.id);
+        assert.deepEqual(await fs.readFile(first.absPath), changed);
+        assert.deepEqual(
+          (await fs.readdir(dirname(first.absPath))).sort(),
+          [basename(first.absPath), basename(retry.absPath), "manifest.jsonl"].sort(),
+        );
+      `);
+    });
+  }
+
+  for (const linkError of ["EEXIST", "ENOTSUP"]) {
+    test(`strict image staging verifies a path occupied after the scan (link ${linkError})`, () => {
+      runWithLinkError(`
+        const jpeg = Buffer.from("${IMAGE_FIXTURES["image/jpeg"].toString("base64")}", "base64");
+        const bytes = Buffer.concat([jpeg, Buffer.of(0)]);
+        let occupied;
+        const stage = (sessionId, competingBytes) => {
+          beforeLink = (target) => {
+            beforeLink = undefined;
+            occupied = target;
+            writeFileSync(target, competingBytes, { flag: "wx" });
+            throw Object.assign(new Error("link failed"), { code: "${linkError}" });
+          };
+          return stageImageBytes(
+            { ...input, sessionId, mime: "image/jpeg", bytes },
+            { onPrefixMismatch: "reject" },
+          );
+        };
+        const match = await stage("matching", jpeg);
+        assert.equal(match.absPath, occupied);
+        const changed = Buffer.from(jpeg);
+        changed[changed.length - 1] ^= 1;
+        await assert.rejects(stage("conflict", changed), {
+          message: "existing attachment does not match staged content",
+        });
+        assert.deepEqual(await fs.readdir(dirname(occupied)), [basename(occupied)]);
+        assert.deepEqual(await fs.readFile(occupied), changed);
+      `);
+    });
+  }
+
+  test("concurrent uploads without hard links recheck a path occupied after the scan", () => {
+    runWithLinkError(`
+      code = "EOPNOTSUPP";
+      const bytes = Buffer.alloc(1024 * 1024);
+      const changed = Buffer.from(bytes);
+      changed[changed.length - 1] = 1;
+      let occupied;
+      beforeLink = (target) => {
+        if (occupied) return;
+        occupied = target;
+        writeFileSync(target, changed, { flag: "wx" });
+      };
+      const stage = () => stageFileBytes({ ...input, name: "same.bin", bytes });
+      const copies = await Promise.all(Array.from({ length: 6 }, stage));
+      const path = copies[0].absPath;
+      assert.notEqual(path, occupied);
+      assert.equal(new Set(copies.map((copy) => copy.absPath)).size, 1);
+      assert.deepEqual(await fs.readFile(occupied), changed);
+      assert.deepEqual(await fs.readFile(path), bytes);
+      assert.deepEqual(
+        (await fs.readdir(dirname(path))).sort(),
+        [basename(occupied), basename(path), "manifest.jsonl"].sort(),
+      );
+    `);
+  });
+
+  test("hard link permission and disk errors propagate and leave no temporary files", () => {
+    runWithLinkError(`
+      for (code of ["EACCES", "EPERM", "ENOSPC"]) {
+        await assert.rejects(stageFileBytes({ ...input, bytes: Buffer.of(1) }), { code });
+        assert.deepEqual(await fs.readdir(".code-shell/attachments/fallback"), []);
+      }
+    `);
+  });
+
+  test("a failed copy without hard links leaves another writer's file intact", () => {
+    runWithLinkError(`
+      code = "ENOSYS";
+      const copyFile = fs.copyFile;
+      let occupied;
+      fs.copyFile = async (_, target) => {
+        occupied = target;
+        writeFileSync(target, "other", { flag: "wx" });
+        throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      };
+      syncBuiltinESMExports();
+      const stage = () => stageFileBytes({ ...input, name: "same", bytes: Buffer.from("local") });
+      await assert.rejects(stage(), { code: "ENOSPC" });
+      assert.deepEqual(await fs.readdir(dirname(occupied)), [basename(occupied)]);
+      fs.copyFile = copyFile;
+      syncBuiltinESMExports();
+      const retry = await stage();
+      assert.equal(await fs.readFile(retry.absPath, "utf8"), "local");
+      assert.equal(await fs.readFile(occupied, "utf8"), "other");
+    `);
+  });
+
+  test("a valid copy does not mask a non-file with the same prefix", async () => {
+    const input = {
+      cwd,
+      sessionId: "mixed",
+      name: "a.txt",
+      origin: "picker" as const,
+      bytes: Buffer.from("sample"),
+    };
+    const first = await stageFileBytes(input);
+    mkdirSync(join(dirname(first.absPath), `${first.sha256.slice(0, 16)}-z.txt`));
+    await expect(stageFileBytes(input)).rejects.toThrow("regular file");
+    expect(readFileSync(first.absPath)).toEqual(input.bytes);
   });
 
   test("stages mobile raw bytes and source files through the canonical attachment path", async () => {
