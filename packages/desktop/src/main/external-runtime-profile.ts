@@ -265,17 +265,14 @@ export function bindExternalRuntimeProfile(
   return bound;
 }
 
-/**
- * Read capability overrides at the tool boundary, not from the startup role
- * snapshot. Named and no-Profile choices replace the saved project Profile
- * overlay. An empty override keeps the ordinary user and project settings.
- */
-export function readExternalRuntimeProfileOverrides(input: {
+interface ProfileLookup {
   sessionId: string;
   cwd: string;
   settingsScope?: SettingsScope;
   projectTrusted: boolean;
-}): ReturnType<typeof profileOverridesFromDefinition> | undefined {
+}
+
+function currentProfile(input: ProfileLookup) {
   const state = new SessionManager().readSessionState(input.sessionId);
   if (!state || state.sessionId !== input.sessionId) {
     throw new Error("External runtime Session is unavailable");
@@ -286,6 +283,25 @@ export function readExternalRuntimeProfileOverrides(input: {
     new SettingsManager(input.cwd, input.settingsScope ?? "full", input.projectTrusted),
   );
   if (name && !profile) throw new Error(`Workspace profile "${name}" is unavailable`);
+  return { choice, profile };
+}
+
+/** A changed or unreadable selection cannot lift a running Profile's restrictions. */
+export function externalApprovalCeiling(input: ProfileLookup, boundName?: string) {
+  const { profile } = currentProfile(input);
+  if (profile?.name !== boundName) throw new Error("External runtime profile changed");
+  return profile?.permissionCeiling;
+}
+
+/**
+ * Read capability overrides at the tool boundary, not from the startup role
+ * snapshot. Named and no-Profile choices replace the saved project Profile
+ * overlay. An empty override keeps the ordinary user and project settings.
+ */
+export function readExternalRuntimeProfileOverrides(
+  input: ProfileLookup,
+): ReturnType<typeof profileOverridesFromDefinition> | undefined {
+  const { choice, profile } = currentProfile(input);
   if (choice?.kind === "none") return {};
   return choice?.kind === "profile" && profile
     ? profileOverridesFromDefinition(profile)

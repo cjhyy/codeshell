@@ -17,7 +17,7 @@ import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session
 import { delegatedWorkGeneration, stopDelegatedWork } from "./external-runtime-delegated-work.js";
 import { goalReplyKey } from "../shared/goal-questions.js";
 import { goalReplyQuestionDigest } from "./external-runtime-goal-attention.js";
-import { askUserApprovalRequest } from "./external-runtime-approvals.js";
+import { externalApprovalCapture } from "./external-runtime-approval-turn.js";
 import type { ExternalRuntimeSessionView } from "./external-runtime-control.js";
 import { ExternalRuntimeViews, observedLifecycle } from "./external-runtime-views.js";
 /**
@@ -48,6 +48,7 @@ import {
   ExternalRuntimeToolPresets,
 } from "./external-runtime-tool-presets.js";
 import {
+  externalAskUser,
   externalRuntimeApprovalOptions,
   prepareExternalRuntimeApprovals,
 } from "./external-runtime-native-approvals.js";
@@ -69,11 +70,7 @@ import {
   type StreamEvent,
   type TerminalReason,
 } from "@cjhyy/code-shell-core";
-import {
-  isFeatureEnabled,
-  type ToolContext,
-  type ToolVisibilityInputs,
-} from "@cjhyy/code-shell-core/extension";
+import { isFeatureEnabled, type ToolVisibilityInputs } from "@cjhyy/code-shell-core/extension";
 import {
   canonicalKey,
   needsIndependentOutput,
@@ -1101,11 +1098,12 @@ export class ExternalRuntimeLifecycle {
     // Main supplies the trust decision for this project root. An untrusted
     // project cannot supply permission rules to the runtime.
     const projectTrusted = authority.projectTrusted;
+    const planMode = request.planMode === true || request.permissionMode === "plan";
     const configuredMcp =
       projectTrusted &&
       !admission &&
       this.areHostToolsEnabled() &&
-      !request.planMode &&
+      !planMode &&
       !toolProfile;
 
     const { registry, exposure, mimiTools, managerReadNotice, goalToolsAvailable, presetRules } =
@@ -1115,7 +1113,7 @@ export class ExternalRuntimeLifecycle {
         configuredMcp,
         localDescription: !!admission,
         hostToolsEnabled: this.areHostToolsEnabled(),
-        planMode: request.planMode === true,
+        planMode,
         sessionId: request.sessionId,
         createMainToolDispatch: this.deps.createMainToolDispatch,
         mainToolBindings: () => ({
@@ -1312,6 +1310,13 @@ export class ExternalRuntimeLifecycle {
         }
       },
     });
+    const capture = externalApprovalCapture(
+      request.sessionId,
+      () => this.sessions.get(request.sessionId),
+      lifecycle,
+      () => this.isEnabled() && currentAuthority(),
+      profile.name,
+    );
     const contextOverrides = {
       ...(this.deps.toolContextOverrides?.(request.sessionId) ?? {}),
       ...(profile.profileMemoryDir ? { profileMemoryDir: profile.profileMemoryDir } : {}),
@@ -1321,23 +1326,7 @@ export class ExternalRuntimeLifecycle {
       },
       externalRuntimeBackgroundDelivery: this.deps.backgroundWork !== undefined,
       ...(this.deps.requestApproval
-        ? {
-            askUser: async (
-              question: string,
-              options?: Parameters<NonNullable<ToolContext["askUser"]>>[1],
-            ) => {
-              if (!lifecycle.active || !currentAuthority())
-                throw new Error("External runtime authority was revoked");
-              const decision = await this.deps.requestApproval!(
-                request.sessionId,
-                askUserApprovalRequest(question, { ...options }),
-                ...(options?.signal ? [{ signal: options.signal }] : []),
-              );
-              return (
-                decision.answer ?? decision.reason ?? (decision.approved ? "approved" : "denied")
-              );
-            },
-          }
+        ? { askUser: externalAskUser(request.sessionId, this.deps.requestApproval, capture) }
         : {}),
     };
 
@@ -1433,7 +1422,7 @@ export class ExternalRuntimeLifecycle {
           presetRules,
           projectTrusted,
           ...externalConfiguredMcpOptions(configuredMcp),
-          planMode: request.planMode === true,
+          planMode,
           // This is the same trusted Desktop scope used by its native stdio
           // Engine. projectTrusted still filters executable project permission rules.
           settingsScope: "full",
@@ -1462,7 +1451,8 @@ export class ExternalRuntimeLifecycle {
             sessionId: request.sessionId,
             policy: this.nativePolicy,
             offer: nativeOffer,
-            readOnly: !!admission || toolProfile?.readOnly === true,
+            readOnly: !!admission || sandbox === "read-only",
+            capture,
             current: () => lifecycle.active && currentAuthority(),
             approval: toolApprovalBackend,
             ask:

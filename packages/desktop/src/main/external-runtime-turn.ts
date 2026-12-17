@@ -1,3 +1,4 @@
+import { withExternalProviderTurn } from "./external-runtime-approval-turn.js";
 import { randomUUID } from "node:crypto";
 import type { StreamEvent, GoalConfig } from "@cjhyy/code-shell-core";
 import type { BackgroundResultDelivery, HistoryAttachmentInput } from "@cjhyy/code-shell-core/internal";
@@ -486,7 +487,6 @@ export async function runTurnExclusive({
         let background = providerRound === 0 ? initialBackground?.() : undefined;
         try {
           const physicalTurn = Symbol("provider-turn");
-          entry.providerTurn = physicalTurn;
           const toolProfile = toolPresets.profile(
             sessionId,
             entry.continuationConfiguration.toolProfile,
@@ -702,7 +702,10 @@ export async function runTurnExclusive({
           if (entry.kind === "acp") {
             assertCurrentAcpBinding(sessionId, target, entry.session.runtimeSessionId);
           }
-          const turn = await entry.session.send(nextInput, onEvent);
+          entry.providerTurn = physicalTurn;
+          const turn = await withExternalProviderTurn(physicalTurn, () =>
+            entry.session.send(nextInput, onEvent),
+          );
           if (turn.accepted) {
             background?.accept();
             confirmContinuationReply?.();
@@ -751,6 +754,8 @@ export async function runTurnExclusive({
             );
           }
         } finally {
+          entry.providerTurn = undefined;
+          entry.toolTurnAbort?.abort("External provider turn ended");
           background?.finish();
           entry.flushOutput();
           trace?.finish(

@@ -13,6 +13,7 @@ import { inProcessControl } from "./__fixtures__/in-process-external-runtime.js"
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -5902,46 +5903,481 @@ describe("ExternalRuntimeService", () => {
     }
   });
 
-  test("full access approves tool requests in main while preserving user questions", async () => {
-    const approvalRequests: string[] = [];
-    const svc = service(
-      { external_agent_runtime: true, external_host_tools: true },
-      async (_sessionId, approvalRequest) => {
-        approvalRequests.push(approvalRequest.toolName);
-        return { approved: true, answer: "user answer" };
+  describe("B-19 live external approvals", () => {
+    const flags = { external_agent_runtime: true, external_host_tools: true };
+    const full = { ...request, permissionMode: "bypassPermissions" as const };
+    type Decision = { approved: boolean; failure?: string };
+    type Approval = {
+      requestApproval(
+        request: {
+          toolName: string;
+          sessionId?: string;
+          clientHosted?: boolean;
+          replayed?: boolean;
+          settled?: boolean;
+        },
+        options?: { requireExplicitApproval?: boolean; signal?: AbortSignal },
+      ): Promise<Decision>;
+    };
+    const backend = (start: StartArgs) => start.approvalBackend as Approval;
+    const demo = { toolName: "Demo" };
+    const run = (svc: Service) =>
+      svc.send(request.sessionId, { text: "approval boundary", disableGoal: true });
+    const native = (start: StartArgs) =>
+      (
+        start.hooks as {
+          onNativeApproval(request: { method: string; params: unknown }): Promise<string>;
+        }
+      ).onNativeApproval({ method: "item/commandExecution/requestApproval", params: {} });
+
+    test.each([
+      { permissionMode: "default", planMode: false, prompts: 1 },
+      { permissionMode: "bypassPermissions", planMode: false, prompts: 0 },
+      { permissionMode: "bypassPermissions", planMode: true, prompts: 0 },
+    ] as const)(
+      "Core Write under $permissionMode with plan=$planMode",
+      async ({ permissionMode, planMode, prompts }) => {
+        const cwd = join(testHome, "workspace");
+        mkdirSync(join(cwd, ".code-shell"), { recursive: true });
+        writeFileSync(
+          join(cwd, ".code-shell", "settings.json"),
+          JSON.stringify({
+            permissions: { rules: [{ tool: "Write", decision: "ask" }] },
+          }),
+        );
+        const file = join(cwd, "example.txt");
+        const asked: string[] = [];
+        const svc = service(flags, async (_, card) => {
+          asked.push(card.toolName);
+          return { approved: !planMode };
+        });
+        await svc.start({ ...request, cwd, permissionMode, planMode });
+        const { hooks: _runtimeHooks, ...options } = starts[0]!;
+        const approvals = spyOn(backend(starts[0]!), "requestApproval");
+        const host = createSessionToolHost(
+          options as unknown as Parameters<typeof createSessionToolHost>[0],
+        );
+        try {
+          let result: Awaited<ReturnType<typeof host.execute>> | undefined;
+          providerSend = async () => {
+            result = await host.execute({
+              id: "file",
+              name: "Write",
+              input: { file_path: file, content: "synthetic" },
+            });
+          };
+          await run(svc);
+          expect(asked).toEqual(prompts ? ["Write"] : []);
+          expect(approvals).toHaveBeenCalledTimes(planMode ? 0 : 1);
+          if (planMode) {
+            expect(result?.isError).toBe(true);
+            expect(existsSync(file)).toBe(false);
+          } else {
+            expect(result?.isError).toBeFalsy();
+            expect(readFileSync(file, "utf8")).toBe("synthetic");
+          }
+        } finally {
+          approvals.mockRestore();
+          await host.dispose();
+          await svc.stopAll();
+        }
       },
     );
-    await svc.start({ ...request, permissionMode: "bypassPermissions" });
-    const backend = starts[0]!.approvalBackend as {
-      requestApproval(request: { toolName: string }): Promise<{ approved: boolean }>;
-    };
-    await expect(backend.requestApproval({ toolName: "DriveAgent" })).resolves.toEqual({
-      approved: true,
-    });
-    const hooks = starts[0]!.hooks as {
-      onNativeApproval(request: { method: string; params: unknown }): Promise<string>;
-    };
-    await expect(
-      hooks.onNativeApproval({ method: "item/commandExecution/requestApproval", params: {} }),
-    ).resolves.toBe("accept");
-    expect(approvalRequests).toEqual([]);
-    const context = starts[0]!.contextOverrides as {
-      askUser(question: string): Promise<string>;
-    };
-    await expect(context.askUser("Which format should the report use?")).resolves.toBe(
-      "user answer",
-    );
-    expect(approvalRequests).toEqual(["__ask_user__"]);
-  });
 
-  test("full access can approve host tools without an attached approval UI", async () => {
-    const svc = service({ external_agent_runtime: true, external_host_tools: true });
-    await svc.start({ ...request, permissionMode: "bypassPermissions" });
-    const backend = starts[0]!.approvalBackend as {
-      requestApproval(request: { toolName: string }): Promise<{ approved: boolean }>;
-    };
-    await expect(backend.requestApproval({ toolName: "DriveAgent" })).resolves.toEqual({
-      approved: true,
+    test("an idle runtime can only ask a person, even for a native call", async () => {
+      const asked: string[] = [];
+      const svc = service(flags, async (_, card) => {
+        asked.push(card.toolName);
+        return { approved: false };
+      });
+      try {
+        await svc.start(full);
+        expect((await backend(starts[0]!).requestApproval(demo)).approved).toBe(false);
+        expect(await native(starts[0]!)).toBe("decline");
+        expect(asked).toEqual(["Demo", "Codex native tool"]);
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test("late provider callbacks, stale Host tool contexts and replays cannot join a successor", async () => {
+      const svc = service(flags);
+      const release = Promise.withResolvers<void>();
+      let deferred!: Promise<Decision>;
+      let oldTool!: {
+        runToolWithTrace(
+          id: string,
+          operation: () => Promise<Decision>,
+          name: string,
+        ): Promise<Decision>;
+      };
+      const results: boolean[] = [];
+      try {
+        await svc.start(full);
+        providerSend = async (start) => {
+          oldTool = (start.captureRunContext as () => typeof oldTool)();
+          deferred = release.promise.then(() => backend(start).requestApproval(demo));
+        };
+        await run(svc);
+        providerSend = async (start) => {
+          release.resolve();
+          const tools = backend(start);
+          results.push((await deferred).approved);
+          results.push(
+            (await oldTool.runToolWithTrace("old", () => tools.requestApproval(demo), "Demo"))
+              .approved,
+          );
+          results.push((await tools.requestApproval({ ...demo, replayed: true })).approved);
+          results.push((await tools.requestApproval({ ...demo, settled: true })).approved);
+          results.push((await tools.requestApproval(demo)).approved);
+        };
+        await run(svc);
+        expect(results).toEqual([false, false, false, false, true]);
+      } finally {
+        release.resolve();
+        await svc.stopAll();
+      }
+    });
+
+    test.each(["cancel", "timeout", "deny", "profile"] as const)(
+      "a pending explicit decision respects %s",
+      async (reason) => {
+        const profile = { name: "worker", label: "Worker", basePreset: "general" as const };
+        saveWorkspaceProfile(profile);
+        const controller = new AbortController();
+        const svc = service(flags, async () => {
+          if (reason === "cancel") controller.abort();
+          if (reason === "profile") saveWorkspaceProfile({ ...profile, permissionCeiling: "plan" });
+          if (reason === "timeout") return { approved: false, failure: "timed_out" };
+          return { approved: reason !== "deny" };
+        });
+        let decision: Decision | undefined;
+        try {
+          await svc.start({ ...full, workspaceProfile: profile.name });
+          providerSend = async (start) => {
+            decision = await backend(start).requestApproval(demo, {
+              requireExplicitApproval: true,
+              signal: controller.signal,
+            });
+          };
+          await run(svc);
+          expect(decision?.approved).toBe(false);
+          if (reason === "timeout") expect(decision?.failure).toBe("timed_out");
+          if (reason === "cancel") expect(decision?.failure).toBe("cancelled");
+        } finally {
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test.each([
+      { permission: "default", planMode: false, automatic: false },
+      { permission: "default", planMode: true, automatic: false },
+      { permission: "bypassPermissions", planMode: false, automatic: true },
+      { permission: "bypassPermissions", planMode: true, automatic: false },
+    ] as const)(
+      "directory $permission with plan=$planMode gates the actual backend",
+      async ({ permission, planMode, automatic }) => {
+        const { admitRunSettings } = await import("@cjhyy/code-shell-host/session-v2");
+        const result = admitRunSettings({
+          session: { state: "registered", settings: { permission }, directoryVersion: 1 },
+          version: 2,
+          requested: planMode ? { permission: "plan", planMode: true } : {},
+          defaults: { user: {} },
+        });
+        if (result.kind !== "admitted") throw Error("expected an admitted run");
+        const asked: string[] = [];
+        const svc = service(flags, async (_, card) => {
+          asked.push(card.toolName);
+          return { approved: false };
+        });
+        try {
+          const { permissionMode, planMode: plan } = result.admission;
+          await svc.start({ ...request, permissionMode, planMode: plan });
+          let answer: Decision | undefined;
+          providerSend = async (start) => {
+            answer = await backend(start).requestApproval(demo);
+          };
+          await run(svc);
+          expect(starts[0]!.sandbox).toBe(
+            plan ? "read-only" : automatic ? "danger-full-access" : "workspace-write",
+          );
+          expect(answer?.approved).toBe(automatic);
+          expect(asked).toEqual(automatic ? [] : ["Demo"]);
+          expect(starts[0]!.pathAccess).toBe(automatic ? "full" : "default");
+        } finally {
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test("full access approves tool requests in main while preserving user questions", async () => {
+      const asked: string[] = [];
+      const svc = service(flags, async (_, card) => {
+        asked.push(card.toolName);
+        return { approved: card.toolName === "__ask_user__", answer: "user answer" };
+      });
+      try {
+        await svc.start(full);
+        const results: unknown[] = [];
+        providerSend = async (start) => {
+          const tools = backend(start);
+          results.push(
+            await tools.requestApproval({ toolName: "DriveAgent" }),
+            await native(start),
+          );
+          const context = start.contextOverrides as { askUser(question: string): Promise<string> };
+          results.push(await context.askUser("Which format should the report use?"));
+          results.push(await tools.requestApproval(demo, { requireExplicitApproval: true }));
+          results.push(await tools.requestApproval({ toolName: "__ask_user__" }));
+          results.push(await tools.requestApproval({ ...demo, clientHosted: true }));
+          results.push(await tools.requestApproval(demo, { signal: AbortSignal.abort() }));
+        };
+        await run(svc);
+        expect(results).toMatchObject([
+          { approved: true },
+          "accept",
+          "user answer",
+          { approved: false },
+          { approved: true, answer: "user answer" },
+          { approved: false },
+          { approved: false },
+        ]);
+        expect(asked).toEqual(["__ask_user__", "Demo", "__ask_user__", "Demo"]);
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test("full access can approve host tools without an attached approval UI only during a live turn", async () => {
+      const svc = service(flags);
+      try {
+        await svc.start(full);
+        const tools = backend(starts[0]!);
+        const idle = await tools.requestApproval(demo);
+        const results: Decision[] = [];
+        providerSend = async (start) => {
+          const approvals = backend(start);
+          results.push(
+            ...(await Promise.all([
+              approvals.requestApproval(demo),
+              approvals.requestApproval(demo),
+            ])),
+          );
+          results.push(await approvals.requestApproval(demo, { requireExplicitApproval: true }));
+          results.push(await approvals.requestApproval({ toolName: "__ask_user__" }));
+          results.push(await approvals.requestApproval({ ...demo, sessionId: "another-session" }));
+        };
+        await run(svc);
+        const after = await tools.requestApproval(demo);
+        expect(results.map((x) => x.approved)).toEqual([true, true, false, false, false]);
+        expect(results[0]).not.toBe(results[1]);
+        expect([idle.approved, after.approved]).toEqual([false, false]);
+        expect(
+          streamEvents.filter(
+            (e) => e.type === "approval_requested" || e.type === "approval_resolved",
+          ),
+        ).toEqual([]);
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test("a read-only tool preset cannot borrow full access", async () => {
+      const svc = service(flags, async () => ({ approved: false }));
+      try {
+        await svc.start({ ...full, toolProfile: { preset: "automation-read-only" } });
+        let approved: boolean | undefined;
+        providerSend = async (start) => {
+          approved = (await backend(start).requestApproval(demo)).approved;
+        };
+        await run(svc);
+        expect(starts[0]!.sandbox).toBe("read-only");
+        expect(approved).toBe(false);
+        expect(starts[0]!.pathAccess).toBe("default");
+      } finally {
+        await svc.stopAll();
+      }
+    });
+
+    test.each(["same runtime", "replacement"] as const)(
+      "an old presentation cannot borrow a new turn on the %s",
+      async (replacement) => {
+        const { nativeRuntimePolicy } = await import("./external-runtime-computer-use.js");
+        const release = Promise.withResolvers<void>();
+        const entered = Promise.withResolvers<void>();
+        const present = spyOn(nativeRuntimePolicy, "presentCodex").mockImplementationOnce(
+          async (_, card) => {
+            entered.resolve();
+            await release.promise;
+            return card;
+          },
+        );
+        const svc = service(flags);
+        let old!: Promise<Decision>;
+        const decisions: boolean[] = [];
+        try {
+          await svc.start(full);
+          providerSend = async (start) => {
+            old = backend(start).requestApproval(demo);
+            await entered.promise;
+          };
+          await run(svc);
+          if (replacement === "replacement") {
+            await svc.stop(request.sessionId);
+            await svc.start(full);
+          }
+          providerSend = async (start) => {
+            release.resolve();
+            decisions.push(
+              (await old).approved,
+              (await backend(start).requestApproval(demo)).approved,
+            );
+          };
+          await run(svc);
+          expect(decisions).toEqual([false, true]);
+        } finally {
+          release.resolve();
+          present.mockRestore();
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test.each(["profile", "missing", "trust", "disabled", "cancel", "terminal"] as const)(
+      "rechecks %s after asynchronous card preparation",
+      async (reason) => {
+        const profile = { name: "worker", label: "Worker", basePreset: "general" as const };
+        saveWorkspaceProfile(profile);
+        const { nativeRuntimePolicy } = await import("./external-runtime-computer-use.js");
+        const release = Promise.withResolvers<void>();
+        const entered = Promise.withResolvers<void>();
+        const present = spyOn(nativeRuntimePolicy, "presentCodex").mockImplementationOnce(
+          async (_, card) => {
+            entered.resolve();
+            await release.promise;
+            return card;
+          },
+        );
+        const liveFlags = { ...flags };
+        const svc = service(liveFlags);
+        try {
+          await svc.start({ ...full, workspaceProfile: profile.name });
+          let decision: Decision | undefined;
+          providerSend = async (start) => {
+            const controller = new AbortController();
+            const pending = backend(start).requestApproval(demo, { signal: controller.signal });
+            await entered.promise;
+            if (reason === "profile")
+              saveWorkspaceProfile({ ...profile, permissionCeiling: "default" });
+            if (reason === "missing") deleteWorkspaceProfile(profile.name);
+            if (reason === "disabled") liveFlags.external_agent_runtime = false;
+            if (reason === "trust") trust = "untrusted";
+            if (reason === "cancel") controller.abort();
+            if (reason === "terminal")
+              (start.hooks as { onEvent(event: StreamEvent): void }).onEvent({
+                type: "turn_complete",
+                reason: "completed",
+              });
+            release.resolve();
+            decision = await pending;
+          };
+          await run(svc);
+          expect(decision?.approved).toBe(false);
+        } finally {
+          release.resolve();
+          present.mockRestore();
+          await svc.stopAll();
+        }
+      },
+    );
+
+    test("the native input gate can receive only a current call, never an idle or narrowed one", async () => {
+      const profile = { name: "worker", label: "Worker", basePreset: "general" as const };
+      saveWorkspaceProfile(profile);
+      const { nativeRuntimePolicy } = await import("./external-runtime-computer-use.js");
+      const call = { serverName: "fixture", toolName: "Click" };
+      const offer = spyOn(nativeRuntimePolicy, "offer").mockReturnValueOnce({
+        instructions: "test",
+        servers: [],
+        gatedTools: [call],
+      });
+      const svc = service(flags);
+      const results: boolean[] = [];
+      try {
+        await svc.start({ ...full, workspaceProfile: profile.name });
+        const { onHostMcpApproval } = starts[0]!.hooks as {
+          onHostMcpApproval(input: typeof call): Promise<boolean>;
+        };
+        results.push(await onHostMcpApproval(call));
+        providerSend = async () => {
+          results.push(await onHostMcpApproval(call));
+          saveWorkspaceProfile({ ...profile, permissionCeiling: "default" });
+          results.push(await onHostMcpApproval(call));
+        };
+        await run(svc);
+        expect(results).toEqual([false, true, false]);
+      } finally {
+        offer.mockRestore();
+        await svc.stopAll();
+      }
+    });
+
+    test("an unanswered Host question is withdrawn with the provider turn", async () => {
+      const gate = Promise.withResolvers<void>();
+      const asked = Promise.withResolvers<void>();
+      let withdrawn: AbortSignal | undefined;
+      const svc = service(flags, async (_, card, options) => {
+        if (card.toolName === "__ask_user__") asked.resolve();
+        withdrawn = options?.signal;
+        await gate.promise;
+        return { approved: true, answer: "late" };
+      });
+      let answer!: Promise<string>;
+      try {
+        await svc.start(full);
+        providerSend = async (start) => {
+          const context = start.contextOverrides as { askUser(text: string): Promise<string> };
+          answer = context.askUser("What format?");
+          await asked.promise;
+        };
+        await run(svc);
+        expect(withdrawn?.aborted).toBe(true);
+        gate.resolve();
+        await expect(answer).rejects.toThrow("revoked");
+      } finally {
+        gate.resolve();
+        await svc.stopAll();
+      }
+    });
+
+    test("a manual answer arriving during the next turn is stale", async () => {
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const svc = service(flags, async () => {
+        entered.resolve();
+        await gate.promise;
+        return { approved: true };
+      });
+      try {
+        await svc.start(full);
+        let old!: Promise<Decision>;
+        let accepted: boolean | undefined;
+        providerSend = async (start) => {
+          old = backend(start).requestApproval(demo, { requireExplicitApproval: true });
+          await entered.promise;
+        };
+        await run(svc);
+        providerSend = async () => {
+          gate.resolve();
+          accepted = (await old).approved;
+        };
+        await run(svc);
+        expect(accepted).toBe(false);
+      } finally {
+        gate.resolve();
+        await svc.stopAll();
+      }
     });
   });
 
