@@ -1829,7 +1829,7 @@ export class AgentServer {
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           registeredRunTools: clientTools?.(approvalRegistration.target),
-          captureSessionV2Creation: params.captureSessionV2Creation === true,
+          captureSessionV2Creation: params.captureSessionV2Creation,
           sessionInputToken: params.sessionInputToken,
           ...(this.backgroundPark &&
             typeof leaderId === "string" &&

@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import type { ExternalRuntimeKind } from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { SessionManager, SessionProjectBinding, SessionState } from "@cjhyy/code-shell-core";
@@ -35,14 +38,35 @@ export function openExternalRuntimeSession(
   sessionId: string,
   cwd: string,
   model: string,
-  provider: string,
+  provider: ExternalRuntimeKind,
   sessionKind: string,
   projectBinding: SessionProjectBinding | undefined,
+  intent?: ExternalRuntimeStartRequest["creation"],
 ) {
   const exists = manager.exists(sessionId);
+  const occurrence = intent?.origin === "automation" ? intent.occurrence : undefined;
   const bundle = exists
     ? manager.resume(sessionId)
-    : manager.create(cwd, model, provider, sessionId, null, "desktop", sessionKind);
+    : manager.create(
+        cwd,
+        model,
+        provider,
+        sessionId,
+        null,
+        intent?.origin ?? "desktop",
+        sessionKind,
+        false,
+        undefined,
+        {
+          project: projectBinding,
+          proof: intent && {
+            id: randomUUID(),
+            runtime: provider,
+            origin: intent.origin,
+            occurrence,
+          },
+        },
+      );
   // The provider can still reject setup after Desktop reserves session storage.
   if (!exists && provider === "acp") manager.updateSessionState(sessionId, { status: "paused" });
   if (canonicalCwd(bundle.state.cwd) !== canonicalCwd(cwd)) {
@@ -69,5 +93,37 @@ export function openExternalRuntimeSession(
     // a root migration: preserve any worktree the Session has selected.
     manager.updateSessionState(sessionId, { project: { ...projectBinding } });
   }
-  return bundle;
+  const { state } = bundle;
+  const proof = state.sessionV2Creation;
+  // Only an unconsumed creation by this same authority can survive a failed start.
+  const pending =
+    intent &&
+    proof &&
+    !proof.ready &&
+    !state.runId &&
+    !state.turnCount &&
+    proof.origin === intent.origin &&
+    proof.occurrence === occurrence &&
+    proof.runtime === provider &&
+    state.model === model &&
+    state.provider === provider;
+  const creation = pending
+    ? {
+        sessionId,
+        createdAt: state.startedAt,
+        proofId: proof.id,
+        runtime: provider,
+        occurrence,
+        settings: intent.origin === "desktop" ? intent.settings : undefined,
+      }
+    : undefined;
+  return {
+    ...bundle,
+    creation,
+    created:
+      (!exists || !!pending) &&
+      state.kind === "work" &&
+      !state.ephemeral &&
+      state.parentSessionId === null,
+  };
 }

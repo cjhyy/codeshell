@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
 import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
 import { basename } from "node:path";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
@@ -48,8 +51,9 @@ export function bindHostWorker(
   observers: {
     output?: HostOutput;
     sessionRegistration?: {
-      register(receipt: SessionV2Registration): Promise<boolean | null>;
-      recover(scope: Omit<SessionV2Registration, "createdAt">): Promise<boolean | null>;
+      confirmRuntime?(event: RuntimeConfirmation): Promise<unknown>;
+      register(receipt: SessionV2Registration, creation: NativeCreation): Promise<boolean | null>;
+      recover(scope: Omit<SessionV2Registration, "createdAt">, creation: NativeCreation): Promise<boolean | null>;
       failed(error: unknown): void;
     };
     historyFence?: OutputHistoryFence;
@@ -77,6 +81,7 @@ export function bindHostWorker(
   const workbenchRuns = new Map<string | number, {
     sessionId: string;
     projectId: string;
+    creation: NativeCreation;
     registration?: Promise<boolean | null>;
   }>();
   let audiences: OutputAudiences = { windows: [] };
@@ -461,17 +466,32 @@ export function bindHostWorker(
       beforeDispatch();
       if (!active || generation !== admission.generation || !core.canSend())
         throw new Error("Worker generation changed");
-      // Main's resolved project also covers confirmed sessions reopened from disk.
-      const { sessionId, resolvedProjectId } = normalized;
+      const { sessionId, resolvedProjectId, tentative } = normalized;
+      const projectId =
+        resolvedProjectId ??
+        (admission.facts?.noRepo?.result ? unassignedSessionProject : undefined);
+      const rootId =
+        tentative?.mainRootId ??
+        (projectId === unassignedSessionProject ? unassignedSessionProject : undefined);
       const registration =
-        request.method === "agent/run" && sessionId && resolvedProjectId
-          ? { sessionId, projectId: resolvedProjectId }
+        request.method === "agent/run" && sessionId && tentative && projectId && rootId
+          ? {
+              sessionId,
+              projectId,
+              creation: {
+                sessionId,
+                projectId,
+                rootId,
+                proofId: randomUUID(),
+                cwd: tentative.cwd,
+              },
+            }
           : undefined;
       if (registration) workbenchRuns.set(admission.id, registration);
       let outcome: WorkerRpcOutcome;
       try {
         const params = JSON.parse(normalized.outLine).params;
-        if (registration && normalized.tentative) params.captureSessionV2Creation = true;
+        if (registration) params.captureSessionV2Creation = registration.creation.proofId;
         if (settings) await refusal(settings.assertCurrent());
         beforeDispatch();
         if (!active || generation !== admission.generation || !core.canSend())
@@ -492,7 +512,7 @@ export function bindHostWorker(
             await observers.sessionRegistration.recover({
               sessionId: admitted.sessionId,
               projectId: admitted.projectId,
-            });
+            }, admitted.creation);
           } catch (error) {
             observers.sessionRegistration.failed(error);
           }
@@ -536,13 +556,34 @@ export function bindHostWorker(
     },
     observeSessionCreation(frame: OutputPublication) {
       const { requestId, envelope } = frame;
+      const event = envelope.event as Record<string, unknown> | undefined;
+      if (
+        frame.origin === "worker" &&
+        event?.type === "session_started" &&
+        event.agentId === undefined &&
+        event.sessionId === envelope.sessionId &&
+        event.createdSessionAt === undefined &&
+        typeof event.runId === "string" &&
+        typeof event.outputCursor === "string"
+      ) {
+        const handler = observers.sessionRegistration;
+        void handler
+          ?.confirmRuntime?.({
+            sessionId: envelope.sessionId,
+            runtime: "native",
+            runId: event.runId,
+          })
+          .catch(handler.failed);
+        return;
+      }
       const admitted = requestId === undefined ? undefined : workbenchRuns.get(requestId);
       if (!admitted || admitted.registration || admitted.sessionId !== envelope.sessionId ||
           !observers.sessionRegistration) return;
       const receipt = sessionV2Registration(frame, admitted.projectId);
       if (!receipt) return;
       const { register, failed } = observers.sessionRegistration;
-      admitted.registration = register(receipt).catch((error) => {
+      admitted.creation.createdAt = receipt.createdAt;
+      admitted.registration = register(receipt, admitted.creation).catch((error) => {
         failed(error);
         return false;
       });

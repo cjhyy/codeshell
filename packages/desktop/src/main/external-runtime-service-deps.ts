@@ -38,6 +38,16 @@ export interface ExternalMemoryIndexInput {
 }
 
 export interface ExternalRuntimeServiceDeps {
+  titles?: Pick<import("./desktop-host/session-title.js").SessionTitles, "generate">;
+  creation?: Pick<
+    import("./desktop-host/session-creation.js").SessionCreation,
+    "external" | "failed"
+  > & {
+    externalDraft?(sessionId: string, inputId: string, token: string): Promise<unknown>;
+    confirmRuntime?(
+      event: import("./desktop-host/session-creation.js").RuntimeConfirmation,
+    ): Promise<unknown>;
+  };
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
   mimiSessionsRead?: import("./external-runtime-tool-presets.js").ExternalMimiSessionsRead;
 

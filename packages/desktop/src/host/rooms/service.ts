@@ -17,6 +17,8 @@ import { desktopCodexThreadWriter } from "../composition/codex-thread-writer.js"
 import { workbenchRoomActions, type WorkbenchRoomCall } from "./workbench.js";
 
 export interface RoomHostSources {
+  creation?: Pick<import("../../main/desktop-host/session-creation.js").SessionCreation, "room" | "failed">;
+  titles?: Pick<import("../../main/desktop-host/session-title.js").SessionTitles, "roomAccepted">;
   createAgent?: Parameters<typeof createOwnedRooms>[0]["createAgent"];
   codexRoomLaunch?: Parameters<typeof createOwnedRooms>[0]["codexRoomLaunch"];
   claudeRoomLaunch?: Parameters<typeof createOwnedRooms>[0]["claudeRoomLaunch"];
@@ -28,6 +30,7 @@ export interface RoomHostSources {
 export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: RoomHostSources) {
   const running = new AsyncLocalStorage<{
     signal: AbortSignal;
+    creation?: Promise<unknown>;
     workbench?: { caller: DesktopHostIdentity; action: WorkbenchRoomCall };
   }>();
   const life = new AbortController();
@@ -38,6 +41,21 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     directory: join(data, "mobile-remote"),
     sessions: sessionsRoot(),
     createAgent: sources.createAgent,
+    onRoomCreated(room) {
+      const scope = running.getStore();
+      if (!sources.creation || !scope) return;
+      const pending = sources.creation.room(room);
+      void pending.catch(sources.creation.failed);
+      scope.creation = pending;
+    },
+    onTurnAccepted(...args) {
+      try {
+        return sources.titles?.roomAccepted(...args);
+      } catch (error) {
+        console.warn("[Rooms] Title source unavailable", error);
+        return undefined;
+      }
+    },
     codexRoomLaunch: sources.codexRoomLaunch,
     claudeRoomLaunch: sources.claudeRoomLaunch,
     codexThreadWriter: desktopCodexThreadWriter,
@@ -62,6 +80,14 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       peer().notify("rooms/event", event);
     },
   });
+  const command = <T>(scope: NonNullable<ReturnType<typeof running.getStore>>, run: () => T) =>
+    running.run(scope, async () => {
+      try {
+        return await run();
+      } finally {
+        await scope.creation;
+      }
+    });
   const history = {
     getMessages: (roomId: string, sinceSeq = 0) =>
       sources.history.roomHistory("rooms/messages", {
@@ -132,7 +158,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         };
         assertCurrent();
         const workbench = { caller: document.identity, action };
-        const value = await running.run({ signal: scope, workbench }, () =>
+        const value = await command({ signal: scope, workbench }, () =>
           desktop.run(action, { ...document, assertCurrent }),
         );
         assertCurrent();
@@ -150,7 +176,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       const active = AbortSignal.any([signal, life.signal]);
       active.throwIfAborted();
       if (method === "rooms/phone")
-        return running.run({ signal: active }, () =>
+        return command({ signal: active }, () =>
           phone.handle(raw as AuthenticatedRoomPhoneEvent, active),
         );
       if (method === "rooms/attachment")

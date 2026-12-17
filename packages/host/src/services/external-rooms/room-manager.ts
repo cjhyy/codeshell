@@ -426,6 +426,13 @@ export interface RoomAgentFactory {
 export interface RoomManagerOptions {
   rootDir: string; // <userData>/mobile-remote/rooms
   createAgent: RoomAgentFactory;
+  onRoomCreated?(room: Readonly<RoomMeta>): void;
+  onTurnAccepted?(
+    room: Readonly<RoomMeta>,
+    displayText: string,
+    runId: string,
+    assertCurrent: () => void,
+  ): ((answer: string) => void) | undefined;
   /** Tests replace the item-detail filesystem effects. */
   itemDetailIo?: RoomItemDetailIo;
   /** Explicit Host-owned model history target; never derived from room/client input. */
@@ -730,6 +737,7 @@ export class RoomManager extends RoomHistoryReader {
       type: "room_created",
       text: `cwd=${meta.cwd} permission=${meta.permissionMode}`,
     });
+    this.opts.onRoomCreated?.(meta);
     return meta;
   }
 
@@ -2040,12 +2048,21 @@ export class RoomManager extends RoomHistoryReader {
       if (this.agents.get(id) !== agent || !matches()) throw new RoomStateChangedError();
       this.opts.authorizeStart?.(meta);
     };
+    let titleAnswer: string | undefined;
+    let finishTitle: ((answer: string) => void) | undefined;
     const publish = (event: RoomAgentEvent) => {
-      if (!controller.signal.aborted && this.agents.get(id) === agent &&
-          this.turnStreams.get(id) === events)
-        this.onAgentEvent(id, event, true);
+      if (
+        controller.signal.aborted ||
+        this.agents.get(id) !== agent ||
+        this.turnStreams.get(id) !== events
+      )
+        return;
+      this.onAgentEvent(id, event, true);
+      if (event.type === "turn_end" && event.reason === "completed" && titleAnswer)
+        finishTitle?.(titleAnswer);
     };
     const context: RoomTurnContext = {
+      titleAnswer: (answer) => { titleAnswer = answer; },
       signal: controller.signal,
       authorize: async () => {
         await authority.authorize?.();
@@ -2118,6 +2135,15 @@ export class RoomManager extends RoomHistoryReader {
             threadId = confirmedThread;
           }
           this.pendingTurns.delete(id);
+          finishTitle = this.opts.onTurnAccepted?.(
+            meta,
+            displayText,
+            inputReceipt.clientMessageId,
+            () => {
+              if (!matches() || this.turnStreams.get(id) !== events || controller.signal.aborted)
+                throw new RoomStateChangedError();
+            },
+          );
           events.accept(publish);
           published = true;
         } catch (error) {

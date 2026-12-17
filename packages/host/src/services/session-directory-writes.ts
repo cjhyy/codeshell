@@ -125,6 +125,25 @@ function validSetting(field: SettingField, value: unknown): value is string | nu
   return field !== "permission" || sessionPermissionModes.some((mode) => mode === value);
 }
 
+/** Initial choices share the registration version. Never import a client's cached defaults. */
+export function recordInitialSettings(
+  db: StorageDatabase,
+  sessionId: string,
+  settings: SessionSettingChoices,
+  now: number,
+) {
+  if (!SETTING_FIELDS.some((key) => settings[key] !== undefined)) return;
+  if (!SETTING_FIELDS.every((key) => validSetting(key, settings[key])))
+    throw new Error("Invalid initial Session settings");
+  db.run("INSERT INTO session_settings VALUES (?, ?, ?, ?, ?)", [
+    sessionId,
+    settings.permission ?? null,
+    settings.model ?? null,
+    settings.effort ?? null,
+    now,
+  ]);
+}
+
 /**
  * Record the Session's choices for its next turns. An omitted field is left
  * alone and `null` returns it to the defaults. A new model without a new

@@ -1,5 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
+import { readExternalSubmissionHistory } from "../../main/external-submission-history.js";
 import type { SessionState, SessionStatus } from "@cjhyy/code-shell-core";
 import { inspectPersistedMobileInput } from "../../main/mobile-remote/native-submissions.js";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
@@ -87,4 +90,30 @@ export function readMobileInputEvidence(root: string, input: Proof["input"]): Pr
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/** Both the phone's receipt query and a fast external acceptance must prove
+ * the same reserved user message before publishing a draft. */
+export function rememberMobileInput(
+  directory: SessionV2Directory,
+  root: string,
+  event: Pick<SessionInputKey, "sessionId" | "inputId"> & { token: string },
+  key = directory.mobileDraftKey(event.sessionId, event.inputId, event.token),
+) {
+  if (!key) return null;
+  const { sessionId, inputId, token } = event;
+  const prior = directory.rememberInput(key, token, null);
+  if (prior) return prior;
+  const { accepted } = readExternalSubmissionHistory(
+    join(root, sessionId, "transcript.jsonl"),
+    inputId,
+    token,
+  );
+  const turnId =
+    accepted?.data.role === "user" &&
+    !accepted.data.injected &&
+    accepted.data.sessionInputToken === token
+      ? accepted.id
+      : null;
+  return directory.rememberInput(key, token, turnId);
 }

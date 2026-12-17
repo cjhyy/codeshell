@@ -1,4 +1,6 @@
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { SessionTitles } from "./session-title.js";
+import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { getPersistedTrustSync } from "../trust-store.js";
@@ -189,7 +191,16 @@ const runOperations = new HostRunOperations(
   },
 );
 const operations = nativeOperations(storage, () => server);
+const titles = new SessionTitles(async (input) =>
+  (await storage).request<boolean>("session-v2/generatedTitle", input),
+);
+const creation = new SessionCreation(async (input) =>
+  (await storage).request("session-v2/commitCreation", input),
+);
+const confirmRuntime = async (event: RuntimeConfirmation) =>
+  (await storage).request("session-v2/confirmRuntime", event);
 const automation = new HostAutomationRuns({
+  register: (id, proofId, createdAt, cwd) => creation.automation(id, proofId, createdAt, cwd),
   operations: runOperations,
   notice: (notice) => parent.postMessage({ type: "automation-notice", notice }),
   share: (id, enabled) => server?.setStreamView(id, enabled),
@@ -412,8 +423,14 @@ async function sessionReadHostId() {
   return id;
 }
 
+// Keep v2 desktop discovery unchanged. An explicit unassigned Session address
+// and the phone's existing discovery path can resolve the controlled root.
 const readSessionProjects = (projectId?: string, mobile = false) =>
-  sessionV2Projects(projectId, (path) => externalTrust.isChanging(path), mobile ? join(codeShellHome(), "no-repo") : undefined);
+  sessionV2Projects(
+    projectId,
+    (path) => externalTrust.isChanging(path),
+    mobile || projectId === unassignedSessionProject ? join(codeShellHome(), "no-repo") : undefined,
+  );
 const watchSessionTrust = (path: string) => {
   const watcher = externalTrust.watch(path);
   const { signal } = watcher.capture();
@@ -506,24 +523,6 @@ const sessionReads = sessionV2Methods(
         rootIds,
         mainRoot,
       ]);
-    },
-    async recoverMobileProject(sessionId) {
-      let session: Awaited<ReturnType<typeof mobileSessionCommandAuthority>>;
-      try {
-        session = await mobileSessionCommandAuthority(sessionId, true);
-      } catch {
-        return null;
-      }
-      if (!session.projectId || getPersistedTrustSync(session.mainRoot) !== "trusted") return null;
-      session.assertCurrent();
-      const db = await storage;
-      session.assertCurrent();
-      return (await db.request<boolean>("session-v2/recover", {
-        sessionId,
-        projectId: session.projectId,
-      }))
-        ? session.projectId
-        : null;
     },
     async inputReservation(key, roots, principal, digest, reserve, draft, authorizedRoots) {
       return (await storage).request("session-v2/inputReservation", [
@@ -814,6 +813,12 @@ parent.on("message", ({ data, ports }) => {
         (input) => historyWorker.externalMemoryIndex(input),
         (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args}), runtimeDirectory,
         join(process.argv[2], "..", "mobile-remote", "room-processes"),
+        titles,
+        {
+          external: creation.external.bind(creation), failed: creation.failed, confirmRuntime,
+          externalDraft: async (sessionId, inputId, token) =>
+            (await storage).request("session-v2/externalDraft", { sessionId, inputId, token }),
+        },
         (id,args) => mimiDispatch.readSessions(id,args)),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
@@ -849,6 +854,8 @@ parent.on("message", ({ data, ports }) => {
   ) {
     remote = bindRemoteServices(electronPrivatePort(ports[0]), join(process.argv[2], ".."), {
       history: historyWorker,
+      creation,
+      titles,
       read: roomReads.read,
       models: () =>
         runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
@@ -883,15 +890,10 @@ parent.on("message", ({ data, ports }) => {
       runOperations,
       output,
       sessionRegistration: {
-        async register(receipt) {
-          return (await storage).request<boolean>("session-v2/register", receipt);
-        },
-        async recover(scope) {
-          return (await storage).request<boolean>("session-v2/recover", scope);
-        },
-        failed(error) {
-          console.warn("[Desktop Host] Session v2 registration failed", error);
-        },
+        confirmRuntime,
+        register: (receipt, proof) => creation.native({ ...proof, createdAt: receipt.createdAt }),
+        recover: (_scope, proof) => creation.native(proof),
+        failed: creation.failed,
       },
       ...approvals.workerObservers(decisionLog, (error) =>
         console.warn("[Desktop Host] Approval log", error),

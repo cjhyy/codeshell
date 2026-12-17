@@ -46,7 +46,6 @@ import {
 } from "./external-runtime-tool-profile.js";
 import {
   ExternalRuntimeToolPresets,
-  type ExternalRuntimeToolPreset,
 } from "./external-runtime-tool-presets.js";
 import {
   externalRuntimeApprovalOptions,
@@ -62,13 +61,11 @@ import {
   startExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import type {
-  ExternalRuntimeKind,
   ExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   SessionManager,
   sessionsRoot,
-  type PermissionMode,
   type StreamEvent,
   type TerminalReason,
 } from "@cjhyy/code-shell-core";
@@ -173,34 +170,9 @@ export { EXTERNAL_RUNTIME_TARGET_CHANGED, EXTERNAL_RUNTIME_SUBMISSION_STOPPED };
 
 export type { DesktopExternalRuntimeTurnInput } from "./external-runtime-turn.js";
 
-export interface ExternalRuntimeStartRequest {
-  kind: ExternalRuntimeKind;
-  /** Private Host selection. Public Desktop, mobile and room requests select built-ins. */
-  runtimeId?: string;
-  sessionId: string;
-  cwd: string;
-  /** Canonical Session/project root, supplied only by Main's workspace authority. */
-  mainRoot?: string;
-  model?: string;
-  modelKey?: string;
-  permissionMode?: PermissionMode;
-  planMode?: boolean;
-  hasGoal?: boolean;
-  initialContext?: string;
-  developerInstructions?: string;
-  /** Main-owned capability restriction; never supplied by renderer/provider input. */
-  toolProfile?: ExternalRuntimeToolPreset;
-  /** Legacy named pin; `profileChoice` wins. Omitting both keeps the persisted choice. */
-  workspaceProfile?: string;
-  profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
-  /** The renderer that owns this session's host-loopback surface. */
-  ownerWebContentsId?: number;
-  /**
-   * Caller authority, checked through `mainCallbacks.authorizeStart` only until startup
-   * completes; never a turn lease.
-   */
-  startAuthority?: string;
-}
+import { SessionCreationConflict } from "./desktop-host/session-creation.js";
+import type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
+export type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
 
 /**
  * Owns the live external-runtime sessions for this Desktop process.
@@ -877,13 +849,36 @@ export class ExternalRuntimeLifecycle {
       profile,
       admissionRevision,
     );
-    return readRuntimeSubmission(
+    const prior = readRuntimeSubmission(
       join(root, sessionId, "transcript.jsonl"),
       sessionId,
       turnInput,
       configuration,
       expectedGoal,
     );
+    const proof = state.sessionV2Creation;
+    if (
+      request.creation?.origin === "automation" &&
+      proof?.origin === "automation" &&
+      !proof.ready &&
+      proof.runtime === request.kind &&
+      prior?.receipt &&
+      prior.reason !== "replay_incomplete" &&
+      proof.occurrence === prior.receipt.operationId &&
+      request.creation.occurrence === proof.occurrence &&
+      state.runId === prior.receipt.turnId
+    ) {
+      await this.deps.creation
+        ?.external({
+          sessionId,
+          createdAt: state.startedAt,
+          proofId: proof.id,
+          runtime: request.kind,
+          occurrence: proof.occurrence,
+        })
+        .catch(this.deps.creation.failed);
+    }
+    return prior;
   }
 
   /** Recheck the cold receipt under admission before any provider continuation. */
@@ -972,6 +967,8 @@ export class ExternalRuntimeLifecycle {
           throw error;
         }
       }
+      if (request.creation?.origin === "desktop")
+        await entry.recorder.registerReady(this.deps.creation);
       return entry.session;
     }
     return this.startExclusive(request, requireContinuation);
@@ -1173,6 +1170,7 @@ export class ExternalRuntimeLifecycle {
       authority.projectBinding,
       toolProfile?.sessionKind,
       runtimeUsageAccounting(descriptor),
+      request.creation,
     );
     recorder.envelope = new ExternalRunEnvelope(
       (name) => registry.getTool(name)?.bookkeeping === true,
@@ -1613,6 +1611,13 @@ export class ExternalRuntimeLifecycle {
     });
     this.retainedBackgroundOwners.delete(request.sessionId);
     this.recoveryContinuations.delete(request.sessionId);
+    try {
+      await recorder.registerReady(this.deps.creation);
+    } catch (error) {
+      // Only a lost reply can be retried against this same live instance.
+      if (error instanceof SessionCreationConflict) await this.stopExclusive(request.sessionId);
+      throw error;
+    }
     this.views.refreshGoal(request.sessionId, () => this.goals.get(request.sessionId));
     this.notifySessionStateSafely(request.sessionId, true, ownerId);
     dlog("external-runtime", "session.started", {

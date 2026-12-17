@@ -28,12 +28,16 @@ export function createHostedExternalRuntime(
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest,
   runtimeDirectory?: ExternalRuntimeDirectory,
   legacyRoomProcesses?: string,
+  titles?: import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["titles"],
+  creation?: import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["creation"],
   mimiSessionsRead?: import("../../main/external-runtime-tool-presets.js").ExternalMimiSessionsRead,
 ) {
   const claude = desktopClaudeWriters(legacyRoomProcesses);
   return new ExternalRuntimeLifecycle(
     {
       featureFlags,
+      titles,
+      creation,
       admitRuntime: runtimeDirectory?.admit.bind(runtimeDirectory),
       runtimeDirectory,
       startSession: claude.startSession,

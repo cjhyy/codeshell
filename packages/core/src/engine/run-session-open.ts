@@ -158,6 +158,7 @@ export function openRunSession(
       throw new SessionError("Goal session was removed. Refresh the session.");
     // Cold start: shape (2) reuses the host-supplied sid; shape (3)
     // lets sessionManager generate one with nanoid.
+    const capture = options?.captureSessionV2Creation;
     session = args.sessionManager.create(
       args.cwd,
       baseline?.model ?? args.llmModel,
@@ -168,20 +169,20 @@ export function openRunSession(
       args.sessionKind,
       options?.ephemeral === true,
       continuation,
+      {
+        project: args.projectBinding,
+        capture: !!capture,
+        ...(typeof capture === "string" && {
+          proof: {
+            id: capture,
+            origin: args.origin === "automation" ? "automation" : "desktop",
+            runtime: "native",
+          },
+        }),
+      },
     );
     if (options?.mobileGoalBase === null && !options.goalWrite)
       options.goalWrite = args.sessionManager.captureGoalWrite(session.state.sessionId, null);
-    if (args.projectBinding) {
-      const receipt =
-        options?.captureSessionV2Creation === true &&
-        session.state.kind === "work" &&
-        !session.state.ephemeral &&
-        session.state.parentSessionId === null;
-      args.sessionManager.saveStateOrUpdateFields(session.state, {
-        project: args.projectBinding,
-        ...(receipt && { sessionV2CreatedAt: session.state.startedAt }),
-      });
-    }
     claimClientMessageId(session, options?.clientMessageId, "submit");
     messages = [];
   }

@@ -90,6 +90,8 @@ interface ExternalRuntimeTurnAdmission {
     | "userTurnStarted"
     | "openProviderTurn"
     | "backgroundWork"
+    | "titles"
+    | "creation"
     | "writeBinding"
   >;
   goals: ExternalRuntimeGoals;
@@ -205,6 +207,8 @@ export async function runTurnExclusive({
   assertCurrentProfile();
   const digest = (input: DesktopExternalRuntimeTurnInput) =>
     externalInputDigest(input, entry.submissionConfiguration, expectedGoal);
+  const registerAcceptedTask = (operationId: string) =>
+    entry.recorder.registerReady(deps.creation, operationId).catch((error) => deps.creation?.failed(error));
   const replaySubmission = () => {
     if (entry.recorder.stagedGoalOperation(turnInput.clientMessageId)?.sourceRunId) return;
     const receipt = entry.recorder.submissionReceipt(turnInput, digest(turnInput));
@@ -215,7 +219,12 @@ export async function runTurnExclusive({
     return receipt;
   };
   const existing = replaySubmission();
-  if (existing && !entry.recorder.stagedGoalOperation(turnInput.clientMessageId)) return existing;
+  if (existing && !entry.recorder.stagedGoalOperation(turnInput.clientMessageId)) {
+    if (existing.receipt && existing.reason !== "replay_incomplete" &&
+        entry.recorder.creation?.occurrence === existing.receipt.operationId)
+      await registerAcceptedTask(existing.receipt.operationId);
+    return existing;
+  }
   if (entry.kind === "acp") {
     try {
       assertCurrentAcpBinding(sessionId, target, entry.session.runtimeSessionId);
@@ -579,6 +588,15 @@ export async function runTurnExclusive({
             acknowledgeInput(
               operationId && runId ? { operationId, sessionId, turnId: runId } : undefined,
             );
+            if (operationId && turnInput.sessionInputToken && deps.creation?.externalDraft)
+              await deps.creation
+                .externalDraft(sessionId, operationId, turnInput.sessionInputToken)
+                .catch(deps.creation.failed);
+            if (operationId && entry.recorder.creation?.occurrence === operationId) {
+              // onAccepted: an accepted task must never be sent again because its
+              // directory commit failed or Main lost the announcement.
+              await registerAcceptedTask(operationId);
+            }
             releaseAdmission();
             // Acceptance observers can Stop or replace the runtime. Do not
             // consume queued results or undo that newer Stop in either case.
@@ -829,7 +847,45 @@ export async function runTurnExclusive({
     }
   };
   const outcome = await runProviderRounds();
-  return entry.recorder.outputFailed || entry.recorder.isTurnFinished
+  const result = entry.recorder.outputFailed || entry.recorder.isTurnFinished
     ? entry.recorder.finishIfMissing()
     : outcome;
+  const runId = logicalRunId;
+  if (
+    deps.titles &&
+    runId &&
+    result.ok &&
+    result.reason === "completed" &&
+    !result.completionKind &&
+    !turnInput.injected &&
+    !initialBackground &&
+    !interrupted()
+  ) {
+    const answer = entry.recorder.firstAnswer(runId);
+    const displayText =
+      historyAttachments?.text ??
+      turnInput.displayText ??
+      (omitTraceContent || turnInput.transcriptContent !== undefined ? "" : turnInput.text);
+    if (answer && displayText)
+      void deps.titles.generate({
+        sessionId,
+        runId,
+        displayText,
+        answer,
+        assertCurrent() {
+          assertBindingHistoryCurrent();
+          if (
+            !isCurrent() ||
+            !entry.lifecycle.active ||
+            interrupted() ||
+            entry.recorder.outputRunId !== runId ||
+            !entry.recorder.isCurrentOutputOwner ||
+            !authorityStillCurrent(entry.cwd, entry.authority)
+          )
+            throw Error("External title source changed");
+        },
+        publish: (title) => emitSafely(sessionId, { type: "session_title", sessionId, title }),
+      });
+  }
+  return result;
 }
