@@ -3,7 +3,7 @@ import type { LargeText, SessionItem, ToolArguments } from "@cjhyy/code-shell-co
 import type { SessionView } from "@cjhyy/code-shell-session-client";
 import { useT } from "../../i18n/I18nProvider";
 import { ToolOutputBlock } from "../../tool-cards/ToolOutputBlock";
-import { linkClass, useRead, useScope } from "./scope";
+import { itemKey, linkClass, useRead, useScope } from "./scope";
 
 type Range = Parameters<SessionView["readRange"]>[2];
 type Page = Awaited<ReturnType<SessionView["readRange"]>>;
@@ -17,7 +17,12 @@ type FieldProps = {
 export function Field(props: FieldProps) {
   return props.value?.truncated || !props.value ? (
     <Segments
-      key={JSON.stringify([props.item.updatedOrdinal, props.field, props.path])}
+      key={JSON.stringify([
+        itemKey(props.item),
+        props.item.updatedOrdinal,
+        props.field,
+        props.path,
+      ])}
       {...props}
     />
   ) : (

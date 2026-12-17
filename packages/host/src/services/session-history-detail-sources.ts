@@ -96,7 +96,20 @@ export function updateDetailSources(
     else delete sources.text;
   } else {
     const fields = op.op === "upsertItem" ? after : op.fields;
-    for (const field of ["text", "args", "command", "result", "error", "action"] as const) {
+    for (const field of [
+      "text",
+      "args",
+      "command",
+      "result",
+      "error",
+      "action",
+      "objective",
+      "gaps",
+      "openQuestion",
+      "waitingForUser",
+      "transferSummary",
+      "answer",
+    ] as const) {
       const value = after[field];
       if (op.op === "patchItem" && before?.[field] === value) continue;
       delete sources[field];

@@ -889,35 +889,43 @@ export class Session {
           };
         }
       };
-      const file = () => {
-        if (!options.filePage && options.range?.field !== "diff") return;
-        const item = h
+      const selected = () => {
+        if (!options.filePage && !options.range) return;
+        return h
           .view(this.overlay.batch, this.overlay.live)
           .items.find((i) => i.turnId === options.turnId && i.itemId === options.itemIds[0]);
-        return item?.type === "fileChange" && item.scope === "turn" ? item : undefined;
       };
-      const before = file();
+      const before = selected();
       const answer = await read(options.itemIds);
       guard();
       // A continuation is display detail, never a replacement for the row.
       // Recheck the live overlay too: a notice can precede its durable watermark.
       const page = options.filePage;
-      if (page || before) {
-        const current = file(),
+      if (page || options.range) {
+        const current = selected(),
           i = answer.data[0];
-        check(before?.updatedOrdinal === current?.updatedOrdinal, "Capture changed");
+        check(before?.updatedOrdinal === current?.updatedOrdinal, "Item changed");
         if (!page && !i) return answer;
         check(
           answer.data.length === 1 &&
             !answer.missing.length &&
-            i?.type === "fileChange" &&
-            i.scope === "turn" &&
-            i.turnId === options.turnId &&
+            i?.turnId === options.turnId &&
             i.itemId === options.itemIds[0] &&
-            (!before || before.updatedOrdinal === i.updatedOrdinal),
-          "Wrong capture",
+            (!before ||
+              (before.type === i.type &&
+                before.parentItemId === i.parentItemId &&
+                (before.type !== "fileChange" ||
+                  (i.type === "fileChange" && before.scope === i.scope)) &&
+                before.updatedOrdinal === i.updatedOrdinal)),
+          "Wrong item revision",
         );
         if (page) {
+          check(
+            i.type === "fileChange" &&
+              i.scope === "turn" &&
+              (!before || (before.type === "fileChange" && before.scope === "turn")),
+            "Wrong capture",
+          );
           const count =
             (i.files?.length ?? 0) +
             (i.trackedPaths?.length ?? 0) +

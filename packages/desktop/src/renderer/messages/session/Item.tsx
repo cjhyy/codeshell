@@ -193,11 +193,10 @@ function Decision({ item }: { item: Question | SessionItemOf<"approval"> }) {
       ) : (
         <>
           <Prompt item={item} args={item.args} />
-          {!answered && item.answer && (
-            <p className="rounded-lg bg-muted p-2">
-              {item.answer.text}
-              {item.answer.truncated && t("sessionItems.partial")}
-            </p>
+          {item.answer && (!answered || (item.answer.truncated && !item.answerMatchesText)) && (
+            <Field item={item} field="answer" value={item.answer}>
+              {(text) => <p className="rounded-lg bg-muted p-2">{text}</p>}
+            </Field>
           )}
         </>
       )}
@@ -228,15 +227,16 @@ function Goal({ item }: { item: SessionItemOf<"goal"> }) {
         {item.round !== undefined && " · " + item.round}
         {item.paused && t("sessionItems.paused")}
       </div>
-      {[item.objective, item.gaps, item.waitingForUser ?? item.openQuestion].map(
-        (v, i) =>
-          v && (
-            <p className="whitespace-pre-wrap" key={i}>
-              {v.text}
-              {v.truncated && t("sessionItems.partial")}
-            </p>
-          ),
-      )}
+      {(["objective", "gaps", "waitingForUser", "openQuestion"] as const).map((field) => {
+        const value = item[field];
+        return (
+          value && (
+            <Field key={field} item={item} field={field} value={value}>
+              {(text) => <p className="whitespace-pre-wrap">{text}</p>}
+            </Field>
+          )
+        );
+      })}
       {details?.questions?.map((q) => (
         <div key={q.id}>
           {q.header} {q.question}
@@ -374,10 +374,9 @@ function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
               `${item.before} → ${item.after}`}
           </div>
           {item.transferSummary && (
-            <>
-              <StreamingMarkdown text={item.transferSummary.text} done />
-              {item.transferSummary.truncated && t("sessionItems.partial")}
-            </>
+            <Field item={item} field="transferSummary" value={item.transferSummary}>
+              {(text) => <StreamingMarkdown text={text} done />}
+            </Field>
           )}
         </aside>
       );

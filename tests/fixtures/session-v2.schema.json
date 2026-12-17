@@ -4386,6 +4386,9 @@
             },
             "answeredBy": {
               "$ref": "#/$defs/__schema45"
+            },
+            "answerMatchesText": {
+              "$ref": "#/$defs/__schema54"
             }
           },
           "required": [
@@ -5510,7 +5513,13 @@
         "command",
         "diff",
         "args",
-        "action"
+        "action",
+        "objective",
+        "gaps",
+        "openQuestion",
+        "waitingForUser",
+        "transferSummary",
+        "answer"
       ]
     },
     "__schema122": {

@@ -40,7 +40,6 @@ function same(a: HistoryPosition, b: HistoryPosition): boolean {
 interface SelectedField {
   text?: string;
   totalLength?: number;
-  file?: { turnId: string; path: string };
 }
 
 function select(
@@ -56,7 +55,6 @@ function select(
     return {
       text: file.diff?.truncated ? undefined : file.diff?.text,
       totalLength: file.diff?.totalLength,
-      file: { turnId: item.turnId, path },
     };
   }
   if (field === "args") {
@@ -98,7 +96,7 @@ function selector(
       if (!valid) return;
       if ("at" in source) {
         if (through.sequence !== source.at) return;
-        const text = historyDetailField(event, range.field, source.block, field.file);
+        const text = historyDetailField(event, item, range.field, source.block, range.path);
         if (typeof text !== "string") valid = false;
         else window.append(text);
         next++;

@@ -187,7 +187,21 @@ const turnsPage = {
   limit: z.number().int().min(1).max(limits.turnsPageMax).optional(),
   itemsView: itemsView.optional(),
 };
-const rangeField = z.enum(["text", "result", "error", "command", "diff", "args", "action"]);
+const rangeField = z.enum([
+  "text",
+  "result",
+  "error",
+  "command",
+  "diff",
+  "args",
+  "action",
+  "objective",
+  "gaps",
+  "openQuestion",
+  "waitingForUser",
+  "transferSummary",
+  "answer",
+]);
 
 export const sessionV3Methods = {
   "session-v2/sessions/list": {

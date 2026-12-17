@@ -339,6 +339,8 @@ export const sessionItem = z.discriminatedUnion("type", [
     answer: largeText.optional(),
     /** The `userMessage` that carried an asynchronous answer. */
     answeredBy: v3Id.optional(),
+    /** Exact full display text, never inferred from two equal previews. */
+    answerMatchesText: flag,
   }),
   z.strictObject({
     ...base,

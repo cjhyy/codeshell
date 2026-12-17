@@ -1,4 +1,5 @@
 /** Display selections shared by the live fold and verified history range reads. */
+import type { SessionItem } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
 import { itemHistoryAttachments } from "../history-attachments.js";
 import { boundedText, serializeArguments } from "./apply.js";
@@ -62,13 +63,74 @@ export function displayedResult(result: ToolResult) {
  * the requested display field of its event, never a model payload or file. */
 export function historyDetailField(
   event: FoldEvent,
-  field: "text" | "args" | "command" | "result" | "error" | "action" | "diff",
+  item: SessionItem,
+  field:
+    | "text"
+    | "args"
+    | "command"
+    | "result"
+    | "error"
+    | "action"
+    | "diff"
+    | "objective"
+    | "gaps"
+    | "openQuestion"
+    | "waitingForUser"
+    | "transferSummary"
+    | "answer",
   block?: number,
-  file?: { turnId: string; path: string },
+  path?: string,
 ): string | undefined {
   switch (event.type) {
+    case "goal_set":
+    case "goal_updated":
+    case "goal_progress": {
+      if (
+        item.type !== "goal" ||
+        item.goalId !== event.goalId ||
+        item.source.agentId !== ("agentId" in event ? event.agentId : undefined) ||
+        (item.revision !== undefined && item.revision !== event.revision)
+      )
+        return;
+      if (event.type === "goal_progress") {
+        if (
+          item.event !== "progress" ||
+          item.round !== event.round ||
+          item.progress !== event.status
+        )
+          return;
+        if (field === "gaps" || field === "openQuestion" || field === "waitingForUser")
+          return event[field];
+        return;
+      }
+      if (field === "objective" && item.event === (event.type === "goal_set" ? "set" : "updated"))
+        return event.objective;
+      return;
+    }
+    case "context_transfer":
+      if (
+        field === "transferSummary" &&
+        item.type === "contextCompaction" &&
+        item.boundary === "transfer" &&
+        item.sourceSessionId === event.sourceSessionId &&
+        item.sourceEventCount === event.sourceEventCount
+      )
+        return event.summary;
+      return;
     case "session_user_message":
     case "steer_injected":
+      // One frame can write the user text and answer a question from a different turn.
+      if (
+        field === "answer" &&
+        item.type === "question" &&
+        item.asynchronous &&
+        item.outcome === "answered" &&
+        event.asyncAnswer &&
+        item.requestId === event.asyncAnswer.requestId &&
+        item.answeredBy &&
+        (!event.clientMessageId || item.answeredBy === event.clientMessageId)
+      )
+        return event.asyncAnswer.answer;
       return field === "text" ? userMessageText(event) : undefined;
     case "assistant_message": {
       if (field !== "text") return;
@@ -96,6 +158,16 @@ export function historyDetailField(
       if (event.result.uiVisibility === "hidden") return;
       const { withheld, shown, error } = displayedResult(event.result);
       if (withheld) return;
+      if (
+        field === "answer" &&
+        item.type === "question" &&
+        !item.asynchronous &&
+        item.outcome === "answered" &&
+        item.toolCallId === event.result.id &&
+        item.source.agentId === event.agentId &&
+        event.result.question?.status === "answered"
+      )
+        return event.result.question.answer;
       return field === "result" ? shown : field === "error" ? error : undefined;
     }
     case "agent_end":
@@ -104,13 +176,19 @@ export function historyDetailField(
       if (field === "command") return event.command;
       return field === "result" ? event.finalText : field === "error" ? event.error : undefined;
     case "turn_diff": {
-      if (field !== "diff" || !file || event.turnId !== file.turnId || event.agentId !== undefined)
+      if (
+        field !== "diff" ||
+        !path ||
+        item.type !== "fileChange" ||
+        event.turnId !== item.turnId ||
+        event.agentId !== undefined
+      )
         return;
       // Look up the unique original record, not a position in the filtered
       // display array. Equal previews do not establish file identity.
       let selected: (typeof event.files)[number] | undefined;
       for (const entry of event.files) {
-        if (entry?.path !== file.path) continue;
+        if (entry?.path !== path) continue;
         if (selected) return;
         selected = entry;
       }

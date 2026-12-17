@@ -10,7 +10,7 @@ import { publishedHead, type directoryActivitySink } from "./session-directory-a
 import type { ChangeCursors, Recovery } from "./session-history-change-cursor.js";
 import type { HistoryCursorScope } from "./session-history-cursor.js";
 import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-history-index.js";
-import { historyJsonBytes } from "./session-history-item-size.js";
+import { fitHistoryItem, historyJsonBytes } from "./session-history-item-size.js";
 import type { HistoryRead, HistoryReadContext } from "./session-history-pages.js";
 import { readItem, scanChanges } from "./session-history-queries.js";
 import { historyTurnOf } from "./session-history-store.js";
@@ -107,10 +107,16 @@ function page(
         : undefined;
     // Count the public capture window rather than charging private indexed
     // detail against recovery or delivering it in a push.
-    const capture =
-      stored?.type === "fileChange" ? turnFileSummary(readItem(db, rowid)) : undefined;
-    const size = capture
-      ? historyJsonBytes(capture)
+    // A goal can contain three independently escaped 64 KiB previews.
+    // Fit the whole row before charging the same JSON to recovery and push.
+    const preview =
+      stored?.type === "fileChange"
+        ? turnFileSummary(readItem(db, rowid))
+        : stored?.type === "goal" && stored.bytes + continuing > room
+          ? fitHistoryItem(readItem(db, rowid), room - continuing)?.item
+          : undefined;
+    const size = preview
+      ? historyJsonBytes(preview)
       : (stored?.bytes ?? historyJsonBytes(turn ?? removed));
     bytes += size;
     if (bytes + (prior?.bytes ?? 0) > limits.changesBudgetBytes) return reset();
@@ -125,7 +131,7 @@ function page(
     if (turn) result.turns.push(turn);
     else if (removed) result.removed.push(removed);
     else {
-      const item = capture ?? readItem(db, rowid);
+      const item = preview ?? readItem(db, rowid);
       if (
         historyJsonBytes(item) !== size ||
         item.updatedOrdinal !== ordinal ||

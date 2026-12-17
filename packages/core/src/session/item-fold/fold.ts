@@ -319,7 +319,12 @@ function userMessage(
   const requestId = clientMessageId?.startsWith(ASYNC_ANSWER_PREFIX)
     ? clientMessageId.slice(ASYNC_ANSWER_PREFIX.length)
     : event.asyncAnswer?.requestId;
-  const question = requestId === undefined ? undefined : c.state.questions[requestId];
+  const question =
+    requestId !== undefined &&
+    Object.hasOwn(c.state.questions, requestId) &&
+    (!event.asyncAnswer || event.asyncAnswer.requestId === requestId)
+      ? c.state.questions[requestId]
+      : undefined;
   c.add(turn.turnId, undefined, itemId, "completed", {
     type: "userMessage",
     text: boundedText(text),
@@ -338,7 +343,10 @@ function userMessage(
       outcome: "answered",
       answeredBy: itemId,
       ...(event.asyncAnswer && event.asyncAnswer.requestId === requestId
-        ? { answer: boundedText(event.asyncAnswer.answer) }
+        ? {
+            answer: boundedText(event.asyncAnswer.answer),
+            ...(text === event.asyncAnswer.answer ? { answerMatchesText: true as const } : {}),
+          }
         : {}),
       ...(c.at !== undefined ? { completedAt: c.at } : {}),
     });
@@ -598,7 +606,12 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   if (tool.type === "question") {
     const outcome = result.question;
     if (outcome?.status === "asked") {
-      c.state.questions[outcome.requestId] = { turnId, itemId };
+      Object.defineProperty(c.state.questions, outcome.requestId, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: { turnId, itemId },
+      });
       return c.patch(turnId, itemId, {
         status: "waiting",
         requestId: outcome.requestId,
