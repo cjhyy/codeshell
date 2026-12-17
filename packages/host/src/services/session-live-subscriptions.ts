@@ -48,6 +48,9 @@ class Watch {
   private scope?: string;
   private expiry?: ReturnType<typeof setTimeout>;
   private wake?: ReturnType<typeof setTimeout>;
+  // A status read can start before a delta arrives. Its completion must not
+  // release that fragment early, or restart the merge window from scratch.
+  private deltaDue = 0;
   private dirty = false;
   private refresh = false;
   private busy = true;
@@ -70,6 +73,9 @@ class Watch {
           return;
         }
         if (command) this.output.command(command);
+        if (!immediate && !this.deltaDue)
+          this.deltaDue =
+            performance.now() + (options.relay ? limits.relayDeltaMs : limits.localDeltaMs);
         this.invalidate(immediate);
       } catch (error) {
         this.fail(error);
@@ -126,7 +132,7 @@ class Watch {
           this.busy = true;
           void this.flush();
         },
-        this.options.relay ? limits.relayDeltaMs : limits.localDeltaMs,
+        Math.max(0, Math.ceil(this.deltaDue - performance.now())),
       );
       this.wake.unref?.();
     }
@@ -162,7 +168,9 @@ class Watch {
     try {
       this.assertCurrent();
       batch.assertCurrent();
-      this.output.apply(batch, this.options.source.tail(this.params.sessionId), initial);
+      const ready = performance.now() >= this.deltaDue;
+      if (ready) this.deltaDue = 0;
+      this.output.apply(batch, this.options.source.tail(this.params.sessionId), initial, ready);
       if (batch.status || batch.expiresAt !== undefined) {
         clearTimeout(this.expiry);
         if (batch.expiresAt !== undefined) {
@@ -174,7 +182,8 @@ class Watch {
         }
       }
       this.busy = false;
-      if (batch.advanced || this.dirty) this.invalidate(!!batch.advanced || this.refresh);
+      if (batch.advanced || this.refresh || this.deltaDue)
+        this.invalidate(!!batch.advanced || this.refresh);
     } catch (error) {
       this.fail(error);
     }
@@ -203,7 +212,7 @@ class Watch {
       return;
     }
     this.close();
-    this.options.resync?.();
+    if (this.active) this.options.resync?.();
   }
 }
 

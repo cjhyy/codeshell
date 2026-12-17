@@ -155,3 +155,18 @@ test("identical head digest from a replaced journal cannot authorize a speculati
   expect(JSON.stringify(sent)).not.toContain("other-stream");
   client.close();
 });
+
+test("a status refresh cannot bypass the coalescing deadline of an arriving fragment", async () => {
+  const { source, client, ready, sent } = await fixture();
+  const start = performance.now();
+  source.invalidate(sessionId);
+  source.publish(sessionId, { type: "text_delta", runId, text: "中" });
+  await Bun.sleep(12);
+  source.publish(sessionId, { type: "text_delta", runId, text: "文" });
+  await ready;
+  expect(performance.now() - start).toBeGreaterThanOrEqual(sessionItemLimits.localDeltaMs - 1);
+  expect(sent.filter((n) => n.method.endsWith("Message/delta")).map((n) => n.params.delta)).toEqual(
+    ["中文"],
+  );
+  client.close();
+});

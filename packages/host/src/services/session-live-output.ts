@@ -316,7 +316,7 @@ export class LiveOutput {
       { turn },
     );
   }
-  apply(batch: LiveBatch, tail: Pending | undefined, initial: boolean) {
+  apply(batch: LiveBatch, tail: Pending | undefined, initial: boolean, releaseDeltas: boolean) {
     // A changes response separates the three kinds. Restore frame order before
     // committing its numeric watermark. No cursor or partial frame is a barrier.
     const turns = new Map(batch.turns.map((turn) => [turn.turnId, turn]));
@@ -344,6 +344,7 @@ export class LiveOutput {
     if (initial || batch.watermark > this.params.since)
       this.emit("session-v2/synchronized", { watermark: batch.watermark });
     this.params.since = batch.watermark;
+    if (!releaseDeltas) return;
     this.commands.drain(batch.state, ({ turnId, itemId, text, offset, suppressed, bytes }) => {
       const method = "session-v2/item/commandExecution/outputDelta";
       splitLiveText(text, offset, (delta, offset) =>
