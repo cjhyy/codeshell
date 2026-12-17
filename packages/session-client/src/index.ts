@@ -44,7 +44,10 @@ export class SessionClient {
     () => this.changed(),
     (id) => this.revoke(id),
   );
-  private confirmations = new WeakMap<History, symbol>();
+  private confirmations = new WeakMap<
+    History,
+    { row: SessionDirectoryEntry; scope?: symbol; settled: boolean }
+  >();
   private writes = new Map<symbol, string>();
   private blocked = new Set<string>();
   private deniedProjects = new Set<string>();
@@ -266,6 +269,16 @@ export class SessionClient {
         connection: () => this.connection(),
         foreground: () => this.active,
         authorize: (row) => this.authorize(row),
+        resumeRow: (h, synchronized) => this.resumeConfirmation(h, synchronized),
+        pendingRead: (h) => {
+          // The normal foreground read already verifies this address.
+          const prior = this.confirmations.get(h);
+          return () => {
+            if (this.confirmations.get(h) !== prior) return false;
+            this.confirmations.delete(h);
+            return true;
+          };
+        },
         observed: (row) => {
           for (const d of this.directories) d.observed(row);
         },
@@ -322,6 +335,8 @@ export class SessionClient {
   }
   private row(r: SessionDirectoryEntry) {
     this.authorize(r);
+    const snapshot = this.snapshot(r.sessionId);
+    if (snapshot?.session.projectId === r.projectId) this.confirmations.delete(snapshot);
     this.sessions.get(r.sessionId)?.updateRow(r);
     const h = this.cache.get(r.sessionId);
     if (h && h.session.projectId === r.projectId) h.session = r;
@@ -349,16 +364,43 @@ export class SessionClient {
         : { ...row, settings: result.settings, effective: result.effective };
     check(candidate.projectId === row.projectId);
     if (!this.confirmations.has(h) && JSON.stringify(candidate) === JSON.stringify(row)) return;
-    const scope = this.sessions.get(id)?.rowScope();
-    this.confirmations.set(h, token);
-    // Closing a view may move this snapshot to the cache. Reopening
-    // the same snapshot establishes a new authority for its active view.
-    const owns = () =>
-      this.writes.has(token) && this.snapshot(id) === h && (!this.sessions.has(id) || scope?.());
-    const current = () => owns() && this.confirmations.get(h) === token && h.session === row;
+    await this.checkRow(c, h, token);
+  }
+  // A barrier proves that the new subscription caught up, but carries
+  // no session row. Claim a pending check once per active generation.
+  private resumeConfirmation(h: History, synchronized = false) {
+    const pending = this.confirmations.get(h);
+    if (!pending || pending.row !== h.session || !this.link) return;
+    if (!synchronized && !pending.settled) return;
+    const id = h.session.sessionId;
+    const s = this.sessions.get(id);
+    if (!s?.subscribed || s.snapshot !== h || s.rowScope === pending.scope) return;
+    void this.checkRow(this.link, h).then(() => this.changed());
+  }
+  private async checkRow(c: Connection, h: History, token?: symbol) {
+    const row = h.session,
+      id = row.sessionId;
+    const attempt = { row, scope: this.sessions.get(id)?.rowScope, settled: false };
+    this.confirmations.set(h, attempt);
+    const owns = () => {
+      const current = this.sessions.get(id);
+      return (
+        this.link === c &&
+        (!token || this.writes.has(token)) &&
+        this.snapshot(id) === h &&
+        current?.rowScope === attempt.scope
+      );
+    };
+    const current = () => owns() && this.confirmations.get(h) === attempt && h.session === row;
     try {
       const checked = await readSessionRow(c, id);
-      if (!current()) return;
+      if (!current()) {
+        // The old request may finish before the first barrier. Its result
+        // never supplies data or authority to the replacement view.
+        attempt.settled = true;
+        if (this.confirmations.get(h) === attempt) this.resumeConfirmation(h);
+        return;
+      }
       check(
         checked.session.hostId === c.hostId &&
           checked.session.projectId === row.projectId &&
@@ -372,14 +414,19 @@ export class SessionClient {
       this.row(checked.session);
       for (const d of this.directories) d.observed(checked.session);
     } catch (e) {
-      if (owns() && code(e) === -32010) throw e;
+      if (owns() && code(e) === -32010) {
+        if (token) throw e;
+        this.revoke(id);
+        return;
+      }
       if (!current()) return;
       // The Host already committed the write. A failed read must not
       // convert its receipt into a failed operation or seed a stale cache.
       this.cache.delete(id);
       this.sessions.get(id)?.invalidateRow();
     } finally {
-      if (this.confirmations.get(h) === token) this.confirmations.delete(h);
+      attempt.settled = true;
+      if (owns() && this.confirmations.get(h) === attempt) this.confirmations.delete(h);
     }
   }
   private async write<M extends Write>(

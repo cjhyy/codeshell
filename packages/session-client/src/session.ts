@@ -33,6 +33,8 @@ type Owner = {
   foreground(): boolean;
   authorize(row: Opened["session"]): void;
   observed(row: Opened["session"]): void;
+  resumeRow(history: History, synchronized: boolean): void;
+  pendingRead(history: History): () => boolean;
   changed(): void;
   revoke(id: string): void;
   evict(id: string): void;
@@ -88,6 +90,7 @@ export class Session {
   private opening?: Opening;
   private staleRow = false;
   private generation = 0;
+  rowScope = Symbol();
   private stop?: () => void;
   private cancel?: () => void;
   private overlay = new Overlay();
@@ -221,6 +224,7 @@ export class Session {
     this.opening = undefined;
     this.cards = new WeakMap();
     this.generation++;
+    this.rowScope = Symbol();
     this.stop?.();
     this.stop = undefined;
     this.cancel?.();
@@ -250,9 +254,8 @@ export class Session {
   invalidateRow() {
     this.staleRow = true;
   }
-  rowScope() {
-    const gen = this.generation;
-    return () => this.current(gen);
+  get subscribed() {
+    return !!this.stop;
   }
   get snapshot() {
     return this.history;
@@ -470,7 +473,8 @@ export class Session {
     }
   }
   private async readPending(c: Connection, gen: number) {
-    const prior = this.history?.session;
+    const prior = this.history!.session;
+    const accept = this.owner.pendingRead(this.history!);
     // changes has no waiter information. A minimal open refreshes only this
     // live authority, never skipping rows by taking a later open watermark.
     const answer = await readSessionRow(c, this.id);
@@ -487,6 +491,7 @@ export class Session {
     if (changed) this.pending = pending;
     if (
       this.history.session !== prior ||
+      !accept() ||
       JSON.stringify(this.history.session) === JSON.stringify(answer.session)
     )
       return changed;
@@ -607,6 +612,8 @@ export class Session {
     check(this.current(gen));
     if (reply.evicted) this.owner.evict(reply.evicted);
     offer.flush();
+    // A retired read may have settled while changes was in flight.
+    if (this.current(gen)) this.owner.resumeRow(h, false);
   }
   private notice(n: Notice, gen: number) {
     if (!this.current(gen)) return;
@@ -649,6 +656,7 @@ export class Session {
           return;
         }
         this.owner.inputs.observe(this.id, items);
+        this.owner.resumeRow(h, true);
         if (!this.busy) this.restarts = 0;
         break;
       }
