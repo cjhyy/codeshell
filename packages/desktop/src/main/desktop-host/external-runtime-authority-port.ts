@@ -218,7 +218,19 @@ export function serveExternalRuntimeAuthority(
               ? { method: input.method, params: input.params }
               : {}),
           },
-          { signal },
+          {
+            signal,
+            ...(record(envelope.origin) &&
+              typeof envelope.origin.runId === "string" &&
+              typeof envelope.origin.generation === "number" &&
+              typeof envelope.origin.token === "string" && {
+                promptOrigin: {
+                  runId: envelope.origin.runId,
+                  generation: envelope.origin.generation,
+                  token: envelope.origin.token,
+                },
+              }),
+          },
         );
         assertLive(signal);
         return result;

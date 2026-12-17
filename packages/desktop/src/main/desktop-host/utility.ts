@@ -607,6 +607,7 @@ const sessionReads = sessionV2Methods(
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
   {
     service: directoryService,
+    decisions: liveDecisions.decisions,
     releaseLiveWorkspace,
     reserve: reserveWorkbenchCommit,
     visibility: () => server!.sessionV2VisibilityRevision(),

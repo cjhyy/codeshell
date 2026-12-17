@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { runProofAutoApproves, type RunProof } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
@@ -11,7 +12,9 @@ export function withExternalProviderTurn<T>(turn: symbol, operation: () => T): T
   return providerOrigin.run(turn, operation);
 }
 
+export type ExternalPromptOrigin = { runId: string; generation: number; token: string };
 export interface ExternalApprovalAttempt {
+  origin?: Omit<ExternalPromptOrigin, "token">;
   current(): boolean;
   signal?: AbortSignal;
   decide?(): "automatic" | "manual" | "deny";
@@ -118,6 +121,7 @@ export function externalApprovalCapture(
     return {
       signal,
       current,
+      ...(turn && runId && generation !== undefined && { origin: { runId, generation } }),
       ...(turn && { hasLiveGrant: () => !!proof() }),
       decide() {
         if (claimed || !current()) return "deny";
@@ -139,4 +143,50 @@ export function externalApprovalCapture(
       },
     };
   };
+}
+
+// Host only. Keep the original closure across the private round trip to Main.
+// Closing the authority port ends this wait even if its mirror message is lost.
+const waiting = new Map<
+  string,
+  { sessionId: string; attempt: ExternalApprovalAttempt; requestId?: string }
+>();
+export async function withExternalPrompt<T>(
+  sessionId: string,
+  attempt: ExternalApprovalAttempt | undefined,
+  ask: (origin?: ExternalPromptOrigin) => Promise<T>,
+) {
+  if (!attempt?.origin) return ask();
+  if (!attempt.current()) throw Error("External approval expired");
+  const token = randomUUID();
+  waiting.set(token, { sessionId, attempt });
+  try {
+    return await ask({ ...attempt.origin, token });
+  } finally {
+    waiting.delete(token);
+  }
+}
+
+export function bindExternalPrompt(
+  sessionId: string,
+  requestId: string,
+  origin: ExternalPromptOrigin,
+) {
+  const entry = waiting.get(origin.token);
+  if (
+    !entry ||
+    entry.sessionId !== sessionId ||
+    entry.requestId ||
+    entry.attempt.origin?.runId !== origin.runId ||
+    entry.attempt.origin.generation !== origin.generation
+  )
+    return;
+  entry.requestId = requestId;
+  return () => waiting.get(origin.token) === entry && entry.attempt.current();
+}
+
+export function externalPromptsReady(sessionId: string) {
+  for (const entry of waiting.values())
+    if (entry.sessionId === sessionId && !entry.requestId) return false;
+  return true;
 }

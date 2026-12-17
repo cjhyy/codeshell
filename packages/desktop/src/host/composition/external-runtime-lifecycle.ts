@@ -1,3 +1,4 @@
+import { withExternalPrompt } from "../../main/external-runtime-approval-turn.js";
 import { desktopClaudeWriters } from "./claude-session-writer.js";
 import { desktopCodexThreadWriter } from "./codex-thread-writer.js";
 import type { ExternalRuntimeDirectory } from "./external-runtime-directory.js";
@@ -105,7 +106,9 @@ export function createHostedExternalRuntime(
         };
       },
       requestApproval: (id, request, options) =>
-        scopes.forSession(id).port.approval().requestApproval(request, options?.signal),
+        withExternalPrompt(id, options?.attempt, (origin) =>
+          scopes.forSession(id).port.approval().requestApproval(request, options?.signal, origin),
+        ),
       mimiTools: () => {
         const { port, capabilities } = scopes.startingScope();
         return {

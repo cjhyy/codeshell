@@ -126,11 +126,7 @@ export function externalAskUser(
     const card = askUserApprovalRequest(question, { ...options });
     const attempt = capture(card, options);
     if (!attempt.current()) throw new Error("External runtime authority was revoked");
-    const decision = await ask(
-      sessionId,
-      card,
-      attempt.signal ? { signal: attempt.signal } : undefined,
-    );
+    const decision = await ask(sessionId, card, { signal: attempt.signal, attempt });
     if (!attempt.current()) throw new Error("External runtime authority was revoked");
     return decision.answer ?? decision.reason ?? (decision.approved ? "approved" : "denied");
   };
@@ -228,7 +224,7 @@ export function externalRuntimeApprovalOptions({
                   }),
                   reportFailure: true,
                 },
-                { signal: attempt.signal ?? signal },
+                { signal: attempt.signal ?? signal, attempt },
               );
               if (signal.aborted || !attempt.current()) return { status: "cancelled" };
               if (decision.failure === "timed_out") return { status: "timed_out" };
@@ -244,7 +240,7 @@ export function externalRuntimeApprovalOptions({
               return answerCodexUserInput(
                 request.params,
                 (text, options) =>
-                  ask(askUserApprovalRequest(text, options), { signal: attempt.signal }),
+                  ask(askUserApprovalRequest(text, options), { signal: attempt.signal, attempt }),
                 attempt.current,
               );
             },
@@ -294,7 +290,9 @@ export async function prepareExternalRuntimeApprovals({
             if (!prompt) return { approved: false, reason: "This call needs a person's approval." };
             const decision = await prompt(
               approval,
-              attempt?.signal ? { ...withdraw, signal: attempt.signal } : withdraw,
+              attempt
+                ? { ...withdraw, signal: attempt.signal ?? withdraw?.signal, attempt }
+                : withdraw,
             );
             return withdraw?.signal?.aborted ||
               (decision.approved && attempt?.hasLiveGrant?.() === false)

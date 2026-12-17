@@ -17,6 +17,7 @@ import type { SessionReadAuthority } from "./session-v2-methods.js";
 
 export interface DesktopDirectory {
   service: SessionDirectoryService;
+  decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
   releaseLiveWorkspace?(id: string): Promise<void>;
   reserve(ctx: HostRequestContext): { permit: Int32Array; release(): void };
   visibility(): number;

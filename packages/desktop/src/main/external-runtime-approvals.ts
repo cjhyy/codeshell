@@ -15,6 +15,7 @@
  * transport underneath differs, so there is exactly one approval UI to keep
  * correct — a second one would drift, and the drift would be silent.
  */
+import type { ExternalPromptOrigin } from "./external-runtime-approval-turn.js";
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
 import { validStructuredQuestionAnswer } from "../shared/structured-question-answer.js";
@@ -99,6 +100,8 @@ export interface ExternalPendingApproval {
 export type ExternalApprovalEvent =
   | {
       type: "requested";
+      origin?: ExternalPromptOrigin;
+      expiresAt?: number;
       sessionId: string;
       requestId: string;
       ownerWebContentsId: number;
@@ -106,6 +109,7 @@ export type ExternalApprovalEvent =
     }
   | {
       type: "resolved";
+      origin?: ExternalPromptOrigin;
       sessionId: string;
       requestId: string;
       ownerWebContentsId: number;
@@ -160,6 +164,7 @@ const LOG_RUNTIMES: Readonly<Record<string, ApprovalLogRuntime>> = Object.freeze
 });
 
 interface Pending {
+  origin?: ExternalPromptOrigin;
   sessionId: string;
   request: ExternalApprovalRequest;
   reportFailure?: true;
@@ -262,7 +267,11 @@ export class ExternalRuntimeApprovals {
      * `signal`: abort withdraws the prompt (its asker, a delegated worker, ended).
      * `runtime`: the runtime start that asked, named in the approval log.
      */
-    options?: { signal?: AbortSignal; runtime?: ExternalApprovalRuntime },
+    options?: {
+      signal?: AbortSignal;
+      runtime?: ExternalApprovalRuntime;
+      promptOrigin?: ExternalPromptOrigin;
+    },
   ): Promise<ExternalApprovalDecision> {
     const signal = options?.signal;
     const withdrawn: ExternalApprovalDecision = {
@@ -308,6 +317,7 @@ export class ExternalRuntimeApprovals {
         sessionId,
         request,
         reportFailure,
+        origin: options?.promptOrigin,
         ...(options?.runtime ? { runtime: options.runtime } : {}),
         targetWebContentsId,
         createdAt,
@@ -350,6 +360,10 @@ export class ExternalRuntimeApprovals {
       });
       this.notify({
         type: "requested",
+        ...(options?.promptOrigin && {
+          origin: options.promptOrigin,
+          expiresAt: createdAt + timeoutMs,
+        }),
         sessionId,
         requestId,
         ownerWebContentsId: targetWebContentsId,
@@ -561,6 +575,7 @@ export class ExternalRuntimeApprovals {
     }
     this.notify({
       type: "resolved",
+      ...(entry.origin && { origin: entry.origin }),
       sessionId: entry.sessionId,
       requestId,
       ownerWebContentsId: entry.targetWebContentsId,

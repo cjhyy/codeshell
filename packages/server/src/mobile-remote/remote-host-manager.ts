@@ -8,7 +8,11 @@ import {
   type MobileSessionReadReply,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
-  directoryMethods, DirectoryError, SessionDirectorySubscriptions, type DirectorySnapshot,
+  fitsSessionOpen,
+  directoryMethods,
+  DirectoryError,
+  SessionDirectorySubscriptions,
+  type DirectorySnapshot,
 } from "@cjhyy/code-shell-host/session-v2";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import type { MobilePushGateway, MobilePushNotice } from "./push-gateway.js";
@@ -1285,6 +1289,17 @@ export class RemoteHostManager extends EventEmitter {
           refuse(-32601, "Session method not available");
           return;
         }
+      }
+      if (method === "session-v2/sessions/open" && "result" in response) {
+        const envelope =
+          Buffer.byteLength(
+            JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, result: null }),
+          ) - 4;
+        if (
+          Object.keys(response).length !== 1 ||
+          !fitsSessionOpen(params, response.result, envelope)
+        )
+          return refuse(-32603, "Invalid session page");
       }
       if (write && "result" in response) {
         // The write may have committed in a different process. Signal only,

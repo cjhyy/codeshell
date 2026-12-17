@@ -10,9 +10,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
+import { codeShellHome, SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
+import { once } from "node:events";
+import { WebSocket } from "ws";
+import {
+  AccessPasscode,
+  RemoteHostManager,
+  TrustedDeviceStore,
+} from "@cjhyy/code-shell-server/mobile-remote";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
-import { openStateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import { openStateStorage, sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import {
   type MobileHostReadMethod,
   type MobileSessionReadReply,
@@ -20,7 +27,21 @@ import {
   sessionReadMethods,
   sessionV3,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
+import { randomUUID } from "node:crypto";
+import { parseWorkerLine } from "../worker-line.js";
+import { HostApprovalState } from "./approval-state.js";
+import {
+  externalApprovalCapture,
+  withExternalPrompt,
+  withExternalProviderTurn,
+} from "../external-runtime-approval-turn.js";
+import { ExternalRuntimeApprovals } from "../external-runtime-approvals.js";
+import { externalDecisionMirror } from "../../shared/pending-approvals.js";
+import {
+  decisionEventPublisher,
+  SessionLiveDecisions,
+  SessionDirectoryService,
+} from "@cjhyy/code-shell-host/session-v2";
 import type { SessionHistoryReadCommand } from "@cjhyy/code-shell-host/session-v2";
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
 import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
@@ -94,7 +115,7 @@ function connect(
 async function openBackend() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "history-index-")));
   const taskInboxDirectory = join(base, "tasks");
-  const historyDirectory = join(base, "history");
+  const historyDirectory = join(codeShellHome(), "session-v2");
   mkdirSync(taskInboxDirectory);
   const sessions = new SessionManager().getStorageDir();
   const storage = openStateStorage(sessions, {
@@ -124,7 +145,7 @@ afterAll(async () => {
   rmSync(backend.base, { recursive: true, force: true });
 });
 
-async function fixture(register = true) {
+async function fixture(register = true, onRepair?: () => void) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "history-methods-")));
   cleanup.push(() => rmSync(base, { recursive: true, force: true }));
   const main = join(base, "main");
@@ -209,6 +230,7 @@ async function fixture(register = true) {
       },
     };
   };
+  const decisions = new SessionLiveDecisions({ publish: () => true });
   const fence = new OutputHistoryFence();
   function endpoints(source: SessionV2Storage = adapter, workspace = true, directory = false) {
     const service = new SessionDirectoryService({
@@ -216,7 +238,9 @@ async function fixture(register = true) {
       project: source.registeredProject,
       request: (command) => db.request("session-v2/directory", command),
       repair: async (ids) => {
-        await index.projectDirectory?.(ids);
+        const drain = index.projectDirectory?.(ids);
+        onRepair?.();
+        await drain;
       },
     });
     const methods = sessionV2Methods(
@@ -233,7 +257,8 @@ async function fixture(register = true) {
             service,
             reserve: (ctx) => server.reserveDocumentCommit(ctx.identity, ctx),
             visibility: (): number => server.sessionV2VisibilityRevision(),
-            live: () => ({ pendingApprovals: 0, pendingQuestions: 0 }),
+            decisions,
+            live: (id) => decisions.counts(id),
             external: async () => [],
           }
         : undefined,
@@ -270,6 +295,8 @@ async function fixture(register = true) {
     });
   return {
     ...endpoints(),
+    decisions,
+    state,
     endpoints,
     adapter,
     address,
@@ -849,3 +876,564 @@ for (const mode of ["withoutAck", "withAck", "mixed"] as const)
     result(await viewer(list, scope));
     expect(notices).toHaveLength(1);
   });
+
+const open = "session-v2/sessions/open";
+test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的异步问题", async () => {
+  const f = await fixture();
+  const { desktop, server } = f.endpoints(f.adapter, true, true);
+  const old = connect(server, 3);
+  const { sessionId } = f.address;
+  await Promise.all([desktop("initialize", hello), old("initialize", { sessionVersions: [2] })]);
+  failure(await old(open, f.address), -32601);
+  const runId = "r";
+  f.manager.startSessionRun(f.state, runId);
+  const journal = new SessionOutputJournal(f.manager.getStorageDir(), sessionId, runId);
+  const append = (event: object) => journal.append({ ...event, runId } as StreamEvent);
+  append({ type: "session_started", sessionId, promptTokens: 0 });
+  append({ type: "tool_use_start", toolCall: { id: "clash", toolName: "Tool", args: {} } });
+  append({ type: "approval_requested", requestId: "clash", toolName: "Tool", action: "demo" });
+  const native = new HostApprovalState(() => true, Date.now, {
+    decisions: f.decisions,
+    publish: () => true,
+  });
+  const announce = (params: object, method = "agent/approvalRequest") =>
+    native.observe(
+      parseWorkerLine(
+        JSON.stringify({ jsonrpc: "2.0", method, params: { sessionId, runId, ...params } }),
+      ),
+    );
+  announce({
+    requestId: "clash",
+    request: { toolName: "Tool", args: {}, description: "demo" },
+    recorded: true,
+    item: { turnId: runId, itemId: "clash" },
+  });
+  for (const agentId of ["a", "b"]) {
+    append({
+      type: "agent_start",
+      agentId,
+      description: "demo",
+      ...(agentId === "b" && { parentAgentId: "a" }),
+    });
+    append({
+      type: "tool_use_start",
+      agentId,
+      toolCall: { id: "ask", toolName: "Ask", presentation: "question", args: { question: "?" } },
+    });
+    const child = { agentId, sourceSessionId: "resumed-" + agentId };
+    announce({
+      ...child,
+      requestId: "q-" + agentId,
+      request: { toolName: "__ask_user__", args: { toolCallId: "ask", question: "?" } },
+    });
+  }
+  append({
+    type: "tool_use_start",
+    toolCall: { id: "async", toolName: "Ask", presentation: "question", args: { question: "?" } },
+  });
+  append({
+    type: "tool_result",
+    result: {
+      id: "async",
+      toolName: "Ask",
+      result: "",
+      question: { status: "asked", requestId: "later" },
+    },
+  });
+  const get = async () => sessionV3[open].result.parse(result(await desktop(open, f.address)));
+  const first = await get();
+  expect(first.pending).toEqual({
+    questions: ["a", "b"].map((id) => ({
+      requestId: "q-" + id,
+      turnId: runId,
+      itemId: id + ":ask",
+    })),
+    approvals: [{ requestId: "clash", turnId: runId, itemId: "r:approval:0" }],
+  });
+  expect(first.session).toMatchObject({ pendingQuestions: 2, pendingApprovals: 1 });
+  announce({
+    requestId: "later",
+    request: {
+      toolName: "__ask_user__",
+      args: { toolCallId: "async", question: "?", asynchronous: true },
+    },
+  });
+  expect((await get()).pending.questions.at(-1)).toEqual({
+    requestId: "later",
+    turnId: runId,
+    itemId: "async",
+  });
+  announce({ requestId: "later" }, "agent/approvalResolved");
+  f.decisions.open({
+    sessionId,
+    generation: 1,
+    runId,
+    requestId: "unknown",
+    kind: "question",
+    toolCallId: "missing",
+  });
+  expect(await desktop(open, f.address)).toHaveProperty("error");
+});
+test("首写更换流身份，默认 25 轮，长转义信封及跨页排重", async () => {
+  const f = await fixture();
+  const { desktop } = f.endpoints(f.adapter, true, true);
+  await desktop("initialize", hello);
+  const get = async (params: object = {}, id?: string) =>
+    sessionV3[open].result.parse(result(await desktop(open, { ...f.address, ...params }, id)));
+  const empty = await get();
+  expect(empty.watermark).toBe(0);
+  expect(empty.turns).toEqual([]);
+  expect((await get()).incarnation).toBe(empty.incarnation);
+  for (let i = 0; i < 27; i++) f.turn("run-" + i, "文".repeat(1024));
+  const first = await get();
+  expect(first.incarnation).not.toBe(empty.incarnation);
+  expect(first.turns).toHaveLength(25);
+  const next = sessionV3[turns].result.parse(
+    result(await desktop(turns, { ...f.address, cursor: first.backwardsCursor })),
+  );
+  expect(next.data.map((t) => t.turnId)).toEqual(["run-1", "run-0"]);
+  const id = "\u0001".repeat(12000);
+  const page = await get({ initialTurnsPage: { limit: 20 } }, id);
+  expect(
+    Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id, result: page })),
+  ).toBeLessThanOrEqual(100 * 1024);
+  expect((await get({ initialTurnsPage: { limit: 10, itemsView: "full" } })).turns).toHaveLength(
+    10,
+  );
+});
+
+test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验、撤权与断线", async (mode) => {
+  const f = await fixture();
+  for (let i = 0; i < 21; i++) f.turn("mobile-" + i, "文".repeat(800));
+  const { mobile, phone } = f.endpoints(f.adapter, true, true);
+  const devices = new TrustedDeviceStore(join(f.base, "devices.json"));
+  const secretHash = randomUUID(),
+    code = randomUUID();
+  const device = devices.addDevice({ name: "fixture", secretHash });
+  const passcode = new AccessPasscode({ filePath: join(f.base, "gate.json") });
+  passcode.set(code);
+  let oversized = 0;
+  let corrupt = "";
+  const gate = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<void>();
+  const host = new RemoteHostManager({
+    devices,
+    onClientEvent() {
+      throw Error("unexpected fallback");
+    },
+    sessionRead: {
+      hostId: async () => f.address.hostId,
+      read: async (input, signal) => {
+        const reply = await mobile(input.method, input.params as object, {
+          ...phone(input.viewerId),
+          version: input.sessionVersion,
+          push: input.push,
+          assertCurrent: () => signal.throwIfAborted(),
+        });
+        if (input.method === open && "result" in reply) {
+          const page = sessionV3[open].result.parse(reply.result);
+          if (corrupt === "shape") return { result: {} };
+          if (corrupt === "address") page.session.sessionId = "wrong";
+          if (corrupt === "size") {
+            for (const turn of page.turns)
+              for (const item of turn.items ?? [])
+                if (item.type === "agentMessage") item.text = { text: "\u0001".repeat(2000) };
+            sessionV3[open].result.parse(page);
+            oversized = Buffer.byteLength(JSON.stringify(page));
+          }
+          if (corrupt === "pause") {
+            read.resolve();
+            await gate.promise;
+          }
+          return { result: page };
+        }
+        return reply;
+      },
+    },
+  });
+  const started = await host.start({ mode, host: "127.0.0.1", port: 0, passcode });
+  cleanup.push(() => host.stop());
+  const origin = mode === "relay" ? "https://remote.example.test" : started.url;
+  if (mode === "relay") host.setPublicBaseUrl(origin);
+  const connectPhone = async () => {
+    const ws = new WebSocket(started.url.replace("http:", "ws:") + "/ws", {
+      headers: { Host: new URL(origin).host, Origin: origin, "X-Access-Passcode": code },
+    });
+    cleanup.push(() => ws.terminate());
+    await once(ws, "open");
+    const exchange = async (frame: object) => {
+      const next = once(ws, "message");
+      ws.send(JSON.stringify(frame));
+      const raw = String((await next)[0]);
+      const reply = JSON.parse(raw);
+      return { reply, bytes: Buffer.byteLength(raw) };
+    };
+    expect(
+      (await exchange({ type: "auth.device", deviceId: device.id, secretHash })).reply.type,
+    ).toBe("auth.ok");
+    const ask = (method: string, params: object = f.address) =>
+      exchange({ type: "session.v2.read", requestId: "\u0001".repeat(128), method, params });
+    return { ws, ask };
+  };
+  const a = await connectPhone(),
+    b = await connectPhone();
+  const [one, two] = await Promise.all([
+    a.ask("initialize", hello),
+    b.ask("initialize", { sessionVersions: [2] }),
+  ]);
+  expect(one.reply.result.capabilities.methods).toContain(open);
+  expect(two.reply.result.capabilities.methods).not.toContain(open);
+  const [first, legacy] = await Promise.all([
+    a.ask(open, { ...f.address, initialTurnsPage: { limit: 20 } }),
+    b.ask(open),
+  ]);
+  expect(legacy.reply.error.code).toBe(-32601);
+  console.log(JSON.stringify({ mode, limit: 20, wireBytes: first.bytes }));
+  expect(first.bytes).toBeLessThanOrEqual(100 * 1024);
+  expect(first.reply.result.turns).toHaveLength(20);
+  const next = await a.ask(turns, { ...f.address, cursor: first.reply.result.backwardsCursor });
+  expect(next.reply.result.data.map((t: { turnId: string }) => t.turnId)).toEqual(["mobile-0"]);
+  expect((await a.ask(open, { ...f.address, pending: {} })).reply.error.code).toBe(-32602);
+  for (corrupt of ["address", "size", "shape"])
+    expect((await a.ask(open)).reply.error.code).toBe(-32603);
+  expect(oversized).toBeGreaterThan(100 * 1024);
+  corrupt = "pause";
+  const pending = a.ask(open);
+  await read.promise;
+  devices.revoke(device.id);
+  gate.resolve();
+  expect((await pending).reply.error.code).toBe(-32010);
+  const closed = once(b.ws, "close");
+  b.ws.close();
+  await closed;
+});
+
+test("两类各 64 个真实等待方都可定位，再多一个不得截断", async () => {
+  const f = await fixture();
+  const { desktop } = f.endpoints(f.adapter, true, true);
+  result(await desktop("initialize", hello));
+  const { sessionId } = f.address,
+    runId = "batch";
+  f.manager.startSessionRun(f.state, runId);
+  const journal = new SessionOutputJournal(f.manager.getStorageDir(), sessionId, runId);
+  const append = (event: object) => journal.append({ ...event, runId } as StreamEvent);
+  append({ type: "session_started", sessionId, promptTokens: 0 });
+  const owner = { sessionId, runId, generation: 1 };
+  for (let i = 0; i < 64; i++) {
+    const requestId = "approval-" + i,
+      toolCallId = "call-" + i;
+    append({ type: "approval_requested", requestId, toolName: "Test", action: "same" });
+    append({
+      type: "tool_use_start",
+      toolCall: {
+        id: toolCallId,
+        toolName: "Ask",
+        presentation: "question",
+        args: { question: "same" },
+      },
+    });
+    f.decisions.open({ ...owner, kind: "approval", recorded: true, requestId });
+    f.decisions.open({ ...owner, kind: "question", requestId: "ask-" + i, toolCallId });
+  }
+  const read = () => desktop(open, f.address);
+  const first = sessionV3[open].result.parse(result(await read()));
+  expect(first.pending.approvals).toHaveLength(64);
+  expect(first.pending.questions).toHaveLength(64);
+  expect(first.session).toMatchObject({ pendingApprovals: 64, pendingQuestions: 64 });
+  for (const kind of ["question", "approval"] as const) {
+    f.decisions.open({ ...owner, kind, requestId: kind });
+    failure(await read(), -32023);
+    f.decisions.settle(sessionId, kind);
+  }
+  const actual = f.adapter.readHistory;
+  let changed = false;
+  f.adapter.readHistory = async (command) => {
+    const reply = await actual(command);
+    if (!changed) {
+      changed = true;
+      f.decisions.settle(sessionId, "ask-0");
+      f.decisions.settle(sessionId, "approval-0");
+    }
+    return reply;
+  };
+  const next = sessionV3[open].result.parse(result(await read()));
+  expect(next.session).toMatchObject({ pendingApprovals: 63, pendingQuestions: 63 });
+  expect(next.pending.approvals).toEqual(first.pending.approvals.slice(1));
+  expect(next.pending.questions).toEqual(first.pending.questions.slice(1));
+});
+
+test("房间未发布、缓存丢失与原始日志替换分别核验，旧流游标不可复用", async () => {
+  const f = await fixture(false);
+  const { desktop, server } = f.endpoints(f.adapter, true, true);
+  result(await desktop("initialize", hello));
+  const read = () => desktop(open, f.address);
+  failure(await read(), -32010);
+  const { sessionId, projectId } = f.scope;
+  expect(
+    await backend.db.request("session-v2/register", {
+      sessionId,
+      projectId,
+      createdAt: f.state.startedAt,
+      source: { origin: "cli-room", runtime: "codex" },
+    }),
+  ).toBe(true);
+  const page = async () =>
+    sessionV3[open].result.parse(
+      result(await desktop(open, { ...f.address, initialTurnsPage: { limit: 1 } })),
+    );
+  const first = await page();
+  expect(first.session.source.origin).toBe("cli-room");
+  expect(first.watermark).toBe(0);
+  const statePath = join(f.manager.getStorageDir(), sessionId, "state.json");
+  const before = readFileSync(statePath);
+  f.turn("one", "demo");
+  f.turn("two", "demo");
+  const published = await page();
+  expect(published.incarnation).not.toBe(first.incarnation);
+  expect(published.backwardsCursor).toBeDefined();
+  const db = sqliteDriver()!(join(codeShellHome(), "session-v2", "history-1.sqlite"));
+  try {
+    db.run("DELETE FROM projection_state WHERE sessionId=?", [sessionId]);
+  } finally {
+    db.close();
+  }
+  const rebuilt = await page();
+  expect(rebuilt.incarnation).toBe(published.incarnation);
+  expect(rebuilt.watermark).toBe(published.watermark);
+  expect(rebuilt.turns).toEqual(published.turns);
+  for (const name of ["output-journal.jsonl", "output-journal-head.json"]) {
+    renameSync(join(f.manager.getStorageDir(), sessionId, name), join(f.base, name));
+    failure(await read(), -32012);
+  }
+  writeFileSync(statePath, before);
+  failure(await read(), -32012);
+  f.turn("replacement", "fresh");
+  const replacement = await page();
+  expect(replacement.incarnation).not.toBe(published.incarnation);
+  expect(replacement.turns.map((t) => t.turnId)).toEqual(["replacement"]);
+  failure(await desktop(turns, { ...f.address, cursor: published.backwardsCursor }), -32021);
+  const actual = f.adapter.readHistory;
+  f.adapter.readHistory = async (command) => {
+    const reply = await actual(command);
+    server.sessionV2WorkspaceChanged(sessionId);
+    return reply;
+  };
+  failure(await read(), -32010);
+});
+
+test("外部运行时实际轮次随私有审批抵达首屏，窗口与等待方失效后不再提供", async () => {
+  const f = await fixture();
+  const { desktop } = f.endpoints(f.adapter, true, true);
+  const { sessionId } = f.address,
+    runId = "original";
+  result(await desktop("initialize", hello));
+  f.manager.startSessionRun(f.state, runId);
+  const root = f.manager.getStorageDir();
+  new SessionOutputJournal(root, sessionId, runId).append({
+    type: "session_started",
+    sessionId,
+    runId,
+    promptTokens: 0,
+  });
+  const state = new HostApprovalState(() => true, Date.now, {
+    decisions: f.decisions,
+    publish: decisionEventPublisher(() => root),
+  });
+  const mirror = externalDecisionMirror(async (_, event) => {
+    state.native["approvals/external"](event as never, { assertCurrent() {} } as never);
+    return undefined as never;
+  });
+  const lifecycle = { turnActive: true, active: true };
+  const turn = Symbol(),
+    stop = new AbortController();
+  const entry = {
+    lifecycle,
+    runtimeEpoch: 1,
+    providerTurn: turn,
+    toolTurnAbort: stop,
+    recorder: { outputRunId: runId, hasOpenRun: true },
+  };
+  const capture = externalApprovalCapture(
+    sessionId,
+    () => entry as never,
+    lifecycle as never,
+    () => true,
+  );
+  let mode = "no-window";
+  const card = {
+    toolName: "demo",
+    args: {},
+    description: "private prompt",
+    riskLevel: "low" as const,
+  };
+  let requestId = "";
+  const approvals = new ExternalRuntimeApprovals({
+    windows: () =>
+      mode === "no-window"
+        ? []
+        : [
+            {
+              isDestroyed: () => false,
+              webContents: {
+                id: 1,
+                send(channel: string, body: { requestId: string }) {
+                  if (mode === "failed") throw Error("closed");
+                  if (channel === "externalRuntime:approvalRequest") {
+                    expect(body).not.toHaveProperty("origin");
+                    requestId = body.requestId;
+                  }
+                },
+              },
+            } as never,
+          ],
+    approvalLog: { record() {} } as never,
+    onPendingChange: mirror,
+  });
+  const prompt = () =>
+    withExternalProviderTurn(turn, () => {
+      const attempt = capture(card);
+      return withExternalPrompt(sessionId, attempt, (promptOrigin) =>
+        approvals.request(sessionId, card, { promptOrigin, signal: attempt.signal }),
+      );
+    });
+  const page = async () => sessionV3[open].result.parse(result(await desktop(open, f.address)));
+  expect((await prompt()).approved).toBe(false);
+  mode = "failed";
+  expect((await prompt()).approved).toBe(false);
+  expect((await page()).pending.approvals).toEqual([]);
+  mode = "available";
+  const waiting = prompt();
+  try {
+    const first = await page();
+    expect(first.pending.approvals).toEqual([{ requestId, turnId: runId, itemId: requestId }]);
+    expect(JSON.stringify(first.pending)).not.toContain("private prompt");
+    entry.recorder.outputRunId = "newer";
+    expect((await page()).pending.approvals).toEqual([]);
+  } finally {
+    stop.abort();
+    await waiting;
+  }
+  const last = sessionV3[open].result.parse(
+    result(await desktop(open, { ...f.address, initialTurnsPage: { itemsView: "full" } })),
+  );
+  expect(last.turns[0]?.items).toContainEqual(
+    expect.objectContaining({ type: "approval", status: "completed", decision: "cancelled" }),
+  );
+});
+
+test("大日志经实际 MessagePort 冷建、排队与热开", async () => {
+  let queued: Promise<number> | undefined;
+  const f = await fixture(true, () => {
+    if (queued) return;
+    queued = new Promise<number>((resolve, reject) => {
+      const start = performance.now();
+      setImmediate(() =>
+        backend.db
+          .request("session-v2/hostId")
+          .then(() => resolve(performance.now() - start), reject),
+      );
+    });
+  });
+  const { sessionId } = f.address;
+  const { desktop } = f.endpoints(f.adapter, true, true);
+  result(await desktop("initialize", hello));
+  const root = f.manager.getStorageDir();
+  const body = "x".repeat(205 * 1024);
+  function publish(runId: string) {
+    f.manager.startSessionRun(f.state, runId);
+    const journal = new SessionOutputJournal(root, sessionId, runId);
+    journal.appendBatch([
+      { type: "session_started", sessionId, runId, promptTokens: 0 },
+      { type: "session_user_message", runId, text: "a".repeat(1000) },
+    ]);
+    for (let i = 0; i < 10; i++) {
+      const tool = { id: runId + "-" + i, toolName: "demo" };
+      journal.appendBatch([
+        { type: "tool_use_start", runId, toolCall: { ...tool, args: {} } },
+        { type: "tool_result", runId, result: { ...tool, result: body } },
+      ]);
+    }
+    const text = "b".repeat(2000);
+    const [, cursor] = journal.appendBatch([
+      { type: "text_delta", runId, text },
+      { type: "turn_complete", runId, text, reason: "completed" },
+    ]);
+    return JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")).offset as number;
+  }
+  // The cursor covers all segments, including the sealed journal files.
+  const journalBytes = Array.from({ length: 25 }, (_, i) => publish("turn-" + i)).at(-1)!;
+  expect(journalBytes).toBeGreaterThanOrEqual(65 * 1024 * 1024);
+  async function measure(phase: string, itemsView: "summary" | "full") {
+    const limit = itemsView === "summary" ? 20 : 10;
+    const id = "page";
+    const start = performance.now();
+    const response = await desktop(
+      open,
+      { ...f.address, initialTurnsPage: { itemsView, limit } },
+      id,
+    );
+    const wireBytes = Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id, ...response }));
+    const ms = performance.now() - start;
+    const page = sessionV3[open].result.parse(result(response));
+    expect(page.turns).toHaveLength(limit === 20 ? 20 : 1);
+    expect(page.backwardsCursor).toBeDefined();
+    expect(wireBytes).toBeLessThanOrEqual(limit === 20 ? 100 * 1024 : 1024 * 1024);
+    console.log(
+      JSON.stringify({ phase, itemsView, ms, wireBytes, journalBytes, watermark: page.watermark }),
+    );
+    return page;
+  }
+  const cold = await measure("cold", "summary");
+  expect(queued).toBeDefined();
+  console.log(JSON.stringify({ queuedMs: await queued }));
+  for (const view of ["summary", "full"] as const) {
+    const hot = await measure("hot", view);
+    expect(hot.watermark).toBe(cold.watermark);
+    expect(hot.incarnation).toBe(cold.incarnation);
+  }
+  publish("next");
+  const grown = await measure("incremental", "summary");
+  expect(grown.turns[0]?.turnId).toBe("next");
+  expect(grown.watermark).toBeGreaterThan(cold.watermark);
+});
+
+test("首屏不交付错行、虚假空页、伪造字节或水位，读中换授权不会重试", async () => {
+  const f = await fixture();
+  const { desktop } = f.endpoints(f.adapter, true, true);
+  result(await desktop("initialize", hello));
+  const call = () => desktop(open, f.address);
+  const read = f.adapter.readHistory;
+  f.adapter.readHistory = async () => ({ status: "unavailable" });
+  failure(await call(), -32603);
+  f.adapter.readHistory = read;
+  const id = "\u0001".repeat(17000);
+  failure(await desktop(open, f.address, id), -32023);
+  f.turn("one", "demo");
+  for (const field of ["empty", "bytes", "row", "watermark", "pending"]) {
+    f.adapter.readHistory = async (command) => {
+      const reply = await read(command);
+      if (reply.status !== "ok") throw Error("fixture");
+      if (field === "empty") return { status: "empty" };
+      const page = sessionV3[open].result.parse(reply.result);
+      if (field === "row") page.session.title = "wrong session";
+      if (field === "watermark") page.watermark++;
+      if (field === "pending")
+        page.pending.questions.push({ requestId: "x", turnId: "one", itemId: "x" });
+      return {
+        status: "ok",
+        result: page,
+        bytes: Buffer.byteLength(JSON.stringify(page)) + Number(field === "bytes"),
+      } as typeof reply;
+    };
+    failure(await call(), -32603);
+  }
+  let reads = 0;
+  f.adapter.readHistory = async (command) => {
+    reads++;
+    const reply = await read(command);
+    f.switchWorkspace();
+    return reply;
+  };
+  failure(await call(), -32010);
+  expect(reads).toBe(1);
+});

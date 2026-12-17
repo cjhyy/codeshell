@@ -216,11 +216,15 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
           { worker, data: card },
           trust.signal,
         ),
-      requestApproval: async (request: ExternalApprovalRequest, signal?: AbortSignal) => {
+      requestApproval: async (
+        request: ExternalApprovalRequest,
+        signal?: AbortSignal,
+        origin?: import("../../main/external-runtime-approval-turn.js").ExternalPromptOrigin,
+      ) => {
         await this.drain();
         return this.peer.call<ExternalApprovalResult>(
           "approval/request",
-          { worker, data: request },
+          { worker, data: request, origin },
           signal ? AbortSignal.any([trust.signal, signal]) : trust.signal,
         );
       },
@@ -247,13 +251,17 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
           { turn, data: prompt },
           trust.signal,
         ),
-      requestApproval: async (request: ExternalApprovalRequest, signal?: AbortSignal) => {
+      requestApproval: async (
+        request: ExternalApprovalRequest,
+        signal?: AbortSignal,
+        origin?: import("../../main/external-runtime-approval-turn.js").ExternalPromptOrigin,
+      ) => {
         await this.drain();
         const active = signalForTurn(signal);
         active.throwIfAborted();
         return this.peer.call<ExternalApprovalResult>(
           "approval/request",
-          { turn, data: request },
+          { turn, data: request, origin },
           active,
         );
       },

@@ -1,3 +1,4 @@
+import type { ExternalPromptOrigin } from "../main/external-runtime-approval-turn.js";
 import type { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
 import type { CallShellBusiness } from "./shell-business-contracts.js";
 import type { ExternalApprovalEvent } from "../main/external-runtime-approvals.js";
@@ -23,6 +24,8 @@ export interface PendingApprovalOperations {
 export type ExternalDecisionChange =
   | {
       type: "requested";
+      origin?: ExternalPromptOrigin;
+      expiresAt?: number;
       sessionId: string;
       requestId: string;
       toolName: string;
@@ -34,6 +37,7 @@ export type ExternalDecisionChange =
     }
   | {
       type: "resolved";
+      origin?: ExternalPromptOrigin;
       sessionId: string;
       requestId: string;
       decision: "approved" | "denied" | "expired" | "cancelled";
@@ -68,6 +72,7 @@ export function externalDecisionMirror(
       const toolCallId = (args as { toolCallId?: unknown } | undefined)?.toolCallId;
       change = {
         type: "requested",
+        ...(event.origin && { origin: event.origin, expiresAt: event.expiresAt }),
         sessionId,
         requestId,
         toolName,
@@ -80,6 +85,7 @@ export function externalDecisionMirror(
     } else
       change = {
         type: "resolved",
+        ...(event.origin && { origin: event.origin }),
         sessionId,
         requestId,
         decision:

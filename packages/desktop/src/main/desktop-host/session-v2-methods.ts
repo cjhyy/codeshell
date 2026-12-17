@@ -1,3 +1,4 @@
+import { externalPromptsReady } from "../external-runtime-approval-turn.js";
 import { desktopDirectoryAuthority, type DesktopDirectory } from "./session-directory.js";
 import { DirectoryError, directoryMethods } from "@cjhyy/code-shell-host/session-v2";
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
@@ -36,6 +37,7 @@ import {
 import {
   readSessionAttachment,
   sessionHistoryReply,
+  openSessionHistory,
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
   type SessionV2Directory,
@@ -360,7 +362,12 @@ export function sessionV2Methods(
       true,
     ),
   ]);
-  for (const operation of ["turns/list", "items/list", "items/read"] as const) {
+  const deliveries = new WeakMap<object, () => void>();
+  function checkOpen(result: unknown) {
+    if (result && typeof result === "object") deliveries.get(result)?.();
+  }
+  for (const operation of ["sessions/open", "turns/list", "items/list", "items/read"] as const) {
+    if (operation === "sessions/open" && !directory?.decisions) continue;
     const method = `session-v2/${operation}` as const;
     const parseHistory = (params: unknown) => {
       const parsed = sessionV3[method].params.safeParse(params);
@@ -373,10 +380,33 @@ export function sessionV2Methods(
       historyEnvelopeBytes?: number,
     ) => {
       const input = parseHistory(params);
+      let guard: (() => void) | undefined;
       const sent = await history
         .withRegisteredHistory(input, ctx, async (context, local) => {
           await local.assertCurrent();
           if (!storage.readHistory) throw new HostRevokedError();
+          if (operation === "sessions/open") {
+            if (!directory?.decisions || ctx.version !== 3) throw new HostRevokedError();
+            const ready = () => {
+              if (!externalPromptsReady(context.sessionId))
+                throw new DirectoryError(-32012, "等待审批请求确认");
+            };
+            ready();
+            const opened = await openSessionHistory({
+              context: { ...context, historyEnvelopeBytes },
+              params: input,
+              service: directory.service,
+              authority: desktopDirectoryAuthority(directory, local.directory),
+              decisions: directory.decisions,
+              read: (command) => storage.readHistory!(command),
+            });
+            guard = () => {
+              local.checkDelivery();
+              ready();
+              opened.assertCurrent();
+            };
+            return opened.answer;
+          }
           const command = {
             read: operation,
             params: input,
@@ -386,11 +416,13 @@ export function sessionV2Methods(
           return sessionHistoryReply(command, await storage.readHistory(command));
         })
         .catch((error: unknown) => {
-          if (error instanceof HostRevokedError) throw error;
+          if (error instanceof HostRevokedError || error instanceof DirectoryError) throw error;
           throw new WorkerCommandError({ code: -32603, message: "会话历史暂时无法读取" });
         });
       // 错误应答也要通过登记和权限复核后才能交付。
+      guard?.();
       if ("error" in sent) throw new WorkerCommandError(sent.error);
+      if (guard) deliveries.set(sent.result, guard);
       return sent.result;
     };
     handlers.set(method, handle);
@@ -652,6 +684,7 @@ export function sessionV2Methods(
         return { error: { code: -32601, message: "Session read method not found" } };
       if (historyRead) {
         const result = await run(authority, params);
+        checkOpen(result);
         try {
           authority.assertCurrent();
         } catch {
@@ -740,6 +773,7 @@ export function sessionV2Methods(
   return {
     initialize,
     directoryReads,
+    checkOpen,
     directorySnapshot,
     desktopSnapshot: (ctx: HostRequestContext, projectId?: string) =>
       directorySnapshot(desktopHistoryAuthority(ctx), projectId),

@@ -1,3 +1,4 @@
+import { withExternalPrompt } from "../external-runtime-approval-turn.js";
 import { expect, test } from "bun:test";
 import { SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
 import type { ExternalApprovalEvent } from "../external-runtime-approvals.js";
@@ -218,4 +219,65 @@ test("an external ending that cannot be written stops waiting and stays owed", (
     ["approval_requested", undefined],
     ["approval_resolved", "expired"],
   ]);
+});
+
+test("keepWaiting updates only the original live question, late frames cannot restore it", () => {
+  const f = fixture();
+  const route = { generation: 1, connectionId: "source" };
+  const args = { skippable: true, toolCallId: "ask", question: "?" };
+  const updated = { toolName: "__ask_user__", args };
+  const first = { ...updated, args: { ...args, keepWaitable: true } };
+  for (const id of ["q", "expired"]) f.request(id, { ...route, expiresAt: 1020 }, first);
+  f.advance(10);
+  f.request("expired", { ...route, connectionId: "another" }, updated);
+  f.request("expired", route, { ...updated, args: { ...args, question: "replacement" } });
+  f.state.observe(frame("agent/approvalResolved", { requestId: "q" }));
+  expect(f.decisions.counts("s-1").pendingQuestions).toBe(2);
+  f.request("q", route, updated);
+  f.request("q", { ...route, expiresAt: 1020 }, first);
+  f.advance(11);
+  expect(f.decisions.counts("s-1").pendingQuestions).toBe(1);
+  expect(f.decisions.find("s-1", "q")?.expiresAt).toBeUndefined();
+  f.state.observe(frame("agent/approvalResolved", { sessionId: "s-1", requestId: "q", ...route }));
+  f.request("q", route, updated);
+  f.request("expired", route, updated);
+  expect(f.decisions.counts("s-1").pendingQuestions).toBe(0);
+  expect(f.state.native["approvals/replay"]({ scope: "session", sessionId: "s-1" })).toEqual([]);
+});
+
+test("external prompt history binds the captured turn, not a later run", async () => {
+  const f = fixture();
+  const mirror = externalDecisionMirror(async (_, change) => {
+    f.external(change as Record<string, unknown>);
+    return undefined as never;
+  });
+  let active = true;
+  await withExternalPrompt(
+    "ext-1",
+    { origin: { runId: "original", generation: 42 }, current: () => active },
+    async (origin) => {
+      const route = { sessionId: "ext-1", requestId: "external", ownerWebContentsId: 1, origin };
+      mirror({
+        ...route,
+        type: "requested",
+        expiresAt: 1200,
+        request: { toolName: "tool", description: "demo", riskLevel: "low" },
+      });
+      await Promise.resolve();
+      expect(f.written[0]?.[1]).toMatchObject({ runId: "original" });
+      expect(f.decisions.find(route.sessionId, route.requestId)).toMatchObject({
+        runId: "original",
+        expiresAt: 1200,
+      });
+      active = false;
+      expect(f.decisions.counts("ext-1").pendingApprovals).toBe(0);
+      mirror({ ...route, type: "resolved", cause: "cancelled" });
+      await Promise.resolve();
+      expect(f.written[1]?.[1]).toMatchObject({
+        type: "approval_resolved",
+        runId: "original",
+        decision: "cancelled",
+      });
+    },
+  );
 });
