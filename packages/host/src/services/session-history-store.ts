@@ -126,6 +126,12 @@ export function openSessionHistoryDatabase(
     db.transaction(() => {
       if (!db.get("SELECT name FROM sqlite_master WHERE name = 'projection_state'"))
         db.exec(SCHEMA);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS items_activity ON items(sessionId,updatedOrdinal,ordinal,ordinalInFrame,turnId,itemId)
+          WHERE completedAt IS NOT NULL OR startedAt IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS items_first_user ON items(sessionId,ordinal,ordinalInFrame,itemId,turnId)
+          WHERE type='userMessage' AND parentItemId IS NULL;
+      `);
     });
     return db;
   } catch (error) {

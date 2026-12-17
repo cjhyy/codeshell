@@ -17,6 +17,7 @@ import { desktopCodexThreadWriter } from "../composition/codex-thread-writer.js"
 import { workbenchRoomActions, type WorkbenchRoomCall } from "./workbench.js";
 
 export interface RoomHostSources {
+  beforeTurn?(sessionId: string): Promise<void>;
   creation?: Pick<import("../../main/desktop-host/session-creation.js").SessionCreation, "room" | "failed">;
   titles?: Pick<import("../../main/desktop-host/session-title.js").SessionTitles, "roomAccepted">;
   createAgent?: Parameters<typeof createOwnedRooms>[0]["createAgent"];
@@ -41,6 +42,12 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     directory: join(data, "mobile-remote"),
     sessions: sessionsRoot(),
     createAgent: sources.createAgent,
+    beforeTurn: sources.beforeTurn && (async (room) => {
+      await running.getStore()?.creation;
+      currentSignal().throwIfAborted();
+      await sources.beforeTurn!("room-" + room.id);
+      currentSignal().throwIfAborted();
+    }),
     onRoomCreated(room) {
       const scope = running.getStore();
       if (!sources.creation || !scope) return;
@@ -134,6 +141,15 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
   }
   return {
     history,
+    directoryState(id: string) {
+      const room = owned.manager.getRoom(id);
+      if (!room) return;
+      return {
+        link: owned.manager.isThreadOccupied(id) ? "occupied" as const :
+          room.linkedSessionMode === "observe-only" ? "observing" as const : "controlled" as const,
+        running: !!owned.manager.roomBusyReason(id),
+      };
+    },
     async workbench(
       action: WorkbenchRoomCall,
       document: import("./workbench.js").RoomDocument & { identity: DesktopHostIdentity },

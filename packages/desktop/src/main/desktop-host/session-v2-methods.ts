@@ -1,3 +1,5 @@
+import { desktopDirectoryAuthority, type DesktopDirectory } from "./session-directory.js";
+import { DirectoryError, directoryMethods } from "@cjhyy/code-shell-host/session-v2";
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -59,6 +61,10 @@ interface ReadWorkspace {
 
 export interface SessionReadAuthority {
   activity?(value: MobileActivity): void;
+  version?: 2 | 3;
+  push?: boolean;
+  permit?: Int32Array;
+  writable?(id: string): boolean;
   key: string | number;
   principal: string;
   assertCurrent(): void;
@@ -158,6 +164,7 @@ export function sessionV2Methods(
     params: Record<string, unknown>,
     ctx: HostRequestContext,
   ) => Promise<unknown>,
+  directory?: DesktopDirectory,
 ) {
   const handlers = new Map<
     string,
@@ -166,6 +173,8 @@ export function sessionV2Methods(
   const desktop = (ctx: HostRequestContext, input = false): SessionReadAuthority => ({
     key: ctx.identity.webContentsId,
     principal: "desktop",
+    version: ctx.sessionProtocol,
+    push: true,
     assertCurrent: () => ctx.assertCurrent(),
     projects: (id) => projects(ctx, id),
     visible: (id) => canReadOutput(ctx, id),
@@ -300,7 +309,8 @@ export function sessionV2Methods(
     const hostId = await storage.hostId();
     ctx.assertCurrent();
     const enabled = canReadHistory(ctx.capture) ? historyMethods : [];
-    return sessionHostInitialize(version, hostId, hello, enabled);
+    return sessionHostInitialize(version, hostId, hello, enabled,
+      directory && ctx.capture ? { push: ctx.push === true } : undefined);
   }
   handlers.set("initialize", initializeRead);
   const initialize: DesktopHostMethod = {
@@ -392,6 +402,38 @@ export function sessionV2Methods(
         run: (ctx, params) =>
           handle(desktopHistoryAuthority(ctx), params, ctx.historyEnvelopeBytes),
       });
+  }
+
+  const directoryReads = new Map<string, DesktopHostMethod>();
+  if (directory && workspace) {
+    for (const method of [directoryMethods.list, directoryMethods.settings, directoryMethods.meta] as const) {
+      const write = method !== directoryMethods.list;
+      directoryReads.set(method, {
+        ...(write && {
+          admission: true,
+          sessionId(params) {
+            const parsed = sessionV3[method].params.safeParse(params);
+            if (!parsed.success || !("sessionId" in parsed.data)) throw new InvalidParams();
+            return parsed.data.sessionId;
+          },
+        }),
+        async run(ctx, params) {
+          const lease = write ? directory.reserve(ctx) : undefined;
+          try {
+            const authority = desktopDirectoryAuthority(directory, {
+              ...desktopHistoryAuthority(ctx), permit: lease?.permit,
+            });
+            return await directory.service.read(method, params, authority);
+          } finally {
+            lease?.release();
+          }
+        },
+      });
+    }
+  }
+  async function directorySnapshot(ctx: SessionReadAuthority, projectId?: string) {
+    if (!directory) throw new HostRevokedError();
+    return directory.service.snapshot(desktopDirectoryAuthority(directory, ctx), projectId);
   }
 
   async function resolveSession(
@@ -599,6 +641,11 @@ export function sessionV2Methods(
         authority.assertCurrent();
         return { result };
       }
+      if (authority.version === 3 && directory &&
+          (method === directoryMethods.list || method === directoryMethods.settings || method === directoryMethods.meta)) {
+        const result = await directory.service.read(method, params, desktopDirectoryAuthority(directory, authority));
+        return { result };
+      }
       const run = handlers.get(method);
       const historyRead = isSessionHistoryReadMethod(method);
       if (!run || (historyRead && !canReadHistory(authority.capture)))
@@ -633,6 +680,7 @@ export function sessionV2Methods(
   }
 
   function mobileError(error: unknown) {
+    if (error instanceof DirectoryError) return { code: error.code, message: error.message };
     if (error instanceof WorkerCommandError)
       return { code: error.rpcError.code, message: error.rpcError.message };
     if (error instanceof HostRevokedError)
@@ -691,6 +739,10 @@ export function sessionV2Methods(
   }
   return {
     initialize,
+    directoryReads,
+    directorySnapshot,
+    desktopSnapshot: (ctx: HostRequestContext, projectId?: string) =>
+      directorySnapshot(desktopHistoryAuthority(ctx), projectId),
     reads,
     mobileRead,
     mobileReserve,

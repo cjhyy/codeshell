@@ -91,13 +91,22 @@ test("even an untyped Host cannot enable the whole v3 table or reuse v2 sessions
   // @ts-expect-error Exercise the runtime boundary with an invalid Host configuration.
   expect(sessionHostInitialize(3, hostId, {}, methods)).toEqual(offer(projects, ...history));
   const session = new SessionNegotiation();
+  const directory = [
+    "session-v2/sessions/list",
+    "session-v2/sessions/updateMeta",
+    "session-v2/sessions/updateSettings",
+  ];
+  const push = [
+    "session-v2/sessions/subscribeDirectory",
+    "session-v2/sessions/unsubscribeDirectory",
+  ];
   expect(session.begin(hello)(offer(...sessionV3ReadMethods))).toBe(true);
   for (const method of methods) {
     const supported = history.some((name) => name === method);
-    expect(session.methodAvailable(method)).toBe(supported);
+    expect(session.methodAvailable(method)).toBe(supported || directory.includes(method));
     // @ts-expect-error The synchronous dispatch gate must enforce the same restriction at runtime.
     expect(sessionHostMethodAvailable(method, 3, methods)).toBe(supported);
-    if (supported) continue;
+    if (supported || directory.includes(method) || push.includes(method)) continue;
     expect(session.acceptsResult(method, {})).toBe(false);
     expect(() => validateSessionV3HostResult(method, {})).toThrow("Unavailable session method");
   }
@@ -207,5 +216,19 @@ test("turn pages, item pages, open and detail results use their own strict schem
       if (method !== other)
         expect(() => validateSessionV3HostResult(method, results[other])).toThrow();
     }
+  }
+});
+
+test("v3 目录协商在不能推送的连接上只开放列表与写入", () => {
+  const subscription = "session-v2/sessions/subscribeDirectory";
+  const list = "session-v2/sessions/list";
+  for (const push of [false, true]) {
+    const directory = { push };
+    const response = sessionHostInitialize(3, hostId, {}, [], directory);
+    expect(response.capabilities.methods).toContain(list);
+    expect(sessionHostMethodAvailable(list, 3, [], directory)).toBe(true);
+    expect(sessionHostMethodAvailable(subscription, 3, [], directory)).toBe(push);
+    expect(response.capabilities.methods.some((m) => m === subscription)).toBe(push);
+    expect(response.capabilities.methods.some((m) => m === "session-v2/sessions/open")).toBe(false);
   }
 });

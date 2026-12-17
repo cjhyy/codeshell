@@ -52,10 +52,21 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     };
     result: void;
   };
+  "session/archiveState": {
+    input: string;
+    result: ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>;
+  };
   "mobile/sessionV2Host": { input: undefined; result: string };
+  "mobile/directorySnapshot": {
+    input: { deviceId: string; viewerId: string; projectId?: string };
+    result: import("@cjhyy/code-shell-host/session-v2").DirectorySnapshot;
+  };
   "mobile/sessionV2Read": {
     input: {
       deviceId: string;
+      viewerId?: string;
+      sessionVersion?: 2 | 3;
+      push?: boolean;
       method: import("@cjhyy/code-shell-core/session-v2").MobileHostReadMethod;
       params: unknown;
       draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;

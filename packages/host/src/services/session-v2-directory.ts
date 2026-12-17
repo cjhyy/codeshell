@@ -1,3 +1,5 @@
+import { DirectoryArchives } from "./session-directory-archive.js";
+import { SessionDirectoryQuery } from "./session-directory-query.js";
 import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
 import type { MobileActivity } from "@cjhyy/code-shell-core/session-v2";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
@@ -122,6 +124,8 @@ export type SessionInputReservation = {
 export class SessionV2Directory {
   private readonly db: StorageDatabase;
   readonly hostId: string;
+  readonly directory: SessionDirectoryQuery;
+  private readonly archives: DirectoryArchives;
   private readonly cursorKey = randomBytes(32);
 
   constructor(
@@ -142,10 +146,23 @@ export class SessionV2Directory {
       throw error;
     }
     this.db = db;
+    this.archives = new DirectoryArchives(db, root, (sessionId, coverage) => {
+      const row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [sessionId]);
+      return row?.incarnation === coverage ? this.current(row) : undefined;
+    });
+    this.archives.resume();
+    this.directory = new SessionDirectoryQuery(db, root, this.hostId, (row) => this.current(row), this.archives, now);
   }
 
+  private closed = false;
   close() {
-    this.db.close();
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.archives.close();
+    } finally {
+      this.db.close();
+    }
   }
 
   register(input: SessionV2Registration): boolean {
@@ -242,7 +259,7 @@ export class SessionV2Directory {
     ]);
     if (source) recordSessionSource(this.db, sessionId, incarnation, source);
     if (settings) recordInitialSettings(this.db, sessionId, settings, this.now());
-    advanceProjectVersion(this.db, projectId);
+    advanceProjectVersion(this.db, projectId, sessionId);
   }
 
   /**
@@ -256,6 +273,7 @@ export class SessionV2Directory {
     cwd?: string,
   ) {
     return this.db.transaction(() => {
+      if (this.archives.pending(sessionId)) return null;
       const row = this.admitted(hostId, sessionId, rootIds, cwd);
       if (!row) return null;
       return {
@@ -282,7 +300,7 @@ export class SessionV2Directory {
       if (!projectId) return false;
       const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
       const state = row && this.current(row);
-      if (!row || !state || state.outputRecoveryIncomplete || state.archivedAt !== undefined)
+      if (!row || !state || state.outputRecoveryIncomplete || this.archives.blocked(sessionId))
         return false;
       if (
         event.runtime === "native"
@@ -297,7 +315,7 @@ export class SessionV2Directory {
         "UPDATE session_sources SET runtime=?, runtimeName=NULL WHERE sessionId=? AND incarnation=?",
         [runtime, sessionId, row.incarnation],
       );
-      advanceProjectVersion(this.db, projectId);
+      advanceProjectVersion(this.db, projectId, sessionId);
       return true;
     });
   }
@@ -325,7 +343,7 @@ export class SessionV2Directory {
       const eligible = (state: Readonly<SessionState>) =>
         !state.title &&
         !state.outputRecoveryIncomplete &&
-        state.archivedAt === undefined &&
+        !this.archives.blocked(sessionId) &&
         state.startedAt === row.createdAt &&
         this.project(state) === projectId &&
         creationMount(state.cwd) === mount &&
@@ -358,7 +376,7 @@ export class SessionV2Directory {
       manager.saveGeneratedTitle(sessionId, title, (latest) => {
         if (!eligible(latest)) throw Error("Session changed while generating title");
       });
-      advanceProjectVersion(this.db, projectId);
+      advanceProjectVersion(this.db, projectId, sessionId);
       return true;
     });
   }
@@ -372,7 +390,63 @@ export class SessionV2Directory {
   }
 
   updateMeta(key: DirectoryWriteKey, patch: SessionMetaPatch, access: SessionDirectoryWriteAccess) {
-    return this.write(key, access, (target) => writeSessionMeta(this.db, target, patch, this.now()));
+    return this.commitMeta(key, patch, access);
+  }
+
+  private commitMeta(key: DirectoryWriteKey, patch: SessionMetaPatch, access: SessionDirectoryWriteAccess, fence?: string) {
+    if (!fence && !this.archives.recover(key.sessionId)) return null;
+    const result = this.write(key, access, (target) => {
+      const answer = writeSessionMeta(this.db, target, patch, this.now());
+      if (patch.archived !== undefined && answer.kind === "committed" && !answer.replayed) {
+        const token = fence ?? this.archives.begin(key.sessionId, target.incarnation);
+        if (!token) throw Error("Archive already pending");
+        this.archives.commit(key.sessionId, token);
+      }
+      return answer;
+    });
+    if (patch.archived !== undefined && !this.archives.recover(key.sessionId)) return null;
+    return result;
+  }
+
+  /** Only unregistered callers may consult a legacy archive flag. */
+  archiveState(sessionId: string) {
+    if (!this.archives.recover(sessionId)) throw Error("Archive in progress");
+    return this.db.transaction(() => {
+      const projectId = this.registeredProject(sessionId);
+      if (!projectId) return { registered: false as const };
+      const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
+      if (!row || !this.current(row) || this.archives.pending(sessionId))
+        throw Error("Session unavailable");
+      return { registered: true as const, archivedAt: storedSessionMeta(this.db, sessionId).archivedAt };
+    });
+  }
+
+  beginArchiveRelease(sessionId: string) {
+    if (!this.archives.recover(sessionId)) throw Error("Archive in progress");
+    return this.db.transaction(() => {
+      const projectId = this.registeredProject(sessionId);
+      if (!projectId) return {};
+      const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
+      if (!row || !this.current(row)) throw Error("Session unavailable");
+      const token = this.archives.begin(sessionId, row.incarnation);
+      if (!token) throw Error("Archive in progress");
+      return { token };
+    });
+  }
+
+  /** Old Host commands have no operation id. They submit a desired state;
+   * repeating it does not change the timestamp or advance either version. */
+  archiveRegistered(sessionId: string, archived: boolean, fence?: string) {
+    const projectId = this.registeredProject(sessionId);
+    if (!projectId) return false;
+    const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
+    const state = row && this.current(row);
+    if (!state || (archived && state.workspace?.kind === "worktree"))
+      throw Error("Session workspace was not released");
+    const result = this.commitMeta({ hostId: this.hostId, sessionId, operationId: randomUUID() },
+      { archived }, { principal: "host:archive", rootIds: [this.rootId(state)], cwd: state.cwd }, fence);
+    if (result?.kind !== "committed") throw Error("Session archive unavailable");
+    return true;
   }
 
   private write<T>(
@@ -452,7 +526,7 @@ export class SessionV2Directory {
       const state = registration && this.current(registration, rootIds);
       let incarnation: string;
       if (registration) {
-        if (!state || state.archivedAt !== undefined || state.outputRecoveryIncomplete) return null;
+        if (!state || this.archives.pending(key.sessionId) || (!hub && this.archives.blocked(key.sessionId)) || state.outputRecoveryIncomplete) return null;
         if (storedSessionSource(this.db, key.sessionId, registration.incarnation).origin === "cli-room")
           return null; // Only room.* owns this CLI and its input receipts.
         incarnation = registration.incarnation;
@@ -619,7 +693,7 @@ export class SessionV2Directory {
     const registration = this.lookup(scope);
     if (registration) {
       const state = this.current(registration, [root.rootId]);
-      return state && state.archivedAt === undefined && !state.outputRecoveryIncomplete &&
+      return state && !this.archives.blocked(sessionId) && !state.outputRecoveryIncomplete &&
         sameDirectory(state.cwd, root.cwd) ? "registered" : "denied";
     }
     if (this.registeredProject(sessionId)) return "denied";
@@ -685,7 +759,7 @@ export class SessionV2Directory {
     const registered = this.lookup(key);
     const readProof = () => {
       const current = this.readSession(key.sessionId);
-      if (!current || current.state.archivedAt !== undefined || current.state.outputRecoveryIncomplete ||
+      if (!current || (this.registeredProject(key.sessionId) ? this.archives.blocked(key.sessionId) : current.state.archivedAt !== undefined) || current.state.outputRecoveryIncomplete ||
           this.project(current.state) !== key.projectId || !sameDirectory(current.state.cwd, cwd))
         return;
       if (draft) {

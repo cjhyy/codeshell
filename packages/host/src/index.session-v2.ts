@@ -1,3 +1,22 @@
+import {
+  SessionDirectoryService,
+  DirectoryError,
+  directoryMethods,
+  directoryModels,
+  type DirectoryAuthority,
+  type DirectoryRead,
+} from "./services/session-directory-service.js";
+import {
+  SessionDirectorySubscriptions,
+  type DirectoryNotice,
+} from "./services/session-directory-subscriptions.js";
+import {
+  type DirectoryAnswer,
+  type DirectoryCandidate,
+  type DirectoryCommand,
+  type DirectorySnapshot,
+  type DirectoryView,
+} from "./services/session-directory-query.js";
 import { sessionHistoryReply } from "./services/session-history-reply.js";
 import {
   createSessionHistoryWorker,
@@ -52,6 +71,19 @@ export {
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  SessionDirectoryService,
+  DirectoryError,
+  directoryMethods,
+  directoryModels,
+  type DirectoryAuthority,
+  type DirectoryRead,
+  SessionDirectorySubscriptions,
+  type DirectoryNotice,
+  type DirectoryAnswer,
+  type DirectoryCandidate,
+  type DirectoryCommand,
+  type DirectorySnapshot,
+  type DirectoryView,
   admitRunSettings,
   announcedDecision,
   createSessionHistoryWorker,

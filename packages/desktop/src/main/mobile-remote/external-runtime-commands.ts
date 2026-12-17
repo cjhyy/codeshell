@@ -61,6 +61,7 @@ type SelectedConsent = {
 };
 
 type Selection = {
+  lifetime: AbortController;
   token: string;
   sessionId: string;
   deviceId: string;
@@ -147,6 +148,7 @@ export class MobileExternalRuntimeCommands {
     authority.assertCurrent();
     this.revoke(viewer, true);
     this.selections.set(viewer, {
+      lifetime: new AbortController(),
       token: randomUUID(),
       sessionId,
       deviceId: device,
@@ -345,6 +347,7 @@ export class MobileExternalRuntimeCommands {
   revoke(viewer: string, releaseRoute = false): void {
     const selected = this.selections.get(viewer);
     if (selected?.consent) this.publishGoalConsent(viewer, selected, undefined);
+    selected?.lifetime.abort();
     this.selections.delete(viewer);
     if (releaseRoute) this.externalRoutes.delete(viewer);
   }
@@ -378,6 +381,7 @@ export class MobileExternalRuntimeCommands {
     };
     assertCurrent();
     return {
+      signal: selection.lifetime.signal,
       key: selection.token,
       fresh: selection.fresh === true,
       minted: selection.minted === true,
@@ -493,6 +497,7 @@ export class MobileExternalRuntimeCommands {
       this.externalRoutes.set(viewer, event.sessionId);
     }
     const selection: Selection = {
+      lifetime: new AbortController(),
       token: randomUUID(),
       sessionId: event.sessionId,
       deviceId: device,

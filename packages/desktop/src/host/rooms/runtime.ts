@@ -53,6 +53,7 @@ export function createOwnedRooms(
     sessions: string;
     emit(event: RoomRuntimeEvent): void;
     createAgent?: AgentFactory;
+    beforeTurn?: ConstructorParameters<typeof RoomManager>[0]["beforeTurn"];
     onRoomCreated?: ConstructorParameters<typeof RoomManager>[0]["onRoomCreated"];
     onTurnAccepted?: ConstructorParameters<typeof RoomManager>[0]["onTurnAccepted"];
     codexRoomLaunch?: CodexRoomLaunch;
@@ -166,6 +167,7 @@ export function createOwnedRooms(
   };
   const manager: RoomManager = new RoomManager({
     rootDir: join(options.directory, "rooms"),
+    beforeTurn: options.beforeTurn,
     onRoomCreated: options.onRoomCreated,
     onTurnAccepted: options.onTurnAccepted,
     modelTracing: {

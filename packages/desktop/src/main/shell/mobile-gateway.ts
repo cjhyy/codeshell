@@ -23,6 +23,7 @@ import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
+  sessionV3,
   mobilePrepareInputAttachments,
   mobileSessionResolveParams,
   mobileSessionReadRoute,
@@ -169,6 +170,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const mobileRemote = new RemoteHostManager({
     pushGateway: mobilePush,
     sessionRead: {
+      directorySnapshot: (input, lifetime) =>
+        desktopHost.callBusiness("mobile/directorySnapshot", input, lifetime),
       workAttachmentUploads: true,
       workFilePreview: true,
       hostId: () => desktopHost.callBusiness("mobile/sessionV2Host", undefined),
@@ -200,9 +203,24 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
           return route;
         }
         if (method !== "session-v2/sessions/submitInput") {
+          if (method === "session-v2/sessions/updateSettings" || method === "session-v2/sessions/updateMeta") {
+            const parsed = sessionV3[method].params.safeParse(params);
+            if (!parsed.success) return { error: { code: -32602, message: "Invalid directory request" } };
+            try {
+              const selection = mobileOrchestrator.captureDirectoryWrite(input.viewerId, deviceId, parsed.data.sessionId);
+              const reply = await desktopHost.callBusiness("mobile/sessionV2Read", {
+                deviceId, method, params: parsed.data, sessionVersion: input.sessionVersion, viewerId: input.viewerId,
+              }, AbortSignal.any([lifetime, selection.signal]));
+              selection.assertCurrent();
+              return reply;
+            } catch {
+              return { error: { code: -32010, message: "Session write authority unavailable" } };
+            }
+          }
           const reply = await desktopHost.callBusiness(
             "mobile/sessionV2Read",
-            { deviceId, method, params },
+            { deviceId, method, params, sessionVersion: input.sessionVersion,
+              viewerId: input.viewerId, push: input.push },
             lifetime,
           );
           if ("result" in reply && reply.activity) {

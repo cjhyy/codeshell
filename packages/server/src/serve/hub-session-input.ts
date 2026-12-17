@@ -27,6 +27,7 @@ import {
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
+import { hubDirectory } from "./hub-session-directory.js";
 import { hubRunSettings, hubSettingDefaults } from "./hub-run-settings.js";
 
 const submitMethod = "session-v2/sessions/submitInput";
@@ -47,6 +48,7 @@ export interface HubSessionConnection {
   /** Legacy tabs can send v2 requests without a hello. A failed first hello grants nothing. */
   version?: SupportedSessionVersion | null;
   negotiation?: SessionNegotiation;
+  directory?: ReturnType<ReturnType<typeof hubDirectory>>;
 }
 
 function nativeInput(input: SessionInput["input"]) {
@@ -93,7 +95,7 @@ export function createHubSessionInput(
   projectId: string,
   sessions: SessionManager,
   driver: typeof sqliteDriver = sqliteDriver,
-  getSessionIndex?: () => Pick<SessionIndex, "readHistory">,
+  getSessionIndex?: () => Pick<SessionIndex, "readHistory" | "projectDirectory"> & Partial<Pick<SessionIndex,"changed">>,
   settingDefaults = () => hubSettingDefaults(workspaceCwd),
 ) {
   const directoryPath = join(dataDir, "session-v2");
@@ -171,6 +173,18 @@ export function createHubSessionInput(
   return {
     current,
     history,
+    connectDirectory: getSessionIndex && hubDirectory({
+      directory, projectId, rootId, workspaceCwd, current, index: getSessionIndex, defaults: settingDefaults,
+    }),
+    archiveState: (sessionId: string) => directory.archiveState(sessionId),
+    archive(sessionId: string, archived: boolean) {
+      if (!current()) throw Error("Workspace changed");
+      const project = directory.registeredProject(sessionId);
+      if (!project) return false;
+      if (project !== projectId || !directory.historyIdentity({hostId, projectId, sessionId}, rootIds, workspaceCwd))
+        throw Error("Session access denied");
+      return directory.archiveRegistered(sessionId, archived);
+    },
     hostRun(sessionId: string, hostMode: import("@cjhyy/code-shell-core").PermissionMode) {
       const denied = () => {
         throw Error("Hub automation Session is unavailable");
@@ -178,10 +192,11 @@ export function createHubSessionInput(
       const prepare = () => {
         if (!current() || !sessions.exists(sessionId)) return denied();
         const state = sessions.readSessionState(sessionId);
+        const archive = directory.archiveState(sessionId);
         if (
           !state ||
           state.outputRecoveryIncomplete ||
-          (!directory.ownsSession(sessionId) && state.archivedAt !== undefined) ||
+          (archive.registered ? archive.archivedAt : state.archivedAt) !== undefined ||
           realpathSync(state.cwd) !== realpathSync(workspaceCwd) ||
           (directory.ownsSession(sessionId) && recover(sessionId) !== "registered")
         )
@@ -208,8 +223,7 @@ export function createHubSessionInput(
       if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
     },
     close: () => directory.close(),
-    /** Settings and metadata storage under this Hub's workspace authority, the
-     * same implementation Desktop's storage worker runs. No socket dispatches it yet. */
+    /** Trusted Host commands. Sockets enter through connectDirectory. */
     settings: {
       record: (sessionId: string) =>
         current() ? directory.sessionRecord({ hostId, sessionId }, rootIds, workspaceCwd) : null,
@@ -249,11 +263,13 @@ export function createHubSessionInput(
           hostId,
           { inputReceipts, ordinaryInput: inputReceipts && ordinaryInput },
           history?.methods,
+          connection.directory && { push: true },
         );
         if (history) {
           const negotiation = (connection.negotiation ??= new SessionNegotiation());
           negotiation.begin(parsed.data)(result, hostId);
         }
+        if (version !== 3) connection.directory?.close();
         connection.version = version;
         return { result };
       }

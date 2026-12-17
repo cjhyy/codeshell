@@ -15,13 +15,14 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function setup() {
+function setup(beforeTurn?: () => Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "async-room-turn-"));
   const launched = new Map<string, RoomTurnContext[]>();
   const deliveries: Array<(value: "accepted" | "rejected" | "unknown") => void> = [];
   const open = () =>
     new RoomManager({
       rootDir: root,
+      beforeTurn,
       createAgent(room) {
         return {
           start() {},
@@ -367,4 +368,14 @@ test("a confirmation after acceptance binds only the same live room generation",
   h.rooms.setRoomSessionId(replaced, "thread-other");
   expect(() => old.confirmThread("thread-late")).toThrow(RoomStateChangedError);
   expect(h.rooms.getRoom(replaced)?.claudeSessionId).toBe("thread-other");
+});
+
+test("archived room refuses new turns at the owner before invoking an adapter", async () => {
+  const h = setup(async () => {
+    throw Error("archived");
+  });
+  await h.rooms.prepareInputReceipts(h.room.id);
+  await expect(h.rooms.sendTurn(h.room.id, "first", [], h.receipt)).rejects.toThrow("archived");
+  expect(h.rooms.send(h.room.id, "first")).toBe(false);
+  expect(h.deliveries).toHaveLength(0);
 });

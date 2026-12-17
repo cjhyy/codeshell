@@ -892,6 +892,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         isAuthorized: configurationOptions.isAuthorized,
         isRunning: (id) => isRunning(id) || isCompacting(id),
         inputProtocol: sessionInputProtocol,
+        archive: hubInputs?.archive,
         remove: sessionDeletion.remove,
         sessionIndex: getSessionIndex,
         onChanged: (sessionId) => {
@@ -1100,6 +1101,14 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         );
       }
       log("tab.connected", { tabs: tabs.size });
+      const connected = () => !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session?.id;
+      if (hubAuth && session) sessionProtocol.directory = hubInputs?.connectDirectory?.(sessionProtocol, {
+        login: historyLogin(hubAuth, req, session, connected),
+        send: line => connected() && sendToTab(ws, line, "directory"),
+        backlogged: () => ws.bufferedAmount > 1024 * 1024,
+        live: id => ({ running: isRunning(id) || isCompacting(id),
+          ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }) }),
+      });
       let pendingReads = 0;
       const handleMessage = async (data: unknown): Promise<void> => {
         if (ws.readyState !== ws.OPEN) return;
@@ -1138,9 +1147,12 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           sendToTab(ws, hostQueryError(null, -32600, "request id required"), "session-input");
           return;
         }
+        if (sessionProtocol.directory?.handles(method)) {
+          pendingReads++;
+          void sessionProtocol.directory.handle(method, id, parsed.params).finally(() => { pendingReads--; });
+          return;
+        }
         if (isHubHistoryMethod(method) && hubInputs.history && hubAuth && session) {
-          const connected = () =>
-            !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session.id;
           const login = historyLogin(hubAuth, req, session, connected);
           // 存储读取不能挡住后续的重新协商。在途请求仍计入同一连接的上限。
           pendingReads++;
@@ -1332,6 +1344,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           workspaceCwd,
           isRunning,
           compact,
+          hubInputs?.archiveState,
         );
         if (policyReply) {
           routeReply(ws, policyReply, "request-policy");
@@ -1741,6 +1754,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           });
       });
       ws.on("close", () => {
+        sessionProtocol.directory?.close();
         tabs.delete(ws);
         tabAuth.delete(ws);
         leases.releaseHolder(holderId);

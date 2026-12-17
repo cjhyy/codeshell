@@ -353,7 +353,9 @@ test("the file holds exactly the planned tables and indexes", () => {
       )
       .map(({ sql }) => sql.replace(/\s+/g, " ").replace(/^CREATE INDEX /, ""));
     expect(indexes).toEqual([
+      "items_activity ON items(sessionId,updatedOrdinal,ordinal,ordinalInFrame,turnId,itemId) WHERE completedAt IS NOT NULL OR startedAt IS NOT NULL",
       "items_changes ON items(sessionId, updatedOrdinal, turnId, itemId)",
+      "items_first_user ON items(sessionId,ordinal,ordinalInFrame,itemId,turnId) WHERE type='userMessage' AND parentItemId IS NULL",
       "items_page ON items(sessionId, turnId, parentItemId, ordinal, ordinalInFrame, itemId)",
       "items_session_page ON items(sessionId, parentItemId, ordinal, ordinalInFrame, itemId)",
       "items_summary_pending ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId) WHERE (type IN ('question', 'approval') AND status = 'waiting') OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error')",

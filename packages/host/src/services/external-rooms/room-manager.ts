@@ -427,6 +427,7 @@ export interface RoomManagerOptions {
   rootDir: string; // <userData>/mobile-remote/rooms
   createAgent: RoomAgentFactory;
   onRoomCreated?(room: Readonly<RoomMeta>): void;
+  beforeTurn?(room: Readonly<RoomMeta>): Promise<void>;
   onTurnAccepted?(
     room: Readonly<RoomMeta>,
     displayText: string,
@@ -501,6 +502,8 @@ export class RoomManager extends RoomHistoryReader {
   private agentModes = new WeakMap<RoomAgent, RoomPermissionMode>();
   /** Accepted inputs minus turn_end per room, for agents without isBusy(). A
    * Claude resident process queues several inputs; each ends with a result. */
+  private readonly occupied = new Set<string>();
+  isThreadOccupied(id: string) { return this.occupied.has(id); }
   private turnCounts = new Map<string, number>();
   /** In-flight mode handoff per room. close() deletes it, so a handoff that is
    * waiting for the old process can never reopen a room the user closed. */
@@ -1755,6 +1758,9 @@ export class RoomManager extends RoomHistoryReader {
       return;
     }
     const agent = this.agents.get(id);
+    if (event.type === "error" && "reason" in event && event.reason === "thread_occupied")
+      this.occupied.add(id);
+    else if (event.type === "text" || event.type === "exit") this.occupied.delete(id);
     if (agent && (event.type === "turn_end" || event.type === "exit")) this.codexInput.delete(agent);
     // Turn accounting must see every event, including the turn_end that the
     // transcript-follow filter below hides from the stdout mirror.
@@ -2014,6 +2020,13 @@ export class RoomManager extends RoomHistoryReader {
     if (!meta) return false;
     if (receipt && this.hasAcceptedInput(id, receipt)) return true;
     if (active) return false;
+    if (this.opts.beforeTurn) {
+      await this.opts.beforeTurn(meta);
+      authority.assertCurrent?.();
+      if (JSON.stringify(this.getRoom(id)) !== JSON.stringify(meta)) return false;
+      if (receipt && this.hasAcceptedInput(id, receipt)) return true;
+      if (this.pendingTurns.has(id)) return false;
+    }
     const displayText = text.trim();
     if (!displayText && attachments.length === 0) return false;
     authority.assertCurrent?.();
@@ -2169,6 +2182,7 @@ export class RoomManager extends RoomHistoryReader {
     const meta = this.getRoom(id);
     if (!meta) return false;
     if (receipt && this.hasAcceptedInput(id, receipt)) return true;
+    if (this.opts.beforeTurn) return false; // An asynchronous guard requires sendTurn.
     const displayText = text.trim();
     if (!displayText && attachments.length === 0) return false;
     this.assertInputOwnership(id);

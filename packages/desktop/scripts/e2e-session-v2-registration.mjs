@@ -4,7 +4,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { _electron } from "playwright";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
@@ -91,10 +93,91 @@ async function state(sessionId) {
   return JSON.parse(await readFile(join(sessions, sessionId, "state.json"), "utf8"));
 }
 
-function registeredRows() {
+// These triggers live only in the isolated fixture. Observe the old summary
+// BEFORE INSERT because the worker replaces the row. First publication and
+// changes to the watermark alone do not change the effective activity time.
+function observeDirectory() {
+  // Use the directory writer's busy limit only for installing the observer.
+  const db = new DatabaseSync(dbPath, { timeout: 100 });
+  try {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE observed_changes(kind TEXT, id TEXT, version INTEGER);
+      CREATE TRIGGER observe_registration AFTER INSERT ON registered_sessions BEGIN
+        INSERT INTO observed_changes VALUES ('register', NEW.sessionId, NULL);
+      END;
+      CREATE TRIGGER observe_activity BEFORE INSERT ON directory_activity BEGIN
+        INSERT INTO observed_changes
+          SELECT 'activity', NEW.sessionId, NULL
+          FROM directory_activity a JOIN registered_sessions r USING(sessionId)
+          WHERE a.sessionId = NEW.sessionId
+            -- A rejected journal head invalidates the cache, not the activity.
+            AND instr(NEW.head, 'damaged:') <> 1
+            AND coalesce(a.activity, r.createdAt) <> coalesce(NEW.activity, r.createdAt);
+      END;
+      CREATE TRIGGER observe_initial_version AFTER INSERT ON project_versions BEGIN
+        INSERT INTO observed_changes VALUES ('version', NEW.projectId, NEW.version);
+      END;
+      CREATE TRIGGER observe_version AFTER UPDATE ON project_versions BEGIN
+        INSERT INTO observed_changes VALUES ('version', NEW.projectId, NEW.version);
+      END;
+      COMMIT;
+    `);
+  } finally {
+    db.close();
+  }
+}
+
+function persistedDirectory() {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    return db.prepare("SELECT * FROM registered_sessions ORDER BY sessionId").all();
+    db.exec("BEGIN");
+    const events = db.prepare("SELECT * FROM observed_changes ORDER BY rowid");
+    events.setReturnArrays(true);
+    const rows = db.prepare(`
+      SELECT r.*, c.proofId FROM registered_sessions r
+      LEFT JOIN session_creation_receipts c USING(sessionId, incarnation)
+      ORDER BY r.sessionId
+    `);
+    const version = db
+      .prepare("SELECT version FROM project_versions WHERE projectId = ?")
+      .get(projectId);
+    return {
+      directoryVersion: version?.version ?? 0,
+      rows: rows.all().map((row) => ({ ...row })),
+      events: events.all(),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+// A completed Run can reach the renderer before its terminal frame is indexed.
+// Require the expected completed turns and the same verified history boundary in
+// the directory. An unregistered legacy Run must only reach the history index.
+async function waitForProjection(sessionId, turnCount) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.prepare("ATTACH DATABASE ? AS history").run(
+      join(codeShellHome, "session-v2", "history-1.sqlite"),
+    );
+    const query = db.prepare(`
+      SELECT 1 FROM history.projection_state p
+      LEFT JOIN directory_activity a USING(sessionId)
+      WHERE p.sessionId = ? AND (
+        SELECT count(*) FROM history.turns WHERE sessionId = p.sessionId AND status = 'completed'
+      ) = ? AND CASE WHEN p.sessionId = ? THEN a.sessionId IS NULL
+        ELSE a.incarnation = p.incarnation AND a.watermark = p.nextSequence - 1
+          AND a.head = p.hash AND a.activity IS NOT NULL END
+    `);
+    const deadline = performance.now() + 10_000;
+    while (!query.get(sessionId, turnCount, legacyId)) {
+      assert.ok(
+        performance.now() < deadline,
+        `Projection did not reach turn ${turnCount} for ${sessionId}`,
+      );
+      await delay(25);
+    }
   } finally {
     db.close();
   }
@@ -117,7 +200,48 @@ async function directorySnapshot(page, hostId) {
     (query) => window.codeshell.sessionV2.listSessions(query),
     { hostId, projectId },
   );
-  return { directoryVersion, ids: sessions.map((row) => row.sessionId) };
+  const snapshot = persistedDirectory();
+  assert.equal(directoryVersion, snapshot.directoryVersion);
+  assert.deepEqual(
+    sessions.map((row) => row.sessionId),
+    snapshot.rows.map((row) => row.sessionId),
+  );
+  return snapshot;
+}
+
+// Match each independently observed cause with exactly one consecutive
+// version write. Only this Run may change activity, after any first registration.
+function assertRun(before, after, sessionId, created) {
+  const events = [...before.events];
+  const rows = [...before.rows];
+  let directoryVersion = before.directoryVersion;
+  function change(kind) {
+    events.push([kind, sessionId, null], ["version", projectId, ++directoryVersion]);
+  }
+  if (created) {
+    assert.equal(created.sessionId, sessionId);
+    const { coverage, id } = created.sessionV2Creation;
+    assert.ok(coverage && id);
+    rows.push({
+      sessionId,
+      projectId,
+      createdAt: created.startedAt,
+      incarnation: coverage,
+      proofId: id,
+    });
+    change("register");
+  }
+  const changes = after.events.slice(before.events.length);
+  const activities = changes.filter(([kind]) => kind === "activity").length;
+  if (!created) assert.ok(activities, "A new completed Run must change the prior activity");
+  for (let i = 0; i < activities; i++) change("activity");
+  assert.deepEqual(after, { directoryVersion, rows, events });
+  console.log("Verified directory commits", {
+    sessionId,
+    registrations: created ? 1 : 0,
+    activities,
+    directoryVersion,
+  });
 }
 
 function output(page, hostId, sessionId, after) {
@@ -212,6 +336,9 @@ try {
   const first = await launch(home);
   const { hostId } = first;
   await trust(first.page, "trusted");
+  observeDirectory();
+  const empty = { directoryVersion: 0, rows: [], events: [] };
+  assert.deepEqual(persistedDirectory(), empty);
   const [, firstRun] = await Promise.all([
     first.fixture.assertWorker(app),
     run(first.page, controlId, "control-first"),
@@ -222,8 +349,9 @@ try {
   assert.equal(controlOutput.journal.complete, true);
   const controlCursor = controlOutput.journal.through;
   assert.ok(controlCursor);
-  const before = await directorySnapshot(first.page, hostId);
-  assert.deepEqual(before.ids, [controlId]);
+  await waitForProjection(controlId, 1);
+  const initial = await directorySnapshot(first.page, hostId);
+  assertRun(empty, initial, controlId, await state(controlId));
 
   const operation = {
     hostId,
@@ -290,10 +418,14 @@ try {
     [raceReceipt.turnId],
   );
 
+  await waitForProjection(controlId, 2);
+  const before = await directorySnapshot(first.page, hostId);
+  assertRun(initial, before, controlId);
   const lock = new DatabaseSync(dbPath);
   let created;
   try {
     lock.exec("BEGIN IMMEDIATE");
+    assert.deepEqual(persistedDirectory(), before);
     assert.equal(await run(first.page, deferredId, "deferred-first"), "completed");
     assert.equal(
       lock
@@ -306,13 +438,16 @@ try {
     assert.deepEqual(created.project, { projectId, mainRootId });
     assert.ok(Number.isSafeInteger(created.startedAt));
     assert.equal(created.sessionV2CreatedAt, created.startedAt);
+    assert.deepEqual(persistedDirectory(), before);
   } finally {
     if (lock.isTransaction) lock.exec("ROLLBACK");
     lock.close();
   }
   console.log("Write lock blocked registration while the first Run persisted its creation receipt");
 
+  assert.deepEqual(await directorySnapshot(first.page, hostId), before);
   await app.close();
+  assert.deepEqual(persistedDirectory(), before);
   app = undefined;
   const restartReceipts = join(home, "restart-receipts");
   await mkdir(restartReceipts);
@@ -320,6 +455,7 @@ try {
   const { page } = reopened;
   assert.equal(reopened.hostId, hostId);
   assert.notEqual(first.pid, reopened.pid);
+  assert.deepEqual(await directorySnapshot(page, hostId), before);
   assert.deepEqual(await getReceipt(page, operation), raceReceipt);
   const retried = await page.evaluate(
     (input) => window.codeshell.sessionV2.submitInput(input),
@@ -331,6 +467,10 @@ try {
   const resumed = await output(page, hostId, controlId, controlCursor);
   assert.equal(resumed.journal.status, "ok");
   assert.equal(resumed.journal.from, controlCursor);
+  assert.deepEqual(persistedDirectory(), before);
+  console.log(
+    "Write lock, restart, receipt replay and cursor read preserved registrations and version",
+  );
 
   const [, secondRun] = await Promise.all([
     reopened.fixture.assertWorker(app),
@@ -343,16 +483,9 @@ try {
   assert.equal(resumedState.sessionV2CreatedAt, created.sessionV2CreatedAt);
   assert.deepEqual(resumedState.project, created.project);
 
+  await waitForProjection(deferredId, 2);
   const repaired = await directorySnapshot(page, hostId);
-  assert.deepEqual(repaired.ids, [controlId, deferredId]);
-  assert.equal(repaired.directoryVersion, before.directoryVersion + 1);
-  const rows = registeredRows();
-  assert.deepEqual(
-    rows.map((row) => row.sessionId),
-    [controlId, deferredId],
-  );
-  assert.equal(rows[1].projectId, projectId);
-  assert.equal(rows[1].createdAt, created.startedAt);
+  assertRun(before, repaired, deferredId, created);
   const recovered = await output(page, hostId, deferredId);
   assert.equal(recovered.journal.status, "ok");
   assert.equal(recovered.journal.complete, true);
@@ -369,18 +502,26 @@ try {
     "Restart preserved the Host and control cursor; the resumed Run registered one row and exposed output and detail",
   );
 
+  assert.deepEqual(persistedDirectory(), repaired);
   assert.equal(await run(page, deferredId, "deferred-repeat", false), "completed");
   assert.equal((await state(deferredId)).turnSeq, 3);
+  await waitForProjection(deferredId, 3);
+  const repeated = await directorySnapshot(page, hostId);
+  assertRun(repaired, repeated, deferredId);
+
   assert.equal(await run(page, legacyId, "legacy-reopen"), "completed");
   assert.equal((await state(legacyId)).sessionV2CreatedAt, undefined);
-  assert.deepEqual(await directorySnapshot(page, hostId), repaired);
-  assert.deepEqual(registeredRows(), rows);
+  await waitForProjection(legacyId, 1);
+  assert.deepEqual(await directorySnapshot(page, hostId), repeated);
   await assertDenied(page, "readOutput", { hostId, projectId, sessionId: legacyId });
-  console.log("Repeat and legacy Runs left the directory rows and version unchanged");
+  console.log(
+    "Repeat changed only activity. Legacy Run preserved all registrations and the version",
+  );
 
   const otherScope = { ...operation, sessionId: deferredId };
   assert.equal((await getReceipt(page, otherScope)).status, "missing");
   await assertDenied(page, "getInputReceipt", { ...operation, sessionId: legacyId });
+  assert.deepEqual(persistedDirectory(), repeated);
 
   const externalKey = {
     ...operation,

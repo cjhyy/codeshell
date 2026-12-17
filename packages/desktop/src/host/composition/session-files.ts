@@ -15,13 +15,39 @@ export function sessionFileOperations(
   /** Output runs on its own lane; let in-flight appends land before files move. */
   drainOutput: () => Promise<void> = async () => {},
   catalogChanged?: (snapshot: SessionCatalogSnapshot) => void,
+  release?: (sessionId: string) => Promise<void>,
 ) {
   const route = (command: Command) => async (input: Change, grant: BusinessGrant) => {
     const db = await storage;
-    await drainOutput();
-    grant.assertCurrent();
-    if (!(await db.request<boolean>(command, { input, permit: grant.permit })))
-      throw Error("Session storage is unavailable");
+    let fence: string | undefined;
+    try {
+      grant.assertCurrent();
+      if (command === "sessions/archive" && release && input.archivedAt !== undefined) {
+        assertDesktopSessionId(input.sessionId);
+        if (!Number.isSafeInteger(input.archivedAt)) throw Error("Invalid archive timestamp");
+        const result = await db.request<{ token?: string }>(
+          "session-v2/beginArchiveRelease",
+          input.sessionId,
+        );
+        if (!result) throw Error("Session storage is unavailable");
+        fence = result.token;
+        grant.assertCurrent();
+        if (fence) await release(input.sessionId);
+      }
+      await drainOutput();
+      grant.assertCurrent();
+      if (
+        !(await db.request<boolean>(command, {
+          input,
+          permit: grant.permit,
+          ...(fence && { fence }),
+        }))
+      )
+        throw Error("Session storage is unavailable");
+      fence = undefined;
+    } finally {
+      if (fence) await db.request("session-v2/directory", { kind: "cancel", token: fence });
+    }
     await changed(input.sessionId);
     if (command === "sessions/archive" && catalogChanged)
       await reconcileCatalogArchives(storage, [input.sessionId], catalogChanged);
@@ -36,14 +62,19 @@ export function sessionFileOperations(
 export async function changeSessionFiles(
   root: string,
   command: Command,
-  operation: { input: Change; permit: Int32Array },
+  operation: { input: Change; permit: Int32Array; fence?: string },
+  directory?: Pick<
+    import("@cjhyy/code-shell-host/session-v2").SessionV2Directory,
+    "archiveRegistered"
+  >,
 ) {
   const { sessionId, archivedAt } = operation.input;
   assertDesktopSessionId(sessionId);
   if (archivedAt !== undefined && !Number.isSafeInteger(archivedAt))
     throw Error("Invalid archive timestamp");
   claimBusinessCommit(operation.permit);
-  if (command === "sessions/archive") await archiveDiskSession(sessionId, archivedAt, root);
+  if (command === "sessions/archive")
+    await archiveDiskSession(sessionId, archivedAt, root, directory, operation.fence);
   else await deleteSessionDir(sessionId, root);
   return true;
 }

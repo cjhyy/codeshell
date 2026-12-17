@@ -37,7 +37,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function listen(service: NonNullable<RemoteHostManagerOptions["sessionRead"]>["read"]) {
+async function listen(
+  service: NonNullable<RemoteHostManagerOptions["sessionRead"]>["read"],
+  directorySnapshot?: NonNullable<RemoteHostManagerOptions["sessionRead"]>["directorySnapshot"],
+) {
   const dir = mkdtempSync(join(tmpdir(), "session-negotiation-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const devices = new TrustedDeviceStore(join(dir, "devices.json"));
@@ -47,7 +50,7 @@ async function listen(service: NonNullable<RemoteHostManagerOptions["sessionRead
     onClientEvent() {
       throw new Error("Unexpected fallback");
     },
-    sessionRead: { hostId: async () => hostId, read: service },
+    sessionRead: { hostId: async () => hostId, read: service, directorySnapshot },
   });
   const { port } = await host.start({ host: "127.0.0.1", port: 0 });
   cleanups.push(() => host.stop());
@@ -127,7 +130,15 @@ test("all four history methods validate successful replies, while v2 and other v
   result = sessionHostInitialize(2, hostId, {});
   expect((await peer.init(2)).result).toEqual(result);
   for (const method of history) expect((await peer.call(method)).error?.code).toBe(-32601);
-  result = offer(...sessionV3ReadMethods);
+  const nonDirectory = sessionV3ReadMethods.filter(
+    (name) =>
+      ![
+        "session-v2/sessions/list",
+        "session-v2/sessions/updateMeta",
+        "session-v2/sessions/updateSettings",
+      ].includes(name),
+  );
+  result = offer(...nonDirectory);
   expect((await peer.init()).result).toEqual(result);
   for (const method of sessionV3ReadMethods) {
     if (!history.some((name) => name === method))
@@ -290,3 +301,206 @@ test.each(["same", "different"] as const)(
     expect(peer.frames.filter((frame) => frame.requestId === old)).toEqual([]);
   },
 );
+
+test("同设备两条连接独立选择同名目录，只有已订阅的 viewer 接收通知，降级终止推送", async () => {
+  const list = "session-v2/sessions/list",
+    subscribe = "session-v2/sessions/subscribeDirectory";
+  const project = { hostId, projectId: "p" };
+  const row = {
+    ...address,
+    projectId: "p",
+    title: "before",
+    titleSource: "custom" as const,
+    kind: "work" as const,
+    createdAt: 1,
+    lastActivityAt: 1,
+    runState: "idle" as const,
+    source: { origin: "mobile" as const, runtime: "native" as const },
+    pendingQuestions: 0,
+    pendingApprovals: 0,
+    settings: {},
+    effective: {},
+  };
+  let version = 1;
+  const { connect } = await listen(
+    async ({ method, sessionVersion, params, push }) => {
+      if (method === "initialize")
+        return {
+          result: sessionHostInitialize(
+            (params as { sessionVersions: [2 | 3] }).sessionVersions[0],
+            hostId,
+            {},
+            [],
+            { push: !!push },
+          ),
+        };
+      if (method === list)
+        return {
+          result: {
+            ...project,
+            directoryVersion: version,
+            sessions:
+              sessionVersion === 3
+                ? [row]
+                : [{ ...address, source: "native", createdAt: 1, title: "v2", projectId: "p" }],
+          },
+        };
+      return { error: { code: -32601, message: "unknown" } };
+    },
+    async ({ viewerId }) => ({
+      hostId,
+      scope: viewerId,
+      epoch: "host-epoch",
+      versions: { p: version },
+      sequence: version,
+      sessions: [{ ...row }],
+    }),
+  );
+  const a = await connect(),
+    b = await connect();
+  await Promise.all([a.init(2), b.init(3)]);
+  const [two, three] = await Promise.all([a.call(list, project), b.call(list, project)]);
+  expect(two.result).toMatchObject({ sessions: [{ title: "v2" }] });
+  expect(three.result).toMatchObject({ sessions: [row] });
+  expect((await a.call(subscribe, project)).error?.code).toBe(-32601);
+  const sub = (await b.call(subscribe, project)).result as { subscriptionId: string };
+  const notice = b.next();
+  row.title = "after";
+  version++;
+  expect(await notice).toMatchObject({
+    type: "session.v2.notification",
+    method: "session-v2/session/upserted",
+    params: { subscriptionId: sub.subscriptionId, n: 1, directoryVersion: version, session: row },
+  });
+  await b.init(2);
+  row.title = "later";
+  version++;
+  await Bun.sleep(550);
+  expect(a.frames.filter((f) => f.type === "session.v2.notification")).toHaveLength(0);
+  expect(b.frames.filter((f) => f.type === "session.v2.notification")).toHaveLength(1);
+});
+
+test("手机写入的 operationId 原样透传，同连接降级撤销在途写权", async () => {
+  const meta = "session-v2/sessions/updateMeta";
+  const entered = Promise.withResolvers<AbortSignal>(),
+    resume = Promise.withResolvers<void>();
+  const payload = { ...address, operationId: "same-id", pinned: true };
+  const { connect } = await listen(async ({ method, params }, signal) => {
+    if (method === "initialize")
+      return {
+        result: sessionHostInitialize(
+          (params as { sessionVersions: [2 | 3] }).sessionVersions[0],
+          hostId,
+          {},
+          [],
+          { push: false },
+        ),
+      };
+    expect(params).toEqual(payload);
+    entered.resolve(signal);
+    await resume.promise;
+    return { error: { code: -32010, message: "revoked" } };
+  });
+  const viewer = await connect();
+  await viewer.init();
+  viewer.send(meta, payload);
+  const signal = await entered.promise;
+  expect(signal.aborted).toBe(false);
+  await viewer.init(2);
+  expect(signal.aborted).toBe(true);
+  const completed = viewer.next();
+  resume.resolve();
+  expect((await completed).error?.code).toBe(-32601);
+  expect((await viewer.call(meta, payload)).error?.code).toBe(-32601);
+});
+
+test("同设备迟到页只向发起读取的原订阅补移除，另一个 viewer 的重订不继承 id", async () => {
+  const list = "session-v2/sessions/list",
+    subscribe = "session-v2/sessions/subscribeDirectory",
+    meta = "session-v2/sessions/updateMeta";
+  const project = { hostId, projectId: "p" };
+  const row = {
+    ...project,
+    sessionId: "public",
+    title: "one",
+    titleSource: "custom" as const,
+    kind: "work" as const,
+    createdAt: 1,
+    lastActivityAt: 1,
+    runState: "idle" as const,
+    source: { origin: "mobile" as const, runtime: "native" as const },
+    pendingQuestions: 0,
+    pendingApprovals: 0,
+    settings: {},
+    effective: {},
+  };
+  let version = 1;
+  const rows = () => (version === 1 ? [{ ...row, sessionId: "secret" }, { ...row }] : [{ ...row }]);
+  const waiting = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let reads = 0;
+  const { connect } = await listen(
+    async ({ method }) => {
+      if (method === "initialize")
+        return { result: sessionHostInitialize(3, hostId, {}, [], { push: true }) };
+      if (method === list) {
+        const result = { ...project, directoryVersion: version, sessions: rows() };
+        if (++reads === 2) waiting.resolve();
+        await release.promise;
+        return { result };
+      }
+      if (method !== meta) return { error: { code: -32601, message: "unknown" } };
+      row.title = String(++version);
+      return { result: { directoryVersion: version, session: { ...row } } };
+    },
+    async ({ viewerId }) => ({
+      hostId,
+      scope: viewerId,
+      epoch: "e",
+      versions: { p: version },
+      sequence: version,
+      sessions: rows(),
+    }),
+  );
+  const a = await connect(),
+    b = await connect(),
+    writer = await connect();
+  await Promise.all([a.init(), b.init(), writer.init()]);
+  const watch = async (peer: typeof a) =>
+    ((await peer.call(subscribe, project)).result as { subscriptionId: string }).subscriptionId;
+  const original = await watch(a);
+  await watch(b);
+  const first = a.next(),
+    second = b.next();
+  const lateA = a.send(list, project),
+    lateB = b.send(list, project);
+  await waiting.promise;
+  const change = () =>
+    writer.call(meta, {
+      hostId,
+      sessionId: "public",
+      operationId: String(version),
+      customTitle: String(version + 1),
+    });
+  expect((await change()).error).toBeUndefined();
+  for (const frame of await Promise.all([first, second]))
+    expect(frame).toMatchObject({
+      method: "session-v2/session/upserted",
+      params: { n: 1, directoryVersion: 2, session: { title: "2" } },
+    });
+  const replacement = await watch(b);
+  const replies = Promise.all([a.next(), b.next()]);
+  release.resolve();
+  expect((await replies).map((r) => r.requestId)).toEqual([lateA, lateB]);
+  expect(await a.next()).toMatchObject({
+    method: "session-v2/session/removed",
+    params: { sessionId: "secret", subscriptionId: original, n: 2, directoryVersion: 2 },
+  });
+  const next = b.next();
+  await change();
+  expect(await next).toMatchObject({
+    method: "session-v2/session/upserted",
+    params: { subscriptionId: replacement, n: 1, directoryVersion: 3 },
+  });
+  expect(b.frames.filter((frame) => frame.type === "session.v2.notification")).toHaveLength(2);
+});

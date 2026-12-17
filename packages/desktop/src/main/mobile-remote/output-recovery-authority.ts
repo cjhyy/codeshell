@@ -1,3 +1,4 @@
+import { sessionArchiveTime } from "../session-archive-authority.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
@@ -58,7 +59,7 @@ export async function mobileSessionReadAuthority(sessionId: string) {
 
 async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUnarchived = false) {
   const refused = (state: { kind?: string; archivedAt?: number } | undefined) =>
-    (state?.kind === "pet" && !readsMimi) || (requireUnarchived && state?.archivedAt !== undefined);
+    state?.kind === "pet" && !readsMimi;
   assertDesktopSessionId(sessionId);
   const directory = lstatSync(join(sessionsRoot(), sessionId));
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("invalid Session");
@@ -76,6 +77,8 @@ async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUn
   if (authority.rootStatus !== "ok") throw new Error("Session project unavailable");
   // Bind the state resolved after asynchronous project probes, while rejecting
   // Session replacement across the await.
+  if (requireUnarchived && (await sessionArchiveTime(sessionId, state.archivedAt)) !== undefined)
+    throw new Error("Session recovery unavailable");
   const boundState = manager.readSessionState(sessionId);
   const boundDirectory = lstatSync(join(sessionsRoot(), sessionId));
   const workspace = manager.getSessionWorkspace(sessionId);

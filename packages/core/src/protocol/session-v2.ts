@@ -104,6 +104,7 @@ export const mobileReadWorkspaceFile = "session-v2/sessions/readWorkspaceFile";
 export type MobileHostReadMethod =
   | SessionV2Method
   | SessionHistoryReadMethod
+  | SessionDirectoryMethod
   | typeof mobileReadWorkspaceFile;
 export type MobileSessionReadMethod =
   | MobileHostReadMethod
@@ -519,20 +520,35 @@ export function isSessionMethod(method: unknown): method is SessionV2Method | Se
 
 // The v2 sessions/list handler cannot serve the directory contract with the same name in v3.
 const projectsMethod = "session-v2/projects/list";
-const hostV3Reads = [projectsMethod, ...sessionHistoryReadMethods] as const;
+// Independently enabled by a trusted directory adapter, never by a history method list.
+const directoryMethods = [
+  "session-v2/sessions/list",
+  "session-v2/sessions/updateSettings",
+  "session-v2/sessions/updateMeta",
+  "session-v2/sessions/subscribeDirectory",
+  "session-v2/sessions/unsubscribeDirectory",
+] as const;
+export type SessionDirectoryMethod = (typeof directoryMethods)[number];
+const hostV3Reads = [projectsMethod, ...sessionHistoryReadMethods, ...directoryMethods] as const;
 const hostV3Methods = [...hostV3Reads, ...sessionInputMethods];
-type SessionHostMethod = Exclude<SessionV2Method, "initialize"> | SessionHistoryReadMethod;
+type SessionHostMethod =
+  | Exclude<SessionV2Method, "initialize">
+  | SessionHistoryReadMethod
+  | SessionDirectoryMethod;
 
 /** Synchronous Hosts use the same enabled history subset here and in initialize. */
 export function sessionHostMethodAvailable(
   method: string,
   version: SupportedSessionVersion | undefined,
   history: readonly SessionHistoryReadMethod[] = [],
+  directory?: { push: boolean },
 ): method is SessionHostMethod {
   if (version === sessionVersion) return sessionMethodAvailable(method, version);
   return (
     version === sessionVersion3 &&
     (method === projectsMethod ||
+      (!!directory &&
+        directoryMethods.some((name, i) => name === method && (directory.push || i < 3))) ||
       sessionInputMethods.some((name) => name === method) ||
       (isSessionHistoryReadMethod(method) && Array.isArray(history) && history.includes(method)))
   );
@@ -553,6 +569,7 @@ export function sessionHostInitialize(
     ordinaryInput,
   }: Pick<SessionV2Params<"initialize">, "inputReceipts" | "ordinaryInput">,
   history: readonly SessionHistoryReadMethod[] = [],
+  directory?: { push: boolean },
 ) {
   const input = {
     ...(inputReceipts && { inputReceipts }),
@@ -562,8 +579,10 @@ export function sessionHostInitialize(
     version === sessionVersion
       ? { methods: sessionReadMethods, maxPageFrames: 64, ...input }
       : {
-          methods: hostV3Reads.filter((m) => sessionHostMethodAvailable(m, version, history)),
-          push: false,
+          methods: hostV3Reads.filter((m) =>
+            sessionHostMethodAvailable(m, version, history, directory),
+          ),
+          push: directory?.push === true,
           maxTurnsPage: sessionItemLimits.turnsPageMax,
           maxItemsPage: sessionItemLimits.itemsPageMax,
           ...input,
@@ -617,6 +636,8 @@ export class SessionNegotiation {
       const reads = new Map<string, symbol>();
       if (reply.sessionVersion === sessionVersion3) {
         for (const method of hostV3Reads) {
+          if (!reply.capabilities.push && directoryMethods.slice(3).some((name) => name === method))
+            continue;
           if (reply.capabilities.methods.includes(method))
             reads.set(method, this.reads.get(method) ?? Symbol(method));
         }

@@ -238,14 +238,16 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `sessions/list` | `projectId`、游标 | 每行：来源、运行时、标题、创建时间、`lastActivityAt`、运行状态、`settings`、`effective`、`workspace`、置顶、归档 |
+| `sessions/list` | `hostId`、`projectId`，可选 `cursor`、`limit`（1–64）、`includeArchived` | `hostId`、`projectId`、`directoryVersion`、`sessions`，有下一页才给 `nextCursor`。每行含来源、运行时、标题和标题来源、创建和活动时间、运行状态、设置、生效值、工作区、置顶、归档及待处理数量 |
 | `sessions/open` | `sessionId`、`initialTurnsPage?: { limit, itemsView }` | 会话记录 + 第一页轮 + `backwardsCursor` + **水位 `watermark`** + 当前仍可操作的提问和审批 `pending` |
 | `turns/list` | `cursor?`、`limit`、`sortDirection`（默认 `desc`）、`itemsView`：`notLoaded` / `summary` / `full`（默认 `summary`） | `data: Turn[]`、`nextCursor`、`backwardsCursor` |
 | `items/list` | `turnId?`、`parentItemId?`、`cursor?`、`limit`、`deferOutput?` | `data: Item[]`、`nextCursor`、`backwardsCursor` |
 | `items/read` | `turnId`、`itemIds`（1–100）、`range?` | 完整条目，或某一段输出 |
 | `sessions/changes` | `since`（水位或上一页的游标）、`limit` | `turns[]`、`items[]`、`removed[]`、`next`（下一页游标；没有更多时给当前水位）、`more: boolean`；变化量超过恢复预算时改回 `reset: true` |
-| `sessions/updateSettings` | 权限、模型、`operationId` | 写入后的 `settings`、`effective`、目录版本 |
-| `sessions/updateMeta` | 自定义标题、置顶、归档 | 同上 |
+| `sessions/updateSettings` | `hostId`、`sessionId`、`operationId`，另传 `permission`、`model`、`effort` 中的至少一项 | `settings`、`effective`、`directoryVersion` |
+| `sessions/updateMeta` | `hostId`、`sessionId`、`operationId`，另传 `customTitle`、`pinned`、`archived` 中的至少一项 | 完整的 `session` 和 `directoryVersion` |
+| `sessions/subscribeDirectory` | `hostId`，可选 `projectId` | `subscriptionId`、`epoch`、`directoryVersion` |
+| `sessions/unsubscribeDirectory` | `hostId`、`subscriptionId` | 空对象 |
 
 - `sessions/open` 取代 `resolve`，一个来回就能显示。
   - 第 2 步接入首屏查询和存储线程。会话记录由 Host 的目录提供，`pending` 来自仍有等待方的请求。第 3 步补齐目录时接入这两项，按 §13.1 公布 `sessions/open`。此前可独立公布已接通的 `turns/list`、`items/list` 和 `items/read`，不得用旧目录行、臆测的来源或固定空队列拼出首屏。
@@ -312,7 +314,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 无项目会话只允许使用 Host 控制的 no-repo 根。未挂载的 CLI 房间把会话历史的存储归属放在该根，真实执行目录由房间单独保存。自动化任务保留真实执行 cwd，缺少有效项目绑定时拒绝目录访问并记录原因。
 
-目录里新增两张表（都在 `directory.sqlite`）：
+`directory.sqlite` 中的设置和元数据分别存入以下两张表。来源、回执、摘要、排序及归档过程另表保存（§14）。
 
 - `session_settings(sessionId, permission, model, effort, updatedAt, written)` 保存三个设置，字段为 NULL 时跟随默认。Host 用内部位标记 `written` 区分首轮初值和之后逐字段提交的设置，包含显式清空和同值提交。该标记不随目录行下发。
 - `session_meta(sessionId, customTitle, pinnedAt, archivedAt, updatedAt)`：取代桌面的 `desktop/session-catalog.json` 和渲染层 localStorage 里的会话索引。「侧栏归档」和「磁盘归档」两个标志合成这一个。
@@ -577,7 +579,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - `subscribe` 带 `open` 给的水位；Host 先补发水位之后的变化，再接实时（§5.3）。
 - 文字增量在 Host 侧合并后再发：本机连接 50 毫秒一发（等于现在渲染层的合并窗口，合并器从渲染层挪到 Host）；经中继的连接 250 毫秒一发，单条不超过 16 KiB。
 - 命令输出的增量同样合并；一条命令的实时输出累计超过 256 KiB 后停止推增量，只推「还在输出，已 N 字节」，完成时发 `item/completed`。
-- 积压保护沿用现在的规则：某条连接未确认的通知超过 4096 条就停发，排空后发 `host/streamResync`，客户端用 `sessions/changes` 补齐。
+- 连接的未确认通知达到 4096 条后，暂停发送后续通知。排空后发 `host/streamResync`。轮和条目用 `sessions/changes` 补齐。目录重新订阅并按项目读列表对齐，同一条连接必须能继续收到新通知。
+- 目录先订阅，收到确认后缓存通知并读列表。项目订阅与列表共用项目版本，跨项目订阅用全局提交序号，逐个项目对齐列表。每个订阅的 `n` 从 1 开始。目录行更新发完整行，失去可见性时只对收到过该行的连接发移除通知。只有支持推送的连接才公布目录订阅方法。
 - **手机没有推送时**（`capabilities.push` 为 false，即中继还没改成消息级）：客户端包自动改成轮询 `sessions/changes`，前台打开的会话 1.5 秒一次，后台停。上层界面代码不区分两种模式。
 - 中继的「服务端主动消息」做进 12-10 那份「中继改消息级」的方案里；它完成后只需要把能力位打开。
 
@@ -606,7 +609,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 - 登记点：原生 `agent/run`（现有）、手机和 Hub 的草稿（现有）、`externalRuntime.start` 成功时（新增）、自动化任务创建会话时（新增，位置见 §10）、房间创建时（新增）。登记仍然只由 Host 根据可信事件发起。
 - 列表只返回 `kind: "work"` 的顶层会话。本机目录里已经登记着的 `pet-work-*` 会话保持现状：登记但不出现在工作台列表里。
-- `sessions/list` 默认按 `lastActivityAt` 倒序，置顶的在前；`includeArchived` 默认 false。`lastActivityAt` 取索引里最后一条条目的时间，不用文件修改时间。
+- `sessions/list` 默认排除归档会话，置顶组在前。组内按 `lastActivityAt` 降序，同一时间按会话 id 升序。游标绑定宿主、项目、版本、访问范围和归档筛选。
+- 按 `updatedOrdinal` 和稳定次序从最近变更的有效条目往前找时间，优先取 `completedAt`，其次取 `startedAt`。确认尚无输出或没有任何有效时间时才用创建时间。文件修改时间不参与排序。
+- 有效会话的摘要缺失或落后时，一次请求最多补投 8 条，仍未就绪则返回 `-32012`。按 §4.2 确认日志损坏的会话不进入当前可读列表，保留其登记和索引，单独拒绝其历史查询。其他会话仍可列出并接收更新。原件恢复后重新校验。
 - 标题：`customTitle`（用户改的）→ `state.title`（生成的）→ 第一条用户消息的前 80 个字 → 会话 id。外部运行时和房间的会话在第一轮正常结束后，用和原生会话同一个 `buildSessionTitle` 生成一次；生成失败就留给回落规则。
 - 桌面的 `session-catalog.json` 和 localStorage 里的会话索引、权限和模型覆盖，升级后不再读写。要带过来就跑迁移脚本（§6.1）。
 
@@ -920,3 +925,27 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §13.7 在 `a41736738` 上复验重启登记。Host 在目录写事务之外，按会话保存带 HMAC 校验的原始创建凭据和首轮准入初值。续跑重新获准后，先核对 Host、创建时间、代次、项目、主根、挂载和当前授权，重试原幂等登记，再重新解析本轮设置。登记完成、Host 或会话代次失效时按会话清理凭据。启动时不扫描。若独立存储写失败，仍尝试原登记。两处都写失败时，重启后缺少原始凭据，不自动补登记。
 
 §9 第 3 步验收。在隔离 HOME 和临时私有钥匙串下，写锁期间首轮正常完成，重启后续跑只增加一条登记和一次版本，旧游标和回执仍可用，重复续跑和旧会话不增加登记。macOS 的操作记录测试只为卷身份校验放行固定的只读 `diskutil info -plist` 调用，原始场景和拒绝其他调用的测试均通过。
+
+**12-17 第 3 步子 PR D（目录读写、归档和订阅）的取舍与验收。**
+
+§5.2、§13.7 按 v3 协议核对列表、两种写方法和目录订阅。修改元数据返回整行，修改设置返回选择值和生效值。目录写入回执保留完整七天。每次新增回执时按时间索引最多清理 64 条过期记录，高频写入不会挤掉重试期内的回执。
+
+§6、§13.7 已登记 work 的归档以 `session_meta.archivedAt` 为准。新旧归档入口共用同一流程。先持久化发送保护，释放工作区并复核授权，再提交元数据、版本和回执。Core 的执行保护由 Host 同步，同步未完成时继续阻止发送。
+
+§4.2、§13.7 在 `b86c85063` 的合成项目中移开一个已发布的日志文件。连续三次列目录均返回 `-32012`，另一条健康会话改名成功却收不到更新。恢复文件后两行都能读到。验收须分开覆盖日志损坏、摘要待补投和原件恢复，不能把损坏当作未发布或反复补投而阻塞整个项目。
+
+§5.3、§13.5 在列表读取和回包之间隐藏一行并置顶另一行。先推新版本再登记旧页时，已返回的旧行漏掉移除通知。验收同时检查旧页不覆盖新行、已交付行能移除、未交付的隐藏 id 不外发。另用桌面端口对照，积压后开启消息确认的连接重订可收到新行，未开启的连接只反复收到重同步通知。两种连接都要验证同端口恢复。
+
+§4.2、§6、§13.7 在 `ea1019fa9` 上复验。已发布的日志缺失时，健康会话仍可改名、列出和推送，损坏行不反复补投，原件恢复且通过校验后重新列出。暂时无法核实日志时保留上次交付状态，返回 `-32012`。来源不可证明且运行时有非内建名称时，保留 `origin: unknown`、`runtime: other` 和实际名称。
+
+§5.3、§13.5 列表请求发出时记录该连接上的订阅，传输接受回包后才记录交付过的行。迟到页不能回退版本，也不能把旧订阅收过的行交给新订阅。桌面端口不论是否开启确认，积压达到 4096 条后都能重同步，在原端口重订并收到下一条更新。
+
+§13.5 写入和运行事件触发目录刷新，默认在 400 毫秒内合并，同一连接的重叠订阅共用一次授权快照。每 4 秒重新核对一次，覆盖跨进程变化和丢失的末条通知。不同连接分别授权，最后一个订阅退出时停止监听和定时器。
+
+§6、§13.1 合并 C 的逐字段设置来源后，D 仍按旧结构取模型并把整个内部记录写入响应。目录查询出现四处类型错误，23 项测试均未通过。目录行、设置回执和订阅应只使用公开的设置值。Host 派发时仍要区分创建初值、显式同值提交和清空。
+
+§6、§13.1 复验 C、D 合并结果。候选模型、写前复核、目录行和回执只读取公开设置。Host 保留逐字段的来源，首次显式提交同值会改变后续执行的依据，可见值和版本不变，也不推送。清空后跟随默认值，换模型不继承旧的推理强度。后续写入不改变旧操作重放的结果。
+
+§5.3、§13.7 原生登记的 Electron 验收原来把跨轮的目录版本当作登记次数。在隔离环境逐次核对目录事务，控制会话收到新输入时，活动更新把项目版本从 1 推到 3。写锁期间、关闭、重启和重放原输入都保持 3。补登记只插入一行并把版本推进到 4，随后活动更新到 5。已登记会话再运行时只有活动更新，未登记旧会话续跑不影响目录。验收须分开核对登记事务、有效活动变化和无变化的重放，不固定每轮中间投影的次数。
+
+§9 第 3 步 D 登记验收。隔离测试库分别记录登记插入、有效活动时间变化和项目版本写入。以已完成的轮和相符的投影身份、序号、哈希为核对边界，逐项检查每个原因只推进一个版本。复验写锁、重启、回执重放和旧会话续跑均无额外登记或版本变化。只在测试副本中额外推进一次版本，断言能抓住多出的写入。
