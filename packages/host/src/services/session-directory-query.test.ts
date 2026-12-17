@@ -206,7 +206,7 @@ function fixture() {
     },
     rebuild() {
       worker.close();
-      rmSync(join(path, "history-1.sqlite"));
+      rmSync(join(path, "history-2.sqlite"));
       db.run("DELETE FROM directory_activity", []);
       worker = createSessionHistoryWorker(path, sessions);
     },
@@ -639,7 +639,7 @@ for (const fault of ["missing", "replaced", "truncated"] as const) {
     known.sub.listed(await f.list());
     const file = join(f.sessions, "s", "output-journal.jsonl");
     const saved = readDirectoryActivity(f.db, "s");
-    const history = sqliteDriver()!(join(f.path, "history-1.sqlite"), true);
+    const history = sqliteDriver()!(join(f.path, "history-2.sqlite"), true);
     cleanups.push(() => history.close());
     const indexed = () => history.all("SELECT * FROM items WHERE sessionId='s'");
     const before = indexed();

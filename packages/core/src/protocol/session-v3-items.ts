@@ -470,6 +470,7 @@ export const sessionTurn = z
     status: z.enum(sessionTurnStatuses),
     /** The `TerminalReason` the run ended with. */
     reason: z.string().max(128).optional(),
+    modelStop: z.enum(["refused", "filtered"]).optional(),
     completionKind: z.enum(["background_wait", "goal_control_stop", "limit_stop"]).optional(),
     error: largeText.optional(),
     startedAt: time.optional(),
@@ -486,6 +487,7 @@ export const sessionTurn = z
     items: z.array(sessionItem).max(limits.itemsPageMax).optional(),
     itemsView: itemsView.optional(),
   })
+  .refine((turn) => !turn.modelStop || (turn.status === "completed" && turn.reason === "completed"))
   .refine(
     (turn) =>
       turn.itemsView !== "summary" ||

@@ -60,7 +60,7 @@ test("零订阅的 Hub 只投影带游标的输出，两个独立数据根各自
               params: { sessionId, event },
             }),
           );
-        const file = join(dataDir, "session-v2", "history-1.sqlite");
+        const file = join(dataDir, "session-v2", "history-2.sqlite");
         try {
           expect(server.tabCount()).toBe(0);
           emit("live", { type: "session_user_message", text: "未提交" });

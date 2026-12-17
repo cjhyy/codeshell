@@ -681,6 +681,15 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   const turn = target.turn;
   if (!turn || turn.closed) return;
   const { turnId } = turn;
+  const stop = event.outcome?.modelStop;
+  // Only the producer's own top-level completion can report a provider stop.
+  if (
+    event.agentId !== undefined ||
+    (event.runId !== undefined && event.runId !== turnId && stop !== undefined)
+  )
+    return;
+  const modelStop =
+    event.reason === "completed" && (stop === "refused" || stop === "filtered") ? stop : undefined;
   const status = INTERRUPTED.has(event.reason)
     ? "interrupted"
     : FAILED.has(event.reason)
@@ -704,6 +713,11 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
     });
   }
   let finalAgentItemId: string | undefined;
+  if (modelStop && !event.text && replyId) {
+    // A stopped provider can end with no new text after streaming a partial reply.
+    finalAgentItemId = replyId;
+    c.patch(turnId, replyId, { final: true });
+  }
   if (event.text) {
     finalAgentItemId = replyId;
     if (finalAgentItemId !== undefined)
@@ -721,6 +735,7 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   const fields: TurnPatch = {
     status,
     reason: event.reason,
+    ...(modelStop ? { modelStop } : {}),
     endOrdinal: c.ordinal,
     ...(event.completionKind ? { completionKind: event.completionKind } : {}),
     ...(status === "failed" && turn.lastError !== undefined ? { error: turn.lastError } : {}),

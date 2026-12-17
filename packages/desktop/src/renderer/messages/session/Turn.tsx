@@ -59,8 +59,9 @@ export function Turn({
   const [routes] = useState(() => new Map<string | undefined, PageRoute>());
   const live = turn.status === "inProgress",
     stopped = turn.status === "interrupted";
-  const [choice, setChoice] = useState<{ live: boolean; open: boolean }>();
-  const open = choice?.live === live ? choice.open : live;
+  const collapse = !live && !turn.modelStop;
+  const [choice, setChoice] = useState<{ collapse: boolean; open: boolean }>();
+  const open = choice?.collapse === collapse ? choice.open : !collapse;
   const reversed = items.slice().reverse();
   const latest = reversed.find((i) => operation(i));
   const last = latest && operation(latest);
@@ -117,7 +118,7 @@ export function Turn({
                     aria-expanded={open}
                     aria-controls={controlled.join(" ")}
                     onClick={(event) =>
-                      anchor(event.currentTarget, () => setChoice({ live, open: !open }))
+                      anchor(event.currentTarget, () => setChoice({ collapse, open: !open }))
                     }
                   >
                     <span className="cs-process-label">
@@ -141,6 +142,15 @@ export function Turn({
         })}
         {(turn.itemsView === "summary" || turn.itemsView === "notLoaded") && (
           <ItemPages turnId={turn.turnId} />
+        )}
+        {turn.modelStop && (
+          <p
+            role="status"
+            data-model-stop={turn.modelStop}
+            className="px-4 py-1 text-sm text-muted-foreground"
+          >
+            {t(`sessionItems.${turn.modelStop}`)}
+          </p>
         )}
         {(stopped ||
           turn.status === "failed" ||

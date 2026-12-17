@@ -243,7 +243,7 @@ async function setup(configured = true) {
     cwd,
     sessions,
     historyDirectory,
-    file: join(historyDirectory, "history-1.sqlite"),
+    file: join(historyDirectory, "history-2.sqlite"),
     directory,
     db,
     index,

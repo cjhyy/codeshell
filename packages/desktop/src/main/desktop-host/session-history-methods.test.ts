@@ -1140,7 +1140,7 @@ test("房间未发布、缓存丢失与原始日志替换分别核验，旧流�
   const published = await page();
   expect(published.incarnation).not.toBe(first.incarnation);
   expect(published.backwardsCursor).toBeDefined();
-  const db = sqliteDriver()!(join(codeShellHome(), "session-v2", "history-1.sqlite"));
+  const db = sqliteDriver()!(join(codeShellHome(), "session-v2", "history-2.sqlite"));
   try {
     db.run("DELETE FROM projection_state WHERE sessionId=?", [sessionId]);
   } finally {

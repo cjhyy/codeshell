@@ -1,5 +1,5 @@
 /**
- * `history-1.sqlite`: the tables of the Session history index and the one way
+ * `history-2.sqlite`: the tables of the Session history index and the one way
  * fold operations are written to them.
  *
  * A `HistoryBatch` lives inside one transaction. Each operation loads only the
@@ -39,7 +39,7 @@ import {
 } from "./session-history-detail-sources.js";
 
 /** The version is part of the name: a new projection format is a new file. */
-export const SESSION_HISTORY_FILE = "history-1.sqlite";
+export const SESSION_HISTORY_FILE = "history-2.sqlite";
 
 export type HistoryPosition = OutputStreamPosition;
 export type HistoryAttachmentFile = HistoryAttachmentRef["file"];
@@ -154,7 +154,17 @@ export function historyTurnOf(row: Row): TurnRow {
   const turn: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(row)) {
     if (name === "sessionId" || value === null) continue;
-    turn[name] = TURN_JSON.includes(name) ? JSON.parse(value as string) : value;
+    if (name === "reason") {
+      const { reason, modelStop } = JSON.parse(value as string);
+      if (
+        typeof reason !== "string" ||
+        (modelStop !== undefined &&
+          (reason !== "completed" || (modelStop !== "refused" && modelStop !== "filtered")))
+      )
+        throw new Error("Damaged Session completion");
+      turn.reason = reason;
+      if (modelStop !== undefined) turn.modelStop = modelStop;
+    } else turn[name] = TURN_JSON.includes(name) ? JSON.parse(value as string) : value;
   }
   return turn as unknown as TurnRow;
 }
@@ -391,7 +401,11 @@ export class HistoryBatch {
           turn.endOrdinal ?? null,
           turn.updatedOrdinal,
           turn.status,
-          turn.reason ?? null,
+          // One completion has two independent facts. Keep the provider's
+          // optional stop reason together with the run reason in this index.
+          turn.reason === undefined
+            ? null
+            : text({ reason: turn.reason, modelStop: turn.modelStop }),
           turn.completionKind ?? null,
           text(turn.error),
           turn.startedAt ?? null,

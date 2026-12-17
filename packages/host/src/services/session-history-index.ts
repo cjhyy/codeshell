@@ -1,7 +1,7 @@
 /**
  * The Session history index: turns and typed items of every Session, projected
  * from its published output journal (and, for a retired prefix, its history
- * archive) into `history-1.sqlite`. Owned by one storage worker.
+ * archive) into `history-2.sqlite`. Owned by one storage worker.
  *
  *   const index = new SessionHistoryIndex(join(home, "session-v2"), sessionsRoot);
  *   const projection = index.project(sessionId);      // before every read
@@ -141,7 +141,7 @@ export class SessionHistoryIndex {
   private readonly batchEvents: number;
   private readonly batchBytes: number;
 
-  /** `directory` holds `history-1.sqlite`; `sessionsRoot` the Session directories. */
+  /** `directory` holds `history-2.sqlite`; `sessionsRoot` the Session directories. */
   constructor(
     directory: string,
     private readonly sessionsRoot: string,

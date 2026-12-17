@@ -159,7 +159,7 @@ async function waitForProjection(sessionId, turnCount) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.prepare("ATTACH DATABASE ? AS history").run(
-      join(codeShellHome, "session-v2", "history-1.sqlite"),
+      join(codeShellHome, "session-v2", "history-2.sqlite"),
     );
     const query = db.prepare(`
       SELECT 1 FROM history.projection_state p
