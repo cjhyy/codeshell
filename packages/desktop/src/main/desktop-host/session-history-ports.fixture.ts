@@ -1,0 +1,290 @@
+import { afterAll, afterEach, beforeAll, expect } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { codeShellHome, SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
+import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { openStateStorage } from "@cjhyy/code-shell-core/internal/storage";
+import {
+  type MobileHostReadMethod,
+  type MobileSessionReadReply,
+} from "@cjhyy/code-shell-core/session-v2";
+import { SessionLiveDecisions, SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
+import type { SessionHistoryReadCommand } from "@cjhyy/code-shell-host/session-v2";
+import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
+import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
+import { OutputHistoryFence } from "../../shared/output-history-fence.js";
+import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
+import { getProjectStore } from "../project-store.js";
+import { HostRevokedError } from "./authority.js";
+import { DesktopHostServer } from "./server.js";
+import {
+  sessionV2Methods,
+  type SessionReadAuthority,
+  type SessionV2Storage,
+} from "./session-v2-methods.js";
+
+export const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true };
+async function openBackend() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "history-index-")));
+  const taskInboxDirectory = join(base, "tasks");
+  const historyDirectory = join(codeShellHome(), "session-v2");
+  mkdirSync(taskInboxDirectory);
+  const sessions = new SessionManager().getStorageDir();
+  const storage = openStateStorage(sessions, {
+    workerUrl: new URL("../task-inbox/task-storage-worker.ts", import.meta.url),
+    readerUrl: new URL("./storage-reader.ts", import.meta.url),
+    workerConfig: { taskInboxDirectory, historyDirectory },
+  });
+  const db = await storage;
+  expect(db.mode).toBe("sqlite");
+  const index = createSessionIndex(sessions, {
+    storage,
+    historyDirectory,
+    maintenanceUrl: new URL("./session-index-maintenance-worker.ts", import.meta.url),
+  });
+  const hostId = await db.request<string>("session-v2/hostId");
+  if (!hostId) throw new Error("缺少测试 Host");
+  return { db, index, hostId, base };
+}
+
+export function historyPorts() {
+  const cleanup: Array<() => void | Promise<void>> = [];
+  afterEach(async () => {
+    for (const run of cleanup.splice(0).reverse()) await run();
+  });
+
+  function connect(
+    server: DesktopHostServer,
+    webContentsId: number,
+    notices: unknown[] = [],
+    bindPort?: (port: MessagePort) => void,
+  ) {
+    const { port1, port2 } = new MessageChannel();
+    cleanup.push(() => {
+      port1.close();
+      port2.close();
+    });
+    server.bind(
+      { webContentsId, frameGeneration: 1, frameToken: "fixture", windowKind: "workbench" },
+      {
+        on(event, listener) {
+          port1.addEventListener(event, (e) =>
+            listener({ data: "data" in e ? e.data : undefined, ports: [] }),
+          );
+        },
+        start: () => port1.start(),
+        close: () => port1.close(),
+        postMessage: (message) => port1.postMessage(message),
+      },
+    );
+    bindPort?.(port2);
+    let next = 0;
+    return async (
+      method: string,
+      params: object,
+      id: string | number = ++next,
+    ): Promise<MobileSessionReadReply> => {
+      const reply = await new Promise<RpcResponse>((resolve) => {
+        port2.onmessage = ({ data }) => {
+          if ("method" in data) notices.push(data);
+          else resolve(data);
+        };
+        port2.postMessage({ jsonrpc: "2.0", method, params, id });
+      });
+      expect(reply.jsonrpc).toBe("2.0");
+      expect(reply.id).toBe(id);
+      if (reply.error) expect(reply).not.toHaveProperty("result");
+      return reply.error ? { error: reply.error } : { result: reply.result };
+    };
+  }
+
+  let backend: Awaited<ReturnType<typeof openBackend>>;
+  beforeAll(async () => {
+    backend = await openBackend();
+  });
+  afterAll(async () => {
+    await backend.index.close();
+    await backend.db.close();
+    rmSync(backend.base, { recursive: true, force: true });
+  });
+
+  async function fixture(register = true, onRepair?: () => void) {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "history-methods-")));
+    cleanup.push(() => rmSync(base, { recursive: true, force: true }));
+    const main = join(base, "main");
+    const worktree = join(base, "worktree");
+    mkdirSync(main);
+    mkdirSync(worktree);
+    const store = getProjectStore();
+    const { id: projectId, primaryRootId: rootId } = await store.createFromPath(main);
+    cleanup.push(() => store.remove(projectId));
+    const manager = new SessionManager();
+    const { state } = manager.create(main, "fixture", "fixture");
+    const { sessionId, startedAt: createdAt } = state;
+    const sessions = manager.getStorageDir();
+    cleanup.push(() => rmSync(join(sessions, sessionId), { recursive: true, force: true }));
+    manager.saveStateOrUpdateFields(state, {
+      project: { projectId, mainRootId: rootId },
+      sessionV2CreatedAt: createdAt,
+    });
+    const { db, index, hostId } = backend;
+    if (register)
+      expect(
+        await db.request<boolean>("session-v2/register", { sessionId, projectId, createdAt }),
+      ).toBe(true);
+    const address = { hostId, sessionId };
+    const scope = { ...address, projectId };
+    const commands: SessionHistoryReadCommand[] = [];
+    const calls = { legacy: 0, registrations: 0 };
+    const forbidden = async (): Promise<never> => {
+      calls.legacy++;
+      throw new Error("历史读取不得回退、恢复或写入");
+    };
+    cleanup.push(() => {
+      expect(calls.legacy).toBe(0);
+    });
+    const adapter = {
+      hostId: async () => hostId,
+      async registeredProject(id) {
+        calls.registrations++;
+        const row = await db.request<{ projectId: string | null }>(
+          "session-v2/registeredProject",
+          id,
+        );
+        return row?.projectId ?? null;
+      },
+      async historyIdentity(...args) {
+        return db.request<string>("session-v2/historyIdentity", args);
+      },
+      async readHistory(command) {
+        commands.push(command);
+        return index.readHistory(command);
+      },
+      list: async (...args) => db.request("session-v2/list", args),
+      output: forbidden,
+      item: forbidden,
+      attachment: forbidden,
+      recoverMobileProject: forbidden,
+      inputReservation: forbidden,
+      inputEvidence: forbidden,
+    } satisfies SessionV2Storage;
+    const grants = async () => [
+      {
+        id: projectId,
+        name: "项目",
+        revision: 1,
+        roots: [{ id: rootId, path: main, identity: "fixture" }],
+      },
+    ];
+    const capture = async (
+      target: { sessionId: string; projectId: string },
+      requireUnarchived = false,
+    ) => {
+      const current = await mobileSessionCommandAuthority(target.sessionId, requireUnarchived);
+      if (current.projectId !== target.projectId) throw new HostRevokedError();
+      return {
+        ...current,
+        assertCurrent() {
+          try {
+            current.assertCurrent();
+          } catch {
+            throw new HostRevokedError();
+          }
+        },
+      };
+    };
+    const decisions = new SessionLiveDecisions({ publish: () => true });
+    const fence = new OutputHistoryFence();
+    function endpoints(source: SessionV2Storage = adapter, workspace = true, directory = false) {
+      const service = new SessionDirectoryService({
+        hostId: source.hostId,
+        project: source.registeredProject,
+        request: (command) => db.request("session-v2/directory", command),
+        repair: async (ids) => {
+          const drain = index.projectDirectory?.(ids);
+          onRepair?.();
+          await drain;
+        },
+      });
+      const methods = sessionV2Methods(
+        source,
+        grants,
+        (ctx, id) => server.allowsSessionV2Read(id, ctx.identity.webContentsId),
+        fence,
+        (): number => server.sessionV2VisibilityRevision(),
+        undefined,
+        workspace ? capture : undefined,
+        undefined,
+        directory
+          ? {
+              service,
+              reserve: (ctx) => server.reserveDocumentCommit(ctx.identity, ctx),
+              visibility: (): number => server.sessionV2VisibilityRevision(),
+              decisions,
+              live: (id) => decisions.counts(id),
+              external: async () => [],
+            }
+          : undefined,
+      );
+      const server = new DesktopHostServer("fixture", new Map(), undefined, methods);
+      const phone = (device = "a"): SessionReadAuthority => ({
+        key: "mobile:" + device,
+        principal: "mobile:" + device,
+        projects: grants,
+        capture: workspace ? capture : undefined,
+        visible: () => true,
+        assertCurrent() {},
+      });
+      const mobile = (method: MobileHostReadMethod, params: object, authority = phone()) =>
+        methods.mobileRead(method, params, authority);
+      return { server, phone, mobile, methods, desktop: connect(server, 1) };
+    }
+    function turn(runId: string, text: string) {
+      manager.startSessionRun(state, runId);
+      const journal = new SessionOutputJournal(sessions, sessionId, runId);
+      const events: StreamEvent[] = [
+        { type: "session_started", sessionId, promptTokens: 0 },
+        { type: "session_user_message", sessionId, clientMessageId: "ask-" + runId, text: "问题" },
+        { type: "text_delta", text },
+        { type: "turn_complete", reason: "completed", text },
+      ];
+      for (const event of events) journal.append({ ...event, runId });
+    }
+    const switchWorkspace = () =>
+      manager.setSessionWorkspace(sessionId, {
+        root: worktree,
+        kind: "worktree",
+        worktree: { path: worktree, branch: "fixture", baseRef: "main", createdBy: "codeshell" },
+      });
+    return {
+      ...endpoints(),
+      decisions,
+      state,
+      endpoints,
+      adapter,
+      address,
+      scope,
+      base,
+      main,
+      rootId,
+      turn,
+      switchWorkspace,
+      commands,
+      calls,
+      manager,
+    };
+  }
+
+  return { fixture, cleanup, connect, storage: () => backend };
+}
+export function result(reply: MobileSessionReadReply) {
+  expect(reply).toEqual({ result: expect.anything() });
+  if ("error" in reply) throw new Error(reply.error.message);
+  return reply.result;
+}
+
+export function failure(reply: MobileSessionReadReply, code: number) {
+  expect(reply).toEqual({ error: { code, message: expect.any(String) } });
+  if ("error" in reply) expect(Buffer.byteLength(reply.error.message)).toBeLessThan(80);
+}
