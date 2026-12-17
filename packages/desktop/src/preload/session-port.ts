@@ -1,6 +1,8 @@
 import {
   SessionNegotiation,
+  isSessionHistoryReadMethod,
   sessionV3,
+  type SessionDirectoryEntry,
   type SessionInput,
   type SessionInputKey,
   type SessionV3Method,
@@ -27,7 +29,26 @@ const directory = "session-v2/sessions/subscribeDirectory",
   subscribe = "session-v2/sessions/subscribe";
 const unsubscribe = "session-v2/sessions/unsubscribe",
   unsubscribeDirectory = "session-v2/sessions/unsubscribeDirectory";
-type Watch = { sessionId?: string; projectId?: string; epoch?: string };
+type Watch = {
+  sessionId?: string;
+  projectId?: string;
+  epoch?: string;
+  retired?: boolean;
+  version?: number;
+  earlyLink?: {
+    subscriptionId: string;
+    epoch?: string;
+    link: NonNullable<SessionDirectoryEntry["link"]>;
+  };
+};
+type Route = {
+  projectId: string;
+  writable: boolean;
+  // A project revision and a global commit sequence are incomparable.
+  version: number;
+  global?: boolean;
+  locked?: boolean;
+};
 const invalid = () => inputFailure(-32602, "Invalid Session request");
 const unavailable = () => inputFailure(-32601, "Session method unavailable");
 const revoked = () => inputFailure(DesktopHostErrors.revoked, "Session access revoked");
@@ -54,41 +75,75 @@ function errorCode(e: unknown) {
 export class SessionInputScopes {
   private host?: string;
   private generation?: number;
-  private projects = new Map<string, string>();
+  private projects = new Map<string, Route>();
   bind(host: string, generation: number) {
     if (this.host !== host || this.generation !== generation) this.projects.clear();
     this.host = host;
     this.generation = generation;
   }
-  observe(row: SessionV3Result<"session-v2/sessions/open">["session"], opened = false) {
-    if (
-      row.parentSessionId ||
-      row.archivedAt !== undefined ||
-      row.link === "observing" ||
-      row.link === "occupied"
-    ) {
+  // Only an open establishes identity. Archiving suspends that proof;
+  // deletion, a project change or revocation destroys it.
+  open(row: SessionDirectoryEntry, floor: number) {
+    if (row.parentSessionId !== undefined) return this.revoke(row.sessionId);
+    const prior = this.projects.get(row.sessionId);
+    this.projects.set(row.sessionId, {
+      projectId: row.projectId,
+      writable: this.writable(row),
+      version: prior?.projectId === row.projectId ? Math.max(prior.version, floor) : floor,
+    });
+  }
+  private writable(row: SessionDirectoryEntry) {
+    return row.archivedAt === undefined && row.link !== "observing" && row.link !== "occupied";
+  }
+  observe(row: SessionDirectoryEntry, version: number, source: "project" | "global" | "receipt") {
+    const route = this.projects.get(row.sessionId);
+    if (!route) return;
+    if (route.projectId !== row.projectId || row.parentSessionId !== undefined) {
       this.revoke(row.sessionId);
       return;
     }
-    if (opened) this.projects.set(row.sessionId, row.projectId);
-    else if (this.projects.get(row.sessionId) !== row.projectId) this.revoke(row.sessionId);
+    if (source !== "global") {
+      if (version <= route.version) return;
+      // Global observations have no comparable project version. The
+      // client's existing row confirmation supplies the authoritative read.
+      if (source === "receipt" && route.global) return;
+      route.version = version;
+    }
+    route.global = source === "global";
+    route.writable = this.writable(row);
+  }
+  removed(id: string, projectId: string | undefined, version: number) {
+    const route = this.projects.get(id);
+    if (route && (!projectId || (projectId === route.projectId && version >= route.version)))
+      this.revoke(id);
+  }
+  status(id: string, link: NonNullable<SessionDirectoryEntry["link"]>) {
+    const route = this.projects.get(id);
+    if (route) route.locked = link === "observing" || link === "occupied";
   }
   revokeProject(projectId: string) {
-    for (const [id, project] of this.projects) if (projectId === project) this.projects.delete(id);
+    for (const [id, route] of this.projects)
+      if (projectId === route.projectId) this.projects.delete(id);
   }
   revoke(id?: string) {
     if (id === undefined) this.projects.clear();
     else this.projects.delete(id);
   }
   key(sessionId: string, inputId: string): SessionInputKey {
-    const projectId = this.projects.get(sessionId);
-    if (!this.host || !projectId) throw invalid();
-    return { hostId: this.host, projectId, sessionId, inputId, operationId: inputId };
+    const route = this.projects.get(sessionId);
+    if (!this.host || !route?.writable || route.locked) throw invalid();
+    return {
+      hostId: this.host,
+      projectId: route.projectId,
+      sessionId,
+      inputId,
+      operationId: inputId,
+    };
   }
   check(key: SessionInputKey) {
-    const project = this.projects.get(key.sessionId);
-    if (!project) throw invalid();
-    if (project !== key.projectId || key.hostId !== this.host) throw revoked();
+    const route = this.projects.get(key.sessionId);
+    if (!route?.writable || route.locked) throw invalid();
+    if (route.projectId !== key.projectId || key.hostId !== this.host) throw revoked();
   }
 }
 
@@ -99,9 +154,21 @@ export class DesktopSessionPort {
   private initializing = false;
   private closed = false;
   private watches = new Map<string, Watch>();
+  // One revision per listed project on this port, even with a global
+  // subscription or no push. A page can predate the first open, and
+  // a global sequence is never a project revision.
+  private pageVersions = new Map<string, number>();
   // Early notifications are buffered by SessionClient.offer. Allow them
   // across the bridge only while proposing a watch of the same kind.
   private offering = new Set<Watch>();
+  // Only in-flight reads consume a slot. Retiring a view cancels its whole
+  // set, never just the most recent read and never another session's reads.
+  private reading = new Set<Watch>();
+  readonly retireSession = (id: string) => {
+    if (this.closed || typeof id !== "string") return;
+    for (const read of this.reading) if (read.sessionId === id) read.retired = true;
+    for (const watch of this.watches.values()) if (watch.sessionId === id) watch.retired = true;
+  };
   constructor(
     private readonly generation: number | undefined,
     private readonly send: SessionExchange,
@@ -116,6 +183,7 @@ export class DesktopSessionPort {
     } catch (error) {
       // The Host may deny a pending call before its access notice arrives.
       if (!this.closed && errorCode(error) === DesktopHostErrors.revoked) {
+        if (method === subscribe || isSessionHistoryReadMethod(method)) check();
         if (typeof params.sessionId === "string") this.revoke(params.sessionId);
         else if (typeof params.projectId === "string") this.scopes.revokeProject(params.projectId);
       }
@@ -143,6 +211,7 @@ export class DesktopSessionPort {
     this.drafts.clear();
     for (const [id, watch] of this.watches) this.release(id, watch);
     this.watches.clear();
+    this.pageVersions.clear();
   }
   private release(subscriptionId: string, watch: Watch) {
     if (!this.hello) return;
@@ -166,20 +235,30 @@ export class DesktopSessionPort {
     // removals to this port's input authorization.
     const stale = watch && n.epoch !== undefined && watch.epoch !== n.epoch;
     const matches = (check: (w: Watch) => boolean) =>
-      watch ? check(watch) : [...this.offering].some(check);
+      watch
+        ? !watch.retired && check(watch)
+        : [...this.offering].some((w) => !w.retired && check(w));
     if (n.method === "session-v2/session/upserted" || n.method === "session-v2/session/removed") {
       if (!this.negotiation.readGrant(directory)) return false;
       const row = "session" in n.params ? n.params.session : undefined;
       if (!matches((w) => !w.sessionId && (!row || !w.projectId || w.projectId === row.projectId)))
         return false;
+      const current = watch && !stale && n.params.directoryVersion >= (watch.version ?? 0);
       if ("session" in n.params) {
         if (n.params.session.hostId !== host || this.denied.has(n.params.session.sessionId))
           return false;
-        if (!stale && watch) this.scopes.observe(n.params.session);
+        if (current)
+          this.scopes.observe(
+            n.params.session,
+            n.params.directoryVersion,
+            watch.projectId ? "project" : "global",
+          );
       } else {
         if (n.params.hostId !== host) return false;
-        if (!stale && watch) this.scopes.revoke(n.params.sessionId);
+        if (current)
+          this.scopes.removed(n.params.sessionId, watch.projectId, n.params.directoryVersion);
       }
+      if (current) watch.version = n.params.directoryVersion;
       return true;
     }
     const id =
@@ -193,13 +272,16 @@ export class DesktopSessionPort {
       !matches((w) => !!w.sessionId && (!id || id === w.sessionId) && !this.denied.has(w.sessionId))
     )
       return false;
-    if (
-      n.method === "session-v2/session/status" &&
-      watch &&
-      !stale &&
-      (n.params.status.link === "observing" || n.params.status.link === "occupied")
-    )
-      this.scopes.revoke(n.params.status.sessionId);
+    if (n.method === "session-v2/session/status" && !stale && n.params.status.link !== undefined) {
+      const { sessionId, link } = n.params.status;
+      if (watch) this.scopes.status(sessionId, link);
+      // Only keep the link decision while awaiting the subscription id.
+      // The shared client buffers and applies the full status.
+      else
+        for (const offer of this.offering)
+          if (!offer.retired && offer.sessionId === sessionId)
+            offer.earlyLink = { subscriptionId: n.params.subscriptionId, epoch: n.epoch, link };
+    }
     if (n.method === "session-v2/session/unsubscribed" && watch && !stale) {
       this.watches.delete(n.params.subscriptionId);
       if (n.params.reason === "revoked") this.revoke(n.params.sessionId);
@@ -265,8 +347,14 @@ export class DesktopSessionPort {
     if (!hello || !this.negotiation.methodAvailable(method)) throw unavailable();
     if (p.hostId !== hello.hostId) throw revoked();
     const grant = this.negotiation.readGrant(method);
+    const read: Watch | undefined =
+      (method === subscribe || isSessionHistoryReadMethod(method)) &&
+      "sessionId" in p &&
+      typeof p.sessionId === "string"
+        ? { sessionId: p.sessionId }
+        : undefined;
     const check = () => {
-      if (this.closed || hello !== this.hello)
+      if (this.closed || hello !== this.hello || read?.retired)
         throw inputFailure(DesktopHostErrors.reconnecting, "Session port retired");
       if ("sessionId" in p && typeof p.sessionId === "string" && this.denied.has(p.sessionId))
         throw revoked();
@@ -301,22 +389,26 @@ export class DesktopSessionPort {
     )
       throw invalid();
     const offer: Watch | undefined =
-      method === subscribe || method === directory
-        ? {
-            ...("sessionId" in p && typeof p.sessionId === "string" && { sessionId: p.sessionId }),
-            ...("projectId" in p && typeof p.projectId === "string" && { projectId: p.projectId }),
-          }
-        : undefined;
+      method === subscribe
+        ? read
+        : method === directory
+          ? {
+              ...("projectId" in p &&
+                typeof p.projectId === "string" && { projectId: p.projectId }),
+            }
+          : undefined;
     if ("subscriptionId" in p && typeof p.subscriptionId === "string") {
       const watch = this.watches.get(p.subscriptionId);
       if (!watch || !!watch.sessionId !== (method === unsubscribe)) throw unavailable();
       this.watches.delete(p.subscriptionId);
     }
+    if (read) this.reading.add(read);
     if (offer) this.offering.add(offer);
     let result: unknown;
     try {
       result = await this.exchange(method, p, check);
     } finally {
+      if (read) this.reading.delete(read);
       if (offer) this.offering.delete(offer);
     }
     if (offer) {
@@ -327,7 +419,18 @@ export class DesktopSessionPort {
         this.release(ack.subscriptionId, offer);
         throw e;
       }
-      this.watches.set(ack.subscriptionId, { ...offer, epoch: ack.epoch });
+      const { earlyLink, ...watch } = offer;
+      if (
+        watch.sessionId &&
+        earlyLink?.subscriptionId === ack.subscriptionId &&
+        (earlyLink.epoch === undefined || earlyLink.epoch === ack.epoch)
+      )
+        this.scopes.status(watch.sessionId, earlyLink.link);
+      this.watches.set(ack.subscriptionId, {
+        ...watch,
+        epoch: ack.epoch,
+        ...("directoryVersion" in ack && { version: ack.directoryVersion }),
+      });
     }
     check();
     if (!this.negotiation.acceptsResult(method, result, grant)) throw revoked();
@@ -349,6 +452,12 @@ export class DesktopSessionPort {
         throw malformed();
       if (typeof p.limit === "number" && result.sessions.length > p.limit) throw malformed();
       if (result.sessions.some((s) => this.denied.has(s.sessionId))) throw revoked();
+      this.pageVersions.set(
+        result.projectId,
+        Math.max(this.pageVersions.get(result.projectId) ?? -1, result.directoryVersion),
+      );
+      for (const row of result.sessions)
+        this.scopes.observe(row, result.directoryVersion, "project");
     }
     if ("session" in result) {
       if (result.session.hostId !== p.hostId || result.session.sessionId !== p.sessionId)
@@ -359,7 +468,17 @@ export class DesktopSessionPort {
           throw malformed();
       }
       this.drafts.delete(result.session.sessionId);
-      this.scopes.observe(result.session, method === "session-v2/sessions/open");
+      if ("directoryVersion" in result)
+        this.scopes.observe(result.session, result.directoryVersion, "receipt");
+      else {
+        const watch = [...this.watches.values()].find(
+          (w) => w.projectId === result.session.projectId,
+        );
+        this.scopes.open(
+          result.session,
+          Math.max(watch?.version ?? -1, this.pageVersions.get(result.session.projectId) ?? -1),
+        );
+      }
     }
     if (
       "data" in result &&

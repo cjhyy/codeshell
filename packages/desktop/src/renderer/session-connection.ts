@@ -4,11 +4,7 @@ import {
   type Receiver,
   type SessionTransport,
 } from "@cjhyy/code-shell-session-client";
-import type {
-  DesktopSessionBridge,
-  DesktopSessionEvent,
-  SessionRequest,
-} from "../shared/session-transport.js";
+import type { DesktopSessionBridge, DesktopSessionEvent } from "../shared/session-transport.js";
 
 type Page = Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> &
   Partial<Pick<Document, "defaultView">>;
@@ -52,8 +48,12 @@ class DesktopSessions {
   }
 
   private visibility = () => this.receiver?.foreground(!this.page.hidden);
-  private transport(request: SessionRequest): SessionTransport {
+  private transport({
+    request,
+    retireSession,
+  }: Extract<DesktopSessionEvent, { type: "ready" }>): SessionTransport {
     return {
+      retireSession,
       listen: (receiver) => {
         this.receiver = receiver;
         this.visibility();
@@ -80,7 +80,7 @@ class DesktopSessions {
       // The frame generation comes from Main. A replacement port in the
       // same document can resume; a new access domain must discard snapshots.
       void this.client
-        .connect(this.transport(event.request), String(event.frameGeneration))
+        .connect(this.transport(event), String(event.frameGeneration))
         .then(attempt.resolve, attempt.reject);
       return;
     }

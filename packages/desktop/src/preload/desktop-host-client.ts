@@ -540,8 +540,8 @@ export class DesktopHostClient {
         receive({ type: "unavailable" });
         return;
       }
-      const { request } = this.bindSessions(this.port, generation, scopes);
-      receive({ type: "ready", frameGeneration: generation, request });
+      const { request, retireSession } = this.bindSessions(this.port, generation, scopes);
+      receive({ type: "ready", frameGeneration: generation, request, retireSession });
     };
     const stop = () => {
       if (this.sessionReceiver !== receive) return;

@@ -283,6 +283,7 @@ export class SessionClient {
           for (const d of this.directories) d.observed(row);
         },
         changed: () => this.changed(),
+        retire: () => this.link?.wire.retireSession?.(id),
         revoke: (id) => this.revoke(id),
         evict: (id) => this.sessions.get(id)?.limit(),
         replaced: (id) => {

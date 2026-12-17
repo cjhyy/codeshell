@@ -36,6 +36,7 @@ type Owner = {
   resumeRow(history: History, synchronized: boolean): void;
   pendingRead(history: History): () => boolean;
   changed(): void;
+  retire(): void;
   revoke(id: string): void;
   evict(id: string): void;
   replaced(id: string): void;
@@ -225,6 +226,7 @@ export class Session {
     this.cards = new WeakMap();
     this.generation++;
     this.rowScope = Symbol();
+    this.owner.retire();
     this.stop?.();
     this.stop = undefined;
     this.cancel?.();

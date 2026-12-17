@@ -16,7 +16,12 @@ export type SessionRequest = <M extends SessionV3Method>(
   params: SessionV3Params<M>,
 ) => Promise<SessionReply<M>>;
 export type DesktopSessionEvent =
-  | { type: "ready"; frameGeneration: number; request: SessionRequest }
+  | {
+      type: "ready";
+      frameGeneration: number;
+      request: SessionRequest;
+      retireSession(sessionId: string): void;
+    }
   | { type: "notice"; notice: Parameters<Receiver["notice"]>[0] }
   | { type: "disconnected" | "unbound" | "unavailable" };
 export interface DesktopSessionBridge {

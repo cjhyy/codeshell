@@ -732,3 +732,326 @@ test("a restarted workbench verifies the two original ids and refuses a substitu
   expect(q.requests(receipt)[0]?.params.inputDigest).toHaveLength(64);
   expect(q.requests(submit)).toHaveLength(0);
 });
+
+const meta = "session-v2/sessions/updateMeta";
+const detail = "session-v2/items/read";
+const archived = { ...opened.session, archivedAt: 42 };
+const rename = { ...address, operationId: "title", customTitle: "renamed" };
+
+test.each(["first open", "archived open", "details", "verification", "subscription"])(
+  "a retired %s cannot replace the input proof of a later view on this port",
+  async (kind) => {
+    const { install, attach } = setup();
+    const owner = install();
+    let opens = 0,
+      watches = 0;
+    const renamed = { ...opened.session, title: "renamed" };
+    const p = await attach({
+      [open]: () => {
+        opens++;
+        if (kind === "verification")
+          return opens === 1 ? opened : opens === 2 ? pause : { ...opened, session: renamed };
+        return kind.endsWith("open") && opens === 1 ? pause : opened;
+      },
+      [sub]: () =>
+        ++watches === 1 && kind === "subscription"
+          ? pause
+          : { subscriptionId: "s" + watches, epoch: "e", watermark: 2 },
+      [detail]: () => pause,
+      [meta]: () => ({ session: renamed, directoryVersion: 2 }),
+    });
+    await owner.ready();
+    const { client } = owner;
+    const id = key.sessionId;
+    const old = async () => {
+      const view = await client.open(id);
+      if (kind === "details") return view.readItems({ turnId: "turn", itemIds: ["item"] });
+      if (kind === "verification") return client.updateMeta(rename);
+    };
+    const pending = old().catch((e) => e);
+    const method = kind === "details" ? detail : kind === "subscription" ? sub : open;
+    await until(() => p.requests(method).length === (kind === "verification" ? 2 : 1));
+    const first = p.requests(method).at(-1)!;
+    client.close(id);
+    const current = await client.open(id);
+    p.push("session-v2/synchronized", { subscriptionId: "s" + watches, n: 1, watermark: 2 });
+    if (kind === "verification") await until(() => current.state.session?.title === "renamed");
+    if (kind === "archived open") p.reply(first, { ...opened, session: archived });
+    else p.fail(first, -32010);
+    await pending;
+    expect(client.current).toBe(current);
+    expect(current.state.session?.archivedAt).toBeUndefined();
+    if (kind === "details") expect(opens).toBe(1);
+    expect((await client.submitInput(input)).receipt.status).toBe("accepted");
+    expect(p.requests(submit)).toHaveLength(1);
+  },
+);
+
+test.each(["denial", "notice"])(
+  "a current %s wins over delayed successes from both generations",
+  async (kind) => {
+    const { install, attach, host } = setup();
+    const owner = install();
+    const p = await attach({ [open]: () => pause, [detail]: () => pause });
+    await owner.ready();
+    const { client } = owner;
+    const old = client.open(key.sessionId).catch((e) => e);
+    await until(() => p.requests(open).length === 1);
+    client.close(key.sessionId);
+    const next = client.open(key.sessionId);
+    await until(() => p.requests(open).length === 2);
+    p.reply(p.requests(open)[1]!, opened);
+    const view = await next;
+    const reads = ["one", "two"].map((itemId) =>
+      view.readItems({ turnId: "turn", itemIds: [itemId] }).catch((e) => e),
+    );
+    await until(() => p.requests(detail).length === 2);
+    if (kind === "denial") p.fail(p.requests(detail)[0]!, -32010);
+    else p.push("session-v2/accessRevoked", { sessionId: key.sessionId });
+    await until(() => !client.current);
+    if (kind === "notice") p.reply(p.requests(detail)[0]!, { data: [], missing: ["one"] });
+    p.reply(p.requests(detail)[1]!, { data: [], missing: ["two"] });
+    p.reply(p.requests(open)[0]!, opened);
+    await Promise.all([old, ...reads]);
+    await expect(client.submitInput(input)).rejects.toThrow();
+    await expect(
+      host.submitWorkInput(
+        "native",
+        { ...input.input, sessionId: key.sessionId, clientMessageId: key.inputId },
+        async () => true,
+      ),
+    ).rejects.toThrow();
+    expect(client.current).toBeUndefined();
+    expect(p.requests(submit)).toHaveLength(0);
+  },
+);
+
+test("only an opened project can resume from a confirmed directory restore; replayed receipts do not rewind it", async () => {
+  const { install, attach } = setup();
+  const owner = install();
+  const p = await attach({
+    [meta]: ({ operationId }) =>
+      operationId === "restore"
+        ? { session: opened.session, directoryVersion: 3 }
+        : { session: archived, directoryVersion: 2 },
+  });
+  await owner.ready();
+  const { client } = owner;
+  const dir = await client.directory([scope.projectId], { includeArchived: true });
+  const send = (id: string) =>
+    client.submitInput({ ...input, operationId: id, inputId: id }).catch((e) => e);
+  expect(await send("unopened")).toMatchObject({ delivery: "not_sent" });
+  await client.open(key.sessionId);
+  const change = (n: number, directoryVersion: number, session: object) =>
+    p.push("session-v2/session/upserted", { subscriptionId: "dir1", n, directoryVersion, session });
+  change(1, 2, archived);
+  await until(() => client.current?.state.session?.archivedAt === 42);
+  expect(await send("archived")).toMatchObject({ delivery: "not_sent" });
+  client.close(key.sessionId);
+  change(2, 3, opened.session);
+  await until(() => dir.rows(scope.projectId)[0]?.archivedAt === undefined);
+  const view = await client.open(key.sessionId);
+  expect(p.requests(open)).toHaveLength(1);
+  expect(p.requests(changes)).toHaveLength(1);
+  const archive = { ...address, operationId: "archive", archived: true };
+  const restore = { ...address, operationId: "restore", archived: false };
+  await client.updateMeta(archive);
+  change(3, 2, archived);
+  await client.updateMeta(restore);
+  expect(view.state.session?.archivedAt).toBeUndefined();
+  expect(await send(key.inputId)).toMatchObject({ receipt: { status: "accepted" } });
+  change(4, 4, archived);
+  await until(() => view.state.session?.archivedAt === 42);
+  await client.updateMeta(restore);
+  expect(await send("stale")).toMatchObject({ delivery: "not_sent" });
+  expect(p.requests(receipt)).toHaveLength(1);
+  expect(p.requests(submit)).toHaveLength(1);
+});
+
+test.each([
+  { parentSessionId: "parent" },
+  { link: "observing" },
+  { link: "occupied" },
+  { archivedAt: 1 },
+])("an ineligible open cannot grant a new input for %j", async (patch) => {
+  const { host, attach } = setup();
+  const p = await attach({
+    [open]: () => ({ ...opened, session: { ...opened.session, ...patch } }),
+  });
+  const { send } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  expect(await send(open, address)).toMatchObject({ ok: true });
+  expect(await send(submit, input)).toMatchObject({ ok: false, delivery: "not_sent" });
+  expect(p.requests(receipt)).toHaveLength(0);
+  expect(p.requests(submit)).toHaveLength(0);
+});
+
+test("a local submit exception clears both the optimistic entry and claim before an explicit edit", async () => {
+  const { install, attach, attempts } = setup();
+  const owner = install();
+  const p = await attach();
+  await owner.ready();
+  const view = await owner.client.open(address.sessionId);
+  const post = p.port1.postMessage.bind(p.port1);
+  p.port1.postMessage = (m: Frame) => {
+    if (m.method === submit) throw Error("local");
+    post(m);
+  };
+  expect(await owner.client.submitInput(input).catch((e) => e)).toMatchObject({
+    delivery: "not_sent",
+  });
+  expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+  expect(view.state.optimistic).toEqual([]);
+  expect(p.requests(submit)).toHaveLength(0);
+  p.port1.postMessage = post;
+  expect(
+    (await owner.client.submitInput({ ...input, input: { task: "edited" } })).receipt.status,
+  ).toBe("accepted");
+  expect(p.requests(submit)).toHaveLength(1);
+  expect(p.requests(submit)[0]?.params.input).toEqual({ task: "edited" });
+});
+
+test.each(["receipt", "removal", "global receipt", "polling receipt"])(
+  "a project page fences a late %s from before the open",
+  async (kind) => {
+    const { install, attach } = setup();
+    const owner = install();
+    const p = await attach({
+      initialize: () =>
+        kind === "polling receipt"
+          ? sessionHostInitialize(
+              3,
+              hostId,
+              hello,
+              sessionHistoryReadMethods,
+              { push: false },
+              true,
+            )
+          : full(),
+      [list]: () => ({
+        hostId,
+        projectId: scope.projectId,
+        directoryVersion: 6,
+        sessions: [opened.session],
+      }),
+      [meta]: () => ({ session: archived, directoryVersion: 4 }),
+    });
+    await owner.ready();
+    const { client } = owner;
+    const dir = await client.directory([scope.projectId], {
+      includeArchived: true,
+      global: kind === "global receipt",
+    });
+    const view = await client.open(key.sessionId);
+    if (kind === "removal") {
+      p.push("session-v2/session/removed", {
+        ...address,
+        subscriptionId: "dir1",
+        n: 1,
+        directoryVersion: 5,
+      });
+      p.push("session-v2/synchronized", { subscriptionId: "watch2", n: 1, watermark: 5 });
+      await until(() => view.state.watermark === 5);
+    } else await client.updateMeta({ ...address, operationId: "earlier", archived: true });
+    expect(dir.rows(scope.projectId)).toHaveLength(1);
+    expect(client.current).toBe(view);
+    expect(view.state.session?.archivedAt).toBeUndefined();
+    expect((await client.submitInput(input)).receipt.status).toBe("accepted");
+    expect(p.requests(submit)).toHaveLength(1);
+  },
+);
+
+test("a late positive watch acknowledgement releases just the retired subscription", async () => {
+  const { install, attach } = setup();
+  const owner = install();
+  let started = false;
+  const p = await attach({
+    [sub]: () => (started ? { subscriptionId: "new", epoch: "live", watermark: 2 } : pause),
+  });
+  await owner.ready();
+  const { client } = owner;
+  const previous = client.open(key.sessionId).catch((e) => e);
+  await until(() => p.requests(sub).length === 1);
+  started = true;
+  client.close(key.sessionId);
+  const current = await client.open(key.sessionId);
+  p.reply(p.requests(sub)[0]!, { subscriptionId: "old", epoch: "retired", watermark: 1 });
+  await previous;
+  const released = () =>
+    p.requests("session-v2/sessions/unsubscribe").map((r) => r.params.subscriptionId);
+  await until(() => released().length === 1);
+  expect(released()).toEqual(["old"]);
+  p.push("session-v2/session/unsubscribed", {
+    sessionId: key.sessionId,
+    subscriptionId: "old",
+    n: 1,
+    reason: "revoked",
+  });
+  expect((await client.submitInput(input)).receipt.status).toBe("accepted");
+  expect(client.current).toBe(current);
+  client.close(key.sessionId);
+  await until(() => released().length === 2);
+  expect(released()).toEqual(["old", "new"]);
+});
+
+test("a lost reply leaves one optimistic input until the replacement port confirms its two ids", async () => {
+  const { install, attach, host, attempts } = setup();
+  const owner = install();
+  const distinct = { ...key, operationId: "different" };
+  const p = await attach({
+    [submit]: () => pause,
+    [receipt]: () => ({ ...distinct, status: "missing" }),
+  });
+  await owner.ready();
+  const { client } = owner;
+  const view = await client.open(key.sessionId);
+  const claim = JSON.stringify([key.sessionId, key.inputId]);
+  const sent = client.submitInput({ ...input, ...distinct }).catch((e) => e);
+  await until(() => p.requests(submit).length === 1);
+  const saved = await attempts.get(claim);
+  expect(saved?.key).toEqual(distinct);
+  host.disconnect("reconnecting");
+  expect(await sent).toMatchObject({ delivery: "unknown" });
+  expect(view.state.optimistic.map((i) => i.status)).toEqual(["unknown"]);
+  expect(await attempts.get(claim)).toEqual(saved);
+  const q = await attach({
+    [receipt]: () => ({ ...distinct, status: "accepted", turnId: "turn" }),
+  });
+  await owner.ready();
+  expect(q.requests(receipt).map((r) => r.params)).toEqual([
+    { ...distinct, inputDigest: saved!.digest },
+  ]);
+  expect(view.state.optimistic.map((i) => i.status)).toEqual(["accepted"]);
+  expect(await attempts.get(claim)).toBeUndefined();
+  expect(q.requests(submit)).toHaveLength(0);
+});
+
+test.each(["occupied", "observing"])(
+  "a live %s restriction is effective even when status arrives before the watch ACK",
+  async (link) => {
+    const { install, attach } = setup();
+    const owner = install();
+    const status = (link: string, n: number) => ({
+      subscriptionId: "early",
+      n,
+      status: { sessionId: key.sessionId, runState: "idle", pending: opened.pending, link },
+    });
+    const p = await attach({
+      [sub]: () => {
+        p.push("session-v2/session/status", status(link, 1), "epoch");
+        return { subscriptionId: "early", watermark: 1, epoch: "epoch" };
+      },
+    });
+    await owner.ready();
+    const { client } = owner;
+    const view = await client.open(key.sessionId);
+    expect(view.state.status?.link).toBe(link);
+    expect(await client.submitInput(input).catch((e) => e)).toMatchObject({ delivery: "not_sent" });
+    expect(p.requests(receipt)).toHaveLength(0);
+    expect(p.requests(submit)).toHaveLength(0);
+    p.push("session-v2/session/status", status("controlled", 2), "epoch");
+    await until(() => view.state.status?.link === "controlled");
+    expect((await client.submitInput(input)).receipt.status).toBe("accepted");
+    expect(p.requests(submit)).toHaveLength(1);
+  },
+);

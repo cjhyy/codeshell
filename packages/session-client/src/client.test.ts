@@ -1229,3 +1229,129 @@ test("a same-stream reset refills visible expanded summaries with deferred tool 
   expect(w.requests("items/list").map((p) => p.deferOutput)).toEqual([true, true]);
   expect(w.requests("items/read")).toHaveLength(0);
 });
+
+const notPosted = () => Object.assign(Error("transport"), { delivery: "not_sent" });
+
+test("concurrent callers share one unsent attempt and a new explicit send can reuse its identity", async () => {
+  const w = new Wire(),
+    c = await setup(w),
+    s = await c.open("s");
+  const late = deferred<void>();
+  w.handlers["sessions/submitInput"] = async () => {
+    await late.promise;
+    throw notPosted();
+  };
+  const attempts = [c.submitInput(input), c.submitInput(input)].map((p) => p.catch((e) => e));
+  expect(s.state.optimistic.map((i) => i.status)).toEqual(["sending"]);
+  late.resolve();
+  for (const result of await Promise.all(attempts))
+    expect(result).toMatchObject({ delivery: "not_sent" });
+  expect(s.state.optimistic).toEqual([]);
+  w.receiver.disconnected();
+  const next = new Wire();
+  await c.connect(next, "device");
+  expect(next.requests("sessions/getInputReceipt")).toHaveLength(0);
+  expect(next.requests("sessions/submitInput")).toHaveLength(0);
+  next.handlers["sessions/submitInput"] = () => ({ receipt: accepted });
+  expect((await c.submitInput({ ...input, input: { text: "edited" } })).receipt).toEqual(accepted);
+  expect(next.requests("sessions/submitInput")).toHaveLength(1);
+  expect(w.requests("sessions/submitInput")).toHaveLength(1);
+});
+
+test("a failed retry cannot erase a prior uncertain delivery; reconnect only asks for the receipt", async () => {
+  const w = new Wire(),
+    c = await setup(w),
+    s = await c.open("s");
+  w.handlers["sessions/submitInput"] = () => {
+    throw Object.assign(Error("transport"), { delivery: "unknown" });
+  };
+  await expect(c.submitInput(input)).rejects.toThrow();
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  w.handlers["sessions/submitInput"] = () => {
+    throw notPosted();
+  };
+  await expect(c.submitInput(input)).rejects.toThrow();
+  expect(s.state.optimistic.map((i) => i.status)).toEqual(["unknown"]);
+  await expect(c.submitInput({ ...input, input: { text: "other" } })).rejects.toThrow();
+  expect(w.requests("sessions/submitInput")).toHaveLength(2);
+  w.receiver.disconnected();
+  const next = new Wire();
+  next.handlers["sessions/getInputReceipt"] = () => accepted;
+  await c.connect(next, "device");
+  expect(next.requests("sessions/getInputReceipt")).toEqual([key]);
+  expect(next.requests("sessions/submitInput")).toHaveLength(0);
+  expect(s.state.optimistic.map((i) => i.status)).toEqual(["accepted"]);
+});
+
+test.each(["receipt", "history"])(
+  "a late not_sent cannot remove earlier %s evidence",
+  async (evidence) => {
+    const w = new Wire(),
+      c = await setup(w),
+      s = await c.open("s");
+    const late = deferred<void>();
+    w.handlers["sessions/submitInput"] = async () => {
+      await late.promise;
+      throw notPosted();
+    };
+    w.handlers["sessions/getInputReceipt"] = () => accepted;
+    const pending = c.submitInput(input).catch((e) => e);
+    if (evidence === "receipt") expect(await c.getInputReceipt(key)).toEqual(accepted);
+    else {
+      w.send(
+        "item/completed",
+        {
+          item: {
+            ...item,
+            type: "userMessage",
+            clientMessageId: key.inputId,
+            updatedOrdinal: 2,
+            status: "completed",
+          },
+        },
+        1,
+      );
+      w.send("synchronized", { watermark: 2 }, 2);
+    }
+    late.resolve();
+    expect(await pending).toMatchObject({ delivery: "not_sent" });
+    expect(s.state.optimistic.map((i) => i.status)).toEqual(
+      evidence === "history" ? [] : ["accepted"],
+    );
+    expect((await c.submitInput(input)).receipt).toEqual(accepted);
+    expect(w.requests("sessions/submitInput")).toHaveLength(1);
+  },
+);
+
+test.each([false, true])(
+  "a disconnected local failure retires only its own attempt (explicit retry %s)",
+  async (retry) => {
+    const w = new Wire(),
+      c = await setup(w),
+      s = await c.open("s");
+    const late = deferred<void>();
+    w.handlers["sessions/submitInput"] = async () => {
+      await late.promise;
+      throw notPosted();
+    };
+    const pending = c.submitInput(input).catch((e) => e);
+    w.receiver.disconnected();
+    const next = new Wire();
+    next.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+    const second = deferred<void>();
+    next.handlers["sessions/submitInput"] = async () => {
+      await second.promise;
+      return { receipt: accepted };
+    };
+    await c.connect(next, "device");
+    expect(next.requests("sessions/submitInput")).toHaveLength(0);
+    const explicit = retry ? c.submitInput(input) : undefined;
+    if (retry) await tick();
+    late.resolve();
+    expect(await pending).toMatchObject({ delivery: "not_sent" });
+    expect(s.state.optimistic.map((i) => i.status)).toEqual(retry ? ["sending"] : []);
+    second.resolve();
+    if (explicit) expect((await explicit).receipt).toEqual(accepted);
+    expect(next.requests("sessions/submitInput")).toHaveLength(retry ? 1 : 0);
+  },
+);

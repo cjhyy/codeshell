@@ -27,6 +27,9 @@ export interface SessionTransport {
     params: SessionV3Params<M>,
   ): Promise<SessionV3Result<M>>;
   listen(receiver: Receiver): () => void;
+  /** Retire this view's reads, including pending watch offers. Commands
+   * and receipt lookups belong to the connection, not the view. */
+  retireSession?(sessionId: string): void;
 }
 export interface ClientOptions {
   profile: "desktop" | "mobile" | "hub";

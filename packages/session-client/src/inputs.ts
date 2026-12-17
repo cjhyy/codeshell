@@ -16,6 +16,7 @@ type Entry = {
   result?: Submit;
   flight?: Promise<Submit>;
   seen?: string;
+  attempt?: symbol;
 };
 const key = ({ hostId, projectId, sessionId, inputId, operationId }: SessionInputKey) => ({
   hostId,
@@ -153,6 +154,7 @@ export class Inputs {
     );
     const k = identity(request);
     let entry = this.entries.get(k);
+    const fresh = !entry;
     if (entry) {
       check(canonical(request) === canonical(entry.request), "Input identity conflict");
       if (entry.flight) return entry.flight;
@@ -184,6 +186,7 @@ export class Inputs {
       this.entries.set(k, entry);
     }
     const e = entry;
+    const attempt = (e.attempt = Symbol());
     const valid = () => gen === this.generation && this.entries.get(k) === e;
     e.status = "sending";
     e.flight = c
@@ -193,12 +196,24 @@ export class Inputs {
         return this.record(e, result);
       })
       .catch((err) => {
-        if (valid()) {
-          if (code(err) === -32010) this.revoke(request.sessionId);
-          else if (e.status === "sending") {
-            e.status = "unknown";
-            this.changed();
-          }
+        // Delivery describes this call, not a previous uncertain send of
+        // the same operation. A disconnect can precede local post failure.
+        const unsent =
+          err && typeof err === "object" && "delivery" in err && err.delivery === "not_sent";
+        if (valid() && code(err) === -32010) this.revoke(request.sessionId);
+        else if (
+          fresh &&
+          unsent &&
+          this.entries.get(k) === e &&
+          e.attempt === attempt &&
+          !e.seen &&
+          (!e.result || e.result.receipt.status === "missing")
+        ) {
+          this.entries.delete(k);
+          this.changed();
+        } else if (valid() && e.status === "sending") {
+          e.status = "unknown";
+          this.changed();
         }
         throw err;
       })

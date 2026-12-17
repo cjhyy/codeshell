@@ -169,3 +169,73 @@ test("the production Host drains a full ACK window and restores both watches on 
   expect(frames.filter((m) => m === "hello")).toHaveLength(1);
   expect(owner.client.current).toBe(view);
 });
+
+test("restoring an archived SQLite session reuses its open identity without an extra full read or duplicate dispatch", async () => {
+  const { installDesktopSessions } = await import("../renderer/session-connection.js");
+  const f = await fixture();
+  f.turn("first", "ready");
+  let posts = 0;
+  const { server } = f.endpoints(
+    {
+      ...f.adapter,
+      inputReservation: (...args) => storage().db.request("session-v2/inputReservation", args),
+      inputEvidence: async () => "confirmed",
+    },
+    true,
+    true,
+    async () => {
+      posts++;
+      return { ok: true, reason: "completed" };
+    },
+  );
+  const host = new DesktopHostClient();
+  cleanup.push(() => host.disconnect("unavailable"));
+  const owner = installDesktopSessions(
+    host.sessionV3,
+    Object.assign(new EventTarget(), { hidden: false }),
+  );
+  cleanup.push(owner.dispose);
+  let port!: MessagePort;
+  connect(server, 11, [], (p) => (port = p));
+  // The Host also reads internally when establishing the live watch.
+  // Count the actual requests from the desktop, not those internal checks.
+  const requests: string[] = [];
+  const post = port.postMessage.bind(port);
+  port.postMessage = (message: { method: string }) => {
+    requests.push(message.method);
+    post(message);
+  };
+  await host.attach(port, 1);
+  await owner.ready();
+  const { client } = owner;
+  const { sessionId, projectId } = f.scope;
+  const dir = await client.directory([projectId], { includeArchived: true });
+  const first = await client.open(sessionId);
+  const archive = { ...f.address, archived: true, operationId: "archive" };
+  await client.updateMeta(archive);
+  expect(first.state.session?.archivedAt).toBeDefined();
+  client.close(sessionId);
+  await client.updateMeta({ ...f.address, archived: false, operationId: "restore" });
+  expect(
+    dir.rows(projectId).find((row) => row.sessionId === sessionId)?.archivedAt,
+  ).toBeUndefined();
+  const count = () => requests.filter((m) => m === "session-v2/sessions/open").length;
+  const before = count();
+  const fresh = await client.open(sessionId);
+  expect(before).toBe(1);
+  expect(count()).toBe(before);
+  expect(requests.filter((m) => m === "session-v2/sessions/changes")).toHaveLength(1);
+  await client.updateMeta(archive);
+  expect(fresh.state.session?.archivedAt).toBeUndefined();
+  const input = {
+    ...f.scope,
+    operationId: "write",
+    inputId: "message",
+    channel: "native" as const,
+    input: { task: "next" },
+  };
+  const [a, b] = await Promise.all([client.submitInput(input), client.submitInput(input)]);
+  expect(a.receipt).toMatchObject({ status: "accepted", turnId: "confirmed" });
+  expect(b.receipt).toEqual(a.receipt);
+  expect(posts).toBe(1);
+});
