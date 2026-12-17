@@ -257,6 +257,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     webApi: createDesktopWebService({
       sessionAttachment: (deviceId, params, signal) =>
         desktopHost.callBusiness("mobile/sessionAttachment", { deviceId, params }, signal),
+      sessionAttachmentV3: (deviceId, params, signal) =>
+        desktopHost.callBusiness("mobile/sessionAttachmentV3", { deviceId, params }, signal),
       sessionAttachmentThumbnail,
       async roomAttachment(deviceId, params, signal) {
         const current = async () =>

@@ -116,6 +116,7 @@ import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { HostOutput } from "./host-output.js";
+import { sessionHistoryAttachmentOperation } from "./session-history-attachment-operation.js";
 import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
@@ -541,6 +542,9 @@ const business = new HostBusinessCalls({
       mobileSessionAuthority(deviceId, grant.assertCurrent),
       grant.signal,
     ),
+  ...sessionHistoryAttachmentOperation(sessionReads, mobileSessionAuthority, (command) =>
+    index.readHistory(command),
+  ),
   ...startupOperations,
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),
