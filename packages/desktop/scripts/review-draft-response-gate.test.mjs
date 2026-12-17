@@ -679,6 +679,12 @@ function pureTypescript(
 test("allowed source routes remain non-run metadata and production no-Worker fallback reads", () => {
   const fallback = pureTypescript("../src/main/agent-bridge-fallback.ts");
   const metadata = pureTypescript("../src/main/agent-run-metadata.ts", (name) => {
+    if (name === "../shared/external-runtime-models.js")
+      return {
+        isExternalRuntimeModelKey() {
+          throw Error("Read route checked a run-only model");
+        },
+      };
     assert.equal(name, "@cjhyy/code-shell-core/internal");
     return {
       isOperationBatchAuthorityFrame: () => false,
