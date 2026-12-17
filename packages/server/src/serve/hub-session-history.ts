@@ -5,7 +5,7 @@ import {
   sessionAccessRevoked,
   sessionHistoryResponseBudget,
   sessionHistorySizeError,
-  sessionItemLimits,
+  sessionHistoryPageBytes,
   sessionV3,
   sessionVersion3,
   type SessionAttachmentParamsV3,
@@ -13,6 +13,9 @@ import {
 import {
   readSessionAttachment,
   sessionHistoryReply,
+  fitsSessionOpen,
+  openSessionHistory,
+  DirectoryError,
   type SessionAttachmentRead,
   type SessionV2Directory,
 } from "@cjhyy/code-shell-host/session-v2";
@@ -27,12 +30,14 @@ import type { HubSessionConnection } from "./hub-session-input.js";
 import { hostQueryError } from "./worker-request-policy.js";
 
 const reads = {
+  "session-v2/sessions/open": "sessions/open",
   "session-v2/turns/list": "turns/list",
   "session-v2/items/list": "items/list",
   "session-v2/items/read": "items/read",
 } as const;
 type Method = keyof typeof reads;
-const methods = Object.freeze(Object.keys(reads) as Method[]);
+const allMethods = Object.freeze(Object.keys(reads) as Method[]);
+const methods = allMethods.filter((m) => m !== "session-v2/sessions/open");
 
 export function isHubHistoryMethod(method: string): method is Method {
   return Object.hasOwn(reads, method);
@@ -123,39 +128,80 @@ export function createHubSessionHistory(options: Options) {
     { method, id, params }: HubHistoryRequest,
     connection: HubSessionConnection,
     login: HubHistoryLogin,
+    deliver?: (line: string) => void,
   ) {
     const budget = sessionHistoryResponseBudget(method, params, id);
-    if (!budget.errorFits) return invalidRequest();
+    if (!budget.errorFits) {
+      const invalid = invalidRequest();
+      deliver?.(invalid);
+      return invalid;
+    }
     const denied = () => hostQueryError(id, sessionAccessRevoked, "会话访问已失效");
     const unavailable = () => hostQueryError(id, -32601, "会话方法不可用");
-    try {
+    const grant = connection.negotiation?.readGrant(method);
+    let access: ReturnType<typeof authorize>;
+    let checkWaiters: (() => void) | undefined;
+    const prepare = async () => {
       if (connection.version === null) return hostQueryError(id, -32600, "请先协商会话协议");
-      const grant = connection.negotiation?.readGrant(method);
       if (connection.version !== sessionVersion3 || !grant) return unavailable();
       const parsed = sessionV3[method].params.safeParse(params);
       if (!parsed.success) return hostQueryError(id, -32602, "会话历史读取参数无效");
-      const access = authorize(parsed.data, login);
+      access = authorize(parsed.data, login);
       if (!access) return denied();
-      const command = {
-        read: reads[method],
-        params: parsed.data,
-        context: { ...access.context, historyEnvelopeBytes: budget.envelopeBytes },
+      const context = { ...access.context, historyEnvelopeBytes: budget.envelopeBytes };
+      const operation = reads[method];
+      const result = async () => {
+        if (operation === "sessions/open") {
+          const open = connection.directory?.open;
+          if (!open) throw new DirectoryError(-32601, "会话方法不可用");
+          const { authority, service, decisions } = open;
+          return openSessionHistory({
+            service,
+            decisions,
+            authority: authority(),
+            context,
+            params: parsed.data,
+            read: (command) => getSessionIndex().readHistory(command),
+          });
+        }
+        const command = { read: operation, params: parsed.data, context };
+        const reply = await getSessionIndex().readHistory(command);
+        return { answer: sessionHistoryReply(command, reply), assertCurrent: undefined };
       };
-      const reply = await getSessionIndex().readHistory(command);
-      if (
-        connection.version !== sessionVersion3 ||
-        connection.negotiation?.readGrant(method) !== grant
-      )
-        return unavailable();
-      if (!access.valid()) return denied();
+      const { answer, assertCurrent } = await result();
+      checkWaiters = assertCurrent;
       // Host 统一校验 v3 结构、翻译空会话及错误。出站再按实际序列化结果兜底。
-      const answer = sessionHistoryReply(command, reply);
+      if (
+        operation === "sessions/open" &&
+        "result" in answer &&
+        !fitsSessionOpen(params, answer.result, budget.envelopeBytes)
+      )
+        return hostQueryError(id, -32603, "首屏数据无效");
       const line = JSON.stringify({ jsonrpc: "2.0", id, ...answer });
-      if (Buffer.byteLength(line) <= sessionItemLimits.pageBytes) return line;
+      if (Buffer.byteLength(line) <= sessionHistoryPageBytes(method, params)) return line;
       return JSON.stringify({ jsonrpc: "2.0", id, error: sessionHistorySizeError });
-    } catch {
-      return hostQueryError(id, -32603, "会话历史暂时无法读取");
+    };
+    const failure = (error: unknown) =>
+      error instanceof DirectoryError
+        ? hostQueryError(id, error.code, error.message)
+        : hostQueryError(id, -32603, "会话历史暂时无法读取");
+    let line = await prepare().catch(failure);
+    // Check again after serialization, in the same job that writes the socket.
+    try {
+      if (access) {
+        if (
+          connection.version !== sessionVersion3 ||
+          connection.negotiation?.readGrant(method) !== grant
+        )
+          line = unavailable();
+        else if (!access.valid()) line = denied();
+        else checkWaiters?.();
+      }
+    } catch (error) {
+      line = failure(error);
     }
+    deliver?.(line);
+    return line;
   }
 
   async function attachment(
@@ -207,5 +253,5 @@ export function createHubSessionHistory(options: Options) {
       hubJson(res, error.status, { error: error.message });
     }
   }
-  return { methods, read, attachment, handleAttachment };
+  return { methods, allMethods, read, attachment, handleAttachment };
 }

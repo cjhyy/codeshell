@@ -308,6 +308,7 @@ test("Hub session versions are isolated across tabs sharing a login and across r
     capabilities: {
       methods: [
         projects,
+        "session-v2/sessions/open",
         "session-v2/turns/list",
         "session-v2/items/list",
         "session-v2/items/read",

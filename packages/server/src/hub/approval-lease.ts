@@ -24,45 +24,57 @@ export class ApprovalLeases {
     private readonly ttlMs = 30_000,
     private readonly now: () => number = Date.now,
     /** Waiting requests as `sessions/open` and the directory read them. */
-    private readonly live?: Pick<SessionLiveDecisions, "open" | "settle" | "closeGeneration">,
+    private readonly live?: SessionLiveDecisions,
   ) {}
 
   /** Requests belong to the worker that raised them; this counts its exits. */
   private generation = 0;
 
-  add(approval: HubApproval): void {
+  add(approval: HubApproval) {
     const existing = this.entries.get(approval.requestId);
+    if (typeof approval.expiresAt === "number" && approval.expiresAt <= this.now()) return false;
+    if (
+      existing &&
+      (existing.approval.sessionId !== approval.sessionId ||
+        existing.approval.generation !== approval.generation ||
+        existing.approval.connectionId !== approval.connectionId)
+    )
+      return false;
+    if (!existing && this.entries.size >= 256) throw new Error("too many pending approvals");
+    const announced = this.live && announcedDecision(approval, this.generation);
+    if (announced && !this.live?.open(announced)) return false;
     if (existing) {
-      // A republished request (the user kept a question open) replaces its
-      // payload for later snapshots; the holder lease is unchanged.
+      if (this.live && !announced) return false;
       existing.approval = approval;
-      return;
+      return !existing.submitted;
     }
-    if (this.entries.size >= 256) throw new Error("too many pending approvals");
     this.entries.set(approval.requestId, {
       approval,
       holderId: null,
       expiresAt: 0,
       submitted: false,
     });
-    const announced = this.live && announcedDecision(approval, this.generation);
-    if (announced) this.live!.open(announced);
+    return true;
+  }
+  private active(approval: HubApproval) {
+    return typeof approval.expiresAt !== "number" || approval.expiresAt > this.now();
   }
 
   hasSession(sessionId: string): boolean {
-    for (const { approval } of this.entries.values()) {
-      if (approval.sessionId === sessionId) return true;
+    for (const { approval, submitted } of this.entries.values()) {
+      if (approval.sessionId === sessionId && (submitted || this.active(approval))) return true;
     }
     return false;
   }
 
   get(requestId: string): HubApproval | undefined {
-    return this.entries.get(requestId)?.approval;
+    const entry = this.entries.get(requestId);
+    return entry && !entry.submitted && this.active(entry.approval) ? entry.approval : undefined;
   }
 
   snapshot(): HubApproval[] {
     return [...this.entries.values()]
-      .filter((entry) => !entry.submitted)
+      .filter((entry) => !entry.submitted && this.active(entry.approval))
       .map((entry) => entry.approval);
   }
 
@@ -71,7 +83,7 @@ export class ApprovalLeases {
   snapshotLeases(): ApprovalLease[] {
     const now = this.now();
     return [...this.entries.values()]
-      .filter((entry) => !entry.submitted)
+      .filter((entry) => !entry.submitted && this.active(entry.approval))
       .map((entry) => ({
         requestId: entry.approval.requestId,
         holderId: entry.expiresAt > now ? entry.holderId : null,
@@ -82,7 +94,8 @@ export class ApprovalLeases {
   claim(requestId: string, holderId: string): ApprovalLease {
     this.sweep();
     const entry = this.entries.get(requestId);
-    if (!entry || entry.submitted) throw new Error("approval is no longer pending");
+    if (!entry || entry.submitted || !this.active(entry.approval))
+      throw new Error("approval is no longer pending");
     if (entry.holderId && entry.holderId !== holderId) {
       throw new Error("approval is being handled on another device");
     }
@@ -98,6 +111,7 @@ export class ApprovalLeases {
     this.claim(requestId, holderId);
     const entry = this.entries.get(requestId)!;
     entry.submitted = true;
+    this.live?.submitted(entry.approval.sessionId, requestId, true);
     return entry.approval;
   }
 
@@ -113,18 +127,29 @@ export class ApprovalLeases {
     for (const requestId of this.entries.keys()) this.release(requestId, holderId);
   }
 
-  resolved(requestId: string): void {
-    const sessionId = this.entries.get(requestId)?.approval.sessionId;
+  resolved(requestId: string, route?: Record<string, unknown>) {
+    const approval = this.entries.get(requestId)?.approval;
+    if (!approval) return false;
+    if (
+      route &&
+      (["sessionId", "connectionId", "generation"] as const).some(
+        (k) => route[k] !== undefined && route[k] !== approval[k],
+      )
+    )
+      return false;
+    const sessionId = approval.sessionId;
     // The worker recorded this ending itself; the request just stops waiting.
     if (sessionId) this.live?.settle(sessionId, requestId);
     if (this.entries.delete(requestId)) {
       this.onChange({ requestId, holderId: null, expiresAt: null });
     }
+    return true;
   }
 
   retry(requestId: string): void {
     const entry = this.entries.get(requestId);
-    if (!entry) return;
+    if (!entry?.submitted) return;
+    this.live?.submitted(entry.approval.sessionId, requestId, false);
     entry.submitted = false;
     entry.holderId = null;
     entry.expiresAt = 0;
@@ -134,7 +159,10 @@ export class ApprovalLeases {
   /** The worker is gone: nobody can answer, and what it recorded gets its ending. */
   clear(): void {
     this.live?.closeGeneration(this.generation++);
-    for (const id of this.entries.keys()) this.resolved(id);
+    for (const requestId of this.entries.keys()) {
+      this.entries.delete(requestId);
+      this.onChange({ requestId, holderId: null, expiresAt: null });
+    }
   }
 
   sweep(): void {
