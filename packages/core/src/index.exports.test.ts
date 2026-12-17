@@ -321,6 +321,8 @@ const expectedRuntimeExportsByPartition = {
     "unbindSource",
     "resolveEffectiveSourceAccess",
     "defaultCredentialStatus",
+    "buildSessionTitle",
+    "creationMount",
     "buildSourcesContextSummary",
     "deleteWorkspaceProfile",
     "listWorkspaceProfiles",
