@@ -14,10 +14,10 @@
  *                        text output → injected into the *next* turn's user
  *                        message by turn-loop (the guard just tracks state).
  *
- * Everything decays naturally on any write/Bash/AskUser tool (state reset).
+ * Actions interrupt both streaks but preserve same-target read history.
  */
 
-import type { ToolCall, ToolResult } from "../types.js";
+import type { RegisteredTool, ToolCall, ToolResult } from "../types.js";
 import { READ_ONLY_TOOLS } from "./plan-mode-allowlist.js";
 
 const READ_BUDGET = 3;
@@ -27,6 +27,9 @@ const DEDUPE_OFFSET_BUCKET = 50;
 // 512 distinct read signatures is far above what any real investigation
 // touches; once exceeded, evict oldest insertion-order entries.
 const READ_HISTORY_MAX = 512;
+
+// Only for legacy preToolCheck(call) callers without a registry. Unknown names stay neutral.
+const LEGACY_ACTIONS = new Set(["Bash", "Edit", "Write", "NotebookEdit"]);
 
 interface ReadKey {
   tool: string;
@@ -65,13 +68,18 @@ export class InvestigationGuard {
     this.policy = policy;
   }
 
-  preToolCheck(call: ToolCall): GuardDecision | undefined {
+  preToolCheck(
+    call: ToolCall,
+    toolDef?: Pick<RegisteredTool, "isReadOnly">,
+  ): GuardDecision | undefined {
     const tool = call.toolName;
-    if (!READ_ONLY_TOOLS.has(tool)) {
-      if (this.isMutatingTool(tool)) {
-        this.consecutiveReads = 0;
-        this.turnHasSideEffect = true;
-      }
+    const isAction = toolDef
+      ? !(toolDef.isReadOnly ?? READ_ONLY_TOOLS.has(tool))
+      : LEGACY_ACTIONS.has(tool);
+    // Questions are read-only but communicate with the user.
+    if (isAction || tool === "AskUserQuestion" || tool === "AskUserQuestionAsync") {
+      this.consecutiveReads = 0;
+      this.turnHasSideEffect = true;
       return undefined;
     }
 
@@ -162,14 +170,6 @@ export class InvestigationGuard {
       );
     }
     return undefined;
-  }
-
-  private isMutatingTool(name: string): boolean {
-    if (name === "Bash") return true;
-    if (name === "Edit" || name === "Write" || name === "NotebookEdit") return true;
-    if (name === "AskUserQuestion" || name === "AskUserQuestionAsync") return true;
-    if (name === "TodoWrite") return false;
-    return false;
   }
 
   private buildKey(call: ToolCall): ReadKey | undefined {

@@ -1005,15 +1005,14 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         hubJson(res, 404, { error: "API endpoint not found" });
         return;
       }
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        hubJson(res, 405, { error: "method not allowed" });
-        return;
-      }
-      // Public static shell contains no user data and supplies the setup/login page.
-      await serveStatic(req, res);
+    } else if (!passcode.gate(req, res)) {
       return;
     }
-    if (!passcode.gate(req, res)) return;
+    // Hub's static shell is public so it can serve the setup and login pages.
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      hubJson(res, 405, { error: "method not allowed" });
+      return;
+    }
     await serveStatic(req, res);
   };
   const server: Server = createServer((req, res) => {

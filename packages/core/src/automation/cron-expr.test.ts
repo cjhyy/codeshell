@@ -43,6 +43,33 @@ describe("parseCronExpression — field parsing", () => {
     const c = parseCronExpression("0 0-12/3 * * *");
     expect([...c.hours].sort((a, b) => a - b)).toEqual([0, 3, 6, 9, 12]);
   });
+  test("accepts leading zeros and keeps a/n limited to the single value a", () => {
+    const c = parseCronExpression("05/02 09,12 * * 01-05/02");
+    expect([...c.minutes]).toEqual([5]);
+    expect([...c.hours]).toEqual([9, 12]);
+    expect([...c.daysOfWeek]).toEqual([1, 3, 5]);
+  });
+  test.each([
+    "*/5-9 * * * *",
+    "1* 9 * * *",
+    "0 9 * * 1-5*",
+    "0 9 * * 1*-5",
+    "0 9 * * 1-5/2*",
+    "0 9,12*,18 * * *",
+    "1x * * * *",
+    "+1 * * * *",
+    "1.0 * * * *",
+    "1e1 * * * *",
+    "0x10 * * * *",
+    "1２ * * * *",
+    "*/+5 * * * *",
+    "*/ * * * *",
+    "-5 * * * *",
+    "0- * * * *",
+    "0,,5 * * * *",
+  ])("requires nonempty ASCII decimal numbers in %s", (expr) => {
+    expect(() => parseCronExpression(expr)).toThrow("Invalid cron");
+  });
   test("throws on invalid field count", () => {
     expect(() => parseCronExpression("0 9 * *")).toThrow(/cron/i);
   });
@@ -54,6 +81,8 @@ describe("parseCronExpression — field parsing", () => {
   test("throws on out-of-range values", () => {
     expect(() => parseCronExpression("99 9 * * *")).toThrow();
     expect(() => parseCronExpression("0 25 * * *")).toThrow();
+    expect(() => parseCronExpression("5-1 * * * *")).toThrow();
+    expect(() => parseCronExpression("*/0 * * * *")).toThrow();
   });
 });
 
