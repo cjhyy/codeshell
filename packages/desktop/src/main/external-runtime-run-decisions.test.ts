@@ -45,10 +45,10 @@ describe("B-19: an external run's requests are decided by what it really runs wi
     expect((await backendFor("dontAsk")).backend).toBeUndefined();
   });
 
-  test("a run that really has full access is answered once, with no window involved", async () => {
+  test("a start flag without an executing turn must still ask a person", async () => {
     const { backend, shown } = await backendFor("bypassPermissions");
     expect(await backend!.requestApproval(write)).toEqual({ approved: true });
-    expect(shown).toEqual([]);
+    expect(shown).toEqual(["Write"]);
   });
 
   test("two identical requests are settled one by one", async () => {
@@ -68,11 +68,10 @@ describe("B-19: an external run's requests are decided by what it really runs wi
     const withdrawn = new AbortController();
     withdrawn.abort();
     await backend!.requestApproval(write, { signal: withdrawn.signal });
-    // Each one went to the person's channel, which applies its own withdrawal and timeout rules.
-    expect(shown).toEqual(["__ask_user__", "Write", "Write"]);
+    expect(shown).toEqual(["__ask_user__", "Write"]);
   });
 
-  test("with nobody to ask, a full-access run still refuses a forced review", async () => {
+  test("without live evidence or a person both ordinary and forced requests are refused", async () => {
     const { toolApprovalBackend } = await prepareExternalRuntimeApprovals({
       request: { sessionId: "s-1", permissionMode: "bypassPermissions", planMode: false },
       fullAccess: true,
@@ -80,7 +79,7 @@ describe("B-19: an external run's requests are decided by what it really runs wi
       policy: { offer: async () => undefined } as unknown as ExternalNativeRuntimePolicy,
       featureFlags: () => ({}),
     });
-    expect(await toolApprovalBackend!.requestApproval(write)).toEqual({ approved: true });
+    expect(await toolApprovalBackend!.requestApproval(write)).toMatchObject({ approved: false });
     expect(
       await toolApprovalBackend!.requestApproval(write, { requireExplicitApproval: true } as never),
     ).toMatchObject({ approved: false });

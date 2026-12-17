@@ -1,3 +1,4 @@
+import { withExternalProviderTurn } from "./external-runtime-approval-turn.js";
 import type { ToolContext } from "@cjhyy/code-shell-core/extension";
 import type { AgentBridge } from "./agent-bridge.js";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
@@ -94,7 +95,10 @@ export function captureExternalRuntimeToolTurn({
     signal: AbortSignal.any([run.signal, turnSignal]),
     runToolWithTrace: (toolCallId, operation, toolName) => {
       const bounded = () =>
-        entry.profileControl?.call(toolCallId, toolName, operation) ?? operation();
+        withExternalProviderTurn(
+          physicalTurn,
+          () => entry.profileControl?.call(toolCallId, toolName, operation) ?? operation(),
+        );
       return modelTrace
         ? modelTrace.runHostTool(toolCallId, bounded)
         : withModelTraceContext(traceContext, bounded);
