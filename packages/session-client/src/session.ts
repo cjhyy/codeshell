@@ -32,6 +32,7 @@ type Owner = {
   connection(): Connection;
   foreground(): boolean;
   authorize(row: Opened["session"]): void;
+  observed(row: Opened["session"]): void;
   changed(): void;
   revoke(id: string): void;
   evict(id: string): void;
@@ -73,7 +74,19 @@ export type SessionView = Pick<
   | "readRange"
 >;
 
+export function readSessionRow(c: Connection, sessionId: string): Promise<Opened> {
+  return c.rpc("session-v2/sessions/open", {
+    hostId: c.hostId,
+    sessionId,
+    initialTurnsPage: { itemsView: "notLoaded", limit: 1 },
+  });
+}
+
+type Opening = { row?: Opened["session"]; written?: boolean };
+
 export class Session {
+  private opening?: Opening;
+  private staleRow = false;
   private generation = 0;
   private stop?: () => void;
   private cancel?: () => void;
@@ -205,6 +218,7 @@ export class Session {
     };
   }
   private retire() {
+    this.opening = undefined;
     this.cards = new WeakMap();
     this.generation++;
     this.stop?.();
@@ -231,11 +245,27 @@ export class Session {
     const h = this.history;
     this.history = undefined;
     if (!h && this.previousIncarnation) this.owner.replaced(this.id);
-    return h;
+    return this.staleRow ? undefined : h;
+  }
+  invalidateRow() {
+    this.staleRow = true;
+  }
+  rowScope() {
+    const gen = this.generation;
+    return () => this.current(gen);
+  }
+  get snapshot() {
+    return this.history;
+  }
+  written() {
+    if (this.opening) this.opening.written = true;
   }
   updateRow(row: Opened["session"]) {
-    if (this.history && this.history.session.projectId === row.projectId)
+    if (this.opening) this.opening.row = row;
+    if (this.history && this.history.session.projectId === row.projectId) {
+      this.staleRow = false;
       this.history.session = row;
+    }
   }
   foreground(active: boolean) {
     if (!active) {
@@ -296,6 +326,10 @@ export class Session {
             continue;
           }
           check(this.current(gen));
+          if (push && !opened && this.staleRow) {
+            await this.readPending(c, gen);
+            check(this.current(gen));
+          }
           if (push) await this.subscribe(c, gen);
           else {
             this.polling = true;
@@ -331,6 +365,8 @@ export class Session {
       itemsView: this.mobile ? ("summary" as const) : ("full" as const),
       limit: Math.min(this.mobile ? 20 : 10, c.hello.capabilities.maxTurnsPage),
     };
+    const opening: Opening = {};
+    this.opening = opening;
     const answer = await c.rpc("session-v2/sessions/open", {
       ...this.address(c),
       initialTurnsPage,
@@ -342,7 +378,31 @@ export class Session {
     );
     this.owner.authorize(answer.session);
     this.project = answer.session.projectId;
-    const h = new History(answer, this.owner.options);
+    const raced = opening.row;
+    let row = answer.session;
+    if (
+      opening.written ||
+      (raced?.projectId === row.projectId && JSON.stringify(raced) !== JSON.stringify(row))
+    ) {
+      // The open may lie on either side of an update. Read just this
+      // address after both deliveries, retaining the original history,
+      // subscription barrier and waiters.
+      const checked = await readSessionRow(c, this.id);
+      check(
+        this.current(gen) &&
+          checked.session.hostId === c.hostId &&
+          checked.session.sessionId === this.id &&
+          checked.session.projectId === row.projectId,
+      );
+      if (checked.incarnation !== answer.incarnation)
+        throw Object.assign(Error("Stream changed"), { code: -32021 });
+      row =
+        opening.row && opening.row !== raced && opening.row.projectId === row.projectId
+          ? opening.row
+          : checked.session;
+    }
+    this.opening = undefined;
+    const h = new History({ ...answer, session: row }, this.owner.options);
     if (this.previousIncarnation && this.previousIncarnation !== answer.incarnation) {
       this.expanded.clear();
       this.owner.replaced(this.id);
@@ -350,6 +410,8 @@ export class Session {
       h.anchor = old.anchor;
     }
     this.history = h;
+    this.staleRow = false;
+    this.owner.observed(row);
     this.previousIncarnation = h.incarnation;
     this.pending = this.owner.foreground() ? answer.pending : undefined;
     this.owner.inputs.observe(this.id, [...h.items.values()]);
@@ -411,10 +473,7 @@ export class Session {
     const prior = this.history?.session;
     // changes has no waiter information. A minimal open refreshes only this
     // live authority, never skipping rows by taking a later open watermark.
-    const answer = await c.rpc("session-v2/sessions/open", {
-      ...this.address(c),
-      initialTurnsPage: { itemsView: "notLoaded", limit: 1 },
-    });
+    const answer = await readSessionRow(c, this.id);
     check(
       this.current(gen) &&
         answer.session.hostId === c.hostId &&
@@ -422,6 +481,7 @@ export class Session {
     );
     if (answer.incarnation !== this.history?.incarnation)
       throw Object.assign(Error("Stream changed"), { code: -32021 });
+    this.staleRow = false;
     const pending = this.owner.foreground() ? answer.pending : undefined;
     const changed = JSON.stringify(this.pending) !== JSON.stringify(pending);
     if (changed) this.pending = pending;
@@ -430,7 +490,9 @@ export class Session {
       JSON.stringify(this.history.session) === JSON.stringify(answer.session)
     )
       return changed;
+    check(answer.session.projectId === this.history.session.projectId);
     this.history.session = answer.session;
+    this.owner.observed(answer.session);
     return true;
   }
   private async recover(c: Connection, gen: number) {

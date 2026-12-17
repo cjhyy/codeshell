@@ -14,7 +14,7 @@ import {
   type Hello,
 } from "./protocol.js";
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
-import { Session, type SessionView } from "./session.js";
+import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
 import type { History } from "./history.js";
 
@@ -44,6 +44,7 @@ export class SessionClient {
     () => this.changed(),
     (id) => this.revoke(id),
   );
+  private confirmations = new WeakMap<History, symbol>();
   private writes = new Map<symbol, string>();
   private blocked = new Set<string>();
   private deniedProjects = new Set<string>();
@@ -265,6 +266,9 @@ export class SessionClient {
         connection: () => this.connection(),
         foreground: () => this.active,
         authorize: (row) => this.authorize(row),
+        observed: (row) => {
+          for (const d of this.directories) d.observed(row);
+        },
         changed: () => this.changed(),
         revoke: (id) => this.revoke(id),
         evict: (id) => this.sessions.get(id)?.limit(),
@@ -299,6 +303,7 @@ export class SessionClient {
         deny: (id) => this.denyProject(id),
         removed: (id) => this.removed(id),
         peers: () => this.directories,
+        snapshot: (id) => this.snapshot(id)?.session,
         project: (id) => this.sessions.get(id)?.projectId ?? this.cache.get(id)?.session.projectId,
         forget: (d) => this.directories.delete(d),
       },
@@ -321,6 +326,62 @@ export class SessionClient {
     const h = this.cache.get(r.sessionId);
     if (h && h.session.projectId === r.projectId) h.session = r;
   }
+  private snapshot(id: string) {
+    return this.sessions.get(id)?.snapshot ?? this.cache.get(id);
+  }
+  // Without a project-versioned row, a successful write may equally be
+  // the replay of a much older operation. Verify only a conflicting row.
+  private async confirmWrite(
+    c: Connection,
+    id: string,
+    token: symbol,
+    result: SessionV3Result<Write>,
+  ) {
+    const h = this.snapshot(id);
+    if (!h) {
+      this.sessions.get(id)?.written();
+      return;
+    }
+    const row = h.session;
+    const candidate =
+      "session" in result
+        ? result.session
+        : { ...row, settings: result.settings, effective: result.effective };
+    check(candidate.projectId === row.projectId);
+    if (!this.confirmations.has(h) && JSON.stringify(candidate) === JSON.stringify(row)) return;
+    const scope = this.sessions.get(id)?.rowScope();
+    this.confirmations.set(h, token);
+    // Closing a view may move this snapshot to the cache. Reopening
+    // the same snapshot establishes a new authority for its active view.
+    const owns = () =>
+      this.writes.has(token) && this.snapshot(id) === h && (!this.sessions.has(id) || scope?.());
+    const current = () => owns() && this.confirmations.get(h) === token && h.session === row;
+    try {
+      const checked = await readSessionRow(c, id);
+      if (!current()) return;
+      check(
+        checked.session.hostId === c.hostId &&
+          checked.session.projectId === row.projectId &&
+          checked.session.sessionId === id,
+      );
+      if (checked.incarnation !== h.incarnation) {
+        this.forget(id);
+        this.changed();
+        return;
+      }
+      this.row(checked.session);
+      for (const d of this.directories) d.observed(checked.session);
+    } catch (e) {
+      if (owns() && code(e) === -32010) throw e;
+      if (!current()) return;
+      // The Host already committed the write. A failed read must not
+      // convert its receipt into a failed operation or seed a stale cache.
+      this.cache.delete(id);
+      this.sessions.get(id)?.invalidateRow();
+    } finally {
+      if (this.confirmations.get(h) === token) this.confirmations.delete(h);
+    }
+  }
   private async write<M extends Write>(
     method: M,
     params: SessionV3Params<M>,
@@ -339,6 +400,8 @@ export class SessionClient {
       await Promise.all(
         [...this.directories].map((d) => d.write(params.sessionId, result, handled)),
       );
+      check(this.writes.has(token));
+      if (!handled.size) await this.confirmWrite(c, params.sessionId, token, result);
       check(this.writes.has(token));
       this.changed();
       return result;
