@@ -108,6 +108,11 @@ export const RELEASE_PACKAGES: readonly ReleasePackageDefinition[] = [
     publish: false,
   },
   {
+    directory: "packages/session-client",
+    name: "@cjhyy/code-shell-session-client",
+    publish: false,
+  },
+  {
     directory: "packages/desktop",
     name: "@cjhyy/code-shell-desktop",
     publish: false,

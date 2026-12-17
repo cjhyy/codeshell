@@ -1,0 +1,35 @@
+{
+  "name": "@cjhyy/code-shell-session-client",
+  "version": "0.14.0-rc.1",
+  "private": true,
+  "description": "Shared Session v3 client state for desktop, browser and React Native.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun run clean && tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "typecheck:tests": "tsc -p tsconfig.tests.json"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cjhyy/codeshell.git",
+    "directory": "packages/session-client"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@cjhyy/code-shell-core": "workspace:*"
+  }
+}

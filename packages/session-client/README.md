@@ -1,0 +1,35 @@
+# Session v3 client
+
+`@cjhyy/code-shell-session-client` is a private, ESM-only workspace. Build Core declarations and this package with `bun run build`. Only the public Session protocol types cross the package boundary. There is no persistent storage.
+
+```ts
+import { SessionClient } from "@cjhyy/code-shell-session-client";
+
+const client = new SessionClient({ profile: "mobile", clock });
+const stop = client.observe(render);
+await client.connect(physicalTransport, accessDomain);
+const directory = await client.directory([projectId]);
+const view = await client.open(sessionId);
+view.setAnchor({ turnId });
+const page = await view.expand(turnId);
+if (page.nextCursor) await view.listItems({ turnId, cursor: page.nextCursor });
+const { part, next } = await view.readRange(turnId, itemId, {
+  field: "result",
+  offset: 0,
+  length: 262144,
+});
+stop();
+client.dispose();
+```
+
+Supply a clock whose `schedule(ms, callback)` returns a cancellation function. Supply one `SessionTransport` per physical port or socket. Its typed `request` returns the validated RPC result or rejects with a numeric `code`. Its `listen` binds before initialize, returns a detach function and routes lifecycle events, v3 notifications, access revocation and stream resync. Forward an envelope epoch when available. The adapter owns transport acknowledgements. Reconnect with a new transport and the same access domain only for unchanged credentials, principal and workspace grants. Call `unbind` when that authority ends.
+
+Read `current.state` immediately after starting `open` for cached data and loading state. Treat snapshots as immutable. One foreground selection switches with `open`. Use `watch` for additional open sessions and `close(id)` to release them. Await requests and handle failures, including retired reads after a switch. Render from normalized state, retaining `turnId` and `parentItemId`. Use the returned list cursors unchanged. A view with `evicted` can refetch from either edge. Pass the returned range `next` unchanged until absent. Only `view.action(currentItem)` yields a current waiter. Recheck at interaction time.
+
+Desktop and Hub request 10 full turns. Mobile starts with 20 summaries. Use `state.visibleItems` for the current expansion and `state.items` for normalized data. Inspect the actual `itemsView` of each turn. Call `listItems` to fill a downgraded page and `readItems` for details. Expansion is local to the open view. Recovery uses the protocol's unfiltered changes. Without push, foreground views poll changes every 1.5 seconds and request one unloaded turn via open to check waiters.
+
+The in-memory cache keeps up to eight sessions including open views. Active watches stay pinned until closed. The default per-session history budget is 80 turns and 4 MiB of serialized rows. Set `historyTurns` and `historyBytes` to tune these soft limits. A pinned anchor or the last visible item may exceed them.
+
+A directory with multiple projects uses one global subscription. Use `rows(projectId)`, `more` and `next` on the handle. Close it when finished. Settings, metadata and input methods take the protocol payload including Host and operation identity. Keep the same input and identifiers on an explicit retry. The client checks uncertain receipts before submitting again. Render `state.optimistic` alongside real items. No automatic retry submits user input.
+
+Run package tests with `node scripts/run-bun-test-shard.mjs --timeout 30000 packages/session-client/src`. On macOS, after building, run `node scripts/replay-session-client.mjs <installed-RN-project> <Hermes-SDK> <ignored-output-directory>`. The SDK directory contains `include/{jsi,hermes}` and `hermesvm.framework`. Use matching React Native, Expo Metro and hermesc versions from the mobile lock and select installed Chromium via `PLAYWRIGHT_BROWSERS_PATH` or `CHROME_PATH`. The runner uses the same captured §9.1 data and checks in Chromium and Metro's iOS bundle on a native Hermes JSI runtime. The clock and transport are simulated. No app or device is launched.

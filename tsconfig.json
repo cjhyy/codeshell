@@ -28,6 +28,7 @@
         "packages/core/src/cli/agent-server-stdio.ts"
       ],
       "@cjhyy/code-shell-core/*": ["packages/core/src/*"],
+      "@cjhyy/code-shell-session-client": ["packages/session-client/src/index.ts"],
       "@cjhyy/code-shell-link": ["packages/link/src/index.ts"],
       "@cjhyy/code-shell-capability-coding": ["packages/coding/src/index.ts"],
       "@cjhyy/code-shell-capability-coding/capability": ["packages/coding/src/index.capability.ts"],
