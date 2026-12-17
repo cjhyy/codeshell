@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -35,16 +37,82 @@ describe("session-titles-store", () => {
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
   });
 
-  test("isolates corrupt or invalid shapes and can recover on the next rename", async () => {
-    await writeFile(file, '["wrong shape"]', "utf8").catch(async () => {
-      // Parent is absent on a new fixture.
-      await setTitle("bootstrap", "temporary");
-      await writeFile(file, '["wrong shape"]', "utf8");
-    });
+  test("creates a missing registry only after beforeCommit", async () => {
     expect(await listTitles()).toEqual({});
-    await setTitle("session-ok", "Recovered");
-    expect(await listTitles()).toEqual({ "session-ok": "Recovered" });
+    const beforeCommit = mock(() => expect(existsSync(file)).toBe(false));
+    await setTitle("first", "First", beforeCommit);
+    expect(beforeCommit).toHaveBeenCalledTimes(1);
+    expect(beforeCommit).toHaveBeenCalledWith();
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ first: "First" });
   });
+
+  test.each([
+    { raw: '{"old":"Keep"', visible: {} },
+    { raw: '["wrong shape"]', visible: {} },
+    { raw: '{"old":"Keep","bad":42}', visible: { old: "Keep" } },
+  ])("preserves invalid registry %j until repaired", async ({ raw, visible }) => {
+    await mkdir(join(root, "desktop"));
+    const original = Buffer.from(raw);
+    await writeFile(file, original);
+    expect(await listTitles()).toEqual(visible);
+    const beforeCommit = mock(() => {});
+    await expect(setTitle("new", "New", beforeCommit)).rejects.toThrow();
+    expect(beforeCommit).not.toHaveBeenCalled();
+    expect(await readFile(file)).toEqual(original);
+
+    await writeFile(file, '{"old":"Keep"}');
+    await setTitle("new", "New", beforeCommit);
+    expect(beforeCommit).toHaveBeenCalledTimes(1);
+    expect(await listTitles()).toEqual({ old: "Keep", new: "New" });
+  });
+
+  test("the default store also refuses to overwrite a partially invalid registry", async () => {
+    await mkdir(join(root, "desktop"));
+    const original = Buffer.from('{"old":"Keep","constructor":"invalid"}');
+    await writeFile(file, original);
+    // The default store captures its path at import time, before any test override.
+    execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `import assert from "node:assert/strict";
+         import { listTitles, setTitle } from "./session-titles-store.ts";
+         assert.deepEqual({ ...await listTitles() }, { old: "Keep" });
+         let called = false;
+         await assert.rejects(setTitle("new", "New", () => { called = true; }));
+         assert.equal(called, false);`,
+      ],
+      {
+        cwd: import.meta.dir,
+        env: { ...process.env, HOME: root, USERPROFILE: root, CODE_SHELL_HOME: root },
+      },
+    );
+    expect(await readFile(file)).toEqual(original);
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "rejects EACCES before commit and keeps old titles when read access returns",
+    async () => {
+      await setTitle("old", "Keep");
+      const original = await readFile(file);
+      const beforeCommit = mock(() => {});
+      await chmod(file, 0o000);
+      try {
+        expect(await listTitles()).toEqual({});
+        await expect(setTitle("new", "New", beforeCommit)).rejects.toMatchObject({
+          code: "EACCES",
+        });
+      } finally {
+        await chmod(file, 0o600);
+      }
+      expect(beforeCommit).not.toHaveBeenCalled();
+      expect(await readFile(file)).toEqual(original);
+
+      await setTitle("new", "New", beforeCommit);
+      expect(beforeCommit).toHaveBeenCalledTimes(1);
+      expect(await listTitles()).toEqual({ old: "Keep", new: "New" });
+    },
+  );
 
   test("rejects traversal-shaped ids and unbounded titles", async () => {
     expect(() => setTitle("../escape", "bad")).toThrow(/session id/);

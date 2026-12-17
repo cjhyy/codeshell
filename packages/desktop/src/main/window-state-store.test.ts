@@ -2,10 +2,12 @@ import { afterEach, describe, test, expect, spyOn } from "bun:test";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   __setWindowStateFileForTest,
+  cleanupOrphanedWindowWrites,
   loadWindowState,
   sanitizeWindowState,
   saveWindowState,
@@ -72,7 +74,8 @@ describe("window-state persistence", () => {
 });
 
 async function windowFixture() {
-  const root = await mkdtemp(join(tmpdir(), "window-write-"));
+  // Startup cleanup rejects linked ancestors, and macOS tmpdir() sits under /var -> /private/var.
+  const root = await mkdtemp(join(realpathSync(tmpdir()), "window-write-"));
   roots.push(root);
   const file = join(root, "window.json");
   __setWindowStateFileForTest(file);
@@ -240,4 +243,177 @@ test("cleanup rechecks ownership when a busy file is replaced between retries", 
     busy.mockRestore();
     commit.mockRestore();
   }
+});
+
+describe("orphaned window writes at startup", () => {
+  function candidate(target: string, pid: string | number) {
+    return `${target}.${pid}.${crypto.randomUUID()}.tmp`;
+  }
+
+  const privateFile = (path: string) => fs.writeFile(path, "partial", { mode: 0o600, flag: "wx" });
+  const missing = () => {
+    throw Object.assign(Error("exited"), { code: "ESRCH" });
+  };
+
+  test("only exact private single-link files with a confirmed dead writer qualify", async () => {
+    const { root, file, initial } = await windowFixture();
+    const dead = process.pid + 1;
+    const denied = dead + 1;
+    const unknown = dead + 2;
+    const id = "ad0c8340-7e78-4e35-a31d-3599499437c6";
+    const kept = [
+      candidate(file, process.pid),
+      candidate(file, denied),
+      candidate(file, unknown),
+      candidate(file + ".backup", dead),
+      candidate(file, dead) + ".extra",
+      `${file}.${dead}.${id.toUpperCase()}.tmp`,
+      `${file}.${dead}.${id.slice(0, 14)}5${id.slice(15)}.tmp`,
+      `${file}.${dead}.${id.slice(0, 19)}c${id.slice(20)}.tmp`,
+      ...["0", "00", "01", "-1", "+1", "1.5", "1e3", "2147483648", "9007199254740993"].map((pid) =>
+        candidate(file, pid),
+      ),
+    ];
+    await Promise.all(kept.map(privateFile));
+    await fs.mkdir(candidate(file, dead));
+    const hard = candidate(file, dead);
+    await privateFile(hard);
+    await fs.link(hard, hard + ".link");
+    if (process.platform !== "win32") {
+      await privateFile(candidate(file, dead) + "\n");
+      await fs.symlink(file, candidate(file, dead));
+      const shared = candidate(file, dead);
+      await privateFile(shared);
+      await fs.chmod(shared, 0o644);
+    }
+    const before = (await fs.readdir(root)).sort();
+    const orphan = candidate(file, dead);
+    await privateFile(orphan);
+    const probes = spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === denied) throw Object.assign(Error("denied"), { code: "EPERM" });
+      if (pid === unknown) throw Error("unavailable");
+      return missing();
+    });
+    try {
+      await cleanupOrphanedWindowWrites();
+      if (!process.geteuid) {
+        expect(await readFile(orphan, "utf8")).toBe("partial");
+        expect(probes).not.toHaveBeenCalled();
+        return;
+      }
+      expect((await fs.readdir(root)).sort()).toEqual(before);
+      expect(await loadWindowState()).toEqual(initial);
+      expect(new Set(probes.mock.calls.map(([pid]) => pid))).toEqual(
+        new Set([dead, denied, unknown]),
+      );
+      expect(probes.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+    } finally {
+      probes.mockRestore();
+    }
+  });
+
+  test("unknown or foreign ownership leaves the candidate alone without creating window.json", async () => {
+    const { root, file } = await windowFixture();
+    await fs.unlink(file);
+    const foreign = candidate(file, process.pid + 1);
+    const inaccessible = candidate(file, process.pid + 2);
+    await Promise.all([privateFile(foreign), privateFile(inaccessible)]);
+    const before = (await fs.readdir(root)).sort();
+    const lstat = fs.lstat;
+    const inspect = spyOn(fs, "lstat").mockImplementation(async (name, options) => {
+      if (name === inaccessible) throw Object.assign(Error("denied"), { code: "EACCES" });
+      const info = await lstat(name, options);
+      if (name === foreign) Object.assign(info, { uid: BigInt(info.uid) + 1n });
+      return info;
+    });
+    const probe = spyOn(process, "kill").mockImplementation(missing);
+    try {
+      await cleanupOrphanedWindowWrites();
+      expect((await fs.readdir(root)).sort()).toEqual(before);
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+      inspect.mockRestore();
+    }
+  });
+
+  test.skipIf(!process.geteuid)(
+    "a busy orphan is rechecked for replacement, new links and pid reuse before retry",
+    async () => {
+      const { file } = await windowFixture();
+      const pid = process.pid + 1;
+      const replaced = candidate(file, pid);
+      const linked = candidate(file, pid);
+      const reused = candidate(file, pid + 1);
+      const denied = candidate(file, pid);
+      const transient = candidate(file, pid);
+      const files = [replaced, linked, reused, denied, transient];
+      await Promise.all(files.map(privateFile));
+      const attempts = new Set<string>();
+      const probe = spyOn(process, "kill").mockImplementation((writer) => {
+        if (writer === pid + 1 && attempts.has(reused)) return true;
+        return missing();
+      });
+      const remove = fs.rm;
+      const busy = spyOn(fs, "rm").mockImplementation(async (path) => {
+        const name = String(path);
+        if (name === denied) throw Object.assign(Error("denied"), { code: "EACCES" });
+        if (attempts.has(name)) return remove(name);
+        attempts.add(name);
+        if (name === replaced) {
+          await fs.rename(name, file + ".held");
+          await fs.writeFile(name, "new writer", { mode: 0o600, flag: "wx" });
+        }
+        if (name === linked) await fs.link(name, file + ".link");
+        throw Object.assign(Error("busy"), { code: "EBUSY" });
+      });
+      try {
+        await cleanupOrphanedWindowWrites();
+        expect(await readFile(replaced, "utf8")).toBe("new writer");
+        for (const path of [linked, reused, denied])
+          expect(await readFile(path, "utf8")).toBe("partial");
+        await expect(fs.lstat(transient)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(busy.mock.calls.filter(([name]) => name === transient)).toHaveLength(2);
+      } finally {
+        busy.mockRestore();
+        probe.mockRestore();
+      }
+    },
+  );
+
+  test("missing, inaccessible and linked directories never create or overwrite state", async () => {
+    const { root, file, initial } = await windowFixture();
+    __setWindowStateFileForTest(join(root, "missing", "window.json"));
+    await cleanupOrphanedWindowWrites();
+    expect(await fs.readdir(root)).toEqual(["window.json"]);
+    __setWindowStateFileForTest(file);
+    const orphan = candidate(file, process.pid + 1);
+    await privateFile(orphan);
+    const probe = spyOn(process, "kill").mockImplementation(missing);
+    const denied = spyOn(fs, "readdir").mockRejectedValueOnce(
+      Object.assign(Error("denied"), { code: "EACCES" }),
+    );
+    try {
+      await cleanupOrphanedWindowWrites();
+      if (process.platform !== "win32") {
+        const alias = join(root, "alias");
+        await fs.symlink(root, alias);
+        __setWindowStateFileForTest(join(alias, "window.json"));
+        await cleanupOrphanedWindowWrites();
+        const directory = join(root, "desktop");
+        await fs.mkdir(directory);
+        const nested = candidate(join(directory, "window.json"), process.pid + 1);
+        await privateFile(nested);
+        __setWindowStateFileForTest(join(alias, "desktop", "window.json"));
+        await cleanupOrphanedWindowWrites();
+        expect(await readFile(nested, "utf8")).toBe("partial");
+        __setWindowStateFileForTest(file);
+      }
+      expect(await readFile(orphan, "utf8")).toBe("partial");
+      expect(await loadWindowState()).toEqual(initial);
+    } finally {
+      denied.mockRestore();
+      probe.mockRestore();
+    }
+  });
 });
