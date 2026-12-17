@@ -124,7 +124,7 @@ async function fixture() {
       historyAttachments: historyAttachmentInput([file], sessionId, "问题"),
     });
     journal.append({ type: "text_delta", text, runId });
-    journal.append({ type: "turn_complete", text, reason: "completed", runId });
+    return journal.append({ type: "turn_complete", text, reason: "completed", runId });
   };
   const move = () => {
     renameSync(cwd, join(dir, "previous"));
@@ -249,6 +249,8 @@ test("同一登录的两条连接分别授权，完整连接提供五种历史�
       "session-v2/sessions/updateMeta",
       "session-v2/sessions/subscribeDirectory",
       "session-v2/sessions/unsubscribeDirectory",
+      "session-v2/sessions/subscribe",
+      "session-v2/sessions/unsubscribe",
     ],
     maxTurnsPage: 100,
     maxItemsPage: 200,
@@ -280,7 +282,8 @@ test("同一登录的两条连接分别授权，完整连接提供五种历史�
     removed: [],
   });
   for (const name of ["subscribe", "unsubscribe"]) {
-    assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
+    assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32602);
+    assert.equal((await old.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
   }
   for (const method of [turns, items])
     assert.deepEqual((await f.ask(method, f.at)).result, { data: [] });
@@ -1035,3 +1038,69 @@ test("Hub 对账在交付前复核原连接能力、用户授权和实际日志"
   };
   assert.equal((await ask(next)).error.code, -32603);
 });
+
+test("Hub WS sends the reply before bounded replay on the subscribing socket alone", async () => {
+  const f = await loopback();
+  const other = await f.connect();
+  await other.hello(2);
+  await f.hello();
+  const sub = "session-v2/sessions/subscribe";
+  f.publish("答案");
+  const opened = f.sessionV3["session-v2/sessions/open"].result.parse(
+    (await f.ask("session-v2/sessions/open", f.at)).result,
+  );
+  const frames: { method?: string; id?: unknown; params?: { n: number; watermark?: number } }[] =
+    [];
+  const foreign: unknown[] = [];
+  f.ws.on("message", (data) => frames.push(JSON.parse(String(data))));
+  other.ws.on("message", (data) => foreign.push(JSON.parse(String(data))));
+  const input = { ...f.at, incarnation: opened.incarnation, since: 0 };
+  assert.equal((await other.ask(sub, input)).error?.code, -32601);
+  const ack = await f.ask(sub, input);
+  const result = f.sessionV3[sub].result.parse(ack.result);
+  assert.equal(result.watermark, opened.watermark);
+  await f.ask(changes, input);
+  assert.equal(frames[0]!.id, ack.id);
+  const sent = frames.filter((x) => x.method?.startsWith("session-v2/"));
+  assert.deepEqual(
+    sent.map((x) => x.params!.n),
+    sent.map((_, i) => i + 1),
+  );
+  assert.equal(sent.at(-1)?.params?.watermark, opened.watermark);
+  assert.ok(JSON.stringify(sent).includes("答案"));
+  assert.ok(!JSON.stringify(sent).includes("内部输入"));
+  assert.ok(!JSON.stringify(foreign).includes("subscriptionId"));
+  // The fixture child publishes a real journal checkpoint through the Hub bridge.
+  const outputCursor = f.publish("第二轮", "second-live");
+  const packet = {
+    jsonrpc: "2.0",
+    method: "agent/streamEvent",
+    params: { sessionId, event: { type: "output_checkpoint", outputCursor } },
+  };
+  writeFileSync(
+    join(f.dir, "synthetic.cjs"),
+    `console.log(JSON.stringify(${JSON.stringify(packet)}));process.stdin.resume()`,
+  );
+  f.server.bridge.ensureWorker(f.cwd);
+  const next = JSON.parse(Buffer.from(outputCursor, "base64url").toString()).sequence;
+  for (let i = 0; i < 250 && !frames.some((n) => n.params?.watermark === next); i++)
+    await Bun.sleep(20);
+  const all = frames.filter((x) => x.method?.startsWith("session-v2/"));
+  assert.equal(all.at(-1)?.params?.watermark, next);
+  assert.deepEqual(
+    all.map((x) => x.params!.n),
+    all.map((_, i) => i + 1),
+  );
+  assert.ok(JSON.stringify(all).includes("第二轮"));
+  assert.ok(!JSON.stringify(frames).includes(outputCursor));
+  assert.ok(JSON.stringify(foreign).includes(outputCursor));
+  assert.deepEqual(
+    (
+      await f.ask("session-v2/sessions/unsubscribe", {
+        hostId: f.hostId,
+        subscriptionId: result.subscriptionId,
+      })
+    ).result,
+    {},
+  );
+};);

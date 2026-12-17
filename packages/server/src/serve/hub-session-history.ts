@@ -261,5 +261,5 @@ export function createHubSessionHistory(options: Options) {
       hubJson(res, error.status, { error: error.message });
     }
   }
-  return { methods, allMethods, read, attachment, handleAttachment };
+  return { methods, allMethods, authorize, read, attachment, handleAttachment };
 }

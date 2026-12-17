@@ -59,7 +59,12 @@ import { createSessionHttpResponses } from "../session-http-responses.js";
 import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-bridge-core.js";
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
-import { SessionLiveDecisions, decisionEventPublisher, fileDecisionLedger } from "@cjhyy/code-shell-host/session-v2";
+import {
+  SessionLiveSource,
+  SessionLiveDecisions,
+  decisionEventPublisher,
+  fileDecisionLedger,
+} from "@cjhyy/code-shell-host/session-v2";
 import { createModelTraceHttp } from "../model-trace-http.js";
 
 import {
@@ -218,6 +223,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   let panelAutomations: ReturnType<typeof createHubPanelAutomationHost> | undefined;
   let automationWorker: ReturnType<typeof createHubAutomationWorker> | undefined;
   const tabs = new Set<WebSocket>();
+  const protocols = new WeakMap<WebSocket, HubSessionConnection>();
   // Auth revocation callbacks are registered before configuration modules are ready.
   // eslint-disable-next-line prefer-const
   let mcp: ReturnType<typeof createHubMcpConfiguration> | undefined;
@@ -245,6 +251,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           },
         })
       : undefined;
+  const liveSource = hubAuth ? new SessionLiveSource() : undefined;
   const hubInputs = environment
     ? createHubSessionInput(
         opts.dataDir,
@@ -350,12 +357,19 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   // Orders run-status notifications against serve/sessionRunStatus snapshots
   // within this process; a reconnecting tab can tell which one is newer.
   let runStatusRevision = 0;
-  const notifyRunStatus = (sessionId: string, running: boolean): void =>
+  const notifyRunStatus = (sessionId: string, running: boolean): void => {
+    liveSource?.invalidate(sessionId);
     notify("serve/sessionStatus", { sessionId, running, revision: ++runStatusRevision });
+  };
+  const legacyStream = (sessionId: string, method: string, params: unknown) => {
+    const line = JSON.stringify({ jsonrpc: "2.0", method, params });
+    for (const tab of tabs)
+      if (!protocols.get(tab)?.directory?.sessions?.has(sessionId)) sendToTab(tab, line, "stream");
+  };
   const publishStream = (sessionId: string, event: unknown): boolean => {
     const output = event as { outputCursor?: unknown; type?: unknown } | null;
     if (hubInputs && (typeof output?.outputCursor === "string" || output?.type === "session_user_message"))
-      notify("serve/sessionOutputChanged", { sessionId, outputCursor: output.outputCursor });
+      legacyStream(sessionId, "serve/sessionOutputChanged", { sessionId, outputCursor: output.outputCursor });
     let cursor: ReturnType<typeof streamCoverage.append>;
     try {
       cursor = streamCoverage.append(sessionId, event);
@@ -375,7 +389,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         log("session-history.unavailable", { sessionId });
       }
     }
-    notify("agent/streamEvent", {
+    liveSource?.publish(sessionId, event);
+    legacyStream(sessionId, "agent/streamEvent", {
       sessionId,
       event,
       hubSequence: cursor.sequence,
@@ -390,6 +405,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         ledger: fileDecisionLedger(join(opts.dataDir, "session-v2", "live-decisions.json")),
       })
     : undefined;
+  liveDecisions?.onChange((id) => liveSource?.invalidate(id));
   liveDecisions?.recover();
   const leases = new ApprovalLeases(
     (lease) => notify("serve/approvalLease", lease),
@@ -506,6 +522,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("worker.frame_dropped", { reason: "not json", raw: previewLine(line) });
       return;
     }
+    if (message?.method === "host/sessionBackground" && message.id === undefined) {
+      liveSource?.background(message.params);
+      return;
+    }
     if (message?.method === "host/sessionIndexChanged") {
       const ids = (message.params as { ids?: unknown } | undefined)?.ids;
       if (
@@ -520,8 +540,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             /^[A-Za-z0-9_.-]{1,128}$/.test(id) &&
             id !== "." &&
             !id.includes("..")
-          )
+          ) {
+            liveSource?.invalidate(id);
             void sessionIndex?.changed(id).catch(() => {});
+          }
         }
       return;
     }
@@ -749,6 +771,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     onSpawnFailed: () => workerUnavailable("agent worker could not start"),
     onSpawnError: () => workerUnavailable("agent worker could not start"),
     onExit: (info) => {
+      liveSource?.workerExited();
       failPendingWorkerResponses("agent worker stopped");
       leases.clear();
       if (hubAuth) notify("serve/approvalSnapshot", { approvals: [] });
@@ -1082,6 +1105,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       connections.delete(socket);
       tabs.add(ws);
       const sessionProtocol: HubSessionConnection = {};
+      protocols.set(ws, sessionProtocol);
       if (session) tabAuth.set(ws, { sessionId: session.id, request: req });
       const holderId = String(tabId);
       if (hubAuth) {
@@ -1104,7 +1128,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       const connected = () => !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session?.id;
       if (hubAuth && session) sessionProtocol.directory = hubInputs?.connectDirectory?.(sessionProtocol, {
         login: historyLogin(hubAuth, req, session, connected),
-        send: (line) => connected() && sendToTab(ws, line, "directory"),
+        source: liveSource,
+        send: (line, drained) => connected() && outbound.send(ws, line, drained),
         backlogged: () => ws.bufferedAmount > 1024 * 1024,
         decisions: liveDecisions,
         live: (id) => ({
@@ -1708,7 +1733,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           });
       });
       ws.on("close", () => {
-        sessionProtocol.directory?.close();
+        sessionProtocol.directory?.disconnect();
         tabs.delete(ws);
         tabAuth.delete(ws);
         leases.releaseHolder(holderId);
