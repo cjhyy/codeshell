@@ -1,4 +1,5 @@
-import { app, dialog } from "electron";
+import { app, dialog, type BrowserWindow } from "electron";
+import { finishWorkbenchWindowState } from "./workbench-window.js";
 import { registerDesktopShutdown } from "../desktop-shutdown.js";
 import { cancelPendingUpdateInstall } from "../updater.js";
 import { disposeWorkbenchTray } from "../workbench-tray.js";
@@ -10,6 +11,7 @@ import { closeComputerUse } from "../computer-use/desktop-setup.js";
 type Stop = () => void | Promise<unknown>;
 export function registerNativeShutdown(options: {
   ownsDesktopInstance: boolean;
+  preferredMainWindow(): BrowserWindow | null;
   restoreMainWindow(): Promise<unknown>;
   flushRenderers(): Promise<unknown>;
   disposeOperationBatchHost: Stop;
@@ -27,6 +29,7 @@ export function registerNativeShutdown(options: {
   finalize(): Promise<unknown>;
 }) {
   const { desktopHost, desktopModules } = options;
+  let windowWrites: Promise<void> | undefined;
   registerDesktopShutdown(app, {
     ownsInstance: () => options.ownsDesktopInstance,
     flushRenderers: options.flushRenderers,
@@ -46,6 +49,8 @@ export function registerNativeShutdown(options: {
     settleAccountRefresh: () => desktopHost.remote.settleAccountRefresh(),
     stopHostTimers: options.stopHostTimers,
     async cleanup() {
+      // Quit is irreversible here. Capture once before withdrawal, even if cleanup retries.
+      windowWrites ??= finishWorkbenchWindowState(options.preferredMainWindow);
       options.stopIngress();
       const desktopHostShutdown = desktopHost.dispose();
       const cookieRefreshShutdown = cookieCredentialAutoRefresh.shutdown();
@@ -69,6 +74,12 @@ export function registerNativeShutdown(options: {
       ]);
       await options.mobileShell.disposeUploads();
     },
-    finalize: options.finalize,
+    async finalize() {
+      try {
+        await options.finalize();
+      } finally {
+        await windowWrites;
+      }
+    },
   });
 }

@@ -16,7 +16,12 @@ import { resolve } from "node:path";
 import { MEDIA_PREVIEW_SCHEME } from "../../shared/media-preview.js";
 import { THEME_ASSET_SCHEME } from "../theme-asset-protocol.js";
 import { mainWindowTitleBarOptions } from "../window-titlebar.js";
-import { loadWindowState, saveWindowState } from "../window-state-store.js";
+import {
+  finishWindowStateWrites,
+  loadWindowState,
+  saveWindowState,
+  type WindowState,
+} from "../window-state-store.js";
 import { dlog } from "../desktop-logger.js";
 
 /** Configure the desktop before Electron becomes ready. */
@@ -72,6 +77,22 @@ let cspInstalled = false;
 function sendWindowFullscreenState(win: BrowserWindow): void {
   if (win.isDestroyed()) return;
   win.webContents.send("window:fullscreen", { fullscreen: win.isFullScreen() });
+}
+
+function windowSnapshot(win: BrowserWindow | null): WindowState | undefined {
+  if (!win || win.isDestroyed()) return;
+  const { width, height, x, y } = win.getBounds();
+  return { width, height, x, y, maximized: win.isMaximized() };
+}
+
+export function finishWorkbenchWindowState(preferredMainWindow: () => BrowserWindow | null) {
+  let last: WindowState | undefined;
+  try {
+    last = windowSnapshot(preferredMainWindow());
+  } catch {
+    // The native window can disappear during teardown. Still drain its last close snapshot.
+  }
+  return finishWindowStateWrites(last);
 }
 
 export async function createWorkbenchSurface(
@@ -264,15 +285,8 @@ export async function createWorkbenchSurface(
   win.webContents.on("did-finish-load", () => sendWindowFullscreenState(win));
 
   const persist = (): void => {
-    if (win.isDestroyed()) return;
-    const b = win.getBounds();
-    void saveWindowState({
-      width: b.width,
-      height: b.height,
-      x: b.x,
-      y: b.y,
-      maximized: win.isMaximized(),
-    });
+    const state = windowSnapshot(win);
+    if (state) void saveWindowState(state);
   };
   win.on("close", persist);
   win.on("resize", persist);

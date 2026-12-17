@@ -1329,6 +1329,7 @@ registerTrustNotificationIpc({
 });
 registerNativeShutdown({
   ownsDesktopInstance,
+  preferredMainWindow,
   restoreMainWindow,
   flushRenderers: () => sessionCatalogIpc.flushRenderers(),
   disposeOperationBatchHost,

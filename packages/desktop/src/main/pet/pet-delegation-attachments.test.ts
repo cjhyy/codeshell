@@ -3,6 +3,7 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rename,
@@ -176,6 +177,39 @@ describe("Mimi delegated image custody", () => {
     );
     expect(await readFile(image.absPath)).toEqual(png);
   });
+
+  test("reuses the verified target on a repeated handoff", async () => {
+    const first = (await prepare("inspect screenshot", workCwd, image)).attachments[0]!;
+    const again = (await prepare("inspect again", workCwd, image)).attachments[0]!;
+    expect(again.absPath).toBe(first.absPath);
+    expect(again.id).not.toBe(first.id);
+    expect(await readFile(again.absPath)).toEqual(png);
+  });
+
+  const rewritten = Buffer.from(png);
+  rewritten[rewritten.length - 1] ^= 1;
+  for (const [scenario, replacement, validCopy] of [
+    ["same length", rewritten],
+    ["shorter", png.subarray(0, -1)],
+    ["valid copy sorts first", rewritten, "a.png"],
+    ["valid copy sorts last", rewritten, "z.png"],
+  ] as const) {
+    test(`rejects a changed target without modifying the target Session (${scenario})`, async () => {
+      const target = (await prepare("inspect screenshot", workCwd, image)).attachments[0]!;
+      const dir = dirname(target.absPath);
+      const copy = validCopy && join(dir, `${target.sha256.slice(0, 16)}-${validCopy}`);
+      if (copy) await writeFile(copy, png, { flag: "wx" });
+      await writeFile(target.absPath, replacement);
+      const names = (await readdir(dir)).sort();
+      const manifest = await readFile(join(dir, "manifest.jsonl"));
+
+      await expect(prepare("inspect again", workCwd, image)).rejects.toThrow("staged content");
+      expect((await readdir(dir)).sort()).toEqual(names);
+      expect(await readFile(join(dir, "manifest.jsonl"))).toEqual(manifest);
+      expect(await readFile(target.absPath)).toEqual(replacement);
+      if (copy) expect(await readFile(copy)).toEqual(png);
+    });
+  }
 
   test("rejects a file that grew and metadata that exceeds the bounded read limit", async () => {
     await appendFile(image.absPath, "extra");

@@ -147,14 +147,17 @@ export async function preparePetDelegationAttachments(input: {
   const attachments: InputAttachmentMeta[] = [];
   const targetCwd = verified.length > 0 ? await realpath(input.cwd) : input.cwd;
   for (const { original, bytes } of verified) {
-    const staged = await stageImageBytes({
-      cwd: targetCwd,
-      sessionId: input.sessionId,
-      name: original.originalName,
-      mime: original.mime!,
-      bytes,
-      origin: "tool",
-    });
+    const staged = await stageImageBytes(
+      {
+        cwd: targetCwd,
+        sessionId: input.sessionId,
+        name: original.originalName,
+        mime: original.mime!,
+        bytes,
+        origin: "tool",
+      },
+      { onPrefixMismatch: "reject" },
+    );
     // Staging may reuse an existing file with this hash prefix. Verify the
     // actual target bytes before launching instead of trusting its filename.
     await readPetStagedImage({ cwd: targetCwd, sessionId: input.sessionId }, staged);

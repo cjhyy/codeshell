@@ -2,12 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
   appendFile,
+  copyFile,
+  link,
   lstat,
   mkdir,
   open,
   readdir,
   realpath,
-  rename,
   rm,
   stat,
   writeFile,
@@ -188,11 +189,19 @@ export async function stageImageDataUrl(
   if (input.mime && normalizeMime(input.mime) !== parsed.mime) {
     throw new Error(`data URL MIME ${parsed.mime} does not match declared MIME ${input.mime}`);
   }
-  return stageImageBuffer(input, parsed.mime, parsed.buffer, beforeCommit);
+  return stageImageBuffer(input, parsed.mime, parsed.buffer, { beforeCommit });
 }
 
-/** Stage already-transferred bytes without expanding them back through base64. */
-export async function stageImageBytes(input: StageImageBytesInput): Promise<InputAttachmentMeta> {
+type PrefixMismatchPolicy = "skip" | "reject";
+
+/**
+ * Stage already-transferred bytes without expanding them back through base64.
+ * Only the host can opt into rejecting prefix conflicts, independently of upload metadata.
+ */
+export async function stageImageBytes(
+  input: StageImageBytesInput,
+  options?: { onPrefixMismatch?: PrefixMismatchPolicy },
+): Promise<InputAttachmentMeta> {
   assertAttachmentLabels(input);
   const mime = normalizeMime(input.mime);
   if (!ALLOWED_IMAGE_MIMES.has(mime)) throw new Error(`unsupported image MIME ${input.mime}`);
@@ -203,7 +212,7 @@ export async function stageImageBytes(input: StageImageBytesInput): Promise<Inpu
     input.sourceFile !== undefined
       ? await readAttachmentSpool(input.sourceFile, MAX_STAGED_IMAGE_BYTES)
       : Buffer.from(input.bytes!);
-  return stageImageBuffer(input, mime, buffer);
+  return stageImageBuffer(input, mime, buffer, options);
 }
 
 async function readAttachmentSpool(sourceFile: string, limit: number): Promise<Buffer> {
@@ -234,7 +243,7 @@ async function stageImageBuffer(
   },
   mime: string,
   buffer: Buffer,
-  beforeCommit?: () => void,
+  options?: { beforeCommit?: () => void; onPrefixMismatch?: PrefixMismatchPolicy },
 ): Promise<InputAttachmentMeta> {
   assertAttachmentLabels(input);
   const cwd = await resolveExistingDirectory(input.cwd, "cwd");
@@ -246,35 +255,22 @@ async function stageImageBuffer(
   buffer = sanitized.bytes;
   const image = sanitized.image;
 
-  const attachmentsRoot = await ensureAttachmentsRoot(cwd, beforeCommit);
+  const attachmentsRoot = await ensureAttachmentsRoot(cwd, options?.beforeCommit);
   const sessionDir = await ensureSessionDir(attachmentsRoot, input.sessionId);
-  const sha256 = createHash("sha256").update(buffer).digest("hex");
-  const sha16 = sha256.slice(0, 16);
   const ext = IMAGE_MIME_EXT[mime] ?? ".bin";
   const safeBase = safeSlug(input.name, "image");
-  const existing = await findExistingSessionFile(sessionDir, sha16);
-  const filename = existing ?? `${sha16}-${safeBase}${ext}`;
-  const absPath = await safeJoin(sessionDir, filename, sessionDir);
-
-  if (!existing) {
-    const tmpPath = await safeJoin(
-      sessionDir,
-      `.${filename}.${process.pid}.${Date.now()}.tmp`,
-      sessionDir,
-    );
-    await writeFile(tmpPath, buffer, { flag: "wx" });
-    try {
-      await rename(tmpPath, absPath);
-    } catch (error) {
-      await rm(tmpPath, { force: true }).catch(() => undefined);
-      throw error;
-    }
-  }
+  const { id, absPath, sha256 } = await stageSessionFile(
+    sessionDir,
+    buffer,
+    safeBase,
+    ext,
+    options?.onPrefixMismatch,
+  );
 
   const relPath = normalizePath(relative(cwd, absPath));
   const createdAt = Date.now();
   const meta: InputAttachmentMeta = {
-    id: `att_${sha16}_${randomUUID()}`,
+    id,
     sessionId: input.sessionId,
     kind: "image",
     origin: input.origin,
@@ -315,34 +311,15 @@ export async function stageFileBytes(input: StageFileBytesInput): Promise<InputA
 
   const attachmentsRoot = await ensureAttachmentsRoot(cwd);
   const sessionDir = await ensureSessionDir(attachmentsRoot, input.sessionId);
-  const sha256 = createHash("sha256").update(buffer).digest("hex");
-  const sha16 = sha256.slice(0, 16);
   const safeBase = safeSlug(input.name, "file");
   const rawExt = extname(basename(input.name ?? ""));
   const originalExt = /^\.[A-Za-z0-9]{1,15}$/.test(rawExt) ? rawExt : "";
-  const existing = await findExistingSessionFile(sessionDir, sha16);
-  const filename = existing ?? `${sha16}-${safeBase}${originalExt}`;
-  const absPath = await safeJoin(sessionDir, filename, sessionDir);
-
-  if (!existing) {
-    const tmpPath = await safeJoin(
-      sessionDir,
-      `.${filename}.${process.pid}.${Date.now()}.tmp`,
-      sessionDir,
-    );
-    await writeFile(tmpPath, buffer, { flag: "wx" });
-    try {
-      await rename(tmpPath, absPath);
-    } catch (error) {
-      await rm(tmpPath, { force: true }).catch(() => undefined);
-      throw error;
-    }
-  }
+  const { id, absPath, sha256 } = await stageSessionFile(sessionDir, buffer, safeBase, originalExt);
 
   const relPath = normalizePath(relative(cwd, absPath));
   const createdAt = Date.now();
   const meta: InputAttachmentMeta = {
-    id: `att_${sha16}_${randomUUID()}`,
+    id,
     sessionId: input.sessionId,
     kind: "file",
     origin: input.origin,
@@ -715,22 +692,125 @@ function safeSlug(name: string | undefined, fallback: string): string {
   return slug || fallback;
 }
 
-async function findExistingSessionFile(sessionDir: string, sha16: string): Promise<string | null> {
-  let entries: string[];
+// An exclusive copy can expose an incomplete file to both scans and competing uploads.
+const pendingCopies = new Map<string, Promise<boolean>>();
+
+async function matchesAttachment(path: string, expected: Buffer): Promise<boolean> {
+  const pending = pendingCopies.get(path);
+  if (pending) await pending;
+  const file = await open(
+    path,
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+  );
   try {
-    entries = await readdir(sessionDir);
-  } catch {
-    return null;
-  }
-  for (const entry of entries) {
-    if (!entry.startsWith(`${sha16}-`) || entry === MANIFEST_FILE) continue;
-    const info = await lstat(join(sessionDir, entry));
-    if (info.isSymbolicLink() || !info.isFile()) {
-      throw new Error("existing attachment hash entry must be a regular file, not a symlink");
+    const info = await file.stat();
+    if (!info.isFile()) throw new Error("existing attachment must be a regular file");
+    if (info.size !== expected.length) return false;
+
+    const chunk = Buffer.allocUnsafe(Math.min(expected.length, 64 * 1024));
+    let offset = 0;
+    while (offset < expected.length) {
+      const length = Math.min(chunk.length, expected.length - offset);
+      const { bytesRead } = await file.read(chunk, 0, length, offset);
+      if (bytesRead === 0) return false;
+      const actual = chunk.subarray(0, bytesRead);
+      if (!actual.equals(expected.subarray(offset, offset + bytesRead))) return false;
+      offset += bytesRead;
     }
-    return entry;
+    const current = await lstat(path);
+    return (
+      current.isFile() &&
+      current.dev === info.dev &&
+      current.ino === info.ino &&
+      current.size === info.size &&
+      current.mtimeMs === info.mtimeMs
+    );
+  } finally {
+    await file.close();
   }
-  return null;
+}
+
+async function publishAttachment(tmpPath: string, absPath: string): Promise<boolean> {
+  try {
+    // Publish complete bytes atomically when the workspace supports hard links.
+    await link(tmpPath, absPath);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") return false;
+    if (code !== "ENOTSUP" && code !== "EOPNOTSUPP" && code !== "ENOSYS") throw error;
+  }
+
+  if (pendingCopies.has(absPath)) return false;
+  const copy = copyFile(tmpPath, absPath, fsConstants.COPYFILE_EXCL).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+      return false;
+    },
+  );
+  pendingCopies.set(absPath, copy);
+  try {
+    return await copy;
+  } finally {
+    pendingCopies.delete(absPath);
+  }
+}
+
+async function stageSessionFile(
+  sessionDir: string,
+  bytes: Buffer,
+  base: string,
+  ext: string,
+  onPrefixMismatch: PrefixMismatchPolicy = "skip",
+) {
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const sha16 = sha256.slice(0, 16);
+  const id = `att_${sha16}_${randomUUID()}`;
+  const candidates = (await readdir(sessionDir, { withFileTypes: true })).filter((entry) =>
+    entry.name.startsWith(`${sha16}-`),
+  );
+  // Reject unsafe entries even when a valid copy happens to come first.
+  if (candidates.some((entry) => entry.isSymbolicLink() || !entry.isFile())) {
+    throw new Error("existing attachment hash entry must be a regular file, not a symlink");
+  }
+
+  async function canReuse(absPath: string): Promise<boolean> {
+    const matches = await matchesAttachment(absPath, bytes);
+    if (!matches && onPrefixMismatch === "reject") {
+      throw new Error("existing attachment does not match staged content");
+    }
+    return matches;
+  }
+
+  const names = new Set(candidates.map((entry) => entry.name).sort());
+  let existing: string | undefined;
+  for (const name of names) {
+    const absPath = await safeJoin(sessionDir, name, sessionDir);
+    if (!(await canReuse(absPath))) continue;
+    existing ??= absPath;
+    // A valid copy must not mask a later conflict during a strict handoff.
+    if (onPrefixMismatch === "skip") break;
+  }
+  if (existing) return { id, absPath: existing, sha256 };
+
+  const tmpPath = await safeJoin(sessionDir, `.${randomUUID()}.tmp`, sessionDir);
+  const tmp = await open(tmpPath, "wx");
+  try {
+    await tmp.writeFile(bytes).finally(() => tmp.close());
+    for (let index = 0; ; index++) {
+      const suffix = index === 0 ? "" : `-${index}`;
+      const name = `${sha16}-${base}${suffix}${ext}`;
+      if (names.has(name)) continue;
+      const absPath = await safeJoin(sessionDir, name, sessionDir);
+      const published = await publishAttachment(tmpPath, absPath);
+      if (published || (await canReuse(absPath))) {
+        return { id, absPath, sha256 };
+      }
+    }
+  } finally {
+    await rm(tmpPath, { force: true });
+  }
 }
 
 async function appendManifest(sessionDir: string, record: ManifestRecord): Promise<void> {
