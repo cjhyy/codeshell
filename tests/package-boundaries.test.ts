@@ -104,7 +104,15 @@ const expectedWorkspaceDependencies: Record<
   tui: { dependencies: ["core", "capability-coding", "server"] },
   desktop: {
     dependencies: ["core", "capability-coding", "pet", "capability-optimization-lab"],
-    devDependencies: ["browser-devtools", "chat", "host", "link", "server", "web"],
+    devDependencies: [
+      "browser-devtools",
+      "chat",
+      "host",
+      "link",
+      "server",
+      "session-client",
+      "web",
+    ],
   },
 };
 

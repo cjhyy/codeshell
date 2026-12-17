@@ -1,0 +1,734 @@
+import { afterEach, expect, test } from "bun:test";
+import {
+  sessionHostInitialize,
+  sessionHistoryReadMethods,
+} from "@cjhyy/code-shell-core/session-v2";
+import type { DesktopSessionEvent, SessionRequest } from "../shared/session-transport.js";
+import { DesktopHostClient } from "./desktop-host-client.js";
+import { memorySessionInputAttempts } from "./session-input-attempts.js";
+import { installDesktopSessions } from "../renderer/session-connection.js";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => {
+  for (const stop of cleanup.splice(0).reverse()) stop();
+});
+const hostId = "host";
+const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true } as const;
+const address = { hostId, sessionId: "session" };
+const scope = { ...address, projectId: "project" };
+const key = { ...scope, inputId: "entry", operationId: "entry" };
+const input = { ...key, channel: "native" as const, input: { task: "sample" } };
+const opened = {
+  session: {
+    ...scope,
+    kind: "work",
+    source: { runtime: "native", origin: "desktop" },
+    title: "first",
+    titleSource: "custom",
+    createdAt: 1,
+    lastActivityAt: 1,
+    runState: "idle",
+    settings: {},
+    effective: {},
+    pendingApprovals: 0,
+    pendingQuestions: 0,
+  },
+  incarnation: "stream",
+  watermark: 1,
+  turns: [],
+  pending: { questions: [], approvals: [] },
+};
+const open = "session-v2/sessions/open",
+  list = "session-v2/sessions/list",
+  sub = "session-v2/sessions/subscribe",
+  directory = "session-v2/sessions/subscribeDirectory",
+  changes = "session-v2/sessions/changes",
+  receipt = "session-v2/sessions/getInputReceipt",
+  submit = "session-v2/sessions/submitInput";
+const full = () =>
+  sessionHostInitialize(3, hostId, hello, sessionHistoryReadMethods, { push: true }, true);
+type Frame = { method: string; params: Record<string, unknown>; id?: number };
+type Handler = (params: Frame["params"], req: Frame) => unknown;
+const pause = Symbol();
+function setup(attempts = memorySessionInputAttempts()) {
+  const host = new DesktopHostClient(2500, undefined, attempts);
+  cleanup.push(() => host.disconnect("unavailable"));
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const install = () => {
+    const owner = installDesktopSessions(host.sessionV3, page);
+    cleanup.push(owner.dispose);
+    return owner;
+  };
+  const attach = async (handlers: Record<string, Handler> = {}, generation = 1) => {
+    const { port1, port2 } = new MessageChannel();
+    const calls: Frame[] = [];
+    cleanup.push(() => port2.close());
+    const push = (method: string, params: object, epoch?: string) =>
+      port2.postMessage({ jsonrpc: "2.0", method, params, ...(epoch && { epoch }) });
+    const reply = (req: Frame, result: unknown) =>
+      port2.postMessage({ jsonrpc: "2.0", id: req.id, result });
+    const fail = (req: Frame, code: number) =>
+      port2.postMessage({
+        jsonrpc: "2.0",
+        id: req.id,
+        error: { code, message: "private", data: { private: true } },
+      });
+    let next = 0;
+    const defaults: Record<string, Handler> = {
+      initialize: full,
+      [open]: () => opened,
+      [sub]: () => ({ subscriptionId: "watch" + ++next, epoch: "epoch", watermark: 5 }),
+      [directory]: () => ({ subscriptionId: "dir" + ++next, epoch: "epoch", directoryVersion: 1 }),
+      [list]: () => ({
+        hostId,
+        projectId: scope.projectId,
+        directoryVersion: 1,
+        sessions: [opened.session],
+      }),
+      [changes]: () => ({ reset: false, turns: [], items: [], removed: [], more: false, next: 2 }),
+      [receipt]: () => ({ ...key, status: "missing" }),
+      [submit]: () => ({ receipt: { ...key, status: "accepted", turnId: "t" } }),
+    };
+    port2.onmessage = ({ data: req }: MessageEvent<Frame>) => {
+      calls.push(req);
+      if (req.id === undefined) return;
+      const result =
+        req.method === "initialize" && req.params.protocolVersions
+          ? {
+              protocolVersion: "2.0",
+              host: { kind: "electron", version: "test" },
+              methods: ["links/listLocalProviders", "agent/run"],
+            }
+          : ((handlers[req.method] ?? defaults[req.method])?.(req.params, req) ?? {});
+      if (result !== pause) reply(req, result);
+    };
+    await host.attach(port1, generation);
+    return {
+      calls,
+      push,
+      reply,
+      fail,
+      port1,
+      port2,
+      requests: (method: string) => calls.filter((r) => r.method === method),
+    };
+  };
+  return { host, attach, install, page, attempts };
+}
+async function until(predicate: () => boolean) {
+  for (let i = 0; i < 200 && !predicate(); i++) await Bun.sleep(5);
+  expect(predicate()).toBe(true);
+}
+function capture(host: DesktopHostClient) {
+  let send!: SessionRequest;
+  const events: DesktopSessionEvent[] = [];
+  const off = host.sessionV3.listen((e) => {
+    events.push(e);
+    if (e.type === "ready") send = e.request;
+  });
+  cleanup.push(off);
+  return { send, events, off };
+}
+
+test("only an installed reader negotiates, once, after the port hello, with no v2 downgrade", async () => {
+  const { host, install, attach } = setup();
+  const p = await attach();
+  expect(p.calls.map((r) => r.params)).toEqual([{ protocolVersions: ["2.0"], streamAck: true }]);
+  const a = install(),
+    b = install();
+  expect(a.client).toBe(b.client);
+  await a.ready();
+  a.dispose();
+  a.dispose();
+  expect(b.client.hello?.hostId).toBe(hostId);
+  await expect(host.initializeSessionV2()).rejects.toThrow();
+  await expect(host.sessionV2.resolveSession(hostId, "session")).rejects.toThrow();
+  expect(p.calls.map((r) => r.params)).toEqual([
+    { protocolVersions: ["2.0"], streamAck: true },
+    hello,
+  ]);
+  b.dispose();
+  expect(a.client.hello).toBeUndefined();
+  const next = await attach();
+  expect(next.calls).toHaveLength(1);
+  await install().ready();
+  expect(next.calls).toHaveLength(2);
+});
+
+test("a v2 port cannot be taken over by a second reader", async () => {
+  const { host, attach, install } = setup();
+  const p = await attach({ initialize: () => sessionHostInitialize(2, hostId, {}) });
+  expect((await host.initializeSessionV2()).sessionVersion).toBe(2);
+  await expect(install().ready()).rejects.toThrow();
+  expect(p.calls).toHaveLength(2);
+});
+
+test("session bridge rejects unbound, inherited, unadvertised, malformed and cross-host calls", async () => {
+  const { host, attach } = setup();
+  const p = await attach({
+    initialize: () => sessionHostInitialize(3, hostId, {}, ["session-v2/sessions/open"]),
+    [open]: () => ({ ...opened, private: true }),
+  });
+  const { send, off } = capture(host);
+  const raw = send as (method: string, params: unknown) => Promise<unknown>;
+  for (const [name, params] of [
+    [open, address],
+    ["initialize", { sessionVersions: [2, 3] }],
+    ["initialize", { sessionVersions: [2] }],
+    ["agent/run", {}],
+    ["toString", {}],
+    ["__proto__", {}],
+  ] as const)
+    expect(await raw(name, params)).toMatchObject({ ok: false });
+  expect(p.calls).toHaveLength(1);
+  expect(await send("initialize", { ...hello, sessionVersions: [3] })).toMatchObject({ ok: true });
+  for (const [name, params] of [
+    [list, scope],
+    ["session-v2/sessions/openLinked", { ...address, turnId: "t", itemId: "i" }],
+    [sub, address],
+    [submit, input],
+    [receipt, key],
+    [open, { ...address, hostId: "another" }],
+    [open, { ...address, extra: true }],
+    ["session-v2/resolve", address],
+  ] as const)
+    expect(await raw(name, params)).toMatchObject({ ok: false });
+  expect(p.calls).toHaveLength(2);
+  const invalid = await send(open, address);
+  expect(invalid).toMatchObject({ ok: false, code: -32603 });
+  expect(JSON.stringify(invalid)).not.toContain("private");
+  off();
+  expect(await send(open, address)).toMatchObject({ ok: false });
+  expect(p.calls).toHaveLength(3);
+});
+
+test("early sync, epoch gap, directory and session resync share one port and ACK budget", async () => {
+  const { install, attach } = setup();
+  const owner = install(),
+    ready = owner.ready();
+  let n = 0;
+  const p = await attach({
+    [sub]: () => {
+      const subscriptionId = "watch" + ++n;
+      p.push("session-v2/synchronized", { subscriptionId, n: 1, watermark: 5 }, "epoch");
+      return { subscriptionId, epoch: "epoch", watermark: 5 };
+    },
+    [changes]: () => ({ reset: false, turns: [], items: [], removed: [], more: false, next: 5 }),
+    [list]: () => ({
+      hostId,
+      projectId: scope.projectId,
+      directoryVersion: 1,
+      sessions: [opened.session],
+    }),
+  });
+  await ready;
+  const view = await owner.client.open(address.sessionId);
+  await until(() => view.state.watermark === 5);
+  const dir = await owner.client.directory([scope.projectId]);
+  p.push("session-v2/session/upserted", {
+    subscriptionId: "dir1",
+    n: 1,
+    session: { ...opened.session, title: "new" },
+    directoryVersion: 2,
+  });
+  await until(() => dir.rows(scope.projectId)[0]?.title === "new");
+  p.push("session-v2/synchronized", { subscriptionId: "watch1", n: 2, watermark: 99 }, "wrong");
+  await until(() => n === 2);
+  expect(p.requests(changes)[0]?.params).toMatchObject({ since: 5, incarnation: "stream" });
+  p.push("host/streamResync", { sessionIds: [] });
+  await until(() => n === 3 && p.requests(directory).length === 2);
+  expect(p.requests("initialize")).toHaveLength(2);
+  for (let i = 0; i < 4096; i++)
+    p.push("session-v2/synchronized", { subscriptionId: "retired", n: i + 1, watermark: 100 });
+  await until(
+    () =>
+      p.requests("host/streamAck").reduce((sum, f) => sum + Number(f.params.received), 0) >= 4101,
+  );
+  expect(view.state.watermark).toBe(5);
+  p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
+  await until(() => !owner.client.current);
+  expect(dir.rows(scope.projectId)).toEqual([]);
+  p.push("session-v2/accessRevoked", {});
+  await until(() => !owner.client.hello);
+});
+
+test("queued reads and writes retire with the original generation; late replies have no authority", async () => {
+  const { host, attach } = setup();
+  const p = await attach({ [open]: () => pause });
+  const { send } = capture(host);
+  await send("initialize", { sessionVersions: [3] });
+  const reads = Array.from({ length: 40 }, () => send(open, address));
+  const edit = send("session-v2/sessions/updateMeta", {
+    ...address,
+    pinned: true,
+    operationId: "write",
+  });
+  await until(() => p.requests(open).length === 32);
+  const next = await attach();
+  for (const req of p.requests(open)) p.reply(req, opened);
+  for (const result of await Promise.all([...reads, edit]))
+    expect(result).toMatchObject({ ok: false });
+  expect(next.calls).toHaveLength(1);
+  expect(p.requests("session-v2/sessions/updateMeta")).toHaveLength(0);
+});
+
+test("ordinary inputs use a proven row, one durable claim, and digest-scoped receipt recovery across windows", async () => {
+  const a = setup(),
+    b = setup(a.attempts);
+  const owner = a.install(),
+    other = b.install();
+  const p = await a.attach({ [submit]: () => pause });
+  const q = await b.attach();
+  await Promise.all([owner.ready(), other.ready()]);
+  const { client } = owner;
+  const pending = client.submitInput(input).catch((e) => e);
+  expect(await pending).toMatchObject({ delivery: "not_sent" });
+  expect(p.requests(submit)).toHaveLength(0);
+  await client.open(address.sessionId);
+  await other.client.open(address.sessionId);
+  const sent = client.submitInput(input).catch((e) => e);
+  await until(() => p.requests(submit).length === 1);
+  const slot = JSON.stringify([key.sessionId, key.inputId]);
+  const prior = await a.attempts.get(slot);
+  expect(prior?.key).toEqual(key);
+  expect(p.requests(receipt).at(-1)?.params.inputDigest).toBe(prior!.digest);
+  expect(await other.client.submitInput(input).catch((e) => e)).toMatchObject({
+    delivery: "unknown",
+  });
+  expect(q.requests(submit)).toHaveLength(0);
+  a.host.disconnect("reconnecting");
+  expect(await sent).toMatchObject({ delivery: "unknown" });
+  expect(await a.attempts.get(slot)).toEqual(prior);
+  const reopened = setup(a.attempts);
+  const fresh = reopened.install();
+  const r = await reopened.attach({
+    [receipt]: () => ({ ...key, status: "accepted", turnId: "t" }),
+  });
+  await fresh.ready();
+  expect(
+    await fresh.client.submitInput({ ...input, input: { task: "changed" } }).catch((e) => e),
+  ).toMatchObject({ code: -32022 });
+  expect(await fresh.client.getInputReceipt(key)).toMatchObject({ status: "accepted" });
+  expect(r.requests(receipt)[0]?.params).toEqual({ ...key, inputDigest: prior!.digest });
+  expect(r.requests(submit)).toHaveLength(0);
+  expect(r.requests("session-v2/resolve")).toHaveLength(0);
+});
+
+test("receipt capability alone never permits submit or forged scope, even with a hand-crafted request", async () => {
+  const { host, attach } = setup();
+  const p = await attach({
+    initialize: () =>
+      sessionHostInitialize(3, hostId, { inputReceipts: true }, ["session-v2/sessions/open"]),
+  });
+  const { send } = capture(host);
+  await send("initialize", { sessionVersions: [3], inputReceipts: true, ordinaryInput: true });
+  await send(open, address);
+  expect(await send(submit, input)).toMatchObject({ ok: false, code: -32601 });
+  expect(await send(receipt, { ...key, projectId: "elsewhere" })).toMatchObject({ ok: false });
+  expect(await send(receipt, key)).toMatchObject({ ok: true, result: { status: "missing" } });
+  expect(p.requests(submit)).toHaveLength(0);
+  expect(p.requests(receipt)).toHaveLength(1);
+});
+
+test("input preflight cannot follow a replacement port or release a foreign claim", async () => {
+  const { host, attach, install, attempts } = setup();
+  const owner = install();
+  const p = await attach({ [receipt]: () => pause });
+  await owner.ready();
+  await owner.client.open(address.sessionId);
+  const sent = owner.client.submitInput(input).catch((e) => e);
+  await until(() => p.requests(receipt).length === 1);
+  const q = await attach();
+  await owner.ready();
+  expect(await sent).toMatchObject({ delivery: "not_sent" });
+  expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+  expect(q.requests(submit)).toHaveLength(0);
+  expect(p.requests(submit)).toHaveLength(0);
+  let legacy = 0;
+  const special = async () => ++legacy;
+  await host.submitWorkInput(
+    "native",
+    { sessionId: key.sessionId, clientMessageId: "special", goal: "goal" },
+    special,
+  );
+  await host.submitWorkInput("native", { task: "first" }, special);
+  expect(legacy).toBe(2);
+  expect(q.requests("session-v2/resolve")).toHaveLength(0);
+});
+
+test("native first turns require a fresh draft, never a failed read or a caller-supplied flag", async () => {
+  const { host, install, attach } = setup();
+  const owner = install();
+  const p = await attach({
+    [open]: (_params, req) => {
+      p.fail(req, -32012);
+      return pause;
+    },
+  });
+  await owner.ready();
+  const invoked: string[] = [];
+  const run = (sessionId: string) =>
+    host.submitWorkInput(
+      "native",
+      { sessionId, clientMessageId: "first", task: "sample" },
+      async () => {
+        invoked.push(sessionId);
+      },
+    );
+  await owner.client.open(address.sessionId).catch(() => {});
+  await expect(run(address.sessionId)).rejects.toThrow();
+  const id = host.sessionV3.createDraftId();
+  await run(id);
+  await expect(run(id)).rejects.toThrow();
+  expect(invoked).toEqual([id]);
+  expect(p.requests("session-v2/resolve")).toHaveLength(0);
+  expect(p.requests(submit)).toHaveLength(0);
+});
+
+test("a denied project, wrong channel, changed operation or special payload cannot submit through v3", async () => {
+  const { host, attach, attempts } = setup();
+  const p = await attach();
+  const { send } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  await send(open, address);
+  for (const patch of [
+    { projectId: "other" },
+    { hostId: "other" },
+    { channel: "mobile" },
+    { input: { goal: "special" } },
+    { input: { task: "x", projectId: "other" } },
+  ])
+    expect(await send(submit, { ...input, ...patch } as typeof input)).toMatchObject({
+      ok: false,
+      delivery: "not_sent",
+    });
+  const slot = JSON.stringify([key.sessionId, key.inputId]);
+  await attempts.claim(slot, { key, digest: "a".repeat(64) });
+  expect(await send(submit, { ...input, operationId: "other" })).toMatchObject({
+    ok: false,
+    delivery: "not_sent",
+  });
+  expect((await attempts.get(slot))?.key).toEqual(key);
+  expect(p.requests(receipt)).toHaveLength(0);
+  expect(p.requests(submit)).toHaveLength(0);
+});
+
+test("foreground renews the watch, pagehide closes it and throwing out an old generation cannot replace its successor", async () => {
+  const { install, attach, page } = setup();
+  const owner = install();
+  const p = await attach({}, 2);
+  await owner.ready();
+  await owner.client.open(address.sessionId);
+  page.hidden = true;
+  page.dispatchEvent(new Event("visibilitychange"));
+  page.hidden = false;
+  page.dispatchEvent(new Event("visibilitychange"));
+  await until(() => p.requests(sub).length === 2);
+  expect(p.requests(changes)).toHaveLength(1);
+  const stale = await attach({}, 1);
+  expect(stale.calls).toHaveLength(0);
+  expect(owner.client.current).toBeDefined();
+  page.dispatchEvent(new Event("pagehide"));
+  expect(owner.client.hello).toBeUndefined();
+  const next = await attach({}, 3);
+  expect(next.calls).toHaveLength(1);
+});
+
+test("same-port detach retires queued metadata writes before they start", async () => {
+  const { host, attach } = setup();
+  const p = await attach({ [open]: () => pause });
+  const { send, off } = capture(host);
+  await send("initialize", { sessionVersions: [3] });
+  const reads = Array.from({ length: 32 }, () => send(open, address));
+  const edit = send("session-v2/sessions/updateMeta", {
+    ...address,
+    pinned: true,
+    operationId: "write",
+  });
+  await until(() => p.requests(open).length === 32);
+  off();
+  for (const req of p.requests(open)) p.reply(req, opened);
+  for (const result of await Promise.all([...reads, edit]))
+    expect(result).toMatchObject({ ok: false });
+  expect(p.requests("session-v2/sessions/updateMeta")).toHaveLength(0);
+});
+
+test("when a queued preflight is revoked the original claim is released without sending", async () => {
+  const { host, attach, attempts } = setup();
+  const p = await attach({ [receipt]: () => pause });
+  const { send, events } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  await send(open, address);
+  const pending = send(submit, input);
+  await until(() => p.requests(receipt).length === 1);
+  p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
+  await until(() => events.length === 2);
+  p.reply(p.requests(receipt)[0]!, { ...key, status: "missing" });
+  expect(await pending).toMatchObject({ ok: false, code: -32010, delivery: "not_sent" });
+  expect(p.requests(submit)).toHaveLength(0);
+  expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+});
+
+test("a second hello on a bound transport cannot retire live subscriptions or enable openLinked", async () => {
+  const { host, attach } = setup();
+  const p = await attach({
+    initialize: () => {
+      const reply = full();
+      if (reply.sessionVersion === 3)
+        reply.capabilities.methods.push("session-v2/sessions/openLinked");
+      return reply;
+    },
+  });
+  const { send } = capture(host);
+  const init = await send("initialize", { sessionVersions: [3] });
+  expect(init.ok && init.result.capabilities.methods).not.toContain(
+    "session-v2/sessions/openLinked",
+  );
+  expect(
+    await send("session-v2/sessions/openLinked", { ...address, turnId: "turn", itemId: "item" }),
+  ).toMatchObject({ ok: false });
+  expect(await send("initialize", { sessionVersions: [3] })).toMatchObject({ ok: false });
+  expect(p.calls).toHaveLength(2);
+});
+
+test("the workbench submit path uses the open row and can confirm a prior claim on a receipt-only port", async () => {
+  const { host, install, attach } = setup();
+  const owner = install();
+  const p = await attach({ [submit]: () => pause });
+  await owner.ready();
+  await owner.client.open(address.sessionId);
+  const send = () =>
+    host.submitWorkInput(
+      "native",
+      { sessionId: key.sessionId, clientMessageId: key.inputId, ...input.input },
+      async () => {
+        throw new Error("unexpected legacy send");
+      },
+    );
+  const pending = send().catch((e) => e);
+  await until(() => p.requests(submit).length === 1);
+  host.disconnect("reconnecting");
+  expect(await pending).toMatchObject({ delivery: "unknown" });
+  const q = await attach({
+    initialize: () => sessionHostInitialize(3, hostId, { inputReceipts: true }),
+    [receipt]: () => ({ ...key, status: "accepted", turnId: "committed" }),
+  });
+  await owner.ready();
+  expect(await send()).toMatchObject({ receipt: { status: "accepted", turnId: "committed" } });
+  expect(q.requests(receipt)[0]?.params.inputDigest).toHaveLength(64);
+  expect(q.requests(submit)).toHaveLength(0);
+  expect(q.requests("initialize")).toHaveLength(2);
+  expect(q.requests("session-v2/resolve")).toHaveLength(0);
+});
+
+test("late subscription results are released only on the originating port; unknown pushes never cross the bridge", async () => {
+  const { host, attach } = setup();
+  const p = await attach({ [sub]: () => pause });
+  const { send, events, off } = capture(host);
+  await send("initialize", { sessionVersions: [3] });
+  p.push("session-v2/synchronized", { subscriptionId: "foreign", n: 1, watermark: 8 });
+  await until(() => p.requests("host/streamAck").length === 1);
+  expect(events).toHaveLength(1);
+  const pending = send(sub, { ...address, incarnation: "inc", since: 0 });
+  await until(() => p.requests(sub).length === 1);
+  off();
+  p.reply(p.requests(sub)[0]!, { subscriptionId: "late", epoch: "e", watermark: 2 });
+  expect(await pending).toMatchObject({ ok: false });
+  await until(() => p.requests("session-v2/sessions/unsubscribe").length === 1);
+  expect(p.requests("session-v2/sessions/unsubscribe")[0]?.params).toEqual({
+    hostId,
+    subscriptionId: "late",
+  });
+});
+
+test("invalid ordinary messages and mismatched receipts never cause a post", async () => {
+  const { host, attach } = setup();
+  const p = await attach({
+    [receipt]: () => ({ ...key, status: "missing", sessionId: "another" }),
+  });
+  const { send } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  await send(open, address);
+  for (const task of [null, " ", 1, "a".repeat(512 * 1024 + 1)])
+    expect(await send(submit, { ...input, input: { task } })).toMatchObject({
+      ok: false,
+      code: -32602,
+      delivery: "not_sent",
+    });
+  expect(p.requests(receipt)).toHaveLength(0);
+  expect(await send(submit, input)).toMatchObject({
+    ok: false,
+    code: -32010,
+    delivery: "not_sent",
+  });
+  expect(p.requests(submit)).toHaveLength(0);
+});
+
+test("a closed port during the v3 hello cannot finish a replacement connection", async () => {
+  const { install, attach } = setup();
+  const owner = install();
+  const ready = owner.ready().catch((e) => e);
+  const p = await attach({ initialize: () => pause });
+  await until(() => p.requests("initialize").length === 2);
+  p.port2.close();
+  expect(await ready).toBeInstanceOf(Error);
+  const q = await attach();
+  expect((await owner.ready()).hostId).toBe(hostId);
+  expect(q.calls).toHaveLength(2);
+});
+
+test("an authoritative write denial invalidates open input proof even without a push", async () => {
+  const { host, attach } = setup();
+  const p = await attach({
+    "session-v2/sessions/updateMeta": (_params, req) => {
+      p.fail(req, -32010);
+      return pause;
+    },
+  });
+  const { send } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  expect(await send(open, address)).toMatchObject({ ok: true });
+  expect(
+    await send("session-v2/sessions/updateMeta", { ...address, operationId: "edit", pinned: true }),
+  ).toEqual({ ok: false, code: -32010 });
+  expect(await send(submit, input)).toMatchObject({
+    ok: false,
+    code: -32010,
+    delivery: "not_sent",
+  });
+  expect(p.requests(receipt)).toHaveLength(0);
+  expect(p.requests(submit)).toHaveLength(0);
+});
+
+test("postMessage throwing releases only the unsent operation and never tries a second route", async () => {
+  const { host, attach, attempts } = setup();
+  const p = await attach();
+  const { send } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  await send(open, address);
+  const post = p.port1.postMessage.bind(p.port1);
+  p.port1.postMessage = (data: Frame) => {
+    if (data.method === submit) throw new Error("local failure");
+    post(data);
+  };
+  expect(await send(submit, input)).toMatchObject({ ok: false, delivery: "not_sent" });
+  expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+  expect(p.requests(receipt)).toHaveLength(1);
+  expect(p.requests(submit)).toHaveLength(0);
+});
+
+test("changing Host clears the open scope and cannot adopt an unsettled operation", async () => {
+  const { host, attach, install, attempts } = setup();
+  const owner = install();
+  const p = await attach({ [submit]: () => pause });
+  await owner.ready();
+  await owner.client.open(address.sessionId);
+  const pending = owner.client.submitInput(input).catch((e) => e);
+  await until(() => p.requests(submit).length === 1);
+  host.disconnect("reconnecting");
+  expect(await pending).toMatchObject({ delivery: "unknown" });
+  const q = await attach({ initialize: () => ({ ...full(), hostId: "new" }) });
+  expect((await owner.ready()).hostId).toBe("new");
+  expect(owner.client.current).toBeUndefined();
+  expect(
+    await owner.client.getInputReceipt({ ...key, hostId: "new" }).catch((e) => e),
+  ).toMatchObject({ code: -32010 });
+  expect((await attempts.get(JSON.stringify([key.sessionId, key.inputId])))?.key).toEqual(key);
+  expect(q.requests(receipt)).toHaveLength(0);
+  expect(q.requests(submit)).toHaveLength(0);
+});
+
+test("directory and history replies must match the requested identity and range", async () => {
+  const { host, attach } = setup();
+  const p = await attach({
+    [list]: () => ({ hostId, projectId: "other", directoryVersion: 1, sessions: [] }),
+    [open]: () => ({ ...opened, session: { ...opened.session, sessionId: "other" } }),
+    "session-v2/items/read": () => ({ data: [], missing: ["other"] }),
+  });
+  const { send } = capture(host);
+  await send("initialize", { sessionVersions: [3] });
+  expect(await send(open, address)).toEqual({ ok: false, code: -32603 });
+  expect(await send(list, { hostId, projectId: "project" })).toEqual({ ok: false, code: -32603 });
+  expect(
+    await send("session-v2/items/read", {
+      ...address,
+      turnId: "t",
+      itemIds: ["i"],
+      range: { field: "text", offset: 0, length: 1 },
+    }),
+  ).toEqual({ ok: false, code: -32603 });
+  expect(p.calls).toHaveLength(5);
+});
+
+test("disabled push, smaller pages and unrequested input capabilities override a broad method list", async () => {
+  const { host, attach } = setup();
+  const p = await attach({
+    initialize: () => {
+      const r = full();
+      return {
+        ...r,
+        capabilities: { ...r.capabilities, push: false, maxTurnsPage: 1, maxItemsPage: 1 },
+      };
+    },
+  });
+  const { send } = capture(host);
+  const h = await send("initialize", { sessionVersions: [3] });
+  expect(h.ok).toBe(true);
+  if (!h.ok) throw Error("missing hello");
+  expect(h.result.capabilities.inputReceipts).toBeUndefined();
+  expect(h.result.capabilities.ordinaryInput).toBeUndefined();
+  expect(h.result.capabilities.methods).not.toContain(sub);
+  expect(h.result.capabilities.methods).not.toContain(directory);
+  expect(await send(sub, { ...address, since: 0, incarnation: "stream" })).toMatchObject({
+    ok: false,
+  });
+  expect(await send(directory, { hostId })).toMatchObject({ ok: false });
+  expect(await send(open, { ...address, initialTurnsPage: { limit: 2 } })).toMatchObject({
+    ok: false,
+  });
+  expect(await send("session-v2/items/list", { ...address, limit: 2 })).toMatchObject({
+    ok: false,
+  });
+  expect(await send("session-v2/turns/list", { ...address, limit: 2 })).toMatchObject({
+    ok: false,
+  });
+  expect(p.calls).toHaveLength(2);
+});
+
+test("a restarted workbench verifies the two original ids and refuses a substituted operation before lookup", async () => {
+  const first = setup();
+  const { host } = first;
+  const original = { ...key, operationId: "separate" };
+  const p = await first.attach({
+    [submit]: () => pause,
+    [receipt]: () => ({ ...original, status: "missing" }),
+  });
+  const { send } = capture(host);
+  await send("initialize", { ...hello, sessionVersions: [3] });
+  await send(open, address);
+  const pending = send(submit, { ...input, ...original });
+  await until(() => p.requests(submit).length === 1);
+  expect(p.requests(submit)[0]?.params).toMatchObject(original);
+  host.disconnect("unavailable");
+  expect(await pending).toMatchObject({ ok: false, delivery: "unknown" });
+  const second = setup(first.attempts);
+  const q = await second.attach({
+    initialize: () => sessionHostInitialize(3, hostId, { inputReceipts: true }),
+    [receipt]: () => ({ ...original, status: "accepted", turnId: "t" }),
+  });
+  const owner = second.install();
+  await owner.ready();
+  expect(await owner.client.getInputReceipt(key).catch((e) => e)).toMatchObject({ code: -32010 });
+  expect(q.requests(receipt)).toHaveLength(0);
+  const result = await second.host.submitWorkInput(
+    "native",
+    { ...input.input, sessionId: key.sessionId, clientMessageId: key.inputId },
+    async () => {
+      throw Error("unexpected fallback");
+    },
+  );
+  expect(result).toMatchObject({ receipt: { ...original, status: "accepted" } });
+  expect(q.requests(receipt)[0]?.params).toMatchObject(original);
+  expect(q.requests(receipt)[0]?.params.inputDigest).toHaveLength(64);
+  expect(q.requests(submit)).toHaveLength(0);
+});

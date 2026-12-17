@@ -16,6 +16,7 @@ const workspacePackageRoots = [
   "link",
   "core",
   "host",
+  "session-client",
   "coding",
   "pet",
   "optimization-lab",
@@ -54,6 +55,7 @@ function isCodeShellPackage(specifier) {
 const rendererBrowserSafeRuntimeImports = new Set([
   "@cjhyy/code-shell-core/browser/panel-app-runtime",
   "@cjhyy/code-shell-web",
+  "@cjhyy/code-shell-session-client",
 ]);
 
 // Desktop intentionally compiles the shared SPA as its mobile entry (vite.mobile.config.ts).

@@ -1,0 +1,141 @@
+import {
+  SessionClient,
+  type Hello,
+  type Receiver,
+  type SessionTransport,
+} from "@cjhyy/code-shell-session-client";
+import type {
+  DesktopSessionBridge,
+  DesktopSessionEvent,
+  SessionRequest,
+} from "../shared/session-transport.js";
+
+type Page = Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> &
+  Partial<Pick<Document, "defaultView">>;
+const installed = new WeakMap<DesktopSessionBridge, DesktopSessions>();
+
+function connectionAttempt() {
+  const attempt = Promise.withResolvers<Hello>();
+  // A background reconnect can fail without an outstanding ready() caller.
+  void attempt.promise.catch(() => {});
+  return attempt;
+}
+
+class DesktopSessions {
+  readonly client = new SessionClient({
+    profile: "desktop",
+    clock: {
+      schedule(ms, callback) {
+        const timer = setTimeout(callback, ms);
+        return () => clearTimeout(timer);
+      },
+    },
+  });
+  private attempt = connectionAttempt();
+  private receiver?: Receiver;
+  private detach?: () => void;
+  private users = 0;
+  private disposed = false;
+
+  constructor(
+    private bridge: DesktopSessionBridge,
+    private page: Page,
+  ) {
+    page.addEventListener("visibilitychange", this.visibility);
+    (page.defaultView ?? page).addEventListener("pagehide", this.dispose);
+    try {
+      this.detach = bridge.listen(this.receive);
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
+  }
+
+  private visibility = () => this.receiver?.foreground(!this.page.hidden);
+  private transport(request: SessionRequest): SessionTransport {
+    return {
+      listen: (receiver) => {
+        this.receiver = receiver;
+        this.visibility();
+        return () => {
+          if (this.receiver === receiver) this.receiver = undefined;
+        };
+      },
+      async request(method, params) {
+        const reply = await request(method, params);
+        if (!reply.ok)
+          throw Object.assign(new Error("Desktop Session request failed"), {
+            code: reply.code,
+            delivery: reply.delivery,
+          });
+        return reply.result;
+      },
+    };
+  }
+
+  private receive = (event: DesktopSessionEvent) => {
+    if (this.disposed) return;
+    if (event.type === "ready") {
+      const attempt = this.attempt;
+      // The frame generation comes from Main. A replacement port in the
+      // same document can resume; a new access domain must discard snapshots.
+      void this.client
+        .connect(this.transport(event.request), String(event.frameGeneration))
+        .then(attempt.resolve, attempt.reject);
+      return;
+    }
+    if (event.type === "notice") {
+      this.receiver?.notice(event.notice);
+      return;
+    }
+    this.attempt.reject(new Error("Desktop Session disconnected"));
+    this.attempt = connectionAttempt();
+    if (event.type === "unbound") this.client.unbind();
+    else this.receiver?.disconnected();
+    if (event.type !== "disconnected")
+      this.attempt.reject(new Error("Desktop Session unavailable"));
+  };
+
+  private dispose = () => {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.page.removeEventListener("visibilitychange", this.visibility);
+    (this.page.defaultView ?? this.page).removeEventListener("pagehide", this.dispose);
+    this.attempt.reject(new Error("Desktop Session disposed"));
+    installed.delete(this.bridge);
+    try {
+      this.client.dispose();
+    } finally {
+      this.detach?.();
+    }
+  };
+
+  acquire() {
+    this.users++;
+    let released = false;
+    return {
+      client: this.client,
+      ready: () =>
+        released || this.disposed
+          ? Promise.reject(new Error("Desktop Session disposed"))
+          : this.attempt.promise,
+      dispose: () => {
+        if (released) return;
+        released = true;
+        if (!--this.users) this.dispose();
+      },
+    };
+  }
+}
+
+/** Install once at the workbench boundary. Each mount releases its own handle.
+ * ready() belongs to the current port; never queue a command behind reconnect. */
+export function installDesktopSessions(bridge = window.codeshell.sessionV3, page: Page = document) {
+  if (!bridge) throw new Error("Desktop Session bridge unavailable");
+  let owner = installed.get(bridge);
+  if (!owner) {
+    owner = new DesktopSessions(bridge, page);
+    installed.set(bridge, owner);
+  }
+  return owner.acquire();
+}

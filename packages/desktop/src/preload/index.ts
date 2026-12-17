@@ -647,20 +647,42 @@ const agentHost = desktopHostRoutes.agentStream === "host" ? desktopHost : undef
 agentHost?.onStreamEvent((env) => streamListeners.forEach((listener) => listener(env)));
 
 if (desktopHost) {
+  let documentGeneration = 0;
+  let retired = false;
   ipcRenderer.on(DesktopHostIpc.port, (event, frameGeneration: unknown) => {
     const port = event.ports[0];
     if (!port) return;
-    if (typeof frameGeneration === "number") workbenchRooms.setDocumentGeneration(frameGeneration);
-    void desktopHost.attach(port);
+    if (
+      retired ||
+      typeof frameGeneration !== "number" ||
+      !Number.isSafeInteger(frameGeneration) ||
+      frameGeneration < 1 ||
+      frameGeneration < documentGeneration
+    ) {
+      port.close();
+      return;
+    }
+    documentGeneration = frameGeneration;
+    workbenchRooms.setDocumentGeneration(frameGeneration);
+    void desktopHost.attach(port, frameGeneration);
   });
   ipcRenderer.on(DesktopHostIpc.status, (_event, status: unknown) => {
     if (status === "reconnecting" || status === "unavailable") desktopHost.disconnect(status);
   });
+  window.addEventListener(
+    "pagehide",
+    () => {
+      retired = true;
+      desktopHost.disconnect("unavailable");
+    },
+    { once: true },
+  );
   ipcRenderer.send(DesktopHostIpc.connect);
 }
 
 contextBridge.exposeInMainWorld("codeshell", {
   ...(desktopHost && {
+    sessionV3: desktopHost.sessionV3,
     sessionV2: {
       initialize: () => desktopHost.initializeSessionV2(),
       listProjects: desktopHost.sessionV2.listProjects.bind(desktopHost.sessionV2),

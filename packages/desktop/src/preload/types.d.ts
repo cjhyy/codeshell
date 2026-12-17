@@ -1119,6 +1119,7 @@ export interface CodeshellApi
     ProfilePluginExportApi,
     ProfileMemoryPromotionApi,
     NativePluginsApi {
+  sessionV3?: import("../shared/session-transport.js").DesktopSessionBridge;
   sessionV2?: Pick<
     import("@cjhyy/code-shell-web/session-v2").SessionV2Reader,
     | "initialize"
