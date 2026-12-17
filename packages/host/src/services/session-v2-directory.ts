@@ -1,7 +1,12 @@
 import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
 import type { MobileActivity } from "@cjhyy/code-shell-core/session-v2";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
-import { unassignedSessionProject, type SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
+import {
+  unassignedSessionProject,
+  type SessionInputKey,
+  type SessionMetaPatch,
+  type SessionSettingsPatch,
+} from "@cjhyy/code-shell-core/session-v2";
 import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionState } from "@cjhyy/code-shell-core";
@@ -24,6 +29,22 @@ import {
   readSessionListStateSync,
   statSessionFileSync,
 } from "./session-files.js";
+import {
+  advanceProjectVersion,
+  prepareDirectorySchema,
+  projectVersion,
+} from "./session-directory-schema.js";
+import {
+  recordSessionSource,
+  storedSessionMeta,
+  storedSessionSettings,
+  storedSessionSource,
+  writeSessionMeta,
+  writeSessionSettings,
+  type DirectoryWrite,
+  type DirectoryWriteTarget,
+  type RegisteredSource,
+} from "./session-directory-writes.js";
 import {
   itemId,
   itemText,
@@ -58,7 +79,17 @@ type Registration = {
 };
 type DraftScope = { rootId: string; identity: string };
 type Draft = DraftScope & { projectId: string; principal: string; incarnation: string };
-export type SessionV2Registration = Omit<Registration, "incarnation">;
+export type SessionV2Registration = Omit<Registration, "incarnation"> & {
+  /** Recorded with the registration when the creating event proves it. */
+  source?: RegisteredSource;
+};
+/** Who writes, and the roots that principal is authorized for right now. */
+export type SessionDirectoryWriteAccess = {
+  principal: string;
+  rootIds: readonly string[];
+  cwd?: string;
+};
+type DirectoryWriteKey = { hostId: string; sessionId: string; operationId: string };
 
 function sameDirectory(cwd: string, expected: string) {
   try {
@@ -88,6 +119,7 @@ export class SessionV2Directory {
     directory: string,
     private readonly root: string,
     private readonly unassignedRoot?: string,
+    private readonly now: () => number = Date.now,
   ) {
     const open = sqliteDriver();
     if (!open) throw new Error("Session v2 requires SQLite");
@@ -95,40 +127,7 @@ export class SessionV2Directory {
     const db = open(join(directory, "directory.sqlite"));
     try {
       db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
-      this.hostId = db.transaction(() => {
-        db.exec(`
-          CREATE TABLE IF NOT EXISTS directory_meta (
-            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            hostId TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS project_versions (
-            projectId TEXT PRIMARY KEY, version INTEGER NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS registered_sessions (
-            sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL,
-            createdAt INTEGER NOT NULL, incarnation TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS mobile_session_drafts (
-            sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL, principal TEXT NOT NULL,
-            rootId TEXT NOT NULL, identity TEXT NOT NULL, incarnation TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS session_inputs (
-            sessionId TEXT NOT NULL, operationId TEXT NOT NULL, inputId TEXT NOT NULL,
-            principal TEXT NOT NULL, digest TEXT NOT NULL, token TEXT NOT NULL,
-            incarnation TEXT NOT NULL, turnId TEXT, rejection TEXT,
-            PRIMARY KEY (sessionId, operationId),
-            UNIQUE (sessionId, inputId)
-          );
-          -- Separate table: older releases keep writing session_inputs unchanged.
-          CREATE TABLE IF NOT EXISTS session_input_offsets (
-            token TEXT PRIMARY KEY, transcriptOffset INTEGER NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS registered_project
-            ON registered_sessions (projectId, sessionId);
-        `);
-        db.run("INSERT OR IGNORE INTO directory_meta VALUES (1, ?)", [randomUUID()]);
-        return db.get<{ hostId: string }>("SELECT hostId FROM directory_meta")!.hostId;
-      });
+      this.hostId = db.transaction(() => prepareDirectorySchema(db));
     } catch (error) {
       db.close();
       throw error;
@@ -140,7 +139,7 @@ export class SessionV2Directory {
     this.db.close();
   }
 
-  register({ sessionId, projectId, createdAt }: SessionV2Registration): boolean {
+  register({ sessionId, projectId, createdAt, source }: SessionV2Registration): boolean {
     const current = this.readSession(sessionId);
     if (!current || this.project(current.state) !== projectId || current.state.startedAt !== createdAt)
       return false;
@@ -148,19 +147,84 @@ export class SessionV2Directory {
       if (this.draft(sessionId)) return false; // First mobile input still awaits durable proof.
       if (this.db.get("SELECT 1 FROM registered_sessions WHERE sessionId = ?", [sessionId]))
         return false;
-      this.insert({ sessionId, projectId, createdAt, incarnation: current.incarnation });
+      this.insert({ sessionId, projectId, createdAt, incarnation: current.incarnation }, source);
       return true;
     });
   }
 
-  private insert({ sessionId, projectId, createdAt, incarnation }: Registration) {
+  /** Registration, source and version are one change inside the caller's transaction. */
+  private insert(
+    { sessionId, projectId, createdAt, incarnation }: Registration,
+    source?: RegisteredSource,
+  ) {
     this.db.run("INSERT INTO registered_sessions VALUES (?, ?, ?, ?)", [
       sessionId, projectId, createdAt, incarnation,
     ]);
-    this.db.run(
-      "INSERT INTO project_versions VALUES (?, 1) ON CONFLICT(projectId) DO UPDATE SET version = version + 1",
-      [projectId],
+    if (source) recordSessionSource(this.db, sessionId, incarnation, source);
+    advanceProjectVersion(this.db, projectId);
+  }
+
+  /**
+   * The Session's own choices, metadata and recorded source in one snapshot,
+   * for a registered Session the caller may still read. Defaults are resolved
+   * by the caller: this store never reads settings files.
+   */
+  sessionRecord(
+    { hostId, sessionId }: Pick<DirectoryWriteKey, "hostId" | "sessionId">,
+    rootIds: readonly string[],
+    cwd?: string,
+  ) {
+    return this.db.transaction(() => {
+      const row = this.admitted(hostId, sessionId, rootIds, cwd);
+      if (!row) return null;
+      return {
+        projectId: row.projectId,
+        createdAt: row.createdAt,
+        directoryVersion: projectVersion(this.db, row.projectId),
+        settings: storedSessionSettings(this.db, sessionId),
+        meta: storedSessionMeta(this.db, sessionId),
+        source: storedSessionSource(this.db, sessionId, row.incarnation),
+      };
+    });
+  }
+
+  /** Null when the Session is not registered, was replaced on disk, or the
+   * writer lost its root. A replay is admitted the same way before it is answered. */
+  updateSettings(key: DirectoryWriteKey, patch: SessionSettingsPatch, access: SessionDirectoryWriteAccess) {
+    return this.write(key, access, (target) =>
+      writeSessionSettings(this.db, target, patch, this.now()),
     );
+  }
+
+  updateMeta(key: DirectoryWriteKey, patch: SessionMetaPatch, access: SessionDirectoryWriteAccess) {
+    return this.write(key, access, (target) => writeSessionMeta(this.db, target, patch, this.now()));
+  }
+
+  private write<T>(
+    { hostId, sessionId, operationId }: DirectoryWriteKey,
+    { principal, rootIds, cwd }: SessionDirectoryWriteAccess,
+    apply: (target: DirectoryWriteTarget) => DirectoryWrite<T>,
+  ): DirectoryWrite<T> | null {
+    if (typeof principal !== "string" || !principal || typeof operationId !== "string" || !operationId)
+      return null;
+    // The identity check and the write share one transaction, so the
+    // registration cannot change between them.
+    return this.db.transaction(() => {
+      const row = this.admitted(hostId, sessionId, rootIds, cwd);
+      if (!row) return null;
+      const { projectId, incarnation } = row;
+      return apply({ sessionId, projectId, incarnation, principal, operationId });
+    });
+  }
+
+  private admitted(hostId: string, sessionId: string, rootIds: readonly string[], cwd?: string) {
+    if (hostId !== this.hostId || !SESSION_ID.test(sessionId)) return undefined;
+    if (!Array.isArray(rootIds) || !rootIds.length) return undefined;
+    const row = this.db.get<Registration>(
+      "SELECT * FROM registered_sessions WHERE sessionId = ?",
+      [sessionId],
+    );
+    return row && this.current(row, rootIds, cwd) ? row : undefined;
   }
 
   private draft(sessionId: string) {
@@ -464,11 +528,7 @@ export class SessionV2Directory {
     const { hostId, projectId, after } = params;
     if (hostId !== this.hostId) return null;
     const snapshot = this.db.transaction(() => {
-      const version =
-        this.db.get<{ version: number }>(
-          "SELECT version FROM project_versions WHERE projectId = ?",
-          [projectId],
-        )?.version ?? 0;
+      const version = projectVersion(this.db, projectId);
       const scope = Buffer.from(JSON.stringify([hostId, projectId, version, access?.scope]));
       const boundary = after === undefined ? "" : this.openCursor(after, scope);
       if (boundary === undefined) return null;

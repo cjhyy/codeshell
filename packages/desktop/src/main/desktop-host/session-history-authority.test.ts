@@ -209,6 +209,97 @@ test("私有存储线程按单个主根返回登记身份，工作树执行路�
   }
 });
 
+test("私有存储线程的设置与元数据写入核验登记和主根，按操作号重放，不动旧列表", async () => {
+  const f = await fixture();
+  const taskInboxDirectory = join(f.base, "task-inbox");
+  mkdirSync(taskInboxDirectory);
+  const db = await openStateStorage(f.sessions, {
+    workerUrl: new URL("../task-inbox/task-storage-worker.ts", import.meta.url),
+    readerUrl: new URL("./storage-reader.ts", import.meta.url),
+    workerConfig: { taskInboxDirectory, historyDirectory: join(f.base, "history") },
+  });
+  try {
+    const hostId = await db.request<string>("session-v2/hostId");
+    const { sessionId, projectId } = f.scope;
+    const key = (operationId: string) => ({ hostId, sessionId, operationId });
+    const access = { principal: "desktop:fixture", rootIds: [f.rootId], cwd: f.main };
+    const record = (rootIds = [f.rootId]) =>
+      db.request<Record<string, unknown>>("session-v2/sessionRecord", [
+        { hostId, sessionId },
+        rootIds,
+        f.main,
+      ]);
+    // Not registered in the worker's own directory yet: nothing to read or write.
+    expect(await record()).toBeNull();
+    expect(
+      await db.request("session-v2/updateSettings", [key("early"), { model: "m" }, access]),
+    ).toBeNull();
+    expect(
+      await db.request<boolean>("session-v2/register", {
+        ...f.registration,
+        source: { runtime: "native", origin: "desktop" },
+      }),
+    ).toBe(true);
+    const before = await db.request<{ directoryVersion: number; sessions: unknown[] }>(
+      "session-v2/list",
+      [{ hostId, projectId }],
+    );
+
+    const patch = { permission: "plan", model: "model-1", effort: "high" };
+    const written = {
+      kind: "committed",
+      directoryVersion: before!.directoryVersion + 1,
+      value: patch,
+    };
+    expect(await db.request("session-v2/updateSettings", [key("op"), patch, access])).toEqual({
+      ...written,
+      changed: true,
+      replayed: false,
+    });
+    expect(await db.request("session-v2/updateSettings", [key("op"), patch, access])).toEqual({
+      ...written,
+      changed: false,
+      replayed: true,
+    });
+    expect(
+      await db.request("session-v2/updateSettings", [key("op"), { model: null }, access]),
+    ).toEqual({ kind: "conflict" });
+    expect(
+      await db.request("session-v2/updateMeta", [
+        key("op"),
+        { customTitle: "Named", pinned: true },
+        access,
+      ]),
+    ).toMatchObject({ kind: "committed", changed: true, value: { customTitle: "Named" } });
+    expect(await record()).toMatchObject({
+      projectId,
+      directoryVersion: before!.directoryVersion + 2,
+      settings: patch,
+      meta: { customTitle: "Named", pinnedAt: expect.any(Number) },
+      source: { runtime: "native", origin: "desktop" },
+    });
+    // A writer without the Session's main root, or under a worktree path, is refused.
+    for (const denied of [
+      { ...access, rootIds: [] },
+      { ...access, rootIds: ["another-root"] },
+      { ...access, cwd: f.worktree },
+    ])
+      expect(
+        await db.request("session-v2/updateMeta", [key("denied"), { archived: true }, denied]),
+      ).toBeNull();
+    expect(await record(["another-root"])).toBeNull();
+    // Version 2 rows keep their shape; only the directory version moved.
+    const after = await db.request<{ directoryVersion: number; sessions: unknown[] }>(
+      "session-v2/list",
+      [{ hostId, projectId }],
+    );
+    expect(after!.sessions).toEqual(before!.sessions);
+    expect(after!.directoryVersion).toBe(before!.directoryVersion + 2);
+  } finally {
+    await db.close();
+  }
+});
+
 test("桌面与手机按主根验证同一登记，范围稳定且隔离设备与工作区，归档后仍可读取", async () => {
   const f = await fixture();
   const identity = f.identity()!;
