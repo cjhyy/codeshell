@@ -258,10 +258,13 @@ export class DesktopHostClient {
         data.jsonrpc === "2.0" &&
         !("id" in data) &&
         "method" in data &&
-        data.method === "agent/streamEvent" &&
+        (data.method === "agent/streamEvent" ||
+          data.method === "session-v2/session/upserted" ||
+          data.method === "session-v2/session/removed") &&
         "params" in data
       ) {
         this.acknowledgeStream(port);
+        if (data.method !== "agent/streamEvent") return;
         const envelope = normalizeStreamEnvelope(data.params);
         if (envelope?.sessionId)
           for (const listener of this.streams) listener(envelope as StreamEventEnvelope);

@@ -311,10 +311,15 @@ test("Hub session versions are isolated across tabs sharing a login and across r
         "session-v2/turns/list",
         "session-v2/items/list",
         "session-v2/items/read",
+        "session-v2/sessions/list",
+        "session-v2/sessions/updateSettings",
+        "session-v2/sessions/updateMeta",
+        "session-v2/sessions/subscribeDirectory",
+        "session-v2/sessions/unsubscribeDirectory",
       ],
       maxTurnsPage: 100,
       maxItemsPage: 200,
-      push: false,
+      push: true,
       inputReceipts: true,
       ordinaryInput: true,
     },
@@ -367,7 +372,7 @@ test("Hub session versions are isolated across tabs sharing a login and across r
   expect(
     (await ask(replacement, "initialize", { sessionVersions: [3] })).result.sessionVersion,
   ).toBe(3);
-  expect((await ask(replacement, list, project)).error.code).toBe(-32601);
+  expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
   await ask(replacement, "initialize", { sessionVersions: [2] });
   expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
 });

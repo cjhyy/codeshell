@@ -2,6 +2,8 @@ import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { OutputPublication } from "./stored-output.js";
 import { dlog } from "../desktop-logger.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
+import { DirectoryError, directoryMethods, SessionDirectorySubscriptions,
+  type DirectorySnapshot } from "@cjhyy/code-shell-host/session-v2";
 import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
 import { isTerminalCommand } from "../../shared/pty.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
@@ -85,6 +87,7 @@ interface Connection {
   authority: HostPortAuthority;
   initialized: boolean;
   session: SessionNegotiation;
+  directory?: SessionDirectorySubscriptions;
   sessionV2Sessions?: Set<string>;
   commits: Map<Int32Array, { guard?: HostRequestContext; abort?: () => void }>;
   pending: Map<
@@ -208,6 +211,8 @@ export class DesktopHostServer {
     private readonly sessionV2?: {
       initialize: DesktopHostMethod;
       reads: ReadonlyMap<string, DesktopHostMethod>;
+      directoryReads?: ReadonlyMap<string, DesktopHostMethod>;
+      desktopSnapshot?(ctx: HostRequestContext, projectId?: string): Promise<DirectorySnapshot>;
     },
   ) {}
 
@@ -539,6 +544,7 @@ export class DesktopHostServer {
     const id = connection.authority.identity.webContentsId;
     if (this.windows.get(id) !== connection) return;
     this.windows.delete(id);
+    connection.directory?.close();
     connection.authority.revoke();
     this.changed?.();
     for (const [permit, lease] of connection.commits) {
@@ -660,7 +666,13 @@ export class DesktopHostServer {
     let handler: DesktopHostMethod | undefined;
     if (sessionInitialize) handler = this.sessionV2?.initialize;
     else if (!sessionRequest) handler = this.methods.get(method);
-    else if (session.methodAvailable(method)) handler = this.sessionV2?.reads.get(method);
+    else if (session.methodAvailable(method)) {
+      if (session.version === 3 && (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe)) {
+        if (connection.directory) handler = { run: () => connection.directory!.handle(method, params) };
+      } else if (session.version === 3 && Object.values(directoryMethods).some(m => m === method))
+        handler = this.sessionV2?.directoryReads?.get(method);
+      else handler = this.sessionV2?.reads.get(method);
+    }
     if (!handler) {
       sendError(port, id, -32601, "Method not found");
       return;
@@ -716,14 +728,48 @@ export class DesktopHostServer {
         });
       const finish = sessionInitialize ? session.begin(params) : undefined;
       const grant = sessionRequest ? session.readGrant(method) : undefined;
-      const result = await handler.run(context, params);
+      const version = session.version;
+      const requestContext = grant && this.sessionV2?.directoryReads?.has(method)
+        ? Object.create(context, {
+            assertCurrent: {
+              value: () => {
+                context.assertCurrent();
+                if (session.readGrant(method) !== grant) throw new HostRevokedError();
+              },
+            },
+          })
+        : context;
+      const result = await handler.run(requestContext, params);
       guard.assertCurrent();
       if (finish) {
         if (!finish(result)) {
           sendError(port, id, -32600, "Session initialization superseded");
           return;
         }
-      } else if (sessionRequest && !session.acceptsResult(method, result, grant)) {
+        if (!session.readGrant(directoryMethods.subscribe)) {
+          connection.directory?.close();
+          connection.directory = undefined;
+        } else if (this.sessionV2?.desktopSnapshot && !connection.directory) {
+          let unacknowledged = 0;
+          connection.directory = new SessionDirectorySubscriptions({
+            hostId: (result as { hostId: string }).hostId,
+            snapshot: (project) => this.sessionV2!.desktopSnapshot!(authority.capture(), project),
+            current: () => this.windows.get(authority.identity.webContentsId) === connection &&
+              !!session.readGrant(directoryMethods.subscribe),
+            send: notice => {
+              const stream = connection.stream;
+              if (stream && (stream.skipped || stream.unacked >= MAX_UNACKED_STREAM_FRAMES ||
+                (notice.method === "host/streamResync" && stream.unacked))) return false;
+              if (!stream && notice.method !== "host/streamResync" &&
+                ++unacknowledged > MAX_UNACKED_STREAM_FRAMES) return false;
+              port.postMessage({jsonrpc:"2.0", ...notice});
+              if (stream && notice.method !== "host/streamResync") stream.unacked++;
+              return true;
+            },
+          });
+        }
+        this.rejectRevoked();
+      } else if (sessionRequest && (version !== session.version || !session.acceptsResult(method, result, grant))) {
         sendError(port, id, -32601, "Method not found");
         return;
       }
@@ -731,6 +777,8 @@ export class DesktopHostServer {
         sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
         return;
       }
+      if (method === directoryMethods.list && session.version === 3)
+        connection.directory?.listed(result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
       port.postMessage({ jsonrpc: "2.0", id, result });
       if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {
         const seen = (connection.sessionV2Sessions ??= new Set());
@@ -744,6 +792,7 @@ export class DesktopHostServer {
       if (guard && pending.get(id)?.guard !== guard) return;
       if (error instanceof HostRevokedError)
         sendError(port, id, DesktopHostErrors.revoked, error.message, delivery);
+      else if (error instanceof DirectoryError) sendError(port, id, error.code, error.message);
       else if (error instanceof WorkerCommandError)
         port.postMessage({ jsonrpc: "2.0", id, error: error.rpcError });
       else if (error instanceof InvalidParams)

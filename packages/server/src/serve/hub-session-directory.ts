@@ -1,0 +1,150 @@
+import { realpathSync } from "node:fs";
+import {
+  sessionAccessRevoked,
+  sessionV3,
+  type SessionV3Result,
+} from "@cjhyy/code-shell-core/session-v2";
+import {
+  DirectoryError,
+  directoryMethods,
+  directoryModels,
+  SessionDirectoryService,
+  SessionDirectorySubscriptions,
+  type DirectoryAuthority,
+  type DirectoryView,
+  type SessionV2Directory,
+  type SessionSettingDefaults,
+} from "@cjhyy/code-shell-host/session-v2";
+import type { SessionIndex } from "../session-index.js";
+import type { HubHistoryLogin } from "./hub-session-history.js";
+import type { HubSessionConnection } from "./hub-session-input.js";
+import { hostQueryError } from "./worker-request-policy.js";
+
+type Options = {
+  directory: SessionV2Directory;
+  projectId: string;
+  rootId: string;
+  workspaceCwd: string;
+  current(): boolean;
+  defaults(): SessionSettingDefaults;
+  index(): Pick<SessionIndex, "projectDirectory" | "readHistory"> &
+    Partial<Pick<SessionIndex, "changed">>;
+};
+type Socket = {
+  login: HubHistoryLogin;
+  send(line: string): boolean;
+  backlogged(): boolean;
+  live(id: string): Pick<DirectoryView, "pendingQuestions" | "pendingApprovals" | "running">;
+};
+export function hubDirectory(options: Options) {
+  const { directory, projectId, rootId, workspaceCwd } = options;
+  const service = new SessionDirectoryService({
+    hostId: async () => directory.hostId,
+    project: async (id) => directory.registeredProject(id) ?? null,
+    request: async (command) => directory.directory.run(command),
+    repair: async (ids) => {
+      await options.index().projectDirectory?.(ids);
+    },
+    changed: (id) => {
+      void options
+        .index()
+        .changed?.(id)
+        .catch(() => {});
+    },
+  });
+  return (connection: HubSessionConnection, socket: Socket) => {
+    const current = () =>
+      connection.version === 3 && options.current() && socket.login.isAuthorized();
+    const principal = "hub:" + socket.login.username;
+    function authority(method: string): DirectoryAuthority {
+      const grant = connection.negotiation?.readGrant(method);
+      let defaults: SessionSettingDefaults | undefined;
+      const unavailable = new Map<string, string[]>();
+      const assertCurrent = () => {
+        if (!grant || !current() || connection.negotiation?.readGrant(method) !== grant)
+          throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
+      };
+      return {
+        principal,
+        assertCurrent,
+        async projects(id) {
+          assertCurrent();
+          defaults = undefined;
+          unavailable.clear();
+          if (id !== undefined && id !== projectId)
+            throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
+          return { ids: [projectId], scope: JSON.stringify([principal, projectId, rootId]) };
+        },
+        async authorize(row, _write, model) {
+          if (row.projectId !== projectId || row.rootId !== rootId) return;
+          try {
+            const root = realpathSync(workspaceCwd);
+            if (realpathSync(row.cwd) !== root || realpathSync(row.mainRoot) !== root) return;
+          } catch {
+            return;
+          }
+          defaults ??= options.defaults();
+          const cacheKey = JSON.stringify([model, row.model]);
+          const unavailableModels =
+            unavailable.get(cacheKey) ??
+            directoryModels(workspaceCwd, [
+              model,
+              row.model,
+              defaults.user?.model,
+              defaults.project?.model,
+            ]);
+          unavailable.set(cacheKey, unavailableModels);
+          return {
+            view: { ...row, ...socket.live(row.sessionId), defaults, unavailableModels },
+            assertCurrent,
+          };
+        },
+        async release(row) {
+          // Independent Hub accepts only its fixed main workspace.
+          assertCurrent();
+          if (socket.live(row.sessionId).running) throw new DirectoryError(-32012, "会话仍在运行");
+        },
+      };
+    }
+    const subscriptions = new SessionDirectorySubscriptions({
+      hostId: directory.hostId,
+      current: () => current() && !!connection.negotiation?.readGrant(directoryMethods.subscribe),
+      send: (notice) =>
+        !socket.backlogged() && socket.send(JSON.stringify({ jsonrpc: "2.0", ...notice })),
+      snapshot: (project) => service.snapshot(authority(directoryMethods.subscribe), project),
+    });
+    return {
+      close: () => subscriptions.close(),
+      handles(method: string) {
+        return (
+          connection.version === 3 &&
+          Object.values(directoryMethods).some((name) => name === method)
+        );
+      },
+      async handle(method: string, id: string | number, params: unknown) {
+        try {
+          const grant = connection.negotiation?.readGrant(method);
+          if (!grant) return socket.send(hostQueryError(id, -32601, "会话方法不可用"));
+          const name = Object.values(directoryMethods).find((m) => m === method)!;
+          const result =
+            name === directoryMethods.subscribe || name === directoryMethods.unsubscribe
+              ? await subscriptions.handle(name, params)
+              : await service.read(name, params, authority(name));
+          if (!current() || !connection.negotiation?.acceptsResult(name, result, grant))
+            throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
+          if (name === directoryMethods.list)
+            subscriptions.listed(result as SessionV3Result<typeof name>);
+          return socket.send(
+            JSON.stringify({ jsonrpc: "2.0", id, result: sessionV3[name].result.parse(result) }),
+          );
+        } catch (error) {
+          return socket.send(
+            error instanceof DirectoryError
+              ? hostQueryError(id, error.code, error.message)
+              : hostQueryError(id, -32603, "会话目录暂不可用"),
+          );
+        }
+      },
+    };
+  };
+}

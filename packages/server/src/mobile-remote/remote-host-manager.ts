@@ -7,6 +7,9 @@ import {
   type MobileHostReadMethod,
   type MobileSessionReadReply,
 } from "@cjhyy/code-shell-core/session-v2";
+import {
+  directoryMethods, DirectoryError, SessionDirectorySubscriptions, type DirectorySnapshot,
+} from "@cjhyy/code-shell-host/session-v2";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import type { MobilePushGateway, MobilePushNotice } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
@@ -102,12 +105,14 @@ export interface RemoteHostManagerOptions {
     workAttachmentUploads?: true;
     workFilePreview?: true;
     hostId(): Promise<string>;
+    directorySnapshot?(input: { deviceId:string; viewerId:string; projectId?:string }, signal:AbortSignal):Promise<DirectorySnapshot>;
     read(
       input: {
         deviceId: string;
         viewerId: string;
         /** The negotiated socket version, never supplied by the input payload. */
         sessionVersion?: 2 | 3;
+        push?: boolean;
         method: MobileHostReadMethod | typeof mobilePrepareInputAttachments;
         params: unknown;
       },
@@ -162,7 +167,7 @@ export class RemoteHostManager extends EventEmitter {
   private sessionReadHostId?: string;
   private readonly sessionReaders = new WeakMap<
     WebSocket,
-    { lifetime: AbortController; pending: Set<string>; session: SessionNegotiation }
+    { lifetime: AbortController; pending: Set<string>; session: SessionNegotiation; directory?: SessionDirectorySubscriptions; writes?: AbortController }
   >();
   private hostIdentity?: { environmentId: string; name: string };
   private wss?: WebSocketServer;
@@ -702,6 +707,7 @@ export class RemoteHostManager extends EventEmitter {
           this.releaseSocket(ws);
         if (event.type === "auth.device" && reply?.type === "auth.ok") {
           this.bindSocketDevice(ws, reply.device.id);
+          this.sessionReaders.get(ws)?.directory?.close();
           this.sessionReaders.get(ws)?.lifetime.abort();
           this.sessionReaders.set(ws, {
             lifetime: new AbortController(),
@@ -1213,19 +1219,35 @@ export class RemoteHostManager extends EventEmitter {
     try {
       const finish = method === "initialize" ? session.begin(params) : undefined;
       const grant = session.readGrant(method);
-      const response = await service.read(
-        {
-          deviceId,
-          viewerId: viewer,
-          method,
-          params,
-          ...(method === "session-v2/sessions/submitInput" && { sessionVersion: session.version }),
-        },
-        reader.lifetime.signal,
-      );
+      const version = session.version;
+      const push = !!service.directorySnapshot && this.started?.mode !== "relay";
+      const write = method === directoryMethods.settings || method === directoryMethods.meta;
+      const signal = write
+        ? AbortSignal.any([reader.lifetime.signal, (reader.writes ??= new AbortController()).signal])
+        : reader.lifetime.signal;
+      let response: MobileSessionReadReply;
+      if (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe) {
+        if (!reader.directory) return refuse(-32601, "Session push unavailable");
+        response = { result: await reader.directory.handle(method, params) };
+      } else {
+        response = await service.read(
+          {
+            deviceId,
+            viewerId: viewer,
+            method,
+            params,
+            ...(method === "initialize" ? { push } : { sessionVersion: version }),
+          },
+          signal,
+        );
+      }
       if (reader.lifetime.signal.aborted) return;
       if (!trusted()) {
         refuse(sessionAccessRevoked, "Device authorization expired");
+        return;
+      }
+      if (!finish && !mobileOnly && (session.version !== version || session.readGrant(method) !== grant)) {
+        refuse(-32601, "Session method not available");
         return;
       }
       if ("result" in response) {
@@ -1233,13 +1255,37 @@ export class RemoteHostManager extends EventEmitter {
           refuse(-32600, "Session initialization superseded");
           return;
         }
+        if (finish) {
+          if (session.version !== 3 || !session.readGrant(directoryMethods.settings)) {
+            reader.writes?.abort();
+            reader.writes = undefined;
+          }
+          if (!push || !session.readGrant(directoryMethods.subscribe)) {
+            reader.directory?.close();
+            reader.directory = undefined;
+          } else if (!reader.directory) {
+            reader.directory = new SessionDirectorySubscriptions({
+              hostId: this.sessionReadHostId,
+              current: () => !reader.lifetime.signal.aborted && this.viewers.get(ws) === viewer &&
+                !!session.readGrant(directoryMethods.subscribe) && trusted(),
+              snapshot: projectId => service.directorySnapshot!({deviceId, viewerId: viewer, projectId},reader.lifetime.signal),
+              send: notice => {
+                if (ws.bufferedAmount > 1024 * 1024 || !trusted()) return false;
+                return this.sendBounded(ws, JSON.stringify({type:"session.v2.notification",...notice}));
+              },
+            });
+          }
+        }
         if (!finish && !mobileOnly && !session.acceptsResult(method, response.result, grant)) {
           refuse(-32601, "Session method not available");
           return;
         }
       }
+      if (method === directoryMethods.list && version === 3 && "result" in response)
+        reader.directory?.listed(response.result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
       reply(response);
-    } catch {
+    } catch (error) {
+      if (error instanceof DirectoryError) return refuse(error.code, error.message);
       if (!reader.lifetime.signal.aborted) refuse(-32603, "Session read failed");
     } finally {
       reader.pending.delete(event.requestId);
@@ -1247,6 +1293,7 @@ export class RemoteHostManager extends EventEmitter {
   }
 
   private releaseSocket(ws: WebSocket): void {
+    this.sessionReaders.get(ws)?.directory?.close();
     this.sessionReaders.get(ws)?.lifetime.abort();
     this.sessionReaders.delete(ws);
     const deviceId = this.authed.get(ws);

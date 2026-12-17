@@ -16,6 +16,7 @@
  * stored one, its retention floor passed the stored position, or a stream
  * failed its final proof after writing batches.
  */
+import { projectedActivity, type DirectoryActivity } from "./session-directory-activity.js";
 import {
   foldHistoryEvent,
   readPublishedOutputStream,
@@ -48,6 +49,7 @@ import {
 
 export interface SessionHistoryOptions {
   driver?: HistoryDriver;
+  publish?: (value: DirectoryActivity) => void;
   /** A batch is committed once it holds this many events, */
   batchEvents?: number;
   /** or this many bytes of journal records or archived operations. One event always fits. */
@@ -135,6 +137,7 @@ function journalCheckpoint(stored: ProjectionState | undefined) {
 
 export class SessionHistoryIndex {
   private readonly db: StorageDatabase;
+  private readonly publish?: SessionHistoryOptions["publish"];
   private readonly batchEvents: number;
   private readonly batchBytes: number;
 
@@ -147,6 +150,7 @@ export class SessionHistoryIndex {
     const { batchEvents = 256, batchBytes = 4 * 1024 * 1024 } = options;
     if (![batchEvents, batchBytes].every((n) => Number.isSafeInteger(n) && n > 0))
       throw new RangeError("Invalid Session history batch bound");
+    this.publish = options.publish;
     this.batchEvents = batchEvents;
     this.batchBytes = batchBytes;
     this.db = openSessionHistoryDatabase(directory, options.driver);
@@ -250,6 +254,18 @@ export class SessionHistoryIndex {
             committed?.archivedThrough !== read.archivedThrough
           )
             setProjectionIdentity(this.db, sessionId, read.incarnation, read.archivedThrough);
+          try {
+            this.publish?.({
+              sessionId,
+              coverage: read.coverageIdentity,
+              incarnation: read.incarnation,
+              watermark: read.next.sequence,
+              head: read.next.hash,
+              ...projectedActivity(this.db, sessionId),
+            });
+          } catch {
+            // Directory availability is independent. Its head probe schedules a bounded retry.
+          }
           totals.bytesRead += read.bytesRead;
           return {
             status: "ok",

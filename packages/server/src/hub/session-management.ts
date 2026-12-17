@@ -111,6 +111,7 @@ export function createHubSessions(options: {
   isRunning: (sessionId: string) => boolean;
   /** Marks Sessions that accept input only through the Session input protocol. */
   inputProtocol?: (sessionId: string) => "session-v2" | undefined;
+  archive?(sessionId: string, archived: boolean): boolean;
   remove?: HubSessionRemoval;
   onChanged: (sessionId: string) => void;
   sessionIndex?: () => SessionIndex;
@@ -318,7 +319,8 @@ export function createHubSessions(options: {
         } else if (Object.keys(input).length === 1 && typeof input.archived === "boolean") {
           if (options.isRunning(sessionId))
             throw new SessionRequestError(409, "请等待当前任务完成后再归档或恢复会话。");
-          manager.setSessionArchived(sessionId, input.archived ? Date.now() : undefined);
+          if (!options.archive?.(sessionId, input.archived))
+            manager.setSessionArchived(sessionId, input.archived ? Date.now() : undefined);
         } else throw new SessionRequestError(400, "不支持这个会话属性。");
         options.onChanged(sessionId);
         hubJson(res, 200, { ok: true });

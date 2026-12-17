@@ -36,6 +36,7 @@ export function authorizeServeRequest(
   workspaceCwd: string,
   isRunning: (sessionId: string) => boolean = () => false,
   compact = false,
+  archiveState?: (id: string) => { registered: boolean; archivedAt?: number },
 ): string | undefined {
   if (
     compact &&
@@ -74,7 +75,11 @@ export function authorizeServeRequest(
   try {
     const session = readOptionalHubSessionState(sessionManager, sessionId);
     if (session && resolve(session.cwd) === workspaceCwd) {
-      if (compact && session.archivedAt)
+      const archive = compact && archiveState?.(sessionId);
+      if (
+        compact &&
+        (archive && archive.registered ? archive.archivedAt : session.archivedAt) !== undefined
+      )
         return hostQueryError(message.id ?? null, -32009, "Session is archived");
       return undefined;
     }

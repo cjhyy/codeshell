@@ -32,6 +32,7 @@ export interface SessionIndex {
   list(options: ListOptions): ReturnType<typeof listDiskSessions>;
   changed(id: string): Promise<void>;
   outputPublished(sessionId: string): void;
+  projectDirectory?(ids: readonly string[]): Promise<void>;
   /**
    * 历史索引的私有读取（四个 v3 读方法和附件定位），在业务存储线程里先续投
    * 再查询。调用方是已核对登记、访问权限和根目录的 Host：`command.context`
@@ -253,6 +254,11 @@ export function createSessionIndex(
       return listDiskSessions(options, sessionsRoot);
     },
     changed,
+    async projectDirectory(ids) {
+      if (closed || !notifications) return;
+      for (const id of ids.slice(0, 8)) notifications.publish(id);
+      await notifications.drain();
+    },
     outputPublished(sessionId) {
       if (!closed) notifications?.publish(sessionId);
     },

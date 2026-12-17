@@ -1,3 +1,6 @@
+import { releaseDirectoryWorkspace } from "./session-directory.js";
+import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
+import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
@@ -173,6 +176,12 @@ const storage = openStateStorage(sessionsRoot(), {
 });
 const catalogChanged = (snapshot: import("../../shared/session-catalog.js").SessionCatalogSnapshot) =>
   parent.postMessage({ type: "session-catalog-changed", snapshot });
+async function archiveState(id: string) {
+  const state = await (await storage).request<ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>>("session-v2/archiveState", id);
+  if (!state) throw Error("Session archive unavailable");
+  return state;
+}
+setSessionArchiveAuthority(archiveState);
 const catalogFiles = catalogOperations(storage, catalogChanged);
 const transcripts = new SessionTranscriptCache(
   {},
@@ -527,6 +536,23 @@ async function admitLocalRun(request: import("./session-run-admission.js").RunAd
   const { admission } = await runAdmissions.admit(request);
   return { admission, assertCurrent: () => runAdmissions.assertCurrent(request, admission) };
 }
+async function releaseLiveWorkspace(id: string) {
+  await output.drain();
+  if (runOperations.isRunning(id)) throw Error("Session is running");
+  await worker?.releaseWorkspace(id);
+}
+const directoryService = new SessionDirectoryService({
+  hostId: sessionReadHostId,
+  async project(id) {
+    const answer = await (await storage).request<{ projectId: string | null }>("session-v2/registeredProject", id);
+    return answer?.projectId ?? null;
+  },
+  async request(command) {
+    return (await storage).request("session-v2/directory", command);
+  },
+  async repair(ids) { await index.projectDirectory?.(ids); },
+  changed(id) { void index.changed(id).catch(() => {}); },
+});
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
@@ -579,6 +605,24 @@ const sessionReads = sessionV2Methods(
   watchSessionTrust,
   captureSessionWorkspace,
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
+  {
+    service: directoryService,
+    releaseLiveWorkspace,
+    reserve: reserveWorkbenchCommit,
+    visibility: () => server!.sessionV2VisibilityRevision(),
+    live(id) {
+      return {
+        ...liveDecisions.decisions.counts(id),
+        ...(runOperations.isRunning(id) && { running: true }),
+        ...(id.startsWith("room-") && remote?.roomService().directoryState(id.slice(5))),
+      };
+    },
+    async external(workspaceCwd) {
+      return (await runtimeCatalog["external-runtime/models"]({
+        searchPath: process.env.PATH ?? "", workspaceCwd, includeLocal: true, presentationOnly: true,
+      })).map(row => row.key);
+    },
+  },
 );
 
 const business = new HostBusinessCalls({
@@ -595,14 +639,22 @@ const business = new HostBusinessCalls({
   },
   "session/assertRunAdmission": ({ request, admission }) =>
     runAdmissions.assertCurrent(request, admission),
+  "session/archiveState": archiveState,
   "mobile/sessionV2Host": sessionReadHostId,
   "mobile/sessionV2Registered": async (ids) => {
     const result = await (await storage).request<string[]>("session-v2/registeredSessions", ids);
     if (!result) throw new Error("Session registry unavailable");
     return result;
   },
-  "mobile/sessionV2Read": ({ deviceId, method, params, draft }, grant) =>
-    sessionReads.mobileRead(method, params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
+  "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
+    sessionReads.directorySnapshot({
+      ...mobileSessionAuthority(deviceId, grant.assertCurrent), key: viewerId,
+    }, projectId),
+  "mobile/sessionV2Read": ({ deviceId, method, params, draft, sessionVersion, viewerId, push }, grant) =>
+    sessionReads.mobileRead(method, params, {
+      ...mobileSessionAuthority(deviceId, grant.assertCurrent),
+      ...(viewerId && { key: viewerId }), version: sessionVersion, push, permit: grant.permit,
+    }, draft),
   "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
     sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
   "mobile/sessionV2Reject": async (params, grant) => {
@@ -740,6 +792,7 @@ const business = new HostBusinessCalls({
     (id) => index.changed(id),
     () => output.drain(),
     catalogChanged,
+    id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
   ),
   ...projectRegistryOperations(
     storage,
@@ -892,6 +945,9 @@ parent.on("message", ({ data, ports }) => {
       read: roomReads.read,
       models: () =>
         runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
+      async beforeTurn(sessionId) {
+        if (await sessionArchiveTime(sessionId) !== undefined) throw Error("Room is archived");
+      },
       codexRoomLaunch: desktopCodexRoomLaunch(runtimeDirectory),
       claudeRoomLaunch: desktopClaudeRoomLaunch(runtimeDirectory),
     });

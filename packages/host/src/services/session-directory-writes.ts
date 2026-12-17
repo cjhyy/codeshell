@@ -255,8 +255,14 @@ function replayable<T>(
   }
   const { changed, value } = apply();
   const directoryVersion = changed
-    ? advanceProjectVersion(db, projectId)
+    ? advanceProjectVersion(db, projectId, sessionId)
     : projectVersion(db, projectId);
+  // Seven full days for transport retries, regardless of subsequent write rate.
+  // Limit lock time even after an idle Host resumes with a large expired backlog.
+  db.run(
+    "DELETE FROM directory_writes WHERE rowid IN (SELECT rowid FROM directory_writes WHERE createdAt < ? ORDER BY createdAt LIMIT 64)",
+    [now - 7 * 24 * 60 * 60 * 1000],
+  );
   db.run("INSERT INTO directory_writes VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
     ...scope,
     digest,

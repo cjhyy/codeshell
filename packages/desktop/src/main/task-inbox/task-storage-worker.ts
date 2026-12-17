@@ -109,11 +109,22 @@ await serveSessionIndexWorker({
     return tasks.close?.(ctx);
   },
   async handle(ctx, command, payload) {
-    if (command.startsWith("session-v2/")) {
-      sessionV2 ??= new SessionV2Directory(
+    const directory = () => sessionV2 ??= new SessionV2Directory(
         join(codeShellHome(), "session-v2"), ctx.sessionsRoot, join(codeShellHome(), "no-repo"),
       );
+    const catalogArchive = (id: string) => {
+      const state = directory().archiveState(id);
+      return state.registered ? state.archivedAt !== undefined : readCatalogArchive(ctx.sessionsRoot, id);
+    };
+    if (command.startsWith("session-v2/")) {
+      sessionV2 = directory();
       switch (command) {
+        case "session-v2/beginArchiveRelease":
+          return sessionV2.beginArchiveRelease(payload as string);
+        case "session-v2/archiveState":
+          return sessionV2.archiveState(payload as string);
+        case "session-v2/directory":
+          return sessionV2.directory.run(payload as Parameters<SessionV2Directory["directory"]["run"]>[0]);
         case "session-v2/hostId":
           return sessionV2.hostId;
         case "session-v2/generatedTitle":
@@ -200,8 +211,10 @@ await serveSessionIndexWorker({
       return focusLog.run(input, permit);
     }
     if (isApprovalLogCommand(command)) return runApprovalLog(ctx.sessionsRoot, command, payload);
-    if (command === "sessions/archive" || command === "sessions/deleteFiles")
-      return changeSessionFiles(ctx.sessionsRoot, command, payload as Parameters<typeof changeSessionFiles>[2]);
+    if (command === "sessions/archive" || command === "sessions/deleteFiles") {
+      if (command === "sessions/archive") sessionV2 = directory();
+      return changeSessionFiles(ctx.sessionsRoot, command, payload as Parameters<typeof changeSessionFiles>[2], sessionV2);
+    }
     if (command === "goals/read" || command === "goals/resume" || command === "goals/recent" || command === "goals/attention")
       return readStoredGoal(command, payload, new SessionManager(ctx.sessionsRoot));
     if (command === "agents/save" || command === "agents/delete")
@@ -287,7 +300,7 @@ await serveSessionIndexWorker({
       if (!Array.isArray(payload) || payload.length > 64 || !payload.every(id => typeof id === "string"))
         throw Error("Invalid catalog archive batch");
       const before = catalogRevision;
-      const snapshot = await catalog.reconcileArchives(payload, id => readCatalogArchive(ctx.sessionsRoot, id));
+      const snapshot = await catalog.reconcileArchives(payload, catalogArchive);
       return before === catalogRevision ? {} : { snapshot };
     }
     if (
@@ -301,7 +314,7 @@ await serveSessionIndexWorker({
       const before = catalogRevision;
       const snapshot =
         command === "catalog/apply"
-          ? await catalog.commitPatch(input as SessionCatalogPatch, commit, id => readCatalogArchive(ctx.sessionsRoot, id))
+          ? await catalog.commitPatch(input as SessionCatalogPatch, commit, catalogArchive)
           : await catalog.commitLegacy(input as Record<string, SessionIndex>, commit);
       return { snapshot, changed: before !== catalogRevision };
     }

@@ -618,6 +618,11 @@ export interface CcTranscriptSnapshot {
 }
 
 export type MobileServerEvent =
+  | {
+      type: "session.v2.notification";
+      method: "session-v2/session/upserted" | "session-v2/session/removed" | "host/streamResync";
+      params: Record<string, unknown>;
+    }
   | { type: "composer.result"; requestId: string; catalog: MobileComposerCatalog; error?: string }
   | ({
       type: "session.v2.reply";

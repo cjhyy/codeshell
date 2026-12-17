@@ -1,3 +1,4 @@
+import { sessionArchiveTime } from "./session-archive-authority.js";
 import { canonicalKey } from "@cjhyy/code-shell-core/internal";
 import { automationTargetCatalog, readAutomationProfileView } from "./automation-target-run.js";
 import { automationResumeTarget } from "./automation-resume-target.js";
@@ -336,7 +337,7 @@ export function desktopAutomationAuthorityDeps(): AutomationAuthorityDeps {
       if (!entry || entry.status !== "confirmed") return undefined;
       const metadata = {
         sessionId,
-        archivedAt: entry.archivedAt,
+        archivedAt: await sessionArchiveTime(sessionId, entry.archivedAt),
         ...(entry.workspaceRoot ? { workspaceCwd: entry.workspaceRoot } : {}),
       };
       if (entry.projectId && entry.mainRootId) {

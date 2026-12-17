@@ -68,12 +68,31 @@ const TABLES = `
   );
   -- Replay receipts of settings and metadata writes. Input receipts stay in
   -- session_inputs; the two never share rows.
+  CREATE TABLE IF NOT EXISTS directory_clock (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), sequence INTEGER NOT NULL
+  );
+  INSERT OR IGNORE INTO directory_clock VALUES(1, 0);
+  CREATE TABLE IF NOT EXISTS directory_activity (
+    sessionId TEXT PRIMARY KEY, coverage TEXT NOT NULL, incarnation TEXT NOT NULL,
+    watermark INTEGER NOT NULL, head TEXT NOT NULL, activity INTEGER, firstMessage TEXT
+  );
+  CREATE TABLE IF NOT EXISTS directory_order (
+    sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL, pinned INTEGER NOT NULL,
+    lastActivityAt INTEGER NOT NULL, digest TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS directory_page
+    ON directory_order(projectId, pinned DESC, lastActivityAt DESC, sessionId);
+  CREATE TABLE IF NOT EXISTS directory_archives (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, token TEXT NOT NULL,
+    committed INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS directory_writes (
     sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, principal TEXT NOT NULL,
     method TEXT NOT NULL, operationId TEXT NOT NULL,
     digest TEXT NOT NULL, result TEXT NOT NULL, createdAt INTEGER NOT NULL,
     PRIMARY KEY (sessionId, incarnation, principal, method, operationId)
   );
+  CREATE INDEX IF NOT EXISTS directory_receipt_age ON directory_writes(createdAt);
 `;
 
 /** Create what is missing and return the Host's stable id. Run inside one transaction. */
@@ -92,7 +111,14 @@ export function projectVersion(db: StorageDatabase, projectId: string): number {
 }
 
 /** One logical directory change moves its project's version exactly once. */
-export function advanceProjectVersion(db: StorageDatabase, projectId: string): number {
+export function advanceProjectVersion(
+  db: StorageDatabase,
+  projectId: string,
+  sessionId?: string,
+): number {
+  db.run("UPDATE directory_clock SET sequence=sequence+1 WHERE singleton=1", []);
+  // The next materialization already belongs to this commit.
+  if (sessionId) db.run("DELETE FROM directory_order WHERE sessionId=?", [sessionId]);
   db.run(
     "INSERT INTO project_versions VALUES (?, 1) ON CONFLICT(projectId) DO UPDATE SET version = version + 1",
     [projectId],

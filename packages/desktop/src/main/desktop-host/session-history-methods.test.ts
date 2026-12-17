@@ -20,6 +20,7 @@ import {
   sessionReadMethods,
   sessionV3,
 } from "@cjhyy/code-shell-core/session-v2";
+import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionHistoryReadCommand } from "@cjhyy/code-shell-host/session-v2";
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
 import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
@@ -45,7 +46,7 @@ afterEach(async () => {
   for (const run of cleanup.splice(0).reverse()) await run();
 });
 
-function connect(server: DesktopHostServer, webContentsId: number) {
+function connect(server: DesktopHostServer, webContentsId: number, notices: unknown[] = []) {
   const { port1, port2 } = new MessageChannel();
   cleanup.push(() => {
     port1.close();
@@ -71,7 +72,10 @@ function connect(server: DesktopHostServer, webContentsId: number) {
     id: string | number = ++next,
   ): Promise<MobileSessionReadReply> => {
     const reply = await new Promise<RpcResponse>((resolve) => {
-      port2.onmessage = ({ data }) => resolve(data);
+      port2.onmessage = ({ data }) => {
+        if ("method" in data) notices.push(data);
+        else resolve(data);
+      };
       port2.postMessage({ jsonrpc: "2.0", method, params, id });
     });
     expect(reply.jsonrpc).toBe("2.0");
@@ -200,7 +204,15 @@ async function fixture(register = true) {
     };
   };
   const fence = new OutputHistoryFence();
-  function endpoints(source: SessionV2Storage = adapter, workspace = true) {
+  function endpoints(source: SessionV2Storage = adapter, workspace = true, directory = false) {
+    const service = new SessionDirectoryService({
+      hostId: source.hostId,
+      project: source.registeredProject,
+      request: (command) => db.request("session-v2/directory", command),
+      repair: async (ids) => {
+        await index.projectDirectory?.(ids);
+      },
+    });
     const methods = sessionV2Methods(
       source,
       grants,
@@ -209,6 +221,16 @@ async function fixture(register = true) {
       (): number => server.sessionV2VisibilityRevision(),
       undefined,
       workspace ? capture : undefined,
+      undefined,
+      directory
+        ? {
+            service,
+            reserve: (ctx) => server.reserveDocumentCommit(ctx.identity, ctx),
+            visibility: (): number => server.sessionV2VisibilityRevision(),
+            live: () => ({ pendingApprovals: 0, pendingQuestions: 0 }),
+            external: async () => [],
+          }
+        : undefined,
     );
     const server = new DesktopHostServer("fixture", new Map(), undefined, methods);
     const phone = (device = "a"): SessionReadAuthority => ({
@@ -612,4 +634,114 @@ test("批读超限返回 -32023，存储不可用或异常只给短错误", asyn
     }
     f.adapter.readHistory = original;
   }
+});
+
+test("同 Host 桌面双端口和手机按协商读写，旁观窗口和中途撤权无写权", async () => {
+  const f = await fixture();
+  const list = "session-v2/sessions/list",
+    meta = "session-v2/sessions/updateMeta",
+    settings = "session-v2/sessions/updateSettings";
+  const { server, desktop, mobile, phone } = f.endpoints(f.adapter, true, true);
+  const old = connect(server, 2);
+  const { projectId, hostId } = f.scope;
+  const [a, b] = await Promise.all([
+    desktop("initialize", hello),
+    old("initialize", { sessionVersions: [2] }),
+  ]);
+  expect(result(a)).toMatchObject({ sessionVersion: 3, capabilities: { push: true } });
+  expect(result(b)).toMatchObject({ sessionVersion: 2 });
+  const [v3, v2] = await Promise.all([
+    desktop(list, { hostId, projectId }),
+    old(list, { hostId, projectId }),
+  ]);
+  expect(result(v2)).toMatchObject({ sessions: [{ source: "native" }] });
+  expect(result(v3)).toMatchObject({
+    sessions: [{ kind: "work", titleSource: "sessionId", settings: {} }],
+  });
+  const key = { ...f.address, operationId: "same" };
+  failure(await old(meta, { ...key, pinned: true }), -32601);
+  expect(await desktop("initialize", { sessionVersions: [4] })).toMatchObject({
+    error: { code: -32020, data: { supportedSessionVersions: [2, 3] } },
+  });
+  const changed = sessionV3[meta].result.parse(
+    result(await desktop(meta, { ...key, pinned: true })),
+  );
+  expect(changed.session.pinnedAt).toBeNumber();
+  failure(await desktop(meta, { ...key, pinned: false }), -32022);
+  const viewer = { ...phone(), version: 3 as const };
+  expect(result(await mobile(list, { hostId, projectId }, viewer))).toMatchObject({
+    sessions: [changed.session],
+  });
+  expect(result(await mobile(settings, { ...key, permission: "plan" }, viewer))).toMatchObject({
+    settings: { permission: "plan" },
+  });
+  failure(await mobile(settings, { ...key, permission: null }, viewer), -32022);
+  failure(
+    await mobile(meta, { ...key, customTitle: "x" }, { ...viewer, writable: () => false }),
+    -32010,
+  );
+  const capture = viewer.capture!;
+  let revoked = false;
+  failure(
+    await mobile(
+      meta,
+      { ...key, customTitle: "lost" },
+      {
+        ...viewer,
+        assertCurrent() {
+          if (revoked) throw new HostRevokedError();
+        },
+        capture: async (scope) => {
+          const value = await capture(scope);
+          revoked = true;
+          return value;
+        },
+      },
+    ),
+    -32010,
+  );
+  server.setOwner(f.address.sessionId, 2);
+  server.setStreamView(f.address.sessionId, true);
+  expect(
+    await desktop(meta, { ...key, operationId: "new", customTitle: "observer" }),
+  ).toHaveProperty("error");
+  expect(result(await desktop(list, { hostId, projectId }))).toMatchObject({
+    sessions: [{ title: f.address.sessionId }],
+  });
+  result(await desktop("initialize", { sessionVersions: [2] }));
+  expect(result(await desktop(list, { hostId, projectId }))).toMatchObject({
+    sessions: [{ source: "native" }],
+  });
+});
+
+test("桌面订阅由端口持有，确认后读列表，连续握手不丢通知，降级结束订阅", async () => {
+  const f = await fixture();
+  const { server, desktop } = f.endpoints(f.adapter, true, true);
+  const notices: unknown[] = [];
+  const viewer = connect(server, 2, notices);
+  const list = "session-v2/sessions/list",
+    meta = "session-v2/sessions/updateMeta",
+    subscribe = "session-v2/sessions/subscribeDirectory";
+  const { projectId, hostId } = f.scope;
+  await Promise.all([viewer("initialize", hello), desktop("initialize", hello)]);
+  const watch = sessionV3[subscribe].result.parse(
+    result(await viewer(subscribe, { hostId, projectId })),
+  );
+  result(await viewer(list, { hostId, projectId }));
+  result(await viewer("initialize", hello));
+  const response = sessionV3[meta].result.parse(
+    result(await desktop(meta, { ...f.address, operationId: "a", pinned: true })),
+  );
+  for (let i = 0; i < 100 && !notices.length; i++) await Bun.sleep(25);
+  expect(notices).toEqual([
+    {
+      jsonrpc: "2.0",
+      method: "session-v2/session/upserted",
+      params: { subscriptionId: watch.subscriptionId, n: 1, ...response },
+    },
+  ]);
+  result(await viewer("initialize", { sessionVersions: [2] }));
+  result(await desktop(meta, { ...f.address, operationId: "b", pinned: false }));
+  await Bun.sleep(500);
+  expect(notices).toHaveLength(1);
 });

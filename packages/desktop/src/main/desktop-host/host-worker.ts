@@ -385,6 +385,19 @@ export function bindHostWorker(
   return {
     close,
     hasLiveWorker: () => active && core.hasLiveWorker(),
+    async releaseWorkspace(sessionId: string) {
+      if (!active || !core.hasLiveWorker()) return;
+      const result = await core.request("agent/releaseWorkspace", { sessionId }, {
+        id: "directory-release:" + ++nextAdmission,
+        timeoutMs: 5_000,
+        consume: true,
+        failFast: true,
+        settleOnExit: true,
+        meta: { origin: "host", producer: "release-workspace" },
+      });
+      if (result.status !== "result" || !(result.result as { ok?: boolean })?.ok)
+        throw Error("Workspace release failed");
+    },
     async petProjectionSnapshot() {
       if (!active || !core.hasLiveWorker()) return null;
       const result = await core.request("agent/getPetProjectionSnapshot", undefined, {

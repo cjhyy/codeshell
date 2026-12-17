@@ -234,24 +234,27 @@ test("同一登录的两条连接分别授权，只有三种历史读可用，�
   assert.equal((await f.ask(items, f.at)).error?.code, -32600);
   const hello = f.sessionV3.initialize.result.parse((await f.hello()).result);
   assert.deepEqual(hello.capabilities, {
-    methods: [projects, turns, items, read],
+    methods: [
+      projects,
+      turns,
+      items,
+      read,
+      "session-v2/sessions/list",
+      "session-v2/sessions/updateSettings",
+      "session-v2/sessions/updateMeta",
+      "session-v2/sessions/subscribeDirectory",
+      "session-v2/sessions/unsubscribeDirectory",
+    ],
     maxTurnsPage: 100,
     maxItemsPage: 200,
-    push: false,
+    push: true,
   });
   assert.equal((await f.hello(1)).error?.code, -32020);
   for (const method of [turns, items, read])
     assert.equal((await old.ask(method, f.at)).error?.code, -32601);
   assert.equal((await old.ask("initialize", { sessionVersions: [3] }, null)).error?.code, -32600);
   assert.equal((await old.ask("session-v2/resolve", f.at)).error?.code, -32600);
-  for (const name of [
-    "list",
-    "open",
-    "changes",
-    "subscribe",
-    "unsubscribe",
-    "subscribeDirectory",
-  ]) {
+  for (const name of ["open", "changes", "subscribe", "unsubscribe"]) {
     assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
   }
   for (const method of [turns, items])
@@ -696,4 +699,68 @@ test("未接入历史读取的同步调用方只公布原能力，不触发存�
     assert.equal(answer.error.code, -32601);
   }
   assert.equal(existsSync(join(f.historyDirectory, "history-1.sqlite")), false);
+});
+
+test("Hub 双 socket 对齐完整目录，越权、幂等冲突、退订、降级和重连", async () => {
+  const f = await loopback(),
+    b = await f.connect();
+  const project = { hostId: f.hostId, projectId: f.projectId };
+  const list = "session-v2/sessions/list",
+    meta = "session-v2/sessions/updateMeta",
+    settings = "session-v2/sessions/updateSettings";
+  const subscribe = "session-v2/sessions/subscribeDirectory",
+    unsubscribe = "session-v2/sessions/unsubscribeDirectory";
+  const notices = (socket: WebSocket) => {
+    const events: Record<string, unknown>[] = [];
+    socket.on("message", (raw) => {
+      const packet = JSON.parse(String(raw));
+      if (packet.method === "session-v2/session/upserted") events.push(packet.params);
+    });
+    return events;
+  };
+  const aEvents = notices(f.ws),
+    bEvents = notices(b.ws);
+  await Promise.all([f.hello(), b.hello(2)]);
+  const [v3, v2] = await Promise.all([f.ask(list, project), b.ask(list, project)]);
+  assert.equal(f.sessionV3[list].result.parse(v3.result).sessions[0]?.titleSource, "sessionId");
+  assert.equal((v2.result as { sessions: { source: string }[] }).sessions[0]?.source, "native");
+  await b.hello();
+  const aSub = f.sessionV3[subscribe].result.parse((await f.ask(subscribe, project)).result);
+  const bSub = f.sessionV3[subscribe].result.parse((await b.ask(subscribe, project)).result);
+  assert.equal(aSub.epoch, bSub.epoch);
+  assert.notEqual(aSub.subscriptionId, bSub.subscriptionId);
+  await Promise.all([f.ask(list, project), b.ask(list, project)]);
+  const key = { ...f.at, operationId: "one" };
+  for (const sessionId of ["wrong-root", "wrong-project", "wrong-cwd", "unregistered"]) {
+    assert.equal((await f.ask(meta, { ...key, sessionId, pinned: true })).error?.code, -32010);
+  }
+  assert.equal((await f.ask(settings, { ...key, model: "invalid" })).error?.code, -32602);
+  const write = { ...key, customTitle: "new" };
+  const result = f.sessionV3[meta].result.parse((await f.ask(meta, write)).result);
+  assert.deepEqual((await f.ask(meta, write)).result, result);
+  assert.equal((await b.ask(meta, { ...write, pinned: true })).error?.code, -32022);
+  for (let i = 0; i < 80 && (!aEvents.length || !bEvents.length); i++) await Bun.sleep(25);
+  assert.deepEqual(aEvents, [{ subscriptionId: aSub.subscriptionId, n: 1, ...result }]);
+  assert.deepEqual(bEvents, [{ subscriptionId: bSub.subscriptionId, n: 1, ...result }]);
+  await f.ask(unsubscribe, { hostId: f.hostId, subscriptionId: aSub.subscriptionId });
+  await b.hello(2);
+  const archive = { ...key, operationId: "archive", archived: true };
+  assert.ok((await f.ask(meta, archive)).result);
+  assert.deepEqual(
+    f.sessionV3[list].result.parse((await f.ask(list, project)).result).sessions,
+    [],
+  );
+  const c = await f.connect();
+  await c.hello();
+  const restored = f.sessionV3[list].result.parse(
+    (await c.ask(list, { ...project, includeArchived: true })).result,
+  );
+  assert.ok(restored.sessions[0]?.archivedAt);
+  assert.ok((await c.ask(meta, { ...key, operationId: "restore", archived: false })).result);
+  f.publish("text");
+  const rows = f.sessionV3[list].result.parse((await c.ask(list, project)).result);
+  assert.equal(rows.sessions[0]?.title, "new");
+  await Bun.sleep(500);
+  assert.equal(aEvents.length, 1);
+  assert.equal(bEvents.length, 1);
 });

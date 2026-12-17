@@ -813,6 +813,13 @@ export class MobileRemoteOrchestrator {
     }
   }
 
+  captureDirectoryWrite(viewer: string, device: string, id: string) {
+    const selection = this.externalCommands.captureSelectedAuthority(viewer, device, id);
+    if (selection.fresh && !new SessionManager().readSessionState(id))
+      throw Error("Session not registered");
+    return selection;
+  }
+
   /** Keep the selected viewer, workspace, trust and Stop fence through Host admission. */
   async captureSessionV2Input(
     viewerId: string,

@@ -1,3 +1,4 @@
+import { setSessionArchiveAuthority } from "./session-archive-authority.js";
 import { externalSessionVisibilityPrefix } from "../shared/external-session-visibility.js";
 // Must stay first: wraps ipcMain.handle before any handler registers.
 import { registerPerfDebugIpc } from "./perf-debug/index.js";
@@ -182,6 +183,7 @@ const desktopHost = createDesktopHost(
   },
   applyRendererSettingsSideEffects,
 );
+setSessionArchiveAuthority((id) => desktopHost.callBusiness("session/archiveState", id));
 setDesktopCredentialFiles(desktopHost.credentialCommand, desktopHost.callBusiness);
 const { listDiskSessions, automation: cron } = desktopHost;
 const mimiRuntime = createMimiRuntimeShell(desktopHost);

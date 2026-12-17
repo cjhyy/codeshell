@@ -3,6 +3,7 @@ import {
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
 } from "./session-history-commands.js";
+import { directoryActivitySink } from "./session-directory-activity.js";
 import { HistoryCursorCodec } from "./session-history-cursor.js";
 import { SessionHistoryIndex } from "./session-history-index.js";
 import { SessionHistoryPages } from "./session-history-pages.js";
@@ -15,6 +16,7 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
   let pages: SessionHistoryPages | undefined;
   let closed = false;
   // 游标密钥随实例长驻。索引连接失败后重开，已发出的游标仍然有效。
+  const sink = directoryActivitySink(directory, sessionsRoot);
   const cursors = new HistoryCursorCodec();
 
   function release() {
@@ -31,7 +33,7 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
   function withIndex<T>(run: (current: SessionHistoryIndex) => T): T | { status: "unavailable" } {
     if (closed) return { status: "unavailable" };
     try {
-      index ??= new SessionHistoryIndex(directory, sessionsRoot);
+      index ??= new SessionHistoryIndex(directory, sessionsRoot, { publish: sink.publish });
       return run(index);
     } catch {
       // 只丢弃失败的连接，保留原件。下次通知或读取时再尝试打开。
@@ -61,7 +63,9 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
       }) as Reply;
     },
     close() {
+      if (closed) return;
       closed = true;
+      sink.close();
       release();
     },
   };
