@@ -23,7 +23,7 @@ afterEach(() => {
     fs.rmSync(directory, { recursive: true, force: true });
 });
 function fixture() {
-  const root = fs.mkdtempSync(join(tmpdir(), "codeshell-storage-test-"));
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "codeshell-storage-test-")));
   directories.push(root);
   const manager = new SessionManager(root);
   const session = manager.create(root, "fixture", "fixture", "storage-session");

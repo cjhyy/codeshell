@@ -51,7 +51,7 @@ const sequenceOf = (cursor: string): number =>
   JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")).sequence;
 
 function fixture(id = "archive-session") {
-  const root = fs.mkdtempSync(join(tmpdir(), "codeshell-archive-test-"));
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "codeshell-archive-test-")));
   directories.push(root);
   const manager = new SessionManager(root);
   const session = manager.create(root, "fixture", "fixture", id);
