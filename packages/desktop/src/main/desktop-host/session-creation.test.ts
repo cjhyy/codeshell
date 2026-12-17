@@ -9,6 +9,13 @@ import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import { sessionRoomOutput } from "../../host/rooms/session-room-shared.js";
 import { SessionCreation, type Creation } from "./session-creation.js";
+import { backgroundHostAction } from "../run-admission-client.js";
+import { createAutomationResumeTurn } from "../automation-resume-turn.js";
+import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
+import { startExternalRendererSession } from "../external-runtime-renderer-start.js";
+import type { ExternalRuntimeControl } from "../external-runtime-control.js";
+import type { AdmitRun } from "../run-admission-client.js";
+import { sessionRunAdmissions } from "./session-run-admission.js";
 import { SessionTitles } from "./session-title.js";
 
 const cleanups: (() => void)[] = [];
@@ -87,6 +94,145 @@ function fixture() {
   };
 }
 
+test("registration, a second window, task resume and Mimi share the same live directory", async () => {
+  const f = fixture();
+  const sessionId = "shared-work";
+  const service = sessionRunAdmissions({
+    hostId: async () => f.hostId,
+    registeredProject: async (id) => f.directory.registeredProject(id) ?? null,
+    record: async (...args) => f.directory.sessionRecord(...args),
+    authority: async () => ({
+      mainRoot: f.cwd,
+      projectId: "project",
+      rootId: "root",
+      assertCurrent() {},
+    }),
+    exists: (id) => f.sessions.exists(id),
+    trusted: () => false,
+    noRepo: () => false,
+    userHome: () => f.home,
+  });
+  const admitRun: AdmitRun = async (request) => {
+    const { admission } = await service.admit(request);
+    return { admission, assertCurrent: () => service.assertCurrent(request, admission) };
+  };
+  const first = await admitRun({
+    sessionId,
+    version: 3,
+    created: { mainRoot: f.cwd },
+    requested: { permission: "bypass", model: "native-one", effort: "high" },
+  });
+  await first.assertCurrent();
+  expect(
+    await f.creation.native({ ...f.native(sessionId), settings: first.admission.initial }),
+  ).toBe(true);
+  const second = await admitRun({ sessionId, version: 3, requested: { permission: "default" } });
+  expect(second.admission).toMatchObject({
+    permissionMode: "bypassPermissions",
+    model: "native-one",
+    effort: "high",
+  });
+  const calls: Record<string, unknown>[] = [];
+  const resume = createAutomationResumeTurn({
+    admitRun,
+    notifyMissingTarget: async () => {},
+    bridge: () => ({
+      requestWorker: async (_method, params) => {
+        calls.push(params);
+        return { ok: true, result: { reason: "completed" } };
+      },
+    }),
+  });
+  let reply: (line: string) => void;
+  const mimi = new PetWorkDelegationHost({
+    noWorkspaceCwd: f.noRepo,
+    admitRun,
+    bridge: {
+      hasKnownSession: () => true,
+      reserveHostSession() {},
+      forgetSession() {},
+      broadcastPetDelegationSession() {},
+      subscribeOutbound(listener) {
+        reply = listener;
+        return () => {};
+      },
+      injectWorkerMessage(line) {
+        const { id, params } = JSON.parse(line);
+        calls.push(params);
+        reply(JSON.stringify({ method: "agent/runAccepted", params: { requestId: id } }));
+      },
+    },
+  });
+  let attempt = 0;
+  const delegate = () =>
+    mimi.start({
+      targetSessionId: sessionId,
+      clientMessageId: "pet:shared-" + ++attempt,
+      task: "continue",
+      workspacePath: f.cwd,
+    });
+  const wake = backgroundHostAction(admitRun);
+  expect(await wake(sessionId, { permissionMode: "dontAsk" })).toMatchObject({
+    permissionMode: "dontAsk",
+    model: "native-one",
+    effort: "high",
+  });
+  await expect(wake(sessionId, { permissionMode: "bypassPermissions" })).rejects.toThrow();
+  await resume(sessionId, "resume");
+  await delegate();
+  expect(calls).toHaveLength(2);
+  for (const call of calls)
+    expect(call).toMatchObject({
+      permissionMode: "default",
+      model: "native-one",
+      effort: "high",
+    });
+  expect(f.record(sessionId)?.settings.permission).toBe("bypassPermissions");
+
+  const update = (operationId: string, patch: { permission?: string; model?: string }) =>
+    f.directory.updateSettings({ hostId: f.hostId, sessionId, operationId }, patch, {
+      principal: "second-window",
+      rootIds: ["root"],
+    });
+  update("restrict", { permission: "default" });
+  await expect(second.assertCurrent()).rejects.toThrow("会话设置已改变");
+  update("codex", { model: "codex/gpt-6" });
+  await expect(wake(sessionId, { permissionMode: "default" })).rejects.toThrow("模型已改变");
+  await expect(resume(sessionId, "stale")).rejects.toThrow("模型已改变");
+  await expect(delegate()).rejects.toThrow("模型已改变");
+  expect(calls).toHaveLength(2);
+  const started: string[] = [];
+  let replace = true;
+  const external = () =>
+    startExternalRendererSession(
+      {
+        async ensure(request: { authorize(): Promise<void>; modelKey: string }) {
+          if (replace) {
+            replace = false;
+            update("claude", { model: "claude-code/sonnet" });
+          }
+          await request.authorize();
+          started.push(request.modelKey);
+          return { kind: "claude-code", tools: [] };
+        },
+      } as unknown as ExternalRuntimeControl,
+      { sessionId, modelKey: "codex/gpt-6" },
+      2,
+      () => {},
+      (async () => ({})) as never,
+      (async () => ({ cwd: f.cwd, mainRoot: f.cwd, assertStartAuthority() {} })) as never,
+      admitRun,
+    );
+  await expect(external()).rejects.toThrow("会话设置已改变");
+  await external();
+  update("native", { model: "native-two" });
+  await expect(external()).rejects.toThrow("不是外部运行时模型");
+  expect(started).toEqual(["claude-code/sonnet"]);
+  await resume(sessionId, "back");
+  expect(calls[2]?.model).toBe("native-two");
+  expect(calls[2]?.effort).toBeUndefined();
+});
+
 test("native event and drain agree on the nonce, root, time, and incarnation", async () => {
   const f = fixture();
   const input = f.native("work");
@@ -159,9 +305,11 @@ test("only the controlled root is unassigned and automation keeps its execution 
   });
   expect(f.sessions.readSessionState(chat.sessionId)?.project).toBeUndefined();
   const task = f.native("headless", f.cwd, "automation");
-  await f.creation.automation(task.sessionId, task.proofId, task.createdAt, f.cwd);
+  const settings = { model: "task-model", effort: "high" };
+  await f.creation.automation(task.sessionId, task.proofId, task.createdAt, f.cwd, settings);
   expect(f.record(task.sessionId)).toMatchObject({
     projectId: "project",
+    settings,
     source: { origin: "automation", runtime: "native" },
   });
   const refused = f.native("not-mounted", f.other, "automation");

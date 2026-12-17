@@ -34,11 +34,10 @@ function withoutManualMarker(request: WorkbenchRequest) {
   if (
     request.method !== "agent/approve" ||
     !params ||
-    typeof params !== "object" ||
-    !("manual" in params)
+    typeof params !== "object"
   )
     return { request, manual: false };
-  const { manual, ...rest } = params as Record<string, unknown>;
+  const { manual, decidedOn: _untrusted, ...rest } = params as Record<string, unknown>;
   // History names the surface a person answered on; the Host states it, not the window.
   const decided = manual === true ? { ...rest, decidedOn: "desktop" } : rest;
   return { request: { ...request, params: decided }, manual: manual === true };
@@ -272,6 +271,7 @@ export function bindHostWorker(
       env = {
         ...message.env,
         ...(path !== undefined && { PATH: path }),
+        CODE_SHELL_BACKGROUND_ADMISSION: "1",
         CODE_SHELL_PRIVATE_LEDGER: runs ? "host" : undefined,
         ELECTRON_RUN_AS_NODE: "1",
         CODESHELL_AGENT_STDIO: "1",
@@ -482,6 +482,7 @@ export function bindHostWorker(
                 sessionId,
                 projectId,
                 rootId,
+                settings: settings?.admission.initial,
                 proofId: randomUUID(),
                 cwd: tentative.cwd,
               },

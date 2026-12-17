@@ -118,6 +118,8 @@ export interface QueuedInputRange {
 
 export interface RunParams {
   /** Private Desktop Host creation-receipt request. */
+  /** Private worker route. The unattended Host backend owns every approval on this turn. */
+  hostApprovalPolicy?: true;
   captureSessionV2Creation?: boolean | string;
   /** Private Host reservation linked to the canonical input record. */
   sessionInputToken?: string;

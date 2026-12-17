@@ -38,6 +38,7 @@ export interface ExternalMemoryIndexInput {
 }
 
 export interface ExternalRuntimeServiceDeps {
+  admitRun?: import("./run-admission-client.js").AdmitRun;
   titles?: Pick<import("./desktop-host/session-title.js").SessionTitles, "generate">;
   creation?: Pick<
     import("./desktop-host/session-creation.js").SessionCreation,

@@ -62,7 +62,7 @@ describe("new-session task: target applied to its own Engine before the run", ()
       { label: "none", applied: { runOptions: {} }, switches: [] },
       {
         label: "model only",
-        applied: { runOptions: {} },
+        applied: { selection: { model: "conn-a" }, runOptions: {} },
         switches: [{ key: "conn-a", opts: { persist: false } }],
       },
       {
@@ -72,7 +72,10 @@ describe("new-session task: target applied to its own Engine before the run", ()
       },
       {
         label: "both",
-        applied: { runOptions: { profileChoice: { kind: "profile", name: "reviewer" } } },
+        applied: {
+          selection: { model: "conn-a" },
+          runOptions: { profileChoice: { kind: "profile", name: "reviewer" } },
+        },
         switches: [{ key: "conn-a", opts: { persist: false } }],
       },
     ]);
@@ -80,7 +83,9 @@ describe("new-session task: target applied to its own Engine before the run", ()
 
   test("the digital human's own model and effort arrive; an explicit other model drops its effort", () => {
     const own = fakeEngine();
-    applyAutomationTarget({ workspaceProfile: "tuned" }, own.engine, readProfile);
+    expect(
+      applyAutomationTarget({ workspaceProfile: "tuned" }, own.engine, readProfile).selection,
+    ).toEqual({ model: "conn-b", effort: "high" });
     expect(own.switches).toEqual([{ key: "conn-b", opts: { persist: false, effort: "high" } }]);
     const other = fakeEngine();
     applyAutomationTarget(

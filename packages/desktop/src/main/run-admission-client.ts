@@ -1,3 +1,4 @@
+import { isExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
 import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { RunAdmissionRequest } from "./desktop-host/session-run-admission.js";
@@ -14,5 +15,30 @@ export function admitRunThroughHost(call: CallShellBusiness): AdmitRun {
       admission,
       assertCurrent: () => call("session/assertRunAdmission", { request, admission }),
     };
+  };
+}
+
+/** Host tasks can pin a target. Changing a pin requires a fresh target check. */
+export function nativeHostRunFields(admission: RunAdmission, pin?: string) {
+  const model = admission.modelExplicit ? admission.model : undefined;
+  if (isExternalRuntimeModelKey(model) || (model && pin && pin !== model))
+    throw new Error("会话模型已改变，请重新确认执行目标。");
+  return {
+    permissionMode: admission.permissionMode,
+    planMode: admission.planMode,
+    ...(model && { model }),
+    ...(admission.effort && { effort: admission.effort }),
+  };
+}
+
+export function backgroundHostAction(admit: AdmitRun) {
+  return async (sessionId: string, args: Record<string, unknown>) => {
+    const mode = args.permissionMode;
+    if (mode !== "default" && mode !== "plan" && mode !== "dontAsk")
+      throw Error("无效的后台运行权限。");
+    const settings = await admit({ sessionId, version: 3, requested: {}, hostMode: mode });
+    const fields = nativeHostRunFields(settings.admission);
+    await settings.assertCurrent();
+    return { ok: true, ...fields };
   };
 }

@@ -114,7 +114,7 @@ export function openExternalRuntimeSession(
         proofId: proof.id,
         runtime: provider,
         occurrence,
-        settings: intent.origin === "desktop" ? intent.settings : undefined,
+        settings: intent.settings,
       }
     : undefined;
   return {

@@ -128,6 +128,7 @@ export function prepareAgentRunMetadata(
     delete paramsRecord.browserPartition;
     delete paramsRecord.workspaceContext;
     delete paramsRecord.projectTrusted;
+    delete paramsRecord.hostApprovalPolicy;
     delete paramsRecord.captureSessionV2Creation;
     const projectId =
       typeof paramsRecord.projectId === "string" && paramsRecord.projectId.length > 0

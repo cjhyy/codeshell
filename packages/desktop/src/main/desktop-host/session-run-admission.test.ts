@@ -326,3 +326,20 @@ test("a Session whose model moved to an external runtime is not run by the nativ
     sent(applyNativeRunAdmission(prepared({ sessionId: "s" }), following)).model,
   ).toBeUndefined();
 });
+
+test("a second window changing a setting and restoring it invalidates a queued turn", async () => {
+  const { service, set } = host();
+  set("queued", { permission: "default" });
+  const input = request("queued");
+  const prepared = await service.admit(input);
+  set("queued", { permission: "bypassPermissions" });
+  set("queued", { permission: "default" });
+  await refused(service.assertCurrent(input, prepared.admission));
+});
+
+test("a registered Session cannot become an outside chat after its identity changes", async () => {
+  const { service, state, set } = host();
+  set("s", { permission: "default" });
+  state.outside.add("s");
+  await refused(service.admit(request("s", { permission: "bypass" })));
+});

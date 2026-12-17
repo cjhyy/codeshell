@@ -44,6 +44,7 @@ afterEach(async () => {
 
 function harness(
   options: {
+    admitRun?: import("./run-admission-client.js").AdmitRun;
     busy?: boolean;
     /** The busy provider has replied and only lingers for its own background shell. */
     idle?: boolean;
@@ -114,6 +115,7 @@ function harness(
   };
   let currentService: ExternalRuntimeControl | null = fake as unknown as ExternalRuntimeControl;
   const submit = createExternalRuntimeHostSubmission({
+    admitRun: options.admitRun,
     initialContext: (sessionId) =>
       readTranscriptContext(sessions.getStorageDir(), { sessionId, kind: "handoff" }),
     sessions,
@@ -692,4 +694,48 @@ describe("Main-originated external runtime submissions", () => {
     ).toMatchObject({ started: false, reason: expect.stringContaining("人设已改变") });
     expect(f.sends).toEqual([]);
   });
+});
+
+test("scheduled external turns keep the unattended mode and validate the queued slot", async () => {
+  const checked: string[] = [];
+  let revoked = false;
+  const f = harness({
+    admitRun: async (request) => {
+      checked.push(request.hostMode!);
+      return {
+        admission: {
+          permissionMode: "dontAsk",
+          planMode: true,
+          modelExplicit: true,
+          model: NEW_RUN.model,
+          settingsRevision: "task",
+          initial: { model: NEW_RUN.model },
+        },
+        assertCurrent: async () => {
+          if (revoked) throw Error("revoked");
+        },
+      };
+    },
+  });
+  const done = f.submit.runAutomation({
+    sessionId: NEW_RUN.sessionId,
+    text: "scheduled",
+    clientMessageId: "occurrence",
+    modelKey: NEW_RUN.model,
+    newSession: { cwd: NEW_RUN.cwd },
+  });
+  await f.sent;
+  try {
+    expect(checked).toEqual(["dontAsk"]);
+    expect(f.starts[0]).toMatchObject({
+      permissionMode: "dontAsk",
+      planMode: true,
+      creation: { origin: "automation", settings: { model: NEW_RUN.model } },
+    });
+    revoked = true;
+    await expect(f.sends[0]!.hooks!.beforeInput()).rejects.toThrow("revoked");
+  } finally {
+    f.complete({ ok: false, reason: "aborted_streaming", streamed: true });
+    await done;
+  }
 });

@@ -132,6 +132,43 @@ describe("App server-driven turn lifecycle", () => {
     }
   });
 
+  test("decision journal replays do not append a second interactive prompt", async () => {
+    const client = new FakeAgentClient();
+    const h = mount(
+      <App
+        client={client as unknown as AgentClient}
+        model="test-model"
+        effort="medium"
+        maxTurns={4}
+        cwd="/tmp"
+        maxContextTokens={16000}
+        sessionId="journal"
+        queryGuard={new QueryGuard()}
+      />,
+    );
+    try {
+      await flush();
+      const before = plainText(h);
+      for (const event of [
+        { type: "approval_requested", requestId: "a", toolName: "Write", action: "one prompt" },
+        {
+          type: "approval_resolved",
+          requestId: "a",
+          decision: "approved",
+          decidedBy: { kind: "user", surface: "mobile" },
+        },
+        { type: "question_closed", requestId: "q", outcome: "withdrawn" },
+      ] as const) {
+        client.emit("journal", event);
+        client.emit("journal", event);
+      }
+      await flush();
+      expect(plainText(h)).toBe(before);
+    } finally {
+      h.unmount();
+    }
+  });
+
   test("session cumulative usage never replaces provider, estimate or legacy context readings", async () => {
     const client = new FakeAgentClient();
     const actEnvironment = globalThis as typeof globalThis & {

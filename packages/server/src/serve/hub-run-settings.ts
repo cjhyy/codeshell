@@ -1,7 +1,12 @@
+import { randomUUID } from "node:crypto";
+import type { HubApproval } from "../hub/approval-lease.js";
+import type { WorkerBridgeCore } from "../worker-bridge-core.js";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import {
   admitRunSettings,
   settingDefaultsLayer,
+  type RunAdmission,
+  type RunPermissionMode,
   type SessionSettingDefaults,
   type SessionV2Directory,
 } from "@cjhyy/code-shell-host/session-v2";
@@ -44,10 +49,7 @@ export function hubRunSettings(
   fresh: (sessionId: string) => boolean,
   defaults: () => SessionSettingDefaults,
 ) {
-  return (
-    sessionId: string,
-    version: 2 | 3,
-  ): { params: Record<string, unknown> } | { rejection: string } => {
+  return (sessionId: string, version: 2 | 3, hostMode?: RunPermissionMode) => {
     const row = record(sessionId);
     if (row?.meta.archivedAt !== undefined) return { rejection: "会话已归档，请恢复后再发送。" };
     const result = admitRunSettings({
@@ -55,15 +57,31 @@ export function hubRunSettings(
         ? { state: "registered", settings: row.settings, directoryVersion: row.directoryVersion }
         : { state: fresh(sessionId) ? "created" : "unregistered" },
       version,
+      hostMode,
       requested: {},
       defaults: defaults(),
     });
     if (result.kind !== "admitted")
       return { rejection: "会话默认设置读取失败，未按其他默认值执行，请检查服务器配置。" };
     const { admission } = result;
+    if (
+      admission.modelExplicit &&
+      ["codex/", "claude-code/", "external-runtime/"].some((prefix) =>
+        admission.model?.startsWith(prefix),
+      )
+    )
+      return { rejection: "此模型需要外部运行时，Hub 无法执行。" };
     return {
+      admission,
+      revision: JSON.stringify([
+        row?.projectId,
+        row?.createdAt,
+        row?.directoryVersion,
+        admission.creating,
+        admission.settingsRevision,
+      ]),
       params: {
-        ...(row?.settings.permission !== undefined && {
+        ...((hostMode || row?.settings.permission !== undefined) && {
           permissionMode: admission.permissionMode,
           planMode: admission.planMode,
         }),
@@ -72,4 +90,54 @@ export function hubRunSettings(
       },
     };
   };
+}
+
+export type HubHostRun = (
+  sessionId: string,
+  mode: RunPermissionMode,
+) => {
+  admission: RunAdmission;
+  assertCurrent(): void;
+};
+
+/** Only the worker's internal wakeup request goes here. A refusal leaves its claim intact. */
+export function answerHubBackground(
+  bridge: Pick<WorkerBridgeCore, "request">,
+  approval: HubApproval,
+  args: unknown,
+  hostRun?: HubHostRun,
+) {
+  const mode = (args as { permissionMode?: unknown })?.permissionMode;
+  let answer: unknown;
+  try {
+    if (!hostRun || (mode !== "default" && mode !== "plan" && mode !== "dontAsk"))
+      throw Error("Invalid wakeup");
+    const prepared = hostRun(approval.sessionId, mode);
+    prepared.assertCurrent();
+    const { modelExplicit, model, effort } = prepared.admission;
+    answer = { ok: true, permissionMode: mode, ...(modelExplicit && { model, effort }) };
+  } catch {
+    answer = { ok: false };
+  }
+  const { sessionId, requestId, connectionId, generation } = approval;
+  void bridge
+    .request(
+      "agent/approve",
+      {
+        sessionId,
+        requestId,
+        connectionId,
+        generation,
+        decision: { approved: true, answer: JSON.stringify(answer) },
+      },
+      {
+        id: "background-" + randomUUID(),
+        consume: true,
+        settleOnExit: true,
+        failFast: true,
+        timeoutMs: 5000,
+        meta: { origin: "host", producer: "hub-background" },
+      },
+    )
+    .catch(() => {});
 }

@@ -68,6 +68,7 @@ import {
 import { createFocusOrganizeSettings } from "../focus/focus-organize-settings.js";
 import { sessionModelKeyFromSettings } from "../../shared/session-model-default.js";
 import { resolveExternalRuntimeStartWorkspace } from "../external-runtime-start-workspace.js";
+import { admitRunThroughHost } from "../run-admission-client.js";
 import { mimiWorkSubmission } from "../pet/mimi-work-submission.js";
 import { mimiDelegatedPermission, mimiExecutionDirectory } from "./mimi-targets.js";
 import {
@@ -135,7 +136,9 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       () => mobileOrchestrator.projectList(),
       resolveNoRepoCwd(),
     );
+    const admitRun = admitRunThroughHost(desktopHost.callBusiness);
     const imExternalSubmissions = mimiWorkSubmission({
+      admitRun,
       initialContext: (sessionId) =>
         desktopHost.callBusiness("transcripts/context", { sessionId, kind: "handoff" }),
       control: () => externalRuntime.control,
@@ -150,6 +153,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       },
     });
     const petWorkDelegationHost = new PetWorkDelegationHost({
+      admitRun,
       directory,
       bridge,
       noWorkspaceCwd: resolveNoRepoCwd(),

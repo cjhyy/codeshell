@@ -823,6 +823,7 @@ describe("mobile question answer acknowledgment", () => {
         requestId: "async-question",
         connectionId: "worker",
         generation: 2,
+        decidedOn: "mobile",
         decision: { approved: true, answer: "Read only" },
       });
       const response = {
@@ -981,10 +982,12 @@ describe("a phone's decision in the approval log", () => {
       deviceId: "phone-1",
       sessionId: "session-1",
       approvalId: "bash-1",
+      decidedOn: "desktop",
       ...options.event,
     } as Parameters<typeof handleClientEvent>[1]);
     await Promise.resolve(); // the pending decision is read from its Host owner
     expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ params: { decidedOn: "mobile" } });
     expect(recorded).toEqual([]); // nothing is kept before the kernel answers
     const before = Date.now();
     for (const listener of outbound)

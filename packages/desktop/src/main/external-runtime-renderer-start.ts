@@ -62,7 +62,8 @@ export async function startExternalRendererSession(
     sessionId,
     version: 2,
     requested: {
-      permission: payload?.permissionMode,
+      permission: payload?.planMode === true ? "plan" : payload?.permissionMode,
+      effort: payload?.effort,
       model: requestedKey,
       planMode: payload?.planMode,
     },
@@ -87,12 +88,7 @@ export async function startExternalRendererSession(
   const started = await control.ensure({
     creation: {
       origin: "desktop",
-      settings: {
-        model: modelKey,
-        ...(payload.planMode === true
-          ? { permission: "plan" }
-          : payload.permissionMode === permissionMode && { permission: permissionMode }),
-      },
+      settings: settings?.admission.initial ?? {},
     },
     kind: parsed.kind,
     ...(parsed.runtimeId ? { runtimeId: parsed.runtimeId } : {}),

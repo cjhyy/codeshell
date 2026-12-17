@@ -179,3 +179,37 @@ describe("automation resume turn", () => {
     scheduler.stopAll();
   });
 });
+
+test("resume takes the directory model under the task mode and rechecks before worker dispatch", async () => {
+  const { bridge, calls } = fakeBridge(async () => ({ ok: true, result: { reason: "completed" } }));
+  let revoked = false;
+  const resume = createAutomationResumeTurn({
+    bridge: () => bridge,
+    notifyMissingTarget: async () => {},
+    admitRun: async (input) => {
+      expect(input).toMatchObject({ sessionId: "s", hostMode: "default" });
+      return {
+        admission: {
+          permissionMode: "default",
+          planMode: false,
+          modelExplicit: true,
+          model: "work",
+          effort: "medium",
+          settingsRevision: "1",
+        },
+        assertCurrent: async () => {
+          if (revoked) throw Error("revoked");
+        },
+      };
+    },
+  });
+  await resume("s", "continue");
+  expect(calls[0]?.params).toMatchObject({
+    permissionMode: "default",
+    model: "work",
+    effort: "medium",
+  });
+  revoked = true;
+  await expect(resume("s", "again")).rejects.toThrow("revoked");
+  expect(calls).toHaveLength(1);
+});

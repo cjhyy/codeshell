@@ -536,6 +536,28 @@ export class SessionV2Directory {
     });
   }
 
+  /** Bind the Host's admission to precisely the first input that can publish it.
+   * The directory row and settings stay invisible until saveInputReceipt commits. */
+  stageDraftSettings(sessionId: string, token: string, initial: SessionSettingChoices): boolean {
+    return this.db.transaction(() => {
+      const draft = this.draft(sessionId);
+      if (!draft) return false;
+      const pending = this.db.get(
+        `SELECT 1 FROM session_inputs JOIN draft_creations USING (incarnation, token)
+         WHERE session_inputs.sessionId=? AND incarnation=? AND token=?
+         AND rejection IS NULL AND turnId IS NULL`,
+        [sessionId, draft.incarnation, token],
+      );
+      if (!pending) return false;
+      this.db.run("UPDATE draft_creations SET settings=? WHERE token=? AND incarnation=?", [
+        JSON.stringify(initial),
+        token,
+        draft.incarnation,
+      ]);
+      return true;
+    });
+  }
+
   /** Match the external recorder's durable acceptance to a Host reservation
    * before the phone has had a chance to request its receipt. */
   mobileDraftKey(sessionId: string, inputId: string, token: string): SessionInputKey | undefined {

@@ -2635,3 +2635,25 @@ test("a refusal adds one provider status on live delivery and replay", () => {
   ]);
   expect(s.messages[0]).toMatchObject({ turnTiming: { completed: true, completedCleanly: false } });
 });
+
+test("decision journal replays do not duplicate live cards or take over the active turn", () => {
+  const state = applyStreamEvent(INITIAL_STATE, {
+    type: "session_user_message",
+    sessionId: "s",
+    text: "hello",
+    clientMessageId: "m",
+  });
+  for (const event of [
+    { type: "approval_requested", requestId: "a", toolName: "Write", action: "one prompt" },
+    {
+      type: "approval_resolved",
+      requestId: "a",
+      decision: "approved",
+      decidedBy: { kind: "user", surface: "mobile" },
+    },
+    { type: "question_closed", requestId: "q", outcome: "withdrawn" },
+  ] as const) {
+    const replay = { ...event, runId: "old", clientMessageId: "m" };
+    expect(applyStreamEvent(applyStreamEvent(state, replay), replay)).toBe(state);
+  }
+});

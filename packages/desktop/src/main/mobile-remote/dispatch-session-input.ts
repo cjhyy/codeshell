@@ -77,6 +77,7 @@ export interface SessionInputDispatchContext {
 }
 
 interface SessionInputDispatch {
+  sessionVersion?: 2 | 3;
   sessionId: string;
   clientMessageId?: string;
   viewerId?: string;
@@ -165,8 +166,12 @@ export async function dispatchSessionInput(
       try {
         settings = await ctx.admitRun({
           sessionId,
-          version: 2,
-          requested: { permission: permissionMode, model: input.modelKey },
+          version: command.sessionVersion ?? 2,
+          requested: {
+            permission: permissionMode,
+            model: input.modelKey ?? input.nativeConnectionId,
+          },
+          ...(reserved?.authority.draft && { draftToken: reserved.token }),
           created: { mainRoot: reserved?.authority.cwd ?? selection.fallbackCwd() },
         });
       } catch (error) {
@@ -174,7 +179,9 @@ export async function dispatchSessionInput(
       }
       const { admission } = settings;
       // A stored choice wins over the phone's snapshot; the phone must reload the row.
-      if (admission.modelExplicit && input.modelKey && admission.model !== input.modelKey)
+      const selected = input.modelKey ?? input.nativeConnectionId;
+      const fromDirectory = command.sessionVersion === 3 && admission.registration !== undefined;
+      if ((fromDirectory || admission.modelExplicit) && selected && admission.model !== selected)
         return reject("会话模型已在别处更改，请刷新会话后重新发送。");
       const decided = admission.permissionMode;
       // The phone's channel carries three modes. Another one is never widened or narrowed here.
@@ -213,7 +220,8 @@ export async function dispatchSessionInput(
         return reject("指令、模型或推理强度已不可用，请重新选择。");
       }
     }
-    const requestedRuntime = input.modelKey ? parseExternalRuntimeModelKey(input.modelKey) : null;
+    const stored = settings?.admission.modelExplicit ? settings.admission.model : undefined;
+    const requestedRuntime = parseExternalRuntimeModelKey(stored ?? input.modelKey);
     if ((input.modelKey && !requestedRuntime) || (input.modelKey && input.nativeConnectionId))
       return reject("请选择有效的外部运行时模型。");
 
@@ -221,6 +229,8 @@ export async function dispatchSessionInput(
     let external =
       !!requestedRuntime ||
       (externalCommands?.isExternal(sessionId, viewerId, selection.freshNative) ?? false);
+    if (external && stored && !requestedRuntime && !input.nativeConnectionId)
+      return reject("会话已选择原生模型，请确认原生连接后再发送。");
     if (external && (choice || input.command)) return reject("会话已切换至外部运行时。");
     const goal = input.goalInput;
     const checkGoal =
@@ -302,7 +312,8 @@ export async function dispatchSessionInput(
       try {
         if (!externalCommands) throw new Error("无法启动桌面的外部运行时。请重新选择会话。");
         externalTarget = await externalCommands.prepare(viewerId, deviceId, sessionId, {
-          modelKey: input.modelKey,
+          modelKey: stored ?? input.modelKey,
+          checkAdmission: settings?.assertCurrent,
           ...(checkGoal && { checkGoal }),
           permissionMode,
           // The existing runtime controller verifies its owner window while it
@@ -391,6 +402,10 @@ export async function dispatchSessionInput(
             if (bridge.isSessionRunning?.(sessionId) !== false)
               throw Error("请等当前轮次结束后再执行 /loop。");
             request.params.disableGoal = true;
+          }
+          if (!external && !checkTurnModel) {
+            if (stored && !nativeTarget) request.params.model = stored;
+            if (settings?.admission.effort) request.params.effort = settings.admission.effort;
           }
           if (checkTurnModel) request.params.turnModel = checkTurnModel();
           nativeTarget?.assertCurrent();

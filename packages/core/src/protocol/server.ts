@@ -243,6 +243,8 @@ export interface AgentServerOptions {
    * service.
    */
   workspaceBridge?: boolean;
+  /** The parent Host can admit native background wakeups over the private loopback. */
+  backgroundRunAdmission?: boolean;
   /** Enable model-driven panel discovery/focus for interactive Desktop sessions. */
   panelBridge?: boolean;
   /** Stable transport connection identity. Supplying it enables strict
@@ -322,6 +324,7 @@ export class AgentServer {
   private readonly clearActiveGoalOnDisk:
     | ((sessionId: string, expected?: { goalId?: string; revision?: number }) => boolean)
     | null;
+  private readonly backgroundRunAdmission: boolean;
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
@@ -488,6 +491,7 @@ export class AgentServer {
     this.readActiveGoalFromDisk = options.readActiveGoalFromDisk ?? null;
     this.updateActiveGoalOnDisk = options.updateActiveGoalOnDisk ?? null;
     this.clearActiveGoalOnDisk = options.clearActiveGoalOnDisk ?? null;
+    this.backgroundRunAdmission = options.backgroundRunAdmission === true;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
@@ -780,6 +784,28 @@ export class AgentServer {
       },
       notificationMailbox: this.notificationMailbox,
       backgroundPark: this.backgroundPark,
+      admitBackground: this.backgroundRunAdmission
+        ? async (session, permissionMode) => {
+            if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
+              throw Error("Background owner changed");
+            const reply = (await this.requestHostLoopback(
+              session,
+              sessionId,
+              hostActionLoopback("session.backgroundRun", { permissionMode }),
+            )) as Record<string, unknown>;
+            if (
+              reply.ok !== true ||
+              reply.permissionMode !== permissionMode ||
+              (reply.model !== undefined && typeof reply.model !== "string") ||
+              (reply.effort !== undefined && typeof reply.effort !== "string")
+            )
+              throw Error("Background turn refused");
+            return {
+              model: reply.model as string | undefined,
+              effort: reply.effort as string | undefined,
+            };
+          }
+        : undefined,
       resolveWorkspace: this.workspaceBridgeEnabled
         ? async (session) => {
             const slice = await this.resolveHostSessionWorkspace(session, sessionId);
@@ -1829,6 +1855,7 @@ export class AgentServer {
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           registeredRunTools: clientTools?.(approvalRegistration.target),
+          hostApprovalPolicy: params.hostApprovalPolicy,
           captureSessionV2Creation: params.captureSessionV2Creation,
           sessionInputToken: params.sessionInputToken,
           ...(this.backgroundPark &&
@@ -3396,6 +3423,7 @@ export class AgentServer {
         !!session &&
         !internal &&
         request.toolName !== "__ask_user__" &&
+        !session.hostApprovalPolicy &&
         this.decisions.requested(sessionId, requestId, request, {
           runId,
           ...(scope ? {} : options?.origin),

@@ -80,6 +80,7 @@ import { inspectReadableReplyAttachment } from "./image-read-service.js";
 import { NativeMediaProtocol } from "./hosted-media-protocol.js";
 import { browserRuntime } from "./browser-runtime/index.js";
 import type { AutomationSessionMeta } from "./automation-host.js";
+import { admitRunThroughHost, backgroundHostAction } from "./run-admission-client.js";
 import { createAutomationResumeTurn } from "./automation-resume-turn.js";
 import { automationResumeTarget } from "./automation-resume-target.js";
 import { createDesktopAutomationExternal } from "./automation-external-wiring.js";
@@ -612,6 +613,10 @@ async function createWindow(): Promise<BrowserWindow> {
       }),
     );
 
+    bridge.setHostActionHandler(
+      "session.backgroundRun",
+      backgroundHostAction(admitRunThroughHost(desktopHost.callBusiness)),
+    );
     bridge.mobileOutput.setMobileSink((output, viewers) => {
       if (output.type === "stream") {
         const { sessionId, seq, epoch, event } = output;
@@ -825,6 +830,7 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     taskInboxDisposers.push(() => desktopHost.automationListeners.delete(onAutomationNotice));
     // Targeted tasks on an external runtime go through its formal start entry.
     const automationExternal = createDesktopAutomationExternal({
+      admitRun: admitRunThroughHost(desktopHost.callBusiness),
       control: () => externalRuntime.control,
       mirror: externalRuntime.mirror,
       initialContext: (sessionId) =>
@@ -833,6 +839,7 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     // "Continue this conversation" jobs feed their prompt into the live session.
     const injectResumeTurn = createAutomationResumeTurn({
+      admitRun: admitRunThroughHost(desktopHost.callBusiness),
       bridge: () => bridge,
       resumeTarget: (job) => automationResumeTarget(job),
       external: automationExternal.external,

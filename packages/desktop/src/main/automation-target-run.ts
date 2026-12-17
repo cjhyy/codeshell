@@ -72,6 +72,7 @@ export interface AutomationTargetEngine {
 }
 
 export interface AutomationTargetApplication {
+  selection?: { model: string; effort?: string };
   runOptions: { profileChoice?: { kind: "profile"; name: string } };
 }
 
@@ -110,6 +111,9 @@ export function applyAutomationTarget(
     }
   }
   return {
+    ...(plan.modelKey && {
+      selection: { model: plan.modelKey, ...(plan.effort && { effort: plan.effort }) },
+    }),
     runOptions: plan.profileName
       ? { profileChoice: { kind: "profile", name: plan.profileName } }
       : {},

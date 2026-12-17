@@ -33,6 +33,8 @@ export interface PendingApprovalEntry {
 }
 
 export interface TurnOpts {
+  /** Private worker route. The unattended Host backend owns every approval on this turn. */
+  hostApprovalPolicy?: true;
   captureSessionV2Creation?: boolean | string;
   /** Private Host reservation linked to the canonical input record. */
   sessionInputToken?: string;
@@ -419,6 +421,10 @@ export class ChatSession {
         }),
       );
     }
+  }
+
+  get hostApprovalPolicy(): boolean {
+    return this.active?.opts.hostApprovalPolicy === true;
   }
 
   /** The run now holding the queue, once its first event named it. */
@@ -819,6 +825,7 @@ export class ChatSession {
             TurnOpts,
             | "onStream"
             | "echoDisplayTextOnStart"
+            | "hostApprovalPolicy"
             | "assertCanStart"
             | "modelSelection"
             | "turnModel"

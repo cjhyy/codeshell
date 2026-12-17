@@ -27,6 +27,9 @@ test("a mobile first input stays out of the catalog until its original reservati
     const reserved = submit();
     expect(reserved?.kind).toBe("reserved");
     if (reserved?.kind !== "reserved") throw new Error("Expected a durable reservation");
+    const initial = { permission: "acceptEdits", model: "native-connection", effort: "medium" };
+    expect(directory.stageDraftSettings(sessionId, "wrong-token", initial)).toBe(false);
+    expect(directory.stageDraftSettings(sessionId, reserved.token, initial)).toBe(true);
     expect(directory.list({ hostId: key.hostId, projectId })?.sessions).toEqual([]);
     expect(read("mobile:device-b")).toBeNull();
     expect(
@@ -53,11 +56,12 @@ test("a mobile first input stays out of the catalog until its original reservati
     expect(directory.rememberInput(key, reserved.token, "real-turn")).toBe("real-turn");
     expect(directory.list({ hostId: key.hostId, projectId })?.sessions).toHaveLength(1);
     expect(directory.sessionRecord(key, [rootId])).toMatchObject({
-      source: { origin: "mobile", runtime: "native" }, directoryVersion: 1,
+      source: { origin: "mobile", runtime: "native" }, directoryVersion: 1, settings: initial,
     });
     expect(read()).toEqual({
       kind: "existing", token: reserved.token, turnId: "real-turn", rejection: null,
     });
+    expect(directory.stageDraftSettings(sessionId, reserved.token, {})).toBe(false);
     expect(read("mobile:device-b")).toEqual({ kind: "conflict" });
     expect(submit({ ...key, operationId: "later-op", inputId: "later-input" })?.kind).toBe("reserved");
   } finally {

@@ -35,6 +35,7 @@ import { streamStaticFile } from "../static-files.js";
 import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
 import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
+import { answerHubBackground } from "./hub-run-settings.js";
 import { ApprovalLeases, type HubApproval } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
@@ -77,6 +78,7 @@ type BrowserRequest = {
 };
 
 type InputDispatch = {
+  checkDispatch(): string | undefined;
   workerParams: Record<string, unknown>;
   dispatched: boolean;
   rejection?: string;
@@ -619,6 +621,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           const request = approval.request as
             | { toolName?: string; args?: Record<string, unknown> }
             | undefined;
+          if (
+            request?.toolName === "__host_action__" &&
+            request.args?.action === "session.backgroundRun"
+          ) {
+            answerHubBackground(bridge, approval, request.args.args, hubInputs?.hostRun);
+            return;
+          }
           if (request?.toolName === "__panel_action__") {
             const ownerId = runOwners.get(approval.sessionId);
             const result =
@@ -728,6 +737,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     fallbackCwd: () => opts.cwd,
     buildEnv: () =>
       headlessWorkerEnv(process.env, {
+        CODE_SHELL_BACKGROUND_ADMISSION: hubInputs ? "1" : undefined,
         CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
         CODE_SHELL_DATA_ROOT: workerDataRoot,
         CODE_SHELL_CAPABILITY_MODULES:
@@ -1167,7 +1177,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             reply(action);
             return;
           }
-          const input: InputDispatch = { workerParams: action.run.workerParams, dispatched: false };
+          const input: InputDispatch = {
+            checkDispatch: action.run.checkDispatch,
+            workerParams: action.run.workerParams,
+            dispatched: false,
+          };
           try {
             await routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params: action.run.params }, input);
           } catch {
@@ -1489,7 +1503,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               return;
             }
             if (closing || ws.readyState !== ws.OPEN) return;
-            if (!(await hubAuth.authenticate(req))) return;
+            const current = await hubAuth.authenticate(req);
+            if (!current || current.id !== session?.id || current.username !== session.username)
+              return;
           }
           if (closing || ws.readyState !== ws.OPEN || (input && !hubInputs?.current())) return;
           // Upload staging yielded. A different tab may have admitted this ID
@@ -1628,6 +1644,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 );
                 return;
               }
+            }
+            if (input) {
+              input.rejection = input.checkDispatch();
+              if (input.rejection) return;
             }
             const workerRequestId = `serve-${tabId}-${nextWorkerRequestId++}`;
             if (compact && typeof target === "string")
@@ -1798,6 +1818,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       automationWorker = createHubAutomationWorker({
         bridge,
         cwd: workspaceCwd,
+        hostRun: hubInputs?.hostRun,
         model: () => new SettingsManager(workspaceCwd, "full").get().defaults.text,
         reserve: (job, requestId) => {
           if (closing || configurationChanging || configurationReloadFailed || preparingRuns > 0)

@@ -31,10 +31,12 @@ export function createHostedExternalRuntime(
   titles?: import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["titles"],
   creation?: import("../../main/external-runtime-service-deps.js").ExternalRuntimeServiceDeps["creation"],
   mimiSessionsRead?: import("../../main/external-runtime-tool-presets.js").ExternalMimiSessionsRead,
+  admitRun?: import("../../main/run-admission-client.js").AdmitRun,
 ) {
   const claude = desktopClaudeWriters(legacyRoomProcesses);
   return new ExternalRuntimeLifecycle(
     {
+      admitRun,
       featureFlags,
       titles,
       creation,

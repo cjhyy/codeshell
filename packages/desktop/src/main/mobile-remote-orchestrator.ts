@@ -899,6 +899,7 @@ export class MobileRemoteOrchestrator {
 
   async submitSessionInput(
     {
+      sessionVersion,
       deviceId,
       viewerId,
       key,
@@ -906,6 +907,7 @@ export class MobileRemoteOrchestrator {
     }: {
       deviceId: string;
       viewerId: string;
+      sessionVersion?: 2 | 3;
       key: SessionInputKey;
       input: MobileSessionInputFields;
     },
@@ -917,6 +919,7 @@ export class MobileRemoteOrchestrator {
     return dispatchSessionInput(this.ctx(), {
       deviceId,
       viewerId,
+      sessionVersion,
       sessionId: key.sessionId,
       clientMessageId: key.inputId,
       input,

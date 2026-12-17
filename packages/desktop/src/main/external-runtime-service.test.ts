@@ -842,6 +842,64 @@ describe("ExternalRuntimeService", () => {
     },
   );
 
+  test.each(["foreground", "background"])(
+    "a stale full-access runtime refuses a new %s turn",
+    async (kind) => {
+      const background = backgroundDelivery();
+      const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+        backgroundWork: background.delivery,
+        admitRun: async (request) => ({
+          admission: {
+            permissionMode: request.hostMode ?? "default",
+            planMode: false,
+            modelExplicit: true,
+            model: "codex/fixture",
+            storedPermission: "default",
+            settingsRevision: "changed",
+          },
+          assertCurrent: async () => {},
+        }),
+      });
+      try {
+        await svc.start({
+          ...request,
+          modelKey: "codex/fixture",
+          model: "fixture",
+          permissionMode: "bypassPermissions",
+        });
+        if (kind === "background") {
+          background.complete(request.sessionId, "pending");
+          await settleBackgroundWakeup();
+          expect(background.pending.has(request.sessionId)).toBe(true);
+        } else {
+          await expect(svc.send(request.sessionId, { text: "after change" }, 77)).rejects.toThrow();
+        }
+        expect(providerInputs).toHaveLength(0);
+      } finally {
+        await svc.stopAll();
+      }
+    },
+  );
+
+  test("a revoked background admission leaves the notification for a later turn", async () => {
+    const background = backgroundDelivery();
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      backgroundWork: background.delivery,
+      admitRun: async () => {
+        throw Error("revoked");
+      },
+    });
+    try {
+      await svc.start({ ...request, kind: "codex" });
+      background.complete(request.sessionId, "still pending");
+      await settleBackgroundWakeup();
+      expect(providerInputs).toHaveLength(0);
+      expect(background.pending.has(request.sessionId)).toBe(true);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test.each(["codex", "claude-code"] as const)(
     "%s restores a failed background launch once, then delivers it to the replacement",
     async (kind) => {
@@ -8507,6 +8565,7 @@ describe("Main's mirror and control", () => {
 describe("Host creation authority", () => {
   const projectBinding = { projectId: "new-project", mainRootId: "mounted" };
   async function fixture(lostReplies = 1) {
+    const { sessionRunAdmissions } = await import("./desktop-host/session-run-admission.js");
     const { SessionCreation } = await import("./desktop-host/session-creation.js");
     const { SessionTitles } = await import("./desktop-host/session-title.js");
     const { SessionV2Directory } = await import("@cjhyy/code-shell-host/session-v2");
@@ -8573,7 +8632,24 @@ describe("Host creation authority", () => {
     });
     const record = (sessionId: string) =>
       directory.sessionRecord(scope(sessionId), ["mounted"], cwd);
+    const serviceAdmission = sessionRunAdmissions({
+      hostId: async () => directory.hostId,
+      registeredProject: async (id) => directory.registeredProject(id) ?? null,
+      record: async (key) => record(key.sessionId),
+      authority: async () => ({
+        mainRoot: cwd,
+        projectId: projectBinding.projectId,
+        rootId: "mounted",
+        assertCurrent() {},
+      }),
+      exists: (id) => !!new SessionManager().readSessionState(id)?.sessionV2Creation?.ready,
+      trusted: () => true,
+      noRepo: () => false,
+      userHome: () => cwd,
+      readFile: () => "{}",
+    });
     return {
+      serviceAdmission,
       creation,
       directory,
       svc,
@@ -8689,6 +8765,13 @@ describe("Host creation authority", () => {
             () => {},
             async () => ({ developerInstructions: "", workspaceProfile: undefined }),
             async () => f.workspace,
+            async (request) => {
+              const { admission } = await f.serviceAdmission.admit(request);
+              return {
+                admission,
+                assertCurrent: () => f.serviceAdmission.assertCurrent(request, admission),
+              };
+            },
           );
         try {
           failNextStart = true;
@@ -8700,6 +8783,15 @@ describe("Host creation authority", () => {
           await launch();
           await launch();
           expect(starts).toHaveLength(2);
+          const second = await f.serviceAdmission.admit({
+            sessionId: id,
+            version: 3,
+            requested: { permission: "bypassPermissions" },
+          });
+          expect(second.admission).toMatchObject({
+            model: modelKey,
+            permissionMode: kind === "claude-code" ? "plan" : "default",
+          });
           expect(f.writes).toEqual(["created", "duplicate"]);
           expect(f.record(id)).toMatchObject({
             source: { origin: "desktop", runtime: kind },

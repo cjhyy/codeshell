@@ -129,7 +129,13 @@ export class SessionCreation {
     return true;
   }
 
-  async automation(sessionId: string, proofId: string, createdAt: number, cwd: string) {
+  async automation(
+    sessionId: string,
+    proofId: string,
+    createdAt: number,
+    cwd: string,
+    settings?: SessionSettingChoices,
+  ) {
     const state = this.sessions.readSessionState(sessionId);
     if (
       !state ||
@@ -138,7 +144,7 @@ export class SessionCreation {
       creationMount(cwd) !== creationMount(state.cwd)
     )
       throw Error("Automation first binding does not match its Session");
-    await this.commit(state, { origin: "automation", runtime: "native" });
+    await this.commit(state, { origin: "automation", runtime: "native" }, settings);
   }
 
   async external(event: ExternalCreation) {

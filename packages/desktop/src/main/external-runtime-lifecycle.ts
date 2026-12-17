@@ -874,6 +874,7 @@ export class ExternalRuntimeLifecycle {
           createdAt: state.startedAt,
           proofId: proof.id,
           runtime: request.kind,
+          settings: request.creation.settings,
           occurrence: proof.occurrence,
         })
         .catch(this.deps.creation.failed);
@@ -1582,6 +1583,7 @@ export class ExternalRuntimeLifecycle {
         profile.pinned,
         admission?.revision,
       ),
+      modelKey: request.modelKey,
       continuationConfiguration: {
         runtimeId: request.runtimeId,
         planMode: request.planMode,

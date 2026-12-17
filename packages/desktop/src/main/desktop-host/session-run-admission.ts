@@ -28,6 +28,8 @@ export type RunAdmissionRequest = {
   created?: { mainRoot: string };
   /** A trusted Host caller's own mode for this turn. Never from a client. */
   hostMode?: RunPermissionMode;
+  /** Only the private phone dispatcher supplies its reserved first-input token. */
+  draftToken?: string;
   /**
    * A turn on a runtime that is already configured: only identity, archive and
    * mount are judged, and no default is read, because nothing here is applied.
@@ -39,6 +41,7 @@ export type AdmittedRun = { admission: RunAdmission };
 type SessionRecord = NonNullable<ReturnType<SessionV2Directory["sessionRecord"]>>;
 type Authority = {
   mainRoot: string;
+  stamp?: string;
   projectId?: string | null;
   rootId?: string | null;
   assertCurrent(): void;
@@ -125,7 +128,11 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
     };
     const projectId = await deps.registeredProject(sessionId);
     // The Session a creating request made exists by the time it is dispatched.
-    if (projectId === null && created && (creating || !deps.exists(sessionId))) {
+    if (
+      projectId === null &&
+      created &&
+      (creating || request.draftToken || !deps.exists(sessionId))
+    ) {
       return {
         result: admitRunSettings({
           session: { state: "created" },
@@ -155,6 +162,13 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
         throw new RunAdmissionError("会话不可用或已归档，请重新打开后再发送。");
       authority = "outside";
     }
+    if (
+      projectId !== null &&
+      (authority === "outside" ||
+        (authority.projectId !== undefined &&
+          (authority.projectId ?? unassignedSessionProject) !== projectId))
+    )
+      throw new RunAdmissionError("会话已离开原项目，请重新打开后再发送。");
     if (authority === "outside")
       return {
         result: admitRunSettings({
@@ -190,6 +204,15 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
     if (!record || record.projectId !== projectId || record.meta.archivedAt !== undefined)
       throw new RunAdmissionError("会话不可用或已归档，请重新打开后再发送。");
     return {
+      registration: JSON.stringify([
+        projectId,
+        authority.rootId,
+        mainRoot,
+        authority.stamp,
+        record.createdAt,
+        record.directoryVersion,
+      ]),
+      storedPermission: record.settings.permission,
       result: admitRunSettings({
         session: {
           state: "registered",
@@ -206,7 +229,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
   }
 
   async function admitted(request: RunAdmissionRequest, creating = false) {
-    const { result, authority } = await resolve(request, creating);
+    const { result, authority, registration, storedPermission } = await resolve(request, creating);
     if (result.kind === "invalid")
       throw new RunAdmissionError(`会话设置无效（${result.field}），请重新选择后再发送。`);
     if (result.kind === "unresolved")
@@ -215,7 +238,9 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
       );
     // Identity, archive and mount are judged again after the directory read.
     authority?.assertCurrent();
-    return result.admission;
+    return registration
+      ? { ...result.admission, registration, storedPermission }
+      : result.admission;
   }
 
   return {
@@ -231,7 +256,10 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
         if (error instanceof RunAdmissionError) throw error;
         throw new RunAdmissionError("会话不可用或已归档，请重新打开后再发送。");
       }
-      if (now.settingsRevision !== prepared.settingsRevision)
+      if (
+        now.settingsRevision !== prepared.settingsRevision ||
+        (!prepared.creating && prepared.registration !== now.registration)
+      )
         throw new RunAdmissionError("会话设置已改变，请重新发送。");
     },
   };

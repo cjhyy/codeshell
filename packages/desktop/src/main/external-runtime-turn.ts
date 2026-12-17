@@ -85,6 +85,7 @@ interface ExternalRuntimeTurnAdmission {
   acceptedGeneration: number;
   deps: Pick<
     ExternalRuntimeLifecycleDeps,
+    | "admitRun"
     | "assertRunAdmissible"
     | "captureHistoryWrite"
     | "userTurnStarted"
@@ -182,6 +183,32 @@ export async function runTurnExclusive({
   entry.admission?.signal?.throwIfAborted();
   if (!isCurrent()) return resumeQueued();
   if (interrupted()) return { ok: false, reason: "aborted_streaming", streamed: true };
+  const config = entry.continuationConfiguration;
+  // An idle executor may still have the previous window's permissions. Host
+  // submissions without a window own a separate per-task mode and beforeInput check.
+  const mode = config.permissionMode ?? "default";
+  const settings =
+    initialBackground || callerWebContentsId !== undefined
+      ? await deps.admitRun?.({
+          sessionId,
+          version: 3,
+          requested: { planMode: config.planMode },
+          ...(initialBackground ? { hostMode: mode } : { identityOnly: true }),
+        })
+      : undefined;
+  if (settings) {
+    const { model, modelExplicit, storedPermission } = settings.admission;
+    const expected = storedPermission === "auto" ? "default" : storedPermission;
+    if (
+      (modelExplicit && model !== entry.modelKey) ||
+      (expected === "plan"
+        ? !config.planMode
+        : expected && mode !== expected && !config.planMode && mode !== "dontAsk") ||
+      !isCurrent() ||
+      interrupted()
+    )
+      throw externalTargetChanged();
+  }
   const resolved = resolveInput();
   if (!resolved) return { ok: true, reason: "completed", streamed: true };
   turnInput = resolved;
@@ -503,6 +530,10 @@ export async function runTurnExclusive({
             if (!goals.userReplied(sessionId, replyKey, stagedReply.runId))
               throw new Error("Could not close this Goal question.");
             resumedReply = { claim: stagedReply, user };
+          }
+          if (settings && providerRound === 0) {
+            await settings.assertCurrent();
+            assertAdmissionCurrent();
           }
           writingOutput = true;
           const recovered =

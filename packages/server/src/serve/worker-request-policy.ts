@@ -50,6 +50,7 @@ export function authorizeServeRequest(
   if (
     message.method === "agent/run" &&
     (Object.hasOwn(message.params ?? {}, "sandboxMode") ||
+      Object.hasOwn(message.params ?? {}, "hostApprovalPolicy") ||
       Object.hasOwn(message.params ?? {}, "allowBackgroundShells") ||
       Object.hasOwn(message.params ?? {}, "workspaceContext") ||
       Object.hasOwn(message.params ?? {}, "sessionInputToken") ||

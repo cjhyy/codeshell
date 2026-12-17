@@ -41,6 +41,10 @@ export type RunAdmission = {
   initial?: SessionSettingChoices;
   /** Set when this request creates the Session, which then has no row yet. */
   creating?: true;
+  /** A running external executor cannot change a stored mode in place. */
+  storedPermission?: string;
+  /** A prepared target must keep its identity and version until dispatch. */
+  registration?: string;
   /** Changes when the choices in force or the defaults consulted change. It
    * does not move when the creating request's Session gets its row. */
   settingsRevision: string;

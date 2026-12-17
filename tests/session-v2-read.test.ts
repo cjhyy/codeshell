@@ -1902,6 +1902,7 @@ async function historyPhone(
   network: ReturnType<typeof installFixtureNetworkGuard>,
   relay: boolean,
   produce?: (files: import("@cjhyy/code-shell-core/internal").InputAttachmentMeta[]) => void,
+  beforeHandoff?: (permission?: string) => void,
 ) {
   const { RemoteHostManager, TrustedDeviceStore, MobileUploadService, materializeMobileAttachments } =
     await import("@cjhyy/code-shell-server/mobile-remote");
@@ -1984,10 +1985,69 @@ async function historyPhone(
           {
             ...common,
             reserve: (_, value) => h.methods.mobileReserve(value, authority),
-            async reject() {
-              throw Error("unexpected rejection");
+            async reject(key, token, message) {
+              h.directory.rejectInput(key, token, message);
             },
-            async dispatch({ input, viewerId, key }, token) {
+            async dispatch({ input, viewerId, key, sessionVersion }, token, selection) {
+              if (beforeHandoff) {
+                const { sessionRunAdmissions } =
+                  await import("../packages/desktop/src/main/desktop-host/session-run-admission.js");
+                const { dispatchSessionInput } =
+                  await import("../packages/desktop/src/main/mobile-remote/dispatch-session-input.js");
+                const service = sessionRunAdmissions({
+                  hostId: async () => h.hostId,
+                  registeredProject: async (id) => h.directory.registeredProject(id) ?? null,
+                  record: async (...args) => h.directory.sessionRecord(...args),
+                  authority: async () => ({
+                    mainRoot: h.base,
+                    projectId: fixture.projectA,
+                    rootId: "fixture-root",
+                    assertCurrent: authority.assertCurrent,
+                  }),
+                  exists: (id) => h.manager.exists(id),
+                  trusted: () => false,
+                  noRepo: () => false,
+                  userHome: () => h.base,
+                });
+                const bridge = {
+                  subscribeOutbound: () => () => {},
+                  injectWorkerMessage: () => {
+                    produce([]);
+                    throw Error("unexpected dispatch");
+                  },
+                } as unknown as import("../packages/desktop/src/main/agent-bridge.js").AgentBridge;
+                return dispatchSessionInput(
+                  {
+                    admitRun: async (request) => {
+                      if (request.version !== (relay ? 3 : 2)) throw Error("Wrong negotiated version");
+                      const { admission } = await service.admit(request);
+                      return {
+                        admission,
+                        assertCurrent: () => service.assertCurrent(request, admission),
+                      };
+                    },
+                    getBridge: () => bridge,
+                    remote: {},
+                    uploads,
+                    mobileSessionCwds: new Map(),
+                    mobilePermissionModes: new Map(),
+                    resolveSessionWorkspaceRoot: async () => h.base,
+                    broadcastMobileSession() {},
+                    broadcastDesktopSessionSettings: ({ permissionMode }) =>
+                      beforeHandoff(permissionMode),
+                  },
+                  {
+                    viewerId,
+                    deviceId,
+                    sessionVersion,
+                    sessionId: key.sessionId,
+                    clientMessageId: key.inputId,
+                    input,
+                    selection: { fallbackCwd: () => h.base },
+                    reserved: { token, authority: selection, uploadOwner: { ...key, viewerId } },
+                  },
+                );
+              }
               const { metas, claims, summaries } = await materializeMobileAttachments({
                 uploads,
                 deviceId,
@@ -2145,6 +2205,59 @@ async function historyPhone(
     read: (params: object) => call("session-v2/sessions/readOutput", params),
   };
 }
+
+test.each([false, true])(
+  "a window revoking full access stops a reserved phone input before dispatch (relay=%s)",
+  async (relay) => {
+    const network = installFixtureNetworkGuard();
+    cleanups.push(network.restore);
+    const h = await temporaryHost();
+    const { sessionId, frame } = h.session("phone-mode");
+    expect(h.register(frame)).toBe(true);
+    const key = { hostId: h.hostId, sessionId };
+    const setMode = (permission: string) =>
+      h.directory.updateSettings(
+        { ...key, operationId: permission },
+        { permission },
+        { principal: "window", rootIds: ["fixture-root"] },
+      );
+    setMode("bypassPermissions");
+    const modes: (string | undefined)[] = [];
+    let sent = 0;
+    const phone = await historyPhone(
+      h,
+      network,
+      relay,
+      () => sent++,
+      (mode) => {
+        modes.push(mode);
+        setMode("default");
+      },
+    );
+    if (relay)
+      expect(
+        await phone.call("initialize", {
+          sessionVersions: [3],
+          inputReceipts: true,
+          ordinaryInput: true,
+        }),
+      ).toMatchObject({ result: { sessionVersion: 3 } });
+    const params = {
+      ...key,
+      projectId: fixture.projectA,
+      operationId: "change",
+      inputId: "change",
+      channel: "mobile",
+      input: { text: "go" },
+    };
+    for (let n = 0; n < 2; n++)
+      expect(await phone.command("submitInput", params)).toMatchObject({
+        result: { receipt: { status: "rejected", message: "会话设置已改变，请重新发送。" } },
+      });
+    expect(modes).toEqual(["bypassPermissions"]);
+    expect(sent).toBe(0);
+  },
+);
 
 test.each([false, true])(
   "one phone negotiates per socket and per authentication (relay=%s)",

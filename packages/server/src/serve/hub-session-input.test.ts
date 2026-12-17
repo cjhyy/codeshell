@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { answerHubBackground } from "./hub-run-settings.js";
 import { createHubSessionInput, isHubSessionMethod } from "./hub-session-input.js";
 
 const MiB = 1024 * 1024;
@@ -14,6 +15,7 @@ type Run = {
     sessionInputToken: string;
     workspaceContext: { projectId: string; sessionMainRootId: string };
   };
+  checkDispatch(): string | undefined;
   finish(rejection?: string): { receipt: { status: string; turnId?: string } };
 };
 
@@ -355,6 +357,35 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       model: "model-1",
       effort: "high",
     });
+    const wake = (permissionMode: string) => {
+      let result;
+      answerHubBackground(
+        {
+          async request(_method, params) {
+            result = JSON.parse((params as { decision: { answer: string } }).decision.answer);
+            return { status: "result", result: null };
+          },
+        },
+        { sessionId, requestId: "wake" },
+        { permissionMode },
+        h.handler.hostRun,
+      );
+      return result;
+    };
+    expect(wake("default")).toEqual({
+      ok: true,
+      permissionMode: "default",
+      model: "model-1",
+      effort: "high",
+    });
+    expect(wake("bypassPermissions")).toEqual({ ok: false });
+    const task = h.handler.hostRun(sessionId, "dontAsk");
+    expect(task.admission).toMatchObject({
+      permissionMode: "dontAsk",
+      model: "model-1",
+      effort: "high",
+    });
+    task.assertCurrent();
     const second = h.submit(sessionId, "b").run as Run;
     expect(second.params).toMatchObject({
       permissionMode: "acceptEdits",
@@ -362,6 +393,11 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       model: "model-1",
       effort: "high",
     });
+    expect(second.checkDispatch()).toBeUndefined();
+    settings.update("synthetic", op("change"), { permission: "default" });
+    settings.update("synthetic", op("restore"), { permission: "acceptEdits" });
+    expect(task.assertCurrent).toThrow();
+    expect(second.checkDispatch()).toBeString();
     second.finish("stopped by the test");
     // Changed in between, from any device: the following input runs with the new value.
     settings.update("synthetic", op("lower"), { permission: "plan", model: null });
@@ -374,6 +410,11 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
     settings.update("synthetic", op("clear"), { permission: null });
     const fourth = h.submit(sessionId, "d").run as Run;
     expect(fourth.params).not.toHaveProperty("permissionMode");
+    expect(fourth.checkDispatch()).toBeUndefined();
+    settings.updateMeta("synthetic", op("before-dispatch"), { archived: true });
+    expect(wake("default")).toEqual({ ok: false });
+    expect(fourth.checkDispatch()).toBeString();
+    settings.updateMeta("synthetic", op("restore-meta"), { archived: false });
     fourth.finish("stopped by the test");
 
     // An archived Session takes no input, and the refusal is the input's durable receipt.
@@ -435,5 +476,25 @@ test("a Hub input is refused while a default its Session follows cannot be read"
   } finally {
     handler.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a prepared Hub draft cannot run after a replacement or workspace revocation", () => {
+  const h = hub();
+  try {
+    const id = "first-input";
+    const first = h.submit(id, "a").run as Run;
+    expect(first.checkDispatch()).toBeUndefined();
+    h.sessions.create(h.workspace, "fixture", "openai", id);
+    expect(first.checkDispatch()).toBeString();
+    const other = h.submit("other-input", "b").run as Run;
+    renameSync(h.workspace, join(h.root, "old"));
+    mkdirSync(h.workspace);
+    const rejection = other.checkDispatch();
+    expect(rejection).toBeString();
+    expect(other.finish(rejection).receipt.status).toBe("rejected");
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
   }
 });

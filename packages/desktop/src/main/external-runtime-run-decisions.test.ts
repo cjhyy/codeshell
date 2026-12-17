@@ -154,6 +154,17 @@ describe("external start takes permission and model from the Host", () => {
     expect(run.checks()).toBe(1);
   });
 
+  test("a trusted creation carries exactly the admitted choices, including effort", async () => {
+    const initial = { permission: "default", model: "codex/gpt-6", effort: "medium" };
+    const run = await start(
+      { modelKey: initial.model, planMode: true, effort: "medium" },
+      admission({ creating: true, initial }),
+    );
+    await run.result;
+    expect(run.asked[0]).toMatchObject({ requested: { effort: "medium" } });
+    expect(run.ensured[0]?.creation).toEqual({ origin: "desktop", settings: initial });
+  });
+
   test("a plan or auto decision starts the runtime no wider than default", async () => {
     for (const permissionMode of ["plan", "auto"] as const) {
       const run = await start(
