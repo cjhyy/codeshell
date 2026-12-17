@@ -1,5 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import {
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, UsageLedger } from "@cjhyy/code-shell-core";
@@ -434,6 +444,190 @@ test("native event and drain agree on the nonce, root, time, and incarnation", a
   cpSync(join(f.root, "backup"), join(f.root, "work"), { recursive: true });
   expect(f.directory.commitCreation(receipt)).toBe("conflict");
   expect(f.record("work")).toBeNull();
+});
+
+function retryFixture() {
+  const f = fixture();
+  const sessionId = "deferred";
+  const event = f.native(sessionId);
+  const directory = join(f.home, "host-only");
+  const scope = {
+    sessionId,
+    projectId: event.projectId,
+    trusted: true,
+    registered: false,
+    async revalidate() {},
+  };
+  const context = {
+    directory,
+    hostId: async () => f.hostId,
+    authorize: async () => ({ mainRoot: f.cwd, rootId: event.rootId, assertCurrent() {} }),
+  };
+  const restart = () => f.creation.workbench(context).retry(scope, () => {});
+  const defer = async (committed = false) => {
+    const first = new SessionCreation(
+      async (input) => {
+        if (committed) f.directory.commitCreation(input);
+        throw Error(committed ? "lost reply" : "locked");
+      },
+      f.sessions,
+      () => f.project,
+    );
+    const registration = first.workbench(context);
+    await expect(
+      registration.register(event, {
+        ...event,
+        settings: committed ? { permission: "plan" } : undefined,
+      }),
+    ).rejects.toThrow(committed ? "lost reply" : "locked");
+  };
+  const files = () => readdirSync(directory).filter((name) => name !== "key");
+  return {
+    ...f,
+    sessionId,
+    event,
+    directoryPath: directory,
+    context,
+    scope,
+    restart,
+    defer,
+    files,
+  };
+}
+
+test("only the private Host admission can retry, never a matching Session alone", async () => {
+  const f = retryFixture();
+  // Even a valid Core proof without its independent Host receipt is insufficient.
+  expect(await f.restart()).toBe(false);
+  expect(
+    await f.creation.workbench(f.context).recover(f.scope, { ...f.event, proofId: "another-run" }),
+  ).toBe(false);
+  expect(await f.restart()).toBe(false);
+  await f.defer();
+  const file = join(f.directoryPath, f.files()[0]);
+  const data = readFileSync(file, "utf8");
+  rmSync(file);
+  expect(await f.restart()).toBe(false);
+  writeFileSync(
+    file,
+    data.replace('"source":', '"settings":{"permission":"bypassPermissions"},"source":'),
+    { mode: 0o600 },
+  );
+  expect(await f.restart()).toBe(false);
+  expect(f.files()).toEqual([]);
+  expect(f.writes).toEqual([]);
+  expect(f.record(f.sessionId)).toBeNull();
+});
+
+test("retry rechecks the grant after async admission and preserves omitted choices", async () => {
+  const f = retryFixture();
+  await f.defer();
+  f.scope.trusted = false;
+  await expect(f.restart()).rejects.toThrow("authority");
+  f.scope.trusted = true;
+  f.scope.projectId = "different";
+  await expect(f.restart()).rejects.toThrow("authority");
+  f.scope.projectId = f.event.projectId;
+  let current = true;
+  f.scope.revalidate = async () => {
+    current = false;
+  };
+  await expect(
+    f.creation.workbench(f.context).retry(f.scope, () => {
+      if (!current) throw Error("window revoked");
+    }),
+  ).rejects.toThrow("window revoked");
+  f.context.authorize = async () => ({
+    mainRoot: f.cwd,
+    rootId: f.event.rootId,
+    assertCurrent() {
+      if (!current) throw Error("trust revoked");
+    },
+  });
+  current = true;
+  await expect(f.restart()).rejects.toThrow("trust revoked");
+  expect(f.writes).toEqual([]);
+  current = true;
+  f.scope.revalidate = async () => {};
+  expect(await f.restart()).toBe(true);
+  expect(f.record(f.sessionId)?.settings).toEqual({});
+  expect(f.writes[0].settings).toBeUndefined();
+  expect(await f.restart()).toBe(false);
+  expect(f.writes).toHaveLength(1);
+  expect(f.files()).toEqual([]);
+});
+
+test("an unconfirmed reply cannot replay a registration over a later explicit write", async () => {
+  const f = retryFixture();
+  await f.defer(true);
+  expect(f.record(f.sessionId)?.settings.permission).toBe("plan");
+  f.directory.updateSettings(
+    { hostId: f.hostId, sessionId: f.sessionId, operationId: "later" },
+    { permission: "default", model: "selected" },
+    { principal: "window", rootIds: ["root"] },
+  );
+  const after = f.record(f.sessionId);
+  expect(after?.settings).toEqual({ permission: "default", model: "selected" });
+  f.scope.registered = true;
+  expect(await f.restart()).toBe(false);
+  expect(f.record(f.sessionId)).toEqual(after);
+  expect(f.writes).toEqual([]);
+  expect(f.files()).toEqual([]);
+});
+
+test("replacing the mount, root binding, Host or Session never replays the pending command", async () => {
+  for (const change of ["mount", "root", "host", "session"]) {
+    const f = retryFixture();
+    await f.defer();
+    if (change === "mount") {
+      renameSync(f.cwd, join(f.home, "parked"));
+      mkdirSync(f.cwd);
+    } else if (change === "root") {
+      f.context.authorize = async () => ({ mainRoot: f.cwd, rootId: "other", assertCurrent() {} });
+    } else if (change === "host") {
+      f.context.hostId = async () => "other";
+    } else {
+      const path = join(f.root, f.sessionId);
+      const old = join(f.root, "old");
+      renameSync(path, old);
+      cpSync(old, path, { recursive: true });
+    }
+    if (change === "mount" || change === "root")
+      await expect(f.restart()).rejects.toThrow("root changed");
+    else {
+      expect(await f.restart()).toBe(false);
+      expect(f.files()).toEqual([]);
+    }
+    expect(f.writes).toEqual([]);
+  }
+});
+
+test("a changed creation proof, clock, role or coverage cannot spend an authentic receipt", async () => {
+  for (const patch of [
+    { sessionV2Creation: null },
+    { sessionV2CreatedAt: 1 },
+    { startedAt: 1 },
+    { parentSessionId: "parent" },
+    { ephemeral: true },
+    { kind: "pet" },
+    { archivedAt: 1 },
+    { outputRecoveryIncomplete: true },
+    { proof: { id: "changed" } },
+    { proof: { coverage: "changed" } },
+    { proof: { origin: "automation" } },
+    { proof: { runtime: "codex" } },
+  ]) {
+    const f = retryFixture();
+    await f.defer();
+    const path = join(f.root, f.sessionId, "state.json");
+    const state = JSON.parse(readFileSync(path, "utf8"));
+    if (patch.proof) Object.assign(state.sessionV2Creation, patch.proof);
+    else Object.assign(state, patch);
+    writeFileSync(path, JSON.stringify(state));
+    expect(await f.restart()).toBe(false);
+    expect(f.writes).toEqual([]);
+    expect(f.record(f.sessionId)).toBeNull();
+  }
 });
 
 test("a confirmed provider switch preserves creation origin, choices and legacy visibility", async () => {

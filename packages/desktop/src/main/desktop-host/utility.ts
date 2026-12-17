@@ -924,9 +924,11 @@ parent.on("message", ({ data, ports }) => {
       output,
       sessionRegistration: {
         confirmRuntime,
-        register: (receipt, proof) => creation.native({ ...proof, createdAt: receipt.createdAt }),
-        recover: (_scope, proof) => creation.native(proof),
-        failed: creation.failed,
+        ...creation.workbench({
+          directory: join(historyDirectory, "native-creations"),
+          hostId: sessionReadHostId,
+          authorize: (scope) => captureSessionWorkspace(scope, true),
+        }),
       },
       ...approvals.workerObservers(decisionLog, (error) =>
         console.warn("[Desktop Host] Approval log", error),
