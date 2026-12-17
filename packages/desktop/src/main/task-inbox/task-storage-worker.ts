@@ -157,6 +157,19 @@ await serveSessionIndexWorker({
               : null;
           return sessionV2.rememberInput(key, token, turnId);
         }
+        // Storage for the settings and metadata writes. No connection dispatches these yet.
+        case "session-v2/sessionRecord":
+          return sessionV2.sessionRecord(
+            ...(payload as Parameters<SessionV2Directory["sessionRecord"]>),
+          );
+        case "session-v2/updateSettings":
+          return sessionV2.updateSettings(
+            ...(payload as Parameters<SessionV2Directory["updateSettings"]>),
+          );
+        case "session-v2/updateMeta":
+          return sessionV2.updateMeta(
+            ...(payload as Parameters<SessionV2Directory["updateMeta"]>),
+          );
         case "session-v2/list":
           return sessionV2.list(...payload as Parameters<SessionV2Directory["list"]>);
         case "session-v2/output":

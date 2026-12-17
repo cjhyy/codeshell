@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   negotiateSessionVersion,
   sessionMethodAvailable,
@@ -12,6 +13,7 @@ import {
 } from "./session-v2.js";
 import {
   sessionAttachmentParamsV3,
+  sessionPermissionModes,
   sessionSource,
   sessionV3Methods,
   sessionV3Notifications,
@@ -348,6 +350,23 @@ test("settings and metadata writes need an operation id and at least one change"
   expect(settings.safeParse({ ...address, operationId: "op-1", model: "m" }).success).toBe(true);
   expect(settings.safeParse({ ...address, operationId: "op-1" }).success).toBe(false);
   expect(settings.safeParse({ ...address, model: "m" }).success).toBe(false);
+  // A lone `null` clears one field; an omitted field is left alone.
+  for (const field of ["permission", "model", "effort"])
+    expect(settings.safeParse({ ...address, operationId: "op-1", [field]: null }).success).toBe(
+      true,
+    );
+  expect(
+    settings.safeParse({ ...address, operationId: "op-1", model: "m", effort: null }).success,
+  ).toBe(true);
+  expect(settings.safeParse({ ...address, operationId: "op-1", model: "" }).success).toBe(false);
+  expect(settings.safeParse({ ...address, operationId: "op-1", model: undefined }).success).toBe(
+    false,
+  );
+  // Results and directory rows never carry null: an absent field follows the defaults.
+  const written = sessionV3["session-v2/sessions/updateSettings"].result;
+  const choices = { settings: {}, effective: { model: "m" }, directoryVersion: 3 };
+  expect(written.safeParse(choices).success).toBe(true);
+  expect(written.safeParse({ ...choices, settings: { model: null } }).success).toBe(false);
   const meta = sessionV3["session-v2/sessions/updateMeta"].params;
   expect(meta.safeParse({ ...address, operationId: "op-1", customTitle: null }).success).toBe(true);
   expect(meta.safeParse({ ...address, operationId: "op-1", pinned: true }).success).toBe(true);
@@ -449,6 +468,50 @@ test("the published snapshot covers both protocol versions", () => {
   );
   expect("session-v2/sessions/open" in version2!.properties!).toBe(false);
   expect("session-v2/sessions/readOutput" in version3!.properties!).toBe(false);
+});
+
+test("an unprovable origin is stated as unknown and a source still names its runtime", () => {
+  const check = (value: unknown) => sessionSource.safeParse(value).success;
+  expect(check({ runtime: "native", origin: "unknown" })).toBe(true);
+  expect(check({ runtime: "other", runtimeName: "sample", origin: "unknown" })).toBe(true);
+  expect(check({ origin: "unknown" })).toBe(false);
+  expect(check({ runtime: "unknown", origin: "desktop" })).toBe(false);
+  expect(check({ runtime: "native", origin: "legacy" })).toBe(false);
+  expect(sessionPermissionModes).toEqual([
+    "default",
+    "acceptEdits",
+    "dontAsk",
+    "bypassPermissions",
+    "auto",
+    "plan",
+  ]);
+});
+
+// Version 2 stays as published until step 9 removes it. Its payloads and every
+// definition they reference must not move when version 3 changes.
+test("the version 2 payloads of the snapshot are frozen", () => {
+  type Node = Record<string, unknown>;
+  const document = sessionV2JsonSchema() as unknown as {
+    properties: { version2: Node };
+    $defs: Record<string, Node>;
+  };
+  const inline = (node: unknown, seen: readonly string[] = []): unknown => {
+    if (Array.isArray(node)) return node.map((entry) => inline(entry, seen));
+    if (!node || typeof node !== "object") return node;
+    const ref = (node as Node).$ref;
+    if (typeof ref === "string") {
+      const name = ref.slice(ref.lastIndexOf("/") + 1);
+      // Definition names are renumbered by unrelated additions; contents are compared.
+      return seen.includes(name) ? { cycle: true } : inline(document.$defs[name], [...seen, name]);
+    }
+    return Object.fromEntries(
+      Object.entries(node).map(([key, value]) => [key, inline(value, seen)]),
+    );
+  };
+  const digest = createHash("sha256")
+    .update(JSON.stringify(inline(document.properties.version2)))
+    .digest("hex");
+  expect(digest).toBe("874bee6dc45c1d63bf0e51829c86be12becb3101f6c01bd6b5c6412321b577e5");
 });
 
 test("other runtimes carry their actual name", () => {

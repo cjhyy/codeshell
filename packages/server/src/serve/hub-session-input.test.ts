@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -138,6 +138,97 @@ test("a registered Hub Session over 16 MiB confirms its durable input and dedupe
     const again = h.submit(sessionId, "b");
     expect(again.run).toBeUndefined();
     expect(again.result.receipt).toMatchObject({ status: "accepted", turnId: "turn-b" });
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("Hub settings storage follows the workspace authority and is not reachable from a socket", () => {
+  const h = hub();
+  try {
+    const sessionId = "hub-settings-chat";
+    const { settings } = h.handler;
+    const op = (operationId: string) => ({ sessionId, operationId });
+    // A draft is not a registered Session yet.
+    const first = h.submit(sessionId, "a").run as Run;
+    expect(settings.update("synthetic", op("early"), { model: "m" })).toBeNull();
+    const { workspaceContext, sessionInputToken } = first.workerParams;
+    const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
+    h.sessions.saveStateOrUpdateFields(chat.state, {
+      project: {
+        projectId: workspaceContext.projectId,
+        mainRootId: workspaceContext.sessionMainRootId,
+      },
+      sessionV2CreatedAt: chat.state.startedAt,
+    });
+    appendFileSync(
+      join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl"),
+      userRow("a", sessionInputToken),
+    );
+    expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted" });
+    // The draft's creator was never recorded, so its origin is not claimed to be the Hub.
+    expect(settings.record(sessionId)).toMatchObject({
+      projectId: "hub-project",
+      directoryVersion: 1,
+      settings: {},
+      meta: {},
+      source: { origin: "unknown" },
+    });
+
+    const patch = { permission: "acceptEdits", model: "model-1" };
+    expect(settings.update("synthetic", op("op"), patch)).toEqual({
+      kind: "committed",
+      changed: true,
+      replayed: false,
+      directoryVersion: 2,
+      value: patch,
+    });
+    expect(settings.update("synthetic", op("op"), patch)).toMatchObject({
+      changed: false,
+      replayed: true,
+      directoryVersion: 2,
+    });
+    expect(settings.update("synthetic", op("op"), { model: "model-2" })).toEqual({
+      kind: "conflict",
+    });
+    // Another Hub user is another principal: the same id is a new operation.
+    expect(settings.update("someone-else", op("op"), { effort: "high" })).toMatchObject({
+      changed: true,
+      replayed: false,
+      directoryVersion: 3,
+    });
+    expect(settings.updateMeta("synthetic", op("op"), { pinned: true })).toMatchObject({
+      changed: true,
+      directoryVersion: 4,
+    });
+    expect(settings.record(sessionId)).toMatchObject({
+      directoryVersion: 4,
+      settings: { ...patch, effort: "high" },
+      meta: { pinnedAt: expect.any(Number) },
+    });
+    expect(settings.update("synthetic", op("x"), { model: "m" })).toMatchObject({ changed: true });
+    expect(
+      settings.update("synthetic", { sessionId: "missing", operationId: "x" }, { model: "m" }),
+    ).toBeNull();
+
+    // No connection dispatches the write methods in this step.
+    const call = (method: string, params: unknown) =>
+      h.handler.handle(method, params, "synthetic") as any;
+    const hostId: string = call("initialize", { sessionVersions: [2] }).result.hostId;
+    for (const method of ["session-v2/sessions/updateSettings", "session-v2/sessions/updateMeta"])
+      expect(
+        call(method, { hostId, sessionId, operationId: "socket", model: "m" }).error.code,
+      ).toBe(-32601);
+    expect(settings.record(sessionId)?.directoryVersion).toBe(5);
+
+    // Once the workspace is replaced, the storage refuses reads, writes and replays alike.
+    // The original directory stays on disk, so the new one cannot reuse its identity.
+    renameSync(h.workspace, `${h.workspace}-replaced`);
+    mkdirSync(h.workspace);
+    expect(settings.record(sessionId)).toBeNull();
+    expect(settings.update("synthetic", op("op"), patch)).toBeNull();
+    expect(settings.updateMeta("synthetic", op("late"), { archived: true })).toBeNull();
   } finally {
     h.handler.close();
     rmSync(h.root, { recursive: true, force: true });

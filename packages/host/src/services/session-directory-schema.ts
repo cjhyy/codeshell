@@ -1,0 +1,89 @@
+import { randomUUID } from "node:crypto";
+import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+
+/**
+ * Every table of `directory.sqlite`. The first six predate the settings
+ * tables and keep their columns: older releases insert into them by position,
+ * and they hold the hostId, drafts, input receipts and offsets an upgrade must
+ * keep. New facts only ever arrive as new tables, never as new columns, and
+ * nothing here reads or converts data written before a table existed.
+ */
+const TABLES = `
+  CREATE TABLE IF NOT EXISTS directory_meta (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    hostId TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS project_versions (
+    projectId TEXT PRIMARY KEY, version INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS registered_sessions (
+    sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL,
+    createdAt INTEGER NOT NULL, incarnation TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS mobile_session_drafts (
+    sessionId TEXT PRIMARY KEY, projectId TEXT NOT NULL, principal TEXT NOT NULL,
+    rootId TEXT NOT NULL, identity TEXT NOT NULL, incarnation TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_inputs (
+    sessionId TEXT NOT NULL, operationId TEXT NOT NULL, inputId TEXT NOT NULL,
+    principal TEXT NOT NULL, digest TEXT NOT NULL, token TEXT NOT NULL,
+    incarnation TEXT NOT NULL, turnId TEXT, rejection TEXT,
+    PRIMARY KEY (sessionId, operationId),
+    UNIQUE (sessionId, inputId)
+  );
+  -- Separate table: older releases keep writing session_inputs unchanged.
+  CREATE TABLE IF NOT EXISTS session_input_offsets (
+    token TEXT PRIMARY KEY, transcriptOffset INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS registered_project
+    ON registered_sessions (projectId, sessionId);
+
+  -- The Session's own choices. NULL follows the defaults; a value equal to
+  -- the current default is still an explicit choice.
+  CREATE TABLE IF NOT EXISTS session_settings (
+    sessionId TEXT PRIMARY KEY, permission TEXT, model TEXT, effort TEXT,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS session_meta (
+    sessionId TEXT PRIMARY KEY, customTitle TEXT, pinnedAt INTEGER, archivedAt INTEGER,
+    updatedAt INTEGER NOT NULL
+  );
+  -- Written with the registration by a trusted creation event, and only then.
+  -- A registered Session without a row has an origin that cannot be proven.
+  CREATE TABLE IF NOT EXISTS session_sources (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL,
+    origin TEXT NOT NULL, runtime TEXT NOT NULL, runtimeName TEXT
+  );
+  -- Replay receipts of settings and metadata writes. Input receipts stay in
+  -- session_inputs; the two never share rows.
+  CREATE TABLE IF NOT EXISTS directory_writes (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, principal TEXT NOT NULL,
+    method TEXT NOT NULL, operationId TEXT NOT NULL,
+    digest TEXT NOT NULL, result TEXT NOT NULL, createdAt INTEGER NOT NULL,
+    PRIMARY KEY (sessionId, incarnation, principal, method, operationId)
+  );
+`;
+
+/** Create what is missing and return the Host's stable id. Run inside one transaction. */
+export function prepareDirectorySchema(db: StorageDatabase): string {
+  db.exec(TABLES);
+  db.run("INSERT OR IGNORE INTO directory_meta VALUES (1, ?)", [randomUUID()]);
+  return db.get<{ hostId: string }>("SELECT hostId FROM directory_meta")!.hostId;
+}
+
+export function projectVersion(db: StorageDatabase, projectId: string): number {
+  return (
+    db.get<{ version: number }>("SELECT version FROM project_versions WHERE projectId = ?", [
+      projectId,
+    ])?.version ?? 0
+  );
+}
+
+/** One logical directory change moves its project's version exactly once. */
+export function advanceProjectVersion(db: StorageDatabase, projectId: string): number {
+  db.run(
+    "INSERT INTO project_versions VALUES (?, 1) ON CONFLICT(projectId) DO UPDATE SET version = version + 1",
+    [projectId],
+  );
+  return projectVersion(db, projectId);
+}

@@ -306,11 +306,11 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | CLI 房间 | 独立的 `messages.jsonl` 和 `room.*` 接口 | 房间现有的驱动（已经和外部运行时共用 app-server 连接）保留；在它把流事件降成房间事件**之前**，把流事件写进会话日志，走同一套投影和读口（§13.6）。`room.history`、`room.itemDetail` 删除 |
 | Mimi 会话 | 不登记 | 本期不动 |
 
-`source` 从固定的 `"native"` 扩成 `{ runtime: native | codex | claude-code, origin: desktop | mobile | hub | automation | cli-room }`。
+`source` 从固定的 `"native"` 扩成 `{ runtime: native | codex | claude-code, origin: desktop | mobile | hub | automation | cli-room | unknown }`。`unknown` 只表示这条已登记会话的创建来源无法证明（登记时没有留下来源记录），不是默认值，不按会话 id 猜，也不在读取时补写。
 
 目录里新增两张表（都在 `directory.sqlite`）：
 
-- `session_settings(sessionId, permission, model, updatedAt)`：照搬 12-15 方案 §3.1。
+- `session_settings(sessionId, permission, model, effort, updatedAt)`：照搬 12-15 方案 §3.1，另加 `effort`。三个值为 NULL 表示跟随默认。
 - `session_meta(sessionId, customTitle, pinnedAt, archivedAt, updatedAt)`：取代桌面的 `desktop/session-catalog.json` 和渲染层 localStorage 里的会话索引。「侧栏归档」和「磁盘归档」两个标志合成这一个。
 
 **标题**：外部运行时第一轮结束后也用辅助模型生成一次，写 `state.title`。列表取值顺序是「自定义标题 → 生成的标题 → 第一条用户消息 → 会话 ID」。手机显示 `mobile-xxx` 的问题在这里解决。
@@ -869,3 +869,15 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.2、§13.1 用 23 轮合成日志复验 `open`。同样请求 20 轮摘要，普通正文的响应为 79,998 字节，密集换行时为 109,918 字节，控制字符时为 386,398 字节。仅有标题或仅有空轮时，合法的 `pending` 也可能让结果超过 1 MiB。首屏按请求的视图选预算，先计入固定开销，再决定可以返回几轮。
 
 §4.1、§5.2 核对 `items/read` 的参数和结果。协议允许重复请求，缺项数组与字段状态分开。把合成库第二轮条目的 JSON 放进第一轮对应行时，原分页查询返回了第二轮的正文，结果仍通过 v3 校验。索引读回条目时要先核对正文的 `turnId` 和 `itemId` 与该行主键一致，错配按索引损坏处理。
+
+**12-17 第 3 步子 PR A（目录事务、设置解析与 schema）采纳的取舍。** 对应实施报告第四节第 1、2、7、9 条，本 PR 只落存储、解析和 schema，不对外开放新方法。
+
+§13.1 清除设置与 `effort`。`updateSettings` 的三个字段可单独传 `null` 表示清除，省略表示不变，按键是否存在校验，响应和目录行不带 `null`。`session_settings` 增加 `effort` 列，换模型且未同时给新 `effort` 时清掉旧值。两种写按 `operationId` 重放，同意图返回首次提交的结果且不加版本，不同意图报 `-32022`。
+
+§6 来源存储。登记来源放在同库同事务的独立表 `session_sources`，`registered_sessions` 的四列和原有 INSERT、输入回执都不变。创建 `origin` 固定，只由可信创建事件随登记写入，不在读取时补写。重放凭据另放 `directory_writes`，不与 `session_inputs` 混写。
+
+§6、§13.1 来源不可证明的已登记行。协议的 `source.origin` 增加 `unknown`，只表述不可证明，不默认 `desktop`、不按会话 id 猜、不做在线迁移。`unknown` 不能写入来源表，运行时未知仍用 `other` 加名字，不拿它充当来源。
+
+§5.3、§13.7 活动、分页和订阅版本。项目订阅和 `sessions/list` 继续用 `project_versions`，一次逻辑变更只加一次，无变化不加。跨项目订阅另用全局单调序号，不取各项目版本的最大值，也不比较不同域的版本。订阅采用「先订阅并确认，再读列表对齐」。本 PR 只保证版本按提交递增，序号和订阅在子 PR D 实现。
+
+§6、§13.7 默认值根与房间标题时机。项目默认值只从会话实际获得授权的主根读取，不读未授权的项目主目录，无项目会话只用用户默认。某一层读取失败时相应字段不给出生效值，不回落到下一层。受控房间的标题在第 3 步生成，纯观察房间等第 8 步。房间权限更新仍归 `room.*`。本 PR 只实现默认值解析，标题在子 PR B。

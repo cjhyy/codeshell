@@ -20,6 +20,8 @@ import {
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
+  type SessionMetaPatch,
+  type SessionSettingsPatch,
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
@@ -153,6 +155,9 @@ export function createHubSessionInput(
     return turnId ? { ...key, status: "accepted", turnId } : unknown(key);
   };
 
+  const writer = (username: string) => ({
+    principal: `hub:${username}`, rootIds, cwd: workspaceCwd,
+  });
   const recover = (sessionId: string, principal?: string) =>
     directory.recoverHubInput({ projectId, sessionId }, workspace, principal);
   return {
@@ -163,6 +168,26 @@ export function createHubSessionInput(
       if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
     },
     close: () => directory.close(),
+    /** Settings and metadata storage under this Hub's workspace authority, the
+     * same implementation Desktop's storage worker runs. No socket dispatches it yet. */
+    settings: {
+      record: (sessionId: string) =>
+        current() ? directory.sessionRecord({ hostId, sessionId }, rootIds, workspaceCwd) : null,
+      update: (
+        username: string,
+        key: { sessionId: string; operationId: string },
+        patch: SessionSettingsPatch,
+      ) =>
+        current()
+          ? directory.updateSettings({ hostId, ...key }, patch, writer(username))
+          : null,
+      updateMeta: (
+        username: string,
+        key: { sessionId: string; operationId: string },
+        patch: SessionMetaPatch,
+      ) =>
+        current() ? directory.updateMeta({ hostId, ...key }, patch, writer(username)) : null,
+    },
     handle(
       method: string | undefined,
       params: unknown,

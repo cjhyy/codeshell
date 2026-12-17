@@ -6,6 +6,7 @@
  * and owns version selection. Nothing here is reachable under version 2.
  */
 import { z } from "zod";
+import { permissionModes } from "../permission-mode.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
 import { sessionItemLimits as limits } from "../session/item-fold/limits.js";
 import {
@@ -32,7 +33,17 @@ const operationId = z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/);
 export const v3Cursor = z.string().min(1).max(1024);
 const address = { hostId, sessionId };
 
-const origin = z.enum(["desktop", "mobile", "hub", "automation", "cli-room", "drive-agent"]);
+/** `unknown` only states that the creating surface of a registered Session
+ * cannot be proven. It is never a default and never inferred from an id. */
+const origin = z.enum([
+  "desktop",
+  "mobile",
+  "hub",
+  "automation",
+  "cli-room",
+  "drive-agent",
+  "unknown",
+]);
 const runtimeName = z.string().min(1).max(128);
 export const sessionSource = z.discriminatedUnion("runtime", [
   z.strictObject({
@@ -42,12 +53,35 @@ export const sessionSource = z.discriminatedUnion("runtime", [
   }),
   z.strictObject({ runtime: z.literal("other"), runtimeName, origin }),
 ]);
+export type SessionSource = z.infer<typeof sessionSource>;
 
 const sessionSettings = z.strictObject({
   permission: z.string().min(1).max(128).optional(),
   model: z.string().min(1).max(512).optional(),
   effort: z.string().min(1).max(64).optional(),
 });
+/** The permission values a Session can store. The Host rejects any other spelling. */
+export const sessionPermissionModes = permissionModes;
+/** The Session's own choices, or the values in effect. An absent field follows the defaults. */
+export type SessionSettingChoices = z.infer<typeof sessionSettings>;
+const settingsPatch = {
+  permission: sessionSettings.shape.permission.unwrap().nullable().optional(),
+  model: sessionSettings.shape.model.unwrap().nullable().optional(),
+  effort: sessionSettings.shape.effort.unwrap().nullable().optional(),
+};
+const metaPatch = {
+  /** `null` clears a custom title and falls back to the generated one. */
+  customTitle: z.string().min(1).max(512).nullable().optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
+};
+/** An omitted field is left alone. `null` clears it back to the defaults. */
+export type SessionSettingsPatch = { [K in keyof SessionSettingChoices]?: string | null };
+export type SessionMetaPatch = {
+  customTitle?: string | null;
+  pinned?: boolean;
+  archived?: boolean;
+};
 
 /** A request that still has a live waiter on the Host, so it can be acted on now. */
 const pendingRequest = z.strictObject({ requestId: v3Id, turnId: v3Id, itemId: v3Id });
@@ -225,16 +259,23 @@ export const sessionV3Methods = {
       z.strictObject({ reset: z.literal(true), watermark: v3Ordinal }),
     ]),
   },
+  /**
+   * Both writes replay by `operationId`: the same intent returns the result it
+   * first committed, without overriding later changes; another intent under
+   * the same id fails with -32022.
+   */
   "session-v2/sessions/updateSettings": {
     params: z
       .strictObject({
         ...address,
         operationId,
-        permission: sessionSettings.shape.permission,
-        model: sessionSettings.shape.model,
-        effort: sessionSettings.shape.effort,
+        ...settingsPatch,
       })
-      .refine((value) => value.permission ?? value.model ?? value.effort),
+      // Presence, not truthiness: a lone `null` is a change.
+      .refine(
+        (value) =>
+          value.permission !== undefined || value.model !== undefined || value.effort !== undefined,
+      ),
     result: z.strictObject({
       settings: sessionSettings,
       effective: sessionSettings,
@@ -246,10 +287,7 @@ export const sessionV3Methods = {
       .strictObject({
         ...address,
         operationId,
-        /** `null` clears a custom title and falls back to the generated one. */
-        customTitle: z.string().min(1).max(512).nullable().optional(),
-        pinned: z.boolean().optional(),
-        archived: z.boolean().optional(),
+        ...metaPatch,
       })
       .refine(
         (value) =>
