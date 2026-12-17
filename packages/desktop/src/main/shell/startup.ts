@@ -13,6 +13,7 @@ import { installThemeAssetProtocol } from "../theme-asset-protocol.js";
 import { MEDIA_PREVIEW_SCHEME } from "../../shared/media-preview.js";
 import { removeOrphanedExternalRuntimePartitions } from "../orphaned-browser-partitions.js";
 import { runOwnedQuickChatStartupCleanup } from "../quick-chat-startup-cleanup.js";
+import { cleanupOrphanedWindowWrites } from "../window-state-store.js";
 import { initUpdater } from "../updater.js";
 import { applyGitPathFromSettings } from "../git-path-settings.js";
 import { installWorkbenchTray } from "../workbench-tray.js";
@@ -71,6 +72,7 @@ export function registerNativeStartup(options: NativeStartup) {
     );
     installHtmlPreviewProtocol(session);
 
+    await cleanupOrphanedWindowWrites();
     if (stopping) return;
     await options.startMimi();
     if (stopping) return;
