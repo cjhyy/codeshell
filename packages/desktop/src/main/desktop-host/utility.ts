@@ -1028,7 +1028,13 @@ parent.on("message", ({ data, ports }) => {
               if (runtimeControl !== connection) throw Error("External runtime connection changed");
               fence();
             };
-            return connection.renderer(method, params, ctx.identity.webContentsId, check);
+            return connection.renderer(
+              method,
+              params,
+              ctx.identity.webContentsId,
+              check,
+              ctx.sessionProtocol,
+            );
           },
         ),
         businessRead("external/available", noBusinessArguments, () =>

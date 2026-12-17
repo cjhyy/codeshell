@@ -188,12 +188,21 @@ export async function runTurnExclusive({
   // An idle executor may still have the previous window's permissions. Host
   // submissions without a window own a separate per-task mode and beforeInput check.
   const mode = config.permissionMode ?? "default";
+  // A foreground send rechecks the actual executor as this turn's choice.
+  // Workbench hooks carry the negotiated version. Main IPC is always v2.
+  const version =
+    !initialBackground && callerWebContentsId !== undefined && hooks
+      ? (hooks.sessionProtocol ?? 2)
+      : 3;
   const settings =
     initialBackground || callerWebContentsId !== undefined
       ? await deps.admitRun?.({
           sessionId,
-          version: 3,
-          requested: { planMode: config.planMode },
+          version,
+          requested: {
+            planMode: config.planMode,
+            ...(version === 2 && { model: entry.modelKey, permission: mode }),
+          },
           ...(initialBackground ? { hostMode: mode } : { identityOnly: true }),
         })
       : undefined;
@@ -201,7 +210,7 @@ export async function runTurnExclusive({
     const { model, modelExplicit, storedPermission } = settings.admission;
     const expected = storedPermission === "auto" ? "default" : storedPermission;
     if (
-      (modelExplicit && model !== entry.modelKey) ||
+      ((modelExplicit || settings.admission.modelCleared) && model !== entry.modelKey) ||
       (expected === "plan"
         ? !config.planMode
         : expected && mode !== expected && !config.planMode && mode !== "dontAsk") ||

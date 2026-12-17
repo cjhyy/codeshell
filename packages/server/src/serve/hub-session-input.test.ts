@@ -352,6 +352,11 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
 
     // The Session's own choice is put on the next turn, for a v2 and a v3 socket alike.
     const op = (operationId: string) => ({ sessionId, operationId });
+    // Even clearing a field already following the defaults transfers its authority.
+    const pending = h.handler.hostRun(sessionId, "default");
+    pending.assertCurrent();
+    settings.update("synthetic", op("clear-empty"), { model: null });
+    expect(pending.assertCurrent).toThrow();
     settings.update("synthetic", op("set"), {
       permission: "acceptEdits",
       model: "model-1",

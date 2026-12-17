@@ -26,7 +26,13 @@ export type RunSettingsRequest = {
 export type RunSettingsSession =
   | { state: "created" }
   | { state: "unregistered" }
-  | { state: "registered"; settings: SessionSettingChoices; directoryVersion: number };
+  | {
+      state: "registered";
+      settings: SessionSettingChoices;
+      /** Fields explicitly submitted to updateSettings, including clears. */
+      writtenSettings?: readonly (keyof SessionSettingChoices)[];
+      directoryVersion: number;
+    };
 
 /** The settings one turn runs with, decided by the Host before dispatch. */
 export type RunAdmission = {
@@ -36,6 +42,8 @@ export type RunAdmission = {
   /** False when `model` is only a default: the executor the sender addressed
    * keeps its own default then, and no stored or requested choice is lost. */
   modelExplicit: boolean;
+  /** A Host clear must not let an executor fall back to a stale client choice. */
+  modelCleared?: true;
   effort?: string;
   /** Choices a creating request made, for the directory row of the new Session. */
   initial?: SessionSettingChoices;
@@ -82,6 +90,15 @@ function requestedChoices(
   return choices;
 }
 
+/** A v2 snapshot can restrict the stored mode, never promote it. */
+function restrictPermission(mode: RunPermissionMode, request?: string): RunPermissionMode {
+  const wanted = sessionPermissionModes.find((value) => value === request);
+  if (!wanted || mode === "plan") return mode;
+  if (mode === "bypassPermissions" || wanted === "plan") return wanted;
+  if (wanted === "default" && (mode === "acceptEdits" || mode === "auto")) return wanted;
+  return mode;
+}
+
 /**
  * Decide the permission and model of one turn.
  *
@@ -89,8 +106,8 @@ function requestedChoices(
  * - A registered Session runs with its directory row. A v3 request cannot
  *   change that: its permission, model and effort fields are ignored.
  * - A v2 request on a registered Session is still a per-call choice, as those
- *   clients keep their own selection until they move to v3. It never
- *   overrides a choice the directory holds, and it is never written back.
+ *   clients keep their own selection until they move to v3. It may replace a
+ *   creation model, never a later Host write, and is never written back.
  * - An unregistered existing Session has no row, so the request is the only
  *   choice there is, for either version.
  *
@@ -109,24 +126,30 @@ export function admitRunSettings(input: {
 }): RunAdmissionResult {
   const { session, version, defaults, hostMode } = input;
   const stored = session.state === "registered" ? session.settings : {};
+  const written = session.state === "registered" ? session.writtenSettings : undefined;
+  const committed = (field: keyof SessionSettingChoices) =>
+    written?.includes(field) ?? stored[field] !== undefined;
+  let requestedPermission: string | undefined;
   let choices: SessionSettingChoices = stored;
   let initial: SessionSettingChoices | undefined;
   if (session.state !== "registered" || version === 2) {
     const requested = requestedChoices(input.requested);
     if ("invalid" in requested) return { kind: "invalid", field: requested.invalid };
-    // Effort belongs to its model: a stored effort is kept only with the stored model.
-    const model = stored.model ?? requested.model;
-    const effort =
-      stored.model !== undefined || requested.model === undefined
-        ? (stored.effort ?? requested.effort)
-        : requested.effort;
-    choices = {
-      ...((stored.permission ?? requested.permission) !== undefined && {
-        permission: stored.permission ?? requested.permission,
-      }),
-      ...(model !== undefined && { model }),
-      ...(effort !== undefined && { effort }),
-    };
+    requestedPermission = requested.permission;
+    choices = { ...stored };
+    if (stored.permission === undefined && !committed("permission") && requested.permission)
+      choices.permission = requested.permission;
+    if (!committed("model") && requested.model !== undefined && requested.model !== stored.model) {
+      choices.model = requested.model;
+      delete choices.effort;
+    }
+    // Never attach the effort of a rejected model to the admitted one.
+    if (
+      requested.effort &&
+      !committed("effort") &&
+      (requested.model === undefined || requested.model === choices.model)
+    )
+      choices.effort = requested.effort;
     if (session.state === "created" && Object.keys(requested).length) initial = requested;
   }
   const resolved = resolveSessionSettings(choices, defaults);
@@ -135,8 +158,10 @@ export function admitRunSettings(input: {
   if (blocking.length) return { kind: "unresolved", fields: blocking };
   const permission =
     hostMode ??
-    sessionPermissionModes.find((mode) => mode === resolved.effective.permission) ??
-    "default";
+    restrictPermission(
+      sessionPermissionModes.find((mode) => mode === resolved.effective.permission) ?? "default",
+      requestedPermission,
+    );
   const { model, effort } = resolved.effective;
   return {
     kind: "admitted",
@@ -145,6 +170,7 @@ export function admitRunSettings(input: {
       planMode: input.requested.planMode === true || permission === "plan",
       ...(model !== undefined && { model }),
       modelExplicit: choices.model !== undefined,
+      ...(committed("model") && !stored.model && { modelCleared: true as const }),
       ...(effort !== undefined && { effort }),
       ...(initial && { initial }),
       ...(session.state === "created" && { creating: true as const }),
@@ -154,6 +180,7 @@ export function admitRunSettings(input: {
         choices.model ?? null,
         choices.effort ?? null,
         hostMode ?? null,
+        written ?? [],
       ]),
     },
   };

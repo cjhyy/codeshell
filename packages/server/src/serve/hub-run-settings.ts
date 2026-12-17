@@ -54,7 +54,12 @@ export function hubRunSettings(
     if (row?.meta.archivedAt !== undefined) return { rejection: "会话已归档，请恢复后再发送。" };
     const result = admitRunSettings({
       session: row
-        ? { state: "registered", settings: row.settings, directoryVersion: row.directoryVersion }
+        ? {
+            state: "registered",
+            settings: row.settings,
+            writtenSettings: row.writtenSettings,
+            directoryVersion: row.directoryVersion,
+          }
         : { state: fresh(sessionId) ? "created" : "unregistered" },
       version,
       hostMode,

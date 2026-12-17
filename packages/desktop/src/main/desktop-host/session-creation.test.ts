@@ -7,6 +7,7 @@ import { readPublishedOutputStream } from "@cjhyy/code-shell-core/internal";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
+import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { sessionRoomOutput } from "../../host/rooms/session-room-shared.js";
 import { SessionCreation, type Creation } from "./session-creation.js";
 import { backgroundHostAction } from "../run-admission-client.js";
@@ -15,7 +16,8 @@ import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
 import { startExternalRendererSession } from "../external-runtime-renderer-start.js";
 import type { ExternalRuntimeControl } from "../external-runtime-control.js";
 import type { AdmitRun } from "../run-admission-client.js";
-import { sessionRunAdmissions } from "./session-run-admission.js";
+import { applyNativeRunAdmission, type PreparedAgentRunMetadata } from "../agent-run-metadata.js";
+import { admitWorkbenchRun, sessionRunAdmissions } from "./session-run-admission.js";
 import { SessionTitles } from "./session-title.js";
 
 const cleanups: (() => void)[] = [];
@@ -94,10 +96,8 @@ function fixture() {
   };
 }
 
-test("registration, a second window, task resume and Mimi share the same live directory", async () => {
-  const f = fixture();
-  const sessionId = "shared-work";
-  const service = sessionRunAdmissions({
+function admissions(f: ReturnType<typeof fixture>) {
+  return sessionRunAdmissions({
     hostId: async () => f.hostId,
     registeredProject: async (id) => f.directory.registeredProject(id) ?? null,
     record: async (...args) => f.directory.sessionRecord(...args),
@@ -112,6 +112,176 @@ test("registration, a second window, task resume and Mimi share the same live di
     noRepo: () => false,
     userHome: () => f.home,
   });
+}
+
+function workbench(f: ReturnType<typeof fixture>) {
+  const service = admissions(f);
+  const sessionId = "shared-work";
+  const prepare = async (params: Record<string, unknown>, version: 2 | 3 = 2) => {
+    const parsed = { jsonrpc: "2.0", id: 1, method: "agent/run", params: { sessionId, ...params } };
+    const frame: PreparedAgentRunMetadata = {
+      sessionId,
+      parsed,
+      outLine: JSON.stringify(parsed),
+      meta: { origin: "renderer", producer: "agent:msg" },
+      ...(!f.sessions.exists(sessionId) && { tentative: { cwd: f.cwd } }),
+    };
+    const admitted = (await admitWorkbenchRun(service, frame, version))!;
+    const line = applyNativeRunAdmission(frame, admitted.admission);
+    return { ...admitted, params: JSON.parse(line.outLine).params };
+  };
+  const create = async (initial: Record<string, unknown>) => {
+    const first = await prepare(initial);
+    await first.assertCurrent();
+    expect(
+      await f.creation.native({ ...f.native(sessionId), settings: first.admission.initial }),
+    ).toBe(true);
+    await first.assertCurrent();
+    return first;
+  };
+  const update = (
+    operationId: string,
+    patch: Parameters<SessionV2Directory["updateSettings"]>[1],
+  ) =>
+    f.directory.updateSettings({ hostId: f.hostId, sessionId, operationId }, patch, {
+      principal: "second-window",
+      rootIds: ["root"],
+    });
+  return { sessionId, service, create, prepare, update };
+}
+
+test("the same registered workbench Session can change the worker model for one v2 turn", async () => {
+  const f = fixture();
+  const { sessionId, create, prepare } = workbench(f);
+  const initial = { model: "mock-plain-text", effort: "high", permissionMode: "default" };
+  const first = await create(initial);
+  expect(first.params).toMatchObject(initial);
+  const stored = f.record(sessionId);
+  expect(stored?.settings).toEqual({ permission: "default", model: initial.model, effort: "high" });
+  const tool = await prepare({ model: "mock-tool-call", permissionMode: "bypassPermissions" });
+  await tool.assertCurrent();
+  expect(tool.params.model).toBe("mock-tool-call");
+  expect(tool.params.effort).toBeUndefined();
+  expect(tool.params.permissionMode).toBe("default");
+  expect((await prepare({})).params).toMatchObject(initial);
+  expect(
+    (await prepare({ model: "mock-tool-call", sessionVersion: 2, version: 2 }, 3)).params,
+  ).toMatchObject(initial);
+  expect(f.record(sessionId)).toEqual(stored);
+});
+
+test("a same-value Host choice invalidates a queued v2 override even when the visible version stays put", async () => {
+  const f = fixture();
+  const { create, prepare, update } = workbench(f);
+  await create({ model: "first", permissionMode: "bypassPermissions", effort: "high" });
+  const queued = await prepare({ model: "first", permissionMode: "default" });
+  expect(queued.params.permissionMode).toBe("default");
+  expect(update("pin", { model: "first" })).toMatchObject({ kind: "committed", changed: false });
+  await expect(queued.assertCurrent()).rejects.toThrow("会话设置已改变");
+  expect((await prepare({ model: "next", effort: "low" })).params).toMatchObject({
+    model: "first",
+    effort: "high",
+  });
+  expect(update("clear", { model: null, permission: null })).toMatchObject({ kind: "committed" });
+  const stale = await prepare({
+    model: "first",
+    effort: "high",
+    permissionMode: "bypassPermissions",
+  });
+  expect(stale.params.model).toBeUndefined();
+  expect(stale.params.effort).toBeUndefined();
+  expect(stale.params.permissionMode).toBe("default");
+  // Reserved Host and mobile selectors cannot reinstate the old model on agent/run.
+  for (const field of ["configuredModel", "turnModel"]) {
+    const next = await prepare({ [field]: { id: "first", expectedFingerprint: "stale" } }, 3);
+    expect(next.params).not.toHaveProperty(field);
+  }
+});
+
+test("a v2 model change can cross executors, but each executor must match the admitted target", async () => {
+  const f = fixture();
+  const { sessionId, service, create, prepare, update } = workbench(f);
+  await create({ model: "native", effort: "high", permissionMode: "default" });
+  const request = {
+    sessionId,
+    version: 2 as const,
+    requested: { model: "codex/new", permission: "bypass" },
+  };
+  const { admission } = await service.admit(request);
+  expect(admission.model).toBe("codex/new");
+  expect(admission.effort).toBeUndefined();
+  expect(admission.permissionMode).toBe("default");
+  await expect(prepare({ model: "codex/new" })).rejects.toThrow("外部运行时模型");
+  update("protect", { permission: "plan" });
+  await expect(service.assertCurrent(request, admission)).rejects.toThrow("会话设置已改变");
+  expect((await service.admit(request)).admission).toMatchObject({
+    model: "codex/new",
+    permissionMode: "plan",
+  });
+  update("choose", { model: "claude-code/other" });
+  await expect(prepare({ model: "native" })).rejects.toThrow("外部运行时模型");
+});
+
+test("the external start takes its protocol from the port, including on a switch back to native", async () => {
+  const f = fixture();
+  const { sessionId, service, create, prepare, update } = workbench(f);
+  await create({ model: "native", effort: "high", permissionMode: "bypassPermissions" });
+  const started: string[] = [];
+  const methods = externalRuntimeWorkbench(
+    (request, current) =>
+      startExternalRendererSession(
+        {
+          async ensure(start: {
+            authorize(): Promise<void>;
+            modelKey: string;
+            permissionMode: string;
+          }) {
+            await start.authorize();
+            expect(start.permissionMode).toBe("default");
+            started.push(start.modelKey);
+            return { kind: "codex", tools: [] };
+          },
+        } as unknown as ExternalRuntimeControl,
+        request.params,
+        1,
+        current,
+        (async () => ({})) as never,
+        (async () => ({ cwd: f.cwd, mainRoot: f.cwd, assertStartAuthority() {} })) as never,
+        async (input) => {
+          const { admission } = await service.admit(input);
+          return { admission, assertCurrent: () => service.assertCurrent(input, admission) };
+        },
+        request.sessionProtocol,
+      ),
+    async () => {
+      throw Error("unexpected live command");
+    },
+  );
+  const start = async (sessionProtocol: 2 | 3) =>
+    methods
+      .get("external/start")!
+      .run({ assertCurrent() {}, sessionProtocol, identity: {} } as never, {
+        sessionId,
+        modelKey: "codex/other",
+        permissionMode: "default",
+        sessionProtocol: 2,
+        version: 2,
+      });
+  await expect(start(3)).rejects.toThrow("不是外部运行时模型");
+  await start(2);
+  expect((await prepare({ model: "back", permissionMode: "default" })).params).toMatchObject({
+    model: "back",
+    permissionMode: "default",
+  });
+  update("clear", { model: null });
+  await expect(start(2)).rejects.toThrow("不是外部运行时模型");
+  expect(started).toEqual(["codex/other"]);
+});
+
+test("registration, a second window, task resume and Mimi share the same live directory", async () => {
+  const f = fixture();
+  const sessionId = "shared-work";
+  const service = admissions(f);
   const admitRun: AdmitRun = async (request) => {
     const { admission } = await service.admit(request);
     return { admission, assertCurrent: () => service.assertCurrent(request, admission) };

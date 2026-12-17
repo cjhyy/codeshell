@@ -843,6 +843,71 @@ describe("ExternalRuntimeService", () => {
     },
   );
 
+  test("the external send uses the negotiated turn model and rechecks later Host choices", async () => {
+    const { sessionRunAdmissions } = await import("./desktop-host/session-run-admission.js");
+    const settings = { permission: "bypassPermissions", model: "first-native" };
+    const writtenSettings: ("model" | "permission")[] = [];
+    const host = sessionRunAdmissions({
+      hostId: async () => "host",
+      registeredProject: async () => "project",
+      record: async () => ({
+        projectId: "project",
+        createdAt: 1,
+        directoryVersion: 1,
+        settings,
+        writtenSettings,
+        meta: {},
+        source: { origin: "unknown" },
+      }),
+      authority: async () => ({ mainRoot: request.cwd, assertCurrent() {} }),
+      exists: () => true,
+      trusted: () => true,
+      noRepo: () => false,
+      userHome: () => request.cwd,
+      readFile: () => "{}",
+    });
+    const admitRun: import("./run-admission-client.js").AdmitRun = async (input) => {
+      const { admission } = await host.admit(input);
+      return { admission, assertCurrent: () => host.assertCurrent(input, admission) };
+    };
+    const svc = service({ external_agent_runtime: true, external_host_tools: true }, undefined, {
+      admitRun,
+    });
+    const { control, mirror } = controlOf(svc);
+    const renderer = createExternalRendererCommands({
+      externalRuntimeControl: () => ({ ...control, send: svc.sendWithHooks.bind(svc) }),
+      externalRuntimeMirror: mirror,
+    });
+    const send = (version: 2 | 3) =>
+      renderer(
+        "external/send",
+        { sessionId: request.sessionId, text: "go", sessionProtocol: 2 },
+        77,
+        () => {},
+        version,
+      );
+    try {
+      await svc.start({
+        ...request,
+        modelKey: "codex/next",
+        model: "next",
+        permissionMode: "default",
+      });
+      await send(2);
+      expect(providerInputs).toHaveLength(1);
+      expect(await send(3)).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      writtenSettings.push("model");
+      expect(await send(2)).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      settings.model = "codex/next";
+      settings.permission = "plan";
+      writtenSettings.push("permission");
+      expect(await send(2)).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      expect(providerInputs).toHaveLength(1);
+    } finally {
+      await svc.stopAll();
+    }
+  });
+
   test.each(["foreground", "background"])(
     "a stale full-access runtime refuses a new %s turn",
     async (kind) => {

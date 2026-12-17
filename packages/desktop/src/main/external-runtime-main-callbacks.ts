@@ -20,6 +20,8 @@ export interface ExternalRuntimeMainCallbackPort {
 
 /** Main's side of a submission: checks around the provider input and an ack. */
 export interface ExternalRuntimeSubmissionHooks {
+  /** Set by the Host port on a workbench send. Legacy Main IPC has no negotiated version. */
+  sessionProtocol?: 2 | 3;
   /** Revalidate host authority inside the actual queue, before any input/Goal mutation. */
   beforeInput: () => Promise<void>;
   /** Synchronous final socket/selection fence after the asynchronous checks. */

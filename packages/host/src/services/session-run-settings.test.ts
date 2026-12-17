@@ -231,3 +231,43 @@ test("questions, forced reviews, old runs, replays and settled requests are neve
   ] as const)
     expect(runProofAutoApproves(full, { ...request, ...change })).toBe(false);
 });
+
+test("v2 reads initial choices, respects individual Host writes and couples effort to its model", () => {
+  const settings = { model: "first", effort: "high", permission: "bypassPermissions" };
+  const run = (
+    writtenSettings: readonly ("model" | "effort" | "permission")[],
+    requested: Record<string, unknown>,
+    stored: Partial<typeof settings> = settings,
+  ) => admit({ session: { ...registered(stored), writtenSettings }, version: 2, requested });
+  const next = { model: "codex/next", effort: "low", permission: "default" };
+  expect(run([], next)).toMatchObject({
+    model: next.model,
+    effort: "low",
+    permissionMode: "default",
+  });
+  expect(run([], {})).toMatchObject({
+    model: "first",
+    effort: "high",
+    permissionMode: "bypassPermissions",
+  });
+  expect(run(["permission"], next)).toMatchObject({ model: next.model, permissionMode: "default" });
+  expect(run(["effort"], { effort: "low" }).effort).toBe("high");
+  expect(run(["effort"], next).effort).toBeUndefined();
+  expect(run(["effort"], next, { model: "first" }).effort).toBeUndefined();
+  expect(run(["model"], next, { model: "first" }).effort).toBeUndefined();
+  expect(run(["model"], { model: "first", effort: "low" }).effort).toBe("low");
+  expect(run(["model"], next, {})).toMatchObject({
+    model: "user-model",
+    modelExplicit: false,
+    modelCleared: true,
+  });
+  expect(run(["permission"], { permission: "bypass" }, {}).permissionMode).toBe("acceptEdits");
+  expect(run([], { permission: "plan" })).toMatchObject({ planMode: true, permissionMode: "plan" });
+  expect(run([], { model: "new", permission: "bypass" }, { permission: "plan" })).toMatchObject({
+    planMode: true,
+    permissionMode: "plan",
+  });
+  expect(run([], { permission: "bypass" }, { permission: "default" }).permissionMode).toBe(
+    "default",
+  );
+});
