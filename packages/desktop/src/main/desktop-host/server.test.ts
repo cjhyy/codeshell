@@ -1089,7 +1089,7 @@ describe("negotiated history on Desktop Host ports", () => {
     return { port, calls };
   }
 
-  function page(method: SessionHistoryReadMethod, size: number) {
+  function page(method: SessionHistoryReadMethod, size: number, notLoaded = false) {
     const data = detail.itemIds.map((itemId, ordinal) => ({
       itemId,
       turnId: "t",
@@ -1130,7 +1130,19 @@ describe("negotiated history on Desktop Host ports", () => {
           pendingApprovals: 0,
         },
         incarnation: "first",
-        turns: [turn],
+        // A notLoaded page has no items. Fill the same byte budget with
+        // three bounded turn errors, keeping the metadata-only shape valid.
+        turns: notLoaded
+          ? data.map(({ itemId, text, ordinal }) => ({
+              turnId: itemId,
+              ordinal,
+              updatedOrdinal: ordinal,
+              status: "failed",
+              stats: turn.stats,
+              itemsView: "notLoaded",
+              error: text,
+            }))
+          : [turn],
         watermark: 2,
         pending: { questions: [], approvals: [] },
       },
@@ -1198,7 +1210,11 @@ describe("negotiated history on Desktop Host ports", () => {
     [read, detail, pageLimit],
   ] as const)("%s 按请求 %j 的预算 %i 放行等号、拒绝多一个字节", async (method, params, limit) => {
     const seen: unknown[] = [];
-    let result = page(method, limit - 1571);
+    const notLoaded =
+      "initialTurnsPage" in params &&
+      "itemsView" in params.initialTurnsPage &&
+      params.initialTurnsPage.itemsView === "notLoaded";
+    let result = page(method, limit - 1571, notLoaded);
     const { port } = await historyPort(method, (context, received) => {
       seen.push([context.historyEnvelopeBytes, received]);
       return result;
@@ -1207,7 +1223,7 @@ describe("negotiated history on Desktop Host ports", () => {
     await tick();
     expect(bytes(port.responses(escaped)[0])).toBe(limit);
     expect(port.responses(escaped)[0]?.result).toEqual(result);
-    result = page(method, limit - 1571 + 1);
+    result = page(method, limit - 1571 + 1, notLoaded);
     port.request(escaped, method, params);
     await tick();
     const reply = port.responses(escaped)[1];

@@ -358,7 +358,7 @@ test("the file holds exactly the planned tables and indexes", () => {
       "items_first_user ON items(sessionId,ordinal,ordinalInFrame,itemId,turnId) WHERE type='userMessage' AND parentItemId IS NULL",
       "items_page ON items(sessionId, turnId, parentItemId, ordinal, ordinalInFrame, itemId)",
       "items_session_page ON items(sessionId, parentItemId, ordinal, ordinalInFrame, itemId)",
-      "items_summary_pending ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId) WHERE (type IN ('question', 'approval') AND status = 'waiting') OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error')",
+      "items_summary_pending_v2 ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId) WHERE (type IN ('question', 'approval') AND status = 'waiting') OR (type = 'question' AND status = 'inProgress') OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error')",
       "items_summary_reply ON items(sessionId, turnId, parentItemId, type, ordinal, ordinalInFrame, itemId) WHERE type = 'agentMessage' AND parentItemId IS NULL",
       "removed_changes ON removed_items(sessionId, removedOrdinal, turnId, itemId)",
       "turns_changes ON turns(sessionId, updatedOrdinal, turnId)",

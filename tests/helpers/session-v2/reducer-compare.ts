@@ -212,7 +212,11 @@ function expectedView(book: Ledger, n: number) {
       final ??
       (status !== "completed" ? items.filter((i) => i.type === "agentMessage").at(-1) : undefined);
     const summary = items.filter(
-      (i) => i === reply || i.type === "userMessage" || i.status === "waiting",
+      (i) =>
+        i === reply ||
+        i.type === "userMessage" ||
+        i.status === "waiting" ||
+        (i.type === "question" && i.status === "inProgress"),
     );
     const updatedOrdinal = Math.max(
       ordinal,

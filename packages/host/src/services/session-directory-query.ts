@@ -85,7 +85,6 @@ export type DirectoryAnswer =
       scope: string;
       session: SessionDirectoryEntry;
       activity: DirectoryActivity;
-      version: number;
     }
   | { kind: "dirty"; ids: string[] }
   | { kind: "release"; token: string }
@@ -259,7 +258,8 @@ export class SessionDirectoryQuery {
     single,
     versions: expected,
   }: Extract<DirectoryCommand, { kind: "snapshot" }>): DirectoryAnswer {
-    if (projects.some((id) => expected[id] !== projectVersion(this.db, id)))
+    // A single read rechecks the selected registration and row below.
+    if (!single && projects.some((id) => expected[id] !== projectVersion(this.db, id)))
       return { kind: "changed" };
     const visible = new Map<string, SessionDirectoryEntry>();
     const dirty: string[] = [];
@@ -284,7 +284,6 @@ export class SessionDirectoryQuery {
           scope,
           session: entry,
           activity,
-          version: projectVersion(this.db, view.projectId),
         };
       }
       visible.set(entry.sessionId, entry);

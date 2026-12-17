@@ -4,6 +4,7 @@ import {
   sessionItem,
   sessionPending,
   type SessionDirectoryEntry,
+  type SessionTurn,
 } from "@cjhyy/code-shell-core/session-v2";
 import { readProjectionState, historyItemOf } from "./session-history-store.js";
 import type { SessionHistoryProjection } from "./session-history-index.js";
@@ -44,10 +45,56 @@ export function historyWaiter({
   };
 }
 
+/** A summary includes all pending children. A full turn contains only roots.
+ * Off-page and unloaded bodies are checked at the projection checkpoint. */
+function visibleDecision(
+  turn: SessionTurn,
+  id: string,
+  kind: HistoryWaiter["kind"],
+  requestId: string,
+  expected?: HistoryWaiter,
+) {
+  if (turn.itemsView === "notLoaded") return true;
+  const matches = turn.items?.filter((item) => item.itemId === id) ?? [];
+  const [item] = matches;
+  if (!item) return turn.itemsView === "full" && (!expected || expected.child);
+  if (
+    matches.length !== 1 ||
+    item.turnId !== turn.turnId ||
+    item.type !== kind ||
+    item.parentItemId !== item.source.agentId ||
+    item.completedAt !== undefined ||
+    (turn.itemsView === "full" && item.parentItemId !== undefined) ||
+    (expected &&
+      (item.source.agentId !== expected.agentId ||
+        expected.child !== !!item.parentItemId ||
+        (expected.toolCallId && expected.toolCallId !== item.toolCallId)))
+  )
+    return false;
+  if (item.type === "approval")
+    return (
+      item.requestId === requestId &&
+      item.status === "waiting" &&
+      item.decision === undefined &&
+      item.decidedBy === undefined
+    );
+  if (
+    item.outcome !== undefined ||
+    item.answer !== undefined ||
+    item.answeredBy !== undefined ||
+    (expected && !!item.asynchronous !== !!expected.asynchronous)
+  )
+    return false;
+  return item.asynchronous
+    ? item.status === "waiting" && item.requestId === requestId
+    : item.status === "inProgress" && item.requestId === undefined && !!item.toolCallId;
+}
+
 export function matchesPending(
   session: SessionDirectoryEntry,
   pending: SessionPending,
   waiters?: HistoryWaiter[],
+  turns?: SessionTurn[],
 ) {
   if (
     session.pendingQuestions !== pending.questions.length ||
@@ -62,6 +109,9 @@ export function matchesPending(
     if (group && entries.length !== group.length) return false;
     for (const [i, entry] of entries.entries()) {
       const expected = group?.[i];
+      const turn = turns?.find((t) => t.turnId === entry.turnId);
+      if (turn && !visibleDecision(turn, entry.itemId, kind, entry.requestId, expected))
+        return false;
       const key = JSON.stringify([entry.turnId, entry.itemId]);
       if (
         (expected && (entry.requestId !== expected.requestId || entry.turnId !== expected.runId)) ||

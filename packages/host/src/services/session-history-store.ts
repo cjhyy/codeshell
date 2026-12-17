@@ -58,6 +58,12 @@ export type HistoryDetailStart = HistoryPosition & {
   sourceHash?: string;
 };
 
+// Shared verbatim with the keyset query so SQLite can use the partial index.
+export const SUMMARY_PENDING =
+  "(type IN ('question', 'approval') AND status = 'waiting')" +
+  " OR (type = 'question' AND status = 'inProgress')" +
+  " OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error')";
+
 const SCHEMA = `
 CREATE TABLE turns (
   sessionId TEXT NOT NULL, turnId TEXT NOT NULL,
@@ -103,9 +109,6 @@ CREATE INDEX turns_page    ON turns(sessionId, ordinal, turnId);
 CREATE INDEX turns_changes ON turns(sessionId, updatedOrdinal, turnId);
 CREATE INDEX items_page    ON items(sessionId, turnId, parentItemId, ordinal, ordinalInFrame, itemId);
 CREATE INDEX items_session_page ON items(sessionId, parentItemId, ordinal, ordinalInFrame, itemId);
-CREATE INDEX items_summary_pending ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId)
-  WHERE (type IN ('question', 'approval') AND status = 'waiting')
-     OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error');
 CREATE INDEX items_summary_reply ON items(sessionId, turnId, parentItemId, type, ordinal, ordinalInFrame, itemId)
   WHERE type = 'agentMessage' AND parentItemId IS NULL;
 CREATE INDEX items_changes ON items(sessionId, updatedOrdinal, turnId, itemId);
@@ -126,7 +129,11 @@ export function openSessionHistoryDatabase(
     db.transaction(() => {
       if (!db.get("SELECT name FROM sqlite_master WHERE name = 'projection_state'"))
         db.exec(SCHEMA);
+      // The stored items and checkpoint are unchanged. Rebuild only the derived lookup.
       db.exec(`
+        DROP INDEX IF EXISTS items_summary_pending;
+        CREATE INDEX IF NOT EXISTS items_summary_pending_v2 ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId)
+          WHERE ${SUMMARY_PENDING};
         CREATE INDEX IF NOT EXISTS items_activity ON items(sessionId,updatedOrdinal,ordinal,ordinalInFrame,turnId,itemId)
           WHERE completedAt IS NOT NULL OR startedAt IS NOT NULL;
         CREATE INDEX IF NOT EXISTS items_first_user ON items(sessionId,ordinal,ordinalInFrame,itemId,turnId)

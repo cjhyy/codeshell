@@ -44,6 +44,8 @@ export async function openSessionHistory(options: {
       initial.session.projectId !== after.session.projectId
     )
       throw denied();
+    if (initial.activity.incarnation && after.activity.incarnation !== initial.activity.incarnation)
+      throw changed();
     return after;
   };
   let before = initial;
@@ -56,7 +58,7 @@ export async function openSessionHistory(options: {
       activity.coverage !== expectedCoverageIdentity
     )
       throw denied();
-    const { waiters, revision } = decisions.snapshot(sessionId);
+    const { waiters, current } = decisions.snapshot(sessionId);
     const questions = waiters.filter((d) => d.kind === "question").length;
     const approvals = waiters.length - questions;
     if (Math.max(questions, approvals) > sessionItemLimits.pendingRequests)
@@ -72,7 +74,7 @@ export async function openSessionHistory(options: {
     };
     const reply = await options.read(command);
     const after = await single();
-    if (decisions.revision !== revision || !isDeepStrictEqual(before, after)) {
+    if (!current() || !isDeepStrictEqual(before, after)) {
       before = after;
       continue;
     }
@@ -90,7 +92,7 @@ export async function openSessionHistory(options: {
       answer,
       assertCurrent() {
         authority.assertCurrent();
-        if (decisions.revision !== revision) throw changed();
+        if (!current()) throw changed();
       },
     };
   }

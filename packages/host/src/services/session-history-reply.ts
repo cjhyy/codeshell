@@ -159,7 +159,7 @@ function answer(command: ReadCommand, reply: unknown): { result: unknown } | Fai
     const { session, pending } = parsed.data;
     if (
       !isDeepStrictEqual(session, command.context.session) ||
-      !matchesPending(session, pending, command.context.waiters) ||
+      !matchesPending(session, pending, command.context.waiters, parsed.data.turns) ||
       (command.context.pending && !isDeepStrictEqual(pending, command.context.pending))
     )
       return INTERNAL;
@@ -183,7 +183,7 @@ export function fitsSessionOpen(params: unknown, result: unknown, envelopeBytes:
   return (
     session.hostId === hostId &&
     session.sessionId === sessionId &&
-    matchesPending(session, pending) &&
+    matchesPending(session, pending, undefined, turns) &&
     (!backwardsCursor || turns.length > 0) &&
     new Set(turns.map((t) => t.turnId)).size === turns.length &&
     turns.every(

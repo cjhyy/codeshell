@@ -160,8 +160,8 @@ export class SessionLiveDecisions {
         previous.toolCallId !== decision.toolCallId
       )
         return false;
-      delete previous.expiresAt;
-      delete previous.keepWaitable;
+      const { expiresAt: _deadline, keepWaitable: _extend, ...continued } = previous;
+      this.live.set(id, continued);
       this.changes++;
       return true;
     }
@@ -191,7 +191,7 @@ export class SessionLiveDecisions {
     this.prune();
     const decision = this.live.get(key(sessionId, requestId));
     if (!decision || !!decision.submitted === value) return;
-    decision.submitted = value;
+    this.live.set(key(sessionId, requestId), { ...decision, submitted: value });
     this.changes++;
   }
 
@@ -205,10 +205,21 @@ export class SessionLiveDecisions {
   /** Take copies. Storage can refine addresses but cannot write back over a newer waiter. */
   snapshot(sessionId: string) {
     this.prune();
-    const waiters = [...this.live.values()]
-      .filter((d) => d.sessionId === sessionId && !d.submitted)
-      .map((d) => ({ ...d }));
-    return { revision: this.changes, waiters };
+    // Entries are replaced on change. Compare identities so a reused requestId
+    // cannot revive a reply. No revision table survives the last reader.
+    const selected = [...this.live.values()].filter(
+      (d) => d.sessionId === sessionId && !d.submitted,
+    );
+    const current = () => {
+      this.prune();
+      let i = 0;
+      for (const decision of this.live.values()) {
+        if (decision.sessionId === sessionId && !decision.submitted && decision !== selected[i++])
+          return false;
+      }
+      return i === selected.length;
+    };
+    return { revision: this.changes, waiters: selected.map((d) => ({ ...d })), current };
   }
 
   /** The producer ended the request and recorded that itself. Safe to repeat. */
@@ -233,7 +244,7 @@ export class SessionLiveDecisions {
     const decision = this.live.get(key(sessionId, requestId));
     if (!decision) return false;
     if (decision.item?.turnId === item.turnId && decision.item.itemId === item.itemId) return true;
-    decision.item = { ...item };
+    this.live.set(key(sessionId, requestId), { ...decision, item: { ...item } });
     this.changes++;
     return true;
   }
@@ -329,9 +340,9 @@ export class SessionLiveDecisions {
         // Main still owns the terminal decision. Do not discard the ledger
         // between withdrawal/timeout and the mirrored ending.
         if (!decision.submitted && (expired || !decision.current())) {
-          decision.submitted = true;
           // Drop references to the runtime while a late mirror still owes the ending.
-          delete decision.current;
+          const { current: _gone, ...rest } = decision;
+          this.live.set(id, { ...rest, submitted: true });
           this.changes++;
         }
       } else if (expired && !decision.submitted) {
