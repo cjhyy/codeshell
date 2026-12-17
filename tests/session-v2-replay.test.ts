@@ -178,7 +178,7 @@ describe.each(cases.map((sample, index) => [sample.name, sample, index] as const
       discard(server);
     });
 
-    test("production changes converge with the journal projection before and after rebuilding", () =>
+    test("production subscriptions and changes converge with the journal before and after rebuilding", () =>
       replayChanges(dir, sample));
 
     test("4 rebuild: close, delete the index, refill it from the journal files", () => {

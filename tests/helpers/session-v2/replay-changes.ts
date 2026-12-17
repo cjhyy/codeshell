@@ -5,16 +5,18 @@ import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { SessionHistoryPages } from "../../../packages/host/src/services/session-history-pages.js";
 import { cursorPosition, expectProjection, withHistoryIndex } from "./projection-check.js";
 import { foldLive, normalize, type ReplayCase } from "./replay-cases.js";
-import { readJournal, writeJournal } from "./replay-journal.js";
+import { readJournal } from "./replay-journal.js";
 import { recover, ReplayClient } from "./replay-recovery.js";
+
+import { replayLive } from "./replay-live.js";
 
 /** The recorded and derived inputs also run through the production journal
  * and changes reader. Fragmented records advance by physical sequence. */
-export function replayChanges(dir: string, sample: ReplayCase) {
+export async function replayChanges(dir: string, sample: ReplayCase) {
   const root = join(dir, "changes-log");
   const database = join(dir, "changes-index");
   mkdirSync(root);
-  writeJournal(root, sample, undefined, true);
+  const stream = await replayLive(database, root, sample);
   const { sessionId } = sample;
   const source = sample.frames;
   const records = readJournal(root, sessionId);
@@ -58,6 +60,8 @@ export function replayChanges(dir: string, sample: ReplayCase) {
       return { incarnation: result.incarnation, view };
     });
   const original = project(false);
+  expect(stream.watermark).toBe(head.sequence);
+  expect(normalize(stream.view())).toEqual(normalize(original.view));
   rmSync(database, { recursive: true });
   expect(project(true)).toEqual(original);
 }

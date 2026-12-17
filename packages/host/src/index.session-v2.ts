@@ -1,4 +1,13 @@
 import {
+  SessionLiveConnection,
+  SessionLiveSource,
+  type LiveAnswer,
+  type LiveNotice,
+  type LiveParams,
+  type LiveBatch,
+} from "./services/session-live-subscriptions.js";
+import { readSessionLive } from "./services/session-live-read.js";
+import {
   SessionDirectoryService,
   DirectoryError,
   directoryMethods,
@@ -83,6 +92,13 @@ export {
   directoryModels,
   type DirectoryAuthority,
   type DirectoryRead,
+  SessionLiveConnection,
+  SessionLiveSource,
+  type LiveAnswer,
+  type LiveNotice,
+  type LiveParams,
+  type LiveBatch,
+  readSessionLive,
   SessionDirectorySubscriptions,
   type DirectoryNotice,
   type DirectoryAnswer,

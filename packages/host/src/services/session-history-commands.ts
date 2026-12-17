@@ -20,6 +20,7 @@ import {
   sessionV3,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
+import { readProjectionState } from "./session-history-store.js";
 import { verifyChanges, type HistoryRegistration } from "./session-history-changes.js";
 import type { HistoryOpenInput } from "./session-history-pending.js";
 import { resolveSessionHistoryAttachment } from "./session-history-attachment.js";
@@ -51,6 +52,7 @@ export type SessionHistoryOpenTrust = SessionHistoryReadTrust & HistoryOpenInput
 
 export type SessionHistoryReadCommand =
   | { read: "sessions/open"; params: unknown; context: SessionHistoryOpenTrust }
+  | { read: "liveState"; params: unknown; context: SessionHistoryReadTrust }
   | { read: "verifyChanges"; params: unknown; context: SessionHistoryReadTrust }
   | { read: "sessions/changes"; params: unknown; context: SessionHistoryReadTrust }
   | { read: "turns/list"; params: unknown; context: SessionHistoryReadTrust }
@@ -59,7 +61,10 @@ export type SessionHistoryReadCommand =
   /** `params` 按 `sessionAttachmentParamsV3`。 */
   | { read: "attachment"; params: unknown; context: SessionHistoryReadTrust };
 
-type PageRead = Exclude<SessionHistoryReadCommand["read"], "attachment" | "verifyChanges">;
+type PageRead = Exclude<
+  SessionHistoryReadCommand["read"],
+  "attachment" | "verifyChanges" | "liveState"
+>;
 /** 历史库已关闭、未配置或暂时打不开。可以重试，不代表会话有问题。 */
 export interface SessionHistoryUnavailable {
   status: "unavailable";
@@ -76,19 +81,30 @@ export type SessionHistoryReadReply<
   Command extends SessionHistoryReadCommand = SessionHistoryReadCommand,
 > =
   | SessionHistoryUnavailable
-  | (Command extends { read: "verifyChanges" }
-      ? ReturnType<typeof verifyChanges>
-      : Command extends { read: "attachment" }
-        ? SessionHistoryAttachmentLocation
-        : Command extends { read: infer Read extends PageRead }
-          ? HistoryRead<SessionV3Result<`session-v2/${Read}`>>
-          : never);
+  | (Command extends { read: "liveState" }
+      ?
+          | { status: "expired" | "denied" }
+          | {
+              status: "current";
+              watermark: number;
+              foldState?: string;
+              hash?: string;
+              identity?: string;
+            }
+      : Command extends { read: "verifyChanges" }
+        ? ReturnType<typeof verifyChanges>
+        : Command extends { read: "attachment" }
+          ? SessionHistoryAttachmentLocation
+          : Command extends { read: infer Read extends PageRead }
+            ? HistoryRead<SessionV3Result<`session-v2/${Read}`>>
+            : never);
 
 type Reply = SessionHistoryReadReply;
 const READS: readonly string[] = [
   "sessions/open",
   "sessions/changes",
   "verifyChanges",
+  "liveState",
   "turns/list",
   "items/list",
   "items/read",
@@ -143,10 +159,38 @@ export function prepareSessionHistoryRead(
     };
   }
 
-  if (read === "verifyChanges") {
+  if (read === "verifyChanges" || read === "liveState") {
     const parsed = sessionV3["session-v2/sessions/changes"].params.safeParse(params);
     if (!parsed.success || parsed.data.hostId !== hostId || parsed.data.sessionId !== sessionId)
       return { status: "denied" };
+    // Only the trusted Host needs the fold checkpoint. Never attach it to a public page.
+    if (read === "liveState")
+      return (_pages, index, root) => {
+        let journal: string | undefined;
+        const head = verifyChanges(
+          root,
+          context,
+          parsed.data.incarnation,
+          registration,
+          (value) => (journal = value),
+        );
+        if (head.status !== "current" || !head.watermark) return head;
+        if (head.watermark !== parsed.data.since) return { ...head, identity: journal };
+        const projected = index.read(
+          sessionId,
+          (db, p) => {
+            if (p.incarnation !== parsed.data.incarnation) return { status: "expired" } as const;
+            if (p.watermark !== head.watermark)
+              return { status: "current", watermark: p.watermark, identity: journal } as const;
+            const stored = readProjectionState(db, sessionId);
+            if (!stored || stored.position.hash !== p.head.hash)
+              return { status: "unavailable" } as const;
+            return { ...head, foldState: stored.foldState, hash: p.head.hash, identity: journal };
+          },
+          identity,
+        );
+        return projected.status === "ok" ? projected.value : { status: "unavailable" };
+      };
     return (_pages, _index, root) =>
       verifyChanges(root, context, parsed.data.incarnation, registration);
   }

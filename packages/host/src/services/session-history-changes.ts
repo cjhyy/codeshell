@@ -195,9 +195,10 @@ export function verifyChanges(
   trust: { hostId: string; sessionId: string; expectedCoverageIdentity: string },
   incarnation: string,
   registration?: HistoryRegistration,
+  observeJournal?: (identity: string) => void,
 ) {
   const { hostId, sessionId, expectedCoverageIdentity } = trust;
-  const head = publishedHead(root, sessionId);
+  const head = publishedHead(root, sessionId, observeJournal);
   if ("status" in head) return { status: "unavailable" } as const;
   if (head.coverage !== expectedCoverageIdentity) return { status: "denied" } as const;
   let current = head.incarnation;
