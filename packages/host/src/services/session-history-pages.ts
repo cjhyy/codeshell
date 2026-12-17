@@ -219,7 +219,7 @@ export class SessionHistoryPages {
       access: context.access,
       method: "turns",
     };
-    return this.read(sessionId, context, (db, current) => {
+    const read = this.read(sessionId, context, (db, current) => {
       const from = this.start(db, turnListing(sessionId), scope, current, cursor);
       if ("status" in from) return from;
       if (from.direction && sortDirection && sortDirection !== from.direction)
@@ -235,6 +235,7 @@ export class SessionHistoryPages {
       if ("status" in page) return page;
       return this.listed(scope, current, direction, page, turnPosition);
     });
+    return this.unpublished(read, scope, cursor);
   }
 
   /** In display order. Without `parentItemId`, top-level items; without `turnId`, of every turn. */
@@ -254,7 +255,7 @@ export class SessionHistoryPages {
       turnId,
       parentItemId,
     };
-    return this.read(sessionId, context, (db, current) => {
+    const read = this.read(sessionId, context, (db, current) => {
       const listing = itemListing({ sessionId, turnId, parentItemId });
       const from = this.start(db, listing, scope, current, cursor);
       if ("status" in from) return from;
@@ -283,6 +284,7 @@ export class SessionHistoryPages {
       if (emptyRoom < 0) return TOO_LARGE;
       return this.listed(scope, current, direction, { data, bytes, more }, itemPosition);
     });
+    return this.unpublished(read, scope, cursor);
   }
 
   /** 一次读取只投影一次，登记身份随这次投影核对，之后才查询。 */
@@ -296,6 +298,21 @@ export class SessionHistoryPages {
     return read.status === "empty"
       ? { status: "empty" }
       : { status: "sourceFailed", cause: read.status };
+  }
+
+  /**
+   * 尚未发布的会话没有当前的日志身份。带来的游标仍用原 codec 在原范围内核验：
+   * 不是这个范围签发的是参数错误，真实的只能是过期。无游标时保持 `empty`。
+   */
+  private unpublished<T>(
+    read: HistoryRead<T>,
+    scope: HistoryCursorScope,
+    cursor: string | undefined,
+  ): HistoryRead<T> {
+    if (read.status !== "empty" || cursor === undefined) return read;
+    return this.cursors.open(scope, cursor, null).status === "invalid"
+      ? { status: "invalid", reason: "cursor" }
+      : { status: "expired", code: -32021 };
   }
 
   private seal(
