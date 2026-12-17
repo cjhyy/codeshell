@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { AgentClient, StreamEvent } from "@cjhyy/code-shell-core";
+import { notificationQueue } from "@cjhyy/code-shell-core/internal";
 import React, { act } from "react";
 import { flush, mount, plainText } from "../../../../tests/render-fixtures.js";
 import { forceRedraw } from "../render/index.js";
 import { App } from "./App.js";
+import { flushHistorySync, getTimestampedHistory } from "./input-history.js";
 import { QueryGuard } from "./query-guard.js";
 import { chatStore, createEntry } from "./store.js";
 
@@ -60,13 +62,19 @@ class FakeAgentClient {
   }
 
   finishLocal(sessionId: string): void {
+    this.takeLocalResponse(sessionId)();
+  }
+
+  takeLocalResponse(sessionId: string): () => void {
     const onTransportResponse = this.transportResponse;
     const resolveRun = this.resolveRun;
     if (!onTransportResponse || !resolveRun) throw new Error("expected a pending local run");
     this.transportResponse = undefined;
     this.resolveRun = undefined;
-    onTransportResponse();
-    resolveRun({ sessionId, text: "local answer", reason: "completed", turnCount: 1 });
+    return () => {
+      onTransportResponse();
+      resolveRun({ sessionId, text: "local answer", reason: "completed", turnCount: 1 });
+    };
   }
 
   handOffToExternal(sessionId: string): void {
@@ -392,6 +400,146 @@ describe("App server-driven turn lifecycle", () => {
       harness.unmount();
     }
   });
+});
+
+describe("Esc input history ownership", () => {
+  const sessionId = "history-session";
+  const escape = "\x1b[27u"; // An unambiguous Escape key, without a lone ESC timer.
+  let harness: ReturnType<typeof mount>;
+
+  afterEach(() => {
+    harness?.unmount();
+    notificationQueue.drainAll(sessionId);
+    chatStore.clear();
+  });
+
+  async function interact(action: () => void) {
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const previous = env.IS_REACT_ACT_ENVIRONMENT;
+    env.IS_REACT_ACT_ENVIRONMENT = true;
+    try {
+      await act(async () => {
+        action();
+        await flush();
+      });
+    } finally {
+      if (previous === undefined) delete env.IS_REACT_ACT_ENVIRONMENT;
+      else env.IS_REACT_ACT_ENVIRONMENT = previous;
+    }
+  }
+
+  function press(input: string) {
+    return interact(() => harness.stdin.write(input));
+  }
+
+  async function startLocal(prefill: string) {
+    const client = new FakeAgentClient();
+    const guard = new QueryGuard();
+    await interact(() => {
+      harness = mount(
+        <App
+          client={client as unknown as AgentClient}
+          model="test-model"
+          effort="medium"
+          maxTurns={4}
+          cwd={process.env.CODE_SHELL_TEST_HOME!}
+          maxContextTokens={16_000}
+          sessionId={sessionId}
+          prefill={prefill}
+          queryGuard={guard}
+        />,
+      );
+    });
+    await press("\r");
+    expect(client.hasPendingRun()).toBe(true);
+    flushHistorySync();
+    return { client, guard };
+  }
+
+  function displays() {
+    return getTimestampedHistory().map((entry) => entry.display);
+  }
+
+  async function reloadedDisplays() {
+    const history: typeof import("./input-history.js") = await import(
+      `./input-history.ts?reload=${Math.random()}`
+    );
+    return history.getTimestampedHistory().map((entry) => entry.display);
+  }
+
+  test("cancelling an external turn preserves the completed local submission", async () => {
+    const input = "completed before external";
+    const { client, guard } = await startLocal(input);
+    await interact(() => client.handOffToExternal(sessionId));
+    expect(guard.getSnapshot()).toBe(true);
+    expect(displays()).toContain(input);
+    await press(escape);
+    expect(guard.getSnapshot()).toBe(false);
+    expect(displays()).toContain(input);
+    expect(await reloadedDisplays()).toContain(input);
+  });
+
+  test("a background injection has no input to undo", async () => {
+    const input = "completed before notification";
+    const { client, guard } = await startLocal(input);
+    await interact(() => client.finishLocal(sessionId));
+    await interact(() => {
+      notificationQueue.enqueue(
+        {
+          agentId: "a1",
+          description: "task",
+          status: "completed",
+          finalText: "done",
+          enqueuedAt: 1,
+        },
+        sessionId,
+      );
+    });
+    expect(client.hasPendingRun()).toBe(true);
+    await press(escape);
+    expect(guard.getSnapshot()).toBe(false);
+    expect(displays()).toContain(input);
+  });
+
+  test("an unrecorded exact slash command cannot undo the previous input", async () => {
+    const input = "completed before loop";
+    const { client, guard } = await startLocal(input);
+    await interact(() => client.finishLocal(sessionId));
+    await press("/loop");
+    await press("\r");
+    expect(client.hasPendingRun()).toBe(true);
+    expect(displays()).not.toContain("/loop");
+    await press(escape);
+    expect(guard.getSnapshot()).toBe(false);
+    expect(displays()).toContain(input);
+  });
+
+  test.each(["queued input", "/force next", "/goal next", "/loop next", "/init next"])(
+    "Esc undoes the running input and keeps %s bound to its own turn",
+    async (queued) => {
+      const input = `running before ${queued}`;
+      const { client, guard } = await startLocal(input);
+      const lateResponse = client.takeLocalResponse(sessionId);
+      await press(queued);
+      await press("\r");
+      flushHistorySync();
+      expect(displays()).toContain(queued);
+      expect(client.hasPendingRun()).toBe(false);
+      await press(escape + escape);
+      expect(displays()).not.toContain(input);
+      expect(displays()).toContain(queued);
+      const persisted = await reloadedDisplays();
+      expect(persisted).not.toContain(input);
+      expect(persisted).toContain(queued);
+      expect(client.hasPendingRun()).toBe(true);
+      await interact(lateResponse);
+      expect(guard.getSnapshot()).toBe(true);
+      await press(escape);
+      expect(guard.getSnapshot()).toBe(false);
+      expect(displays()).not.toContain(queued);
+      expect(await reloadedDisplays()).not.toContain(queued);
+    },
+  );
 });
 
 test("failed model fallback revokes flushed prose, pending buffers and tool placeholders before the complete replacement", async () => {

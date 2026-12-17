@@ -37,7 +37,6 @@
 ### 小项（各自独立，S）
 
 - **B-19**　自动批准按界面上的会话设置判断，不看本轮实际权限。后台唤醒的一轮可能是 `acceptEdits`，桌面却按会话的完全访问自动批准。与 R-1 第 2 步同源，R-1 先做就并进去。
-- **B-26**　TUI 里用 Esc 撤销已落盘的输入只记在内存，重新加载历史后又出现。
 - **B-28**　"只在调查"的提醒误报。`core/src/tool-system/investigation-guard.ts` 的 `isMutatingTool` 只认 Bash、Edit、Write、NotebookEdit 和提问，电脑操控的点击、批量步骤和 ApplyPatch 都不算动手，真动手了还被提醒换策略。改为非只读工具都算动手。
 
 ### 根因未定，先查再定
