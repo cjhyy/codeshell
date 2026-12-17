@@ -173,15 +173,8 @@ export class ChatGateway {
   }
 
   async run(signal: AbortSignal): Promise<void> {
-    if (this.startedAt) throw new Error("ChatGateway is already running");
+    if (this.startedAt !== undefined) throw new Error("ChatGateway is already running");
     const adapterById = routableAdapterIds(this.adapters, Boolean(this.delivery.path));
-    this.startedAt = Date.now();
-    const ownedAbort = new AbortController();
-    const stopOwned = () => ownedAbort.abort();
-    if (signal.aborted) ownedAbort.abort();
-    else signal.addEventListener("abort", stopOwned, { once: true });
-
-    const webhooks: WebhookRegistration[] = [];
     const queue = new DeliveryQueue(
       this.delivery,
       async (adapterId, message) => {
@@ -189,10 +182,44 @@ export class ChatGateway {
       },
       this.onError,
     );
-    this.queue = queue;
-    await queue.start();
-
+    const ownedAbort = new AbortController();
+    const stopOwned = () => ownedAbort.abort();
     const runners: Promise<void>[] = [];
+    let stopFailure: { error: unknown } | undefined;
+    this.startedAt = Date.now();
+    this.queue = queue;
+    try {
+      if (signal.aborted) stopOwned();
+      else signal.addEventListener("abort", stopOwned, { once: true });
+      await queue.start();
+      this.startRunners(adapterById, queue, ownedAbort.signal, runners);
+      await Promise.all(runners);
+    } finally {
+      stopOwned();
+      // Setup can fail after some adapters have started, before Promise.all.
+      const settled = Promise.allSettled(runners);
+      try {
+        // Settle inbox writes before the caller releases the single-instance lease.
+        await queue.stop();
+      } catch (error) {
+        stopFailure = { error };
+      }
+      await settled;
+      this.queue = undefined;
+      this.startedAt = undefined;
+      signal.removeEventListener("abort", stopOwned);
+    }
+    // Propagate a shutdown error only if startup and all runners succeeded.
+    if (stopFailure) throw stopFailure.error;
+  }
+
+  private startRunners(
+    adapterById: ReadonlyMap<string, ChannelAdapter>,
+    queue: DeliveryQueue,
+    signal: AbortSignal,
+    runners: Promise<void>[],
+  ): void {
+    const webhooks: WebhookRegistration[] = [];
     for (const [adapterId, adapter] of adapterById) {
       // Completed and pending messages from single-account gateways used this
       // ordinal before the adapter exposed a stable account identity.
@@ -213,7 +240,7 @@ export class ChatGateway {
         await queue.enqueue(adapterId, message, legacyAdapterId);
       };
       if (isWebhookChannelAdapter(adapter)) webhooks.push({ adapter, handler });
-      runners.push(this.superviseAdapter(adapterId, adapter, handler, ownedAbort.signal));
+      runners.push(this.superviseAdapter(adapterId, adapter, handler, signal));
     }
     // Only bind the ingress host:port when a channel actually needs a webhook
     // route. A polling-only config (e.g. Telegram/Discord) must not open an
@@ -221,22 +248,8 @@ export class ChatGateway {
     // outright when that port is already taken.
     if (webhooks.length > 0) {
       runners.push(
-        new WebhookIngressServer(this.webhook, webhooks, () => this.healthSnapshot()).run(
-          ownedAbort.signal,
-        ),
+        new WebhookIngressServer(this.webhook, webhooks, () => this.healthSnapshot()).run(signal),
       );
-    }
-    try {
-      await Promise.all(runners);
-    } finally {
-      ownedAbort.abort();
-      // Settle inbox writes before run() resolves: callers release the
-      // single-instance lease afterwards, and a late write from this queue
-      // would overwrite the next owner's accepted messages.
-      await queue.stop();
-      this.queue = undefined;
-      this.startedAt = undefined;
-      signal.removeEventListener("abort", stopOwned);
     }
   }
 

@@ -6,6 +6,9 @@ import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js"
 import { kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { HostApprovalState } from "./approval-state.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
+import { SessionManager } from "@cjhyy/code-shell-core";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { SessionCreation } from "./session-creation.js";
 import { bindHostWorker } from "./host-worker.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
 import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
@@ -436,6 +439,159 @@ test("an admitted creation is scoped to its Run and registration recovery preced
   }
   worker.observeSessionCreation(receipt);
   expect(calls).toHaveLength(3);
+});
+
+test("a restarted workbench retries only the admitted creation before dispatching the next turn", async () => {
+  const home = mkdtempSync(join(tmpdir(), "host-retry-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, "sessions");
+  const cwd = home;
+  const sessionId = "deferred";
+  const projectId = "mounted";
+  const mainRootId = "primary";
+  const project = { projectId, mainRootId };
+  const directory = new SessionV2Directory(join(home, "directory"), root);
+  cleanup.push(() => directory.close());
+  const { hostId } = directory;
+  const writes: string[] = [];
+  const failures: unknown[] = [];
+  const launch = async (locked: boolean) => {
+    const sessions = new SessionManager(root);
+    const authority = async () => ({
+      projectId,
+      rootId: mainRootId,
+      mainRoot: cwd,
+      assertCurrent() {},
+    });
+    const creation = new SessionCreation(
+      async (input) => {
+        if (locked) throw new Error("directory locked");
+        writes.push(input.proofId);
+        return directory.commitCreation(input);
+      },
+      sessions,
+      () => project,
+      undefined,
+      (error) => failures.push(error),
+    );
+    const registration = creation.workbench({
+      directory: join(home, "private"),
+      hostId: async () => hostId,
+      authorize: authority,
+    });
+    const worker = await startWorker(
+      {
+        approvalAccepted() {},
+        runAdmission: sessionRunAdmissions({
+          hostId: async () => hostId,
+          registeredProject: async (id) => directory.registeredProject(id) ?? null,
+          record: async (...args) => directory.sessionRecord(...args),
+          authority,
+          exists: (id) => sessions.exists(id),
+          trusted: () => true,
+          noRepo: () => false,
+          userHome: () => home,
+        }),
+        sessionRegistration: {
+          ...registration,
+          async recover(scope, proof) {
+            // Stand in for the Core which won create; drain sees the same private nonce.
+            if (!sessions.exists(sessionId))
+              sessions.create(
+                cwd,
+                "local",
+                "fixture",
+                sessionId,
+                null,
+                "desktop",
+                "work",
+                false,
+                undefined,
+                {
+                  capture: true,
+                  project,
+                  proof: { id: proof.proofId, origin: "desktop", runtime: "native" },
+                },
+              );
+            return registration.recover(scope, proof);
+          },
+        },
+      },
+      (request) => ({
+        type: "dispatch",
+        id: request.id,
+        generation: 1,
+        facts: {
+          session: {
+            id: sessionId,
+            ...(sessions.exists(sessionId) && {
+              cached: { sessionId, ...project, cwd, status: "confirmed" as const },
+            }),
+          },
+          project: {
+            id: projectId,
+            session: sessionId,
+            result: {
+              ...project,
+              cwd,
+              trustCwd: cwd,
+              projectPrimaryRootId: mainRootId,
+              workspaceContext: createWorkspaceContext({
+                projectId,
+                projectRevision: 1,
+                sessionMainRootId: mainRootId,
+                roots: [{ id: mainRootId, path: cwd, role: "primary" }],
+              }),
+            },
+          },
+          trust: { cwd, result: true },
+        },
+      }),
+    );
+    return {
+      close: () => worker.close(),
+      run: async (id: string, choices: Record<string, unknown>) => {
+        const result = (await worker.rendererCommand(
+          {
+            identity,
+            id,
+            method: "agent/run",
+            params: { sessionId, projectId, task: id, ...choices },
+          },
+          () => {},
+        )) as { received: Record<string, unknown> };
+        return result.received;
+      },
+    };
+  };
+  const first = await launch(true);
+  const initial = { permissionMode: "default", model: "first", effort: "high" };
+  const sent = await first.run("workbench:first", initial);
+  expect(sent).toMatchObject(initial);
+  expect(failures).toHaveLength(1);
+  await first.close();
+  const restarted = await launch(false);
+  expect(directory.registeredProject(sessionId)).toBeFalsy();
+  const next = await restarted.run("workbench:second", {
+    model: "second",
+    permissionMode: "bypassPermissions",
+    captureSessionV2Creation: "forged",
+  });
+  const record = () => directory.sessionRecord({ hostId, sessionId }, [mainRootId]);
+  expect(record()).toMatchObject({
+    settings: { permission: "default", model: "first", effort: "high" },
+    directoryVersion: 1,
+  });
+  expect(next).toMatchObject({
+    model: "second",
+    permissionMode: "default",
+    task: "workbench:second",
+  });
+  expect(next.captureSessionV2Creation).toBeUndefined();
+  expect(next.effort).toBeUndefined();
+  expect(await restarted.run("workbench:third", {})).toMatchObject(initial);
+  expect(writes).toEqual([sent.captureSessionV2Creation]);
+  expect(record()?.directoryVersion).toBe(1);
 });
 
 describe("HO-8: where a command counts as sent", () => {

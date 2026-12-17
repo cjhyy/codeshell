@@ -32,7 +32,7 @@ function extractUsageHint(name: string, usage: string | undefined): string {
 interface CommandInputProps {
   value: string;
   onChange: (value: string) => void;
-  onSubmit: (value: string) => void;
+  onSubmit: (value: string, historyId?: string) => void;
   commands: CommandDef[];
   placeholder?: string;
   /** Fired when ↓ is pressed and input is empty and history is exhausted.
@@ -178,10 +178,10 @@ export function CommandInput({
       }
     }
     // P1.7: Record input history and reset navigator
-    addToHistory(v);
+    const historyId = addToHistory(v);
     historyRef.current.refresh();
     setFromHistory(false);
-    onSubmit(v);
+    onSubmit(v, historyId);
     setSelectedIndex(0);
   };
 
@@ -211,9 +211,7 @@ export function CommandInput({
       {/* Autocomplete dropdown (above input) */}
       {showAutocomplete && filtered.length > 0 && (
         <Box flexDirection="column" marginLeft={2} marginBottom={0}>
-          {start > 0 && (
-            <Text dim>  ↑ {start} more</Text>
-          )}
+          {start > 0 && <Text dim> ↑ {start} more</Text>}
           {visible.map((cmd, i) => {
             const globalIdx = visibleStartIndex + i;
             const isSelected = globalIdx === selectedIndex;
@@ -225,12 +223,12 @@ export function CommandInput({
                 <Text color={isSelected ? "cyanBright" : "white"} bold={isSelected}>
                   {cmd.name}
                 </Text>
-                <Text dim>  {cmd.description}</Text>
+                <Text dim> {cmd.description}</Text>
               </Box>
             );
           })}
           {start + MAX_VISIBLE < filtered.length && (
-            <Text dim>  ↓ {filtered.length - start - MAX_VISIBLE} more</Text>
+            <Text dim> ↓ {filtered.length - start - MAX_VISIBLE} more</Text>
           )}
         </Box>
       )}

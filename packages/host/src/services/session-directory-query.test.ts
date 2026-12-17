@@ -329,6 +329,120 @@ test("写入复核根与身份，重试返回第一次完整结果，冲突及�
   expect((await f.list()).sessions[0]?.title).toBe("later");
 });
 
+test("显式同值只改变 Host 的字段来源，列表、回执和订阅始终只公开选择值", async () => {
+  const f = fixture();
+  const initial = { permission: "plan", model: "first", effort: "high" };
+  const createdAt = f.register("s", "a", false).startedAt;
+  expect(f.store.register({ sessionId: "s", projectId: "a", createdAt, settings: initial })).toBe(
+    true,
+  );
+  const record = () => f.store.sessionRecord({ hostId: f.hostId, sessionId: "s" }, ["r"]);
+  expect(record()?.writtenSettings).toEqual([]);
+  const page = await f.list();
+  const { directoryVersion } = page;
+  const row = page.sessions[0]!;
+  expect(row.settings).toEqual(initial);
+  expect(row.effective).toEqual(initial);
+  expect(row).not.toHaveProperty("writtenSettings");
+  const w = await f.watch("a");
+  w.sub.listed(page);
+
+  const same = await f.settings("s", { permission: "plan" }, "same");
+  expect(same).toEqual({ settings: initial, effective: initial, directoryVersion });
+  expect(record()?.writtenSettings).toEqual(["permission"]);
+  expect(await f.list()).toEqual(page);
+  await w.sub.flush(true);
+  expect(w.notices).toEqual([]);
+
+  const next = { permission: "plan", model: "second" };
+  const changed = await f.settings("s", { model: "second" }, "change");
+  expect(changed).toEqual({
+    settings: next,
+    effective: next,
+    directoryVersion: directoryVersion + 1,
+  });
+  await w.sub.flush();
+  const updated = { ...row, settings: next, effective: next };
+  expect((await f.list()).sessions).toEqual([updated]);
+  expect(w.notices[0]?.params.session).toEqual(updated);
+
+  const renamed = await f.meta("s", { customTitle: "new" }, "rename");
+  expect(renamed.session).toEqual({ ...updated, title: "new", titleSource: "custom" });
+  await w.sub.flush();
+  expect(w.notices[1]?.params.session).toEqual(renamed.session);
+
+  const clear = { permission: null, model: null };
+  const cleared = await f.settings("s", clear, "clear");
+  expect(cleared).toEqual({
+    settings: {},
+    effective: { ...f.config },
+    directoryVersion: renamed.directoryVersion + 1,
+  });
+  expect(record()?.writtenSettings).toEqual(["permission", "model"]);
+  await w.sub.flush();
+  expect(w.notices[2]?.params.session).toEqual({
+    ...renamed.session,
+    settings: {},
+    effective: f.config,
+  });
+  f.config.model = "later";
+  await w.sub.flush(true);
+  const latest = await f.list();
+  expect(latest.sessions).toEqual([{ ...renamed.session, settings: {}, effective: f.config }]);
+  expect(w.notices[3]?.params.session).toEqual(latest.sessions[0]);
+
+  expect(await f.settings("s", { permission: "plan" }, "same")).toEqual(same);
+  expect(await f.settings("s", { model: "second" }, "change")).toEqual(changed);
+  expect(await f.meta("s", { customTitle: "new" }, "rename")).toEqual(renamed);
+  expect(await f.settings("s", clear, "clear")).toEqual(cleared);
+  expect(await f.list()).toEqual(latest);
+  await w.sub.flush();
+  expect(w.notices).toHaveLength(4);
+});
+
+test("授权检查取得已选模型，写入前若模型被另一写者替换则拒绝旧授权", async () => {
+  const f = fixture();
+  const createdAt = f.register("s", "a", false).startedAt;
+  expect(
+    f.store.register({ sessionId: "s", projectId: "a", createdAt, settings: { model: "first" } }),
+  ).toBe(true);
+  const authorize = f.auth.authorize;
+  let observed: string | undefined;
+  f.auth.authorize = async (row, write, model) => {
+    const grant = await authorize(row, write, model);
+    if (write) {
+      observed = row.model;
+      expect(
+        f.store.updateSettings(
+          { hostId: f.hostId, sessionId: "s", operationId: "replace" },
+          { model: "other" },
+          { principal: "other", rootIds: ["r"] },
+        ),
+      ).toMatchObject({ kind: "committed", changed: true });
+    }
+    return grant;
+  };
+  await expect(f.settings("s", { permission: "plan" })).rejects.toMatchObject({ code: -32010 });
+  expect(observed).toBe("first");
+  expect((await f.list()).sessions[0]?.settings).toEqual({ model: "other" });
+});
+
+test("目录不能替代 CLI 房间的权限链路", async () => {
+  const f = fixture();
+  const createdAt = f.register("room", "a", false).startedAt;
+  expect(
+    f.store.register({
+      sessionId: "room",
+      projectId: "a",
+      createdAt,
+      source: { origin: "cli-room", runtime: "codex" },
+      settings: { permission: "default" },
+    }),
+  ).toBe(true);
+  await expect(f.settings("room", { permission: "plan" })).rejects.toMatchObject({ code: -32010 });
+  expect((await f.list()).sessions[0]?.settings).toEqual({ permission: "default" });
+});
+
 test("归档释放先挡发送，失败不提交，提交后磁盘故障由重开修复，旧命令与取消归档同源", async () => {
   const f = fixture();
   f.register("s");

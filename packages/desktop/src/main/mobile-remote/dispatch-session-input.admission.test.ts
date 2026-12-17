@@ -113,3 +113,13 @@ test("a mode the phone's channel cannot carry is refused, never widened or narro
     expect(run.prepared).toEqual([]);
   }
 });
+
+test("a cleared Host model blocks the old mobile executor before preparing a runtime", async () => {
+  const cleared = phone(async () => ({
+    admission: admission({ modelCleared: true }),
+    assertCurrent: async () => {},
+  }));
+  expect(await cleared.send({})).toMatchObject({ status: "rejected" });
+  expect(await cleared.send({ modelKey: "codex/previous" })).toMatchObject({ status: "rejected" });
+  expect(cleared.prepared).toEqual([]);
+});

@@ -424,6 +424,9 @@ export function applyNativeRunAdmission(
   record.planMode = admission.planMode;
   delete record.model;
   delete record.effort;
+  // Only the private Host and reserved mobile dispatchers can bind these selectors.
+  delete record.configuredModel;
+  delete record.turnModel;
   if (admission.modelExplicit) record.model = admission.model;
   if (admission.effort !== undefined) record.effort = admission.effort;
   return { ...prepared, outLine: JSON.stringify(prepared.parsed) };

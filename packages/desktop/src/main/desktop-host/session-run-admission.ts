@@ -212,11 +212,14 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
         record.createdAt,
         record.directoryVersion,
       ]),
-      storedPermission: record.settings.permission,
+      storedPermission:
+        record.settings.permission ??
+        (record.writtenSettings?.includes("permission") ? "default" : undefined),
       result: admitRunSettings({
         session: {
           state: "registered",
           settings: record.settings,
+          writtenSettings: record.writtenSettings,
           directoryVersion: record.directoryVersion,
         },
         version,
@@ -239,7 +242,14 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
     // Identity, archive and mount are judged again after the directory read.
     authority?.assertCurrent();
     return registration
-      ? { ...result.admission, registration, storedPermission }
+      ? {
+          ...result.admission,
+          registration,
+          storedPermission:
+            request.identityOnly && storedPermission
+              ? result.admission.permissionMode
+              : storedPermission,
+        }
       : result.admission;
   }
 

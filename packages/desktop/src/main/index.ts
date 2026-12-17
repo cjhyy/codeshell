@@ -1162,7 +1162,13 @@ const { externalRuntimeModelService, runWorkbench: runExternalWorkbench } =
     externalRuntimeApprovals: () => externalRuntime.approvals,
   });
 desktopHost.setExternalAdmission((request, check) =>
-  runExternalWorkbench(request.method, request.params, request.identity.webContentsId, check),
+  runExternalWorkbench(
+    request.method,
+    request.params,
+    request.identity.webContentsId,
+    check,
+    request.sessionProtocol,
+  ),
 );
 const { sweepStaleWorktrees } = registerGitReviewIpc({
   knownGitRoots,
@@ -1325,6 +1331,7 @@ registerTrustNotificationIpc({
 });
 registerNativeShutdown({
   ownsDesktopInstance,
+  preferredMainWindow,
   restoreMainWindow,
   flushRenderers: () => sessionCatalogIpc.flushRenderers(),
   disposeOperationBatchHost,

@@ -29,6 +29,7 @@ export function createExternalRendererCommands(deps: {
     payload: Record<string, unknown>,
     ownerId: number,
     assertCurrent: () => void,
+    version: 2 | 3 = 2,
   ): Promise<unknown> => {
     assertCurrent();
     const { sessionId } = payload;
@@ -126,7 +127,7 @@ export function createExternalRendererCommands(deps: {
         // Identity, archive and mount are judged by the Host now and again at the send.
         const settings = await deps.admitRun?.({
           sessionId,
-          version: 2,
+          version,
           requested: {},
           identityOnly: true,
         });
@@ -149,6 +150,7 @@ export function createExternalRendererCommands(deps: {
             ownerId,
             undefined,
             {
+              sessionProtocol: version,
               beforeInput: async () => {
                 await settings?.assertCurrent();
                 assertCurrent();

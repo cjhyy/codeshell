@@ -280,7 +280,7 @@ export class SessionV2Directory {
         projectId: row.projectId,
         createdAt: row.createdAt,
         directoryVersion: projectVersion(this.db, row.projectId),
-        settings: storedSessionSettings(this.db, sessionId),
+        ...storedSessionSettings(this.db, sessionId),
         meta: storedSessionMeta(this.db, sessionId),
         source: storedSessionSource(this.db, sessionId, row.incarnation),
       };

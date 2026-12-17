@@ -54,6 +54,7 @@ function newSessionId(): string {
 
 const noop = () => {};
 const checkNoop = async () => {};
+const runEvents = ["stream_request_start", "text_delta", "thinking_delta", "tool_use_start"];
 const readOutput = "session-v2/sessions/readOutput";
 const framedOutput = "serve/sessionOutputPage";
 const outputGap = "部分运行记录无法验证，已保留当前可见内容。请修复会话记录后重试。";
@@ -81,6 +82,7 @@ type InputSubmission = {
   draft: SubmittedDraft;
   scope: ApiScope;
   accepted: boolean;
+  sessionStreamed?: boolean;
   key?: SessionInputKey;
 };
 
@@ -239,7 +241,7 @@ export function useHubController({
   }, [activeId]);
 
   const restoreSubmission = React.useCallback(
-    (submission: { clientMessageId: string; draft: SubmittedDraft }, reason?: string) => {
+    (submission: InputSubmission, reason?: string) => {
       const restored = draftStore.current.restore(submission.draft);
       syncDraft(submission.draft.sessionId);
       if (restored)
@@ -254,7 +256,7 @@ export function useHubController({
       if (activeIdRef.current === submission.draft.sessionId) {
         setChat((previous) => ({
           ...previous,
-          run: "error",
+          run: submission.sessionStreamed ? previous.run : "error",
           items: previous.items.filter(
             (item) => item.kind !== "user" || item.clientMessageId !== submission.clientMessageId,
           ),
@@ -617,6 +619,10 @@ export function useHubController({
         liveTailSession.current = tailMissing ? sessionId : null;
         if (!tailMissing) load.reloadAfterRun = false;
         else if (latestRunning === false && !followUp) load.reloadAfterRun = true;
+        const pending = !hub && submissions.current.get(sessionId);
+        if (pending && latestRunning === false) pending.sessionStreamed = false;
+        if (pending && responseId === sessionId)
+          pending.accepted ||= persistedUserInput(detail.data.transcript, pending.clientMessageId);
         if (latestRunning || runPending.current.has(sessionId)) restored.run = "running";
         else if (
           latestRunning === false &&
@@ -870,10 +876,8 @@ export function useHubController({
         return;
       }
       if (method === "agent/runAccepted" && typeof params.sessionId === "string") {
-        if (hub) return;
-        const submission = submissions.current.get(params.sessionId);
-        if (submission) submission.accepted = true;
-        confirmSession(params.sessionId);
+        // Direct hosts broadcast a worker request ID shared by all observers.
+        if (!hub) confirmSession(params.sessionId);
         return;
       }
       if (method === "serve/configurationChanged") {
@@ -899,15 +903,18 @@ export function useHubController({
           setSessionsVersion((value) => value + 1);
         }
         const submission = submissions.current.get(sessionId);
-        if (
-          !hub &&
-          submission &&
-          ["stream_request_start", "text_delta", "thinking_delta", "tool_use_start"].includes(
-            String(event.type),
-          )
-        ) {
-          submission.accepted = true;
-          confirmSession(sessionId);
+        if (!hub && submission) {
+          const streaming = runEvents.includes(String(event.type));
+          const started = event.type === "session_started" || event.type === "session_user_message";
+          if (streaming && event.agentId === undefined) submission.sessionStreamed = true;
+          const ownInput =
+            (streaming || started) &&
+            event.clientMessageId === submission.clientMessageId &&
+            event.agentId === undefined &&
+            !event.injected &&
+            (event.authority === undefined || event.authority === "user");
+          if (ownInput) submission.accepted = true;
+          if (streaming || ownInput) confirmSession(sessionId);
         }
         if (sessionId === activeIdRef.current) {
           if (sharedOutput.current?.sessionId === sessionId && sharedOutput.current.mode === "shared") {
@@ -1185,19 +1192,22 @@ export function useHubController({
       });
       if (isCurrent()) settleReceipt(submission, receipt);
     };
+    let preserveRun = false;
     void sendInput()
       .catch((cause) => {
         if (!isCurrent()) return;
+        const rpc = cause instanceof ProtocolRequestError ? cause : undefined;
         if (
-          (submission.key && !(cause instanceof ProtocolRequestError && cause.kind === "not-sent")) ||
-          (!hub && cause instanceof ProtocolRequestError &&
-            (cause.kind === "transport" || cause.kind === "timeout"))
+          (submission.key && rpc?.kind !== "not-sent") ||
+          (!hub && (rpc?.kind === "transport" || rpc?.kind === "timeout"))
         ) {
           uncertainSubmissions.current.set(sessionId, submission);
           setDraftsRevision((value) => value + 1);
           setError("送达结果待核对，已保留这条消息和附件。", sessionId);
           void recoverUncertainSubmissions();
-        } else if (!submission.accepted)
+        } else if (!submission.accepted || (rpc?.kind === "response" && rpc.code === -32009)) {
+          // A pre-dispatch rejection leaves any visible stream to its own terminal event.
+          preserveRun = !!submission.sessionStreamed && !liveRuns.current.has(sessionId);
           restoreSubmission(
             submission,
             cause instanceof Error
@@ -1206,20 +1216,18 @@ export function useHubController({
                 : cause.message
               : undefined,
           );
-        if (activeIdRef.current === sessionId)
-          setChat((prev) => ({ ...prev, run: liveRuns.current.has(sessionId) ? "running" : "error" }));
+        }
+        if (preserveRun || activeIdRef.current !== sessionId) return;
+        const run = liveRuns.current.has(sessionId) ? "running" : "error";
+        setChat((prev) => ({ ...prev, run }));
       })
       .finally(() => {
         runPending.current.delete(sessionId);
         if (submissions.current.get(sessionId) === submission)
           submissions.current.delete(sessionId);
-        if (
-          isCurrent() &&
-          activeIdRef.current === sessionId &&
-          !liveRuns.current.has(sessionId)
-        ) {
+        if (!isCurrent() || activeIdRef.current !== sessionId) return;
+        if (!preserveRun && !liveRuns.current.has(sessionId))
           setChat((prev) => (prev.run === "running" ? { ...prev, run: "idle" } : prev));
-        }
       });
     return true;
   };

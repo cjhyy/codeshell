@@ -6,6 +6,7 @@ import http, { request as namedRequest } from "node:http";
 import https from "node:https";
 import children from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import { isDeepStrictEqual } from "node:util";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { installLocalNetworkGuard } from "../../../scripts/runtime-cost-smoke-isolation.mjs";
@@ -84,7 +85,25 @@ for (const name of ["spawn", "spawnSync", "execFile", "execFileSync"]) {
         ...args.slice(2),
       );
     }
-    if (!allowedChildren.has(command)) {
+    const volumeQuery = command === "/usr/sbin/diskutil";
+    if (volumeQuery && name === "execFileSync" && process.platform === "darwin") {
+      const device = Array.isArray(args[0]) && args[0][2];
+      const query = ["info", "-plist", device];
+      const options = {
+        encoding: "utf8",
+        timeout: 5000,
+        maxBuffer: 256 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "C", LC_ALL: "C" },
+      };
+      if (
+        typeof device === "string" &&
+        /^\/dev\/disk[0-9]+(?:s[0-9]+)*$/.test(device) &&
+        isDeepStrictEqual(args, [query, options])
+      )
+        return original.call(this, command, query, options);
+    }
+    if (volumeQuery || !allowedChildren.has(command)) {
       appendFileSync(
         join(home, "operation-read-child-denied.jsonl"),
         JSON.stringify({ pid: process.pid, api: name, command }) + "\n",

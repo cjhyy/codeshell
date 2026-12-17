@@ -126,12 +126,13 @@ export async function dispatchSessionInput(
   const allowRuntimeTransition = { allowUnownedWindow: true } as const;
   let switchedToNative = false;
   const authorizedMode = () => ctx.mobilePermissionModes.get(sessionId) ?? "default";
-  // What the phone asks for. The Host's admission below decides what runs.
-  let permissionMode =
+  // A missing choice is not a request to lower the stored mode to default.
+  const requestedPermission =
     input.permissionMode ??
     (ctx.requireModeReceipt
       ? authorizedMode()
-      : (ctx.mobilePermissionModes.get(sessionId) ?? selection.permissionMode ?? "default"));
+      : (ctx.mobilePermissionModes.get(sessionId) ?? selection.permissionMode));
+  let permissionMode = requestedPermission ?? "default";
   let settings: AdmittedRunSettings | undefined;
   const assertMode = () => {
     if (ctx.requireModeReceipt && permissionMode !== authorizedMode())
@@ -163,13 +164,15 @@ export async function dispatchSessionInput(
       return reject(errorMessage(error, "会话选择不可用。"));
     }
     if (ctx.admitRun) {
+      const selected = input.modelKey ?? input.nativeConnectionId ?? input.turnModel?.id;
       try {
         settings = await ctx.admitRun({
           sessionId,
           version: command.sessionVersion ?? 2,
           requested: {
-            permission: permissionMode,
-            model: input.modelKey ?? input.nativeConnectionId,
+            permission: requestedPermission,
+            model: selected,
+            ...(input.turnModel && { effort: input.turnModel.effort }),
           },
           ...(reserved?.authority.draft && { draftToken: reserved.token }),
           created: { mainRoot: reserved?.authority.cwd ?? selection.fallbackCwd() },
@@ -179,9 +182,13 @@ export async function dispatchSessionInput(
       }
       const { admission } = settings;
       // A stored choice wins over the phone's snapshot; the phone must reload the row.
-      const selected = input.modelKey ?? input.nativeConnectionId;
       const fromDirectory = command.sessionVersion === 3 && admission.registration !== undefined;
-      if ((fromDirectory || admission.modelExplicit) && selected && admission.model !== selected)
+      if (
+        ((fromDirectory || admission.modelExplicit || admission.modelCleared) &&
+          selected &&
+          admission.model !== selected) ||
+        (input.turnModel && admission.effort !== input.turnModel.effort)
+      )
         return reject("会话模型已在别处更改，请刷新会话后重新发送。");
       const decided = admission.permissionMode;
       // The phone's channel carries three modes. Another one is never widened or narrowed here.
@@ -229,7 +236,13 @@ export async function dispatchSessionInput(
     let external =
       !!requestedRuntime ||
       (externalCommands?.isExternal(sessionId, viewerId, selection.freshNative) ?? false);
-    if (external && stored && !requestedRuntime && !input.nativeConnectionId)
+    // Without a selected model the mirror may still point to the executor from before a clear.
+    if (
+      external &&
+      (stored || settings?.admission.modelCleared) &&
+      !requestedRuntime &&
+      !input.nativeConnectionId
+    )
       return reject("会话已选择原生模型，请确认原生连接后再发送。");
     if (external && (choice || input.command)) return reject("会话已切换至外部运行时。");
     const goal = input.goalInput;

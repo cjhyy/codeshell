@@ -151,7 +151,7 @@ export class SessionDirectoryQuery {
       rootId: state.project?.mainRootId ?? unassignedSessionProject,
       mainRoot: state.cwd,
       cwd: state.workspace?.root ?? state.cwd,
-      model: storedSessionSettings(this.db, sessionId).model,
+      model: storedSessionSettings(this.db, sessionId).settings.model,
     };
   }
 
@@ -174,7 +174,7 @@ export class SessionDirectoryQuery {
       (state.project?.mainRootId ?? unassignedSessionProject) !== view.rootId ||
       !sameRoot(state.cwd, view.mainRoot) ||
       !sameRoot(state.workspace?.root ?? state.cwd, view.cwd) ||
-      storedSessionSettings(this.db, row.sessionId).model !== view.model
+      storedSessionSettings(this.db, row.sessionId).settings.model !== view.model
     )
       return;
     return state;
@@ -183,7 +183,7 @@ export class SessionDirectoryQuery {
   private entry(view: DirectoryView, state: SessionState, activity: DirectoryActivity) {
     const { sessionId, projectId, createdAt, pendingQuestions, pendingApprovals, link } = view;
     const { customTitle, pinnedAt, archivedAt } = storedSessionMeta(this.db, sessionId);
-    const settings = storedSessionSettings(this.db, sessionId);
+    const { settings } = storedSessionSettings(this.db, sessionId);
     const branch = state.workspace?.worktree?.branch;
     return directoryEntry.parse({
       hostId: this.hostId,
@@ -397,7 +397,7 @@ export class SessionDirectoryQuery {
     }
     if (token) this.archives.commit(sessionId, token);
     const { directoryVersion } = written;
-    const settings = storedSessionSettings(this.db, sessionId);
+    const { settings } = storedSessionSettings(this.db, sessionId);
     const result =
       change.method === "updateSettings"
         ? { settings, effective: effective(settings, view), directoryVersion }

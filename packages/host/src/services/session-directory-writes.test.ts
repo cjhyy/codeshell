@@ -267,6 +267,7 @@ test("settings distinguish omitted, cleared and explicit values and only real ch
     permission: "acceptEdits",
     model: "model-1",
     effort: "high",
+    written: 7,
     updatedAt: 1_000,
   });
 
@@ -701,3 +702,36 @@ test("two processes writing at once commit every change exactly once", async () 
     f.raw((db) => db.get<{ n: number }>("SELECT count(*) AS n FROM directory_writes")!.n),
   ).toBe(2 * count);
 }, 90_000);
+
+test("creation, no-op updates and clears retain distinct field authority after reopening", () => {
+  const f = fixture();
+  const sessionId = "settings-origin";
+  const createdAt = f.create(sessionId);
+  const settings = { model: "first", permission: "default" };
+  expect(f.directory.register({ sessionId, projectId: projectA, createdAt, settings })).toBe(true);
+  const key = f.key(sessionId, "same");
+  const read = () => f.open().sessionRecord(key, [rootId]);
+  expect(read()).toMatchObject({ settings, writtenSettings: [] });
+  const update = (
+    operationId: string,
+    patch: Parameters<SessionV2Directory["updateSettings"]>[1],
+  ) => f.directory.updateSettings(f.key(sessionId, operationId), patch, f.access);
+  expect(committed(update("same", { permission: "default" }))).toEqual({
+    value: settings,
+    changed: false,
+    replayed: false,
+    directoryVersion: 1,
+  });
+  expect(read()?.writtenSettings).toEqual(["permission"]);
+  expect(update("same", { model: "first" })).toEqual({ kind: "conflict" });
+  expect(read()?.writtenSettings).toEqual(["permission"]);
+  expect(committed(update("empty", { effort: null })).changed).toBe(false);
+  expect(committed(update("same", { permission: "default" })).replayed).toBe(true);
+  expect(read()).toMatchObject({
+    settings,
+    writtenSettings: ["permission", "effort"],
+    directoryVersion: 1,
+  });
+  expect(committed(update("clear", { model: null })).value).toEqual({ permission: "default" });
+  expect(read()?.writtenSettings).toEqual(["permission", "model", "effort"]);
+});

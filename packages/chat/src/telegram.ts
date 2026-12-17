@@ -96,7 +96,8 @@ export class TelegramAdapter implements ChannelAdapter {
     lifecycle?: ChannelRunLifecycle,
   ): Promise<void> {
     let offset: number | undefined;
-    let retryMs = 1_000;
+    let pollRetryMs = 1_000;
+    let deliveryRetry: { updateId: number; delayMs: number } | undefined;
 
     while (!signal.aborted) {
       try {
@@ -110,47 +111,38 @@ export class TelegramAdapter implements ChannelAdapter {
           signal,
         );
         lifecycle?.ready();
-        retryMs = 1_000;
+        pollRetryMs = 1_000;
         for (const update of updates) {
-          const nextOffset = Math.max(offset ?? 0, update.update_id + 1);
-          if (isStale(update, this.now(), this.maxMessageAgeMs)) {
-            offset = nextOffset;
-            continue;
-          }
-          const message = toChannelMessage(update, (fileId, signal) =>
-            this.downloadFile(fileId, signal),
-          );
-          if (!message) {
-            offset = nextOffset;
-            continue;
-          }
+          const message = isStale(update, this.now(), this.maxMessageAgeMs)
+            ? undefined
+            : toChannelMessage(update, (fileId, signal) => this.downloadFile(fileId, signal));
           try {
-            await handler(message);
-            // Commit the platform cursor only after ChatGateway has durably
-            // accepted the delivery. A full/broken inbox is retried by Telegram.
-            offset = nextOffset;
+            if (message) await handler(message);
           } catch (error) {
+            const retryMs =
+              deliveryRetry?.updateId === update.update_id
+                ? Math.min(deliveryRetry.delayMs * 2, 30_000)
+                : 1_000;
+            deliveryRetry = { updateId: update.update_id, delayMs: retryMs };
             this.log(
               `Telegram update ${update.update_id} 处理失败，${retryMs}ms 后重试：${this.redact(formatError(error))}`,
             );
-            // Back off before re-polling. The offset is intentionally NOT
-            // advanced, so getUpdates returns the same pending batch instantly;
-            // without a delay the loop would hot-spin and hammer the API (and
-            // spam the log) until Telegram rate-limits us. Mirror the outer
-            // error path's backoff so a persistently-full inbox settles down.
+            // Telegram can immediately return the same unacknowledged batch.
             await this.sleepFn(retryMs, signal).catch(() => undefined);
-            retryMs = Math.min(retryMs * 2, 30_000);
             break;
           }
+          // Acknowledge only updates that were skipped or durably accepted.
+          offset = Math.max(offset ?? 0, update.update_id + 1);
+          deliveryRetry = undefined;
         }
       } catch (error) {
         if (signal.aborted) return;
         lifecycle?.unavailable(error);
         this.log(
-          `Telegram long polling 失败，${retryMs}ms 后重试：${this.redact(formatError(error))}`,
+          `Telegram long polling 失败，${pollRetryMs}ms 后重试：${this.redact(formatError(error))}`,
         );
-        await this.sleepFn(retryMs, signal).catch(() => undefined);
-        retryMs = Math.min(retryMs * 2, 30_000);
+        await this.sleepFn(pollRetryMs, signal).catch(() => undefined);
+        pollRetryMs = Math.min(pollRetryMs * 2, 30_000);
       }
     }
   }

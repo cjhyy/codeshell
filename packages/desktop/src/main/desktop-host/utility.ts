@@ -980,9 +980,11 @@ parent.on("message", ({ data, ports }) => {
       output,
       sessionRegistration: {
         confirmRuntime,
-        register: (receipt, proof) => creation.native({ ...proof, createdAt: receipt.createdAt }),
-        recover: (_scope, proof) => creation.native(proof),
-        failed: creation.failed,
+        ...creation.workbench({
+          directory: join(historyDirectory, "native-creations"),
+          hostId: sessionReadHostId,
+          authorize: (scope) => captureSessionWorkspace(scope, true),
+        }),
       },
       ...approvals.workerObservers(decisionLog, (error) =>
         console.warn("[Desktop Host] Approval log", error),
@@ -1084,7 +1086,13 @@ parent.on("message", ({ data, ports }) => {
               if (runtimeControl !== connection) throw Error("External runtime connection changed");
               fence();
             };
-            return connection.renderer(method, params, ctx.identity.webContentsId, check);
+            return connection.renderer(
+              method,
+              params,
+              ctx.identity.webContentsId,
+              check,
+              ctx.sessionProtocol,
+            );
           },
         ),
         businessRead("external/available", noBusinessArguments, () =>

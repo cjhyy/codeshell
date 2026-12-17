@@ -47,6 +47,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     payload: Record<string, unknown>,
     ownerId: number,
     check: () => void,
+    version: 2 | 3 = 2,
   ) =>
     method === "external/start"
       ? startExternalRendererSession(
@@ -57,8 +58,9 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
           deps.readSessionContext,
           undefined,
           admitRun,
+          version,
         )
-      : run(method, payload, ownerId, check);
+      : run(method, payload, ownerId, check, version);
   const invoke = (
     event: IpcMainInvokeEvent,
     method: ExternalRendererMethod,

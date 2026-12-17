@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { creationMount } from "@cjhyy/code-shell-core/internal";
+import type { NativeRetryScope } from "./native-creation-retry.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
 import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
@@ -50,6 +52,7 @@ export function bindHostWorker(
   observers: {
     output?: HostOutput;
     sessionRegistration?: {
+      retry?(scope: NativeRetryScope, check: () => void): Promise<boolean>;
       confirmRuntime?(event: RuntimeConfirmation): Promise<unknown>;
       register(receipt: SessionV2Registration, creation: NativeCreation): Promise<boolean | null>;
       recover(scope: Omit<SessionV2Registration, "createdAt">, creation: NativeCreation): Promise<boolean | null>;
@@ -469,16 +472,37 @@ export function bindHostWorker(
         rendererRunFactReader(admission.facts ?? {}),
       );
       // The Host fills permission and model; what the window sent is only a request.
-      const settings =
-        request.method === "agent/run" && normalized.sessionId
-          ? await refusal(
-              admitWorkbenchRun(observers.runAdmission, normalized, request.sessionProtocol ?? 2),
-            )
-          : undefined;
+      const admit = () =>
+        refusal(
+          admitWorkbenchRun(observers.runAdmission, normalized, request.sessionProtocol ?? 2),
+        );
+      let settings =
+        request.method === "agent/run" && normalized.sessionId ? await admit() : undefined;
+      const check = () => {
+        beforeDispatch();
+        if (!active || generation !== admission.generation || !core.canSend())
+          throw new Error("Worker generation changed");
+      };
+      check();
+      const retry = observers.sessionRegistration?.retry;
+      if (retry && normalized.sessionId && settings && !settings.admission.creating) {
+        const restored = await retry(
+          {
+            sessionId: normalized.sessionId,
+            projectId: normalized.resolvedProjectId ?? unassignedSessionProject,
+            registered: !!settings.admission.registration,
+            revalidate: settings.assertCurrent,
+            trusted: admission.facts?.trust?.result === true,
+          },
+          check,
+        );
+        if (restored) {
+          // The first decision had no directory row. Never dispatch with it.
+          settings = await admit();
+          if (!settings?.admission.registration) throw new Error("Session registration changed");
+        }
+      }
       if (settings) normalized = applyNativeRunAdmission(normalized, settings.admission);
-      beforeDispatch();
-      if (!active || generation !== admission.generation || !core.canSend())
-        throw new Error("Worker generation changed");
       const { sessionId, resolvedProjectId, tentative } = normalized;
       const projectId =
         resolvedProjectId ??
@@ -487,7 +511,7 @@ export function bindHostWorker(
         tentative?.mainRootId ??
         (projectId === unassignedSessionProject ? unassignedSessionProject : undefined);
       const registration =
-        request.method === "agent/run" && sessionId && tentative && projectId && rootId
+        settings?.admission.creating && sessionId && tentative && projectId && rootId
           ? {
               sessionId,
               projectId,
@@ -495,8 +519,9 @@ export function bindHostWorker(
                 sessionId,
                 projectId,
                 rootId,
-                settings: settings?.admission.initial,
+                settings: settings.admission.initial,
                 proofId: randomUUID(),
+                mount: creationMount(tentative.cwd),
                 cwd: tentative.cwd,
               },
             }
@@ -507,9 +532,7 @@ export function bindHostWorker(
         const params = JSON.parse(normalized.outLine).params;
         if (registration) params.captureSessionV2Creation = registration.creation.proofId;
         if (settings) await refusal(settings.assertCurrent());
-        beforeDispatch();
-        if (!active || generation !== admission.generation || !core.canSend())
-          throw new Error("Worker generation changed");
+        check();
         sent();
         outcome = await core.request(request.method, params, {
           id: admission.id,

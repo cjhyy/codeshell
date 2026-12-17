@@ -53,20 +53,31 @@ function present<T extends Record<string, unknown>>(row: T) {
   };
 }
 
-export function storedSessionSettings(
-  db: StorageDatabase,
-  sessionId: string,
-): SessionSettingChoices {
-  return present(settingsRow(db, sessionId));
+// A Host update owns each supplied field, even a clear or a same-value write.
+// Registration alone supplies initial choices, with none of these bits set.
+const WRITE_BITS = { permission: 1, model: 2, effort: 4 } as const;
+
+export function storedSessionSettings(db: StorageDatabase, sessionId: string) {
+  const { values, written } = settingsRow(db, sessionId);
+  return {
+    settings: present(values),
+    ...(written !== undefined && {
+      writtenSettings: SETTING_FIELDS.filter((field) => written & WRITE_BITS[field]),
+    }),
+  };
 }
 
-function settingsRow(db: StorageDatabase, sessionId: string): SettingsRow {
-  return (
-    db.get<SettingsRow>(
-      "SELECT permission, model, effort FROM session_settings WHERE sessionId = ?",
-      [sessionId],
-    ) ?? { permission: null, model: null, effort: null }
+function settingsRow(db: StorageDatabase, sessionId: string) {
+  const row = db.get<SettingsRow & { written: number; updatedAt: number }>(
+    "SELECT permission, model, effort, written, updatedAt FROM session_settings WHERE sessionId = ?",
+    [sessionId],
   );
+  const values: SettingsRow = {
+    permission: row?.permission ?? null,
+    model: row?.model ?? null,
+    effort: row?.effort ?? null,
+  };
+  return { values, written: row?.written, updatedAt: row?.updatedAt };
 }
 
 export function storedSessionMeta(db: StorageDatabase, sessionId: string): SessionMeta {
@@ -135,7 +146,7 @@ export function recordInitialSettings(
   if (!SETTING_FIELDS.some((key) => settings[key] !== undefined)) return;
   if (!SETTING_FIELDS.every((key) => validSetting(key, settings[key])))
     throw new Error("Invalid initial Session settings");
-  db.run("INSERT INTO session_settings VALUES (?, ?, ?, ?, ?)", [
+  db.run("INSERT INTO session_settings VALUES (?, ?, ?, ?, ?, 0)", [
     sessionId,
     settings.permission ?? null,
     settings.model ?? null,
@@ -164,18 +175,26 @@ export function writeSessionSettings(
     ([, value]) => value !== undefined,
   );
   return replayable(db, target, "updateSettings", intent, now, () => {
-    const before = settingsRow(db, target.sessionId);
+    const { values: before, written = 0, updatedAt } = settingsRow(db, target.sessionId);
+    const next = intent.reduce((bits, [field]) => bits | WRITE_BITS[field], written);
     const after = { ...before };
     for (const [field, value] of intent) after[field] = value!;
     if (patch.model !== undefined && patch.model !== before.model && patch.effort === undefined)
       after.effort = null;
     const changed = SETTING_FIELDS.some((field) => after[field] !== before[field]);
-    if (changed)
+    if (changed || next !== written)
       db.run(
-        "INSERT INTO session_settings VALUES (?, ?, ?, ?, ?) ON CONFLICT(sessionId) DO UPDATE SET " +
+        "INSERT INTO session_settings VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sessionId) DO UPDATE SET " +
           "permission = excluded.permission, model = excluded.model, effort = excluded.effort, " +
-          "updatedAt = excluded.updatedAt",
-        [target.sessionId, after.permission, after.model, after.effort, now],
+          "updatedAt = excluded.updatedAt, written = excluded.written",
+        [
+          target.sessionId,
+          after.permission,
+          after.model,
+          after.effort,
+          changed ? now : (updatedAt ?? now),
+          next,
+        ],
       );
     return { changed, value: present(after) };
   });

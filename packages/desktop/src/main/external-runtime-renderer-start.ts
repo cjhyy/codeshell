@@ -30,6 +30,7 @@ export async function startExternalRendererSession(
   resolveWorkspace = resolveExternalRuntimeStartWorkspace,
   /** The Host's decision of this Session's permission and model. */
   admitRun?: AdmitRun,
+  version: 2 | 3 = 2,
 ) {
   if (!control) throw Error("External runtime service unavailable");
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
@@ -60,7 +61,7 @@ export async function startExternalRendererSession(
   // decides permission and model before any binding or configuration is built.
   const settings = await admitRun?.({
     sessionId,
-    version: 2,
+    version,
     requested: {
       permission: payload?.planMode === true ? "plan" : payload?.permissionMode,
       effort: payload?.effort,
@@ -70,7 +71,10 @@ export async function startExternalRendererSession(
     created: { mainRoot: workspace.mainRoot },
   });
   assertCurrent();
-  const modelKey = settings?.admission.model ?? requestedKey;
+  const directoryOnly = version === 3 && settings?.admission.registration !== undefined;
+  const modelKey =
+    settings?.admission.model ??
+    (directoryOnly || settings?.admission.modelCleared ? "" : requestedKey);
   const parsed = parseExternalRuntimeModelKey(modelKey);
   // The Session's own model decides the executor; a native choice is not started here.
   if (!parsed) throw new Error("会话当前选择的不是外部运行时模型，请重新打开会话后再发送。");

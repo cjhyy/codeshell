@@ -72,6 +72,10 @@ export function isCronExpression(s: string): boolean {
   return parts.every((p) => /^[\d*/,-]+$/.test(p));
 }
 
+function parseCronNumber(value: string): number {
+  return /^[0-9]+$/.test(value) ? Number(value) : NaN;
+}
+
 function parseField(field: string, spec: FieldSpec): Set<number> {
   const out = new Set<number>();
   for (const part of field.split(",")) {
@@ -80,7 +84,7 @@ function parseField(field: string, spec: FieldSpec): Set<number> {
     const stepSplit = part.split("/");
     if (stepSplit.length > 2) throw new Error(`Invalid cron step in "${field}"`);
     const [rangePart, stepPart] = stepSplit;
-    const step = stepPart === undefined ? 1 : parseInt(stepPart, 10);
+    const step = stepPart === undefined ? 1 : parseCronNumber(stepPart);
     if (!Number.isInteger(step) || step <= 0) {
       throw new Error(`Invalid cron step in "${field}"`);
     }
@@ -94,10 +98,10 @@ function parseField(field: string, spec: FieldSpec): Set<number> {
       const bounds = rangePart.split("-");
       if (bounds.length !== 2) throw new Error(`Invalid cron field "${field}"`);
       const [a, b] = bounds;
-      lo = parseInt(a, 10);
-      hi = parseInt(b, 10);
+      lo = parseCronNumber(a);
+      hi = parseCronNumber(b);
     } else {
-      lo = parseInt(rangePart, 10);
+      lo = parseCronNumber(rangePart);
       hi = lo;
     }
 
