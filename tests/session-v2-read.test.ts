@@ -923,33 +923,37 @@ test("a real native Engine creation receipt reaches registration through worker 
   }
   const provider = "session-v2-fixture";
   registerProvider(provider, FixtureProvider);
-  const engine = new Engine({
-    llm: { provider, model: "fixture", apiKey: "synthetic" } as never,
-    cwd: host.base,
-    workspaceContext: createWorkspaceContext({
-      projectId: fixture.projectA,
-      projectRevision: 1,
-      sessionMainRootId: "fixture-root",
-      roots: [{ id: "fixture-root", path: host.base, role: "primary" }],
-    }),
-    sessionStorageDir: host.root,
-    settingsScope: "isolated",
-    headless: true,
-    enabledBuiltinTools: [],
-    behaviorProfiles: [
-      {
-        id: "fixture",
-        activateForSessionKinds: ["work"],
-        disableSessionTitle: true,
-        disableHooks: true,
-        disableInstructions: true,
-        disableMemoryContext: true,
-        disableCapabilityContext: true,
-        disableSourcesContext: true,
-        disableMcp: true,
-      },
-    ],
-  });
+  const createEngine = (mounted: boolean) =>
+    new Engine({
+      llm: { provider, model: "fixture", apiKey: "synthetic" } as never,
+      cwd: host.base,
+      workspaceContext: mounted
+        ? createWorkspaceContext({
+            projectId: fixture.projectA,
+            projectRevision: 1,
+            sessionMainRootId: "fixture-root",
+            roots: [{ id: "fixture-root", path: host.base, role: "primary" }],
+          })
+        : undefined,
+      sessionStorageDir: host.root,
+      settingsScope: "isolated",
+      headless: true,
+      enabledBuiltinTools: [],
+      behaviorProfiles: [
+        {
+          id: "fixture",
+          activateForSessionKinds: ["work"],
+          disableSessionTitle: true,
+          disableHooks: true,
+          disableInstructions: true,
+          disableMemoryContext: true,
+          disableCapabilityContext: true,
+          disableSourcesContext: true,
+          disableMcp: true,
+        },
+      ],
+    });
+  const engine = createEngine(true);
   cleanups.push(() => engine.dispose());
   const output = new StoredDesktopOutput(host.root);
   async function run(sessionId: string, register = true, capture = true) {
@@ -994,6 +998,60 @@ test("a real native Engine creation receipt reaches registration through worker 
     (await ask("session-v2/sessions/readOutput", { hostId, projectId, sessionId: fixture.session }))
       .items,
   ).toContainEqual(expect.objectContaining({ preview: fixture.outputText }));
+
+  // Exercise the private, per-dispatch nonce both with and without a project.
+  const { SessionCreation } =
+    await import("../packages/desktop/src/main/desktop-host/session-creation.js");
+  const { SessionV2Directory } = await import("../packages/host/src/index.session-v2.js");
+  const { unassignedSessionProject } = await import("@cjhyy/code-shell-core/session-v2");
+  const directory = new SessionV2Directory(join(host.base, "creation"), host.root, host.base);
+  const unassigned = createEngine(false);
+  cleanups.push(
+    () => directory.close(),
+    () => unassigned.dispose(),
+  );
+  for (const mounted of [true, false]) {
+    const sessionId = mounted ? "new-work" : "new-unassigned";
+    const proofId = "trusted-" + sessionId;
+    const project = mounted ? { projectId, mainRootId: "fixture-root" } : undefined;
+    const creation = new SessionCreation(
+      async (input) => directory.commitCreation(input),
+      host.manager,
+      () => project,
+      () => host.base,
+    );
+    const admission = {
+      sessionId,
+      proofId,
+      cwd: host.base,
+      projectId: project?.projectId ?? unassignedSessionProject,
+      rootId: project?.mainRootId ?? unassignedSessionProject,
+    };
+    const dispatch = async (nonce: string) => {
+      const receipts: number[] = [];
+      await (mounted ? engine : unassigned).run(fixture.runText, {
+        sessionId,
+        captureSessionV2Creation: nonce,
+        onStream(event) {
+          if (event.type === "session_started" && event.createdSessionAt !== undefined)
+            receipts.push(event.createdSessionAt);
+        },
+      });
+      return receipts;
+    };
+    const timestamps = await dispatch(proofId);
+    expect(timestamps).toEqual([host.manager.readSessionState(sessionId)!.startedAt]);
+    expect(await creation.native({ ...admission, createdAt: timestamps[0] })).toBe(true);
+    expect(await dispatch("resume")).toEqual([]);
+    expect(await creation.native({ ...admission, proofId: "resume" })).toBe(false);
+    expect(
+      directory.sessionRecord({ hostId: directory.hostId, sessionId }, [admission.rootId]),
+    ).toMatchObject({
+      directoryVersion: 1,
+      projectId: admission.projectId,
+      source: { origin: "desktop", runtime: "native" },
+    });
+  }
 });
 
 test("the mobile reader opens the latest page even after a cold start and retires refused output", async () => {

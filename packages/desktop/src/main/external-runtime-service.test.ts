@@ -8503,3 +8503,376 @@ describe("Main's mirror and control", () => {
     }
   });
 });
+
+describe("Host creation authority", () => {
+  const projectBinding = { projectId: "new-project", mainRootId: "mounted" };
+  async function fixture(lostReplies = 1) {
+    const { SessionCreation } = await import("./desktop-host/session-creation.js");
+    const { SessionTitles } = await import("./desktop-host/session-title.js");
+    const { SessionV2Directory } = await import("@cjhyy/code-shell-host/session-v2");
+    const cwd = realpathSync(testHome);
+    const directory = new SessionV2Directory(join(cwd, "directory"), sessionsRoot());
+    const writes: string[] = [];
+    const errors: unknown[] = [];
+    const creation = new SessionCreation(
+      async (input) => {
+        const result = directory.commitCreation(input);
+        writes.push(result);
+        if (writes.length <= lostReplies) throw Error("reply lost after commit");
+        return result;
+      },
+      new SessionManager(),
+      () => projectBinding,
+      undefined,
+      (error) => errors.push(error),
+    );
+    const prompts: string[] = [];
+    const jobs: Promise<string>[] = [];
+    const titles = new SessionTitles(
+      async (input) => directory.generatedTitle(input),
+      new SessionManager(),
+      async () =>
+        ({
+          async createMessage({ messages, usagePurpose }: any) {
+            expect(usagePurpose).toBe("title");
+            prompts.push(messages[0].content);
+            return {
+              text: "“CLI 标题”",
+              usage: { promptTokens: 2, completionTokens: 1, totalTokens: 3 },
+            };
+          },
+        }) as never,
+      () => {},
+    );
+    const svc = service({ external_agent_runtime: true }, undefined, {
+      creation: {
+        external: creation.external.bind(creation),
+        failed: creation.failed,
+        confirmRuntime: async (event) => directory.confirmRuntime(event),
+        async externalDraft(sessionId, inputId, token) {
+          const { rememberMobileInput } =
+            await import("../host/composition/mobile-input-evidence.js");
+          return rememberMobileInput(directory, sessionsRoot(), { sessionId, inputId, token });
+        },
+      },
+      titles: {
+        generate(input: Parameters<typeof titles.generate>[0]) {
+          const job = titles.generate(input);
+          jobs.push(job);
+          return job;
+        },
+      },
+      readMainAuthority: () => ({ projectTrusted: true, projectBinding }),
+    });
+    const { control, mirror } = controlOf(svc);
+    const workspace = { cwd, mainRoot: cwd, assertStartAuthority() {} };
+    const scope = (sessionId: string) => ({
+      sessionId,
+      hostId: directory.hostId,
+      projectId: projectBinding.projectId,
+    });
+    const record = (sessionId: string) =>
+      directory.sessionRecord(scope(sessionId), ["mounted"], cwd);
+    return {
+      creation,
+      directory,
+      svc,
+      control,
+      mirror,
+      workspace,
+      scope,
+      record,
+      cwd,
+      prompts,
+      jobs,
+      writes,
+      errors,
+    };
+  }
+
+  for (const kind of ["codex", "claude-code"] as const) {
+    test(
+      kind + " phone launch waits for the original input, even with an immediate reply",
+      async () => {
+        const f = await fixture();
+        const sessionId = "phone-draft";
+        const key = { ...f.scope(sessionId), inputId: "first-input", operationId: "operation" };
+        const modelKey = kind + "/fixture";
+        const root = {
+          rootId: "mounted",
+          cwd: f.cwd,
+          identity: "mount",
+          settings: { model: modelKey },
+        };
+        const bridge = { panelOwnerWebContentsId: () => 77, isSessionRunning: () => false };
+        try {
+          const reserved = f.directory.inputReservation(
+            key,
+            ["mounted"],
+            "mobile:device",
+            "digest",
+            true,
+            root,
+            [root],
+          );
+          if (reserved?.kind !== "reserved") throw Error("missing draft");
+          await startMobileExternalRuntime(
+            {
+              control: () => f.control,
+              mirror: f.mirror,
+              bridge: () => bridge,
+              history: async () => [],
+              windows: () => [{ isDestroyed: () => false, webContents: { id: 77 } } as never],
+            },
+            {
+              sessionId,
+              modelKey,
+              cwd: f.cwd,
+              mainRoot: f.cwd,
+              owner: 77,
+              createNew: true,
+              assertCurrent() {},
+            },
+          );
+          expect(f.record(sessionId)).toBeNull();
+          providerSend = async (args) => {
+            const { onEvent } = args.hooks as { onEvent(event: StreamEvent): void };
+            onEvent({ type: "text_delta", text: "short reply" });
+          };
+          const result = await f.svc.send(
+            sessionId,
+            { text: "question", clientMessageId: key.inputId, sessionInputToken: reserved.token },
+            77,
+          );
+          expect(result.reason).toBe("completed");
+          expect(f.errors).toEqual([]);
+          expect(await Promise.all(f.jobs)).toEqual(["saved"]);
+          expect(f.record(sessionId)).toMatchObject({
+            directoryVersion: 2,
+            settings: root.settings,
+            source: { origin: "mobile", runtime: kind },
+            projectId: projectBinding.projectId,
+          });
+          expect(f.directory.rememberInput(key, reserved.token, null)).toBe(result.receipt?.turnId);
+          expect(f.writes).toEqual([]);
+        } finally {
+          await f.svc.stopAll();
+          f.directory.close();
+        }
+      },
+    );
+
+    test(
+      kind +
+        " retries a failed start, registers before any output and titles only the first committed turn",
+      async () => {
+        const f = await fixture();
+        const { readPublishedOutputStream } = await import("@cjhyy/code-shell-core/internal");
+        const { SessionHistoryIndex } =
+          await import("../../../host/src/services/session-history-index.js");
+        const index = new SessionHistoryIndex(join(testHome, "history"), sessionsRoot());
+        const id = "fresh-cli";
+        const modelKey = kind + "/fixture";
+        const scope = f.scope(id);
+        const launch = () =>
+          startExternalRendererSession(
+            f.control,
+            {
+              sessionId: id,
+              modelKey,
+              cwd: f.cwd,
+              permissionMode: "default",
+              planMode: kind === "claude-code",
+              creation: { origin: "automation" },
+            },
+            77,
+            () => {},
+            async () => ({ developerInstructions: "", workspaceProfile: undefined }),
+            async () => f.workspace,
+          );
+        try {
+          failNextStart = true;
+          await expect(launch()).rejects.toThrow("startup failed");
+          const manager = new SessionManager();
+          const created = manager.readSessionState(id)!;
+          expect(f.record(id)).toBeNull();
+          expect(f.writes).toEqual([]);
+          await launch();
+          await launch();
+          expect(starts).toHaveLength(2);
+          expect(f.writes).toEqual(["created", "duplicate"]);
+          expect(f.record(id)).toMatchObject({
+            source: { origin: "desktop", runtime: kind },
+            directoryVersion: 1,
+            createdAt: created.startedAt,
+            settings: { model: modelKey, permission: kind === "claude-code" ? "plan" : "default" },
+            projectId: projectBinding.projectId,
+          });
+          expect(f.directory.list(scope)?.sessions).toEqual([]);
+          const identity = f.directory.historyIdentity(scope, ["mounted"], f.cwd)!;
+          expect(identity).toBe(created.sessionV2Creation!.coverage);
+          const stream = () => readPublishedOutputStream(sessionsRoot(), id, {}, () => {});
+          expect(stream()).toMatchObject({ status: "absent", coverageIdentity: identity });
+          expect(index.project(id, identity).status).toBe("empty");
+          providerSend = async (args) => {
+            const { onEvent } = args.hooks as { onEvent(event: StreamEvent): void };
+            onEvent({ type: "text_delta", text: "可见回答" });
+          };
+          const sent = await f.svc.send(
+            id,
+            { text: "hidden framing", displayText: "可见问题", clientMessageId: "question" },
+            77,
+          );
+          expect(sent.reason).toBe("completed");
+          expect(await Promise.all(f.jobs)).toEqual(["saved"]);
+          expect(f.prompts).toEqual(["User: 可见问题\n\nAssistant: 可见回答\n\nTitle:"]);
+          const state = manager.readSessionState(id)!;
+          expect(state.title).toBe("CLI 标题");
+          expect(state.tokenUsage.totalTokens).toBeGreaterThanOrEqual(3);
+          expect(f.record(id)?.directoryVersion).toBe(2);
+          const start = streamEvents.find((event) => event.type === "session_started")!;
+          expect(start).toMatchObject({ sessionId: id, createdSessionAt: created.startedAt });
+          expect(typeof start.outputCursor).toBe("string");
+          const published = stream();
+          if (published.status !== "ok") throw Error(published.status);
+          expect(published.coverageIdentity).toBe(identity);
+          expect(published.incarnation).not.toBe(identity);
+          expect(index.project(id, identity)).toMatchObject({
+            status: "ok",
+            incarnation: published.incarnation,
+          });
+          const journal = readOutputJournal(sessionsRoot(), id, { maxFrames: 64 });
+          if (journal.status !== "ok") throw Error(journal.status);
+          expect(
+            journal.frames.filter((frame) => frame.event.type === "session_title"),
+          ).toHaveLength(1);
+          expect(
+            journal.frames.find((frame) => frame.event.type === "session_started")?.cursor,
+          ).toBe(start.outputCursor);
+          await f.svc.send(id, { text: "second" }, 77);
+          expect(f.jobs).toHaveLength(1);
+          expect(
+            streamEvents.filter((e) => e.type === "session_started").at(-1)?.createdSessionAt,
+          ).toBeUndefined();
+          await f.svc.stop(id);
+          await launch();
+          expect(f.writes).toHaveLength(2);
+          expect(f.errors).toEqual([]);
+        } finally {
+          await f.svc.stopAll();
+          index.close();
+          f.directory.close();
+        }
+      },
+    );
+  }
+
+  test("automation waits for durable acceptance, replays its occurrence without resending or relaunching", async () => {
+    const f = await fixture();
+    const id = "scheduled-cli";
+    const submission = createExternalRuntimeHostSubmission({
+      control: () => f.control,
+      mirror: f.mirror,
+      ownerWindow: () => undefined,
+      initialContext: async () => {
+        expect(f.record(id)).toBeNull();
+        return undefined;
+      },
+      resolveStartWorkspace: async () => f.workspace,
+    });
+    const run = () =>
+      submission.runAutomation({
+        sessionId: id,
+        text: "scheduled",
+        modelKey: "codex/fixture",
+        clientMessageId: "occurrence-1",
+        newSession: { cwd: f.cwd },
+      });
+    try {
+      providerStart = async () => {
+        expect(f.record(id)).toBeNull();
+      };
+      providerSend = async () => {
+        expect(f.record(id)?.source).toEqual({ origin: "automation", runtime: "codex" });
+      };
+      expect(await run()).toMatchObject({ ok: true });
+      expect(f.record(id)).toMatchObject({
+        projectId: projectBinding.projectId,
+        directoryVersion: 1,
+        source: { origin: "automation", runtime: "codex" },
+      });
+      expect(await run()).toMatchObject({ ok: true });
+      expect(starts).toHaveLength(1);
+      expect(providerInputs).toHaveLength(1);
+      expect(f.writes).toEqual(["created", "duplicate"]);
+      expect(f.errors).toEqual([]);
+    } finally {
+      await f.svc.stopAll();
+      f.directory.close();
+    }
+  });
+
+  test("unconfirmed start retries only the storage receipt while a conflict closes its CLI", async () => {
+    const f = await fixture(3);
+    const sessionId = "lost-reply";
+    const start = () =>
+      f.svc.ensure({
+        ...request,
+        sessionId,
+        cwd: f.cwd,
+        model: "fixture",
+        modelKey: "codex/fixture",
+        creation: { origin: "desktop", settings: {} },
+      });
+    try {
+      await expect(start()).rejects.toThrow("reply lost");
+      expect(f.record(sessionId)?.directoryVersion).toBe(1);
+      await start();
+      expect(starts).toHaveLength(1);
+      expect(f.writes).toEqual(["created", "duplicate", "duplicate", "duplicate"]);
+      await f.svc.stop(sessionId);
+      renameSync(join(sessionsRoot(), sessionId), join(sessionsRoot(), "old-cli"));
+      await expect(start()).rejects.toThrow("identity conflict");
+      expect(f.record(sessionId)).toBeNull();
+      expect(f.writes.at(-1)).toBe("conflict");
+      expect(mirrorOf(f.svc).hasSession(sessionId)).toBe(false);
+    } finally {
+      await f.svc.stopAll();
+      f.directory.close();
+    }
+  });
+
+  test("reopening an existing unregistered CLI never generates a creation receipt", async () => {
+    const f = await fixture();
+    const id = "legacy-cli";
+    try {
+      new SessionManager().create(
+        f.cwd,
+        "codex/fixture",
+        "codex",
+        id,
+        null,
+        "desktop",
+        "work",
+        false,
+        undefined,
+        { project: projectBinding },
+      );
+      await f.svc.ensure({
+        ...request,
+        cwd: f.cwd,
+        sessionId: id,
+        creation: { origin: "desktop", settings: {} },
+      });
+      await f.svc.send(id, "resume", 77);
+      expect(f.writes).toEqual([]);
+      expect(f.record(id)).toBeNull();
+      expect(
+        streamEvents.find((e) => e.type === "session_started")?.createdSessionAt,
+      ).toBeUndefined();
+    } finally {
+      await f.svc.stopAll();
+      f.directory.close();
+    }
+  });
+});

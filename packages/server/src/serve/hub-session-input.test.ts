@@ -167,13 +167,13 @@ test("Hub settings storage follows the workspace authority and is not reachable 
       userRow("a", sessionInputToken),
     );
     expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted" });
-    // The draft's creator was never recorded, so its origin is not claimed to be the Hub.
+    // The trusted reservation, including its origin, was committed with the first receipt.
     expect(settings.record(sessionId)).toMatchObject({
       projectId: "hub-project",
       directoryVersion: 1,
       settings: {},
       meta: {},
-      source: { origin: "unknown" },
+      source: { origin: "hub", runtime: "native" },
     });
 
     const patch = { permission: "acceptEdits", model: "model-1" };

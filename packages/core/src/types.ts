@@ -490,6 +490,7 @@ export interface SessionState {
   runActivityAt?: number;
   /** Creation proof for admitted v2 workbench Sessions. Old state has no receipt. */
   sessionV2CreatedAt?: number;
+  sessionV2Creation?: import("./session/creation.js").SessionCreationProof;
   /** Current run's durable user-message identity; optional on historical state. */
   runId?: string;
   /** Host checkpoint for accepting a recorded external Goal reply. */

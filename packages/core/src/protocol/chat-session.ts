@@ -33,7 +33,7 @@ export interface PendingApprovalEntry {
 }
 
 export interface TurnOpts {
-  captureSessionV2Creation?: boolean;
+  captureSessionV2Creation?: boolean | string;
   /** Private Host reservation linked to the canonical input record. */
   sessionInputToken?: string;
   /** Host-attested connection for one reserved input only. */

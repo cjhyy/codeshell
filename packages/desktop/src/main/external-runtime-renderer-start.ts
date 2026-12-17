@@ -58,6 +58,15 @@ export async function startExternalRendererSession(
     throw new Error("external runtime context is too large");
   assertCurrent();
   const started = await control.ensure({
+    creation: {
+      origin: "desktop",
+      settings: {
+        model: modelKey,
+        ...(payload.planMode === true
+          ? { permission: "plan" }
+          : payload.permissionMode === permissionMode && { permission: permissionMode }),
+      },
+    },
     kind: parsed.kind,
     ...(parsed.runtimeId ? { runtimeId: parsed.runtimeId } : {}),
     sessionId,

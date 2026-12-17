@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Worker, MessageChannel } from "node:worker_threads";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import { isOperationLedgerRequest } from "@cjhyy/code-shell-core/internal/operations";
@@ -15,6 +16,7 @@ export type AutomationRunNotice =
 interface AutomationRunServices {
   operations: Pick<HostRunOperations, "open">;
   notice(message: AutomationRunNotice): void;
+  register?(id: string, proofId: string, createdAt: number, cwd: string): Promise<void>;
   share(sessionId: string, enabled: boolean): void;
   publish(sessionId: string, event: unknown): void;
   drain(): Promise<void>;
@@ -87,10 +89,12 @@ export class HostAutomationRuns {
     native: Pick<CronPeer, "call">,
   ) {
     const { port1, port2 } = new MessageChannel();
+    const creationId = randomUUID();
+    let registration: Promise<void> | undefined;
     let worker: Worker;
     try {
       worker = new Worker(this.workerUrl, {
-        workerData: { port: port2 },
+        workerData: { port: port2, creationId },
         transferList: [port2],
         env: { ...process.env, PATH: searchPath },
       });
@@ -147,9 +151,29 @@ export class HostAutomationRuns {
         if (method !== "output") return;
         const { sessionId, event } = input as {
           sessionId: string;
-          event: { type?: string; runId?: string };
+          event: {
+            type?: string;
+            runId?: string;
+            sessionId?: string;
+            createdSessionAt?: number;
+            agentId?: string;
+          };
         };
         if (sessionId !== (meta?.sessionId ?? job.id)) return;
+        if (
+          meta &&
+          !registration &&
+          event?.type === "session_started" &&
+          event.agentId === undefined &&
+          event.sessionId === meta.sessionId &&
+          Number.isSafeInteger(event.createdSessionAt)
+        ) {
+          registration = services
+            .register?.(sessionId, creationId, event.createdSessionAt!, meta.cwd)
+            .catch((error) =>
+              console.warn("[Automation] Session registration refused", job.id, error),
+            );
+        }
         if (
           !cap &&
           meta &&
@@ -195,6 +219,7 @@ export class HostAutomationRuns {
       peer.close();
       try {
         await worker.terminate();
+        await registration;
         await services.drain();
       } finally {
         if (meta) {

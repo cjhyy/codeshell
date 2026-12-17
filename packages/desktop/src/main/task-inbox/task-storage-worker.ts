@@ -8,8 +8,7 @@ import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { isApprovalLogCommand, runApprovalLog } from "../../host/composition/approval-log.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
 import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
-import { readExternalSubmissionHistory } from "../external-submission-history.js";
-import { readMobileInputEvidence } from "../../host/composition/mobile-input-evidence.js";
+import { readMobileInputEvidence, rememberMobileInput } from "../../host/composition/mobile-input-evidence.js";
 import { readTranscriptContext } from "../../host/composition/transcript-context.js";
 import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
 import {storedMimiProactiveState} from "../../host/composition/mimi-proactive-state.js";
@@ -117,10 +116,14 @@ await serveSessionIndexWorker({
       switch (command) {
         case "session-v2/hostId":
           return sessionV2.hostId;
+        case "session-v2/generatedTitle":
+          return sessionV2.generatedTitle(payload as Parameters<SessionV2Directory["generatedTitle"]>[0]);
+        case "session-v2/commitCreation":
+          return sessionV2.commitCreation(payload as Parameters<SessionV2Directory["commitCreation"]>[0]);
         case "session-v2/register":
           return sessionV2.register(payload as SessionV2Registration);
-        case "session-v2/recover":
-          return sessionV2.recover(payload as Parameters<SessionV2Directory["recover"]>[0]);
+        case "session-v2/confirmRuntime":
+          return sessionV2.confirmRuntime(payload as Parameters<SessionV2Directory["confirmRuntime"]>[0]);
         case "session-v2/registeredProject":
           return { projectId: sessionV2.registeredProject(payload as string) ?? null };
         case "session-v2/historyIdentity":
@@ -137,25 +140,17 @@ await serveSessionIndexWorker({
           return sessionV2.rejectInput(
             ...(payload as Parameters<SessionV2Directory["rejectInput"]>),
           );
+        case "session-v2/externalDraft":
         case "session-v2/inputEvidence": {
-          const key = payload as Parameters<SessionV2Directory["rememberInput"]>[0] & {
+          const event = payload as Parameters<SessionV2Directory["rememberInput"]>[0] & {
             token: string;
           };
-          const { sessionId, inputId, token } = key;
-          const prior = sessionV2.rememberInput(key, token, null);
-          if (prior) return prior;
-          const { accepted } = readExternalSubmissionHistory(
-            join(ctx.sessionsRoot, sessionId, "transcript.jsonl"),
-            inputId,
-            token,
+          return rememberMobileInput(
+            sessionV2,
+            ctx.sessionsRoot,
+            event,
+            command === "session-v2/inputEvidence" ? event : undefined,
           );
-          const turnId =
-            accepted?.data.role === "user" &&
-            !accepted.data.injected &&
-            accepted.data.sessionInputToken === token
-              ? accepted.id
-              : null;
-          return sessionV2.rememberInput(key, token, turnId);
         }
         // Storage for the settings and metadata writes. No connection dispatches these yet.
         case "session-v2/sessionRecord":
