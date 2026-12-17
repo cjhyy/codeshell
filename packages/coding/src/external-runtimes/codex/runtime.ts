@@ -947,9 +947,17 @@ export class CodexRuntime {
       return this.answerMcpElicitation(params);
     }
     if (method === "item/tool/requestUserInput") {
-      return this.hooks.onUserInput
-        ? await this.hooks.onUserInput({ method, params })
-        : { answers: {} };
+      const owner = this.activeTurn;
+      const input = objectOf(params);
+      const current = () =>
+        this.activeTurn === owner &&
+        !owner?.completed &&
+        !this.client.isClosed &&
+        (input?.threadId === undefined || input.threadId === this.threadId) &&
+        (input?.turnId === undefined || (!!owner?.id && input.turnId === owner.id));
+      if (!current() || !this.hooks.onUserInput) return { answers: {} };
+      const result = await this.hooks.onUserInput({ method, params });
+      return current() ? result : { answers: {} };
     }
     if (!method.includes("requestApproval")) {
       // Some other server request (user input, …). Leave unhandled so the client

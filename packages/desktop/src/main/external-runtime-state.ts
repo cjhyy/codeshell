@@ -7,7 +7,6 @@ import {
   persistExternalRuntimeModel,
 } from "./external-runtime-session-setup.js";
 import { preserveLegacyAcpTarget } from "./external-runtime-binding-identity.js";
-import { isAcpQuestionCall } from "./external-runtime-output.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -158,7 +157,7 @@ export class ExternalRuntimeSessionRecorder {
     string,
     { toolName: string; args: Record<string, unknown>; block: ContentBlock }
   >();
-  private readonly unresolvedTools = new Map<string, { toolName: string; acpQuestion: boolean }>();
+  private readonly unresolvedTools = new Map<string, { toolName: string; question: boolean }>();
   private usage: UsageSnapshot = {
     promptTokens: 0,
     completionTokens: 0,
@@ -1020,7 +1019,7 @@ export class ExternalRuntimeSessionRecorder {
         });
         this.unresolvedTools.set(event.toolCall.id, {
           toolName: event.toolCall.toolName,
-          acpQuestion: isAcpQuestionCall(event.toolCall),
+          question: event.toolCall.presentation === "question",
         });
         break;
       }
@@ -1280,9 +1279,14 @@ export class ExternalRuntimeSessionRecorder {
     // tool_result in the transcript.
     this.commitAllDeferredToolUses();
     this.flushToolUseMessage();
-    for (const [toolCallId, { toolName, acpQuestion }] of this.unresolvedTools) {
-      if (acpQuestion) {
-        const result: ToolResult = { id: toolCallId, toolName, question: { status: "cancelled" } };
+    for (const [toolCallId, { toolName, question }] of this.unresolvedTools) {
+      if (question) {
+        const result: ToolResult = {
+          id: toolCallId,
+          toolName,
+          presentation: "question",
+          question: { status: "cancelled" },
+        };
         this.appendQuestionResult(result);
         const event = this.appendDurable({ type: "tool_result", result });
         this.unresolvedTools.delete(toolCallId);

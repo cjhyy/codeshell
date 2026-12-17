@@ -1,3 +1,4 @@
+import { questionOutcome, recordExternalQuestion } from "./external-runtime-question.js";
 import { askUserApprovalRequest } from "./external-runtime-approvals.js";
 import type { ExternalRuntimeServiceDeps } from "./external-runtime-service-deps.js";
 import type { startExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
@@ -121,13 +122,19 @@ export function externalAskUser(
   sessionId: string,
   ask: Ask,
   capture: CaptureApproval,
+  onEvent: NonNullable<Hooks["onEvent"]>,
 ): NonNullable<ToolContext["askUser"]> {
   return async (question, options) => {
     const card = askUserApprovalRequest(question, { ...options });
     const attempt = capture(card, options);
     if (!attempt.current()) throw new Error("External runtime authority was revoked");
-    const decision = await ask(sessionId, card, { signal: attempt.signal, attempt });
+    const send = (request: typeof card) =>
+      ask(sessionId, { ...request, reportFailure: true }, { signal: attempt.signal, attempt });
+    const decision = options?.toolCallId
+      ? await send(card)
+      : await recordExternalQuestion(attempt, onEvent, question, card.args, send);
     if (!attempt.current()) throw new Error("External runtime authority was revoked");
+    options?.onOutcome?.(questionOutcome(decision));
     return decision.answer ?? decision.reason ?? (decision.approved ? "approved" : "denied");
   };
 }
@@ -239,8 +246,16 @@ export function externalRuntimeApprovalOptions({
               const attempt = capture({ toolName: "__ask_user__" });
               return answerCodexUserInput(
                 request.params,
-                (text, options) =>
-                  ask(askUserApprovalRequest(text, options), { signal: attempt.signal, attempt }),
+                (text, options, source) =>
+                  recordExternalQuestion(
+                    attempt,
+                    onEvent,
+                    text,
+                    options,
+                    (card) =>
+                      ask({ ...card, reportFailure: true }, { signal: attempt.signal, attempt }),
+                    source,
+                  ),
                 attempt.current,
               );
             },

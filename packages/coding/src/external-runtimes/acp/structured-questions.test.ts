@@ -188,7 +188,12 @@ test("approved ACP presents and records one question per original typed ID, with
     { requestId: "17", businessSessionId, question: choice.params.message },
   ]);
   expect(calls[0].toolCallId).not.toBe(calls[1].toolCallId);
+  const starts = f.events.filter((event) => event.type === "tool_use_start");
+  expect(starts.map(({ toolCall }) => [toolCall.id, toolCall.presentation])).toEqual(
+    calls.map((c) => [c.toolCallId, "question"]),
+  );
   const results = f.events.filter((event) => event.type === "tool_result");
+  expect(results.map(({ result }) => result.presentation)).toEqual(["question", "question"]);
   expect(results.map(({ result }) => [result.id, result.question])).toEqual([
     [calls[0].toolCallId, answer("摘要, 表格")],
     [calls[1].toolCallId, answer("保留原换行\n第二行")],

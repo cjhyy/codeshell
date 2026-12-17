@@ -49,6 +49,7 @@ export function askUserApprovalRequest(question: string, options?: Record<string
     signal: _signal,
     throwOnFailure: _throwOnFailure,
     autoResolveMs: _autoResolveMs,
+    onOutcome: _onOutcome,
     ...presentation
   } = options ?? {};
   return {

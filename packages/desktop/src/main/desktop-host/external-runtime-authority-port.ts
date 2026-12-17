@@ -292,6 +292,21 @@ export function serveExternalRuntimeAuthority(
       try {
         const result = await binding.executeTool(request, {
           signal,
+          // The owning Host call binds the prompt to the provider turn. Main
+          // supplies only presentation fields and can cancel this request.
+          askUser: (question, options) =>
+            peer.call<string>(
+              "tool/question",
+              {
+                id,
+                question,
+                header: options?.header,
+                options: options?.options,
+                multiSelect: options?.multiSelect,
+                optionsOnly: options?.optionsOnly,
+              },
+              options?.signal ?? signal,
+            ),
           beforeUserDecision: (questionSignal) =>
             peer.call<void>("output/drain", null, questionSignal ?? signal),
           streamCallback: (event) => notice({ id, kind: "progress", event }),
