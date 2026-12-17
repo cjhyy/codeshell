@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isOrdinaryWorkInput } from "./work-input-fields.js";
 import {
   encodeSessionInputIntent,
+  isSessionHistoryReadMethod,
   mobileReadWorkspaceFile,
   mobileWorkspaceFile,
   negotiateSessionVersion,
@@ -23,12 +24,20 @@ import {
   supportedSessionVersions,
   unassignedSessionProject,
   sessionV2,
+  sessionV3,
+  type SessionHistoryReadMethod,
   type SessionReadMethod,
   type SessionV2Method,
   type SessionV2Params,
   type SessionV2Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import { readSessionAttachment, type SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import {
+  readSessionAttachment,
+  sessionHistoryReply,
+  type SessionHistoryReadCommand,
+  type SessionHistoryReadReply,
+  type SessionV2Directory,
+} from "@cjhyy/code-shell-host/session-v2";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, WorkerCommandError, type DesktopHostMethod } from "./server.js";
 import type { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -95,6 +104,9 @@ export interface SessionV2Storage {
     rootIds: readonly string[],
     mainRoot: string,
   ): Promise<string | null>;
+  readHistory?<Command extends SessionHistoryReadCommand>(
+    command: Command,
+  ): Promise<SessionHistoryReadReply<Command>>;
   recoverMobileProject?(sessionId: string): Promise<string | null>;
   inputReservation(
     key: SessionInputKey,
@@ -261,6 +273,16 @@ export function sessionV2Methods(
     ];
   }
 
+  const history = sessionHistoryAuthority(storage, projectRead, fence);
+  const historyMethods: SessionHistoryReadMethod[] = [];
+  function canReadHistory(capture: SessionReadAuthority["capture"] | typeof workspace) {
+    return (
+      typeof storage.readHistory === "function" &&
+      typeof storage.historyIdentity === "function" &&
+      typeof capture === "function"
+    );
+  }
+
   async function initializeRead(ctx: SessionReadAuthority, params: unknown) {
     const hello = parse("initialize", params);
     const version = negotiateSessionVersion(hello.sessionVersions);
@@ -273,11 +295,12 @@ export function sessionV2Methods(
       });
     const hostId = await storage.hostId();
     ctx.assertCurrent();
-    return sessionHostInitialize(version, hostId, hello);
+    const enabled = canReadHistory(ctx.capture) ? historyMethods : [];
+    return sessionHostInitialize(version, hostId, hello, enabled);
   }
   handlers.set("initialize", initializeRead);
   const initialize: DesktopHostMethod = {
-    run: (ctx, params) => initializeRead(desktop(ctx), params),
+    run: (ctx, params) => initializeRead(desktopHistoryAuthority(ctx), params),
   };
   const reads = new Map<string, DesktopHostMethod>([
     read("session-v2/projects/list", async ({ hostId }, ctx) => {
@@ -323,6 +346,50 @@ export function sessionV2Methods(
       true,
     ),
   ]);
+  for (const operation of ["turns/list", "items/list", "items/read"] as const) {
+    const method = `session-v2/${operation}` as const;
+    const parseHistory = (params: unknown) => {
+      const parsed = sessionV3[method].params.safeParse(params);
+      if (!parsed.success) throw new InvalidParams();
+      return parsed.data;
+    };
+    const handle = async (
+      ctx: SessionReadAuthority,
+      params: unknown,
+      historyEnvelopeBytes?: number,
+    ) => {
+      const input = parseHistory(params);
+      const sent = await history
+        .withRegisteredHistory(input, ctx, async (context, local) => {
+          await local.assertCurrent();
+          if (!storage.readHistory) throw new HostRevokedError();
+          const command = {
+            read: operation,
+            params: input,
+            context:
+              historyEnvelopeBytes === undefined ? context : { ...context, historyEnvelopeBytes },
+          };
+          return sessionHistoryReply(command, await storage.readHistory(command));
+        })
+        .catch((error: unknown) => {
+          if (error instanceof HostRevokedError) throw error;
+          throw new WorkerCommandError({ code: -32603, message: "会话历史暂时无法读取" });
+        });
+      // 错误应答也要通过登记和权限复核后才能交付。
+      if ("error" in sent) throw new WorkerCommandError(sent.error);
+      return sent.result;
+    };
+    handlers.set(method, handle);
+    historyMethods.push(method);
+    if (canReadHistory(workspace))
+      reads.set(method, {
+        historyRead: "session-v2",
+        sessionId: (params) => parseHistory(params).sessionId,
+        run: (ctx, params) =>
+          handle(desktopHistoryAuthority(ctx), params, ctx.historyEnvelopeBytes),
+      });
+  }
+
   async function resolveSession(
     ctx: SessionReadAuthority,
     params: unknown,
@@ -531,7 +598,18 @@ export function sessionV2Methods(
         return { result };
       }
       const run = handlers.get(method);
-      if (!run) return { error: { code: -32601, message: "Session read method not found" } };
+      const historyRead = isSessionHistoryReadMethod(method);
+      if (!run || (historyRead && !canReadHistory(authority.capture)))
+        return { error: { code: -32601, message: "Session read method not found" } };
+      if (historyRead) {
+        const result = await run(authority, params);
+        try {
+          authority.assertCurrent();
+        } catch {
+          throw new HostRevokedError();
+        }
+        return { result };
+      }
       let activity: MobileActivity | undefined;
       const result =
         method === "session-v2/sessions/getInputReceipt"
@@ -611,6 +689,6 @@ export function sessionV2Methods(
     mobileReserve,
     mobileAttachment,
     desktopHistoryAuthority,
-    ...sessionHistoryAuthority(storage, projectRead, fence),
+    ...history,
   };
 }

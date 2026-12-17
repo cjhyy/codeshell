@@ -453,6 +453,7 @@ const historyFence = new OutputHistoryFence();
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
+    readHistory: (command) => index.readHistory(command),
     async registeredProject(id) {
       const answer = await (
         await storage
