@@ -318,6 +318,8 @@ test("Hub session versions are isolated across tabs sharing a login and across r
         "session-v2/sessions/updateMeta",
         "session-v2/sessions/subscribeDirectory",
         "session-v2/sessions/unsubscribeDirectory",
+        "session-v2/sessions/subscribe",
+        "session-v2/sessions/unsubscribe",
       ],
       maxTurnsPage: 100,
       maxItemsPage: 200,

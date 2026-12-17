@@ -1,5 +1,6 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test, spyOn } from "bun:test";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
+import * as fs from "node:fs";
 import { Readable } from "node:stream";
 import {
   mkdtempSync,
@@ -379,3 +380,37 @@ test("in-process Hub handlers redact nested checkpoints and preserve local archi
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.each([false, true])(
+  "a live grant pins the session directory through a state commit (replace directory=%s)",
+  async (replaceDirectory) => {
+    const f = await fixture();
+    const { state } = f.manager.create(f.cwd, "model", "provider");
+    const root = join(f.root, "sessions"),
+      folder = join(root, state.sessionId),
+      path = join(folder, "state.json");
+    const next = JSON.stringify({ ...state, stateRevision: 7 });
+    const lstat = fs.lstatSync;
+    let replaced = false;
+    const spy = spyOn(fs, "lstatSync").mockImplementation(((...args: Parameters<typeof lstat>) => {
+      if (args[0] === path && !replaced) {
+        replaced = true;
+        if (replaceDirectory) {
+          fs.renameSync(folder, folder + "-previous");
+          mkdirSync(folder);
+        }
+        writeFileSync(path + ".new", next);
+        fs.renameSync(path + ".new", path);
+      }
+      return lstat(...args);
+    }) as typeof lstat);
+    try {
+      const read = () => readHubSessionState(root, state.sessionId);
+      if (replaceDirectory) expect(read).toThrow();
+      else expect(read().stateRevision).toBe(7);
+      expect(replaced).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);

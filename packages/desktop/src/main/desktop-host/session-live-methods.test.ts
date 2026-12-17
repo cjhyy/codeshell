@@ -365,3 +365,72 @@ test("preload pins opt-in v3 reads and notifications to one real MessagePort", a
     client.disconnect("unavailable");
   }
 });
+
+test.each(["liveState", "verifyChanges", "sessions/changes", "sessions/open"])(
+  "a failed %s metadata read is rechecked once before any frame crosses the port",
+  async (proof) => {
+    const f = await fixture();
+    let misses = 0,
+      attempts = 0;
+    const { server, methods } = f.endpoints(
+      {
+        ...f.adapter,
+        async readHistory(command) {
+          if (command.read === proof) {
+            attempts++;
+            if (misses > 0) {
+              misses--;
+              if (command.read === "sessions/changes" || command.read === "sessions/open") {
+                // A state.json replacement during Core's descriptor check and
+                // persistent corruption both reach the Host as sourceFailed.
+                return { status: "sourceFailed", cause: "damaged" } as Awaited<
+                  ReturnType<typeof f.adapter.readHistory<typeof command>>
+                >;
+              }
+              return { status: "unavailable" };
+            }
+          }
+          return f.adapter.readHistory(command);
+        },
+      },
+      true,
+      true,
+    );
+    const frames: { method: string; params: Record<string, unknown> }[] = [];
+    const client = connect(server, 6, frames);
+    result(await client("initialize", hello));
+    f.turn("a", "first");
+    const first = sessionV3[open].result.parse(result(await client(open, f.address)));
+    result(
+      await client(sub, { ...f.address, incarnation: first.incarnation, since: first.watermark }),
+    );
+    const wake = async (count: number) => {
+      misses = count;
+      attempts = 0;
+      methods.liveSource!.invalidate(f.address.sessionId);
+      for (
+        let i = 0;
+        i < 100 &&
+        !frames.some(
+          (n) =>
+            n.method === "host/streamResync" ||
+            (n.method === "session-v2/synchronized" &&
+              Number(n.params.watermark) > first.watermark),
+        );
+        i++
+      )
+        await Bun.sleep(10);
+    };
+    f.turn("b", "second");
+    await wake(1);
+    expect(attempts).toBe(2);
+    expect(frames.at(-1)?.method).toBe("session-v2/synchronized");
+    expect(frames.filter((n) => JSON.stringify(n.params).includes("second"))).toHaveLength(1);
+    expect(frames.length).toBeGreaterThan(1);
+    frames.splice(0);
+    f.turn("c", "never release");
+    await wake(3);
+    expect(attempts).toBe(2);
+    expect(frames).toMatchObject([{ method: "host/streamResync" }]);
+  },
+);

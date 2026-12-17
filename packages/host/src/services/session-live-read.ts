@@ -78,11 +78,27 @@ export async function readSessionLive(
   refresh = true,
 ): Promise<LiveBatch> {
   const { hostId, sessionId, incarnation } = params;
-  const { context, read } = options;
-  const batch = await readLiveChanges(params, options);
+  const { context } = options;
+  // A concurrent atomic state commit can invalidate Core's metadata stamp.
+  // Repeat the complete worker check once under the same grant. A second
+  // failure is terminal, as are gaps, expired streams and rejected addresses.
+  async function read<C extends SessionHistoryReadCommand>(
+    command: C,
+  ): Promise<SessionHistoryReadReply<C>> {
+    const reply = await options.read(command);
+    if (
+      reply.status !== "unavailable" &&
+      !(reply.status === "sourceFailed" && reply.cause !== "gap")
+    )
+      return reply;
+    options.assertCurrent();
+    return options.read(command);
+  }
+  const batch = await readLiveChanges(params, { ...options, read });
   if (refresh || batch.watermark !== params.since) {
     const opened = await openSessionHistory({
       ...options,
+      read,
       params: { hostId, sessionId, initialTurnsPage: { limit: 1, itemsView: "notLoaded" } },
     });
     const { answer } = opened;
