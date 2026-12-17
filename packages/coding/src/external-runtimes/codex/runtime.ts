@@ -400,7 +400,9 @@ export class CodexRuntime {
       .request(
         method,
         {
-          ...(resumeId ? { threadId: resumeId } : {}),
+          // Without `excludeTurns` Codex answers with the thread's whole history
+          // on one line, which outgrows the client's line limit on a long thread.
+          ...(resumeId ? { threadId: resumeId, excludeTurns: true } : {}),
           cwd: this.options.cwd,
           ...(this.options.model ? { model: this.options.model } : {}),
           ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
