@@ -216,27 +216,47 @@ class Watch {
   }
 }
 
+class Offer {
+  resolve!: () => void;
+  readonly ready = new Promise<void>((resolve) => {
+    this.resolve = resolve;
+  });
+}
+
 /** One instance per physical transport. Register first, hold publication until
  * that same transport accepts the response, and retire on renegotiation. */
 export class SessionLiveConnection {
   private active = new Map<string, Watch>();
-  private pending = new Map<string, Watch>();
+  private pending = new Set<Watch>();
+  // Remote eviction is part of the reply. Hold the next decision until the
+  // transport confirms (or cancels) this one, including across the Utility port.
+  private offers = new Set<Offer>();
   constructor(private options: Options) {}
   get watching() {
     return this.active.size > 0 || this.pending.size > 0;
   }
   has(id: string) {
-    return this.active.has(id) || this.pending.has(id);
+    return this.active.has(id) || [...this.pending].some((w) => w.params.sessionId === id);
   }
   close() {
+    for (const offer of this.offers) offer.resolve();
+    this.offers.clear();
     this.revoke(undefined, false);
   }
   revoke(sessionId?: string, notify = true) {
-    for (const watches of [this.pending, this.active])
-      for (const [id, watch] of watches) {
-        if (sessionId === undefined || sessionId === id)
+    for (const watches of [this.pending, this.active.values()])
+      for (const watch of watches) {
+        if (sessionId === undefined || sessionId === watch.params.sessionId)
           watch.close(notify ? "revoked" : undefined);
       }
+  }
+  private evictee(sessionId: string) {
+    if (
+      this.options.remote &&
+      !this.active.has(sessionId) &&
+      this.active.size >= limits.remoteSubscriptions
+    )
+      return this.active.values().next().value;
   }
   async request(method: SessionSubscriptionMethod, raw: unknown): Promise<LiveAnswer> {
     const parsed = sessionV3[method].params.safeParse(raw);
@@ -247,29 +267,46 @@ export class SessionLiveConnection {
       this.options.current?.() === false
     )
       return failure(revoked());
-    if ("subscriptionId" in params) {
-      for (const watch of this.active.values())
-        if (watch.id === params.subscriptionId && watch.params.hostId === params.hostId)
-          watch.close();
-      return { result: {}, delivered() {}, assertCurrent() {}, cancel() {} };
-    }
-    const { sessionId } = params;
-    if (!this.pending.has(sessionId) && this.pending.size >= limits.pendingRequests)
+    if (!this.options.remote && "sessionId" in params)
+      for (const watch of this.pending)
+        if (watch.params.sessionId === params.sessionId) watch.close();
+    if (
+      this.offers.size >= limits.pendingRequests ||
+      ("sessionId" in params && this.pending.size >= limits.pendingRequests)
+    )
       return { error: { code: -32012, message: "请稍后重试" } };
-    this.pending.get(sessionId)?.close();
+
+    const offer = this.options.remote ? new Offer() : undefined;
+    const wait = offer && this.offers.size > 0;
+    if (offer) this.offers.add(offer);
+    const current = () => !offer || this.offers.has(offer);
+    const release = () => {
+      if (offer && this.offers.delete(offer)) this.offers.values().next().value?.resolve();
+    };
+    if ("subscriptionId" in params) {
+      if (offer && wait) await offer.ready;
+      try {
+        if (!current() || this.options.current?.() === false) return failure(revoked());
+        for (const watch of this.active.values())
+          if (watch.id === params.subscriptionId && watch.params.hostId === params.hostId)
+            watch.close();
+        return { result: {}, delivered() {}, assertCurrent() {}, cancel() {} };
+      } finally {
+        release();
+      }
+    }
+
+    // Keep capturing source invalidations even while another reply is in flight.
+    const { sessionId } = params;
     const watch = new Watch(params, this.options, () => {
-      if (this.pending.get(sessionId) === watch) this.pending.delete(sessionId);
+      this.pending.delete(watch);
       if (this.active.get(sessionId) === watch) this.active.delete(sessionId);
     });
-    this.pending.set(sessionId, watch);
+    this.pending.add(watch);
     try {
+      if (offer && wait) await offer.ready;
       const batch = await watch.read(true);
-      const oldest =
-        this.options.remote &&
-        !this.active.has(sessionId) &&
-        this.active.size >= limits.remoteSubscriptions
-          ? this.active.values().next().value
-          : undefined;
+      const oldest = this.evictee(sessionId);
       const result = sessionV3[subscribe].result.parse({
         subscriptionId: watch.id,
         epoch,
@@ -279,25 +316,46 @@ export class SessionLiveConnection {
       const assertCurrent = () => {
         watch.assertCurrent();
         batch.assertCurrent();
+        if (oldest !== this.evictee(sessionId)) throw revoked();
       };
+      let settled = false;
       return {
         result,
         assertCurrent,
-        cancel: () => watch.close(),
+        cancel: () => {
+          if (settled) return;
+          settled = true;
+          watch.close();
+          release();
+        },
         delivered: () => {
-          if (watch.closed || watch.active) return;
-          this.active.get(sessionId)?.close();
-          if (this.options.remote && this.active.size >= limits.remoteSubscriptions)
-            this.active.values().next().value?.close("limit");
-          if (watch.closed) return;
-          this.pending.delete(sessionId);
-          this.active.set(sessionId, watch);
-          watch.deliver(batch);
+          if (settled || !current() || (!offer && watch.closed)) return;
+          settled = true;
+          try {
+            // An accepted reply must not silently lose its subscription if the
+            // source closed after the preflight but before the write confirmation.
+            try {
+              assertCurrent();
+            } catch {
+              watch.close();
+              if (this.options.current?.() !== false) this.options.resync?.();
+              return;
+            }
+            this.active.get(sessionId)?.close();
+            oldest?.close("limit");
+            if (watch.closed) return;
+            this.pending.delete(watch);
+            this.active.set(sessionId, watch);
+            watch.deliver(batch);
+          } finally {
+            release();
+          }
         },
       };
     } catch (error) {
       const closed = watch.closed;
       watch.close();
+      release();
       return failure(closed ? revoked() : error);
     }
   }

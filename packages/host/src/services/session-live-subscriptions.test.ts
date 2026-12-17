@@ -259,3 +259,87 @@ test("a new journal arriving between a successful read and transport acceptance 
   expect(seen).toHaveLength(0);
   client.close();
 });
+
+test("remote delivery validates the offer again before replacing or evicting a watch", async () => {
+  const source = new SessionLiveSource();
+  let valid = true,
+    resets = 0;
+  const sent: LiveNotice[] = [];
+  const client = new SessionLiveConnection({
+    source,
+    remote: true,
+    send(n) {
+      sent.push(n);
+      return true;
+    },
+    resync() {
+      resets++;
+    },
+    read: async (p) => ({
+      ...batch(),
+      status: undefined,
+      assertCurrent() {
+        if (p.sessionId === "new" && !valid) throw Error("expired");
+      },
+    }),
+  });
+  const watch = async (sessionId: string) => {
+    const answer = await client.request(subscribe, { ...params, sessionId });
+    if ("error" in answer) throw Error(answer.error.message);
+    answer.assertCurrent();
+    return answer;
+  };
+  try {
+    for (const id of ["a", "b", "c", "d"]) (await watch(id)).delivered();
+    sent.length = 0;
+    const offer = await watch("new");
+    valid = false;
+    offer.delivered();
+    offer.delivered();
+    expect(sent).toEqual([]);
+    expect(resets).toBe(1);
+    expect(client.has("a")).toBe(true);
+    const canceled = await watch("b");
+    const queued = watch("b");
+    canceled.cancel();
+    canceled.delivered();
+    const replacement = await queued;
+    expect(replacement.result).not.toHaveProperty("evicted");
+    replacement.cancel();
+    expect(client.has("b")).toBe(true);
+    expect(sent).toEqual([]);
+    expect(resets).toBe(1);
+  } finally {
+    client.close();
+  }
+});
+
+test("pending remote offers are bounded per connection and retired with their generation", async () => {
+  const source = new SessionLiveSource();
+  const options = { source, remote: true, send: () => true, read: async () => batch() };
+  const client = new SessionLiveConnection(options);
+  const other = new SessionLiveConnection(options);
+  try {
+    const offer = await client.request(subscribe, params);
+    if ("error" in offer) throw Error(offer.error.message);
+    const queue = Array.from({ length: 63 }, () => client.request(subscribe, params));
+    const overflow = await client.request(subscribe, params);
+    const independent = await other.request(subscribe, params);
+    if ("error" in independent) throw Error(independent.error.message);
+    independent.delivered();
+    client.close();
+    expect(overflow).toMatchObject({ error: { code: -32012 } });
+    for (const reply of await Promise.all(queue))
+      expect(reply).toMatchObject({ error: { code: -32010 } });
+    const fresh = await client.request(subscribe, params);
+    if ("error" in fresh) throw Error(fresh.error.message);
+    offer.delivered();
+    fresh.delivered();
+    fresh.cancel();
+    expect(client.has(params.sessionId)).toBe(true);
+    expect(other.has(params.sessionId)).toBe(true);
+  } finally {
+    client.close();
+    other.close();
+  }
+});

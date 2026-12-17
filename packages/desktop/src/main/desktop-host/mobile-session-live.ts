@@ -87,7 +87,9 @@ export function connectMobileLive(
       throw Error("Unknown operation");
     },
     () => {
-      if (!closed) resync();
+      if (closed) return;
+      closed = true;
+      resync();
     },
     (method, notice) => {
       if (closed) return;

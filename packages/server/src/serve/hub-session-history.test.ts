@@ -34,7 +34,7 @@ afterEach(async () => {
 });
 
 // 先准备登记，再将目录交给 Hub。历史库只由它自己的业务线程打开。
-async function fixture() {
+async function fixture(extraSessions: string[] = []) {
   const guard = installFixtureNetworkGuard();
   cleanups.push(guard.restore);
   const { SessionManager } = await import("@cjhyy/code-shell-core");
@@ -72,6 +72,7 @@ async function fixture() {
   try {
     for (const row of [
       create(sessionId),
+      ...extraSessions.map((id) => create(id)),
       create("wrong-project", "another"),
       create("wrong-root", projectId, "another"),
       create("wrong-cwd", projectId, rootId, dir),
@@ -158,8 +159,8 @@ interface Packet {
   error?: { code: number; message: string };
 }
 
-async function loopback(worker?: string) {
-  const f = await fixture();
+async function loopback(worker?: string, extraSessions?: string[]) {
+  const f = await fixture(extraSessions);
   const { startHeadlessServer } = await import("./headless-server.js");
   const workerEntryPath = join(f.dir, "synthetic.cjs");
   if (worker) writeFileSync(workerEntryPath, worker);
@@ -1103,4 +1104,32 @@ test("Hub WS sends the reply before bounded replay on the subscribing socket alo
     ).result,
     {},
   );
+});
+
+test("Hub WS concurrent subscriptions announce exactly the committed evictions", async () => {
+  const ids = ["one", "two", "three", "four", "five", "six"];
+  const f = await loopback(undefined, ids);
+  await f.hello();
+  const open = "session-v2/sessions/open";
+  const sub = "session-v2/sessions/subscribe";
+  const inputs = [];
+  for (const sessionId of ids) {
+    const address = { hostId: f.hostId, sessionId };
+    const { incarnation, watermark } = f.sessionV3[open].result.parse(
+      (await f.ask(open, address)).result,
+    );
+    inputs.push({ ...address, incarnation, since: watermark });
+  }
+  const dropped: string[] = [];
+  f.ws.on("message", (line) => {
+    const notice = JSON.parse(String(line));
+    if (notice.method === "session-v2/session/unsubscribed" && notice.params.reason === "limit")
+      dropped.push(notice.params.sessionId);
+  });
+  for (const input of inputs.slice(0, 4))
+    assert.ok(f.sessionV3[sub].result.parse((await f.ask(sub, input)).result).subscriptionId);
+  const offers = await Promise.all(inputs.slice(4).map((input) => f.ask(sub, input)));
+  await f.ask("session-v2/sessions/unsubscribe", { hostId: f.hostId, subscriptionId: "absent" });
+  assert.deepEqual(dropped, ids.slice(0, 2));
+  assert.deepEqual(offers.map((x) => f.sessionV3[sub].result.parse(x.result).evicted), dropped);
 });
