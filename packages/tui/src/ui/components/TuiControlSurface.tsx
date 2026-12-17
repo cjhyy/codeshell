@@ -60,12 +60,12 @@ interface TuiControlSurfaceProps {
   addStatus: (status: string) => void;
   refreshModelManagerState: () => Promise<void>;
   handleSlashCommand: (command: string) => void;
-  queuedInputs: string[];
+  queuedInputCount: number;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   dictationRevision?: number;
   vimEnabled?: boolean;
-  handleSubmit: (input: string) => void;
+  handleSubmit: (input: string, historyId?: string) => void;
   commands: CommandDef[];
   isRunning: boolean;
   dockFocusIdx: number | null;
@@ -105,7 +105,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     addStatus,
     refreshModelManagerState,
     handleSlashCommand,
-    queuedInputs,
+    queuedInputCount,
     input,
     setInput,
     dictationRevision,
@@ -382,10 +382,10 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
 
   return (
     <>
-      {queuedInputs.length > 0 && (
+      {queuedInputCount > 0 && (
         <Box marginLeft={2}>
           <Text dim>
-            {`⌛ 已缓存 ${queuedInputs.length} 条，将在本轮结束后依次发送（/force 立即打断并优先发送）`}
+            {`⌛ 已缓存 ${queuedInputCount} 条，将在本轮结束后依次发送（/force 立即打断并优先发送）`}
           </Text>
         </Box>
       )}

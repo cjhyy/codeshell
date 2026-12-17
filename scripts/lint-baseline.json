@@ -67,7 +67,6 @@
     "packages/tui/src/ui/components/MessageContent.tsx | no-useless-assignment | unnecessaryAssignment": 1,
     "packages/tui/src/ui/components/MessageContent.tsx | no-useless-escape | unnecessaryEscape": 1,
     "packages/tui/src/ui/components/StatusLine.tsx | @typescript-eslint/no-unused-vars | unusedVar": 2,
-    "packages/tui/src/ui/components/ToolCall.tsx | @typescript-eslint/no-unused-vars | unusedVar": 1,
-    "packages/tui/src/ui/input-history.ts | @typescript-eslint/no-unused-vars | unusedVar": 1
+    "packages/tui/src/ui/components/ToolCall.tsx | @typescript-eslint/no-unused-vars | unusedVar": 1
   }
 }

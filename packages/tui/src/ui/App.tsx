@@ -78,7 +78,7 @@ import {
   type TuiPermissionMode,
 } from "./permission-mode.js";
 import { formatDuration, formatTokens } from "@cjhyy/code-shell-core/internal";
-import { removeLastFromHistory } from "./input-history.js";
+import { removeFromHistory } from "./input-history.js";
 import { logger } from "@cjhyy/code-shell-core";
 import { recordUIEvent } from "@cjhyy/code-shell-core/internal";
 import {
@@ -191,7 +191,7 @@ export function App({
   );
   const [vimEnabled, setVimEnabled] = useState(false);
   const [input, setInput] = useState(prefill ?? "");
-  const [queuedInputs, setQueuedInputs] = useState<string[]>([]);
+  const [queuedInputs, setQueuedInputs] = useState<{ value: string; historyId?: string }[]>([]);
   const [tasks, setTasks] = useState<TaskInfo[]>([]);
   // TodoWrite replaces a complete snapshot. Keep child snapshots local to
   // this App/session, independently of the main list and its hide timer.
@@ -421,7 +421,11 @@ export function App({
   /** Monotonic cancellation fence captured independently by each local run. */
   const cancellationEpochRef = useRef(0);
   /** Local Run whose transport response has not been parsed yet. */
-  const localRunTokenRef = useRef<number | null>(null);
+  const localRunRef = useRef<{
+    token: number;
+    controller: AbortController;
+    historyId?: string;
+  } | null>(null);
   /** Cancelled local requests whose late stream may still precede their response. */
   const cancelledLocalRunTokensRef = useRef(new Set<number>());
   /** External run cancelled optimistically but not yet at its turn_complete boundary. */
@@ -720,7 +724,7 @@ export function App({
           // A pending local Run owns its own session_started even if ESC already
           // released the UI guard. Its exact response clears this ref before a
           // queued external session_started can be parsed.
-          if (localRunTokenRef.current === null && queryGuard.startExternal() !== null) {
+          if (localRunRef.current === null && queryGuard.startExternal() !== null) {
             cancelledRef.current = false;
           }
           // Engine only sends promptTokens > 0 on the first turn of a sid
@@ -1420,8 +1424,8 @@ export function App({
           if (a.status === "running") asyncAgentRegistry.cancel(a.agentId);
         }
         // Same optimistic-cancel path as ESC — see cancelledRef comment.
-        if (localRunTokenRef.current !== null) {
-          cancelledLocalRunTokensRef.current.add(localRunTokenRef.current);
+        if (localRunRef.current !== null) {
+          cancelledLocalRunTokensRef.current.add(localRunRef.current.token);
         }
         cancellationEpochRef.current += 1;
         cancelledRef.current = true;
@@ -1474,6 +1478,10 @@ export function App({
       flushTextBuffer();
       chatStore.update((prev) => prev.filter((e) => e.type !== "tool_running"));
       chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
+      // Capture the exact owner before forceEnd releases the slot to queued work.
+      const run = localRunRef.current;
+      const historyId =
+        run && queryGuard.ownsLocalRun(run.token, run.controller) ? run.historyId : undefined;
       const cancelledOwner = queryGuard.forceEnd("user-cancel");
       if (cancelledOwner === "external") cancelledExternalRunPendingRef.current = true;
       // Multi-session server rejects cancel without a sessionId — pass it so
@@ -1486,16 +1494,15 @@ export function App({
       // socket teardown), and the awaited client.run() in handleSubmit will
       // eventually resolve/reject — cancelledRef tells that path to skip the
       // late "aborted" error / turn-duration entries.
-      if (localRunTokenRef.current !== null) {
-        cancelledLocalRunTokensRef.current.add(localRunTokenRef.current);
+      if (localRunRef.current !== null) {
+        cancelledLocalRunTokensRef.current.add(localRunRef.current.token);
       }
       cancellationEpochRef.current += 1;
       cancelledRef.current = true;
       setStreamMode("thinking");
       setThinkingContent(null);
       clearThinkingBuffer();
-      // Undo the last history entry since the request was interrupted
-      removeLastFromHistory();
+      if (cancelledOwner === "local" && historyId) removeFromHistory(historyId);
     }
 
     // Alt+M / Esc+M — open model selector. (Ctrl+M is unusable: terminals
@@ -1576,6 +1583,7 @@ export function App({
       message: string,
       opts: {
         asInjection: boolean;
+        historyId?: string;
         chatSummary?: string;
         goal?: string;
         displayText?: string;
@@ -1602,12 +1610,17 @@ export function App({
       // emits task_update on resume so the UI re-hydrates without a
       // module-level reset.
 
-      if (!prepared && !queryGuard.tryStart(new AbortController(), guardToken)) {
+      const controller = prepared?.controller ?? new AbortController();
+      if (!prepared && !queryGuard.tryStart(controller, guardToken)) {
         // Race-safety check — should be unreachable since reserve just succeeded
         queryGuard.cancelReservation(guardToken);
         return { accepted: false };
       }
-      localRunTokenRef.current = guardToken;
+      localRunRef.current = {
+        token: guardToken,
+        controller,
+        historyId: opts.asInjection ? undefined : opts.historyId,
+      };
 
       const goal = !opts.asInjection ? opts.goal?.trim() || null : null;
       const stagedGoalEpoch = goal ? ++goalMirrorEpochRef.current : null;
@@ -1672,7 +1685,7 @@ export function App({
 
         const handleTransportResponse = () => {
           const released = queryGuard.endLocalResponse(guardToken);
-          if (localRunTokenRef.current === guardToken) localRunTokenRef.current = null;
+          if (localRunRef.current?.token === guardToken) localRunRef.current = null;
           cancelledLocalRunTokensRef.current.delete(guardToken);
           if (
             cancelledLocalRunTokensRef.current.size === 0 &&
@@ -1738,7 +1751,7 @@ export function App({
         if (
           !streamPresentationFinalized &&
           !runWasCancelled() &&
-          localRunTokenRef.current === guardToken
+          localRunRef.current?.token === guardToken
         ) {
           finalizeStreamPresentation();
           streamPresentationFinalized = true;
@@ -1773,7 +1786,7 @@ export function App({
         // end() is idempotent — safe to call even if forceEnd already released
         // the guard (ESC/Ctrl+C path).
         queryGuard.end(guardToken);
-        if (localRunTokenRef.current === guardToken) localRunTokenRef.current = null;
+        if (localRunRef.current?.token === guardToken) localRunRef.current = null;
         cancelledLocalRunTokensRef.current.delete(guardToken);
         if (
           cancelledLocalRunTokensRef.current.size === 0 &&
@@ -1869,14 +1882,14 @@ export function App({
   }, [notificationSnapshot, isQueryActive, input, overlayOpen, submitToEngine, sessionId]);
 
   const handleSubmit = useCallback(
-    async (value: string) => {
+    async (value: string, historyId?: string) => {
       const trimmed = value.trim();
       if (!trimmed) return;
 
       const head = trimmed.split(/\s+/)[0]?.toLowerCase();
       if (isQueryActive && head === "/force") {
         const next = trimmed.slice("/force".length).trim();
-        if (next) setQueuedInputs((prev) => [...prev, next]);
+        if (next) setQueuedInputs((prev) => [...prev, { value: next, historyId }]);
         setInput("");
         client
           .cancel(sidRef.current ?? sessionId ?? "", "user-force")
@@ -1884,7 +1897,7 @@ export function App({
         return;
       }
       if (isQueryActive && !canExecuteCommandWhileRunning(trimmed)) {
-        setQueuedInputs((prev) => [...prev, trimmed]);
+        setQueuedInputs((prev) => [...prev, { value: trimmed, historyId }]);
         setInput("");
         return;
       }
@@ -1897,11 +1910,11 @@ export function App({
       }
 
       if (trimmed.startsWith("/")) {
-        handleSlashCommand(trimmed);
+        handleSlashCommand(trimmed, historyId);
         return;
       }
 
-      await submitToEngine(trimmed, { asInjection: false });
+      await submitToEngine(trimmed, { asInjection: false, historyId });
     },
     [isQueryActive, submitToEngine, onScrollToBottom, client],
   );
@@ -1910,11 +1923,11 @@ export function App({
     if (isQueryActive || queuedInputs.length === 0 || input.trim() !== "") return;
     const [next, ...rest] = queuedInputs;
     setQueuedInputs(rest);
-    if (next) void handleSubmit(next);
+    if (next) void handleSubmit(next.value, next.historyId);
   }, [isQueryActive, queuedInputs, input, handleSubmit]);
 
   const handleSlashCommand = useCallback(
-    (cmd: string) => {
+    (cmd: string, historyId?: string) => {
       if (cmd.trim().toLowerCase() === "/help") {
         addStatus(commandRegistry.helpText());
         return;
@@ -2023,9 +2036,11 @@ export function App({
           activeGoalIdRef.current !== null && activeGoalRevisionRef.current !== null,
         activeGoalLegacy: activeGoalLegacyRef.current,
         submitGoal: (objective: string) => {
-          void submitToEngine(objective, { asInjection: false, goal: objective }).then(
+          void submitToEngine(objective, { asInjection: false, goal: objective, historyId }).then(
             ({ accepted }) => {
-              if (!accepted) setQueuedInputs((prev) => [`/goal ${objective}`, ...prev]);
+              if (!accepted) {
+                setQueuedInputs((prev) => [{ value: `/goal ${objective}`, historyId }, ...prev]);
+              }
             },
           );
         },
@@ -2036,11 +2051,12 @@ export function App({
         ) =>
           submitToEngine(prompt, {
             asInjection: false,
+            historyId,
             displayText,
             disableGoal: promptOpts.disableGoal,
           }).then(({ accepted }) => accepted),
         runPreparedCommand: (prompt: string, displayText: string, prepared: PreparedCommand) =>
-          submitToEngine(prompt, { asInjection: false, displayText, prepared }).then(
+          submitToEngine(prompt, { asInjection: false, displayText, prepared, historyId }).then(
             ({ result }) => result,
           ),
         updateGoal: async (patch: { objective?: string; paused?: boolean }) => {
@@ -2309,7 +2325,7 @@ export function App({
         addStatus={addStatus}
         refreshModelManagerState={refreshModelManagerState}
         handleSlashCommand={handleSlashCommand}
-        queuedInputs={queuedInputs}
+        queuedInputCount={queuedInputs.length}
         input={input}
         setInput={setInput}
         dictationRevision={dictationRevision}
