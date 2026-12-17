@@ -1,0 +1,496 @@
+import type {
+  SessionDirectoryEntry,
+  SessionInput,
+  SessionV3Params,
+  SessionV3Result,
+} from "@cjhyy/code-shell-core/session-v2";
+import {
+  check,
+  code,
+  Connection,
+  type ClientOptions,
+  type SessionTransport,
+  type Receiver,
+  type Hello,
+} from "./protocol.js";
+import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
+import { Session, readSessionRow, type SessionView } from "./session.js";
+import { Inputs } from "./inputs.js";
+import type { History } from "./history.js";
+
+export type { SessionView, SessionState } from "./session.js";
+export type { DirectoryView, DirectoryOptions } from "./directory.js";
+export type { OptimisticInput } from "./inputs.js";
+export type { ClientOptions, Receiver, SessionTransport, Notice, Hello } from "./protocol.js";
+
+type Write = "session-v2/sessions/updateSettings" | "session-v2/sessions/updateMeta";
+
+export class SessionClient {
+  private link?: Connection;
+  private wire?: SessionTransport;
+  private detach?: () => void;
+  private attempt = 0;
+  private access?: string;
+  private host?: string;
+  private bound?: symbol;
+  private disposed = false;
+  private listeners = new Set<() => void>();
+  private sessions = new Map<string, Session>();
+  private cache = new Map<string, History>();
+  private directories = new Set<Directory>();
+  private selected?: string;
+  private inputs = new Inputs(
+    () => this.connection(),
+    () => this.changed(),
+    (id) => this.revoke(id),
+  );
+  private confirmations = new WeakMap<
+    History,
+    { row: SessionDirectoryEntry; scope?: symbol; settled: boolean }
+  >();
+  private writes = new Map<symbol, string>();
+  private blocked = new Set<string>();
+  private deniedProjects = new Set<string>();
+  private hidden = new Set<string>();
+  private active = true;
+  constructor(private options: ClientOptions) {}
+  get current(): SessionView | undefined {
+    return this.selected ? this.sessions.get(this.selected) : undefined;
+  }
+  get hello(): Hello | undefined {
+    return this.link?.hello;
+  }
+  observe(callback: () => void) {
+    this.listeners.add(callback);
+    return () => {
+      this.listeners.delete(callback);
+    };
+  }
+  private changed() {
+    for (const listener of [...this.listeners]) listener();
+  }
+  private connection() {
+    check(this.link, "Session Host disconnected");
+    return this.link;
+  }
+  async connect(wire: SessionTransport, access: string): Promise<Hello> {
+    check(!this.disposed && access, "Invalid Session binding");
+    if (this.wire !== wire || access !== this.access) {
+      this.disconnect();
+      if (this.access !== access) this.clear();
+      this.access = access;
+      const bound = (this.bound = Symbol());
+      this.wire = wire;
+      const current = () => this.bound === bound;
+      const receiver: Receiver = {
+        notice: (event) => {
+          if (!current()) return;
+          if (event.method === "session-v2/accessRevoked") {
+            if (event.params.sessionId) this.revoke(event.params.sessionId);
+            else this.unbind();
+          } else if (event.method === "host/streamResync") {
+            if (!this.link) return;
+            for (const s of this.sessions.values()) s.resync();
+            for (const d of this.directories) d.restart();
+          } else this.link?.deliver(event);
+        },
+        disconnected: () => {
+          if (current()) this.disconnect();
+        },
+        unbound: () => {
+          if (current()) this.unbind();
+        },
+        foreground: (active) => {
+          if (current()) this.setForeground(active);
+        },
+      };
+      const detach = wire.listen(receiver);
+      if (!current()) {
+        detach();
+        throw Error("Disconnected while binding");
+      }
+      this.detach = detach;
+    }
+    const attempt = ++this.attempt;
+    const reply: Hello = await wire.request("initialize", {
+      sessionVersions: [3],
+      inputReceipts: true,
+      ordinaryInput: true,
+    });
+    check(this.attempt === attempt);
+    check(reply.sessionVersion === 3, "Session v3 required");
+    this.pause();
+    if (this.host !== reply.hostId) this.clear();
+    this.host = reply.hostId;
+    this.link = new Connection(wire, reply);
+    if (!this.link.has("session-v2/sessions/open")) {
+      for (const s of this.sessions.values()) s.release();
+      this.sessions.clear();
+      this.selected = undefined;
+      this.cache.clear();
+    }
+    if (!this.link.has("session-v2/sessions/list")) for (const d of this.directories) d.close();
+    await this.resume();
+    check(this.attempt === attempt);
+    return reply;
+  }
+  private async resume() {
+    const jobs = [
+      ...[...this.sessions.values()].map((s) => s.refresh()),
+      ...[...this.directories].map((d) => d.refresh()),
+      this.inputs.reconcile(),
+    ];
+    await Promise.all(jobs);
+    this.changed();
+  }
+  setForeground(active: boolean) {
+    if (this.active === active) return;
+    this.active = active;
+    if (this.link) for (const s of this.sessions.values()) s.foreground(active);
+    this.changed();
+  }
+  private pause() {
+    this.writes.clear();
+    this.inputs.disconnect();
+    for (const d of this.directories) d.disconnect();
+    for (const s of this.sessions.values()) s.disconnect();
+    this.link = undefined;
+  }
+  disconnect() {
+    this.attempt++;
+    this.bound = undefined;
+    this.detach?.();
+    this.detach = undefined;
+    this.wire = undefined;
+    this.pause();
+    this.changed();
+  }
+  private clear() {
+    for (const s of this.sessions.values()) s.release();
+    this.sessions.clear();
+    this.selected = undefined;
+    for (const d of this.directories) d.close();
+    this.cache.clear();
+    this.inputs.clear();
+    this.blocked.clear();
+    this.deniedProjects.clear();
+    this.hidden.clear();
+    this.writes.clear();
+  }
+  unbind() {
+    this.disconnect();
+    this.clear();
+    this.host = undefined;
+    this.access = undefined;
+    this.changed();
+  }
+  dispose() {
+    this.disposed = true;
+    this.unbind();
+    this.listeners.clear();
+  }
+  private invalidate(id: string) {
+    this.inputs.clear(id);
+    for (const [token, sessionId] of this.writes) if (sessionId === id) this.writes.delete(token);
+  }
+  private forget(id: string) {
+    this.sessions.get(id)?.release();
+    this.sessions.delete(id);
+    if (this.selected === id) this.selected = undefined;
+    this.cache.delete(id);
+    this.invalidate(id);
+  }
+  revoke(id: string) {
+    this.blocked.add(id);
+    this.forget(id);
+    for (const d of this.directories) d.drop(id);
+    this.changed();
+  }
+  private removed(id: string) {
+    // Visibility can be lost temporarily. A future authorized open may
+    // start again, but cannot reuse any previous snapshot or pending data.
+    this.hidden.add(id);
+    this.forget(id);
+  }
+  private denyProject(projectId: string) {
+    this.deniedProjects.add(projectId);
+    const ids = this.inputs.projectSessions(projectId);
+    for (const [id, s] of this.sessions) if (s.projectId === projectId) ids.add(id);
+    for (const [id, h] of this.cache) if (h.session.projectId === projectId) ids.add(id);
+    for (const d of this.directories) for (const id of d.deny(projectId)) ids.add(id);
+    for (const id of ids) {
+      this.blocked.add(id);
+      this.forget(id);
+    }
+    this.changed();
+  }
+  private authorize(row: SessionDirectoryEntry) {
+    if (this.deniedProjects.has(row.projectId) || this.blocked.has(row.sessionId))
+      throw Object.assign(Error("Session access revoked"), { code: -32010 });
+    this.hidden.delete(row.sessionId);
+  }
+  close(id: string) {
+    const history = this.sessions.get(id)?.release();
+    this.sessions.delete(id);
+    if (this.selected === id) this.selected = undefined;
+    if (history) {
+      this.cache.set(id, history);
+      this.trimCache();
+    }
+    this.changed();
+  }
+  private trimCache() {
+    while (this.cache.size + this.sessions.size > 8 && this.cache.size) {
+      const id = this.cache.keys().next().value!;
+      this.cache.delete(id);
+      this.inputs.forgetHistory(id);
+    }
+  }
+  open(id: string): Promise<SessionView> {
+    this.connection();
+    if (this.selected && this.selected !== id) this.close(this.selected);
+    this.selected = id;
+    return this.watch(id);
+  }
+  async watch(id: string): Promise<SessionView> {
+    this.connection();
+    check(!this.blocked.has(id), "Session access revoked");
+    const prior = this.sessions.get(id);
+    if (prior) {
+      await prior.refresh();
+      return prior;
+    }
+
+    const session = new Session(
+      id,
+      {
+        options: this.options,
+        inputs: this.inputs,
+        connection: () => this.connection(),
+        foreground: () => this.active,
+        authorize: (row) => this.authorize(row),
+        resumeRow: (h, synchronized) => this.resumeConfirmation(h, synchronized),
+        pendingRead: (h) => {
+          // The normal foreground read already verifies this address.
+          const prior = this.confirmations.get(h);
+          return () => {
+            if (this.confirmations.get(h) !== prior) return false;
+            this.confirmations.delete(h);
+            return true;
+          };
+        },
+        observed: (row) => {
+          for (const d of this.directories) d.observed(row);
+        },
+        changed: () => this.changed(),
+        revoke: (id) => this.revoke(id),
+        evict: (id) => this.sessions.get(id)?.limit(),
+        replaced: (id) => {
+          this.invalidate(id);
+        },
+      },
+      this.cache.get(id),
+    );
+    this.cache.delete(id);
+    this.sessions.set(id, session);
+    this.trimCache();
+    await session.start();
+    check(this.sessions.get(id) === session);
+    return session;
+  }
+  async projects() {
+    const c = this.connection();
+    const result = await c.rpc("session-v2/projects/list", { hostId: c.hostId });
+    check(this.link === c && result.hostId === c.hostId);
+    return result.projects;
+  }
+  async directory(projects: string[], options: DirectoryOptions = {}): Promise<DirectoryView> {
+    this.connection();
+    const view = new Directory(
+      {
+        connection: () => this.connection(),
+        changed: () => this.changed(),
+        row: (r) => this.row(r),
+        blocked: (id) => this.blocked.has(id),
+        denied: (id) => this.deniedProjects.has(id),
+        deny: (id) => this.denyProject(id),
+        removed: (id) => this.removed(id),
+        peers: () => this.directories,
+        snapshot: (id) => this.snapshot(id)?.session,
+        project: (id) => this.sessions.get(id)?.projectId ?? this.cache.get(id)?.session.projectId,
+        forget: (d) => this.directories.delete(d),
+      },
+      [...projects],
+      options,
+    );
+    for (const d of this.directories) if (d.scope === view.scope) d.close();
+    this.directories.add(view);
+    try {
+      await view.refresh();
+      return view;
+    } catch (e) {
+      view.close();
+      throw e;
+    }
+  }
+  private row(r: SessionDirectoryEntry) {
+    this.authorize(r);
+    const snapshot = this.snapshot(r.sessionId);
+    if (snapshot?.session.projectId === r.projectId) this.confirmations.delete(snapshot);
+    this.sessions.get(r.sessionId)?.updateRow(r);
+    const h = this.cache.get(r.sessionId);
+    if (h && h.session.projectId === r.projectId) h.session = r;
+  }
+  private snapshot(id: string) {
+    return this.sessions.get(id)?.snapshot ?? this.cache.get(id);
+  }
+  // Without a project-versioned row, a successful write may equally be
+  // the replay of a much older operation. Verify only a conflicting row.
+  private async confirmWrite(
+    c: Connection,
+    id: string,
+    token: symbol,
+    result: SessionV3Result<Write>,
+  ) {
+    const h = this.snapshot(id);
+    if (!h) {
+      this.sessions.get(id)?.written();
+      return;
+    }
+    const row = h.session;
+    const candidate =
+      "session" in result
+        ? result.session
+        : { ...row, settings: result.settings, effective: result.effective };
+    check(candidate.projectId === row.projectId);
+    if (!this.confirmations.has(h) && JSON.stringify(candidate) === JSON.stringify(row)) return;
+    await this.checkRow(c, h, token);
+  }
+  // A barrier proves that the new subscription caught up, but carries
+  // no session row. Claim a pending check once per active generation.
+  private resumeConfirmation(h: History, synchronized = false) {
+    const pending = this.confirmations.get(h);
+    if (!pending || pending.row !== h.session || !this.link) return;
+    if (!synchronized && !pending.settled) return;
+    const id = h.session.sessionId;
+    const s = this.sessions.get(id);
+    if (!s?.subscribed || s.snapshot !== h || s.rowScope === pending.scope) return;
+    void this.checkRow(this.link, h).then(() => this.changed());
+  }
+  private async checkRow(c: Connection, h: History, token?: symbol) {
+    const row = h.session,
+      id = row.sessionId;
+    const attempt = { row, scope: this.sessions.get(id)?.rowScope, settled: false };
+    this.confirmations.set(h, attempt);
+    const owns = () => {
+      const current = this.sessions.get(id);
+      return (
+        this.link === c &&
+        (!token || this.writes.has(token)) &&
+        this.snapshot(id) === h &&
+        current?.rowScope === attempt.scope
+      );
+    };
+    const current = () => owns() && this.confirmations.get(h) === attempt && h.session === row;
+    try {
+      const checked = await readSessionRow(c, id);
+      if (!current()) {
+        // The old request may finish before the first barrier. Its result
+        // never supplies data or authority to the replacement view.
+        attempt.settled = true;
+        if (this.confirmations.get(h) === attempt) this.resumeConfirmation(h);
+        return;
+      }
+      check(
+        checked.session.hostId === c.hostId &&
+          checked.session.projectId === row.projectId &&
+          checked.session.sessionId === id,
+      );
+      if (checked.incarnation !== h.incarnation) {
+        this.forget(id);
+        this.changed();
+        return;
+      }
+      this.row(checked.session);
+      for (const d of this.directories) d.observed(checked.session);
+    } catch (e) {
+      if (owns() && code(e) === -32010) {
+        if (token) throw e;
+        this.revoke(id);
+        return;
+      }
+      if (!current()) return;
+      // The Host already committed the write. A failed read must not
+      // convert its receipt into a failed operation or seed a stale cache.
+      this.cache.delete(id);
+      this.sessions.get(id)?.invalidateRow();
+    } finally {
+      attempt.settled = true;
+      if (owns() && this.confirmations.get(h) === attempt) this.confirmations.delete(h);
+    }
+  }
+  private async write<M extends Write>(
+    method: M,
+    params: SessionV3Params<M>,
+  ): Promise<SessionV3Result<M>> {
+    const c = this.connection(),
+      token = Symbol();
+    check(!this.blocked.has(params.sessionId));
+    this.writes.set(token, params.sessionId);
+    try {
+      const result = await c.rpc(method, params);
+      check(this.writes.has(token));
+      if ("session" in result)
+        check(result.session.hostId === c.hostId && result.session.sessionId === params.sessionId);
+      if ("session" in result) check(!this.deniedProjects.has(result.session.projectId));
+      const handled = new Set<string>();
+      await Promise.all(
+        [...this.directories].map((d) => d.write(params.sessionId, result, handled)),
+      );
+      check(this.writes.has(token));
+      if (!handled.size) await this.confirmWrite(c, params.sessionId, token, result);
+      check(this.writes.has(token));
+      this.changed();
+      return result;
+    } catch (e) {
+      if (this.writes.has(token) && code(e) === -32010) this.revoke(params.sessionId);
+      throw e;
+    } finally {
+      this.writes.delete(token);
+    }
+  }
+  updateMeta(
+    p: SessionV3Params<"session-v2/sessions/updateMeta">,
+  ): Promise<SessionV3Result<"session-v2/sessions/updateMeta">> {
+    return this.write("session-v2/sessions/updateMeta", p);
+  }
+  updateSettings(
+    p: SessionV3Params<"session-v2/sessions/updateSettings">,
+  ): Promise<SessionV3Result<"session-v2/sessions/updateSettings">> {
+    return this.write("session-v2/sessions/updateSettings", p);
+  }
+  async submitInput(p: SessionInput): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
+    check(
+      !this.blocked.has(p.sessionId) &&
+        !this.deniedProjects.has(p.projectId) &&
+        !this.hidden.has(p.sessionId),
+    );
+    const known = this.sessions.get(p.sessionId)?.state.items ?? [
+      ...(this.cache.get(p.sessionId)?.items.values() ?? []),
+    ];
+    const delivered = known.some(
+      (i) => i.type === "userMessage" && i.clientMessageId === p.inputId,
+    );
+    return this.inputs.submit(p, delivered);
+  }
+  async getInputReceipt(
+    p: SessionV3Params<"session-v2/sessions/getInputReceipt">,
+  ): Promise<SessionV3Result<"session-v2/sessions/getInputReceipt">> {
+    check(
+      !this.blocked.has(p.sessionId) &&
+        !this.deniedProjects.has(p.projectId) &&
+        !this.hidden.has(p.sessionId),
+    );
+    return this.inputs.lookup(p);
+  }
+}

@@ -213,6 +213,13 @@
         "ws": "^8.23.1",
       },
     },
+    "packages/session-client": {
+      "name": "@cjhyy/code-shell-session-client",
+      "version": "0.14.0-rc.1",
+      "devDependencies": {
+        "@cjhyy/code-shell-core": "workspace:*",
+      },
+    },
     "packages/tui": {
       "name": "@cjhyy/code-shell-tui",
       "version": "0.14.0-rc.1",
@@ -356,6 +363,8 @@
     "@cjhyy/code-shell-pet": ["@cjhyy/code-shell-pet@workspace:packages/pet"],
 
     "@cjhyy/code-shell-server": ["@cjhyy/code-shell-server@workspace:packages/server"],
+
+    "@cjhyy/code-shell-session-client": ["@cjhyy/code-shell-session-client@workspace:packages/session-client"],
 
     "@cjhyy/code-shell-tui": ["@cjhyy/code-shell-tui@workspace:packages/tui"],
 

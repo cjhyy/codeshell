@@ -93,6 +93,7 @@ const expectedWorkspaceDependencies: Record<
   link: {},
   chat: {},
   "browser-devtools": {},
+  "session-client": { devDependencies: ["core"] },
   core: { dependencies: ["link"] },
   "capability-coding": { dependencies: ["core"] },
   pet: { dependencies: ["core"] },
@@ -140,6 +141,27 @@ function packageImportSpecifiers(file: string): string[] {
 }
 
 describe("workspace package boundaries", () => {
+  it("limits the shared Session client to local code and public protocol types", async () => {
+    const root = join(repoRoot, "packages/session-client");
+    const manifest = await loadManifest(join(root, "package.json"));
+    expect(dependencyNames(manifest)).toEqual(["@cjhyy/code-shell-core"]);
+    expect(Object.keys(manifest.exports ?? {})).toEqual(["."]);
+    for (const file of sourceFiles(join(root, "src"))) {
+      const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+      const allowed = source.statements.filter(
+        (node) =>
+          ts.isImportDeclaration(node) &&
+          node.importClause?.isTypeOnly &&
+          ts.isStringLiteral(node.moduleSpecifier) &&
+          node.moduleSpecifier.text === "@cjhyy/code-shell-core/session-v2",
+      );
+      const external = packageImportSpecifiers(file).filter(
+        (specifier) => !/^\.\/[\w-]+\.js$/.test(specifier),
+      );
+      expect(external, file).toEqual(allowed.map(() => "@cjhyy/code-shell-core/session-v2"));
+    }
+  });
+
   it("pins every workspace dependency in its declared manifest field", async () => {
     const manifests = await workspaceManifests();
     expect([...manifests.keys()].sort()).toEqual(
@@ -444,6 +466,7 @@ describe("workspace package boundaries", () => {
       "@cjhyy/code-shell-browser-devtools",
       "@cjhyy/code-shell-capability-optimization-lab",
       "@cjhyy/code-shell-desktop",
+      "@cjhyy/code-shell-session-client",
     ]);
     expect(
       PRIVATE_VERSIONED_PACKAGES.every(
