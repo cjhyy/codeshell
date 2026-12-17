@@ -57,6 +57,13 @@ export class UserDecisionLifecycle {
     if (opts?.signal?.aborted) return Promise.reject(opts.signal.reason);
     return new Promise((resolve, reject) => {
       const requestId = nanoid(12);
+      const standalone = runId && !opts?.toolCallId ? nanoid() : undefined;
+      const publish = (event: Record<string, unknown>) =>
+        this.host.notify(Methods.StreamEvent, {
+          sessionId,
+          event: { ...event, runId, ...(agentId && { agentId }) },
+        });
+      let started = false;
       const routeEnvelope = this.host.route(sessionId, requestId);
       const createdAt = Date.now();
       const autoResolveMs = opts?.autoResolveMs;
@@ -92,6 +99,28 @@ export class UserDecisionLifecycle {
           opts?.signal?.removeEventListener("abort", cancelQuestion);
           this.host.clearTimer(requestId);
           const result = decision as ApprovalResult;
+          if (started) {
+            const outcome =
+              typeof decision === "string"
+                ? { status: "answered", answer: decision }
+                : result && typeof result === "object" && "approved" in result
+                  ? questionOutcome(result)
+                  : { status: "cancelled" };
+            try {
+              publish({
+                type: "tool_result",
+                result: {
+                  id: standalone,
+                  toolName: "__ask_user__",
+                  presentation: "question",
+                  question: outcome,
+                },
+              });
+            } catch (error) {
+              reject(error);
+              return;
+            }
+          }
           if (result && typeof result === "object" && "approved" in result) {
             if (
               !result.approved &&
@@ -173,6 +202,16 @@ export class UserDecisionLifecycle {
       }
 
       try {
+        // Host prompts (for example a form) have no enclosing question tool.
+        // Allocate one identity for the entire lifetime, including keepWaiting.
+        if (standalone) {
+          args.toolCallId = standalone;
+          publish({
+            type: "tool_use_start",
+            toolCall: { id: standalone, toolName: "__ask_user__", presentation: "question", args },
+          });
+          started = true;
+        }
         announce(expiresAt, keepWaitable);
       } catch (error) {
         this.finishSession(

@@ -292,3 +292,49 @@ test("resumed child question carries the actual agent owner through keepWaiting"
     child.dispose();
   }
 });
+
+test("a child host question without a tool invocation publishes its own start and ending", async () => {
+  const p = await setup();
+  Object.defineProperty(p.session, "activeRunId", { configurable: true, get: () => "child-run" });
+  const child = p.factory({
+    parentSessionId: "child-host-parent",
+    sessionId: "resumed",
+    agentId: "agent",
+  });
+  child.activate?.();
+  try {
+    const answer = child.askUser!("choose", { header: "choice" });
+    await tick();
+    const req = p.requests("__ask_user__")[0];
+    p.approve(req, { approved: true, answer: "ok" });
+    expect(await answer).toBe("ok");
+    const id = req.params.request.args.toolCallId;
+    expect(id).toBeString();
+    const events = p.sent
+      .filter((m) => m.method === Methods.StreamEvent)
+      .map((m) => m.params.event);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool_use_start",
+        runId: "child-run",
+        agentId: "agent",
+        toolCall: expect.objectContaining({ id, presentation: "question" }),
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "tool_result",
+        runId: "child-run",
+        agentId: "agent",
+        result: expect.objectContaining({
+          id,
+          presentation: "question",
+          question: { status: "answered", answer: "ok" },
+        }),
+      }),
+    );
+  } finally {
+    Reflect.deleteProperty(p.session, "activeRunId");
+    child.dispose();
+  }
+});
