@@ -28,6 +28,7 @@ export const sessionInputMethods = [
 ] as const;
 export type SessionInputMethod = (typeof sessionInputMethods)[number];
 export const sessionInputConflict = -32022;
+export const sessionHistoryTooLarge = -32023;
 export const sessionUpgradeRequired = -32020;
 export const sessionDirectoryChanged = -32021;
 export const sessionAccessRevoked = -32010;
