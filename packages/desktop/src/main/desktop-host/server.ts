@@ -726,13 +726,13 @@ export class DesktopHostServer {
         sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
         return;
       }
-      if (sessionId && method === "session-v2/sessions/readOutput") {
+      port.postMessage({ jsonrpc: "2.0", id, result });
+      if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {
         const seen = (connection.sessionV2Sessions ??= new Set());
         seen.delete(sessionId);
         seen.add(sessionId);
         if (seen.size > 128) seen.delete(seen.values().next().value!);
       }
-      port.postMessage({ jsonrpc: "2.0", id, result });
     } catch (error) {
       // Revocation already delivered the error, and the peer may have reused
       // this id for a new request while the old handler finished its awaits.

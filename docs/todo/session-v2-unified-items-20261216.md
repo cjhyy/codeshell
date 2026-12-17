@@ -467,6 +467,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 - `sessionVersion: 3`。最终发版时 Host 只认 3，不认就回现有的 -32020「需要升级」。**集成分支的第 1–5 步期间新旧并存**：现有 v2 方法（`readOutput`、`readItem`、`resolve`）原样保留，`initialize` 同时接受 2 和 3，新方法只在协商到 3 时可用。各端在第 6、7 步切到 3，第 9 步删掉 v2 方法和对 2 的接受。发到用户手里的版本不带兼容层。
 - 协商结果按桌面端口、手机连接（直连和中继）、Hub WebSocket 分别保存。重连后重新协商。`sessions/list` 两版同名但响应不同，必须按版本选处理器。第 1 步起按连接实际可用的方法公布能力，索引、目录和推送陆续接入时再开放相应方法。v3 连接只分派本端已经接入且最近一次成功握手明确公布的读取方法，返回时再核对。重复握手失败不清空原有能力。输入、回执和手机专用方法仍沿用各自的协商规则。
+  - 桌面端口成功读取 v3 历史后，沿用已有的 `session-v2/accessRevoked` 通知。按端口记录读过的会话。工作区变化或失去访问权时通知对应端口，供 §7 清除缓存。失败的读取不增加记录。撤权通知独立于条目推送能力。
 - 方法名统一加前缀 `session-v2/`：`sessions/list`、`sessions/open`、`sessions/subscribe`、`sessions/unsubscribe`、`sessions/changes`、`sessions/updateSettings`、`sessions/updateMeta`、`turns/list`、`items/list`、`items/read`。输入的 `sessions/submitInput`、`sessions/getInputReceipt` 和手机专用的 `prepareAttachments`、`readWorkspaceFile` 不变。
 - `source.runtime` 取值 `native`、`codex`、`claude-code`、`acp`，另留一个通用兜底（未知运行时原样带名字），和现有协议里外部运行时的取值一致。
 - **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
@@ -792,6 +793,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §13.1 用两个桌面测试端口和合成握手应答复验，一个只公布项目，另一个只公布轮与条目。原 `SessionNegotiation` 仅记版本，两端都能调项目，都不能调轮。按连接保存实际公布的读取方法，并与已接入的方法取交集，避免错用同名旧处理器。
 
 §5.2、§13.1 用桌面 `DesktopHostServer.bind` 和通过 v3 校验的 101,376 字节合成摘要结果复验。256 个普通 ASCII 字符的请求标识使整个响应为 101,667 字节，换成 256 个 U+0001 后为 102,947 字节，超过首屏上限 547 字节。桌面 `isRpcRequest` 与独立 Hub 都没有限制标识的转义开销。补记按实际信封计量，手机现有标识的最大开销仍在预留内。
+
+§7、§13.1 用两个 `DesktopHostServer.bind` 测试端口、合成的读取处理器和真实协商流程复验。工作区切换时，四种在途读都收到 `-32010`。在成功回包后切换工作区或标记会话删除，只有读过 `sessions/readOutput` 的端口收到撤权通知。原实现只记录了这个方法。三种新读接入时须复用相同的端口记录和撤权范围。
+
+§5.2、§13.1 在 Node 22 和 24 的独立 Hub 上对照业务线程与回环 WebSocket。重复请求同一合成条目 15 次，业务线程返回 986,978 字节，含转义标识的信封为 61,598 字节，合计正好 1 MiB。信封多一个字节时返回 `tooLarge`。接入前 Hub 只公布项目列表，两种批读都返回 `-32601`。接入后要核对整包边界和 `-32023`。
 
 §4.1、§4.3、§5.1、§13.1 补上帧内条目顺序。用同一帧包含 12 个文字块的 CLI 消息复验，旧索引按 `itemId` 排序时把 `block:10` 排在 `block:2` 前面，实时折叠则按消息原序。新增 `ordinalInFrame` 保存首次显示顺序，保持 CLI 标识和变化游标不变。
 
