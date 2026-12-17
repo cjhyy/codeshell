@@ -480,6 +480,7 @@ export class DesktopHostServer {
 
   notifySessionV2Revocation(sessionId?: string, workspaceChanged = false) {
     for (const [id, connection] of this.windows) {
+      connection.directory?.invalidate();
       const seen = connection.sessionV2Sessions;
       if (!seen?.size) continue;
       if (sessionId !== undefined) {
@@ -521,6 +522,7 @@ export class DesktopHostServer {
     mobile: boolean,
   ): void {
     for (const connection of this.windows.values()) {
+      connection.directory?.invalidate();
       if (!connection.initialized) continue;
       try {
         const stream = method === "agent/streamEvent" ? connection.stream : undefined;
@@ -608,6 +610,9 @@ export class DesktopHostServer {
         method: "host/streamResync",
         params: { sessionIds },
       });
+      // Both streams share one port. Its single resync also retires directory
+      // watches so a queued retry cannot invalidate their replacements.
+      connection.directory?.close();
     } catch {
       this.detach(connection);
     }
@@ -643,7 +648,7 @@ export class DesktopHostServer {
         return;
       }
       connection.initialized = true;
-      if (params?.streamAck === true) connection.stream = { unacked: 0 };
+      if (params?.streamAck === true) connection.stream ??= { unacked: 0 };
       port.postMessage({
         jsonrpc: "2.0",
         id,
@@ -739,6 +744,9 @@ export class DesktopHostServer {
             },
           })
         : context;
+      const delivered = method === directoryMethods.list && version === 3
+        ? connection.directory?.captureList()
+        : undefined;
       const result = await handler.run(requestContext, params);
       guard.assertCurrent();
       if (finish) {
@@ -761,9 +769,13 @@ export class DesktopHostServer {
               if (stream && (stream.skipped || stream.unacked >= MAX_UNACKED_STREAM_FRAMES ||
                 (notice.method === "host/streamResync" && stream.unacked))) return false;
               if (!stream && notice.method !== "host/streamResync" &&
-                ++unacknowledged > MAX_UNACKED_STREAM_FRAMES) return false;
-              port.postMessage({jsonrpc:"2.0", ...notice});
-              if (stream && notice.method !== "host/streamResync") stream.unacked++;
+                unacknowledged >= MAX_UNACKED_STREAM_FRAMES) return false;
+              port.postMessage({ jsonrpc: "2.0", ...notice });
+              // Without ACKs a delivered resync ends the bounded directory stream.
+              // Reinitializing or replacing an individual watch grants no credit.
+              if (notice.method === "host/streamResync") unacknowledged = 0;
+              else if (stream) stream.unacked++;
+              else unacknowledged++;
               return true;
             },
           });
@@ -777,9 +789,8 @@ export class DesktopHostServer {
         sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
         return;
       }
-      if (method === directoryMethods.list && session.version === 3)
-        connection.directory?.listed(result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
       port.postMessage({ jsonrpc: "2.0", id, result });
+      delivered?.(result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
       if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {
         const seen = (connection.sessionV2Sessions ??= new Set());
         seen.delete(sessionId);

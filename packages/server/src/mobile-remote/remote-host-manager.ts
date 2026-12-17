@@ -1185,9 +1185,11 @@ export class RemoteHostManager extends EventEmitter {
     };
     const reply = (response: MobileSessionReadReply) => {
       if (this.authed.get(ws) === deviceId && this.viewers.get(ws) === viewer)
-        this.sendBounded(ws, JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, ...response }));
+        return this.sendBounded(ws, JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, ...response }));
     };
-    const refuse = (code: number, message: string) => reply({ error: { code, message } });
+    const refuse = (code: number, message: string) => {
+      reply({ error: { code, message } });
+    };
     if (!trusted()) {
       refuse(sessionAccessRevoked, "Device authorization expired");
       return;
@@ -1225,6 +1227,9 @@ export class RemoteHostManager extends EventEmitter {
       const signal = write
         ? AbortSignal.any([reader.lifetime.signal, (reader.writes ??= new AbortController()).signal])
         : reader.lifetime.signal;
+      const delivered = method === directoryMethods.list && version === 3
+        ? reader.directory?.captureList()
+        : undefined;
       let response: MobileSessionReadReply;
       if (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe) {
         if (!reader.directory) return refuse(-32601, "Session push unavailable");
@@ -1281,9 +1286,14 @@ export class RemoteHostManager extends EventEmitter {
           return;
         }
       }
-      if (method === directoryMethods.list && version === 3 && "result" in response)
-        reader.directory?.listed(response.result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
-      reply(response);
+      if (write && "result" in response) {
+        // The write may have committed in a different process. Signal only,
+        // then let each viewer capture its own grants and visible rows.
+        for (const client of this.wss?.clients ?? [])
+          this.sessionReaders.get(client)?.directory?.invalidate();
+      }
+      if (reply(response) && "result" in response)
+        delivered?.(response.result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
     } catch (error) {
       if (error instanceof DirectoryError) return refuse(error.code, error.message);
       if (!reader.lifetime.signal.aborted) refuse(-32603, "Session read failed");

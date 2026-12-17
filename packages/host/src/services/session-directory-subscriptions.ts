@@ -7,7 +7,7 @@ import {
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { DirectorySnapshot } from "./session-directory-query.js";
-import { DirectoryError, directoryMethods } from "./session-directory-service.js";
+import { DirectoryError, directoryMethods, observeDirectory } from "./session-directory-service.js";
 
 const upsert = "session-v2/session/upserted";
 const removed = "session-v2/session/removed";
@@ -42,6 +42,9 @@ function version(snapshot: DirectorySnapshot, id?: string) {
 export class SessionDirectorySubscriptions {
   private readonly watches = new Map<string, Watch>();
   private timer?: ReturnType<typeof setInterval>;
+  private wake?: ReturnType<typeof setTimeout>;
+  private unobserve?: () => void;
+  private dirty = new Set<string | undefined>();
   private reading = false;
   private generation = 0;
   private resync = false;
@@ -94,28 +97,63 @@ export class SessionDirectorySubscriptions {
       rows: new Map(snapshot.sessions.map((s) => [s.sessionId, s])),
       versions: new Map(Object.entries(snapshot.versions)),
     });
-    this.timer ??= setInterval(() => void this.flush(), this.options.interval ?? 400);
+    this.unobserve ??= observeDirectory(hostId, (project) => this.invalidate(project));
+    this.timer ??= setInterval(() => void this.flush(true), this.options.interval ?? 4000);
     this.timer.unref?.();
     return { subscriptionId: id, directoryVersion, epoch: snapshot.epoch };
   }
 
+  /** Capture before dispatch, commit only after the transport accepted the reply.
+   * A resubscribe during the read must not inherit the old recipient's ids. */
+  captureList() {
+    const ids = [...this.watches.keys()];
+    return (page: SessionV3Result<"session-v2/sessions/list">) => this.listed(page, ids);
+  }
+
   /** The subscriber confirms first, buffers notices, then lists. In particular
    * never compare a global sequence with a project's listing barrier. */
-  listed(page: SessionV3Result<"session-v2/sessions/list">) {
-    for (const watch of this.watches.values()) {
+  listed(
+    page: SessionV3Result<"session-v2/sessions/list">,
+    ids: Iterable<string> = this.watches.keys(),
+  ) {
+    if (page.hostId !== this.options.hostId || !this.options.current()) return;
+    for (const id of ids) {
+      const watch = this.watches.get(id);
+      if (!watch) continue;
       if (watch.projectId !== undefined && watch.projectId !== page.projectId) continue;
       const prior = watch.versions.get(page.projectId) ?? 0;
-      if (page.directoryVersion >= prior) {
-        watch.versions.set(page.projectId, page.directoryVersion);
-        for (const row of page.sessions) {
-          watch.seen.add(row.sessionId);
-          watch.rows.set(row.sessionId, row);
-        }
+      // Even a late response disclosed its ids. A newer snapshot may already
+      // have removed them while they were still unseen. Never rewind its rows.
+      if (page.directoryVersion > prior) watch.versions.set(page.projectId, page.directoryVersion);
+      for (const row of page.sessions) {
+        watch.seen.add(row.sessionId);
+        if (!watch.rows.has(row.sessionId)) this.invalidate(page.projectId);
+        if (page.directoryVersion > prior) watch.rows.set(row.sessionId, row);
       }
     }
   }
 
+  invalidate(projectId?: string) {
+    if (!this.watches.size) return;
+    this.dirty.add(projectId);
+    this.schedule();
+  }
+
+  private schedule() {
+    if (this.wake || this.reading || !this.watches.size) return;
+    this.wake = setTimeout(() => {
+      this.wake = undefined;
+      void this.flush();
+    }, 400);
+    this.wake.unref?.();
+  }
+
   private stop() {
+    this.unobserve?.();
+    this.unobserve = undefined;
+    this.dirty.clear();
+    clearTimeout(this.wake);
+    this.wake = undefined;
     clearInterval(this.timer);
     this.timer = undefined;
   }
@@ -140,19 +178,52 @@ export class SessionDirectorySubscriptions {
     return false;
   }
 
-  async flush() {
+  async flush(reconcile = false) {
+    if (!this.watches.size) return;
+    if (!this.options.current()) return this.close();
+    if (reconcile) this.dirty.add(undefined);
     if (this.reading) return;
+    if (!this.dirty.size && !this.resync) return;
+    const dirty = this.dirty;
+    this.dirty = new Set();
     this.reading = true;
     try {
-      if (!this.options.current()) return this.close();
       if (this.resync) {
         if (this.options.send({ method: "host/streamResync", params: { sessionIds: [] } }))
           this.close();
         return;
       }
       let count = 0;
-      for (const watch of [...this.watches.values()]) {
-        const snapshot = await this.options.snapshot(watch.projectId);
+      const watches = [...this.watches.values()];
+      // A global snapshot covers this connection's authorized project views.
+      // Never share the rows with another connection, even for the same device.
+      const global = watches.some((w) => w.projectId === undefined);
+      let shared: DirectorySnapshot | undefined;
+      for (const watch of watches) {
+        if (!this.watches.has(watch.id)) continue;
+        if (watch.projectId !== undefined && !dirty.has(undefined) && !dirty.has(watch.projectId))
+          continue;
+        let snapshot: DirectorySnapshot;
+        try {
+          snapshot = global
+            ? (shared ??= await this.options.snapshot())
+            : await this.options.snapshot(watch.projectId);
+        } catch (error) {
+          if (!this.watches.has(watch.id)) continue;
+          if (!this.options.current()) return this.close();
+          if (error instanceof DirectoryError) {
+            if (error.code === sessionAccessRevoked) {
+              if (global) return this.close();
+              this.watches.delete(watch.id);
+              continue;
+            }
+            if (error.code === -32012 || error.code === -32021) {
+              if (global) break;
+              continue;
+            }
+          }
+          throw error;
+        }
         if (!this.watches.has(watch.id)) continue;
         if (!this.options.current() || this.options.hostId !== snapshot.hostId) return this.close();
         if (watch.epoch !== snapshot.epoch) {
@@ -172,7 +243,11 @@ export class SessionDirectorySubscriptions {
         )
           continue;
         watch.version = next;
-        const current = new Map(snapshot.sessions.map((row) => [row.sessionId, row]));
+        const current = new Map(
+          snapshot.sessions
+            .filter((row) => watch.projectId === undefined || row.projectId === watch.projectId)
+            .map((row) => [row.sessionId, row]),
+        );
         for (const [sessionId, row] of current) {
           if (JSON.stringify(watch.rows.get(sessionId)) === JSON.stringify(row)) continue;
           if (++count > 4096) {
@@ -192,15 +267,17 @@ export class SessionDirectorySubscriptions {
           watch.seen.delete(id);
         }
         watch.rows = current;
-        watch.versions = new Map(Object.entries(snapshot.versions));
+        watch.versions =
+          watch.projectId === undefined
+            ? new Map(Object.entries(snapshot.versions))
+            : new Map([[watch.projectId, next]]);
       }
       if (!this.watches.size) this.stop();
-    } catch (error) {
-      if (error instanceof DirectoryError && (error.code === -32012 || error.code === -32021))
-        return;
+    } catch {
       this.resync = true;
     } finally {
       this.reading = false;
+      if (this.dirty.size || this.resync) this.schedule();
     }
   }
 }

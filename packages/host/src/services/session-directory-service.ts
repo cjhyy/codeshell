@@ -83,6 +83,19 @@ export type DirectoryRead =
   | typeof directoryMethods.meta;
 type List = SessionV3Params<typeof directoryMethods.list>;
 
+// Process-local hints carry no row data. A listener always re-authorizes against
+// its own physical connection. Other processes converge via reconciliation.
+const listeners = new Map<string, Set<(projectId: string) => void>>();
+export function observeDirectory(hostId: string, listener: (projectId: string) => void) {
+  const group = listeners.get(hostId) ?? new Set<typeof listener>();
+  group.add(listener);
+  listeners.set(hostId, group);
+  return () => {
+    group.delete(listener);
+    if (!group.size) listeners.delete(hostId);
+  };
+}
+
 /** Shared admission and completion checks for direct and worker-backed Hosts. */
 export class SessionDirectoryService {
   constructor(
@@ -202,7 +215,10 @@ export class SessionDirectoryService {
             return result.snapshot;
           case "result":
             token = undefined;
-            if (change) this.deps.changed?.(change.input.sessionId);
+            if (change && projectId !== undefined) {
+              for (const notify of listeners.get(change.input.hostId) ?? []) notify(projectId);
+              this.deps.changed?.(change.input.sessionId);
+            }
             return result.result;
           default:
             throw busy();

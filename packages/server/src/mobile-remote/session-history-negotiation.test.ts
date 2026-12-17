@@ -413,3 +413,94 @@ test("手机写入的 operationId 原样透传，同连接降级撤销在途写�
   expect((await completed).error?.code).toBe(-32601);
   expect((await viewer.call(meta, payload)).error?.code).toBe(-32601);
 });
+
+test("同设备迟到页只向发起读取的原订阅补移除，另一个 viewer 的重订不继承 id", async () => {
+  const list = "session-v2/sessions/list",
+    subscribe = "session-v2/sessions/subscribeDirectory",
+    meta = "session-v2/sessions/updateMeta";
+  const project = { hostId, projectId: "p" };
+  const row = {
+    ...project,
+    sessionId: "public",
+    title: "one",
+    titleSource: "custom" as const,
+    kind: "work" as const,
+    createdAt: 1,
+    lastActivityAt: 1,
+    runState: "idle" as const,
+    source: { origin: "mobile" as const, runtime: "native" as const },
+    pendingQuestions: 0,
+    pendingApprovals: 0,
+    settings: {},
+    effective: {},
+  };
+  let version = 1;
+  const rows = () => (version === 1 ? [{ ...row, sessionId: "secret" }, { ...row }] : [{ ...row }]);
+  const waiting = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let reads = 0;
+  const { connect } = await listen(
+    async ({ method }) => {
+      if (method === "initialize")
+        return { result: sessionHostInitialize(3, hostId, {}, [], { push: true }) };
+      if (method === list) {
+        const result = { ...project, directoryVersion: version, sessions: rows() };
+        if (++reads === 2) waiting.resolve();
+        await release.promise;
+        return { result };
+      }
+      if (method !== meta) return { error: { code: -32601, message: "unknown" } };
+      row.title = String(++version);
+      return { result: { directoryVersion: version, session: { ...row } } };
+    },
+    async ({ viewerId }) => ({
+      hostId,
+      scope: viewerId,
+      epoch: "e",
+      versions: { p: version },
+      sequence: version,
+      sessions: rows(),
+    }),
+  );
+  const a = await connect(),
+    b = await connect(),
+    writer = await connect();
+  await Promise.all([a.init(), b.init(), writer.init()]);
+  const watch = async (peer: typeof a) =>
+    ((await peer.call(subscribe, project)).result as { subscriptionId: string }).subscriptionId;
+  const original = await watch(a);
+  await watch(b);
+  const first = a.next(),
+    second = b.next();
+  const lateA = a.send(list, project),
+    lateB = b.send(list, project);
+  await waiting.promise;
+  const change = () =>
+    writer.call(meta, {
+      hostId,
+      sessionId: "public",
+      operationId: String(version),
+      customTitle: String(version + 1),
+    });
+  expect((await change()).error).toBeUndefined();
+  for (const frame of await Promise.all([first, second]))
+    expect(frame).toMatchObject({
+      method: "session-v2/session/upserted",
+      params: { n: 1, directoryVersion: 2, session: { title: "2" } },
+    });
+  const replacement = await watch(b);
+  const replies = Promise.all([a.next(), b.next()]);
+  release.resolve();
+  expect((await replies).map((r) => r.requestId)).toEqual([lateA, lateB]);
+  expect(await a.next()).toMatchObject({
+    method: "session-v2/session/removed",
+    params: { sessionId: "secret", subscriptionId: original, n: 2, directoryVersion: 2 },
+  });
+  const next = b.next();
+  await change();
+  expect(await next).toMatchObject({
+    method: "session-v2/session/upserted",
+    params: { subscriptionId: replacement, n: 1, directoryVersion: 3 },
+  });
+  expect(b.frames.filter((frame) => frame.type === "session.v2.notification")).toHaveLength(2);
+});

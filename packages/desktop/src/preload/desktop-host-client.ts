@@ -3,6 +3,8 @@ import {
   encodeSessionInputIntent,
   sessionInputConflict,
   sessionV2,
+  sessionV3Notifications,
+  type SessionV3Notification,
   type SessionInputKey,
   type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -130,6 +132,12 @@ function supportsProviderCatalog(result: unknown): boolean {
   );
 }
 
+type DirectoryMethod = "session-v2/session/upserted" | "session-v2/session/removed";
+type DirectoryNotice = {
+  [K in DirectoryMethod]: { method: K; params: SessionV3Notification<K> };
+}[DirectoryMethod];
+type DirectoryListener = (notice: DirectoryNotice) => void;
+
 // The instance and its MessagePort live exclusively in the isolated preload world.
 export class DesktopHostClient {
   readonly sessionV2 = new SessionV2Reader(true);
@@ -145,6 +153,7 @@ export class DesktopHostClient {
   >();
   private readonly terminals = new Map<string, { live: boolean; pending: number }>();
   private readonly terminalExit = new Set<(message: TerminalEvents["pty/exit"]) => void>();
+  private readonly directoryListeners = new Set<DirectoryListener>();
   private readonly streams = new Set<(envelope: StreamEventEnvelope) => void>();
   private readonly resyncs = new Set<(sessionIds: string[]) => void>();
   /** Output frames received but not yet acknowledged to the Host. */
@@ -251,20 +260,27 @@ export class DesktopHostClient {
       }
       if (
         this.status === "ready" &&
-        this.methods.has("agent/subscribe") &&
         data &&
         typeof data === "object" &&
         "jsonrpc" in data &&
         data.jsonrpc === "2.0" &&
         !("id" in data) &&
         "method" in data &&
-        (data.method === "agent/streamEvent" ||
+        ((data.method === "agent/streamEvent" && this.methods.has("agent/subscribe")) ||
           data.method === "session-v2/session/upserted" ||
           data.method === "session-v2/session/removed") &&
         "params" in data
       ) {
         this.acknowledgeStream(port);
-        if (data.method !== "agent/streamEvent") return;
+        if (data.method !== "agent/streamEvent") {
+          const method = data.method;
+          const parsed = sessionV3Notifications[method].safeParse(data.params);
+          if (parsed.success) {
+            const notice = { method, params: parsed.data } as DirectoryNotice;
+            for (const listener of this.directoryListeners) listener(notice);
+          }
+          return;
+        }
         const envelope = normalizeStreamEnvelope(data.params);
         if (envelope?.sessionId)
           for (const listener of this.streams) listener(envelope as StreamEventEnvelope);
@@ -332,6 +348,9 @@ export class DesktopHostClient {
   disconnect(status: OfflineStatus, code: number = DesktopHostErrors.reconnecting): void {
     const port = this.port;
     this.port = undefined;
+    clearTimeout(this.streamAckTimer);
+    this.streamAckTimer = undefined;
+    this.streamReceived = 0;
     this.sessionV2.attach(undefined);
     this.methods.clear();
     if (code === DesktopHostErrors.revoked) this.approvals = undefined;
@@ -511,6 +530,13 @@ export class DesktopHostClient {
     };
     if (this.streamReceived >= 256) send();
     else this.streamAckTimer ??= setTimeout(send, 50);
+  }
+
+  onDirectoryNotice(listener: DirectoryListener): () => void {
+    this.directoryListeners.add(listener);
+    return () => {
+      this.directoryListeners.delete(listener);
+    };
   }
 
   onStreamEvent(listener: (envelope: StreamEventEnvelope) => void): () => void {

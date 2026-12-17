@@ -1,4 +1,13 @@
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+} from "node:fs";
 import { join } from "node:path";
 import { readPublishedOutputStream } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
@@ -14,9 +23,12 @@ export interface DirectoryActivity {
   firstMessage: string | null;
 }
 
-// An impossible stream id asks for identity and published head only. This never
-// walks journal records, even if the last output notification was lost.
-export function publishedHead(root: string, sessionId: string) {
+type Head = Pick<DirectoryActivity, "coverage" | "incarnation" | "watermark" | "head">;
+// Probe just the identity and published head, even after a missed output notification.
+export function publishedHead(
+  root: string,
+  sessionId: string,
+): Head | { status: "damaged" | "changed" | "unavailable" } {
   const after = { incarnation: "", position: { sequence: 0, offset: 0, hash: "0".repeat(64) } };
   const p = readPublishedOutputStream(root, sessionId, { after }, () => {});
   if (p.status === "absent")
@@ -28,11 +40,94 @@ export function publishedHead(root: string, sessionId: string) {
       watermark: p.published.sequence,
       head: p.published.hash,
     };
+  return { status: p.status === "ok" ? "changed" : p.status };
 }
 
-export function matchesHead(value: DirectoryActivity, head: ReturnType<typeof publishedHead>) {
+// A corrupt record beyond the verified checkpoint can have a valid publication
+// header. Memoize the failed proof, never a replacement empty history. The
+// filesystem change token only invalidates a rejection, never proves content.
+function rejectedHead(root: string, sessionId: string, head: Head) {
+  const dir = join(root, sessionId);
+  const hash = createHash("sha256").update(head.head);
+  function stamp(name: string) {
+    const stat = lstatSync(join(dir, name), { bigint: true, throwIfNoEntry: false });
+    if (stat?.isFile()) hash.update([name, stat.dev, stat.ino, stat.size, stat.ctimeNs].join(":"));
+    return stat;
+  }
+  stamp("output-journal.jsonl");
+  // A segmented journal can be repaired without touching its anchor. Consult
+  // only Core's bounded manifest (already verified by the head probe), never
+  // enumerate the directory or follow a name outside it.
+  const manifest = "output-journal-segments.json";
+  if (stamp(manifest)?.isFile()) {
+    const fd = openSync(
+      join(dir, manifest),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > 32 * 1024) throw Error("Invalid segment manifest");
+      const bytes = Buffer.alloc(stat.size);
+      if (readSync(fd, bytes) !== bytes.length) throw Error("Incomplete segment manifest");
+      const { segments } = JSON.parse(bytes.toString()).manifest;
+      if (!Array.isArray(segments) || segments.length > 16) throw Error("Invalid segment count");
+      for (const { name } of segments) {
+        if (typeof name !== "string" || !/^output-segment-[a-f0-9-]{36}\.jsonl$/.test(name))
+          throw Error("Invalid segment name");
+        stamp(name);
+      }
+      stamp("history-archive.jsonl");
+    } finally {
+      closeSync(fd);
+    }
+  }
+  return "damaged:" + hash.digest("hex");
+}
+
+export function directorySummary(
+  db: StorageDatabase,
+  root: string,
+  sessionId: string,
+  coverage: string,
+): DirectoryActivity | "damaged" | "busy" | "dirty" {
+  const head = publishedHead(root, sessionId);
+  if ("status" in head) return head.status === "damaged" ? "damaged" : "busy";
+  if (head.coverage !== coverage) return "damaged";
+  const prior = readDirectoryActivity(db, sessionId);
+  if (prior && matchesHead(prior, head)) return prior;
+  // A known stream cannot retreat behind its already verified checkpoint.
+  if (
+    prior?.coverage === coverage &&
+    prior.incarnation === head.incarnation &&
+    prior.watermark > head.watermark
+  )
+    return "damaged";
+  if (
+    prior?.head.startsWith("damaged:") &&
+    prior.coverage === coverage &&
+    prior.incarnation === head.incarnation &&
+    prior.watermark === head.watermark
+  ) {
+    try {
+      if (prior.head === rejectedHead(root, sessionId, head)) return "damaged";
+    } catch {
+      return "busy";
+    }
+  }
+  if (head.incarnation) return "dirty";
+  // Only Core's explicit absent result proves that there has never been output.
+  if (prior?.coverage === coverage && prior.incarnation) return "damaged";
+  db.run("INSERT OR REPLACE INTO directory_activity VALUES(?,?,?,0,'',NULL,NULL)", [
+    sessionId,
+    coverage,
+    "",
+  ]);
+  return { ...head, sessionId, firstMessage: null, activity: null };
+}
+
+export function matchesHead(value: Head, head: ReturnType<typeof publishedHead>) {
   return (
-    !!head &&
+    !("status" in head) &&
     head.coverage === value.coverage &&
     head.incarnation === value.incarnation &&
     head.watermark === value.watermark &&
@@ -128,11 +223,38 @@ export function applyDirectoryActivity(
 export function directoryActivitySink(directory: string, root: string) {
   const path = join(directory, "directory.sqlite");
   let db: StorageDatabase | undefined;
+  function database() {
+    if (!db && !existsSync(path)) return;
+    return (db ??= sqliteDriver()?.(path));
+  }
   return {
     publish(value: DirectoryActivity) {
-      if (!db && !existsSync(path)) return;
-      db ??= sqliteDriver()?.(path);
-      if (db) applyDirectoryActivity(db, root, value);
+      const connection = database();
+      if (connection) applyDirectoryActivity(connection, root, value);
+    },
+    guard(sessionId: string) {
+      const head = publishedHead(root, sessionId);
+      if ("status" in head || !head.incarnation) return;
+      const token = rejectedHead(root, sessionId, head);
+      return () => {
+        const connection = database();
+        connection?.transaction(() => {
+          if (
+            !matchesHead(head, publishedHead(root, sessionId)) ||
+            token !== rejectedHead(root, sessionId, head)
+          )
+            return;
+          const prior = readDirectoryActivity(connection, sessionId);
+          if (prior && prior.incarnation === head.incarnation && prior.watermark > head.watermark)
+            return;
+          connection.run(
+            `INSERT OR REPLACE INTO directory_activity
+            SELECT sessionId,incarnation,?,?,?,NULL,NULL FROM registered_sessions
+            WHERE sessionId=? AND incarnation=?`,
+            [head.incarnation, head.watermark, token, sessionId, head.coverage],
+          );
+        });
+      };
     },
     close() {
       db?.close();

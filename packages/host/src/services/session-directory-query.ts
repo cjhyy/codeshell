@@ -10,7 +10,7 @@ import {
   type SessionSettingChoices,
   type SessionV3Params,
 } from "@cjhyy/code-shell-core/session-v2";
-import { matchesHead, publishedHead, readDirectoryActivity } from "./session-directory-activity.js";
+import { directorySummary, type DirectoryActivity } from "./session-directory-activity.js";
 import type { DirectoryArchives } from "./session-directory-archive.js";
 import { advanceProjectVersion, projectVersion } from "./session-directory-schema.js";
 import {
@@ -98,13 +98,14 @@ function sourceFor(
   const source = storedSessionSource(db, row.sessionId, row.incarnation);
   if (source.origin !== "unknown") return source;
   const provider = state.provider;
-  return {
-    origin: "unknown",
-    runtime:
-      provider === "codex" || provider === "claude-code" || provider === "acp"
-        ? provider
-        : "native",
-  };
+  if (
+    provider === "native" ||
+    provider === "codex" ||
+    provider === "claude-code" ||
+    provider === "acp"
+  )
+    return { origin: "unknown", runtime: provider };
+  return { origin: "unknown", runtime: "other", runtimeName: provider };
 }
 
 function titleFor(id: string, custom?: string, generated?: string, first?: string | null) {
@@ -179,28 +180,8 @@ export class SessionDirectoryQuery {
     return state;
   }
 
-  private entry(view: DirectoryView, state: SessionState) {
-    const {
-      sessionId,
-      projectId,
-      createdAt,
-      incarnation,
-      pendingQuestions,
-      pendingApprovals,
-      link,
-    } = view;
-    const head = publishedHead(this.root, sessionId);
-    if (!head || head.coverage !== incarnation) return;
-    let activity = readDirectoryActivity(this.db, sessionId);
-    if (!activity || !matchesHead(activity, head)) {
-      if (head.incarnation) return;
-      activity = { ...head, sessionId, firstMessage: null, activity: null };
-      this.db.run("INSERT OR REPLACE INTO directory_activity VALUES(?,?,?,0,'',NULL,NULL)", [
-        sessionId,
-        incarnation,
-        "",
-      ]);
-    }
+  private entry(view: DirectoryView, state: SessionState, activity: DirectoryActivity) {
+    const { sessionId, projectId, createdAt, pendingQuestions, pendingApprovals, link } = view;
     const { customTitle, pinnedAt, archivedAt } = storedSessionMeta(this.db, sessionId);
     const settings = storedSessionSettings(this.db, sessionId);
     const branch = state.workspace?.worktree?.branch;
@@ -275,11 +256,14 @@ export class SessionDirectoryQuery {
     for (const view of views) {
       const state = this.state(view);
       if (!state || !projects.includes(view.projectId)) return { kind: "changed" };
-      const entry = this.entry(view, state);
-      if (!entry) {
+      const activity = directorySummary(this.db, this.root, view.sessionId, view.incarnation);
+      if (activity === "damaged") continue;
+      if (activity === "busy") return { kind: "busy" };
+      if (activity === "dirty") {
         if (dirty.length < 8) dirty.push(view.sessionId);
         continue;
       }
+      const entry = this.entry(view, state, activity);
       this.materialize(entry);
       visible.set(entry.sessionId, entry);
     }
@@ -363,6 +347,9 @@ export class SessionDirectoryQuery {
       (permit && Atomics.load(permit, 0) < 0)
     )
       return { kind: "denied" };
+    const activity = directorySummary(this.db, this.root, sessionId, incarnation);
+    if (activity === "damaged") return { kind: "denied" };
+    if (activity === "busy") return { kind: "busy" };
     const pending = this.archives.pending(sessionId);
     if (pending?.token !== token) return { kind: "busy" };
     const target = { sessionId, projectId, incarnation, principal, operationId };
@@ -385,13 +372,13 @@ export class SessionDirectoryQuery {
       }
       if (archive && (view.running || view.pendingQuestions || view.pendingApprovals))
         return { kind: "busy" };
+      if (change.method === "updateMeta" && activity === "dirty")
+        return { kind: "dirty", ids: [sessionId] };
       if (archive !== undefined && !token) {
         const started = this.archives.begin(sessionId, incarnation);
         return started ? { kind: "release", token: started } : { kind: "busy" };
       }
       if (archive && state.workspace?.kind === "worktree") return { kind: "busy" };
-      if (change.method === "updateMeta" && !this.entry(view, state))
-        return { kind: "dirty", ids: [sessionId] };
     }
     if (permit && Atomics.compareExchange(permit, 0, 0, 1) !== 0) return { kind: "denied" };
     const written =
@@ -414,7 +401,7 @@ export class SessionDirectoryQuery {
     const result =
       change.method === "updateSettings"
         ? { settings, effective: effective(settings, view), directoryVersion }
-        : { session: this.entry(view, state), directoryVersion };
+        : { session: this.entry(view, state, activity as DirectoryActivity), directoryVersion };
     sessionV3[`session-v2/sessions/${change.method}`].result.parse(result);
     this.db.run("UPDATE directory_writes SET result=? WHERE " + where, [
       JSON.stringify({ directoryVersion, value: written.value, response: result }),

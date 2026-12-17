@@ -1,5 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  renameSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
@@ -16,6 +23,7 @@ import {
   SessionDirectorySubscriptions,
   type DirectoryNotice,
 } from "./session-directory-subscriptions.js";
+import * as activity from "./session-directory-activity.js";
 import { applyDirectoryActivity, readDirectoryActivity } from "./session-directory-activity.js";
 import { createSessionHistoryWorker } from "./session-history-worker.js";
 
@@ -169,9 +177,11 @@ function fixture() {
     hostId,
     db,
     sessions,
+    path,
     manager,
     register,
     auth,
+    projects,
     state,
     config,
     hidden,
@@ -379,8 +389,8 @@ test("项目、跨项目订阅使用各自版本和连续 n，重连对账，只
   a.sub.listed(page);
   b.sub.listed(page);
   const flush = async () => {
-    await a.sub.flush();
-    await b.sub.flush();
+    await a.sub.flush(true);
+    await b.sub.flush(true);
   };
   const change = await f.meta("s", { customTitle: "live" });
   await flush();
@@ -425,7 +435,7 @@ test("项目、跨项目订阅使用各自版本和连续 n，重连对账，只
   expect((await f.list()).sessions[0]?.title).toBe("断线期间");
   f.config.model = "next";
   f.state.pendingQuestions = 1;
-  await c.sub.flush();
+  await c.sub.flush(true);
   expect(c.notices[0]!.params.session).toMatchObject({
     effective: { model: "next" },
     runState: "waiting",
@@ -500,4 +510,311 @@ test("模型配置变更同时重算跟随默认值和显式指定模型的行�
   expect(explicit.effective.model).toBeUndefined();
   expect(after.directoryVersion).toBeGreaterThan(before.directoryVersion);
   expect(await f.list()).toEqual(after);
+});
+
+for (const fault of ["missing", "replaced", "truncated"] as const) {
+  test("已发布的日志异常只隔离本行，原件恢复后重新核对 " + fault, async () => {
+    const f = fixture();
+    for (const id of ["s", "ok", "last"]) {
+      f.register(id);
+      f.start(id, id, id === "last" ? 10 : 20);
+      expect(f.project(id).status).toBe("ok");
+    }
+    const known = await f.watch("a"),
+      stranger = await f.watch("a");
+    known.sub.listed(await f.list());
+    const file = join(f.sessions, "s", "output-journal.jsonl");
+    const saved = readDirectoryActivity(f.db, "s");
+    const history = sqliteDriver()!(join(f.path, "history-1.sqlite"), true);
+    cleanups.push(() => history.close());
+    const indexed = () => history.all("SELECT * FROM items WHERE sessionId='s'");
+    const before = indexed();
+    expect(before.length).toBeGreaterThan(0);
+    renameSync(file, file + ".bak");
+    if (fault === "replaced")
+      writeFileSync(file, readFileSync(join(f.sessions, "ok", "output-journal.jsonl")));
+    if (fault === "truncated") writeFileSync(file, "");
+    try {
+      expect(f.project("s").status).toBe("damaged");
+      const change = await f.meta("ok", { customTitle: "updated" });
+      const page = await f.list({ limit: 1 });
+      expect(page.sessions).toEqual([change.session]);
+      expect(page.nextCursor).toBeTruthy();
+      const last = await f.list({ cursor: page.nextCursor });
+      expect(last.sessions.map((row) => row.sessionId)).toEqual(["last"]);
+      expect(last.nextCursor).toBeUndefined();
+      for (const w of [known, stranger]) await w.sub.flush();
+      expect(known.notices.map((n) => n.method)).toEqual([
+        "session-v2/session/upserted",
+        "session-v2/session/removed",
+      ]);
+      expect(known.notices[1]?.params).toMatchObject({ n: 2, sessionId: "s" });
+      expect(stranger.notices).toHaveLength(1);
+      expect(stranger.notices[0]?.params.session).toEqual(change.session);
+      const fresh = await f.watch("a");
+      await f.meta("ok", { customTitle: "second" });
+      await fresh.sub.flush();
+      expect(fresh.notices).toHaveLength(1);
+      expect(fresh.notices[0]?.params.session).toMatchObject({ title: "second" });
+      expect(f.store.registeredProject("s")).toBe("a");
+      expect(f.state.repairs).toBe(0);
+      expect(readDirectoryActivity(f.db, "s")).toEqual(saved);
+      expect(indexed()).toEqual(before);
+      await expect(f.meta("s", { pinned: true })).rejects.toMatchObject({ code: -32010 });
+    } finally {
+      renameSync(file + ".bak", file);
+    }
+    expect((await f.list()).sessions.find((row) => row.sessionId === "s")).toMatchObject({
+      title: "s",
+      titleSource: "firstMessage",
+      lastActivityAt: 20,
+    });
+    await known.sub.flush(true);
+    expect(
+      known.notices.filter((n) => (n.params.session as { sessionId?: string })?.sessionId === "s"),
+    ).toHaveLength(1);
+  });
+}
+
+for (const project of ["a", undefined]) {
+  test("迟到的旧页只登记交付事实，不能漏移除或回冲新版本 " + (project ?? "global"), async () => {
+    const f = fixture();
+    f.register("s");
+    f.register("other");
+    f.register("hidden");
+    f.register("b", "b");
+    await f.meta("b", { pinned: true });
+    const w = await f.watch(project),
+      other = await f.watch(project);
+    f.hidden.add("hidden");
+    const first = await f.list();
+    f.hidden.add("s");
+    const latest = await f.meta("other", { pinned: true });
+    await w.sub.flush();
+    await other.sub.flush();
+    const current = await f.list();
+    w.sub.listed(current);
+    w.sub.listed(first);
+    await w.sub.flush();
+    expect(w.notices).toHaveLength(2);
+    await w.sub.flush(true);
+    await other.sub.flush(true);
+    expect(w.notices.map((n) => n.method)).toEqual([
+      "session-v2/session/upserted",
+      "session-v2/session/removed",
+    ]);
+    expect(w.notices[0]?.params).toMatchObject({ n: 1, session: latest.session });
+    expect(w.notices[1]?.params).toMatchObject({
+      n: 2,
+      sessionId: "s",
+      directoryVersion: w.notices[0]!.params.directoryVersion,
+    });
+    if (project) expect(w.notices[0]?.params.directoryVersion).toBe(latest.directoryVersion);
+    else expect(w.notices[0]!.params.directoryVersion).toBeGreaterThan(latest.directoryVersion);
+    expect(other.notices).toHaveLength(1);
+    expect(other.notices[0]?.params.session).toEqual(latest.session);
+  });
+}
+
+test("空闲的百行目录无重复授权，项目与全局同连接合并刷新，定期复核外部变化", async () => {
+  const f = fixture();
+  for (let i = 0; i < 100; i++) f.register("s" + i);
+  const w = await f.watch("a");
+  const original = f.auth.authorize;
+  let calls = 0;
+  f.auth.authorize = async (...args) => {
+    calls++;
+    return original(...args);
+  };
+  for (let i = 0; i < 3; i++) await w.sub.flush();
+  expect(calls).toBe(0);
+  expect(w.notices).toHaveLength(0);
+  const global = sessionV3[methods.subscribe].result.parse(
+    await w.sub.handle(methods.subscribe, { hostId: f.hostId }),
+  );
+  await f.meta("s0", { customTitle: "one" });
+  await f.meta("s0", { customTitle: "two" });
+  calls = 0;
+  await w.sub.flush();
+  expect(calls).toBe(100);
+  expect(w.notices.map((n) => n.params.session)).toEqual([
+    expect.objectContaining({ title: "two" }),
+    expect.objectContaining({ title: "two" }),
+  ]);
+  await w.sub.handle(methods.unsubscribe, {
+    hostId: f.hostId,
+    subscriptionId: global.subscriptionId,
+  });
+  f.state.pendingQuestions = 1;
+  f.config.model = "externally-changed";
+  f.hidden.add("s0");
+  await w.sub.flush(true);
+  expect(w.notices.at(-1)).toMatchObject({
+    method: "session-v2/session/removed",
+    params: { sessionId: "s0" },
+  });
+  expect(w.notices[2]?.params.session).toMatchObject({
+    runState: "waiting",
+    effective: { model: "externally-changed" },
+  });
+  await w.sub.handle(methods.unsubscribe, {
+    hostId: f.hostId,
+    subscriptionId: w.reply.subscriptionId,
+  });
+  await f.meta("s1", { pinned: true });
+  calls = 0;
+  await w.sub.flush(true);
+  expect(calls).toBe(0);
+});
+
+test("已有登记的来源未知时保留非内建运行时名称", async () => {
+  const f = fixture();
+  const state = f.register("x", "a", false);
+  expect(f.store.register({ sessionId: "x", projectId: "a", createdAt: state.startedAt })).toBe(
+    true,
+  );
+  expect((await f.list()).sessions[0]?.source).toEqual({
+    origin: "unknown",
+    runtime: "other",
+    runtimeName: "provider",
+  });
+});
+
+test("已发布的增量记录损坏不重复补投，修复后从原断点恢复", async () => {
+  const f = fixture();
+  f.register("s");
+  f.register("ok");
+  const append = f.start("s", "first");
+  append({ type: "stream_request_start", turnNumber: 1, messageId: "m" });
+  expect(f.project("s").status).toBe("ok");
+  append({ type: "text_delta", text: "new", timestamp: 88 });
+  const file = join(f.sessions, "s", "output-journal.jsonl");
+  const intact = readFileSync(file);
+  const bad = Buffer.from(intact);
+  bad[bad.length - 2] = 0xff;
+  writeFileSync(file, bad);
+  try {
+    for (let i = 0; i < 3; i++)
+      expect((await f.list()).sessions.map((item) => item.sessionId)).toEqual(["ok"]);
+    expect(f.state.repairs).toBe(1);
+    await expect(f.meta("s", { pinned: true })).rejects.toMatchObject({ code: -32010 });
+  } finally {
+    writeFileSync(file, intact);
+  }
+  expect((await f.list()).sessions.find((row) => row.sessionId === "s")).toMatchObject({
+    title: "first",
+    lastActivityAt: 88,
+  });
+  expect(f.state.repairs).toBe(2);
+});
+
+for (const status of ["changed", "unavailable"] as const)
+  test("从未发布可读，暂态探测失败保留已交付行 " + status, async () => {
+    const f = fixture();
+    const state = f.register("s");
+    const page = await f.list();
+    expect(page.sessions[0]).toMatchObject({
+      sessionId: "s",
+      lastActivityAt: state.startedAt,
+      titleSource: "sessionId",
+    });
+    const w = await f.watch("a");
+    w.sub.listed(page);
+    const probe = spyOn(activity, "publishedHead").mockReturnValue({ status });
+    try {
+      await expect(f.list()).rejects.toMatchObject({ code: -32012 });
+      await w.sub.flush(true);
+      expect(w.notices).toEqual([]);
+      expect(f.state.repairs).toBe(0);
+    } finally {
+      probe.mockRestore();
+    }
+    expect(await f.list()).toEqual(page);
+  });
+
+test("列表读取期间取消重订、断开或撤权不能向后继订阅交付移除", async () => {
+  const f = fixture();
+  f.register("secret");
+  f.register("known");
+  const w = await f.watch("a");
+  const deliver = w.sub.captureList();
+  const page = await f.list();
+  await w.sub.handle(methods.unsubscribe, {
+    hostId: f.hostId,
+    subscriptionId: w.reply.subscriptionId,
+  });
+  f.hidden.add("secret");
+  await w.sub.handle(methods.subscribe, { hostId: f.hostId, projectId: "a" });
+  deliver(page);
+  await w.sub.flush(true);
+  expect(w.notices).toEqual([]);
+  for (const close of [false, true]) {
+    const pending = await f.watch("a");
+    await f.meta("known", { customTitle: close ? "close" : "revoked" });
+    const reading = pending.sub.flush(true);
+    if (close) pending.sub.close();
+    else f.state.revoked = true;
+    await reading;
+    await pending.sub.flush(true);
+    f.state.revoked = false;
+    expect(pending.notices).toEqual([]);
+  }
+});
+
+test("跨项目刷新按项目收回授权，仍可见项目继续推送，撤权后不自动重订", async () => {
+  const f = fixture();
+  f.register("s");
+  f.register("other", "b");
+  const w = await f.watch("a");
+  const b = sessionV3[methods.subscribe].result.parse(
+    await w.sub.handle(methods.subscribe, { hostId: f.hostId, projectId: "b" }),
+  );
+  w.sub.listed(await f.list());
+  f.projects.shift();
+  await f.settings("other", { model: "two" });
+  await w.sub.flush(true);
+  expect(w.notices).toHaveLength(1);
+  expect(w.notices[0]?.params).toMatchObject({
+    subscriptionId: b.subscriptionId,
+    n: 1,
+    session: { sessionId: "other", effective: { model: "two" } },
+  });
+  f.projects.unshift("a");
+  await f.meta("s", { pinned: true });
+  await w.sub.flush(true);
+  expect(w.notices).toHaveLength(1);
+});
+
+test("刷新过程中再提交会继续刷新，多个信号合并为一次，不会丢最后一条更新", async () => {
+  const f = fixture();
+  f.register("s");
+  const w = await f.watch("a");
+  const read = f.service.snapshot.bind(f.service);
+  const captured = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let calls = 0;
+  f.service.snapshot = async (...args) => {
+    calls++;
+    const rows = await read(...args);
+    if (calls === 1) {
+      captured.resolve();
+      await release.promise;
+    }
+    return rows;
+  };
+  await f.meta("s", { customTitle: "first" });
+  const first = w.sub.flush();
+  await captured.promise;
+  await f.meta("s", { customTitle: "second" });
+  await f.meta("s", { customTitle: "last" });
+  await w.sub.flush();
+  release.resolve();
+  await first;
+  await w.sub.flush();
+  await w.sub.flush();
+  expect(calls).toBe(2);
+  expect(w.notices.map((n) => n.params)).toMatchObject([
+    { n: 1, session: { title: "first" } },
+    { n: 2, session: { title: "last" } },
+  ]);
 });

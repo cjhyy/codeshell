@@ -1350,3 +1350,49 @@ test("HO-8: plugin operations use the port once negotiated and never fall back o
   );
   expect(sent).toEqual(["ipc"]);
 });
+
+test("目录独立于 agent/subscribe 交付并确认，注销监听后不再交付", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, capabilities);
+  const notices: unknown[] = [];
+  const off = client.onDirectoryNotice((n) => notices.push(n));
+  const notice = {
+    method: "session-v2/session/removed",
+    params: { subscriptionId: "sub", hostId: "host", sessionId: "s", directoryVersion: 10, n: 1 },
+  };
+  const ack = nextRequest(host);
+  const update = {
+    method: "session-v2/session/upserted",
+    params: {
+      subscriptionId: "sub",
+      directoryVersion: 11,
+      n: 2,
+      session: {
+        hostId: "host",
+        projectId: "project",
+        sessionId: "s",
+        title: "visible",
+        titleSource: "custom",
+        kind: "work",
+        source: { runtime: "native", origin: "desktop" },
+        createdAt: 1,
+        lastActivityAt: 1,
+        runState: "idle",
+        settings: {},
+        effective: {},
+        pendingApprovals: 0,
+        pendingQuestions: 0,
+      },
+    },
+  };
+  host.postMessage({ jsonrpc: "2.0", ...notice });
+  host.postMessage({ jsonrpc: "2.0", ...update });
+  host.postMessage({ jsonrpc: "2.0", method: update.method, params: {} });
+  expect(await ack).toMatchObject({ method: "host/streamAck", params: { received: 3 } });
+  expect(notices).toEqual([notice, update]);
+  off();
+  const again = nextRequest(host);
+  host.postMessage({ jsonrpc: "2.0", ...notice });
+  expect(await again).toMatchObject({ method: "host/streamAck", params: { received: 1 } });
+  expect(notices).toHaveLength(2);
+});

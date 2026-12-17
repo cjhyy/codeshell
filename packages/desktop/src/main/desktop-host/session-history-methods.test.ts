@@ -28,7 +28,7 @@ import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { getProjectStore } from "../project-store.js";
 import { HostRevokedError } from "./authority.js";
-import { DesktopHostServer } from "./server.js";
+import { DesktopHostServer, MAX_UNACKED_STREAM_FRAMES } from "./server.js";
 import {
   sessionV2Methods,
   type SessionReadAuthority,
@@ -46,7 +46,12 @@ afterEach(async () => {
   for (const run of cleanup.splice(0).reverse()) await run();
 });
 
-function connect(server: DesktopHostServer, webContentsId: number, notices: unknown[] = []) {
+function connect(
+  server: DesktopHostServer,
+  webContentsId: number,
+  notices: unknown[] = [],
+  bindPort?: (port: MessagePort) => void,
+) {
   const { port1, port2 } = new MessageChannel();
   cleanup.push(() => {
     port1.close();
@@ -65,6 +70,7 @@ function connect(server: DesktopHostServer, webContentsId: number, notices: unkn
       postMessage: (message) => port1.postMessage(message),
     },
   );
+  bindPort?.(port2);
   let next = 0;
   return async (
     method: string,
@@ -243,7 +249,7 @@ async function fixture(register = true) {
     });
     const mobile = (method: MobileHostReadMethod, params: object, authority = phone()) =>
       methods.mobileRead(method, params, authority);
-    return { server, phone, mobile, desktop: connect(server, 1) };
+    return { server, phone, mobile, methods, desktop: connect(server, 1) };
   }
   function turn(runId: string, text: string) {
     manager.startSessionRun(state, runId);
@@ -745,3 +751,101 @@ test("桌面订阅由端口持有，确认后读列表，连续握手不丢通�
   await Bun.sleep(500);
   expect(notices).toHaveLength(1);
 });
+
+for (const mode of ["withoutAck", "withAck", "mixed"] as const)
+  test("同一端口目录积压后重订可继续收包 " + mode, async () => {
+    const streamAck = mode !== "withoutAck";
+    const f = await fixture();
+    const { server, methods } = f.endpoints(f.adapter, true, true);
+    const notices: unknown[] = [];
+    let port!: MessagePort;
+    const viewer = connect(server, 2, notices, (p) => (port = p));
+    const { hostId, projectId } = f.scope;
+    const scope = { hostId, projectId };
+    const list = "session-v2/sessions/list",
+      sub = "session-v2/sessions/subscribeDirectory";
+    result(await viewer("initialize", { protocolVersions: ["2.0"], streamAck }));
+    result(await viewer("initialize", hello));
+    const snapshot = methods.desktopSnapshot!;
+    let first!: import("@cjhyy/code-shell-host/session-v2").DirectorySnapshot;
+    let manual: typeof first | undefined;
+    methods.desktopSnapshot = async (ctx, id) => manual ?? (first = await snapshot(ctx, id));
+    result(await viewer(sub, scope));
+    result(await viewer(list, scope));
+    const dir = (
+      server as unknown as {
+        windows: Map<number, { directory: { flush(force: boolean): Promise<void> } }>;
+      }
+    ).windows.get(2)!.directory;
+    const row = first.sessions[0]!;
+    const v = first.versions[projectId]!;
+    const cap = MAX_UNACKED_STREAM_FRAMES;
+    // The legacy and directory protocols share the acknowledged port's budget.
+    if (mode === "mixed") {
+      server.setOwner("legacy", 2);
+      server.setStreamView("legacy", true);
+      server.notifySession("legacy", "agent/streamEvent", { sessionId: "legacy" });
+    }
+    const rows = Array.from({ length: cap - Number(mode === "mixed") }, (_, i) => ({
+      ...row,
+      sessionId: "fixture-" + i,
+    }));
+    manual = { ...first, versions: { [projectId]: v + 1 }, sessions: [row, ...rows] };
+    await dir.flush(true);
+    result(await viewer("initialize", hello));
+    result(await viewer("initialize", { protocolVersions: ["2.0"], streamAck }));
+    result(await viewer(list, scope));
+    expect(notices).toHaveLength(cap);
+    manual.sessions.push({ ...row, sessionId: "overflow" });
+    await dir.flush(true);
+    await dir.flush(true);
+    if (streamAck) {
+      result(await viewer(list, scope));
+      expect(notices).toHaveLength(cap);
+      if (mode === "mixed") {
+        // A legacy frame crossing its own boundary must not produce a second
+        // resync for the same drained port.
+        server.notifySession("legacy", "agent/streamEvent", { sessionId: "legacy" });
+        server.notifySession("legacy", "agent/streamEvent", { sessionId: "legacy" });
+      }
+      port.postMessage({
+        jsonrpc: "2.0",
+        method: "host/streamAck",
+        params: { received: cap + Number(mode === "mixed") },
+      });
+      result(await viewer(list, scope));
+      await dir.flush(true);
+    }
+    result(await viewer(list, scope));
+    expect(notices.slice(cap + Number(mode === "mixed"))).toEqual([
+      expect.objectContaining({ method: "host/streamResync" }),
+    ]);
+    notices.length = 0;
+    manual = undefined;
+    const next = sessionV3[sub].result.parse(result(await viewer(sub, scope)));
+    result(await viewer(list, scope));
+    manual = { ...first, versions: { [projectId]: v + 2 }, sessions: [{ ...row, title: "after" }] };
+    await dir.flush(true);
+    await dir.flush(true);
+    result(await viewer(list, scope));
+    expect(notices).toEqual([
+      expect.objectContaining({
+        method: "session-v2/session/upserted",
+        params: expect.objectContaining({
+          subscriptionId: next.subscriptionId,
+          n: 1,
+          session: manual.sessions[0],
+        }),
+      }),
+    ]);
+    result(
+      await viewer("session-v2/sessions/unsubscribeDirectory", {
+        hostId,
+        subscriptionId: next.subscriptionId,
+      }),
+    );
+    manual.sessions = [];
+    await dir.flush(true);
+    result(await viewer(list, scope));
+    expect(notices).toHaveLength(1);
+  });

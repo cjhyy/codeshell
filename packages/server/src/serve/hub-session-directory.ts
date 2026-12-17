@@ -126,17 +126,19 @@ export function hubDirectory(options: Options) {
           const grant = connection.negotiation?.readGrant(method);
           if (!grant) return socket.send(hostQueryError(id, -32601, "会话方法不可用"));
           const name = Object.values(directoryMethods).find((m) => m === method)!;
+          const delivered =
+            name === directoryMethods.list ? subscriptions.captureList() : undefined;
           const result =
             name === directoryMethods.subscribe || name === directoryMethods.unsubscribe
               ? await subscriptions.handle(name, params)
               : await service.read(name, params, authority(name));
           if (!current() || !connection.negotiation?.acceptsResult(name, result, grant))
             throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
-          if (name === directoryMethods.list)
-            subscriptions.listed(result as SessionV3Result<typeof name>);
-          return socket.send(
+          const sent = socket.send(
             JSON.stringify({ jsonrpc: "2.0", id, result: sessionV3[name].result.parse(result) }),
           );
+          if (sent) delivered?.(result as SessionV3Result<typeof directoryMethods.list>);
+          return sent;
         } catch (error) {
           return socket.send(
             error instanceof DirectoryError

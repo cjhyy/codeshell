@@ -44,7 +44,23 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
 
   return {
     project(sessionId: string) {
-      return withIndex((current) => ({ status: current.project(sessionId).status }));
+      return withIndex((current) => {
+        let reject: ReturnType<typeof sink.guard>;
+        try {
+          reject = sink.guard(sessionId);
+        } catch {
+          /* A directory probe cannot block history. */
+        }
+        const { status } = current.project(sessionId);
+        if (status === "damaged" || status === "gap") {
+          try {
+            reject?.();
+          } catch {
+            /* The index remains authoritative. */
+          }
+        }
+        return { status };
+      });
     },
     /**
      * 四个私有读操作和附件定位，见 `session-history-commands.ts`。命令先整体
