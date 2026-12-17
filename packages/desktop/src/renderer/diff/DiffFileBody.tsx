@@ -42,7 +42,7 @@ export const DiffFileBody = memo(function DiffFileBody(props: Props) {
 });
 
 /** Minimal colored patch, used without Pierre (tests, unsupported input). */
-function PlainDiffBody({ file, wrap }: { file: DiffFile; wrap: boolean }) {
+export function PlainDiffBody({ file, wrap }: { file: DiffFile; wrap: boolean }) {
   return (
     <div className="overflow-x-auto" data-diff-plain>
       {file.hunks.map((hunk, index) => (
