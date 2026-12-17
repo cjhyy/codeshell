@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import {
   sessionAccessRevoked,
+  isSessionSubscriptionMethod,
   sessionV3,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -10,6 +11,9 @@ import {
   directoryModels,
   SessionDirectoryService,
   SessionDirectorySubscriptions,
+  SessionLiveConnection,
+  readSessionLive,
+  type SessionLiveSource,
   type DirectoryAuthority,
   type DirectoryView,
   type SessionV2Directory,
@@ -18,9 +22,24 @@ import {
 import type { SessionIndex } from "../session-index.js";
 import type { HubHistoryLogin } from "./hub-session-history.js";
 import type { HubSessionConnection } from "./hub-session-input.js";
+import { SessionNoticeFlow } from "../session-notice-flow.js";
 import { hostQueryError } from "./worker-request-policy.js";
 
 type Options = {
+  authorize?(
+    address: { hostId: string; sessionId: string },
+    login: HubHistoryLogin,
+  ):
+    | {
+        context: {
+          hostId: string;
+          sessionId: string;
+          access: string;
+          expectedCoverageIdentity: string;
+        };
+        valid(): boolean;
+      }
+    | undefined;
   directory: SessionV2Directory;
   projectId: string;
   rootId: string;
@@ -32,7 +51,8 @@ type Options = {
 };
 type Socket = {
   login: HubHistoryLogin;
-  send(line: string): boolean;
+  send(line: string, drained?: () => void): boolean;
+  source?: SessionLiveSource;
   backlogged(): boolean;
   decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
   live(id: string): Pick<DirectoryView, "pendingQuestions" | "pendingApprovals" | "running">;
@@ -107,11 +127,52 @@ export function hubDirectory(options: Options) {
         },
       };
     }
+    const flow = new SessionNoticeFlow({
+      current,
+      write: socket.send,
+      backlogged: socket.backlogged,
+      retire() {
+        subscriptions.close();
+        sessions?.close();
+      },
+    });
+    const { decisions, source } = socket;
+    const sub = "session-v2/sessions/subscribe";
+    const sessions =
+      source && decisions && options.authorize
+        ? new SessionLiveConnection({
+            hostId: directory.hostId,
+            remote: true,
+            source,
+            current: () => current() && !!connection.negotiation?.readGrant(sub),
+            send: (notice) => flow.send(notice),
+            resync: () => flow.resync(),
+            read: async (params, refresh) => {
+              const grant = options.authorize!(params, socket.login);
+              const assertCurrent = () => {
+                if (!grant?.valid())
+                  throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
+              };
+              assertCurrent();
+              return readSessionLive(
+                params,
+                {
+                  context: grant!.context,
+                  decisions,
+                  service,
+                  authority: authority(sub),
+                  assertCurrent,
+                  read: (command) => options.index().readHistory(command),
+                },
+                refresh,
+              );
+            },
+          })
+        : undefined;
     const subscriptions = new SessionDirectorySubscriptions({
       hostId: directory.hostId,
       current: () => current() && !!connection.negotiation?.readGrant(directoryMethods.subscribe),
-      send: (notice) =>
-        !socket.backlogged() && socket.send(JSON.stringify({ jsonrpc: "2.0", ...notice })),
+      send: (notice) => flow.send(notice),
       snapshot: (project) => service.snapshot(authority(directoryMethods.subscribe), project),
     });
     return {
@@ -120,17 +181,54 @@ export function hubDirectory(options: Options) {
         decisions: socket.decisions,
         authority: () => authority("session-v2/sessions/open"),
       },
-      close: () => subscriptions.close(),
+      sessions,
+      close() {
+        subscriptions.close();
+        sessions?.close();
+      },
+      disconnect() {
+        subscriptions.close();
+        sessions?.close();
+        flow.close();
+      },
       handles(method: string) {
         return (
           connection.version === 3 &&
-          Object.values(directoryMethods).some((name) => name === method)
+          (isSessionSubscriptionMethod(method) ||
+            Object.values(directoryMethods).some((name) => name === method))
         );
       },
       async handle(method: string, id: string | number, params: unknown) {
         try {
           const grant = connection.negotiation?.readGrant(method);
           if (!grant) return socket.send(hostQueryError(id, -32601, "会话方法不可用"));
+          if (isSessionSubscriptionMethod(method) && sessions) {
+            const answer = await sessions.request(method, params);
+            if ("error" in answer)
+              return socket.send(hostQueryError(id, answer.error.code, answer.error.message));
+            try {
+              answer.assertCurrent();
+              if (
+                !current() ||
+                !connection.negotiation?.acceptsResult(method, answer.result, grant)
+              )
+                throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
+              const line = JSON.stringify({ jsonrpc: "2.0", id, result: answer.result });
+              if (Buffer.byteLength(line) > 1024 * 1024) {
+                answer.cancel();
+                return socket.send(hostQueryError(null, -32600, "Invalid request"));
+              }
+              if (!socket.send(line)) {
+                answer.cancel();
+                return false;
+              }
+              answer.delivered();
+              return true;
+            } catch (error) {
+              answer.cancel();
+              throw error;
+            }
+          }
           const name = Object.values(directoryMethods).find((m) => m === method)!;
           const delivered =
             name === directoryMethods.list ? subscriptions.captureList() : undefined;

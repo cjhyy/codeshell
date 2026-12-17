@@ -1,4 +1,13 @@
 import {
+  SessionLiveConnection,
+  SessionLiveSource,
+  type LiveAnswer,
+  type LiveNotice,
+  type LiveParams,
+  type LiveBatch,
+} from "./services/session-live-subscriptions.js";
+import { readSessionLive } from "./services/session-live-read.js";
+import {
   SessionDirectoryService,
   DirectoryError,
   directoryMethods,
@@ -17,8 +26,13 @@ import {
   type DirectorySnapshot,
   type DirectoryView,
 } from "./services/session-directory-query.js";
+import { recoverSessionHistory } from "./services/session-history-recovery.js";
 import { openSessionHistory } from "./services/session-history-open.js";
-import { fitsSessionOpen, sessionHistoryReply } from "./services/session-history-reply.js";
+import {
+  fitsSessionChanges,
+  fitsSessionOpen,
+  sessionHistoryReply,
+} from "./services/session-history-reply.js";
 import {
   createSessionHistoryWorker,
   type SessionHistoryReadCommand,
@@ -78,6 +92,13 @@ export {
   directoryModels,
   type DirectoryAuthority,
   type DirectoryRead,
+  SessionLiveConnection,
+  SessionLiveSource,
+  type LiveAnswer,
+  type LiveNotice,
+  type LiveParams,
+  type LiveBatch,
+  readSessionLive,
   SessionDirectorySubscriptions,
   type DirectoryNotice,
   type DirectoryAnswer,
@@ -105,8 +126,10 @@ export {
   type RunSettingsRequest,
   type RunSettingsSession,
   resolveSessionSettings,
+  fitsSessionChanges,
   fitsSessionOpen,
   sessionHistoryReply,
+  recoverSessionHistory,
   openSessionHistory,
   sessionPermission,
   sessionSettingDefaults,

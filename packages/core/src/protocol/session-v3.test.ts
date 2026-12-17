@@ -297,10 +297,15 @@ test("read parameters enforce the page limits", () => {
 
 test("changes pages either continue from a position or tell the client to reset", () => {
   const { params, result } = sessionV3["session-v2/sessions/changes"];
-  expect(params.safeParse({ ...address, since: 12 }).success).toBe(true);
-  expect(params.safeParse({ ...address, since: "opaque-cursor" }).success).toBe(true);
-  expect(params.safeParse({ ...address }).success).toBe(false);
-  expect(params.safeParse({ ...address, since: 1, limit: 501 }).success).toBe(false);
+  const stream = { ...address, incarnation: "first" };
+  for (const since of [0, 12, "opaque-cursor"]) {
+    expect(params.safeParse({ ...address, since }).success).toBe(false);
+    expect(params.safeParse({ ...stream, since }).success).toBe(true);
+  }
+  for (const since of [-1, 0.1, Number.MAX_SAFE_INTEGER + 1, "", "x".repeat(1025), undefined])
+    expect(params.safeParse({ ...stream, since }).success).toBe(false);
+  expect(params.safeParse({ ...stream, since: 1, limit: 501 }).success).toBe(false);
+  expect(params.safeParse({ ...stream, since: 0, incarnation: "" }).success).toBe(false);
   const page = {
     reset: false,
     turns: [],
@@ -311,6 +316,26 @@ test("changes pages either continue from a position or tell the client to reset"
   };
   expect(result.safeParse(page).success).toBe(true);
   expect(result.safeParse({ ...page, next: "cursor", more: true }).success).toBe(true);
+  const removed = Array.from({ length: 500 }, (_, n) => ({
+    turnId: "t",
+    itemId: String(n).padStart(3, "0"),
+    removedOrdinal: 1,
+  }));
+  const item = { ...base, type: "agentMessage", text: { text: "answer" } };
+  expect(result.safeParse({ ...page, removed }).success).toBe(true);
+  for (const fields of [
+    { more: true },
+    { next: "cursor" },
+    { next: 6 },
+    { more: true, next: "cursor", removed: [] },
+    { removed, items: [item] },
+    { items: [{ ...item, ordinal: 10 }] },
+    { items: [item, item] },
+    { removed: removed.slice(0, 2).reverse() },
+    { removed: [{ ...removed[0], removedOrdinal: 0 }] },
+    { items: [item], removed: [{ turnId: item.turnId, itemId: item.itemId, removedOrdinal: 11 }] },
+  ])
+    expect(result.safeParse({ ...page, ...fields }).success).toBe(false);
   expect(result.safeParse({ reset: true, watermark: 20 }).success).toBe(true);
   expect(result.safeParse({ reset: true, watermark: 20, items: [] }).success).toBe(false);
   expect(result.safeParse({ ...page, historicalGap: true }).success).toBe(false);
@@ -376,10 +401,18 @@ test("settings and metadata writes need an operation id and at least one change"
 test("subscriptions, linked sessions and attachments are addressed by item", () => {
   const subscribe = sessionV3["session-v2/sessions/subscribe"].params;
   expect(
-    subscribe.safeParse({ ...address, since: 5, view: "summary", fullTurnIds: ["run-1"] }).success,
+    subscribe.safeParse({
+      ...address,
+      incarnation: "first",
+      since: 5,
+      view: "summary",
+      fullTurnIds: ["run-1"],
+    }).success,
   ).toBe(true);
-  expect(subscribe.safeParse({ ...address }).success).toBe(false);
-  expect(subscribe.safeParse({ ...address, since: "cursor" }).success).toBe(false);
+  expect(subscribe.safeParse({ ...address, since: 0 }).success).toBe(false);
+  expect(subscribe.safeParse({ ...address, incarnation: "first", since: "cursor" }).success).toBe(
+    false,
+  );
   const linked = sessionV3["session-v2/sessions/openLinked"];
   expect(linked.params.safeParse({ ...address, turnId: "run-1", itemId: "work-1" }).success).toBe(
     true,

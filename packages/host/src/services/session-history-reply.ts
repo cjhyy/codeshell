@@ -10,7 +10,6 @@
  * 短文案。内部状态、字节数、定位信息和失败原因都不出去，客户端只按错误码处理。
  * 读取结果放不下是 `sessionHistoryTooLarge`；成功包自己不合约定或已越预算是内部错误。
  */
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { matchesPending } from "./session-history-pending.js";
 import {
@@ -27,10 +26,11 @@ import {
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
 } from "./session-history-commands.js";
+import { unpublishedIncarnation } from "./session-history-changes.js";
 import { historyJsonBytes } from "./session-history-item-size.js";
 import { historyEnvelopeBytes } from "./session-history-pages.js";
 
-type Read = "sessions/open" | "turns/list" | "items/list" | "items/read";
+type Read = "sessions/open" | "sessions/changes" | "turns/list" | "items/list" | "items/read";
 type ReadCommand = Extract<SessionHistoryReadCommand, { read: Read }>;
 type Failure = { error: { code: number; message: string } };
 
@@ -39,7 +39,13 @@ export type SessionHistoryReply<Command extends ReadCommand = ReadCommand> =
   | { result: SessionV3Result<`session-v2/${Command["read"]}`> }
   | Failure;
 
-const READS: readonly string[] = ["sessions/open", "turns/list", "items/list", "items/read"];
+const READS: readonly string[] = [
+  "sessions/open",
+  "sessions/changes",
+  "turns/list",
+  "items/list",
+  "items/read",
+];
 const failure = (code: number, message: string): Failure => ({ error: { code, message } });
 // 每个错误对象的 JSON 都不超过桌面错误信封预检所用的那一个。
 const INTERNAL = failure(-32603, "会话历史暂时无法读取");
@@ -70,6 +76,7 @@ function failed(reply: { status?: unknown; reason?: unknown }): Failure {
  * 顺序和重复次数全部记为缺项。命令先按存储线程的同一套规则重新核对。
  */
 function unpublished(command: ReadCommand): { result: unknown } | Failure {
+  if (command.read === "sessions/changes") return INTERNAL;
   const prepared = prepareSessionHistoryRead(command);
   if (typeof prepared !== "function") return failed(prepared);
   if (command.read === "sessions/open") {
@@ -82,19 +89,7 @@ function unpublished(command: ReadCommand): { result: unknown } | Failure {
       pending?.approvals.length
     )
       return INTERNAL;
-    const incarnation =
-      "unpublished:" +
-      createHash("sha256")
-        .update(
-          JSON.stringify([
-            session.hostId,
-            session.projectId,
-            session.sessionId,
-            session.createdAt,
-            expectedCoverageIdentity,
-          ]),
-        )
-        .digest("hex");
+    const incarnation = unpublishedIncarnation(session, expectedCoverageIdentity);
     return {
       result: {
         session,
@@ -148,6 +143,16 @@ function answer(command: ReadCommand, reply: unknown): { result: unknown } | Fai
   // 普通分页沿用分页器的计量。首屏还要复核上游附带的目录、待处理请求和完整字节数。
   if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > room)
     return INTERNAL;
+  if (command.read === "sessions/changes") {
+    if (
+      typeof prepareSessionHistoryRead(command) !== "function" ||
+      !sessionV3["session-v2/sessions/changes"].result.safeParse(result).success ||
+      historyJsonBytes(result) !== bytes ||
+      !fitsSessionChanges(command.params, result, envelope)
+    )
+      return INTERNAL;
+    return { result };
+  }
   if (command.read === "sessions/open") {
     const parsed = sessionV3["session-v2/sessions/open"].result.safeParse(result);
     if (
@@ -201,5 +206,28 @@ export function fitsSessionOpen(params: unknown, result: unknown, envelopeBytes:
     turns.length <= (initialTurnsPage?.limit ?? limits.turnsPageDefault) &&
     historyJsonBytes(result) + Math.max(1024, envelopeBytes) <=
       sessionHistoryPageBytes(method, request.data)
+  );
+}
+
+/** After schema validation, check the request-relative bounds at delivery. */
+export function fitsSessionChanges(params: unknown, result: unknown, envelopeBytes: number) {
+  const method = "session-v2/sessions/changes";
+  const request = sessionV3[method].params.safeParse(params);
+  if (
+    !request.success ||
+    historyJsonBytes(result) + Math.max(1024, envelopeBytes) > limits.pageBytes
+  )
+    return false;
+  const { since, limit = limits.changesBudgetEntries } = request.data;
+  const page = result as SessionV3Result<typeof method>;
+  if (page.reset) return typeof since !== "number" || page.watermark > since;
+  const { turns, items, removed, next } = page;
+  if (turns.length + items.length + removed.length > limit) return false;
+  if (typeof since === "string") return next !== since;
+  return (
+    (typeof next !== "number" || next >= since) &&
+    turns.every((t) => t.updatedOrdinal > since) &&
+    items.every((i) => i.updatedOrdinal > since) &&
+    removed.every((r) => r.removedOrdinal > since)
   );
 }

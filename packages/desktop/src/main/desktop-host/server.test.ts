@@ -1038,7 +1038,8 @@ describe("negotiated history on Desktop Host ports", () => {
   const read = "session-v2/items/read";
   const open = "session-v2/sessions/open";
   const legacy = "session-v2/sessions/readItem";
-  const history = [open, turns, items, read];
+  const changes = "session-v2/sessions/changes";
+  const history = [open, turns, items, read, changes];
   const address = { hostId, sessionId };
   const hello = { sessionVersions: [3] };
   const offer = (...methods: string[]) => ({
@@ -1363,7 +1364,7 @@ describe("negotiated history on Desktop Host ports", () => {
     expect(calls).toEqual([projects, turns]);
   });
 
-  test("only the four history handlers can be enabled and invalid successes stay private", async () => {
+  test("only the five history handlers can be enabled and invalid successes stay private", async () => {
     let result: unknown = { data: [], private: "hidden" };
     const { server, calls } = setup(
       () => offer(...sessionV3ReadMethods),
@@ -1373,7 +1374,12 @@ describe("negotiated history on Desktop Host ports", () => {
     port.request(1, "initialize", hello);
     await tick();
     for (const [index, method] of sessionV3ReadMethods.entries()) {
-      const params = method === read ? { ...address, turnId: "t", itemIds: ["i"] } : address;
+      const params =
+        method === changes
+          ? { ...address, incarnation: "stream", since: 0 }
+          : method === read
+            ? { ...address, turnId: "t", itemIds: ["i"] }
+            : address;
       port.request(index + 2, method, params);
       await tick();
       const reply = port.responses(index + 2)[0];
@@ -1385,6 +1391,14 @@ describe("negotiated history on Desktop Host ports", () => {
     port.request(100, read, { ...address, turnId: "t", itemIds: ["i"] });
     await tick();
     expect(port.responses(100)[0]?.result).toEqual(result);
+    result = { reset: false, turns: [], items: [], removed: [], more: false, next: 7 };
+    port.request(101, changes, { ...address, incarnation: "stream", since: 7 });
+    await tick();
+    expect(port.responses(101)[0]?.result).toEqual(result);
+    port.request(102, changes, { ...address, incarnation: "stream", since: 8 });
+    await tick();
+    expect(port.responses(102)[0]?.error?.code).toBe(-32603);
+    expect(port.responses(102)[0]).not.toHaveProperty("result");
   });
 
   test("a late hello cannot restore a superseded method subset", async () => {

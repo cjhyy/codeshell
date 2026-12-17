@@ -3,8 +3,15 @@ import {
   encodeSessionInputIntent,
   sessionInputConflict,
   sessionV2,
+  SessionNegotiation,
+  sessionV3,
+  type SessionHistoryReadMethod,
+  type SessionSubscriptionMethod,
+  type SessionV3Params,
+  type SessionV3Result,
   sessionV3Notifications,
   type SessionV3Notification,
+  type SessionV3NotificationName,
   type SessionInputKey,
   type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -136,6 +143,13 @@ type DirectoryMethod = "session-v2/session/upserted" | "session-v2/session/remov
 type DirectoryNotice = {
   [K in DirectoryMethod]: { method: K; params: SessionV3Notification<K> };
 }[DirectoryMethod];
+type LiveNotice = {
+  [K in Exclude<SessionV3NotificationName, DirectoryMethod>]: {
+    method: K;
+    params: SessionV3Notification<K>;
+  };
+}[Exclude<SessionV3NotificationName, DirectoryMethod>];
+type LiveListener = (notice: LiveNotice) => void;
 type DirectoryListener = (notice: DirectoryNotice) => void;
 
 // The instance and its MessagePort live exclusively in the isolated preload world.
@@ -153,6 +167,7 @@ export class DesktopHostClient {
   >();
   private readonly terminals = new Map<string, { live: boolean; pending: number }>();
   private readonly terminalExit = new Set<(message: TerminalEvents["pty/exit"]) => void>();
+  private readonly liveListeners = new Set<LiveListener>();
   private readonly directoryListeners = new Set<DirectoryListener>();
   private readonly streams = new Set<(envelope: StreamEventEnvelope) => void>();
   private readonly resyncs = new Set<(sessionIds: string[]) => void>();
@@ -267,15 +282,23 @@ export class DesktopHostClient {
         !("id" in data) &&
         "method" in data &&
         ((data.method === "agent/streamEvent" && this.methods.has("agent/subscribe")) ||
-          data.method === "session-v2/session/upserted" ||
-          data.method === "session-v2/session/removed") &&
+          (typeof data.method === "string" &&
+            Object.hasOwn(sessionV3Notifications, data.method))) &&
         "params" in data
       ) {
         this.acknowledgeStream(port);
         if (data.method !== "agent/streamEvent") {
-          const method = data.method;
+          const method = data.method as SessionV3NotificationName;
           const parsed = sessionV3Notifications[method].safeParse(data.params);
           if (parsed.success) {
+            if (
+              method !== "session-v2/session/upserted" &&
+              method !== "session-v2/session/removed"
+            ) {
+              for (const listener of this.liveListeners)
+                listener({ method, params: parsed.data } as LiveNotice);
+              return;
+            }
             const notice = { method, params: parsed.data } as DirectoryNotice;
             for (const listener of this.directoryListeners) listener(notice);
           }
@@ -413,6 +436,34 @@ export class DesktopHostClient {
     }
   }
 
+  /** Opt-in transport for the next reader. Binding does not change the
+   * existing v2 reader or send a hello on its behalf. */
+  sessionReadTransport() {
+    type Method = "initialize" | SessionHistoryReadMethod | SessionSubscriptionMethod;
+    const port = this.port;
+    const negotiation = new SessionNegotiation();
+    const current = () => {
+      if (!port || port !== this.port || this.status !== "ready")
+        throw rpcError(DesktopHostErrors.revoked, "Desktop Host read connection retired");
+      return port;
+    };
+    return async <M extends Method>(
+      method: M,
+      params: SessionV3Params<M>,
+    ): Promise<SessionV3Result<M>> => {
+      const physical = current();
+      const input = sessionV3[method].params.parse(params);
+      const finish = method === "initialize" ? negotiation.begin(input) : undefined;
+      const grant = negotiation.readGrant(method);
+      if (!finish && !grant) throw rpcError(-32601, "Session method unavailable");
+      const result = await this.readOnPort(physical, method, input);
+      current();
+      if (finish ? !finish(result) : !negotiation.acceptsResult(method, result, grant))
+        throw rpcError(DesktopHostErrors.revoked, "Session negotiation changed");
+      return sessionV3[method].result.parse(result) as SessionV3Result<M>;
+    };
+  }
+
   async initializeSessionV2() {
     if (this.initialPort) await this.initialPort;
     return this.sessionV2.initialize();
@@ -530,6 +581,13 @@ export class DesktopHostClient {
     };
     if (this.streamReceived >= 256) send();
     else this.streamAckTimer ??= setTimeout(send, 50);
+  }
+
+  onSessionNotice(listener: LiveListener): () => void {
+    this.liveListeners.add(listener);
+    return () => {
+      this.liveListeners.delete(listener);
+    };
   }
 
   onDirectoryNotice(listener: DirectoryListener): () => void {

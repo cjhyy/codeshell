@@ -19,6 +19,7 @@ import {
   type ReplayView,
 } from "./helpers/session-v2/replay-cases.js";
 import { expectSemantics } from "./helpers/session-v2/replay-expectations.js";
+import { replayChanges } from "./helpers/session-v2/replay-changes.js";
 import { ReplayIndex } from "./helpers/session-v2/replay-index.js";
 import {
   carried,
@@ -176,6 +177,9 @@ describe.each(cases.map((sample, index) => [sample.name, sample, index] as const
       }
       discard(server);
     });
+
+    test("production subscriptions and changes converge with the journal before and after rebuilding", () =>
+      replayChanges(dir, sample));
 
     test("4 rebuild: close, delete the index, refill it from the journal files", () => {
       const root = join(dir, "sessions");

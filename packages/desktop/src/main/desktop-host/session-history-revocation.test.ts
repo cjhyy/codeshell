@@ -16,6 +16,7 @@ import { DesktopHostServer, type DesktopHostMethod } from "./server.js";
 const hostId = "host";
 const output = "session-v2/sessions/readOutput";
 const legacyItem = "session-v2/sessions/readItem";
+const changes = "session-v2/sessions/changes";
 const open = "session-v2/sessions/open";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
@@ -42,6 +43,8 @@ function page(method: Read, sessionId: string) {
     });
   if (method === legacyItem)
     return sessionV2[method].result.parse({ ...scope, itemId: "i", status: "missing" });
+  if (method === changes)
+    return { reset: false, turns: [], items: [], removed: [], next: 0, more: false };
   if (method === open)
     return {
       session: {
@@ -131,7 +134,11 @@ class TestPort extends EventEmitter {
       this.request(
         id,
         method,
-        method === read ? { ...address, turnId: "t", itemIds: ["i"] } : address,
+        method === changes
+          ? { ...address, incarnation: "first", since: 0 }
+          : method === read
+            ? { ...address, turnId: "t", itemIds: ["i"] }
+            : address,
       );
   }
   async success(method: Read, sessionId: string) {

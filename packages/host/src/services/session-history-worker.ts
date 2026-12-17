@@ -4,6 +4,7 @@ import {
   type SessionHistoryReadReply,
 } from "./session-history-commands.js";
 import { directoryActivitySink } from "./session-directory-activity.js";
+import { ChangeCursors } from "./session-history-change-cursor.js";
 import { HistoryCursorCodec } from "./session-history-cursor.js";
 import { SessionHistoryIndex } from "./session-history-index.js";
 import { SessionHistoryPages } from "./session-history-pages.js";
@@ -18,6 +19,7 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
   // 游标密钥随实例长驻。索引连接失败后重开，已发出的游标仍然有效。
   const sink = directoryActivitySink(directory, sessionsRoot);
   const cursors = new HistoryCursorCodec();
+  const changes = new ChangeCursors(cursors);
 
   function release() {
     const current = index;
@@ -63,7 +65,7 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
       });
     },
     /**
-     * 四个私有读操作和附件定位，见 `session-history-commands.ts`。命令先整体
+     * 五个私有读操作和附件定位，见 `session-history-commands.ts`。命令先整体
      * 核对，通过后才打开历史库并投影。应答只有状态和普通数据。
      */
     read<Command extends SessionHistoryReadCommand>(
@@ -71,10 +73,10 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
     ): SessionHistoryReadReply<Command> {
       type Reply = SessionHistoryReadReply<Command>;
       if (closed) return { status: "unavailable" };
-      const prepared = prepareSessionHistoryRead(command);
+      const prepared = prepareSessionHistoryRead(command, sink.registration);
       if (typeof prepared !== "function") return prepared as Reply;
       return withIndex((current) => {
-        pages ??= new SessionHistoryPages(current, cursors);
+        pages ??= new SessionHistoryPages(current, cursors, changes);
         return prepared(pages, current, sessionsRoot);
       }) as Reply;
     },

@@ -75,22 +75,38 @@ export function writeJournal(
   root: string,
   sample: ReplayCase,
   beforeFilter: (event: StreamEvent) => StreamEvent = (event) => event,
+  publishSupplements = false,
 ): void {
+  for (const _cursor of publishBatches(root, sample, beforeFilter, publishSupplements)) {
+    /* drain */
+  }
+}
+
+/** Pause on actual publication boundaries to exercise a live handover. */
+export function* publishBatches(
+  root: string,
+  sample: ReplayCase,
+  beforeFilter: (event: StreamEvent) => StreamEvent = (event) => event,
+  publishSupplements = true,
+) {
   const manager = new SessionManager(root);
   const session = manager.create(root, "replay-model", "openai", sample.sessionId);
   let owner: string | undefined;
   let writer: SessionOutputJournal | undefined;
   let batch: StreamEvent[] = [];
   // Consecutive small events of one owner share a publication, as a live batch does.
-  const flush = () => {
-    if (batch.length) writer!.appendBatch(batch);
+  function* flush() {
+    if (batch.length) yield writer!.appendBatch(batch).at(-1)!;
     batch = [];
   };
   for (const frame of sample.frames) {
-    if (!journalCarries(frame)) continue;
-    const event = redactEventForJournal(beforeFilter(frame.event));
+    // The original reference matrix injects named supplements during replay.
+    // For the production changes matrix, inject them at the writer instead,
+    // including synthetic background events whose producers are still pending.
+    if (!journalCarries(frame) && !publishSupplements) continue;
+    const event = redactEventForJournal(beforeFilter(frame.event as StreamEvent));
     if (event.runId !== owner || !writer) {
-      flush();
+      yield* flush();
       owner = event.runId;
       if (owner !== undefined) manager.startSessionRun(session.state, owner);
       writer = new SessionOutputJournal(
@@ -100,11 +116,11 @@ export function writeJournal(
       );
     }
     const small = JSON.stringify(event).length < 4096;
-    if (!small || batch.length === 32) flush();
+    if (!small || batch.length === 32) yield* flush();
     if (small) batch.push(event);
-    else writer.append(event);
+    else yield writer.append(event);
   }
-  flush();
+  yield* flush();
 }
 
 /** The published journal after `after` (or from its start), one entry per whole event. */

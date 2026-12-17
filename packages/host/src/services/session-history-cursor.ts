@@ -22,7 +22,7 @@ export interface HistoryCursorScope {
   sessionId: string;
   /** The access domain the caller authenticated for this connection. Never from the client. */
   access: string;
-  method: "turns" | "items";
+  method: "turns" | "items" | "changes";
   /** The filters of an `items` listing. Absent and present are different scopes. */
   turnId?: string;
   parentItemId?: string;

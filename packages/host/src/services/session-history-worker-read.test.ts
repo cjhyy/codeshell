@@ -139,7 +139,7 @@ function fixture() {
   const session = (id = sessionId) => ({ ...entry(id), hostId, projectId });
   const at = { hostId, sessionId };
 
-  type Method = "sessions/open" | "turns/list" | "items/list" | "items/read";
+  type Method = "sessions/open" | "sessions/changes" | "turns/list" | "items/list" | "items/read";
   const ask = (read: Method | "attachment", params: unknown, over?: Record<string, unknown>) =>
     worker.read({
       read,
@@ -460,6 +460,7 @@ test("畸形参数、混用字段、越界和归属错误都在投影前拒绝",
     const context = { status: "invalid", reason: "context" };
     const reading = { ...f.at, turnId, itemIds: ["a"] };
     for (const [read, bad] of [
+      ["sessions/changes", f.at],
       ["sessions/open", null],
       ["sessions/open", { ...f.at, extra: true }],
       ["sessions/open", { ...f.at, cursor: "c" }],
@@ -533,7 +534,7 @@ test("畸形参数、混用字段、越界和归属错误都在投影前拒绝",
       "turns/list",
       [],
       {},
-      { read: "sessions/changes", params: f.at, context: f.trust() },
+      { read: "sessions/subscribe", params: f.at, context: f.trust() },
       { read: "session-v2/turns/list", params: f.at, context: f.trust() },
       { read: "project", params: sessionId, context: f.trust() },
       { read: "turns/list", params: f.at },
@@ -641,4 +642,64 @@ test("历史库损坏时只有历史读取不可用，原件不动；移走后�
   expect(f.worker.read(null as never)).toEqual(UNAVAILABLE);
   expect(f.worker.project(sessionId)).toEqual(UNAVAILABLE);
   f.worker.close();
+});
+
+test("增量命令核对登记、日志、访问域和水位，正文不含附件私有引用", () => {
+  const f = fixture();
+  const a = f.create("first");
+  const read = "sessions/changes";
+  expect(f.ask(read, { ...f.at, incarnation: "public", since: 0 })).toEqual(REFUSED);
+  expect(f.register(a.createdAt)).toBe(true);
+  const { incarnation, watermark } = f.ok("sessions/open", f.at);
+  const params = { ...f.at, incarnation, since: watermark };
+  expect(f.ok(read, params)).toEqual({
+    reset: false,
+    more: false,
+    next: watermark,
+    turns: [],
+    items: [],
+    removed: [],
+  });
+  expect(f.ask(read, { ...params, since: watermark + 1 })).toMatchObject({
+    status: "invalid",
+    reason: "params",
+  });
+  expect(f.ask(read, { ...params, incarnation: "other" })).toEqual({
+    status: "expired",
+    code: -32021,
+  });
+  const { files } = a.turn("second", ["display"]);
+  const first = f.ok(read, { ...params, limit: 1 });
+  expect(first.more).toBe(true);
+  const follow = { ...params, since: first.next };
+  for (const over of [{ access: "another" }, { hostId: "other-host" }]) {
+    const address = { ...follow, ...("hostId" in over ? { hostId: over.hostId } : {}) };
+    expect(f.ask(read, address, over)).toMatchObject({ status: "invalid", reason: "cursor" });
+  }
+  expect(f.ask("items/list", { ...f.at, cursor: first.next })).toMatchObject({
+    status: "invalid",
+    reason: "cursor",
+  });
+  expect(f.ask(read, { ...follow, since: first.next.slice(0, -1) + "!" })).toMatchObject({
+    status: "invalid",
+    reason: "cursor",
+  });
+  expect(f.ask(read, follow, { expectedCoverageIdentity: "0".repeat(64) })).toEqual(REFUSED);
+  const page = f.ok(read, params);
+  expect(page.items).toHaveLength(2);
+  expect(page.turns).toHaveLength(1);
+  expect(f.ok(read, follow).next).toBe(page.next);
+  for (const value of [
+    files![0]!.leaf,
+    files![0]!.sha256,
+    f.identity()!,
+    "attachmentRefs",
+    "detailFrom",
+  ])
+    expect(JSON.stringify(page)).not.toContain(value);
+  const path = join(f.sessions, sessionId, "output-journal.jsonl");
+  renameSync(path, path + ".away");
+  expect(f.ask(read, follow)).toMatchObject({ status: "sourceFailed" });
+  renameSync(path + ".away", path);
+  expect(f.ok(read, follow).next).toBe(page.next);
 });

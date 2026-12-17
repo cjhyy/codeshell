@@ -19,7 +19,8 @@ const open = "session-v2/sessions/open";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
 const read = "session-v2/items/read";
-const history = [open, turns, items, read] as const;
+const changes = "session-v2/sessions/changes";
+const history = [open, turns, items, read, changes] as const;
 const hello = { sessionVersions: [2, 3] };
 type Offer = SessionV3Result<"initialize">;
 const offer = (...methods: Offer["capabilities"]["methods"]): Offer => ({
@@ -97,6 +98,8 @@ test("even an untyped Host cannot enable the whole v3 table or reuse v2 sessions
     "session-v2/sessions/updateSettings",
   ];
   const push = [
+    "session-v2/sessions/subscribe",
+    "session-v2/sessions/unsubscribe",
     "session-v2/sessions/subscribeDirectory",
     "session-v2/sessions/unsubscribeDirectory",
   ];
@@ -209,6 +212,7 @@ test("turn pages, item pages, open and detail results use their own strict schem
     [turns]: { data: [turn] },
     [items]: { data: [item] },
     [read]: { data: [item], missing: [] },
+    [changes]: { reset: false, turns: [turn], items: [item], removed: [], next: 1, more: false },
   };
   for (const method of history) {
     validateSessionV3HostResult(method, results[method]);
@@ -230,5 +234,64 @@ test("v3 目录协商在不能推送的连接上只开放列表与写入", () =>
     expect(sessionHostMethodAvailable(subscription, 3, [], directory)).toBe(push);
     expect(response.capabilities.methods.some((m) => m === subscription)).toBe(push);
     expect(response.capabilities.methods.some((m) => m === "session-v2/sessions/open")).toBe(false);
+  }
+});
+
+test("changes needs its own continuous v3 grant on the same Host even without push", () => {
+  const session = new SessionNegotiation();
+  const page = { reset: false, turns: [], items: [], removed: [], next: 0, more: false };
+  expect(session.begin(hello)(offer(changes))).toBe(true);
+  const grant = session.readGrant(changes);
+  expect(grant).toBeDefined();
+  expect(session.acceptsResult(changes, page, grant)).toBe(true);
+  expect(session.begin(hello)({ ...offer(changes), hostId: "replacement" })).toBe(true);
+  expect(session.acceptsResult(changes, page, grant)).toBe(false);
+});
+
+test("session push is an independent physical connection grant", () => {
+  const session = new SessionNegotiation();
+  const sub = "session-v2/sessions/subscribe";
+  const unsub = "session-v2/sessions/unsubscribe";
+  const live = sessionHostInitialize(3, hostId, {}, history, undefined, true);
+  expect(live.capabilities.push).toBe(true);
+  expect(session.begin(hello)(live)).toBe(true);
+  expect(session.methodAvailable(sub)).toBe(true);
+  expect(session.methodAvailable(unsub)).toBe(true);
+  expect(session.methodAvailable("session-v2/sessions/subscribeDirectory")).toBe(false);
+  const previous = session.readGrant(sub);
+  session.begin(hello)(live);
+  const grant = session.readGrant(sub);
+  expect(grant).not.toBe(previous);
+  for (const push of [true, false]) {
+    session.begin(hello)(sessionHostInitialize(3, hostId, {}, history, { push }));
+    expect(session.methodAvailable(sub)).toBe(false);
+    expect(session.methodAvailable(changes)).toBe(true);
+  }
+  session.begin(hello)(live);
+  expect(session.readGrant(sub)).not.toBe(grant);
+  session.begin(hello)(offer(sub, unsub));
+  expect(session.methodAvailable(sub)).toBe(false);
+  expect(sessionHostMethodAvailable(sub, 2, history, { push: true }, true)).toBe(false);
+});
+
+test("all text streams enforce the same UTF-8 chunk ceiling", async () => {
+  const { sessionV3Notifications } = await import("./session-v2.js");
+  for (const key of [
+    "session-v2/item/agentMessage/delta",
+    "session-v2/item/reasoning/delta",
+    "session-v2/item/commandExecution/outputDelta",
+  ] as const) {
+    const parse = (delta: string) =>
+      sessionV3Notifications[key].safeParse({
+        subscriptionId: "s",
+        n: 1,
+        turnId: "r",
+        itemId: "i",
+        offset: 0,
+        delta,
+      }).success;
+    const exact = "😀".repeat(4096);
+    expect(parse(exact)).toBe(true);
+    expect(parse(exact + "a")).toBe(false);
   }
 });

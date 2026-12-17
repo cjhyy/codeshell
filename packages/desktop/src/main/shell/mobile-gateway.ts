@@ -1,3 +1,4 @@
+import { connectMobileLive } from "../desktop-host/mobile-session-live.js";
 import { admitRunThroughHost } from "../run-admission-client.js";
 import {
   app,
@@ -96,6 +97,7 @@ type MobileShellOptions = Required<
     | "callBusiness"
     | "documentSignal"
     | "workbenchDocumentSignal"
+    | "mobileSessionPort"
     | "setRemoteTerminals"
   >;
   mimi?: WebService["mimi"];
@@ -170,6 +172,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
   const mobileRemote = new RemoteHostManager({
     pushGateway: mobilePush,
     sessionRead: {
+      openLive: (input, send, resync) =>
+        connectMobileLive(desktopHost.mobileSessionPort(input), send, resync),
       directorySnapshot: (input, lifetime) =>
         desktopHost.callBusiness("mobile/directorySnapshot", input, lifetime),
       workAttachmentUploads: true,
@@ -219,8 +223,15 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
           }
           const reply = await desktopHost.callBusiness(
             "mobile/sessionV2Read",
-            { deviceId, method, params, sessionVersion: input.sessionVersion,
-              viewerId: input.viewerId, push: input.push },
+            {
+              deviceId,
+              method,
+              params,
+              sessionVersion: input.sessionVersion,
+              viewerId: input.viewerId,
+              push: input.push,
+              sessionPush: input.sessionPush,
+            },
             lifetime,
           );
           if ("result" in reply && reply.activity) {

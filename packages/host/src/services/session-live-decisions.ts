@@ -105,6 +105,15 @@ export class SessionLiveDecisions {
   /** Recorded requests without a known ending, including those still live. */
   private readonly owed = new Map<string, LedgerEntry>();
   private changes = 0;
+  private readonly listeners = new Set<(id: string) => void>();
+  onChange(listener: (id: string) => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  private changed(sessionId: string) {
+    this.changes++;
+    for (const listener of this.listeners) listener(sessionId);
+  }
   private readonly retired = new Map<string, number>();
   private closedGeneration = -1;
   private ledgerUnreadable = false;
@@ -162,7 +171,7 @@ export class SessionLiveDecisions {
         return false;
       const { expiresAt: _deadline, keepWaitable: _extend, ...continued } = previous;
       this.live.set(id, continued);
-      this.changes++;
+      this.changed(decision.sessionId);
       return true;
     }
     if (
@@ -177,7 +186,7 @@ export class SessionLiveDecisions {
     )
       return false;
     this.live.set(id, { ...decision });
-    this.changes++;
+    this.changed(decision.sessionId);
     if (needsEnding(decision)) {
       const { sessionId, requestId, kind, runId } = decision;
       this.owed.set(id, { sessionId, requestId, kind, ...(runId ? { runId } : {}) });
@@ -192,7 +201,7 @@ export class SessionLiveDecisions {
     const decision = this.live.get(key(sessionId, requestId));
     if (!decision || !!decision.submitted === value) return;
     this.live.set(key(sessionId, requestId), { ...decision, submitted: value });
-    this.changes++;
+    this.changed(decision.sessionId);
   }
 
   private retire(id: string) {
@@ -226,7 +235,7 @@ export class SessionLiveDecisions {
   settle(sessionId: string, requestId: string): boolean {
     const id = key(sessionId, requestId);
     const known = this.retire(id);
-    if (known) this.changes++;
+    if (known) this.changed(sessionId);
     if (this.owed.delete(id)) this.save();
     return known;
   }
@@ -236,7 +245,7 @@ export class SessionLiveDecisions {
    * longer offered, and stays owed until `recover` writes the ending.
    */
   abandon(sessionId: string, requestId: string): void {
-    if (this.retire(key(sessionId, requestId))) this.changes++;
+    if (this.retire(key(sessionId, requestId))) this.changed(sessionId);
   }
 
   /** The index found where a request without an announced address was folded. */
@@ -245,7 +254,7 @@ export class SessionLiveDecisions {
     if (!decision) return false;
     if (decision.item?.turnId === item.turnId && decision.item.itemId === item.itemId) return true;
     this.live.set(key(sessionId, requestId), { ...decision, item: { ...item } });
-    this.changes++;
+    this.changed(decision.sessionId);
     return true;
   }
 
@@ -343,11 +352,11 @@ export class SessionLiveDecisions {
           // Drop references to the runtime while a late mirror still owes the ending.
           const { current: _gone, ...rest } = decision;
           this.live.set(id, { ...rest, submitted: true });
-          this.changes++;
+          this.changed(decision.sessionId);
         }
       } else if (expired && !decision.submitted) {
         this.retire(id);
-        this.changes++;
+        this.changed(decision.sessionId);
         changed = this.owed.delete(id) || changed;
       }
     }
@@ -361,7 +370,7 @@ export class SessionLiveDecisions {
     for (const [id, decision] of [...this.live]) {
       if (!matches(decision)) continue;
       this.retire(id);
-      this.changes++;
+      this.changed(decision.sessionId);
       const entry = this.owed.get(id);
       if (!entry) continue;
       // An ending that could not be written stays owed for `recover`.

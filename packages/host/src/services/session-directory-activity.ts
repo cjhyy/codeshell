@@ -28,18 +28,21 @@ type Head = Pick<DirectoryActivity, "coverage" | "incarnation" | "watermark" | "
 export function publishedHead(
   root: string,
   sessionId: string,
+  observeJournal?: (identity: string) => void,
 ): Head | { status: "damaged" | "changed" | "unavailable" } {
   const after = { incarnation: "", position: { sequence: 0, offset: 0, hash: "0".repeat(64) } };
   const p = readPublishedOutputStream(root, sessionId, { after }, () => {});
   if (p.status === "absent")
     return { coverage: p.coverageIdentity, incarnation: "", watermark: 0, head: "" };
-  if (p.status === "restart")
+  if (p.status === "restart") {
+    observeJournal?.(p.journalIdentity);
     return {
       coverage: p.coverageIdentity,
       incarnation: p.incarnation,
       watermark: p.published.sequence,
       head: p.published.hash,
     };
+  }
   return { status: p.status === "ok" ? "changed" : p.status };
 }
 
@@ -228,6 +231,13 @@ export function directoryActivitySink(directory: string, root: string) {
     return (db ??= sqliteDriver()?.(path));
   }
   return {
+    // Reproduce open's public identity without reloading directory summaries.
+    registration(sessionId: string, coverage: string) {
+      return database()?.get<{ projectId: string; createdAt: number }>(
+        "SELECT projectId,createdAt FROM registered_sessions WHERE sessionId=? AND incarnation=?",
+        [sessionId, coverage],
+      );
+    },
     publish(value: DirectoryActivity) {
       const connection = database();
       if (connection) applyDirectoryActivity(connection, root, value);

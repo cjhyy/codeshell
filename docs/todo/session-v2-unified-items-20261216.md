@@ -244,7 +244,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `turns/list` | `cursor?`、`limit`、`sortDirection`（默认 `desc`）、`itemsView`：`notLoaded` / `summary` / `full`（默认 `summary`） | `data: Turn[]`、`nextCursor`、`backwardsCursor` |
 | `items/list` | `turnId?`、`parentItemId?`、`cursor?`、`limit`、`deferOutput?` | `data: Item[]`、`nextCursor`、`backwardsCursor` |
 | `items/read` | `turnId`、`itemIds`（1–100）、`range?` | 完整条目，或某一段输出 |
-| `sessions/changes` | `since`（水位或上一页的游标）、`limit` | `turns[]`、`items[]`、`removed[]`、`next`（下一页游标；没有更多时给当前水位）、`more: boolean`；变化量超过恢复预算时改回 `reset: true` |
+| `sessions/changes` | `hostId`、`sessionId`、`incarnation`、`since`（水位或上一页的游标）、可选的 `limit` | `turns[]`、`items[]`、`removed[]`、`next`（下一页游标；没有更多时给当前水位）、`more: boolean`；变化量超过恢复预算时改回 `reset: true` |
 | `sessions/updateSettings` | `hostId`、`sessionId`、`operationId`，另传 `permission`、`model`、`effort` 中的至少一项 | `settings`、`effective`、`directoryVersion` |
 | `sessions/updateMeta` | `hostId`、`sessionId`、`operationId`，另传 `customTitle`、`pinned`、`archived` 中的至少一项 | 完整的 `session` 和 `directoryVersion` |
 | `sessions/subscribeDirectory` | `hostId`，可选 `projectId` | `subscriptionId`、`epoch`、`directoryVersion` |
@@ -270,12 +270,12 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
   3. 流式失败后撤销的条目。
   4. 多个条目在同一帧更新（一个 `turn_complete` 会同时结束好几条），分页刚好从中间截断。
 - 所以 `changes` 同时返回变化的轮、变化的条目、被撤销的条目 id；游标是复合的 `(updatedOrdinal, 种类, turnId, itemId)`，同一个序号内也能续页。**不设固定的结束水位**：索引里每个条目只存最新版本，如果第一页把结束位置定在 12，而第二页里的某个条目在翻页期间更新到了 13，它就会从这次查询里消失。所以改成一直按 `updatedOrdinal` 升序往后翻，翻到 `more: false` 为止；翻页期间被更新的条目会带着新序号排到后面，同一轮翻页里就能再读到。
-- **恢复有预算**：`since` 之后的变化超过 500 条或 1 MiB（数字实测后定）时不再逐条补，返回 `reset: true`，客户端丢掉这个会话的本地状态重新 `open` 最近一页；正在看旧历史的保留滚动位置所在的那一页。
-- 水位就是索引当时投影到的序号。`open` 给的 `watermark` 直接作为订阅和 `changes` 的起点。
+- **恢复有预算**。一次恢复跨页累计，最多 500 条变化、1 MiB 公共数据。达到上限仍能恢复，超过任一上限则返回 `reset: true`。客户端清空该会话的本地状态，用 `open` 重新打开最近一页。正在翻阅旧历史时保留滚动位置所在页。
+- 水位是索引已投影到的序号。`open` 返回的 `watermark` 直接作为订阅和 `changes` 的起点。两种请求都须带上同一次 `open` 返回的 `incarnation`，包括重连和续页。Host 先核实登记与授权，再对照当前投影的流身份。身份改变时返回 `-32021`，客户端重新打开会话。
 
 ### 5.3 实时
 
-`sessions/subscribe { sessionId, since: watermark }` 之后收到：
+`sessions/subscribe { hostId, sessionId, incarnation, since: watermark }` 之后收到：
 
 | 通知 | 内容 |
 |---|---|
@@ -286,7 +286,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `item/agentMessage/delta`、`item/reasoning/delta` | `{ turnId, itemId, offset, delta }`，`offset` 是这段文字在条目正文里的起始位置 |
 | `item/toolCall/argsDelta`、`item/commandExecution/outputDelta`、`item/fileChange/patchUpdated` | 同上寻址。只有生产侧本来就流式的才有（§13.3） |
 | `session/status` | 运行时线程状态、后台任务和终端、用量仪表、当前可操作的提问和审批。只走实时，不进历史 |
-| `synchronized` | 水位之后的补发已经发完，后面都是实时 |
+| `synchronized` | 首次表示补发完毕，随后每批已落盘的变化全部交付后再发送，标明可用于恢复的水位 |
 | `session/upserted`、`session/removed` | 目录订阅（`sessions/subscribeDirectory`）：直接带这一行的最新内容（标题、置顶、归档、最近活动、运行状态、模型、权限、有没有待处理的提问或审批），客户端不用重新拉列表。取代之前的 `sessions/changed` |
 
 - **订阅从水位接上，没有空档**：`subscribe` 带着 `open` 给的 `watermark`。Host 先把水位之后已经落盘的变化按 `changes` 的形状发一遍，再接实时。`open` 和 `subscribe` 之间结束的那一轮不会漏。
@@ -380,7 +380,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 |---|---|---|---|
 | 1 | **协议和折叠规则**：条目类型、`item-fold` 模块、v3 方法的 schema（和现有 v2 方法并存，见 §13.1）；**四种数据来源的条目 id 规则和敏感内容过滤点在这一步定死**（§13.6） | `core/src/protocol/`、`core/src/session/item-fold/` | §9.1 验收完成 · [#836](https://github.com/cjhyy/codeshell/pull/836) |
 | 2 | **索引和读接口**：`history-1.sqlite`、投影器、`open` / `turns/list` / `items/list` / `items/read` | `packages/host/src/services/`、存储 worker | 追加一半时读、日志被换、索引文件删掉重建、65MB 会话首页耗时，各有测试 · 完成 · [#850](https://github.com/cjhyy/codeshell/pull/850) |
-| 3 | **目录补齐**：外部运行时、无项目、自动化会话登记；`session_settings`、`session_meta`、`updateSettings`、`updateMeta`、目录订阅；发送路径由主进程填权限和模型；外部运行时生成标题 | `host-worker.ts`、外部运行时启动路径、`agent-run-metadata.ts` | 12-15 方案的第 1–3 步原样并入 |
+| 3 | **目录补齐**：外部运行时、无项目、自动化会话登记；`session_settings`、`session_meta`、`updateSettings`、`updateMeta`、目录订阅；发送路径由主进程填权限和模型；外部运行时生成标题 | `host-worker.ts`、外部运行时启动路径、`agent-run-metadata.ts` | 12-15 方案的第 1–3 步原样并入 · 完成 · [#851](https://github.com/cjhyy/codeshell/pull/851)、[#852](https://github.com/cjhyy/codeshell/pull/852)、[#853](https://github.com/cjhyy/codeshell/pull/853)、[#856](https://github.com/cjhyy/codeshell/pull/856)、[#857](https://github.com/cjhyy/codeshell/pull/857) |
 | 4 | **实时**：`subscribe`、条目通知、`sessions/changes` 对账、中继限频 | `desktop-host/`、`mobile-remote/` | 断线、积压触发 resync、Host 重启换 `epoch` 三种情况下，客户端最终状态和直接读历史一致 |
 | 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 |
 | 6 | **桌面迁移** | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
@@ -577,7 +577,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 ### 13.5 实时和订阅（S5）
 
 - 一条连接可以同时订阅多个会话：桌面每个窗口不限（实际是它打开的那几个）；手机和 Hub 每条连接最多 4 个，超出时最早订阅的那个被退订并通知客户端。
-- `subscribe` 带 `open` 给的水位；Host 先补发水位之后的变化，再接实时（§5.3）。
+- `subscribe` 带 `open` 返回的流身份和水位。Host 先补发水位之后的变化，再接实时（§5.3）。
 - 文字增量在 Host 侧合并后再发：本机连接 50 毫秒一发（等于现在渲染层的合并窗口，合并器从渲染层挪到 Host）；经中继的连接 250 毫秒一发，单条不超过 16 KiB。
 - 命令输出的增量同样合并；一条命令的实时输出累计超过 256 KiB 后停止推增量，只推「还在输出，已 N 字节」，完成时发 `item/completed`。
 - 连接的未确认通知达到 4096 条后，暂停发送后续通知。排空后发 `host/streamResync`。轮和条目用 `sessions/changes` 补齐。目录重新订阅并按项目读列表对齐，同一条连接必须能继续收到新通知。
@@ -972,3 +972,29 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.2、§13.3 原生工具按注册声明标记提问。外部提问沿用实际调用号，没有对应调用时单独记录开始和结束。用隔离的 Electron 工作者和本地模拟模型复验，原生同步和异步提问均有可信类型。通过 MessagePort 读取原生和 ACP 提问时，摘要和全文均能定位问题。同一轮的连续 Codex 提问各有独立标识。摘要保留 `inProgress` 的同步提问和 `waiting` 的异步提问，只重建派生索引 `items_summary_pending_v2`，不改历史日志、投影行或折叠检查点。
 
 §5.2、§13.4 能否作答由目标会话的当前等待方决定。另一会话的变更不再使首屏失效。交付前核对可见条目的地址、类型、状态和归属，实测将审批指向普通工具并重新计量后，回包仍会被拒绝。Hub 只接受匹配原连接和代次的终态通知。执行进程的确认绑定当次派发，提交期间不再提供该请求，拒收后仅在原等待方仍有效时恢复。
+
+**12-17 第 4 步的恢复起点。**
+
+§5.2、§5.3、§13.5 在第 3 步合并提交 `38033640e` 上实测，尚未开放的 `changes` 和 `subscribe` 都接受零水位，却拒绝随请求传入 `open` 给出的 `incarnation`。同一会话首次发布输出时会从未发布身份切到真实流，换日志后也可能再次出现相同的序号。重连后的新连接无法单凭数字区分这两条流。两个 v3 请求都带上公开的流身份，保留数字水位和不透明续页游标。Host 独立复核登记和访问权限，不公开登记凭据。正常轮转不改变流身份，仍能从原水位恢复。
+
+**12-17 第 4 步增量读取复验（`611947057`）。**
+
+§5.2 同一帧内先读轮，再读条目，最后读撤销记录。撤销取 `removedOrdinal`，同类按 SQLite 的 BINARY 顺序比较 `turnId`、`itemId`。续页从上次交付的完整键之后开始，原行更新或消失都能继续。末页的 `next` 取本次投影水位。
+
+§5.2 恢复预算按公开变化对象序列化后的 UTF-8 字节累加，包含 JSON 转义。再次交付同一行的新版本也计入。预检将已交付和剩余的变化相加，缩小页长不会重置预算。每页另受 1 MiB 限制，计入 JSON 标点、游标和传输信封，信封按实际大小与 1,024 字节中的较大值预留。单条无法装入一页时返回 `-32023`。
+
+§5.2、§13.5 续页游标长 128 个字符，认证范围包括 Host、会话、流身份、方法、访问域和恢复状态摘要。每个存储 worker 最多保留 2,048 份复合键和计量状态，不保存正文。游标通过认证但状态已被淘汰，或流身份已变时返回 `-32021`。worker 重启换密钥后，旧游标无法通过认证，返回 `-32602`。重连时客户端可丢弃临时游标，从上一次完整对账的数字水位和对应流身份重新请求。
+
+§9.1 对 42 组脱敏回放逐帧检查 844 个断线位置，共读取 1,673 页。交替改变页长，并对部分回包重复应用，增量恢复结果均与完整折叠一致。本项验证覆盖持久化增量读取，实时订阅另验。
+
+**12-17 第 4 步实时订阅复审（`bec37d859`）。**
+
+§5.3、§13.5 订阅应答的水位表示本次要补到哪里。客户端收到序号连续的 `synchronized`，或读完 `changes` 末页，才能保存新的恢复水位。同一帧里的多条变化尚未收齐时仍从上个完整水位恢复。提前推送的文字、运行状态和单个条目的序号都不能单独推进水位。
+
+§5.3、§13.11 用同一台模拟手机的两个 WebSocket 连接分别协商 v3 摘要和 v2。实测 v3 已拦下 `agent/streamEvent`，仍收到通过广播、指定连接集合、指定单个连接发出的三条同会话 `session.stream`。旧流过滤必须同时识别两种信封，只作用于当前连接正在订阅的会话。其他会话和 v2 连接照常接收。
+
+§13.5 桌面主进程向手机连接写入订阅应答后，才通知 Host 释放首批消息。用一对真实消息端口模拟这次交接，若此时撤权，订阅可能既没有首批消息也没有结束通知。已接受的订阅失效时必须明确退订或要求重同步。另将第 5、6 个订阅同时送入已订阅 4 个会话的端口，两个应答都指向第 1 个会话，实际依次退订了第 1、2 个。各次应答告知的淘汰对象须与实际退订一致，取消或交付失败不得提前淘汰已有订阅。
+
+§5.3、§13.5、§13.11 在 `ddd175802` 上复验。手机按物理连接和会话过滤旧流及主动推送的旧快照，显式 `session.sync` 回包只给请求方。同设备的 v2 连接仍收到原有消息。远端订阅按接收顺序处理，交付或取消一份应答后才确定下一份的淘汰对象。并发新增两份订阅时，回执和实际退订均依次指向最早的两份。取消第一份新增请求时，只淘汰最早的一份。成功应答后、首次同步前撤权，连接只收到一次 `host/streamResync`，不交付失效内容。
+
+§13.5 同一连接上的目录和会话共用 4,096 条积压上限。桌面按 `host/streamAck` 计数，手机直连与 Hub 按 WebSocket 写回调计数，写完成只说明传输层已处理。桌面端口积压时写入一轮，排空后只触发一次重同步。重订补发的两条记录与 `changes`、`items/list` 逐条一致，恢复水位与重新打开时一致。独立 Hub 在输出途中接入第二条连接，重启后 Host 和流身份不变，`epoch` 改变，补发的已提交正文与重启前一致。中继仍声明 `push=false`，第 5 步由客户端轮询 `changes`。中继的 250 毫秒合并窗口和命令输出超过 256 KiB 后仅报累计字节由适配器夹具验证。原生 Bash 维持 §13.3 的输出边界。

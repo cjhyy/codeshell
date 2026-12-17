@@ -1,5 +1,6 @@
 import {
   mobilePrepareInputAttachments,
+  isSessionSubscriptionMethod,
   mobileReadWorkspaceFile,
   sessionAccessRevoked,
   SessionNegotiation,
@@ -9,11 +10,13 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   fitsSessionOpen,
+  fitsSessionChanges,
   directoryMethods,
   DirectoryError,
   SessionDirectorySubscriptions,
   type DirectorySnapshot,
 } from "@cjhyy/code-shell-host/session-v2";
+import { MobileSessionStream, mobileOffer, type MobileLiveAdapter } from "./session-live-reader.js";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import type { MobilePushGateway, MobilePushNotice } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
@@ -106,6 +109,7 @@ export interface RemoteHostStarted {
 
 export interface RemoteHostManagerOptions {
   sessionRead?: {
+    openLive?: MobileLiveAdapter;
     workAttachmentUploads?: true;
     workFilePreview?: true;
     hostId(): Promise<string>;
@@ -117,6 +121,7 @@ export interface RemoteHostManagerOptions {
         /** The negotiated socket version, never supplied by the input payload. */
         sessionVersion?: 2 | 3;
         push?: boolean;
+        sessionPush?: boolean;
         method: MobileHostReadMethod | typeof mobilePrepareInputAttachments;
         params: unknown;
       },
@@ -171,7 +176,14 @@ export class RemoteHostManager extends EventEmitter {
   private sessionReadHostId?: string;
   private readonly sessionReaders = new WeakMap<
     WebSocket,
-    { lifetime: AbortController; pending: Set<string>; session: SessionNegotiation; directory?: SessionDirectorySubscriptions; writes?: AbortController }
+    {
+      lifetime: AbortController;
+      pending: Set<string>;
+      stream?: MobileSessionStream;
+      session: SessionNegotiation;
+      directory?: SessionDirectorySubscriptions;
+      writes?: AbortController;
+    }
   >();
   private hostIdentity?: { environmentId: string; name: string };
   private wss?: WebSocketServer;
@@ -711,6 +723,7 @@ export class RemoteHostManager extends EventEmitter {
           this.releaseSocket(ws);
         if (event.type === "auth.device" && reply?.type === "auth.ok") {
           this.bindSocketDevice(ws, reply.device.id);
+          this.sessionReaders.get(ws)?.stream?.close();
           this.sessionReaders.get(ws)?.directory?.close();
           this.sessionReaders.get(ws)?.lifetime.abort();
           this.sessionReaders.set(ws, {
@@ -1050,11 +1063,19 @@ export class RemoteHostManager extends EventEmitter {
    *  per-device replies (chat.accepted, session.list.ok, permission.mode, …) so
    *  one phone's session/permission state never leaks onto another's screen.
    *  A device with no live socket (raced a disconnect) is a silent no-op. */
-  sendToDevice(deviceId: string, event: MobileServerEvent): void {
+  sendToDevice(deviceId: string, event: MobileServerEvent, snapshotViewer?: string): void {
     const payload = JSON.stringify(event);
     for (const client of this.wss?.clients ?? []) {
       if (client.readyState === client.OPEN && this.authed.get(client) === deviceId) {
-        this.sendBounded(client, payload);
+        // Explicit session.sync replies share a wire shape with unsolicited recovery.
+        // Only the requesting socket can bypass the live subscription filter.
+        if (event.type === "session.snapshot" && snapshotViewer !== undefined) {
+          if (this.viewers.get(client) === snapshotViewer && this.hasSocketAccess(client))
+            this.sendBounded(client, payload);
+          continue;
+        }
+        if (!this.sessionReaders.get(client)?.stream?.hidesLegacy(payload))
+          this.sendBounded(client, payload);
       }
     }
   }
@@ -1091,7 +1112,8 @@ export class RemoteHostManager extends EventEmitter {
       ) {
         // A selected viewer cannot accumulate an unbounded outbound page queue
         // by issuing new reads while refusing to consume prior replies.
-        this.sendBounded(client, payload);
+        if (!this.sessionReaders.get(client)?.stream?.hidesLegacy(payload))
+          this.sendBounded(client, payload);
       }
     }
   }
@@ -1101,7 +1123,8 @@ export class RemoteHostManager extends EventEmitter {
     payload = stampApprovalClock(payload);
     for (const client of this.wss?.clients ?? []) {
       if (client.readyState === client.OPEN && this.authed.get(client) === deviceId) {
-        this.sendBounded(client, payload);
+        if (!this.sessionReaders.get(client)?.stream?.hidesLegacy(payload))
+          this.sendBounded(client, payload);
       }
     }
   }
@@ -1134,7 +1157,8 @@ export class RemoteHostManager extends EventEmitter {
     payload = stampApprovalClock(payload);
     for (const client of this.wss?.clients ?? []) {
       if (client.readyState === client.OPEN && this.authed.has(client)) {
-        this.sendBounded(client, payload);
+        if (!this.sessionReaders.get(client)?.stream?.hidesLegacy(payload))
+          this.sendBounded(client, payload);
       }
     }
   }
@@ -1146,7 +1170,7 @@ export class RemoteHostManager extends EventEmitter {
    * recovers through its normal resume path. One large frame on a drained
    * socket is still delivered. Returns false when retired.
    */
-  private sendBounded(client: WebSocket, payload: string): boolean {
+  private sendBounded(client: WebSocket, payload: string, drained?: () => void): boolean {
     if (!this.hasSocketAccess(client)) return false;
     if (
       client.bufferedAmount > 0 &&
@@ -1156,7 +1180,8 @@ export class RemoteHostManager extends EventEmitter {
       client.terminate();
       return false;
     }
-    client.send(payload);
+    if (drained) client.send(payload, drained);
+    else client.send(payload);
     return true;
   }
 
@@ -1227,6 +1252,12 @@ export class RemoteHostManager extends EventEmitter {
       const grant = session.readGrant(method);
       const version = session.version;
       const push = !!service.directorySnapshot && this.started?.mode !== "relay";
+      const sessionPush = !!service.openLive && this.started?.mode !== "relay";
+      if (isSessionSubscriptionMethod(method)) {
+        if (!reader.stream || !sessionPush) return refuse(-32601, "Session push unavailable");
+        await reader.stream.handle(method, params, reply);
+        return;
+      }
       const write = method === directoryMethods.settings || method === directoryMethods.meta;
       const signal = write
         ? AbortSignal.any([reader.lifetime.signal, (reader.writes ??= new AbortController()).signal])
@@ -1245,7 +1276,9 @@ export class RemoteHostManager extends EventEmitter {
             viewerId: viewer,
             method,
             params,
-            ...(method === "initialize" ? { push } : { sessionVersion: version }),
+            ...(method === "initialize"
+              ? { push, ...(sessionPush && { sessionPush }) }
+              : { sessionVersion: version }),
           },
           signal,
         );
@@ -1260,11 +1293,28 @@ export class RemoteHostManager extends EventEmitter {
         return;
       }
       if ("result" in response) {
+        if (finish) response = { result: mobileOffer(response.result, push, sessionPush) };
         if (finish && !finish(response.result, this.sessionReadHostId)) {
           refuse(-32600, "Session initialization superseded");
           return;
         }
         if (finish) {
+          reader.stream?.close();
+          reader.stream =
+            session.version === 3
+              ? new MobileSessionStream({
+                  identity: { hostId: this.sessionReadHostId, deviceId, viewerId: viewer },
+                  session,
+                  open: sessionPush ? service.openLive : undefined,
+                  current: () =>
+                    this.sessionReaders.get(ws) === reader &&
+                    this.viewers.get(ws) === viewer &&
+                    trusted(),
+                  retireDirectory: () => reader.directory?.close(),
+                  backlogged: () => ws.bufferedAmount > 1024 * 1024,
+                  write: (line, drained) => this.sendBounded(ws, line, drained),
+                })
+              : undefined;
           if (session.version !== 3 || !session.readGrant(directoryMethods.settings)) {
             reader.writes?.abort();
             reader.writes = undefined;
@@ -1275,13 +1325,17 @@ export class RemoteHostManager extends EventEmitter {
           } else if (!reader.directory) {
             reader.directory = new SessionDirectorySubscriptions({
               hostId: this.sessionReadHostId,
-              current: () => !reader.lifetime.signal.aborted && this.viewers.get(ws) === viewer &&
-                !!session.readGrant(directoryMethods.subscribe) && trusted(),
-              snapshot: projectId => service.directorySnapshot!({deviceId, viewerId: viewer, projectId},reader.lifetime.signal),
-              send: notice => {
-                if (ws.bufferedAmount > 1024 * 1024 || !trusted()) return false;
-                return this.sendBounded(ws, JSON.stringify({type:"session.v2.notification",...notice}));
-              },
+              current: () =>
+                !reader.lifetime.signal.aborted &&
+                this.viewers.get(ws) === viewer &&
+                !!session.readGrant(directoryMethods.subscribe) &&
+                trusted(),
+              snapshot: (projectId) =>
+                service.directorySnapshot!(
+                  { deviceId, viewerId: viewer, projectId },
+                  reader.lifetime.signal,
+                ),
+              send: (notice) => reader.stream?.send(notice) ?? false,
             });
           }
         }
@@ -1290,14 +1344,21 @@ export class RemoteHostManager extends EventEmitter {
           return;
         }
       }
-      if (method === "session-v2/sessions/open" && "result" in response) {
+      if (
+        (method === "session-v2/sessions/open" || method === "session-v2/sessions/changes") &&
+        "result" in response
+      ) {
         const envelope =
           Buffer.byteLength(
             JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, result: null }),
           ) - 4;
         if (
           Object.keys(response).length !== 1 ||
-          !fitsSessionOpen(params, response.result, envelope)
+          !(method === "session-v2/sessions/open" ? fitsSessionOpen : fitsSessionChanges)(
+            params,
+            response.result,
+            envelope,
+          )
         )
           return refuse(-32603, "Invalid session page");
       }
@@ -1318,6 +1379,7 @@ export class RemoteHostManager extends EventEmitter {
   }
 
   private releaseSocket(ws: WebSocket): void {
+    this.sessionReaders.get(ws)?.stream?.close();
     this.sessionReaders.get(ws)?.directory?.close();
     this.sessionReaders.get(ws)?.lifetime.abort();
     this.sessionReaders.delete(ws);

@@ -473,7 +473,9 @@ export async function handleClientEvent(
   const deviceId = event.deviceId;
   const st = deviceId ? ctx.deviceState(deviceId) : {};
   const reply = (e: MobileServerEvent): void => {
-    if (deviceId) ctx.remote.sendToDevice(deviceId, e);
+    if (deviceId && e.type === "session.snapshot" && event.type === "session.sync")
+      ctx.remote.sendToDevice(deviceId, e, event.viewerId);
+    else if (deviceId) ctx.remote.sendToDevice(deviceId, e);
     else ctx.remote.broadcast(e);
   };
   // A recent run can be a hidden task, an archived chat or a deleted Session.

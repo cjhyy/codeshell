@@ -7,7 +7,7 @@
  */
 import { z } from "zod";
 import { permissionModes } from "../permission-mode.js";
-import { utf8Length } from "../session/item-fold/utf8.js";
+import { compareIds, utf8Length } from "../session/item-fold/utf8.js";
 import { sessionItemLimits as limits } from "../session/item-fold/limits.js";
 import {
   byteString,
@@ -32,6 +32,8 @@ const operationId = z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/);
 /** Opaque and signed by the Host. A cursor from another incarnation fails with -32021. */
 export const v3Cursor = z.string().min(1).max(1024);
 const address = { hostId, sessionId };
+// The public stream identity returned by open. It confers no access rights.
+const incarnation = () => z.string().min(1).max(256);
 
 /** `unknown` only states that the creating surface of a registered Session
  * cannot be proven. It is never a default and never inferred from an id. */
@@ -128,6 +130,59 @@ const itemRef = z.strictObject({ turnId: v3Id, itemId: v3Id });
 const removedItem = z.strictObject({ turnId: v3Id, itemId: v3Id, removedOrdinal: v3Ordinal });
 /** A watermark, or the cursor a previous `changes` page returned. */
 const changePosition = z.union([v3Ordinal, v3Cursor]);
+const changePage = z
+  .strictObject({
+    reset: z.literal(false),
+    turns: z.array(sessionTurn).max(limits.changesBudgetEntries),
+    items: z.array(sessionItem).max(limits.changesBudgetEntries),
+    removed: z.array(removedItem).max(limits.changesBudgetEntries),
+    next: changePosition,
+    more: z.boolean(),
+  })
+  .refine(({ turns, items, removed, next, more }) => {
+    const count = turns.length + items.length + removed.length;
+    if (
+      count > limits.changesBudgetEntries ||
+      more !== (typeof next === "string") ||
+      (more && (!count || count === limits.changesBudgetEntries))
+    )
+      return false;
+
+    // Each array is the ordered subsequence for its kind. The projection holds
+    // exactly one current row or removal per address, never both.
+    const seen = new Set<string>();
+    for (const rows of [turns, items, removed]) {
+      let previous: { ordinal: number; turnId: string; itemId: string } | undefined;
+      for (const row of rows) {
+        const { turnId } = row;
+        const itemId = "itemId" in row ? row.itemId : "";
+        const ordinal = "removedOrdinal" in row ? row.removedOrdinal : row.updatedOrdinal;
+        if (
+          !ordinal ||
+          (typeof next === "number" && ordinal > next) ||
+          ("ordinal" in row && (!row.ordinal || row.ordinal > ordinal)) ||
+          ("endOrdinal" in row &&
+            row.endOrdinal !== undefined &&
+            (row.endOrdinal < row.ordinal || row.endOrdinal > ordinal)) ||
+          "items" in row ||
+          "itemsView" in row
+        )
+          return false;
+        const key = JSON.stringify([turnId, itemId]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        if (
+          previous &&
+          (ordinal - previous.ordinal ||
+            compareIds(turnId, previous.turnId) ||
+            compareIds(itemId, previous.itemId)) <= 0
+        )
+          return false;
+        previous = { ordinal, turnId, itemId };
+      }
+    }
+    return true;
+  });
 const turnsPage = {
   limit: z.number().int().min(1).max(limits.turnsPageMax).optional(),
   itemsView: itemsView.optional(),
@@ -158,7 +213,7 @@ export const sessionV3Methods = {
     }),
     result: z.strictObject({
       session: directoryEntry,
-      incarnation: z.string().min(1).max(256),
+      incarnation: incarnation(),
       turns: z.array(sessionTurn).max(limits.turnsPageMax),
       backwardsCursor: v3Cursor.optional(),
       /** The ordinal the index was projected to. Start `subscribe` and `changes` here. */
@@ -242,19 +297,12 @@ export const sessionV3Methods = {
   "session-v2/sessions/changes": {
     params: z.strictObject({
       ...address,
+      incarnation: incarnation(),
       since: changePosition,
       limit: z.number().int().min(1).max(limits.changesBudgetEntries).optional(),
     }),
     result: z.discriminatedUnion("reset", [
-      z.strictObject({
-        reset: z.literal(false),
-        turns: z.array(sessionTurn).max(limits.changesBudgetEntries),
-        items: z.array(sessionItem).max(limits.changesBudgetEntries),
-        removed: z.array(removedItem).max(limits.changesBudgetEntries),
-        /** The next page's cursor; the current watermark once `more` is false. */
-        next: changePosition,
-        more: z.boolean(),
-      }),
+      changePage,
       /** Too much changed to replay: drop local state and `open` the newest page. */
       z.strictObject({ reset: z.literal(true), watermark: v3Ordinal }),
     ]),
@@ -300,6 +348,7 @@ export const sessionV3Methods = {
   "session-v2/sessions/subscribe": {
     params: z.strictObject({
       ...address,
+      incarnation: incarnation(),
       since: v3Ordinal,
       /** `summary` leaves out tool, output and reasoning deltas. */
       view: z.enum(["summary", "full"]).optional(),
@@ -364,7 +413,7 @@ const textDelta = z.strictObject({
   ...itemRef.shape,
   /** Where `delta` starts in the item's text. Equal to the local length means append. */
   offset: count.describe("UTF-16 code unit offset"),
-  delta: byteString(limits.largeField),
+  delta: byteString(limits.relayDeltaBytes),
 });
 
 export const sessionStatus = z.strictObject({
@@ -423,7 +472,7 @@ export const sessionV3Notifications = {
     ...notice,
     ...itemRef.shape,
     offset: count,
-    delta: byteString(limits.largeField),
+    delta: byteString(limits.relayDeltaBytes),
     /** Past the live budget only the running total is sent. */
     suppressedBytes: count.optional(),
   }),

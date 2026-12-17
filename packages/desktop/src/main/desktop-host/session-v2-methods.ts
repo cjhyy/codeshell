@@ -38,6 +38,10 @@ import {
   readSessionAttachment,
   sessionHistoryReply,
   openSessionHistory,
+  recoverSessionHistory,
+  SessionLiveSource,
+  readSessionLive,
+  type LiveParams,
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
   type SessionV2Directory,
@@ -65,6 +69,7 @@ export interface SessionReadAuthority {
   activity?(value: MobileActivity): void;
   version?: 2 | 3;
   push?: boolean;
+  sessionPush?: boolean;
   permit?: Int32Array;
   writable?(id: string): boolean;
   key: string | number;
@@ -177,6 +182,7 @@ export function sessionV2Methods(
     principal: "desktop",
     version: ctx.sessionProtocol,
     push: true,
+    sessionPush: true,
     assertCurrent: () => ctx.assertCurrent(),
     projects: (id) => projects(ctx, id),
     visible: (id) => canReadOutput(ctx, id),
@@ -289,6 +295,43 @@ export function sessionV2Methods(
   }
 
   const history = sessionHistoryAuthority(storage, projectRead, fence);
+  const liveSource =
+    directory?.decisions && workspace && storage.readHistory && storage.historyIdentity
+      ? new SessionLiveSource()
+      : undefined;
+  if (liveSource) directory?.decisions?.onChange((id) => liveSource.invalidate(id));
+  async function liveRead(ctx: SessionReadAuthority, params: LiveParams, refresh: boolean) {
+    if (!directory?.decisions || !liveSource) throw new HostRevokedError();
+    const decisions = directory.decisions;
+    const ready = () => {
+      if (!externalPromptsReady(params.sessionId))
+        throw new DirectoryError(-32012, "等待审批请求确认");
+    };
+    try {
+      return await history.withRegisteredHistory(params, ctx, async (context, local) => {
+        await local.assertCurrent();
+        ready();
+        return readSessionLive(
+          params,
+          {
+            context,
+            service: directory.service,
+            authority: desktopDirectoryAuthority(directory, local.directory),
+            decisions,
+            read: (command) => storage.readHistory!(command),
+            assertCurrent() {
+              local.checkDelivery();
+              ready();
+            },
+          },
+          refresh,
+        );
+      });
+    } catch (error) {
+      if (error instanceof HostRevokedError) throw new DirectoryError(-32010, "会话访问已失效");
+      throw error;
+    }
+  }
   const historyMethods: SessionHistoryReadMethod[] = [];
   function canReadHistory(capture: SessionReadAuthority["capture"] | typeof workspace) {
     return (
@@ -311,8 +354,14 @@ export function sessionV2Methods(
     const hostId = await storage.hostId();
     ctx.assertCurrent();
     const enabled = canReadHistory(ctx.capture) ? historyMethods : [];
-    return sessionHostInitialize(version, hostId, hello, enabled,
-      directory && ctx.capture ? { push: ctx.push === true } : undefined);
+    return sessionHostInitialize(
+      version,
+      hostId,
+      hello,
+      enabled,
+      directory && ctx.capture ? { push: ctx.push === true } : undefined,
+      !!liveSource && ctx.sessionPush === true && canReadHistory(ctx.capture),
+    );
   }
   handlers.set("initialize", initializeRead);
   const initialize: DesktopHostMethod = {
@@ -363,10 +412,16 @@ export function sessionV2Methods(
     ),
   ]);
   const deliveries = new WeakMap<object, () => void>();
-  function checkOpen(result: unknown) {
+  function checkDelivery(result: unknown) {
     if (result && typeof result === "object") deliveries.get(result)?.();
   }
-  for (const operation of ["sessions/open", "turns/list", "items/list", "items/read"] as const) {
+  for (const operation of [
+    "sessions/open",
+    "turns/list",
+    "items/list",
+    "items/read",
+    "sessions/changes",
+  ] as const) {
     if (operation === "sessions/open" && !directory?.decisions) continue;
     const method = `session-v2/${operation}` as const;
     const parseHistory = (params: unknown) => {
@@ -406,6 +461,13 @@ export function sessionV2Methods(
               opened.assertCurrent();
             };
             return opened.answer;
+          }
+          if (operation === "sessions/changes") {
+            if (ctx.version !== 3) throw new HostRevokedError();
+            guard = local.checkDelivery;
+            return recoverSessionHistory({ ...context, historyEnvelopeBytes }, input, (command) =>
+              storage.readHistory!(command),
+            );
           }
           const command = {
             read: operation,
@@ -684,7 +746,7 @@ export function sessionV2Methods(
         return { error: { code: -32601, message: "Session read method not found" } };
       if (historyRead) {
         const result = await run(authority, params);
-        checkOpen(result);
+        checkDelivery(result);
         try {
           authority.assertCurrent();
         } catch {
@@ -772,8 +834,12 @@ export function sessionV2Methods(
   }
   return {
     initialize,
+    liveSource,
+    liveRead,
+    desktopLiveRead: (ctx: HostRequestContext, params: LiveParams, refresh: boolean) =>
+      liveRead({ ...desktopHistoryAuthority(ctx), version: 3 }, params, refresh),
     directoryReads,
-    checkOpen,
+    checkDelivery,
     directorySnapshot,
     desktopSnapshot: (ctx: HostRequestContext, projectId?: string) =>
       directorySnapshot(desktopHistoryAuthority(ctx), projectId),

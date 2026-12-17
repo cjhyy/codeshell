@@ -19,6 +19,7 @@ import { basename, join } from "node:path";
 import { WebSocket } from "ws";
 import { installFixtureNetworkGuard } from "../../../../tests/helpers/network-fixture.js";
 
+const changes = "session-v2/sessions/changes";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
 const read = "session-v2/items/read";
@@ -33,7 +34,7 @@ afterEach(async () => {
 });
 
 // 先准备登记，再将目录交给 Hub。历史库只由它自己的业务线程打开。
-async function fixture() {
+async function fixture(extraSessions: string[] = []) {
   const guard = installFixtureNetworkGuard();
   cleanups.push(guard.restore);
   const { SessionManager } = await import("@cjhyy/code-shell-core");
@@ -71,6 +72,7 @@ async function fixture() {
   try {
     for (const row of [
       create(sessionId),
+      ...extraSessions.map((id) => create(id)),
       create("wrong-project", "another"),
       create("wrong-root", projectId, "another"),
       create("wrong-cwd", projectId, rootId, dir),
@@ -123,7 +125,7 @@ async function fixture() {
       historyAttachments: historyAttachmentInput([file], sessionId, "问题"),
     });
     journal.append({ type: "text_delta", text, runId });
-    journal.append({ type: "turn_complete", text, reason: "completed", runId });
+    return journal.append({ type: "turn_complete", text, reason: "completed", runId });
   };
   const move = () => {
     renameSync(cwd, join(dir, "previous"));
@@ -157,8 +159,8 @@ interface Packet {
   error?: { code: number; message: string };
 }
 
-async function loopback(worker?: string) {
-  const f = await fixture();
+async function loopback(worker?: string, extraSessions?: string[]) {
+  const f = await fixture(extraSessions);
   const { startHeadlessServer } = await import("./headless-server.js");
   const workerEntryPath = join(f.dir, "synthetic.cjs");
   if (worker) writeFileSync(workerEntryPath, worker);
@@ -224,7 +226,7 @@ async function loopback(worker?: string) {
   return { ...f, ...tab, server, headers, get, connect };
 }
 
-test("同一登录的两条连接分别授权，完整连接提供四种历史读，失败握手不覆盖上次成功", async () => {
+test("同一登录的两条连接分别授权，完整连接提供五种历史读，失败握手不覆盖上次成功", async () => {
   const f = await loopback();
   const old = await f.connect();
   assert.deepEqual((await old.ask("session-v2/resolve", f.at)).result, {
@@ -242,11 +244,14 @@ test("同一登录的两条连接分别授权，完整连接提供四种历史�
       turns,
       items,
       read,
+      changes,
       "session-v2/sessions/list",
       "session-v2/sessions/updateSettings",
       "session-v2/sessions/updateMeta",
       "session-v2/sessions/subscribeDirectory",
       "session-v2/sessions/unsubscribeDirectory",
+      "session-v2/sessions/subscribe",
+      "session-v2/sessions/unsubscribe",
     ],
     maxTurnsPage: 100,
     maxItemsPage: 200,
@@ -266,8 +271,20 @@ test("同一登录的两条连接分别授权，完整连接提供四种历史�
   assert.deepEqual(empty.turns, []);
   assert.equal(empty.session.sessionId, sessionId);
   assert.deepEqual(empty.pending, { questions: [], approvals: [] });
-  for (const name of ["changes", "subscribe", "unsubscribe"]) {
-    assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
+  const poll = { ...f.at, incarnation: empty.incarnation, since: 0 };
+  assert.equal((await old.ask(changes, poll)).error?.code, -32601);
+  assert.equal((await f.ask(changes, f.at)).error?.code, -32602);
+  assert.deepEqual((await f.ask(changes, poll)).result, {
+    reset: false,
+    more: false,
+    next: 0,
+    turns: [],
+    items: [],
+    removed: [],
+  });
+  for (const name of ["subscribe", "unsubscribe"]) {
+    assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32602);
+    assert.equal((await old.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
   }
   for (const method of [turns, items])
     assert.deepEqual((await f.ask(method, f.at)).result, { data: [] });
@@ -329,10 +346,38 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   );
   f.publish("追加", "second");
   const open = "session-v2/sessions/open";
-  const escaped = "\\u0001".repeat(9000);
+  const escaped = "\u0001".repeat(9000);
   const packet = await f.ask(open, { ...f.at, initialTurnsPage: { limit: 1 } }, escaped);
   assert.ok(Buffer.byteLength(JSON.stringify(packet)) <= 100 * 1024);
   const recent = f.sessionV3[open].result.parse(packet.result);
+  const poll = { ...f.at, incarnation: recent.incarnation, since: 0 };
+  const delta = await f.ask(changes, { ...poll, limit: 1 }, escaped);
+  const wire = Buffer.byteLength(JSON.stringify(delta));
+  console.log(JSON.stringify({ mode: "hub", changesBytes: wire }));
+  assert.ok(wire <= 1024 * 1024);
+  // The cursor is randomized but fixed-width. Leave room for exactly one
+  // projected row, including its cursor and the escaped JSON-RPC envelope.
+  const exact = escaped + "x".repeat(f.sessionItemLimits.pageBytes - wire);
+  const boundary = await f.ask(changes, { ...poll, limit: 1 }, exact);
+  assert.equal(boundary.error, undefined);
+  assert.equal(Buffer.byteLength(JSON.stringify(boundary)), f.sessionItemLimits.pageBytes);
+  assert.equal((await f.ask(changes, { ...poll, limit: 1 }, exact + "x")).error?.code, -32023);
+  console.log(
+    JSON.stringify({
+      mode: "hub",
+      changesBoundary: Buffer.byteLength(JSON.stringify(boundary)),
+      resultBytes: Buffer.byteLength(JSON.stringify(boundary.result)),
+    }),
+  );
+  const start = f.sessionV3[changes].result.parse(delta.result);
+  assert.ok(!start.reset && start.more);
+  const nextChanges = { ...poll, since: start.next };
+  const tail = f.sessionV3[changes].result.parse((await other.ask(changes, nextChanges)).result);
+  assert.ok(!tail.reset && !tail.more);
+  assert.equal(tail.next, recent.watermark);
+  assert.equal(tail.items.length + start.items.length, 4);
+  for (const text of ["内部输入", "attachmentRefs", f.file.absPath, f.file.sha256])
+    assert.ok(!JSON.stringify([start, tail]).includes(text));
   assert.equal(recent.turns[0]?.turnId, "second");
   assert.ok(recent.backwardsCursor);
   const continuation = f.sessionV3[turns].result.parse(
@@ -365,6 +410,7 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   park("output-journal.jsonl");
   writeFileSync(statePath, unpublished);
   assert.equal((await f.ask(open, f.at)).error?.code, -32012);
+  assert.equal((await f.ask(changes, nextChanges)).error?.code, -32603);
   for (const [method, cursor] of [
     [items, page.nextCursor],
     [turns, latest.nextCursor],
@@ -380,6 +426,7 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   }
   // 恢复到同一登记的首次发布前。游标仍能验签，但已无日志身份。
   park("output-journal-head.json");
+  assert.equal((await f.ask(changes, nextChanges)).error?.code, -32021);
   assert.equal((await f.ask(items, { ...f.at, cursor: page.nextCursor })).error?.code, -32021);
   assert.equal((await f.ask(turns, { ...f.at, cursor: latest.nextCursor })).error?.code, -32021);
   assert.deepEqual((await f.ask(items, f.at)).result, { data: [] });
@@ -390,8 +437,13 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
 test("严格参数和登记拒绝伪造范围、错项目、错根、草稿与工作区替换，不补登记", async () => {
   const f = await loopback();
   await f.hello();
-  for (const method of ["session-v2/sessions/open", turns, items, read]) {
-    const params = method === read ? { ...f.at, turnId, itemIds: [itemId] } : f.at;
+  for (const method of ["session-v2/sessions/open", turns, items, read, changes]) {
+    const params =
+      method === changes
+        ? { ...f.at, incarnation: "public", since: 0 }
+        : method === read
+          ? { ...f.at, turnId, itemIds: [itemId] }
+          : f.at;
     for (const extra of [
       { projectId: f.projectId },
       { access: "fake" },
@@ -586,6 +638,7 @@ async function controlled() {
     turns,
     items,
     read,
+    changes,
   ]);
   const history = handler.history;
   assert.ok(history);
@@ -946,4 +999,137 @@ test("Hub rejects a visible tool substituted for an approval at delivery", async
     Object.assign(reply, { bytes: Buffer.byteLength(JSON.stringify(reply.result)) });
   };
   assert.equal((await call()).error?.code, -32603);
+});
+
+test("Hub 对账在交付前复核原连接能力、用户授权和实际日志", async () => {
+  const f = await controlled();
+  const { readPublishedOutputStream } = await import("@cjhyy/code-shell-core/internal");
+  f.publish("原会话正文");
+  const stream = readPublishedOutputStream(f.root, sessionId, {}, () => {});
+  assert.ok(stream.status === "ok");
+  const ask = async (since: number | string, username = f.login.username) =>
+    JSON.parse(
+      await f.history.read(
+        {
+          id: 1,
+          method: changes,
+          params: { ...f.at, incarnation: stream.incarnation, since, limit: 1 },
+        },
+        f.connection,
+        { ...f.login, username },
+      ),
+    );
+  const first = await ask(0);
+  const next = first.result.next;
+  assert.equal(typeof next, "string");
+  assert.equal((await ask(next, "other")).error.code, -32602);
+  f.state.onReply = () => {
+    f.hello(2);
+    f.hello(3);
+  };
+  assert.equal((await ask(next)).error.code, -32601);
+  f.state.onReply = () => {
+    f.state.authorized = false;
+  };
+  assert.equal((await ask(next)).error.code, -32010);
+  f.state.authorized = true;
+  f.state.onReply = () => {
+    f.state.onReply = () => {};
+    renameSync(join(f.root, sessionId, "output-journal.jsonl"), join(f.dir, "lost"));
+  };
+  assert.equal((await ask(next)).error.code, -32603);
+});
+
+test("Hub WS sends the reply before bounded replay on the subscribing socket alone", async () => {
+  const f = await loopback();
+  const other = await f.connect();
+  await other.hello(2);
+  await f.hello();
+  const sub = "session-v2/sessions/subscribe";
+  f.publish("答案");
+  const opened = f.sessionV3["session-v2/sessions/open"].result.parse(
+    (await f.ask("session-v2/sessions/open", f.at)).result,
+  );
+  const frames: { method?: string; id?: unknown; params?: { n: number; watermark?: number } }[] =
+    [];
+  const foreign: unknown[] = [];
+  f.ws.on("message", (data) => frames.push(JSON.parse(String(data))));
+  other.ws.on("message", (data) => foreign.push(JSON.parse(String(data))));
+  const input = { ...f.at, incarnation: opened.incarnation, since: 0 };
+  assert.equal((await other.ask(sub, input)).error?.code, -32601);
+  const ack = await f.ask(sub, input);
+  const result = f.sessionV3[sub].result.parse(ack.result);
+  assert.equal(result.watermark, opened.watermark);
+  await f.ask(changes, input);
+  assert.equal(frames[0]!.id, ack.id);
+  const sent = frames.filter((x) => x.method?.startsWith("session-v2/"));
+  assert.deepEqual(
+    sent.map((x) => x.params!.n),
+    sent.map((_, i) => i + 1),
+  );
+  assert.equal(sent.at(-1)?.params?.watermark, opened.watermark);
+  assert.ok(JSON.stringify(sent).includes("答案"));
+  assert.ok(!JSON.stringify(sent).includes("内部输入"));
+  assert.ok(!JSON.stringify(foreign).includes("subscriptionId"));
+  // The fixture child publishes a real journal checkpoint through the Hub bridge.
+  const outputCursor = f.publish("第二轮", "second-live");
+  const packet = {
+    jsonrpc: "2.0",
+    method: "agent/streamEvent",
+    params: { sessionId, event: { type: "output_checkpoint", outputCursor } },
+  };
+  writeFileSync(
+    join(f.dir, "synthetic.cjs"),
+    `console.log(JSON.stringify(${JSON.stringify(packet)}));process.stdin.resume()`,
+  );
+  f.server.bridge.ensureWorker(f.cwd);
+  const next = JSON.parse(Buffer.from(outputCursor, "base64url").toString()).sequence;
+  for (let i = 0; i < 250 && !frames.some((n) => n.params?.watermark === next); i++)
+    await Bun.sleep(20);
+  const all = frames.filter((x) => x.method?.startsWith("session-v2/"));
+  assert.equal(all.at(-1)?.params?.watermark, next);
+  assert.deepEqual(
+    all.map((x) => x.params!.n),
+    all.map((_, i) => i + 1),
+  );
+  assert.ok(JSON.stringify(all).includes("第二轮"));
+  assert.ok(!JSON.stringify(frames).includes(outputCursor));
+  assert.ok(JSON.stringify(foreign).includes(outputCursor));
+  assert.deepEqual(
+    (
+      await f.ask("session-v2/sessions/unsubscribe", {
+        hostId: f.hostId,
+        subscriptionId: result.subscriptionId,
+      })
+    ).result,
+    {},
+  );
+});
+
+test("Hub WS concurrent subscriptions announce exactly the committed evictions", async () => {
+  const ids = ["one", "two", "three", "four", "five", "six"];
+  const f = await loopback(undefined, ids);
+  await f.hello();
+  const open = "session-v2/sessions/open";
+  const sub = "session-v2/sessions/subscribe";
+  const inputs = [];
+  for (const sessionId of ids) {
+    const address = { hostId: f.hostId, sessionId };
+    const { incarnation, watermark } = f.sessionV3[open].result.parse(
+      (await f.ask(open, address)).result,
+    );
+    inputs.push({ ...address, incarnation, since: watermark });
+  }
+  const dropped: string[] = [];
+  f.ws.on("message", (line) => {
+    const notice = JSON.parse(String(line));
+    if (notice.method === "session-v2/session/unsubscribed" && notice.params.reason === "limit")
+      dropped.push(notice.params.sessionId);
+  });
+  for (const input of inputs.slice(0, 4))
+    assert.ok(f.sessionV3[sub].result.parse((await f.ask(sub, input)).result).subscriptionId);
+  const offers = await Promise.all(inputs.slice(4).map((input) => f.ask(sub, input)));
+  await f.ask("session-v2/sessions/unsubscribe", { hostId: f.hostId, subscriptionId: "absent" });
+  assert.deepEqual(dropped, ids.slice(0, 2));
+  assert.deepEqual(offers.map((x) => f.sessionV3[sub].result.parse(x.result).evicted), dropped);
 });

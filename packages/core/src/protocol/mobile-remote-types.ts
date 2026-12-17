@@ -620,7 +620,7 @@ export interface CcTranscriptSnapshot {
 export type MobileServerEvent =
   | {
       type: "session.v2.notification";
-      method: "session-v2/session/upserted" | "session-v2/session/removed" | "host/streamResync";
+      method: import("./session-v2.js").SessionV3NotificationName | "host/streamResync";
       params: Record<string, unknown>;
     }
   | { type: "composer.result"; requestId: string; catalog: MobileComposerCatalog; error?: string }

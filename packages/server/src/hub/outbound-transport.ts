@@ -52,7 +52,7 @@ export class HubOutboundTransport {
     }
   }
 
-  send(tab: WebSocket, line: string): boolean {
+  send(tab: WebSocket, line: string, drained?: () => void): boolean {
     if (tab.readyState !== tab.OPEN || this.dropped.has(tab)) return false;
     const frameBytes = Buffer.byteLength(line);
     if (frameBytes > this.limits.maxFrameBytes) {
@@ -110,6 +110,7 @@ export class HubOutboundTransport {
         if (pendingLarge && this.largeFrames.get(tab) === pendingLarge)
           this.largeFrames.delete(tab);
         if (error) this.drop(tab, "send-error", frameBytes);
+        drained?.();
       });
       return true;
     } catch {

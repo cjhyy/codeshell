@@ -67,6 +67,7 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
       viewerId?: string;
       sessionVersion?: 2 | 3;
       push?: boolean;
+      sessionPush?: boolean;
       method: import("@cjhyy/code-shell-core/session-v2").MobileHostReadMethod;
       params: unknown;
       draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;

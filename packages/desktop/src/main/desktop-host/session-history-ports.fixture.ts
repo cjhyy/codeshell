@@ -227,7 +227,12 @@ export function historyPorts() {
             }
           : undefined,
       );
-      const server = new DesktopHostServer("fixture", new Map(), undefined, methods);
+      const server = new DesktopHostServer(
+        "fixture",
+        new Map([["links/listLocalProviders", { run: () => [] }]]),
+        undefined,
+        methods,
+      );
       const phone = (device = "a"): SessionReadAuthority => ({
         key: "mobile:" + device,
         principal: "mobile:" + device,

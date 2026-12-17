@@ -8,6 +8,7 @@ import {
   foldEvent,
   sessionV3,
   type FoldEvent,
+  type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { HistoryRead } from "./session-history-pages.js";
 import {
@@ -435,5 +436,67 @@ test("reopening an index rebuilds a waiting-only lookup over the existing rows",
     ).toEqual([{ itemId: "ask" }]);
   } finally {
     reopened.close();
+  }
+});
+
+test("all change seeks including mid-frame continuations use their own covering index", () => {
+  const runId = run(0);
+  const { db, file, dir, pages, statements } = indexed([
+    started(runId),
+    { type: "tool_use_start", toolCall: { id: "gone", toolName: "Read", args: {} }, runId },
+    { type: "tombstone", messageId: "gone", runId },
+    blocks(runId, "many", 36),
+    ...turnEvents(1),
+  ]);
+  const base = { hostId: HOST, sessionId: ID };
+  const { incarnation } = ok(
+    "session-v2/sessions/open",
+    pages.open(base, { ...context, session: entry(ID), pending: nothingPending }),
+  );
+  for (const analyzed of [false, true]) {
+    if (analyzed) db.exec("ANALYZE");
+    statements.length = 0;
+    let since: number | string = 0;
+    for (let i = 0; i < 60; i++) {
+      const page: SessionV3Result<"session-v2/sessions/changes"> = ok(
+        "session-v2/sessions/changes",
+        pages.changes({ ...base, incarnation, since, limit: 1 }, context),
+      );
+      if (page.reset) throw Error("unexpected reset");
+      since = page.next;
+      if (!page.more) break;
+    }
+    expect(typeof since).toBe("number");
+    const observed = plans(
+      db,
+      file,
+      dir,
+      statements.filter((q) => !q.sql.includes("projection_state")),
+    );
+    for (const { sql, bun, node } of observed) {
+      for (const detail of [bun, node]) {
+        expect(detail, sql).toStartWith("SEARCH ");
+        expect(detail, sql).not.toContain("TEMP");
+        if (!sql.includes("ORDER BY"))
+          expect(detail, sql).toContain("INTEGER PRIMARY KEY (rowid=?)");
+      }
+    }
+    for (const [table, index, ordinal] of [
+      ["turns", "turns_changes", "updatedOrdinal"],
+      ["items", "items_changes", "updatedOrdinal"],
+      ["removed_items", "removed_changes", "removedOrdinal"],
+    ]) {
+      const seeks = observed.filter(
+        (q) => q.sql.includes("FROM " + table + " WHERE") && q.sql.includes("ORDER BY"),
+      );
+      expect(seeks.some((q) => q.sql.includes(ordinal + " > ?"))).toBe(true);
+      expect(seeks.some((q) => q.sql.includes("(" + ordinal + ", turnId"))).toBe(true);
+      for (const { sql, bun, node } of seeks)
+        for (const detail of [bun, node]) {
+          expect(detail, sql).toContain("USING COVERING INDEX " + index + " (sessionId=? AND ");
+          expect(detail, sql).toContain(ordinal);
+        }
+    }
+    console.log(JSON.stringify({ analyzed, changesPlans: observed }));
   }
 });

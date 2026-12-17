@@ -1,3 +1,4 @@
+import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
@@ -198,6 +199,7 @@ const runOperations = new HostRunOperations(
     if (!server) throw new Error("Host unavailable");
     return server.captureWorkerOperation(sessionId);
   },
+  (id): void => sessionReads.liveSource?.invalidate(id),
 );
 const operations = nativeOperations(storage, () => server);
 const titles = new SessionTitles(async (input) =>
@@ -648,14 +650,30 @@ const business = new HostBusinessCalls({
     return result;
   },
   "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
-    sessionReads.directorySnapshot({
-      ...mobileSessionAuthority(deviceId, grant.assertCurrent), key: viewerId,
-    }, projectId),
-  "mobile/sessionV2Read": ({ deviceId, method, params, draft, sessionVersion, viewerId, push }, grant) =>
-    sessionReads.mobileRead(method, params, {
-      ...mobileSessionAuthority(deviceId, grant.assertCurrent),
-      ...(viewerId && { key: viewerId }), version: sessionVersion, push, permit: grant.permit,
-    }, draft),
+    sessionReads.directorySnapshot(
+      {
+        ...mobileSessionAuthority(deviceId, grant.assertCurrent),
+        key: viewerId,
+      },
+      projectId,
+    ),
+  "mobile/sessionV2Read": (
+    { deviceId, method, params, draft, sessionVersion, viewerId, push, sessionPush },
+    grant,
+  ) =>
+    sessionReads.mobileRead(
+      method,
+      params,
+      {
+        ...mobileSessionAuthority(deviceId, grant.assertCurrent),
+        ...(viewerId && { key: viewerId }),
+        version: sessionVersion,
+        push,
+        sessionPush,
+        permit: grant.permit,
+      },
+      draft,
+    ),
   "mobile/sessionV2Reserve": ({ deviceId, params, draft }, grant) =>
     sessionReads.mobileReserve(params, mobileSessionAuthority(deviceId, grant.assertCurrent), draft),
   "mobile/sessionV2Reject": async (params, grant) => {
@@ -877,6 +895,27 @@ parent.on("message", ({ data, ports }) => {
     hostRuntimePath.install(data.path);
     return;
   }
+  if (
+    isDesktopHostControl(data) &&
+    data.type === "mobile-session-live" &&
+    ports.length === 1 &&
+    server &&
+    sessionReads.liveSource
+  ) {
+    const port = ports[0];
+    const { deviceId, viewerId, hostId } = data;
+    let closed = false;
+    port.on("close", () => {
+      closed = true;
+    });
+    const mobile = mobileSessionAuthority(deviceId, () => {
+      if (closed || stopping) throw new HostRevokedError();
+    });
+    bindMobileLive(electronPrivatePort(port), hostId, sessionReads.liveSource, (params, refresh) =>
+      sessionReads.liveRead({ ...mobile, version: 3, key: viewerId }, params, refresh),
+    );
+    return;
+  }
   if (isDesktopHostControl(data) && data.type === "im-gateway-port" && server && ports.length === 1 && !im) {
     im = bindImGateway(electronPrivatePort(ports[0]));
     return;
@@ -974,6 +1013,7 @@ parent.on("message", ({ data, ports }) => {
     !worker
   ) {
     worker = bindHostWorker(ports[0], data, {
+      sessionLive: sessionReads.liveSource,
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       historyFence,
       runAdmission: runAdmissions,
@@ -1369,7 +1409,10 @@ parent.on("message", ({ data, ports }) => {
       terminals.closeWindow(data.webContentsId);
       break;
     case "session-index-changed":
-      for (const id of data.ids) void index.changed(id).catch(() => {});
+      for (const id of data.ids) {
+        sessionReads.liveSource?.invalidate(id);
+        void index.changed(id).catch(() => {});
+      }
       break;
     case "stream-view":
       server.setStreamView(data.sessionId, data.enabled);

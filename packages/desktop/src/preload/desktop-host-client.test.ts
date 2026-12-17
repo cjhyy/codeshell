@@ -1396,3 +1396,29 @@ test("目录独立于 agent/subscribe 交付并确认，注销监听后不再交
   expect(await again).toMatchObject({ method: "host/streamAck", params: { received: 1 } });
   expect(notices).toHaveLength(2);
 });
+
+test("one ACK covers mixed v3 directory and live notifications, malformed ones are not delivered", async () => {
+  const { client } = clientWithStatus();
+  const host = await attach(client, capabilities);
+  const sent: unknown[] = [];
+  const off = client.onSessionNotice((n) => sent.push(n));
+  const ack = nextRequest(host);
+  const sync = {
+    method: "session-v2/synchronized",
+    params: { subscriptionId: "id", n: 1, watermark: 2 },
+  };
+  host.postMessage({ jsonrpc: "2.0", ...sync });
+  host.postMessage({
+    jsonrpc: "2.0",
+    method: "session-v2/session/removed",
+    params: { subscriptionId: "other", hostId: "h", sessionId: "s", directoryVersion: 1, n: 1 },
+  });
+  host.postMessage({ jsonrpc: "2.0", method: sync.method, params: { ...sync.params, extra: 1 } });
+  expect(await ack).toMatchObject({ method: "host/streamAck", params: { received: 3 } });
+  expect(sent).toEqual([sync]);
+  off();
+  const next = nextRequest(host);
+  host.postMessage({ jsonrpc: "2.0", ...sync });
+  expect(await next).toMatchObject({ method: "host/streamAck", params: { received: 1 } });
+  expect(sent).toEqual([sync]);
+});

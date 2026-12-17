@@ -1,3 +1,4 @@
+import { bindMobileLive, connectMobileLive } from "./mobile-session-live.js";
 import { expect, test } from "bun:test";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,9 +37,10 @@ const projects = "session-v2/projects/list";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
 const read = "session-v2/items/read";
+const changes = "session-v2/sessions/changes";
 const history = [turns, items, read] as const;
 const { fixture, cleanup, connect, storage } = historyPorts();
-test("同一 Host 的桌面端口和手机只公布三种历史读，独立的 v2 端口仍能列目录", async () => {
+test("未接首屏的桌面端口和手机独立公布已接通的历史读，独立的 v2 端口仍能列目录", async () => {
   const f = await fixture();
   const v2 = connect(f.server, 2);
   const legacy = result(await v2("initialize", { sessionVersions: [2] }));
@@ -52,7 +54,7 @@ test("同一 Host 的桌面端口和手机只公布三种历史读，独立的 v
       sessionVersion: 3,
       hostId: f.address.hostId,
       capabilities: {
-        methods: [projects, ...history],
+        methods: [projects, ...history, changes],
         push: false,
         maxTurnsPage: 100,
         maxItemsPage: 200,
@@ -61,7 +63,7 @@ test("同一 Host 的桌面端口和手机只公布三种历史读，独立的 v
       },
     });
   }
-  for (const method of history) failure(await v2(method, f.address), -32601);
+  for (const method of [...history, changes]) failure(await v2(method, f.address), -32601);
   const listing = { hostId: f.address.hostId, projectId: f.scope.projectId };
   expect(result(await v2("session-v2/sessions/list", listing))).toMatchObject({
     sessions: [{ sessionId: f.address.sessionId }],
@@ -69,7 +71,6 @@ test("同一 Host 的桌面端口和手机只公布三种历史读，独立的 v
   for (const method of [
     "sessions/open",
     "sessions/list",
-    "sessions/changes",
     "sessions/subscribe",
     "sessions/subscribeDirectory",
     "sessions/readOutput",
@@ -159,11 +160,13 @@ test("缺任一读取能力时只报项目并拒绝方法，工作区能力按�
       expect(result(await call("initialize", hello))).toMatchObject({
         capabilities: { methods: [projects], push: false },
       });
-      for (const method of history) failure(await call(method, f.address), -32601);
+      for (const method of [...history, changes]) failure(await call(method, f.address), -32601);
     }
   }
   const mobileOnly = await noWorkspace.mobile("initialize", hello, f.phone());
-  expect(result(mobileOnly)).toMatchObject({ capabilities: { methods: [projects, ...history] } });
+  expect(result(mobileOnly)).toMatchObject({
+    capabilities: { methods: [projects, ...history, changes] },
+  });
   expect(result(await noWorkspace.mobile(turns, f.address, f.phone()))).toEqual({ data: [] });
   failure(await f.mobile(turns, f.address, noWorkspace.phone()), -32601);
   expect(f.commands).toHaveLength(1);
@@ -172,6 +175,7 @@ test("缺任一读取能力时只报项目并拒绝方法，工作区能力按�
 test("非法参数和伪造的可信字段在查询登记或读取存储前被拒绝", async () => {
   const f = await fixture();
   const cases: [MobileHostReadMethod, object][] = [
+    [changes, { since: 0 }],
     [turns, { limit: 101 }],
     [items, { cursor: "a".repeat(1025) }],
     [read, { turnId: "t", itemIds: [] }],
@@ -688,6 +692,21 @@ test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的�
   };
   failure(await desktop(open, f.address), -32603);
   f.adapter.readHistory = read;
+  const statuses: { method: string; params: { status?: { pending: typeof first.pending } } }[] = [];
+  const watch = connect(server, 9, statuses);
+  result(await watch("initialize", hello));
+  result(
+    await watch("session-v2/sessions/subscribe", {
+      ...f.address,
+      incarnation: first.incarnation,
+      since: first.watermark,
+      view: "summary",
+    }),
+  );
+  await watch(changes, { ...f.address, incarnation: first.incarnation, since: first.watermark });
+  const latest = () =>
+    statuses.filter((n) => n.method === "session-v2/session/status").at(-1)?.params.status?.pending;
+  expect(latest()).toEqual(first.pending);
   announce({
     requestId: "later",
     request: {
@@ -700,7 +719,16 @@ test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的�
     turnId: runId,
     itemId: "async",
   });
+  for (let i = 0; i < 100 && latest()?.questions.length !== 3; i++) await Bun.sleep(20);
+  expect(latest()?.questions.at(-1)).toEqual({
+    requestId: "later",
+    turnId: runId,
+    itemId: "async",
+  });
   announce({ requestId: "later" }, "agent/approvalResolved");
+  for (let i = 0; i < 100 && latest()?.questions.length !== 2; i++) await Bun.sleep(20);
+  expect(latest()).toEqual(first.pending);
+  result(await watch("initialize", { sessionVersions: [2] }));
   f.decisions.open({
     sessionId,
     generation: 1,
@@ -720,10 +748,36 @@ test("首写更换流身份，默认 25 轮，长转义信封及跨页排重", a
   const empty = await get();
   expect(empty.watermark).toBe(0);
   expect(empty.turns).toEqual([]);
+  const sinceEmpty = { ...f.address, incarnation: empty.incarnation, since: 0 };
+  expect(result(await desktop(changes, sinceEmpty))).toEqual({
+    reset: false,
+    more: false,
+    next: 0,
+    turns: [],
+    items: [],
+    removed: [],
+  });
+  failure(await desktop(changes, { ...sinceEmpty, since: "forged" }), -32602);
   expect((await get()).incarnation).toBe(empty.incarnation);
   for (let i = 0; i < 27; i++) f.turn("run-" + i, "文".repeat(1024));
   const first = await get();
   expect(first.incarnation).not.toBe(empty.incarnation);
+  failure(await desktop(changes, sinceEmpty), -32021);
+  const request = { ...sinceEmpty, incarnation: first.incarnation };
+  const longId = "\u0001".repeat(162000);
+  const response = await desktop(changes, request, longId);
+  const delta = sessionV3[changes].result.parse(result(response));
+  expect(delta).toMatchObject({ reset: false, more: true });
+  const changesBytes = Buffer.byteLength(
+    JSON.stringify({ jsonrpc: "2.0", id: longId, result: delta }),
+  );
+  console.log(JSON.stringify({ mode: "desktop", changesBytes }));
+  expect(changesBytes).toBeLessThanOrEqual(1024 * 1024);
+  if (!delta.reset)
+    expect(result(await desktop(changes, { ...request, since: delta.next }))).toMatchObject({
+      more: false,
+      next: first.watermark,
+    });
   expect(first.turns).toHaveLength(25);
   const next = sessionV3[turns].result.parse(
     result(await desktop(turns, { ...f.address, cursor: first.backwardsCursor })),
@@ -742,17 +796,19 @@ test("首写更换流身份，默认 25 轮，长转义信封及跨页排重", a
 test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验、撤权与断线", async (mode) => {
   const f = await fixture();
   for (let i = 0; i < 21; i++) f.turn("mobile-" + i, "文".repeat(800));
-  const { mobile, phone } = f.endpoints(f.adapter, true, true);
+  const { mobile, phone, methods } = f.endpoints(f.adapter, true, true);
   const devices = new TrustedDeviceStore(join(f.base, "devices.json"));
   const secretHash = randomUUID(),
     code = randomUUID();
   const device = devices.addDevice({ name: "fixture", secretHash });
   const passcode = new AccessPasscode({ filePath: join(f.base, "gate.json") });
   passcode.set(code);
+  let liveViewer = "";
   let oversized = 0;
   let corrupt = "";
   const gate = Promise.withResolvers<void>();
   const read = Promise.withResolvers<void>();
+  const changesReady = Promise.withResolvers<void>();
   const host = new RemoteHostManager({
     devices,
     onClientEvent() {
@@ -760,13 +816,41 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
     },
     sessionRead: {
       hostId: async () => f.address.hostId,
+      openLive: ({ viewerId, hostId }, send, resync) => {
+        liveViewer = viewerId;
+        const { port1, port2 } = new MessageChannel();
+        const adapt = (port: MessagePort) => ({
+          send: (message: unknown) => port.postMessage(message),
+          close: () => port.close(),
+          listen: (fn: (v: unknown) => void, close: () => void) => {
+            port.onmessage = (e) => fn(e.data);
+            port.addEventListener("close", close);
+          },
+        });
+        bindMobileLive(adapt(port1), hostId, methods.liveSource!, (params, refresh) =>
+          methods.liveRead({ ...phone(viewerId), version: 3 }, params, refresh),
+        );
+        return connectMobileLive(adapt(port2), send, resync);
+      },
       read: async (input, signal) => {
         const reply = await mobile(input.method, input.params as object, {
           ...phone(input.viewerId),
           version: input.sessionVersion,
           push: input.push,
+          sessionPush: input.sessionPush,
           assertCurrent: () => signal.throwIfAborted(),
         });
+        if (input.method === changes && "result" in reply) {
+          if (corrupt === "shape") return { result: { ...(reply.result as object), more: true } };
+          if (corrupt === "since")
+            return {
+              result: { reset: false, turns: [], items: [], removed: [], more: false, next: 0 },
+            };
+          if (corrupt === "pause") {
+            changesReady.resolve();
+            await gate.promise;
+          }
+        }
         if (input.method === open && "result" in reply) {
           const page = sessionV3[open].result.parse(reply.result);
           if (corrupt === "shape") return { result: {} };
@@ -838,18 +922,136 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
   console.log(JSON.stringify({ mode, limit: 20, wireBytes: first.bytes }));
   expect(first.bytes).toBeLessThanOrEqual(100 * 1024);
   expect(first.reply.result.turns).toHaveLength(20);
+  expect(one.reply.result.capabilities.methods).toContain(changes);
+  const sub = "session-v2/sessions/subscribe";
+  expect(one.reply.result.capabilities.methods.includes(sub)).toBe(mode === "lan");
+  expect(one.reply.result.capabilities.push).toBe(mode === "lan");
+  const input = {
+    ...f.address,
+    incarnation: first.reply.result.incarnation,
+    since: first.reply.result.watermark,
+  };
+  expect((await b.ask(changes, input)).reply.error.code).toBe(-32601);
+  f.turn("last", "增量\n".repeat(100));
+  const delta = await a.ask(changes, input);
+  expect(delta.bytes).toBeLessThanOrEqual(1024 * 1024);
+  console.log(JSON.stringify({ mode, changesBytes: delta.bytes }));
+  expect(delta.reply.result).toMatchObject({
+    reset: false,
+    more: false,
+    turns: [{ turnId: "last" }],
+  });
+  expect(
+    (await a.ask(changes, { ...input, since: delta.reply.result.next })).reply.result.items,
+  ).toEqual([]);
+  if (mode === "relay") expect((await a.ask(sub, input)).reply.error.code).toBe(-32601);
+  else {
+    const packets: { method?: string; params?: { n: number; watermark?: number } }[] = [];
+    a.ws.on("message", (raw) => packets.push(JSON.parse(String(raw))));
+    const subscribed = (await a.ask(sub, { ...input, view: "summary" })).reply;
+    const ack = sessionV3[sub].result.parse(subscribed.result);
+    for (let i = 0; i < 100 && packets.at(-1)?.method !== "session-v2/synchronized"; i++)
+      await Bun.sleep(20);
+    expect(packets[0]).toEqual(subscribed);
+    expect(packets.at(-1)?.params?.watermark).toBe(delta.reply.result.next);
+    expect(packets.slice(1).map((packet) => packet.params?.n)).toEqual(
+      packets.slice(1).map((_, i) => i + 1),
+    );
+    expect(JSON.stringify(packets)).toContain("增量");
+    const runId = "phone-live";
+    f.manager.startSessionRun(f.state, runId);
+    const { sessionId } = f.address;
+    const journal = new SessionOutputJournal(f.manager.getStorageDir(), sessionId, runId);
+    const event = { type: "session_started" as const, runId, sessionId, promptTokens: 0 };
+    const outputCursor = journal.append(event);
+    methods.liveSource!.publish(sessionId, { ...event, outputCursor });
+    const head = JSON.parse(Buffer.from(outputCursor, "base64url").toString()).sequence;
+    for (let i = 0; i < 100 && packets.at(-1)?.params?.watermark !== head; i++) await Bun.sleep(20);
+    expect(packets.at(-1)?.params?.watermark).toBe(head);
+    expect(packets.some((n) => n.method === "session-v2/turn/started")).toBe(true);
+    expect(JSON.stringify(packets)).not.toContain(outputCursor);
+    expect(packets.slice(1).map((n) => n.params?.n)).toEqual(packets.slice(1).map((_, i) => i + 1));
+    const legacyStream = (sessionId: string) =>
+      host.broadcastRaw(
+        JSON.stringify({ jsonrpc: "2.0", method: "agent/streamEvent", params: { sessionId } }),
+      );
+    const nextLegacy = once(a.ws, "message");
+    legacyStream(f.address.sessionId);
+    legacyStream("other");
+    host.broadcastRaw(JSON.stringify({ method: "marker" }));
+    expect(JSON.parse(String((await nextLegacy)[0]))).toMatchObject({
+      params: { sessionId: "other" },
+    });
+    for (let i = 0; i < 50 && packets.at(-1)?.method !== "marker"; i++) await Bun.sleep(5);
+    expect(liveViewer).toBeTruthy();
+    const capture = (ws: WebSocket) => {
+      const seen: number[] = [];
+      const end = Promise.withResolvers<void>();
+      ws.on("message", (raw) => {
+        const frame = JSON.parse(String(raw));
+        if (frame.type === "session.stream") seen.push(frame.seq);
+        if (frame.type === "session.snapshot") seen.push(frame.nextSeq);
+        if (frame.method === "end") end.resolve();
+      });
+      return { seen, done: end.promise };
+    };
+    const summary = capture(a.ws),
+      v2 = capture(b.ws);
+    const stream = (seq: number, id = sessionId) => ({
+      type: "session.stream" as const,
+      epoch: "legacy",
+      seq,
+      sessionId: id,
+      event: { type: "thinking_delta", text: "合成内容" },
+    });
+    host.broadcast(stream(1));
+    host.sendRawToViewers(new Set([liveViewer]), JSON.stringify(stream(2)));
+    host.sendToViewer(liveViewer, stream(3));
+    host.broadcast(stream(4, "other"));
+    host.sendToDevice(device.id, stream(5));
+    host.sendRawToDevice(device.id, JSON.stringify(stream(6)));
+    const snapshot = { type: "session.snapshot" as const, sessionId, entries: [], nextSeq: 7 };
+    host.sendToViewer(liveViewer, snapshot);
+    host.sendToDevice(device.id, { ...snapshot, nextSeq: 8 }, liveViewer);
+    host.sendToDevice(device.id, { ...snapshot, nextSeq: 9 }, "retired");
+    host.broadcastRaw(JSON.stringify({ method: "end" }));
+    await Promise.all([summary.done, v2.done]);
+    expect(summary.seen).toEqual([4, 8]);
+    expect(v2.seen).toEqual([1, 4, 5, 6]);
+    expect(
+      (
+        await a.ask("session-v2/sessions/unsubscribe", {
+          hostId: f.address.hostId,
+          subscriptionId: ack.subscriptionId,
+        })
+      ).reply.result,
+    ).toEqual({});
+    const resumedStream = once(a.ws, "message");
+    host.sendToViewer(liveViewer, stream(10));
+    expect(JSON.parse(String((await resumedStream)[0]))).toEqual(stream(10));
+    const resumed = once(a.ws, "message");
+    legacyStream(f.address.sessionId);
+    expect(JSON.parse(String((await resumed)[0]))).toMatchObject({
+      params: { sessionId: f.address.sessionId },
+    });
+  }
   const next = await a.ask(turns, { ...f.address, cursor: first.reply.result.backwardsCursor });
   expect(next.reply.result.data.map((t: { turnId: string }) => t.turnId)).toEqual(["mobile-0"]);
   expect((await a.ask(open, { ...f.address, pending: {} })).reply.error.code).toBe(-32602);
   for (corrupt of ["address", "size", "shape", "pending"])
     expect((await a.ask(open)).reply.error.code).toBe(-32603);
   expect(oversized).toBeGreaterThan(100 * 1024);
+  for (corrupt of ["shape", "since"])
+    expect((await a.ask(changes, input)).reply.error.code).toBe(-32603);
+  await b.ask("initialize", hello);
   corrupt = "pause";
   const pending = a.ask(open);
-  await read.promise;
+  const pendingChanges = b.ask(changes, input);
+  await Promise.all([read.promise, changesReady.promise]);
   devices.revoke(device.id);
   gate.resolve();
   expect((await pending).reply.error.code).toBe(-32010);
+  expect((await pendingChanges).reply.error.code).toBe(-32010);
   const closed = once(b.ws, "close");
   b.ws.close();
   await closed;
@@ -959,18 +1161,26 @@ test("房间未发布、缓存丢失与原始日志替换分别核验，旧流�
   expect(replacement.incarnation).not.toBe(published.incarnation);
   expect(replacement.turns.map((t) => t.turnId)).toEqual(["replacement"]);
   failure(await desktop(turns, { ...f.address, cursor: published.backwardsCursor }), -32021);
+  failure(
+    await desktop(changes, { ...f.address, incarnation: published.incarnation, since: 0 }),
+    -32021,
+  );
   const actual = f.adapter.readHistory;
   f.adapter.readHistory = async (command) => {
     const reply = await actual(command);
     server.sessionV2WorkspaceChanged(sessionId);
     return reply;
   };
+  failure(
+    await desktop(changes, { ...f.address, incarnation: replacement.incarnation, since: 0 }),
+    -32010,
+  );
   failure(await read(), -32010);
 });
 
 test("外部运行时实际轮次随私有审批抵达首屏，窗口与等待方失效后不再提供", async () => {
   const f = await fixture();
-  const { desktop } = f.endpoints(f.adapter, true, true);
+  const { desktop, server } = f.endpoints(f.adapter, true, true);
   const { sessionId } = f.address,
     runId = "original";
   result(await desktop("initialize", hello));
@@ -1054,6 +1264,21 @@ test("外部运行时实际轮次随私有审批抵达首屏，窗口与等待�
     const first = await page();
     expect(first.pending.approvals).toEqual([{ requestId, turnId: runId, itemId: requestId }]);
     expect(JSON.stringify(first.pending)).not.toContain("private prompt");
+    const notices: { method: string; params: { status?: { pending: typeof first.pending } } }[] =
+      [];
+    const peer = connect(server, 8, notices);
+    result(await peer("initialize", hello));
+    result(
+      await peer("session-v2/sessions/subscribe", {
+        ...f.address,
+        since: first.watermark,
+        incarnation: first.incarnation,
+        view: "summary",
+      }),
+    );
+    await peer(changes, { ...f.address, incarnation: first.incarnation, since: first.watermark });
+    expect(notices.find((n) => n.params.status)?.params.status?.pending).toEqual(first.pending);
+    expect(JSON.stringify(notices)).not.toContain("private prompt");
     entry.recorder.outputRunId = "newer";
     expect((await page()).pending.approvals).toEqual([]);
   } finally {
@@ -1183,4 +1408,21 @@ test("首屏不交付错行、虚假空页、伪造字节或水位，读中换�
   };
   failure(await call(), -32010);
   expect(reads).toBe(1);
+});
+
+test("首条输出在空页返回途中发布，拒绝交付旧身份的零水位", async () => {
+  const f = await fixture();
+  const { desktop } = f.endpoints(f.adapter, true, true);
+  result(await desktop("initialize", hello));
+  const empty = sessionV3[open].result.parse(result(await desktop(open, f.address)));
+  const original = f.adapter.readHistory;
+  f.adapter.readHistory = async (command) => {
+    const response = await original(command);
+    if (command.read === "sessions/changes") f.turn("first", "新输出");
+    return response;
+  };
+  failure(
+    await desktop(changes, { ...f.address, incarnation: empty.incarnation, since: 0 }),
+    -32021,
+  );
 });

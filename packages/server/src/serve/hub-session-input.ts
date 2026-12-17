@@ -173,9 +173,18 @@ export function createHubSessionInput(
   return {
     current,
     history,
-    connectDirectory: getSessionIndex && hubDirectory({
-      directory, projectId, rootId, workspaceCwd, current, index: getSessionIndex, defaults: settingDefaults,
-    }),
+    connectDirectory:
+      getSessionIndex &&
+      hubDirectory({
+        directory,
+        projectId,
+        rootId,
+        workspaceCwd,
+        current,
+        index: getSessionIndex,
+        defaults: settingDefaults,
+        authorize: history?.authorize,
+      }),
     archiveState: (sessionId: string) => directory.archiveState(sessionId),
     archive(sessionId: string, archived: boolean) {
       if (!current()) throw Error("Workspace changed");
@@ -264,11 +273,13 @@ export function createHubSessionInput(
           { inputReceipts, ordinaryInput: inputReceipts && ordinaryInput },
           connection.directory?.open ? history?.allMethods : history?.methods,
           connection.directory && { push: true },
+          !!connection.directory?.sessions,
         );
         if (history) {
           const negotiation = (connection.negotiation ??= new SessionNegotiation());
           negotiation.begin(parsed.data)(result, hostId);
         }
+        connection.directory?.sessions?.close();
         if (version !== 3) connection.directory?.close();
         connection.version = version;
         return { result };

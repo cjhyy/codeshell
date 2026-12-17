@@ -169,7 +169,7 @@ async function setup(configured = true) {
     pendingApprovals: 0,
   };
   const at = { hostId, sessionId };
-  type Method = "sessions/open" | "turns/list" | "items/list" | "items/read";
+  type Method = "sessions/open" | "sessions/changes" | "turns/list" | "items/list" | "items/read";
   const ask = (
     read: Method | "attachment",
     params: unknown,
@@ -315,6 +315,19 @@ test("四种读取和附件定位经真实业务线程往返，游标跨命令�
     expect(shown).not.toContain(secret);
 
   a.turn("turn three");
+  const request = { ...f.at, incarnation: open.incarnation, since: open.watermark };
+  const first = await f.ok("sessions/changes", { ...request, limit: 1 });
+  expect(first.more).toBe(true);
+  const follow = { ...request, since: first.next };
+  expect(await f.ask("sessions/changes", follow, { access: "hub:two" })).toEqual({
+    status: "invalid",
+    reason: "cursor",
+  });
+  const last = await f.ok("sessions/changes", follow);
+  expect(last.more).toBe(false);
+  expect([...first.turns, ...last.turns].map((t) => t.turnId)).toEqual([run(3)]);
+  expect([...first.items, ...last.items]).toHaveLength(2);
+  expect((await f.ok("sessions/changes", { ...request, since: last.next })).items).toEqual([]);
   const grown = await f.ok("turns/list", f.at, { historyEnvelopeBytes: 1571 });
   expect(grown.data).toHaveLength(4);
   // 通知续投和读取共用同一个索引，旧命令不变。

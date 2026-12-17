@@ -3,7 +3,11 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { type StreamEvent } from "@cjhyy/code-shell-core";
 import { createWorkspaceContext, SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
-import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import {
+  sessionV3,
+  sessionV3Notifications,
+  type SessionV3Result,
+} from "@cjhyy/code-shell-core/session-v2";
 import { ToolRegistry } from "@cjhyy/code-shell-core";
 import { createSessionToolHost } from "@cjhyy/code-shell-core/extension";
 import {
@@ -27,6 +31,44 @@ import { historyPorts, hello, result, failure } from "./session-history-ports.fi
 
 const { fixture, cleanup, connect, storage } = historyPorts();
 const open = "session-v2/sessions/open";
+
+async function observePending(
+  server: Parameters<typeof connect>[0],
+  page: SessionV3Result<typeof open>,
+  windowId = 8,
+) {
+  const frames: { method: string; params: unknown }[] = [];
+  const viewer = connect(server, windowId, frames);
+  result(await viewer("initialize", hello));
+  const { hostId, sessionId } = page.session;
+  const subscribe = "session-v2/sessions/subscribe";
+  const { subscriptionId } = sessionV3[subscribe].result.parse(
+    result(
+      await viewer(subscribe, {
+        hostId,
+        sessionId,
+        incarnation: page.incarnation,
+        since: page.watermark,
+        view: "summary",
+      }),
+    ),
+  );
+  const next = async (pending: typeof page.pending) => {
+    const method = "session-v2/session/status";
+    for (let i = 0; i < 100 && !frames.some((f) => f.method === method); i++) await Bun.sleep(10);
+    const index = frames.findIndex((f) => f.method === method);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const status = sessionV3Notifications[method].parse(frames.splice(index, 1)[0]!.params);
+    expect(status).toMatchObject({ subscriptionId, status: { sessionId, pending } });
+    expect(status.status.pending).toEqual(pending);
+  };
+  await next(page.pending);
+  return async () => {
+    await next({ questions: [], approvals: [] });
+    result(await viewer("session-v2/sessions/unsubscribe", { hostId, subscriptionId }));
+  };
+}
+
 test.each(["waiter", "project"])(
   "a foreign %s changing during every read leaves this session available",
   async (change) => {
@@ -161,7 +203,7 @@ test.each(["AskUserQuestion", "AskUserQuestionAsync"])(
   "the registered %s produces a readable question through the Host and MessagePort",
   async (name) => {
     const f = await fixture();
-    const { desktop } = f.endpoints(f.adapter, true, true);
+    const { desktop, server: gateway } = f.endpoints(f.adapter, true, true);
     result(await desktop("initialize", hello));
     const { sessionId } = f.address,
       runId = "registered";
@@ -221,6 +263,7 @@ test.each(["AskUserQuestion", "AskUserQuestionAsync"])(
         },
       },
     });
+    let settledNotice: (() => Promise<void>) | undefined;
     const running = host.execute({ id: "actual-call", name, input: { question: "choose" } });
     const asynchronous = name.endsWith("Async");
     try {
@@ -234,6 +277,7 @@ test.each(["AskUserQuestion", "AskUserQuestionAsync"])(
         expect(page.pending.questions).toEqual([
           { requestId, turnId: runId, itemId: "actual-call" },
         ]);
+        if (itemsView === "summary") settledNotice = await observePending(gateway, page);
         expect(page.turns[0]!.items).toMatchObject([
           {
             type: "question",
@@ -273,6 +317,7 @@ test.each(["AskUserQuestion", "AskUserQuestionAsync"])(
       result(await desktop(open, { ...f.address, initialTurnsPage: { itemsView: "full" } })),
     );
     expect(settled.pending.questions).toEqual([]);
+    await settledNotice!();
     expect(settled.turns[0]!.items![0]).toMatchObject({
       type: "question",
       status: "completed",
@@ -285,7 +330,7 @@ test.each(["codex", "host"])(
   "interactive %s questions without underlying calls create distinct addressable records",
   async (source) => {
     const f = await fixture();
-    const { desktop } = f.endpoints(f.adapter, true, true);
+    const { desktop, server: gateway } = f.endpoints(f.adapter, true, true);
     result(await desktop("initialize", hello));
     const { sessionId } = f.address,
       runId = "original";
@@ -330,6 +375,7 @@ test.each(["codex", "host"])(
         expect(page.pending.questions).toEqual([
           { requestId, turnId: runId, itemId: args.toolCallId },
         ]);
+        const settledNotice = await observePending(gateway, page, 8 + calls.length);
         expect(page.turns[0]?.items).toMatchObject([
           { type: "question", status: "inProgress", toolCallId: args.toolCallId },
         ]);
@@ -342,6 +388,7 @@ test.each(["codex", "host"])(
           approved: true,
           cause: "answered",
         } as never);
+        await settledNotice();
         return { approved: true, answer: "choice" };
       });
     if (source === "codex") {
@@ -476,7 +523,7 @@ test.each(["AskUserQuestion", "AskUserQuestionAsync"])(
   "native Engine journal to first page for %s",
   async (name) => {
     const f = await fixture();
-    const { desktop } = f.endpoints(f.adapter, true, true);
+    const { desktop, server: gateway } = f.endpoints(f.adapter, true, true);
     result(await desktop("initialize", hello));
     const { sessionId } = f.address;
     const live = new HostApprovalState(() => true, Date.now, {
@@ -542,6 +589,7 @@ test.each(["AskUserQuestion", "AskUserQuestionAsync"])(
         expect(page.pending.questions).toEqual([
           { requestId, turnId: runId, itemId: "native-call" },
         ]);
+        if (itemsView === "summary") await observePending(gateway, page);
         expect(page.turns[0]!.items!.find((i) => i.itemId === "native-call")).toMatchObject({
           type: "question",
           status: asynchronous ? "waiting" : "inProgress",

@@ -63,6 +63,10 @@ export function bindHostWorker(
     runAdmission?: SessionRunAdmissions;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
     runOperations?: HostRunOperations;
+    sessionLive?: Pick<
+      import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
+      "background" | "workerExited"
+    >;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
     /** Core accepted a decision a person made in the window (marked `manual`). */
@@ -153,6 +157,7 @@ export function bindHostWorker(
       runs?.close();
       try {
         observers.workerExited?.(generation);
+        observers.sessionLive?.workerExited();
         observers.petProjection?.workerState(generation, info.clean ? "reclaimed" : "disconnected");
       } finally {
         const ended = generation;
@@ -173,6 +178,15 @@ export function bindHostWorker(
   core.subscribeLines((line) => {
     const parsed = parseWorkerLine(line);
     if (isRootMigrationReply(parsed.message)) return;
+    const notification = parsed.message as {
+      method?: string;
+      id?: unknown;
+      params?: unknown;
+    } | null;
+    if (notification?.method === "host/sessionBackground" && notification.id === undefined) {
+      observers.sessionLive?.background(notification.params);
+      return;
+    }
     if (observers.petProjection?.observe(parsed)) return;
     runs?.observe(parsed.message);
     const method = (parsed.message as { method?: string } | null)?.method;

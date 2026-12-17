@@ -1,3 +1,4 @@
+import { observeSessionBackground } from "./session-live-background.js";
 import { childOperationLedger } from "../operations/child-ledger.js";
 import { observeBackgroundWorkChange } from "../runtime/background-work-lifecycle.js";
 import { createDesktopOperationBatchAuthorityClient } from "../operations/desktop-batch-authority-client.js";
@@ -462,6 +463,9 @@ const stdioTransport = new StdioTransport(process.stdin, process.stdout);
 const goalControlClaims = createGoalControlClaimClient(stdioTransport);
 if (nativePlugins) pluginHost = createPluginHostAuthority(stdioTransport);
 if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
+  observeSessionBackground((value) =>
+    stdioTransport.send(createNotification("host/sessionBackground", value)),
+  );
   observeBackgroundWorkChange((change) =>
     stdioTransport.send(createNotification("host/backgroundWorkChanged", { ...change })),
   );
