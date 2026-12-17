@@ -33,7 +33,11 @@ function elapsed(turn: SessionTurn, items: SessionItem[]) {
   if (turn.durationMs !== undefined) return duration(turn.durationMs);
   let start = Infinity,
     end = 0;
-  for (const row of [turn, ...items.filter((i) => !background(i))]) {
+  // Execution can refresh an earlier turn after a later run has started.
+  const timed = items.filter(
+    (i) => !background(i) && !(i.type === "fileChange" && i.scope === "turn"),
+  );
+  for (const row of [turn, ...timed]) {
     if (row.startedAt && row.startedAt > 0) start = Math.min(start, row.startedAt);
     if (row.completedAt && row.completedAt > 0) end = Math.max(end, row.completedAt);
   }

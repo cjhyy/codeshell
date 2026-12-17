@@ -1,3 +1,4 @@
+import { TurnFiles } from "./TurnFiles";
 import React from "react";
 import { Files, Terminal, Search, FileText, Globe, Plug, Wrench, Bot } from "lucide-react";
 import type { SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
@@ -98,8 +99,21 @@ export function toolTitle(item: Tool) {
 }
 function Patch({ text }: { text: string }) {
   const files = React.useMemo(() => parseUnifiedDiff(text), [text]);
+  const lines = files[0]?.hunks[0]?.lines;
+  const removed = lines?.find((line) => line.kind === "del")?.oldLine;
+  const added = lines?.find((line) => line.kind === "add")?.newLine;
+  const { lang } = useT();
   return files.length === 1 && files[0]!.hunks.length ? (
-    <PlainDiffBody file={files[0]!} wrap />
+    <>
+      {removed || added ? (
+        <div className="flex items-center gap-2 px-2 py-1 text-muted-foreground">
+          {lang === "zh" ? "首段改动起始行" : "First hunk changes"}
+          {removed ? <span className="font-mono text-status-err">−{removed}</span> : null}
+          {added ? <span className="font-mono text-status-ok">+{added}</span> : null}
+        </div>
+      ) : null}
+      <PlainDiffBody file={files[0]!} wrap />
+    </>
   ) : (
     <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/60 p-2">
       {text}
@@ -107,12 +121,12 @@ function Patch({ text }: { text: string }) {
   );
 }
 
-function FilesChanged({ item }: { item: Changes }) {
+function FilesChanged({ item, card = item }: { item: Changes; card?: Changes }) {
   const { t } = useT(),
-    { actions, identity, active } = useScope();
+    { actions, identity, active, view } = useScope();
   return (
     <div className="space-y-1 text-xs">
-      {item.files?.map((file, index) => {
+      {card.files?.map((file, index) => {
         const { path, diff, diffDeferred, added, removed } = file;
         const label = (
           <>
@@ -135,12 +149,14 @@ function FilesChanged({ item }: { item: Changes }) {
             ) : (
               <div className="flex gap-2 p-2">{label}</div>
             )}
-            {actions.onReview && active() && (
+            {actions.onReview && active() && (item.scope !== "turn" || diff || diffDeferred) && (
               <button
                 type="button"
+                data-review-path={path}
                 className={linkClass}
                 onClick={() => {
-                  if (active()) actions.onReview?.({ ...identity, item, path });
+                  if (active() && (item.scope !== "turn" || view.state.visibleItems.includes(item)))
+                    actions.onReview?.({ ...identity, item, path });
                 }}
               >
                 {t("sessionItems.review")}
@@ -149,11 +165,12 @@ function FilesChanged({ item }: { item: Changes }) {
           </div>
         );
       })}
-      {(item.complete === false || item.filesTruncated || !!item.omitted) && (
-        <p>
-          {t("sessionItems.partial")} {item.omitted}
-        </p>
-      )}
+      {item.scope !== "turn" &&
+        (item.complete === false || item.filesTruncated || !!item.omitted) && (
+          <p>
+            {t("sessionItems.partial")} {item.omitted}
+          </p>
+        )}
     </div>
   );
 }
@@ -218,7 +235,14 @@ export function ToolCard({ item }: { item: Tool }) {
                   )}
                 </>
               )}
-              {item.type === "fileChange" && <FilesChanged item={item} />}
+              {item.type === "fileChange" &&
+                (item.scope === "turn" ? (
+                  <TurnFiles key={item.updatedOrdinal} item={item}>
+                    {(card) => <FilesChanged card={card} item={item} />}
+                  </TurnFiles>
+                ) : (
+                  <FilesChanged item={item} />
+                ))}
               <Arguments item={item} args={item.args} />
               <Output item={item} field="result" value={item.result} />
               <Output item={item} field="error" value={item.error} />
