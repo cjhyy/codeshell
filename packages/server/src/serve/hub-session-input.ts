@@ -262,7 +262,7 @@ export function createHubSessionInput(
           version,
           hostId,
           { inputReceipts, ordinaryInput: inputReceipts && ordinaryInput },
-          history?.methods,
+          connection.directory?.open ? history?.allMethods : history?.methods,
           connection.directory && { push: true },
         );
         if (history) {

@@ -36,7 +36,8 @@ import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
 import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
 import { answerHubBackground } from "./hub-run-settings.js";
-import { ApprovalLeases, type HubApproval } from "../hub/approval-lease.js";
+import { routeHubDecision } from "./hub-session-decisions.js";
+import { ApprovalLeases, type HubApproval, type HubSubmission } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
 import { HubStreamCoverage } from "../hub/stream-coverage.js";
@@ -280,7 +281,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       tabId: number;
       insertedAt: number;
       method?: string;
-      approvalId?: string;
+      submission?: HubSubmission;
     }
   >();
   const pendingResponsesByTab = new Map<number, number>();
@@ -425,7 +426,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     for (const [requestId, route] of pendingWorkerResponses) {
       // A submitted approval still needs its worker ACK after this tab leaves.
       // In particular, an error must reopen the card on the remaining devices.
-      if (route.tabId === tabId && !route.approvalId) deletePendingWorkerResponse(requestId);
+      if (route.tabId === tabId && !route.submission) deletePendingWorkerResponse(requestId);
     }
   };
 
@@ -451,7 +452,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       // Runs answer only at turn end, potentially hours later.
       if (
         hubAuth &&
-        (route.method === "agent/run" || route.approvalId || compactingSessions.has(requestId))
+        (route.method === "agent/run" || route.submission || compactingSessions.has(requestId))
       )
         continue;
       if (now - route.insertedAt < pendingResponseTtlMs) continue;
@@ -662,7 +663,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             return;
           }
           try {
-            leases.add(approval);
+            if (!leases.add(approval)) return;
           } catch {
             workerUnavailable("pending approval limit exceeded");
             bridge.kill();
@@ -671,7 +672,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         }
       } else if (hubAuth && message?.method === "agent/approvalResolved") {
         const requestId = (message.params as { requestId?: string })?.requestId;
-        if (requestId) leases.resolved(requestId);
+        if (requestId && !leases.resolved(requestId, message.params as Record<string, unknown>))
+          return;
       }
       broadcast(line);
       return;
@@ -710,15 +712,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("worker.response_dropped", { reason: "unknown request id", id: message.id });
       return;
     }
-    if (route.approvalId) {
+    if (route.submission && leases.finishSubmission(route.submission, !message.error)) {
       if (message.error) {
-        leases.retry(route.approvalId);
         notify("serve/approvalSnapshot", { approvals: leases.snapshot() });
       } else {
         // The worker's successful ACK is authoritative even if an implementation
         // omits the separate approvalResolved notification.
-        leases.resolved(route.approvalId);
-        notify("agent/approvalResolved", { requestId: route.approvalId });
+        notify("agent/approvalResolved", { requestId: route.submission.requestId });
       }
     }
     deletePendingWorkerResponse(String(message.id));
@@ -1104,10 +1104,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       const connected = () => !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session?.id;
       if (hubAuth && session) sessionProtocol.directory = hubInputs?.connectDirectory?.(sessionProtocol, {
         login: historyLogin(hubAuth, req, session, connected),
-        send: line => connected() && sendToTab(ws, line, "directory"),
+        send: (line) => connected() && sendToTab(ws, line, "directory"),
         backlogged: () => ws.bufferedAmount > 1024 * 1024,
-        live: id => ({ running: isRunning(id) || isCompacting(id),
-          ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }) }),
+        decisions: liveDecisions,
+        live: (id) => ({
+          running: isRunning(id) || isCompacting(id),
+          ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }),
+        }),
       });
       let pendingReads = 0;
       const handleMessage = async (data: unknown): Promise<void> => {
@@ -1157,8 +1160,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           // 存储读取不能挡住后续的重新协商。在途请求仍计入同一连接的上限。
           pendingReads++;
           void hubInputs.history
-            .read({ method, id, params: parsed.params }, sessionProtocol, login)
-            .then((line) => {
+            .read({ method, id, params: parsed.params }, sessionProtocol, login, (line) => {
               if (connected()) sendToTab(ws, line, "session-history");
             })
             .catch(() => log("session-history.reply_failed"))
@@ -1401,73 +1403,24 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           );
           return;
         }
-        let approvalId: string | undefined;
+        let submission: HubSubmission | undefined;
         let approvalRouted = false;
-        if (hubAuth && parsed.method === "agent/approvalKeepWaiting") {
-          const requestId = parsed.params?.requestId;
-          const approval = typeof requestId === "string" ? leases.get(requestId) : undefined;
-          if (!approval || approval.sessionId !== parsed.params?.sessionId) {
+        let approvalRoute: string | undefined;
+        if (
+          hubAuth &&
+          (parsed.method === "agent/approve" || parsed.method === "agent/approvalKeepWaiting")
+        ) {
+          const submit = routeHubDecision(leases, holderId, parsed.method, parsed.params);
+          if ("error" in submit) {
             routeReply(
               ws,
-              hostQueryError(parsed.id ?? null, -32009, "approval is no longer pending"),
+              hostQueryError(parsed.id ?? null, submit.error, submit.message),
               "approval",
             );
             return;
           }
-          // Route fields belong to the worker's request, never to browser input.
-          parsed.params = {
-            sessionId: approval.sessionId,
-            requestId: approval.requestId,
-            ...(approval.connectionId !== undefined ? { connectionId: approval.connectionId } : {}),
-            ...(approval.generation !== undefined ? { generation: approval.generation } : {}),
-          };
-        }
-        if (hubAuth && parsed.method === "agent/approve") {
-          const requestId = parsed.params?.requestId;
-          const approval = typeof requestId === "string" ? leases.get(requestId) : undefined;
-          if (!approval || approval.sessionId !== parsed.params?.sessionId) {
-            routeReply(
-              ws,
-              hostQueryError(parsed.id ?? null, -32009, "approval is no longer pending"),
-              "approval",
-            );
-            return;
-          }
-          const decision = parsed.params?.decision;
-          if (
-            !decision ||
-            typeof decision !== "object" ||
-            typeof (decision as { approved?: unknown }).approved !== "boolean"
-          ) {
-            routeReply(
-              ws,
-              hostQueryError(parsed.id ?? null, -32602, "approval decision required"),
-              "approval",
-            );
-            return;
-          }
-          try {
-            leases.submit(approval.requestId, holderId);
-            approvalId = approval.requestId;
-            // Connection/generation belong to the worker's request, never to browser input.
-            parsed.params = {
-              sessionId: approval.sessionId,
-              requestId: approval.requestId,
-              decision,
-              decidedOn: "hub",
-              ...(approval.connectionId !== undefined
-                ? { connectionId: approval.connectionId }
-                : {}),
-              ...(approval.generation !== undefined ? { generation: approval.generation } : {}),
-            };
-          } catch (error) {
-            routeReply(
-              ws,
-              hostQueryError(parsed.id ?? null, -32009, (error as Error).message),
-              "approval",
-            );
-            return;
-          }
+          parsed.params = submit.params;
+          submission = submit.submission;
         }
         let preparedUploads: PreparedHubUploads | undefined;
         let uploadsTransferred = false;
@@ -1671,10 +1624,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 tabId,
                 insertedAt: Date.now(),
                 method: parsed.method,
-                ...(approvalId ? { approvalId } : {}),
+                ...(submission ? { submission } : {}),
               });
-              // The worker response route now owns the submitted lease.
-              approvalRouted = true;
+              if (submission) approvalRoute = workerRequestId;
               pendingResponsesByTab.set(tabId, (pendingResponsesByTab.get(tabId) ?? 0) + 1);
             }
             workerMessage.id = workerRequestId;
@@ -1725,13 +1677,15 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           if (input) input.dispatched = true;
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
+          approvalRouted = true;
         } finally {
           releasePreparation?.();
           if (preparingRun) preparingRuns--;
           if (!uploadsTransferred) preparedUploads?.release();
-          if (approvalId && !approvalRouted) {
+          if (submission && !approvalRouted) {
+            if (approvalRoute) deletePendingWorkerResponse(approvalRoute);
             // Rejected before dispatch: the worker never saw this decision.
-            leases.retry(approvalId);
+            leases.finishSubmission(submission, false);
             notify("serve/approvalSnapshot", { approvals: leases.snapshot() });
           }
         }

@@ -20,7 +20,11 @@ import {
   reader,
   session,
 } from "./session-history-pages.fixture.js";
-import { HistoryBatch, SESSION_HISTORY_FILE } from "./session-history-store.js";
+import {
+  HistoryBatch,
+  openSessionHistoryDatabase,
+  SESSION_HISTORY_FILE,
+} from "./session-history-store.js";
 
 // Synthetic placeholder data only.
 afterEach(cleanupHistoryFixtures);
@@ -154,7 +158,7 @@ const ITEMS_IN_TURN =
 const ITEMS_ACROSS =
   "SEARCH items USING COVERING INDEX items_session_page (sessionId=? AND parentItemId=?";
 const TURN_ROWS = "SEARCH turns USING INDEX turns_page (sessionId=?";
-const PENDING = "SEARCH items USING INDEX items_summary_pending (sessionId=? AND turnId=?";
+const PENDING = "SEARCH items USING INDEX items_summary_pending_v2 (sessionId=? AND turnId=?";
 /** Every plan a page may run with: the index, and how far into it the search is constrained. */
 const EXPECTED = [
   // Turn pages: the first, a deep one in each direction, and the anchor of a cursor.
@@ -361,4 +365,75 @@ test("a summary with more waiting requests than one chunk continues in the same 
     PENDING + ")",
   ]);
   for (const { bun, node } of explained) expect(node).toBe(bun);
+});
+
+test("summary seeks unfinished parent and child questions even without a waiting request", () => {
+  const R = run(0);
+  const { db, file, dir, pages, statements } = indexed([
+    started(R),
+    { type: "agent_start", agentId: "child", description: "task", runId: R },
+    ...[undefined, "child"].map((agentId) => ({
+      type: "tool_use_start",
+      agentId,
+      runId: R,
+      toolCall: {
+        id: "ask",
+        toolName: "Declared",
+        presentation: "question",
+        args: { question: "choose" },
+      },
+    })),
+    { type: "tool_use_start", runId: R, toolCall: { id: "ordinary", toolName: "Plain", args: {} } },
+  ]);
+  const [turn] = ok(
+    "session-v2/turns/list",
+    pages.turns({ hostId: HOST, sessionId: ID }, context),
+  ).data;
+  expect(turn!.items!.map((i) => [i.itemId, i.type, i.status])).toEqual([
+    ["ask", "question", "inProgress"],
+    ["child:ask", "question", "inProgress"],
+  ]);
+  const explained = plans(
+    db,
+    file,
+    dir,
+    statements.filter(({ sql }) => sql.includes("json_extract")),
+  );
+  expect(explained.length).toBeGreaterThan(0);
+  for (const { bun, node } of explained) {
+    expect(bun).toContain(PENDING);
+    expect(node).toBe(bun);
+  }
+});
+
+test("reopening an index rebuilds a waiting-only lookup over the existing rows", () => {
+  const h = home();
+  session(h, ID).write([
+    started(run(0)),
+    {
+      type: "tool_use_start",
+      runId: run(0),
+      toolCall: {
+        id: "ask",
+        toolName: "Declared",
+        presentation: "question",
+        args: { question: "choose" },
+      },
+    },
+  ]);
+  const { index, db } = reader(h);
+  expect(index.project(ID).status).toBe("ok");
+  db.exec(`DROP INDEX IF EXISTS items_summary_pending;
+ DROP INDEX IF EXISTS items_summary_pending_v2;
+ CREATE INDEX items_summary_pending ON items(sessionId,turnId,ordinal,ordinalInFrame,itemId) WHERE status='waiting'`);
+  const reopened = openSessionHistoryDatabase(h.v2);
+  try {
+    expect(
+      reopened.all(
+        "SELECT itemId FROM items INDEXED BY items_summary_pending_v2 WHERE (type IN ('question','approval') AND status='waiting') OR (type='question' AND status='inProgress') OR (type='notice' AND parentItemId IS NULL AND json_extract(json,'$.level')='error')",
+      ),
+    ).toEqual([{ itemId: "ask" }]);
+  } finally {
+    reopened.close();
+  }
 });

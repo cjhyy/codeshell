@@ -631,6 +631,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...askUserToolDef,
+      presentation: "question",
       source: "builtin",
       permissionDefault: "allow",
       isReadOnly: true,
@@ -644,6 +645,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...askUserAsyncToolDef,
+      presentation: "question",
       source: "builtin",
       permissionDefault: "allow",
       isReadOnly: true,

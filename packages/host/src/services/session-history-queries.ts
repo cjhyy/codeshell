@@ -15,7 +15,7 @@
  */
 import type { SqlValue, StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { historyItemOf } from "./session-history-store.js";
+import { historyItemOf, SUMMARY_PENDING } from "./session-history-store.js";
 
 export type PageDirection = "asc" | "desc";
 type Row = Record<string, SqlValue>;
@@ -79,17 +79,14 @@ export function itemListing(filter: {
 }
 
 /**
- * `items_summary_pending`: what a summary shows besides the two messages.
+ * `items_summary_pending_v2`: what a summary shows besides the two messages.
  * The condition is the index's own, so the planner can prove it applies.
  */
 export function pendingListing(sessionId: string, turnId: string): HistoryListing {
   return {
     select: ITEM_KEY,
     table: "items",
-    where:
-      "sessionId = ? AND turnId = ? AND" +
-      " ((type IN ('question', 'approval') AND status = 'waiting')" +
-      " OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error'))",
+    where: `sessionId = ? AND turnId = ? AND (${SUMMARY_PENDING})`,
     params: [sessionId, turnId],
     order: ITEM_ORDER,
   };

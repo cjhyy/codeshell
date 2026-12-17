@@ -83,7 +83,7 @@ export class DecisionJournal {
     sessionId: string,
     requestId: string,
     request: ApprovalRequest,
-    link: { runId?: string } & DecisionOrigin,
+    link: { runId?: string; agentId?: string } & DecisionOrigin,
   ): boolean {
     if (this.open.has(requestId)) return false;
     this.open.set(requestId, { sessionId, ...(link.runId ? { runId: link.runId } : {}) });
@@ -93,6 +93,7 @@ export class DecisionJournal {
       toolName: request.toolName,
       action: request.description,
       risk: request.riskLevel,
+      ...(link.agentId && { agentId: link.agentId }),
       ...(link.toolCallId ? { toolCallId: link.toolCallId } : {}),
       ...(link.runId ? { runId: link.runId } : {}),
     });

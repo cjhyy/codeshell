@@ -156,3 +156,146 @@ describe("ApprovalLeases live decisions", () => {
     expect(decisions.find("s-1", "next")?.generation).toBe(2);
   });
 });
+
+test("submitted decisions leave open and directory until retry, with the ending still owed", () => {
+  const events: string[] = [];
+  const decisions = new SessionLiveDecisions({
+    publish: (_, e) => {
+      events.push(e.requestId);
+      return true;
+    },
+  });
+  const leases = new ApprovalLeases(() => {}, 30, Date.now, decisions);
+  const approval = {
+    sessionId: "s",
+    requestId: "r",
+    recorded: true,
+    item: { turnId: "run", itemId: "r" },
+    request: { toolName: "tool" },
+  };
+  leases.add(approval);
+  const revision = decisions.revision;
+  leases.submit("r", "owner");
+  expect(leases.snapshot()).toEqual([]);
+  expect(decisions.counts("s").pendingApprovals).toBe(0);
+  expect(decisions.revision).toBeGreaterThan(revision);
+  expect(decisions.pending("s").pending.approvals).toEqual([]);
+  leases.add(approval);
+  expect(() => leases.claim("r", "second")).toThrow();
+  leases.retry("r");
+  expect(decisions.counts("s").pendingApprovals).toBe(1);
+  leases.submit("r", "second");
+  leases.resolved("r");
+  leases.retry("r");
+  leases.add(approval);
+  expect(decisions.counts("s").pendingApprovals).toBe(0);
+  expect(leases.snapshot()).toEqual([]);
+  leases.add({ ...approval, requestId: "other" });
+  leases.submit("other", "owner");
+  leases.clear();
+  expect(events).toEqual(["other"]);
+});
+
+test("only a matching producer can remove the question deadline", () => {
+  let now = 100;
+  const decisions = new SessionLiveDecisions({ publish: () => true, now: () => now });
+  const leases = new ApprovalLeases(
+    () => {},
+    10,
+    () => now,
+    decisions,
+  );
+  const request = (dated: boolean) => ({
+    toolName: "__ask_user__",
+    args: {
+      toolCallId: "ask",
+      question: "?",
+      skippable: true,
+      ...(dated && { keepWaitable: true }),
+    },
+  });
+  const route = { requestId: "q", sessionId: "s", connectionId: "source", generation: 1 };
+  leases.add({ ...route, expiresAt: 120, request: request(true) });
+  now = 110;
+  leases.add({ ...route, request: request(false), generation: 2 });
+  expect(leases.get("q")?.expiresAt).toBe(120);
+  leases.add({ ...route, request: request(false) });
+  leases.add({ ...route, expiresAt: 120, request: request(true) });
+  now = 121;
+  expect(decisions.counts("s").pendingQuestions).toBe(1);
+  expect(leases.snapshot()[0]?.expiresAt).toBeUndefined();
+  expect(leases.resolved("q", route)).toBe(true);
+  leases.add({ ...route, request: request(false) });
+  expect(leases.snapshot()).toEqual([]);
+});
+
+test("deadline during submission does not unlock the request or discard an owed ending", () => {
+  let now = 100;
+  const events: string[] = [];
+  const decisions = new SessionLiveDecisions({
+    now: () => now,
+    publish: (_, e) => {
+      events.push(e.requestId);
+      return true;
+    },
+  });
+  const leases = new ApprovalLeases(
+    () => {},
+    5,
+    () => now,
+    decisions,
+  );
+  for (const requestId of ["lost", "ack", "rejected"]) {
+    leases.add({
+      requestId,
+      sessionId: "s",
+      recorded: true,
+      request: { toolName: "demo" },
+      expiresAt: 120,
+    });
+    leases.submit(requestId, "tab");
+  }
+  now = 121;
+  leases.sweep();
+  leases.releaseHolder("tab");
+  expect(decisions.counts("s").pendingApprovals).toBe(0);
+  expect(leases.hasSession("s")).toBe(true);
+  leases.resolved("ack");
+  leases.retry("rejected");
+  expect(leases.snapshot()).toEqual([]);
+  expect(() => leases.claim("lost", "another")).toThrow();
+  expect(() => leases.claim("rejected", "another")).toThrow();
+  leases.clear();
+  expect(events).toEqual(["lost"]);
+});
+
+test("a routed worker ending must include the entire original producer route", () => {
+  const decisions = new SessionLiveDecisions({ publish: () => true });
+  const leases = new ApprovalLeases(() => {}, 30000, Date.now, decisions);
+  const route = { requestId: "question", sessionId: "s", connectionId: "worker", generation: 2 };
+  const request = { toolName: "demo" };
+  for (const submitted of [false, true]) {
+    const req = { ...route, requestId: submitted ? "submitted" : "question" };
+    leases.add({ ...req, request, recorded: true });
+    if (submitted) leases.submit(req.requestId, "device");
+    for (const missing of ["sessionId", "generation", "connectionId"]) {
+      expect(leases.resolved(req.requestId, { ...req, [missing]: undefined })).toBe(false);
+    }
+    expect(leases.resolved(req.requestId, { requestId: req.requestId })).toBe(false);
+    expect(leases.resolved(req.requestId, { ...req, generation: 1 })).toBe(false);
+    expect(decisions.counts("s").pendingApprovals).toBe(submitted ? 0 : 1);
+    expect(leases.resolved(req.requestId, req)).toBe(true);
+  }
+  leases.add({ requestId: "legacy", sessionId: "s", request });
+  expect(leases.resolved("legacy", { requestId: "legacy" })).toBe(true);
+  leases.add({ ...route, requestId: "ack", request });
+  const previous = leases.submit("ack", "holder");
+  expect(leases.resolved("ack")).toBe(false);
+  expect(leases.finishSubmission(previous, false)).toBe(true);
+  const next = leases.submit("ack", "holder");
+  expect(leases.finishSubmission(previous, true)).toBe(false);
+  expect(leases.finishSubmission(previous, false)).toBe(false);
+  expect(leases.get("ack")).toBeUndefined();
+  expect(leases.finishSubmission(next, true)).toBe(true);
+  expect(leases.finishSubmission(next, true)).toBe(false);
+});

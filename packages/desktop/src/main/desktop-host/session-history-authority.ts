@@ -16,7 +16,13 @@ import type { ProjectRead, SessionReadAuthority, SessionV2Storage } from "./sess
 
 type Address = Pick<SessionAttachmentParamsV3, "hostId" | "sessionId">;
 type ProjectionContext = Address & { access: string; expectedCoverageIdentity: string };
-type LocalRead = { cwd: string; assertCurrent(): Promise<void> };
+type LocalRead = {
+  cwd: string;
+  assertCurrent(): Promise<void>;
+  /** Use this grant for the directory row too. Never capture a new workspace during a retry. */
+  directory: SessionReadAuthority;
+  checkDelivery(): void;
+};
 type LocateAttachment = (
   context: ProjectionContext,
   address: SessionAttachmentParamsV3,
@@ -106,7 +112,23 @@ export function sessionHistoryAuthority(
         current();
         const result = await read(
           { hostId, sessionId, access, expectedCoverageIdentity },
-          { cwd, assertCurrent },
+          {
+            cwd,
+            assertCurrent,
+            directory: {
+              ...authority,
+              async capture(target) {
+                if (target.sessionId !== sessionId || target.projectId !== projectId)
+                  throw new HostRevokedError();
+                return workspace;
+              },
+            },
+            checkDelivery() {
+              ctx.assertCurrent();
+              workspace.assertCurrent();
+              history();
+            },
+          },
         );
         await checkRegistration();
         return result;

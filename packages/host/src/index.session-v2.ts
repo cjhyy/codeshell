@@ -17,7 +17,8 @@ import {
   type DirectorySnapshot,
   type DirectoryView,
 } from "./services/session-directory-query.js";
-import { sessionHistoryReply } from "./services/session-history-reply.js";
+import { openSessionHistory } from "./services/session-history-open.js";
+import { fitsSessionOpen, sessionHistoryReply } from "./services/session-history-reply.js";
 import {
   createSessionHistoryWorker,
   type SessionHistoryReadCommand,
@@ -104,7 +105,9 @@ export {
   type RunSettingsRequest,
   type RunSettingsSession,
   resolveSessionSettings,
+  fitsSessionOpen,
   sessionHistoryReply,
+  openSessionHistory,
   sessionPermission,
   sessionSettingDefaults,
   settingDefaultsLayer,

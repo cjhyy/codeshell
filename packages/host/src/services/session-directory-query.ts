@@ -65,6 +65,7 @@ export type DirectoryCommand =
       views: DirectoryView[];
       scope: string;
       list?: List;
+      single?: string;
     }
   | { kind: "cancel"; token: string }
   | {
@@ -78,6 +79,13 @@ export type DirectoryCommand =
 export type DirectoryAnswer =
   | { kind: "inventory"; versions: Record<string, number>; rows: DirectoryCandidate[] }
   | { kind: "snapshot"; snapshot: DirectorySnapshot }
+  | {
+      kind: "single";
+      epoch: string;
+      scope: string;
+      session: SessionDirectoryEntry;
+      activity: DirectoryActivity;
+    }
   | { kind: "dirty"; ids: string[] }
   | { kind: "release"; token: string }
   | { kind: "result"; result: unknown }
@@ -247,9 +255,11 @@ export class SessionDirectoryQuery {
     projects,
     scope,
     list,
+    single,
     versions: expected,
   }: Extract<DirectoryCommand, { kind: "snapshot" }>): DirectoryAnswer {
-    if (projects.some((id) => expected[id] !== projectVersion(this.db, id)))
+    // A single read rechecks the selected registration and row below.
+    if (!single && projects.some((id) => expected[id] !== projectVersion(this.db, id)))
       return { kind: "changed" };
     const visible = new Map<string, SessionDirectoryEntry>();
     const dirty: string[] = [];
@@ -257,6 +267,7 @@ export class SessionDirectoryQuery {
       const state = this.state(view);
       if (!state || !projects.includes(view.projectId)) return { kind: "changed" };
       const activity = directorySummary(this.db, this.root, view.sessionId, view.incarnation);
+      if (activity === "damaged" && single) return { kind: "busy" };
       if (activity === "damaged") continue;
       if (activity === "busy") return { kind: "busy" };
       if (activity === "dirty") {
@@ -265,9 +276,20 @@ export class SessionDirectoryQuery {
       }
       const entry = this.entry(view, state, activity);
       this.materialize(entry);
+      if (single) {
+        if (single !== entry.sessionId || views.length !== 1) return { kind: "denied" };
+        return {
+          kind: "single",
+          epoch: this.epoch,
+          scope,
+          session: entry,
+          activity,
+        };
+      }
       visible.set(entry.sessionId, entry);
     }
     if (dirty.length) return { kind: "dirty", ids: dirty };
+    if (single) return { kind: "denied" };
     const versions = Object.fromEntries(projects.map((id) => [id, projectVersion(this.db, id)]));
     const sessions: SessionDirectoryEntry[] = [];
     for (const project of projects) {

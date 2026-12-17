@@ -2,8 +2,13 @@ import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { OutputPublication } from "./stored-output.js";
 import { dlog } from "../desktop-logger.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
-import { DirectoryError, directoryMethods, SessionDirectorySubscriptions,
-  type DirectorySnapshot } from "@cjhyy/code-shell-host/session-v2";
+import {
+  fitsSessionOpen,
+  DirectoryError,
+  directoryMethods,
+  SessionDirectorySubscriptions,
+  type DirectorySnapshot,
+} from "@cjhyy/code-shell-host/session-v2";
 import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
 import { isTerminalCommand } from "../../shared/pty.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
@@ -212,6 +217,7 @@ export class DesktopHostServer {
       initialize: DesktopHostMethod;
       reads: ReadonlyMap<string, DesktopHostMethod>;
       directoryReads?: ReadonlyMap<string, DesktopHostMethod>;
+      checkOpen?(result: unknown): void;
       desktopSnapshot?(ctx: HostRequestContext, projectId?: string): Promise<DirectorySnapshot>;
     },
   ) {}
@@ -785,10 +791,16 @@ export class DesktopHostServer {
         sendError(port, id, -32601, "Method not found");
         return;
       }
-      if (history && !history.fitsResult(result)) {
+      if (
+        history &&
+        (method === "session-v2/sessions/open"
+          ? !fitsSessionOpen(params, result, history.envelopeBytes)
+          : !history.fitsResult(result))
+      ) {
         sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
         return;
       }
+      if (method === "session-v2/sessions/open") this.sessionV2?.checkOpen?.(result);
       port.postMessage({ jsonrpc: "2.0", id, result });
       delivered?.(result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
       if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {

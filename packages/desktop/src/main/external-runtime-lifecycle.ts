@@ -1326,7 +1326,14 @@ export class ExternalRuntimeLifecycle {
       },
       externalRuntimeBackgroundDelivery: this.deps.backgroundWork !== undefined,
       ...(this.deps.requestApproval
-        ? { askUser: externalAskUser(request.sessionId, this.deps.requestApproval, capture) }
+        ? {
+            askUser: externalAskUser(
+              request.sessionId,
+              this.deps.requestApproval,
+              capture,
+              forwardEvent,
+            ),
+          }
         : {}),
     };
 

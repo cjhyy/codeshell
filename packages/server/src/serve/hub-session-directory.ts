@@ -34,6 +34,7 @@ type Socket = {
   login: HubHistoryLogin;
   send(line: string): boolean;
   backlogged(): boolean;
+  decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
   live(id: string): Pick<DirectoryView, "pendingQuestions" | "pendingApprovals" | "running">;
 };
 export function hubDirectory(options: Options) {
@@ -114,6 +115,11 @@ export function hubDirectory(options: Options) {
       snapshot: (project) => service.snapshot(authority(directoryMethods.subscribe), project),
     });
     return {
+      open: socket.decisions && {
+        service,
+        decisions: socket.decisions,
+        authority: () => authority("session-v2/sessions/open"),
+      },
       close: () => subscriptions.close(),
       handles(method: string) {
         return (

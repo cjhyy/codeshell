@@ -47,6 +47,8 @@ export interface ChildHostBindings {
 }
 
 export type ChildHostBindingsFactory = (input: {
+  /** Owner in the parent stream. A resumed child's session id can be different. */
+  agentId?: string;
   parentSessionId: string;
   sessionId: string;
   signal?: AbortSignal;

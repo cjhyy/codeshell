@@ -160,6 +160,8 @@ export type { HostLoopbackFailure } from "./host-loopback-result.js";
 class ArchivedSessionError extends Error {}
 
 interface ChildHostScope {
+  agentId?: string;
+  runId?: string;
   sourceSessionId: string;
   bindingId: string;
   route: ApprovalRouteTarget;
@@ -923,6 +925,8 @@ export class AgentServer {
         reason: "child run ended or was cancelled",
       };
       const scope: ChildHostScope = {
+        agentId: input.agentId,
+        runId: session.activeRunId,
         sourceSessionId: input.sessionId,
         bindingId: nanoid(),
         route,
@@ -3417,8 +3421,8 @@ export class AgentServer {
       this.approvalTimers.set(requestId, timer);
 
       // Only a prompt a person must answer becomes history; the request's
-      // executor names its tool call, and a delegated child's call is not ours.
-      const runId = session?.activeRunId;
+      // executor names its tool call. Child identity comes from the parent binding.
+      const runId = scope ? scope.runId : session?.activeRunId;
       const recorded =
         !!session &&
         !internal &&
@@ -3426,7 +3430,8 @@ export class AgentServer {
         !session.hostApprovalPolicy &&
         this.decisions.requested(sessionId, requestId, request, {
           runId,
-          ...(scope ? {} : options?.origin),
+          ...(options?.origin?.toolCallId && { toolCallId: options.origin.toolCallId }),
+          ...(scope?.agentId && { agentId: scope.agentId }),
         });
       const item = recorded ? decisionItem({ kind: "approval", requestId, runId }) : undefined;
       this.notify(Methods.ApprovalRequest, {
@@ -3436,7 +3441,8 @@ export class AgentServer {
         requestId,
         expiresAt,
         request,
-        ...(recorded ? { recorded: true } : {}),
+        ...(recorded ? { recorded: true, runId, toolCallId: options?.origin?.toolCallId } : {}),
+        ...(scope && { sourceSessionId: scope.sourceSessionId, agentId: scope.agentId }),
         ...(item ? { item } : {}),
       });
 
@@ -3575,6 +3581,7 @@ export class AgentServer {
     try {
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
+        ...(askingRunId && { runId: askingRunId }),
         request: {
           toolName: "__ask_user__",
           args: { question, ...questionOptions, asynchronous: true, skippable: true },
@@ -3610,6 +3617,8 @@ export class AgentServer {
       opts,
       (metadata, resolve) => this.registerSessionApproval(session, metadata, resolve, scope),
       scope?.sourceSessionId,
+      scope?.agentId,
+      scope ? scope.runId : session.activeRunId,
     );
   }
 
@@ -3984,7 +3993,10 @@ export class AgentServer {
     const item = decisionItem({
       kind: "question",
       requestId,
-      runId: this.chatManager?.get(sessionId)?.activeRunId,
+      runId:
+        typeof params.runId === "string"
+          ? params.runId
+          : this.chatManager?.get(sessionId)?.activeRunId,
       ...(typeof toolCallId === "string" ? { toolCallId } : {}),
     });
     return item ? { ...params, item } : params;

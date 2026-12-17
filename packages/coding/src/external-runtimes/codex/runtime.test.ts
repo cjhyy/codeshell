@@ -1436,3 +1436,51 @@ describe("CodexRuntime interrupt before the turn id is known (E02)", () => {
     expect(interrupts).toEqual([]);
   });
 });
+
+test("Codex never routes a user input from a different provider turn or thread", async () => {
+  const file = fakeServerScript(`
+ let records=[],probe;
+ setOnLine(m=>{
+ if(m.method==="initialize")return send({id:m.id,result:{}});
+ if(m.method==="thread/start")return send({id:m.id,result:{thread:{id:"t"}}});
+ if(m.method==="turn/start"){
+ send({id:m.id,result:{turn:{id:"active"}}});
+ return
+ }
+ if(m.method==="probe"){probe=m.id;
+ for(const [id,threadId,turnId] of [[81,"other","active"],[82,"t","prior"],[83,"t","active"]])
+ send({id,method:"item/tool/requestUserInput",params:{itemId:"item",threadId,turnId,questions:[{id:"q",question:"choose"}]}});
+ return;
+ }
+ if(m.result?.answers){
+ records.push([m.id,m.result.answers]);
+ if(records.length===3)send({id:probe,result:records.sort(([a],[b])=>a-b)});
+ }
+ });
+ `);
+  let called = 0;
+  const runtime = new CodexRuntime(
+    {
+      cwd: process.cwd(),
+      businessSessionId: "input",
+      bridge,
+      client: { command: process.execPath, args: [file] },
+    },
+    {
+      onUserInput: () => {
+        called++;
+        return { answers: { q: { answers: ["ok"] } } };
+      },
+    },
+  );
+  runtimes.push(runtime);
+  await runtime.start();
+  await runtime.send({ text: "ask" });
+  const results = await (runtime as any).client.request("probe");
+  expect(called).toBe(1);
+  expect(results).toEqual([
+    [81, {}],
+    [82, {}],
+    [83, { q: { answers: ["ok"] } }],
+  ]);
+});

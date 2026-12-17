@@ -27,7 +27,10 @@ type Wait = ReturnType<NonNullable<Call["beginUserDecisionWait"]>>;
 export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPort {
   private readonly workerApproval = new AsyncLocalStorage<string>();
   private readonly peer: PrivateHostPeer;
-  private readonly tools = new Map<number, { call: Call; waits: Map<number, Wait> }>();
+  private readonly tools = new Map<
+    number,
+    { turn: string; call: Call; waits: Map<number, Wait> }
+  >();
   private next = 0;
   private currentTurnId?: string;
   private snapshot?: ExternalRuntimeMainAuthority;
@@ -49,6 +52,26 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
         if (method === "output/drain") {
           signal.throwIfAborted();
           return this.drain();
+        }
+        if (
+          method === "tool/question" &&
+          record(_input) &&
+          typeof _input.id === "number" &&
+          typeof _input.question === "string"
+        ) {
+          const owner = this.tools.get(_input.id);
+          if (!owner?.call.askUser || !this.currentTurnId || owner.turn !== this.currentTurnId)
+            throw Error("External tool question expired");
+          const active = owner.call.signal ? AbortSignal.any([signal, owner.call.signal]) : signal;
+          active.throwIfAborted();
+          const { header, options, multiSelect, optionsOnly } = _input;
+          return owner.call.askUser(_input.question, {
+            signal: active,
+            ...(typeof header === "string" && { header }),
+            ...(Array.isArray(options) && { options }),
+            ...(typeof multiSelect === "boolean" && { multiSelect }),
+            ...(typeof optionsOnly === "boolean" && { optionsOnly }),
+          });
         }
         throw Error("Unknown Host external runtime callback");
       },
@@ -216,11 +239,15 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
           { worker, data: card },
           trust.signal,
         ),
-      requestApproval: async (request: ExternalApprovalRequest, signal?: AbortSignal) => {
+      requestApproval: async (
+        request: ExternalApprovalRequest,
+        signal?: AbortSignal,
+        origin?: import("../../main/external-runtime-approval-turn.js").ExternalPromptOrigin,
+      ) => {
         await this.drain();
         return this.peer.call<ExternalApprovalResult>(
           "approval/request",
-          { worker, data: request },
+          { worker, data: request, origin },
           signal ? AbortSignal.any([trust.signal, signal]) : trust.signal,
         );
       },
@@ -247,13 +274,17 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
           { turn, data: prompt },
           trust.signal,
         ),
-      requestApproval: async (request: ExternalApprovalRequest, signal?: AbortSignal) => {
+      requestApproval: async (
+        request: ExternalApprovalRequest,
+        signal?: AbortSignal,
+        origin?: import("../../main/external-runtime-approval-turn.js").ExternalPromptOrigin,
+      ) => {
         await this.drain();
         const active = signalForTurn(signal);
         active.throwIfAborted();
         return this.peer.call<ExternalApprovalResult>(
           "approval/request",
-          { turn, data: request },
+          { turn, data: request, origin },
           active,
         );
       },
@@ -275,7 +306,7 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
   ) {
     const id = ++this.next;
     const waits = new Map<number, Wait>();
-    this.tools.set(id, { call, waits });
+    this.tools.set(id, { turn, call, waits });
     try {
       const result = await this.peer.call<Awaited<ReturnType<ExternalMainToolDispatch>>>(
         "tool/execute",

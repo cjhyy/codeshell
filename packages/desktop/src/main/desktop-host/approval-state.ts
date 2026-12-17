@@ -1,3 +1,4 @@
+import { bindExternalPrompt } from "../external-runtime-approval-turn.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import type { PendingApprovalOperations } from "../../shared/pending-approvals.js";
 import { randomUUID } from "node:crypto";
@@ -54,38 +55,45 @@ export class HostApprovalState {
     this.pending = new PendingMobileApprovals(now);
   }
 
+  /** The native queue verifies the producer route, including legacy unrouted endings. */
+  private endNative(sessionId: string, requestId: string) {
+    if (this.pending.find(sessionId, requestId)) return;
+    const seen = this.seen.get(seenKey(sessionId, requestId));
+    if (seen) seen.settledAt ??= this.now();
+    const decisions = this.live?.decisions;
+    if (decisions?.find(sessionId, requestId)?.generation === this.generation)
+      decisions.settle(sessionId, requestId);
+  }
+
   observe({ message, line }: ParsedWorkerLine) {
     const method = (message as { method?: unknown } | null)?.method;
     if (method !== "agent/approvalRequest" && method !== "agent/approvalResolved") return;
-    this.pending.observeOutboundLine(line);
+
     const params = (message as { params?: Record<string, unknown> | null }).params;
     const sessionId = params?.sessionId;
     const requestId = params?.requestId;
     if (typeof requestId !== "string") return;
     if (method === "agent/approvalResolved") {
-      const settle = (seen: SeenRequest | undefined) => {
-        if (!seen) return;
-        seen.settledAt ??= this.now();
-        // Core recorded this ending itself; the request just stops waiting here.
-        this.live?.decisions.settle(seen.sessionId, requestId);
-      };
-      if (typeof sessionId === "string") this.live?.decisions.settle(sessionId, requestId);
-      if (typeof sessionId === "string") settle(this.seen.get(seenKey(sessionId, requestId)));
+      this.pending.observeOutboundLine(line);
+      if (typeof sessionId === "string") this.endNative(sessionId, requestId);
       else
         for (const [key, seen] of this.seen)
-          if (key === seenKey(seen.sessionId, requestId)) settle(seen);
+          if (key === seenKey(seen.sessionId, requestId)) this.endNative(seen.sessionId, requestId);
       return;
     }
     if (typeof sessionId !== "string") return;
     // The Host answers its own browser, panel and workspace requests: nobody
     // decides them, so they are not kept and never take a person's place.
     if (classifyHostRequest(message, line)) return;
+    if (this.live) {
+      const announced = announcedDecision(params ?? {}, this.generation);
+      if (announced && !this.live.decisions.open(announced)) return;
+    }
+    this.pending.observeOutboundLine(line);
     const key = seenKey(sessionId, requestId);
     this.seen.delete(key);
     this.seen.set(key, { sessionId, subject: approvalLogSubject(params?.request as never) });
     this.prune();
-    const announced = this.live && announcedDecision(params ?? {}, this.generation);
-    if (announced) this.live!.decisions.open(announced);
   }
 
   /** Main reports an external runtime's prompt; this Host records and keeps it. */
@@ -95,11 +103,16 @@ export class HostApprovalState {
     const { sessionId, requestId } = change;
     if (change.type === "requested") {
       if (live.decisions.find(sessionId, requestId)) return;
+      const { origin, expiresAt } = change;
+      const current = origin && bindExternalPrompt(sessionId, requestId, origin);
+      if (origin && (!current || !current() || expiresAt === undefined || expiresAt <= this.now()))
+        return;
       let recorded = false;
       if (!change.question)
         try {
           recorded = live.publish(sessionId, {
             type: "approval_requested",
+            ...(origin && { runId: origin.runId }),
             requestId,
             toolName: change.toolName,
             action: change.action,
@@ -113,18 +126,25 @@ export class HostApprovalState {
         requestId,
         kind: change.question ? "question" : "approval",
         generation: EXTERNAL_GENERATION,
+        ...(origin && { runId: origin.runId, current, expiresAt, promptToken: origin.token }),
         ...(change.question?.toolCallId ? { toolCallId: change.question.toolCallId } : {}),
         ...(recorded ? { recorded: true } : {}),
       });
       return;
     }
     const known = live.decisions.find(sessionId, requestId);
-    if (!known) return;
+    if (
+      !known ||
+      known.generation !== EXTERNAL_GENERATION ||
+      known.promptToken !== change.origin?.token
+    )
+      return;
     if (known.recorded) {
       const { decision, surface } = change;
       try {
         live.publish(sessionId, {
           type: "approval_resolved",
+          ...(known.runId && { runId: known.runId }),
           requestId,
           decision,
           decidedBy:
@@ -235,6 +255,7 @@ export class HostApprovalState {
           throw Error("Approval no longer belongs to the requesting document");
       }
       this.pending.resolve(requestId, route);
+      if (route.sessionId) this.endNative(route.sessionId, requestId);
     },
     "approvals/forget": ({ sessionId }, grant) => {
       grant.assertCurrent();

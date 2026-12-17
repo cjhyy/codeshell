@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { SessionOutputPublisher } from "@cjhyy/code-shell-core/internal";
@@ -16,6 +17,19 @@ export type LiveDecision = {
   generation: number;
   runId?: string;
   toolCallId?: string;
+  agentId?: string;
+  sourceSessionId?: string;
+  connectionId?: string;
+  routeGeneration?: number;
+  /** Same prompt, excluding the one flag Core clears on keepWaiting. */
+  promptDigest?: string;
+  keepWaitable?: boolean;
+  continuation?: boolean;
+  /** An ACK is outstanding. The ending is still owed. */
+  submitted?: boolean;
+  /** Private Host check for an external wait across the Main callback. */
+  current?: () => boolean;
+  promptToken?: string;
   /** Where the fold put this request. Absent until its producer or the index says. */
   item?: DecisionItem;
   /** After this the producer has ended it on its own. */
@@ -91,6 +105,8 @@ export class SessionLiveDecisions {
   /** Recorded requests without a known ending, including those still live. */
   private readonly owed = new Map<string, LedgerEntry>();
   private changes = 0;
+  private readonly retired = new Map<string, number>();
+  private closedGeneration = -1;
   private ledgerUnreadable = false;
 
   constructor(
@@ -125,8 +141,41 @@ export class SessionLiveDecisions {
    */
   open(decision: LiveDecision): boolean {
     const id = key(decision.sessionId, decision.requestId);
-    if (this.live.has(id)) return false;
-    if (decision.expiresAt !== undefined && decision.expiresAt <= this.now()) return false;
+    this.prune();
+    const previous = this.live.get(id);
+    if (previous) {
+      // Only Core's dated -> indefinite keepWaiting transition can change a live card.
+      if (
+        !previous.keepWaitable ||
+        !decision.continuation ||
+        previous.promptDigest !== decision.promptDigest ||
+        previous.expiresAt === undefined ||
+        decision.expiresAt !== undefined ||
+        previous.generation !== decision.generation ||
+        previous.connectionId !== decision.connectionId ||
+        previous.routeGeneration !== decision.routeGeneration ||
+        previous.runId !== decision.runId ||
+        previous.agentId !== decision.agentId ||
+        previous.sourceSessionId !== decision.sourceSessionId ||
+        previous.toolCallId !== decision.toolCallId
+      )
+        return false;
+      const { expiresAt: _deadline, keepWaitable: _extend, ...continued } = previous;
+      this.live.set(id, continued);
+      this.changes++;
+      return true;
+    }
+    if (
+      decision.continuation ||
+      decision.generation <= this.closedGeneration ||
+      this.retired.get(id) === decision.generation
+    )
+      return false;
+    if (
+      decision.expiresAt !== undefined &&
+      (!Number.isFinite(decision.expiresAt) || decision.expiresAt <= this.now())
+    )
+      return false;
     this.live.set(id, { ...decision });
     this.changes++;
     if (needsEnding(decision)) {
@@ -137,10 +186,46 @@ export class SessionLiveDecisions {
     return true;
   }
 
+  /** Do not retire the ledger entry before ACK or unlock it on lease timeout. */
+  submitted(sessionId: string, requestId: string, value: boolean) {
+    this.prune();
+    const decision = this.live.get(key(sessionId, requestId));
+    if (!decision || !!decision.submitted === value) return;
+    this.live.set(key(sessionId, requestId), { ...decision, submitted: value });
+    this.changes++;
+  }
+
+  private retire(id: string) {
+    const decision = this.live.get(id);
+    if (!decision) return false;
+    if (!decision.promptToken) this.retired.set(id, decision.generation);
+    return this.live.delete(id);
+  }
+
+  /** Take copies. Storage can refine addresses but cannot write back over a newer waiter. */
+  snapshot(sessionId: string) {
+    this.prune();
+    // Entries are replaced on change. Compare identities so a reused requestId
+    // cannot revive a reply. No revision table survives the last reader.
+    const selected = [...this.live.values()].filter(
+      (d) => d.sessionId === sessionId && !d.submitted,
+    );
+    const current = () => {
+      this.prune();
+      let i = 0;
+      for (const decision of this.live.values()) {
+        if (decision.sessionId === sessionId && !decision.submitted && decision !== selected[i++])
+          return false;
+      }
+      return i === selected.length;
+    };
+    return { revision: this.changes, waiters: selected.map((d) => ({ ...d })), current };
+  }
+
   /** The producer ended the request and recorded that itself. Safe to repeat. */
   settle(sessionId: string, requestId: string): boolean {
     const id = key(sessionId, requestId);
-    const known = this.live.delete(id);
+    const known = this.retire(id);
     if (known) this.changes++;
     if (this.owed.delete(id)) this.save();
     return known;
@@ -151,7 +236,7 @@ export class SessionLiveDecisions {
    * longer offered, and stays owed until `recover` writes the ending.
    */
   abandon(sessionId: string, requestId: string): void {
-    if (this.live.delete(key(sessionId, requestId))) this.changes++;
+    if (this.retire(key(sessionId, requestId))) this.changes++;
   }
 
   /** The index found where a request without an announced address was folded. */
@@ -159,7 +244,7 @@ export class SessionLiveDecisions {
     const decision = this.live.get(key(sessionId, requestId));
     if (!decision) return false;
     if (decision.item?.turnId === item.turnId && decision.item.itemId === item.itemId) return true;
-    decision.item = { ...item };
+    this.live.set(key(sessionId, requestId), { ...decision, item: { ...item } });
     this.changes++;
     return true;
   }
@@ -180,6 +265,8 @@ export class SessionLiveDecisions {
   /** Everything raised up to this generation lost its waiting side. */
   closeGeneration(generation: number): void {
     this.drop((decision) => decision.generation <= generation, true);
+    this.closedGeneration = Math.max(this.closedGeneration, generation);
+    for (const [id, epoch] of this.retired) if (epoch <= generation) this.retired.delete(id);
   }
 
   /**
@@ -210,7 +297,7 @@ export class SessionLiveDecisions {
     const pending: SessionPending = { questions: [], approvals: [] };
     const unlocated: string[] = [];
     for (const decision of this.live.values()) {
-      if (decision.sessionId !== sessionId) continue;
+      if (decision.sessionId !== sessionId || decision.submitted) continue;
       if (!decision.item) {
         unlocated.push(decision.requestId);
         continue;
@@ -228,7 +315,7 @@ export class SessionLiveDecisions {
     this.prune();
     const counts = { pendingQuestions: 0, pendingApprovals: 0 };
     for (const decision of this.live.values())
-      if (decision.sessionId === sessionId)
+      if (decision.sessionId === sessionId && !decision.submitted)
         counts[decision.kind === "question" ? "pendingQuestions" : "pendingApprovals"]++;
     return counts;
   }
@@ -247,12 +334,23 @@ export class SessionLiveDecisions {
   private prune() {
     const now = this.now();
     let changed = false;
-    for (const [id, decision] of this.live)
-      if (decision.expiresAt !== undefined && decision.expiresAt <= now) {
-        this.live.delete(id);
+    for (const [id, decision] of this.live) {
+      const expired = decision.expiresAt !== undefined && decision.expiresAt <= now;
+      if (decision.current) {
+        // Main still owns the terminal decision. Do not discard the ledger
+        // between withdrawal/timeout and the mirrored ending.
+        if (!decision.submitted && (expired || !decision.current())) {
+          // Drop references to the runtime while a late mirror still owes the ending.
+          const { current: _gone, ...rest } = decision;
+          this.live.set(id, { ...rest, submitted: true });
+          this.changes++;
+        }
+      } else if (expired && !decision.submitted) {
+        this.retire(id);
         this.changes++;
         changed = this.owed.delete(id) || changed;
       }
+    }
     if (changed) this.save();
   }
 
@@ -262,7 +360,7 @@ export class SessionLiveDecisions {
     let changed = false;
     for (const [id, decision] of [...this.live]) {
       if (!matches(decision)) continue;
-      this.live.delete(id);
+      this.retire(id);
       this.changes++;
       const entry = this.owed.get(id);
       if (!entry) continue;
@@ -319,13 +417,35 @@ export function announcedDecision(
   const { turnId, itemId } = (params.item ?? {}) as Record<string, unknown>;
   const item =
     typeof turnId === "string" && typeof itemId === "string" ? { turnId, itemId } : undefined;
-  const toolCallId = question ? text(args.toolCallId) : undefined;
+  const toolCallId = question ? text(args.toolCallId) : text(params.toolCallId);
+  const runId = text(params.runId) ?? item?.turnId;
+  const continuation =
+    question &&
+    args.skippable === true &&
+    args.asynchronous !== true &&
+    args.keepWaitable !== true &&
+    params.expiresAt === undefined;
+  const keepWaitable = question && args.keepWaitable === true;
+  const promptDigest =
+    (continuation || keepWaitable) &&
+    createHash("sha256")
+      .update(JSON.stringify({ ...request, args: { ...args, keepWaitable: undefined } }))
+      .digest("hex");
+
   return {
     sessionId,
     requestId,
     kind: question ? "question" : "approval",
     generation,
-    ...(item ? { item, runId: item.turnId } : {}),
+    ...(item && { item }),
+    ...(runId && { runId }),
+    ...(text(params.sourceSessionId) && { sourceSessionId: text(params.sourceSessionId) }),
+    ...(text(params.agentId) && { agentId: text(params.agentId) }),
+    ...(text(params.connectionId) && { connectionId: text(params.connectionId) }),
+    ...(typeof params.generation === "number" && { routeGeneration: params.generation }),
+    ...(promptDigest && { promptDigest }),
+    ...(keepWaitable && { keepWaitable: true }),
+    ...(continuation && { continuation: true }),
     ...(toolCallId ? { toolCallId } : {}),
     ...(typeof params.expiresAt === "number" ? { expiresAt: params.expiresAt } : {}),
     ...(params.recorded === true ? { recorded: true } : {}),

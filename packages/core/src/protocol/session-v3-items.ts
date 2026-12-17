@@ -433,6 +433,7 @@ export const sessionTurn = z
           case "notice":
             return item.level === "error";
           case "question":
+            return item.status === "waiting" || item.status === "inProgress";
           case "approval":
             return item.status === "waiting";
           default:

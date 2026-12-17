@@ -157,9 +157,11 @@ interface Packet {
   error?: { code: number; message: string };
 }
 
-async function loopback() {
+async function loopback(worker?: string) {
   const f = await fixture();
   const { startHeadlessServer } = await import("./headless-server.js");
+  const workerEntryPath = join(f.dir, "synthetic.cjs");
+  if (worker) writeFileSync(workerEntryPath, worker);
   const server = await startHeadlessServer({
     authMode: "hub",
     host: "127.0.0.1",
@@ -167,7 +169,7 @@ async function loopback() {
     cwd: f.cwd,
     dataDir: f.dataDir,
     workerDataRoot: f.workerDataRoot,
-    workerEntryPath: join(f.dir, "unused.cjs"),
+    workerEntryPath,
   });
   cleanups.push(() => server.close());
   const origin = server.url;
@@ -222,7 +224,7 @@ async function loopback() {
   return { ...f, ...tab, server, headers, get, connect };
 }
 
-test("同一登录的两条连接分别授权，只有三种历史读可用，失败握手不覆盖上次成功", async () => {
+test("同一登录的两条连接分别授权，完整连接提供四种历史读，失败握手不覆盖上次成功", async () => {
   const f = await loopback();
   const old = await f.connect();
   assert.deepEqual((await old.ask("session-v2/resolve", f.at)).result, {
@@ -236,6 +238,7 @@ test("同一登录的两条连接分别授权，只有三种历史读可用，�
   assert.deepEqual(hello.capabilities, {
     methods: [
       projects,
+      "session-v2/sessions/open",
       turns,
       items,
       read,
@@ -254,7 +257,16 @@ test("同一登录的两条连接分别授权，只有三种历史读可用，�
     assert.equal((await old.ask(method, f.at)).error?.code, -32601);
   assert.equal((await old.ask("initialize", { sessionVersions: [3] }, null)).error?.code, -32600);
   assert.equal((await old.ask("session-v2/resolve", f.at)).error?.code, -32600);
-  for (const name of ["open", "changes", "subscribe", "unsubscribe"]) {
+  const open = "session-v2/sessions/open";
+  await old.hello(2);
+  const [legacy, first] = await Promise.all([old.ask(open, f.at), f.ask(open, f.at)]);
+  assert.equal(legacy.error?.code, -32601);
+  const empty = f.sessionV3[open].result.parse(first.result);
+  assert.equal(empty.watermark, 0);
+  assert.deepEqual(empty.turns, []);
+  assert.equal(empty.session.sessionId, sessionId);
+  assert.deepEqual(empty.pending, { questions: [], approvals: [] });
+  for (const name of ["changes", "subscribe", "unsubscribe"]) {
     assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
   }
   for (const method of [turns, items])
@@ -316,6 +328,20 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
     -32602,
   );
   f.publish("追加", "second");
+  const open = "session-v2/sessions/open";
+  const escaped = "\\u0001".repeat(9000);
+  const packet = await f.ask(open, { ...f.at, initialTurnsPage: { limit: 1 } }, escaped);
+  assert.ok(Buffer.byteLength(JSON.stringify(packet)) <= 100 * 1024);
+  const recent = f.sessionV3[open].result.parse(packet.result);
+  assert.equal(recent.turns[0]?.turnId, "second");
+  assert.ok(recent.backwardsCursor);
+  const continuation = f.sessionV3[turns].result.parse(
+    (await other.ask(turns, { ...f.at, cursor: recent.backwardsCursor })).result,
+  );
+  assert.deepEqual(
+    continuation.data.map((turn) => turn.turnId),
+    [turnId],
+  );
   const latest = f.sessionV3[turns].result.parse(
     (await f.ask(turns, { ...f.at, limit: 1 })).result,
   );
@@ -338,6 +364,7 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   const park = (name: string) => renameSync(join(f.root, sessionId, name), join(f.dir, name));
   park("output-journal.jsonl");
   writeFileSync(statePath, unpublished);
+  assert.equal((await f.ask(open, f.at)).error?.code, -32012);
   for (const [method, cursor] of [
     [items, page.nextCursor],
     [turns, latest.nextCursor],
@@ -363,7 +390,7 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
 test("严格参数和登记拒绝伪造范围、错项目、错根、草稿与工作区替换，不补登记", async () => {
   const f = await loopback();
   await f.hello();
-  for (const method of [turns, items, read]) {
+  for (const method of ["session-v2/sessions/open", turns, items, read]) {
     const params = method === read ? { ...f.at, turnId, itemIds: [itemId] } : f.at;
     for (const extra of [
       { projectId: f.projectId },
@@ -409,6 +436,7 @@ test("严格参数和登记拒绝伪造范围、错项目、错根、草稿与�
   assert.equal((await f.get()).status, 403);
   f.sessions.setSessionWorkspace(sessionId, { kind: "main", root: f.cwd });
   f.move();
+  assert.equal((await f.ask("session-v2/sessions/open", f.at)).error?.code, -32010);
   assert.equal((await f.ask(items, f.at)).error?.code, -32010);
   assert.equal(existsSync(join(f.historyDirectory, "history-1.sqlite")), false);
   assert.equal(f.server.bridge.hasChild(), false);
@@ -538,6 +566,7 @@ async function controlled() {
     f.sessions,
     undefined,
     () => ({
+      projectDirectory: (ids) => index.projectDirectory!(ids),
       async readHistory(command) {
         commands.push(command);
         const reply = await index.readHistory(command);
@@ -569,7 +598,7 @@ async function controlled() {
     JSON.parse(
       await history.read({ method: items, params, id }, connection, { ...login, username }),
     );
-  return { ...f, hello, ask, login, history, state, commands };
+  return { ...f, hello, ask, login, history, state, commands, handler, connection };
 }
 
 test("同一连接降级再升回 v3 不得交付旧结果，失败握手保留授权，游标按用户隔离", async () => {
@@ -763,4 +792,158 @@ test("Hub 双 socket 对齐完整目录，越权、幂等冲突、退订、降�
   await Bun.sleep(500);
   assert.equal(aEvents.length, 1);
   assert.equal(bEvents.length, 1);
+});
+
+test("Hub 真实 worker 提交前校验、提交中锁定、拒绝后重试、ACK 后不重放", async () => {
+  const f = await loopback(`const emit=data=>console.log(JSON.stringify({jsonrpc:"2.0",...data}))
+ const params={sessionId:"hub-history",requestId:"review",connectionId:"producer",generation:3,
+ recorded:true,item:{turnId:"run",itemId:"wrong"},request:{toolName:"demo",args:{}}}
+ const announce=()=>emit({method:"agent/approvalRequest",params})
+ announce()
+ let first=true,held
+ require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+ const message=JSON.parse(line)
+ if(message.method==="agent/approve"){
+ if(first){held=message.id;first=false;emit({method:"agent/approvalResolved",params:{requestId:params.requestId}});emit({method:"test/held",params:message.params});return}
+ emit({id:message.id,result:message.params});announce();return
+ }
+ emit({id:held,error:{code:-32602,message:"retry"}})
+ emit({id:message.id,result:{ok:true}})
+ })`);
+  await f.hello();
+  const other = await f.connect();
+  await other.hello();
+  const runId = "run",
+    requestId = "review";
+  const { SessionOutputJournal } = await import("@cjhyy/code-shell-core/internal");
+  f.sessions.startSessionRun(f.sessions.readSessionState(sessionId)!, runId);
+  const journal = new SessionOutputJournal(f.root, sessionId, runId);
+  journal.append({ type: "session_started", sessionId, runId, promptTokens: 0 });
+  journal.append({
+    type: "approval_requested",
+    runId,
+    requestId,
+    toolName: "demo",
+    action: "demo",
+  } as never);
+  function notice(method: string) {
+    return new Promise<void>((resolve) => {
+      const receive = (line: unknown) => {
+        if (JSON.parse(String(line)).method === method) {
+          f.ws.off("message", receive);
+          resolve();
+        }
+      };
+      f.ws.on("message", receive);
+    });
+  }
+  const ready = notice("agent/approvalRequest");
+  f.server.bridge.ensureWorker(f.cwd);
+  await ready;
+  const open = "session-v2/sessions/open";
+  const check = async (count: number) => {
+    const response = await other.ask(open, f.at);
+    assert.equal(response.error, undefined);
+    const page = f.sessionV3[open].result.parse(response.result);
+    assert.equal(page.session.pendingApprovals, count);
+    assert.deepEqual(
+      page.pending.approvals,
+      count ? [{ turnId: runId, requestId, itemId: requestId }] : [],
+    );
+  };
+  await check(1);
+  const method = "agent/approve",
+    params = {
+      sessionId,
+      requestId,
+      connectionId: "fake",
+      generation: 77,
+      decision: { approved: true },
+    };
+  assert.equal((await f.ask(method, { ...params, decision: {} })).error?.code, -32602);
+  await check(1);
+  const held = notice("test/held");
+  const submitted = f.ask(method, params);
+  await held;
+  await check(0);
+  assert.equal((await other.ask(method, params)).error?.code, -32009);
+  await other.ask("agent/cancel", { sessionId });
+  assert.equal((await submitted).error?.code, -32602);
+  await check(1);
+  const accepted = await other.ask(method, params);
+  assert.deepEqual(accepted.result, {
+    ...params,
+    connectionId: "producer",
+    generation: 3,
+    decidedOn: "hub",
+  });
+  await check(0);
+  assert.equal((await f.ask(method, params)).error?.code, -32009);
+  const closed = once(other.ws, "close");
+  other.ws.close();
+  await closed;
+  await checkAfterClose();
+  async function checkAfterClose() {
+    const result = f.sessionV3[open].result.parse((await f.ask(open, f.at)).result);
+    assert.equal(result.session.pendingApprovals, 0);
+  }
+});
+
+test("Hub rejects a visible tool substituted for an approval at delivery", async () => {
+  const f = await controlled();
+  const { SessionLiveDecisions } = await import("@cjhyy/code-shell-host/session-v2");
+  const { SessionOutputJournal } = await import("@cjhyy/code-shell-core/internal");
+  const decisions = new SessionLiveDecisions({ publish: () => true });
+  f.connection.directory = f.handler.connectDirectory!(f.connection, {
+    login: f.login,
+    decisions,
+    live: (id) => ({ ...decisions.counts(id), running: false }),
+    send: () => true,
+    backlogged: () => false,
+  });
+  cleanups.push(() => f.connection.directory?.close());
+  f.hello(3);
+  f.sessions.startSessionRun(f.sessions.readSessionState(sessionId)!, turnId);
+  const journal = new SessionOutputJournal(f.root, sessionId, turnId);
+  journal.append({ type: "session_started", sessionId, runId: turnId, promptTokens: 0 });
+  journal.append({
+    type: "tool_use_start",
+    runId: turnId,
+    toolCall: { toolName: "Plain", id: "tool", args: {} },
+  });
+  journal.append({
+    type: "approval_requested",
+    requestId: "approval",
+    runId: turnId,
+    action: "review",
+    toolName: "Plain",
+  } as never);
+  decisions.open({
+    sessionId,
+    runId: turnId,
+    kind: "approval",
+    requestId: "approval",
+    generation: 1,
+    recorded: true,
+  });
+  const call = async () =>
+    JSON.parse(
+      await f.history.read(
+        {
+          method: "session-v2/sessions/open",
+          id: 1,
+          params: { ...f.at, initialTurnsPage: { itemsView: "full" } },
+        },
+        f.connection,
+        f.login,
+      ),
+    );
+  assert.equal((await call()).result.pending.approvals[0].itemId, "approval");
+  f.state.onReply = (reply) => {
+    if (reply.status !== "ok" || !("result" in reply) || !("pending" in reply.result))
+      throw Error("fixture");
+    reply.result.pending.approvals[0]!.itemId = "tool";
+    Object.assign(reply, { bytes: Buffer.byteLength(JSON.stringify(reply.result)) });
+  };
+  assert.equal((await call()).error?.code, -32603);
 });

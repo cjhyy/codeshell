@@ -316,3 +316,24 @@ test("endings land in the real Session history, one frame each, across a restart
   expect(decisionEventPublisher(() => root)("missing", { type: "question_closed" })).toBe(false);
   writeFileSync(join(root, "host", "live-decisions.json"), "[]");
 });
+
+test("a reader tracks only its session, including replacement, deadline and submit/retry", () => {
+  const { decisions, advance } = fixture();
+  const live = approval("same");
+  decisions.open(live);
+  const first = decisions.snapshot("s-1");
+  for (let n = 0; n < 100; n++) decisions.open(approval(String(n), { sessionId: "s-2" }));
+  expect(first.current()).toBe(true);
+  expect(decisions.open(live)).toBe(false);
+  expect(first.current()).toBe(true);
+  decisions.submitted("s-1", "same", true);
+  decisions.submitted("s-1", "same", false);
+  expect(first.current()).toBe(false);
+  const second = decisions.snapshot("s-1");
+  decisions.closeGeneration(1);
+  expect(decisions.open({ ...live, generation: 2, expiresAt: 1200 })).toBe(true);
+  expect(second.current()).toBe(false);
+  const third = decisions.snapshot("s-1");
+  advance(201);
+  expect(third.current()).toBe(false);
+});

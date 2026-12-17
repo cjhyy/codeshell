@@ -90,7 +90,11 @@ export interface ExternalRuntimeServiceDeps {
     sessionId: string,
     request: { toolName: string; [key: string]: unknown },
     /** `signal`: abort withdraws the prompt from every client. */
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      attempt?: import("./external-runtime-approval-turn.js").ExternalApprovalAttempt;
+      promptOrigin?: import("./external-runtime-approval-turn.js").ExternalPromptOrigin;
+    },
   ) => Promise<ExternalApprovalDecision>;
   /** A message somebody sent was accepted: per-request host state starts over. */
   userTurnInterrupted?: (sessionId: string) => void;

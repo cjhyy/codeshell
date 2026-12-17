@@ -260,7 +260,9 @@ export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionIt
     if (item.itemId === replyId && item.type === "agentMessage")
       return [{ ...item, text: summaryText(item.text, sessionItemLimits.summaryAgentText) }];
     if (item.type === "notice" && !item.parentItemId && item.level === "error") return [item];
-    return (item.type === "question" || item.type === "approval") && item.status === "waiting"
+    return (item.type === "question" &&
+      (item.status === "inProgress" || item.status === "waiting")) ||
+      (item.type === "approval" && item.status === "waiting")
       ? [item]
       : [];
   });
