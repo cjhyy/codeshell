@@ -53,6 +53,8 @@ export function createOwnedRooms(
     sessions: string;
     emit(event: RoomRuntimeEvent): void;
     createAgent?: AgentFactory;
+    onRoomCreated?: ConstructorParameters<typeof RoomManager>[0]["onRoomCreated"];
+    onTurnAccepted?: ConstructorParameters<typeof RoomManager>[0]["onTurnAccepted"];
     codexRoomLaunch?: CodexRoomLaunch;
     /**
      * The production Claude Code room driver. Without it (tests and fixtures
@@ -164,6 +166,8 @@ export function createOwnedRooms(
   };
   const manager: RoomManager = new RoomManager({
     rootDir: join(options.directory, "rooms"),
+    onRoomCreated: options.onRoomCreated,
+    onTurnAccepted: options.onTurnAccepted,
     modelTracing: {
       storageDir: join(options.sessions, ".model-traces"),
       parameters: (room) =>

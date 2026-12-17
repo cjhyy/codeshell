@@ -144,6 +144,9 @@ test("actual headless automation runner persists cleanup failures with its captu
             };
           },
         },
+        undefined,
+        undefined,
+        "trusted-automation-creation",
       );
       await expect(
         run({
@@ -160,6 +163,18 @@ test("actual headless automation runner persists cleanup failures with its captu
       );
       expect(cleanup).toHaveLength(replace ? 0 : 1);
       if (!replace) {
+        const state = JSON.parse(
+          readFileSync(join(directory, "sessions", sid!, "state.json"), "utf8"),
+        );
+        expect(state.sessionV2Creation).toMatchObject({
+          id: "trusted-automation-creation",
+          origin: "automation",
+          runtime: "native",
+        });
+        expect(events.find(({ event }) => event.type === "session_started")?.event).toMatchObject({
+          sessionId: sid,
+          createdSessionAt: state.startedAt,
+        });
         const page = readOutputJournal(join(directory, "sessions"), sid!, {
           through: cleanup[0].event.outputCursor,
         });

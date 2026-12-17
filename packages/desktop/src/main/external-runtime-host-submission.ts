@@ -74,6 +74,7 @@ export interface AutomationSubmission {
 
 /** Main-only options; never read from a caller's params. */
 interface SubmissionOptions {
+  newOccurrence?: string;
   /** Start-level restriction the runtime must be (re)started with for this turn. */
   toolProfile?: ExternalRuntimeToolPreset;
   /** Settle with the turn's own result instead of at durable acceptance. */
@@ -174,6 +175,9 @@ export function createExternalRuntimeHostSubmission(deps: {
         assertCurrent();
       };
       const request: ExternalRuntimeStartRequest = {
+        ...(options.newOccurrence && {
+          creation: { origin: "automation", occurrence: options.newOccurrence },
+        }),
         kind: parsed.kind,
         sessionId,
         cwd: workspace.cwd,
@@ -321,6 +325,7 @@ export function createExternalRuntimeHostSubmission(deps: {
         },
         {
           toolProfile: { preset: "automation-read-only" },
+          ...(input.newSession && { newOccurrence: input.clientMessageId }),
           waitForCompletion: true,
           ...(input.signal ? { signal: input.signal } : {}),
           ...(input.onAccepted ? { onAccepted: input.onAccepted } : {}),

@@ -1,0 +1,345 @@
+import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionManager, UsageLedger } from "@cjhyy/code-shell-core";
+import { readPublishedOutputStream } from "@cjhyy/code-shell-core/internal";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
+import { sessionRoomOutput } from "../../host/rooms/session-room-shared.js";
+import { SessionCreation, type Creation } from "./session-creation.js";
+import { SessionTitles } from "./session-title.js";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn();
+});
+
+function fixture() {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "v2-creation-")));
+  const root = join(home, "sessions");
+  const cwd = join(home, "project");
+  const noRepo = join(home, "no-repo");
+  const other = join(home, "unmounted");
+  for (const path of [cwd, noRepo, other]) mkdirSync(path);
+  const project = { projectId: "project", mainRootId: "root" };
+  const sessions = new SessionManager(root);
+  const directory = new SessionV2Directory(join(home, "v2"), root, noRepo);
+  const { hostId } = directory;
+  cleanups.push(() => {
+    directory.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const writes: Creation[] = [];
+  const creation = new SessionCreation(
+    async (input) => {
+      writes.push(input);
+      return directory.commitCreation(input);
+    },
+    sessions,
+    (path) => (path === cwd ? project : undefined),
+    () => noRepo,
+  );
+  const record = (sessionId: string, rootId = "root") =>
+    directory.sessionRecord({ hostId, sessionId }, [rootId]);
+  const native = (sessionId: string, path = cwd, origin: "automation" | "desktop" = "desktop") => {
+    const proofId = "trusted-" + sessionId;
+    const { state } = sessions.create(
+      path,
+      "model",
+      "openai",
+      sessionId,
+      null,
+      origin,
+      "work",
+      false,
+      undefined,
+      {
+        capture: true,
+        project: path === cwd ? project : undefined,
+        proof: { runtime: "native", origin, id: proofId },
+      },
+    );
+    return {
+      sessionId,
+      proofId,
+      cwd: path,
+      createdAt: state.startedAt,
+      projectId: state.project?.projectId ?? unassignedSessionProject,
+      rootId: state.project?.mainRootId ?? unassignedSessionProject,
+    };
+  };
+  return {
+    home,
+    root,
+    cwd,
+    noRepo,
+    other,
+    project,
+    hostId,
+    directory,
+    creation,
+    writes,
+    sessions,
+    record,
+    native,
+  };
+}
+
+test("native event and drain agree on the nonce, root, time, and incarnation", async () => {
+  const f = fixture();
+  const input = f.native("work");
+  expect(await f.creation.native({ ...input, createdAt: input.createdAt + 1 })).toBe(false);
+  expect(await f.creation.native({ ...input, cwd: f.other })).toBe(false);
+  expect(await f.creation.native({ ...input, rootId: "other" })).toBe(false);
+  expect(await f.creation.native({ ...input, proofId: "another-admission" })).toBe(false);
+  expect(f.record(input.sessionId)).toBeNull();
+  expect(f.directory.register(input)).toBe(false);
+  const settings = { permission: "plan", model: "chosen", effort: "high" };
+  expect(await f.creation.native({ ...input, settings })).toBe(true);
+  expect(await f.creation.native(input)).toBe(true);
+  expect(f.record("work")).toMatchObject({
+    projectId: "project",
+    source: { runtime: "native", origin: "desktop" },
+    settings,
+    directoryVersion: 1,
+  });
+  expect(f.directory.list({ hostId: f.hostId, projectId: "project" })?.sessions).toHaveLength(1);
+  const receipt = f.writes[0];
+  for (const patch of [
+    { proofId: "fake" },
+    { createdAt: 0 },
+    { incarnation: "fake" },
+    { source: { runtime: "native", origin: "automation" } as const },
+  ])
+    expect(f.directory.commitCreation({ ...receipt, ...patch })).toBe("conflict");
+  renameSync(join(f.root, "work"), join(f.root, "backup"));
+  cpSync(join(f.root, "backup"), join(f.root, "work"), { recursive: true });
+  expect(f.directory.commitCreation(receipt)).toBe("conflict");
+  expect(f.record("work")).toBeNull();
+});
+
+test("a confirmed provider switch preserves creation origin, choices and legacy visibility", async () => {
+  const f = fixture();
+  const input = f.native("switched");
+  const { sessionId, createdAt, projectId } = input;
+  const confirm = () => f.directory.confirmRuntime({ sessionId, createdAt, runtime: "codex" });
+  expect(confirm()).toBe(false);
+  await f.creation.native({ ...input, settings: { model: "explicit" } });
+  expect(confirm()).toBe(false);
+  f.sessions.updateSessionState(sessionId, { provider: "codex" });
+  expect(confirm()).toBe(true);
+  expect(confirm()).toBe(false);
+  expect(await f.creation.native(input)).toBe(true);
+  expect(f.record(sessionId)).toMatchObject({
+    source: { origin: "desktop", runtime: "codex" },
+    settings: { model: "explicit" },
+    directoryVersion: 2,
+  });
+  expect(f.directory.list({ hostId: f.hostId, projectId })?.sessions).toHaveLength(1);
+  f.sessions.startSessionRun(f.sessions.readSessionState(sessionId)!, "native-run");
+  expect(f.directory.confirmRuntime({ sessionId, runtime: "native", runId: "stale" })).toBe(false);
+  expect(f.directory.confirmRuntime({ sessionId, runtime: "native", runId: "native-run" })).toBe(
+    true,
+  );
+  expect(f.record(sessionId)).toMatchObject({
+    source: { origin: "desktop", runtime: "native" },
+    directoryVersion: 3,
+  });
+});
+
+test("only the controlled root is unassigned and automation keeps its execution directory", async () => {
+  const f = fixture();
+  const chat = f.native("without-project", f.noRepo);
+  expect(await f.creation.native(chat)).toBe(true);
+  expect(f.record(chat.sessionId, unassignedSessionProject)).toMatchObject({
+    projectId: unassignedSessionProject,
+    source: { runtime: "native", origin: "desktop" },
+  });
+  expect(f.sessions.readSessionState(chat.sessionId)?.project).toBeUndefined();
+  const task = f.native("headless", f.cwd, "automation");
+  await f.creation.automation(task.sessionId, task.proofId, task.createdAt, f.cwd);
+  expect(f.record(task.sessionId)).toMatchObject({
+    projectId: "project",
+    source: { origin: "automation", runtime: "native" },
+  });
+  const refused = f.native("not-mounted", f.other, "automation");
+  await expect(
+    f.creation.automation(refused.sessionId, refused.proofId, refused.createdAt, f.other),
+  ).rejects.toThrow("no valid project binding");
+  expect(f.sessions.readSessionState(refused.sessionId)?.cwd).toBe(f.other);
+  expect(f.directory.registeredProject(refused.sessionId)).toBeUndefined();
+  const replaced = f.native("replaced");
+  renameSync(f.cwd, join(f.home, "parked"));
+  mkdirSync(f.cwd);
+  await expect(f.creation.native(replaced)).rejects.toThrow("proof mismatch");
+});
+
+test("direct and planned room creation and observation share the registration hook, never takeover", async () => {
+  const f = fixture();
+  const registrations: Promise<unknown>[] = [];
+  const titles = new SessionTitles(
+    async (cmd) => f.directory.generatedTitle(cmd),
+    f.sessions,
+    async () =>
+      ({
+        async createMessage(input: any) {
+          expect(input.messages[0].content).toBe("User: 问题\n\nAssistant: 最终回答\n\nTitle:");
+          return {
+            text: "房间标题",
+            usage: { promptTokens: 2, completionTokens: 4, totalTokens: 6 },
+          };
+        },
+      }) as never,
+    () => {},
+  );
+  const linked = { externalSessionId: "linked", cwd: f.other, kind: "claude-code" as const };
+  const manager = new RoomManager({
+    rootDir: join(f.home, "rooms"),
+    onRoomCreated(room) {
+      registrations.push(f.creation.room(room));
+    },
+    onTurnAccepted: (...args) => titles.roomAccepted(...args),
+    resolveLinkedSession: () => linked,
+    createAgent: () => ({
+      start() {},
+      stop() {},
+      send: () => false,
+      isRunning: () => true,
+      async submitTurn(_input, ctx) {
+        ctx.handoff();
+        const output = sessionRoomOutput(ctx, () => {
+          throw Error("unexpected tool result");
+        });
+        output.observe({ type: "text_delta", text: "child", agentId: "child" } as never);
+        output.observe({ type: "text_delta", text: "最终回答" });
+        output.observe({ type: "turn_complete", reason: "completed" });
+        output.finish();
+        return "accepted";
+      },
+    }),
+  });
+  cleanups.push(() => manager.closeAll());
+  const direct = manager.createRoom({ cwd: f.cwd, kind: "codex" });
+  const plan = manager.planSessionOpen({
+    sessionId: "planned",
+    cwd: f.cwd,
+    kind: "codex",
+    view: true,
+  });
+  await manager.applySessionOpen(plan);
+  const observed = manager.openLinkedSession(linked.externalSessionId, f.other, linked.kind);
+  await Promise.all(registrations);
+  expect(registrations).toHaveLength(3);
+  for (const id of [direct.id, plan.roomId]) {
+    expect(f.record("room-" + id)).toMatchObject({
+      source: { origin: "cli-room", runtime: "codex" },
+      projectId: "project",
+    });
+  }
+  const linkedId = "room-" + observed.roomId;
+  expect(f.record(linkedId, unassignedSessionProject)).toMatchObject({
+    source: { origin: "cli-room", runtime: "claude-code" },
+    projectId: unassignedSessionProject,
+  });
+  expect(f.sessions.readSessionState(linkedId)?.cwd).toBe(f.noRepo);
+  expect(manager.getRoom(observed.roomId)?.cwd).toBe(f.other);
+  expect(
+    f.directory.inputReservation(
+      {
+        hostId: f.hostId,
+        projectId: unassignedSessionProject,
+        sessionId: linkedId,
+        inputId: "input",
+        operationId: "op",
+      },
+      [unassignedSessionProject],
+      "desktop",
+      "digest",
+    ),
+  ).toBeNull();
+  await manager.takeOverLinkedSession(
+    observed.roomId,
+    linked.externalSessionId,
+    f.other,
+    linked.kind,
+  );
+  expect(registrations).toHaveLength(3);
+  expect(f.sessions.readSessionState(linkedId)?.title).toBeUndefined();
+  expect(await manager.sendTurn(direct.id, "问题")).toBe(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  const id = "room-" + direct.id;
+  expect(f.sessions.readSessionState(id)).toMatchObject({
+    title: "房间标题",
+    turnCount: 1,
+    tokenUsage: { totalTokens: 6 },
+  });
+  expect(readPublishedOutputStream(f.root, id, {}, () => {}).status).toBe("absent");
+  expect(f.record(id)?.directoryVersion).toBe(3);
+  expect(await manager.sendTurn(direct.id, "second")).toBe(true);
+  expect(f.sessions.readSessionState(id)?.turnCount).toBe(2);
+});
+
+for (const race of ["failure", "cancel", "rename", "manual", "second", "revoked", "hidden"]) {
+  test("first title does not overwrite or retry after " + race, async () => {
+    const f = fixture();
+    const id = "title";
+    const key = f.native(id);
+    await f.creation.native(key);
+    const ledger = new UsageLedger({ sessionsRoot: f.root });
+    f.sessions.updateSessionState(id, {
+      runId: "first",
+      status: "completed",
+      turnCount: 1,
+      costState: ledger.sessionReference(id, f.root),
+    });
+    const controller = new AbortController();
+    let current = true;
+    let calls = 0;
+    const titles = new SessionTitles(
+      async (input) => f.directory.generatedTitle(input),
+      f.sessions,
+      async () =>
+        ({
+          async createMessage() {
+            calls++;
+            if (race === "failure") throw Error("model unavailable");
+            if (race === "cancel") controller.abort();
+            if (race === "rename") f.sessions.updateSessionState(id, { title: "manual" });
+            if (race === "manual")
+              f.directory.updateMeta(
+                { hostId: f.hostId, sessionId: id, operationId: "rename" },
+                { customTitle: "manual" },
+                { principal: "desktop", rootIds: ["root"] },
+              );
+            if (race === "second") f.sessions.updateSessionState(id, { runId: "second" });
+            if (race === "revoked") current = false;
+            return {
+              text: "late title",
+              usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 },
+            };
+          },
+        }) as never,
+      () => {},
+    );
+    const finish = () =>
+      titles.generate({
+        sessionId: id,
+        runId: "first",
+        displayText: race === "hidden" ? "" : "question",
+        answer: "reply",
+        signal: controller.signal,
+        assertCurrent() {
+          if (!current) throw Error("revoked");
+        },
+      });
+    expect(await finish()).not.toBe("saved");
+    expect(await finish()).not.toBe("saved");
+    expect(calls).toBe(race === "hidden" ? 0 : 1);
+    const state = f.sessions.readSessionState(id)!;
+    expect(state.title).toBe(race === "rename" ? "manual" : undefined);
+    if (race === "manual") expect(f.record(id)?.meta.customTitle).toBe("manual");
+    if (race === "second") expect(state.tokenUsage.totalTokens).toBe(3);
+  });
+}

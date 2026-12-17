@@ -6,11 +6,13 @@ import {
   type SessionInputKey,
   type SessionMetaPatch,
   type SessionSettingsPatch,
+  type SessionSettingChoices,
 } from "@cjhyy/code-shell-core/session-v2";
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionState } from "@cjhyy/code-shell-core";
+import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import {
+  creationMount,
   outputCoverageIncarnation,
   parseHistoryAttachmentInput,
   readOutputJournal,
@@ -35,6 +37,7 @@ import {
   projectVersion,
 } from "./session-directory-schema.js";
 import {
+  recordInitialSettings,
   recordSessionSource,
   storedSessionMeta,
   storedSessionSettings,
@@ -77,11 +80,17 @@ type Registration = {
   createdAt: number;
   incarnation: string;
 };
-type DraftScope = { rootId: string; identity: string };
+type DraftScope = {
+  rootId: string;
+  identity: string;
+  cwd?: string;
+  settings?: SessionSettingChoices;
+};
 type Draft = DraftScope & { projectId: string; principal: string; incarnation: string };
 export type SessionV2Registration = Omit<Registration, "incarnation"> & {
   /** Recorded with the registration when the creating event proves it. */
   source?: RegisteredSource;
+  settings?: SessionSettingChoices;
 };
 /** Who writes, and the roots that principal is authorized for right now. */
 export type SessionDirectoryWriteAccess = {
@@ -139,16 +148,83 @@ export class SessionV2Directory {
     this.db.close();
   }
 
-  register({ sessionId, projectId, createdAt, source }: SessionV2Registration): boolean {
-    const current = this.readSession(sessionId);
-    if (!current || this.project(current.state) !== projectId || current.state.startedAt !== createdAt)
-      return false;
+  register(input: SessionV2Registration): boolean {
+    return this.commit(input) === "created";
+  }
+
+  /** Only the private Host creation channel knows the original proof id. */
+  commitCreation(
+    input: SessionV2Registration & {
+      proofId: string;
+      incarnation: string;
+      cwd: string;
+      rootId: string;
+      source: RegisteredSource;
+    },
+  ) {
+    return this.commit(input, input);
+  }
+
+  private commit(
+    { sessionId, projectId, createdAt, source, settings }: SessionV2Registration,
+    expected?: Parameters<SessionV2Directory["commitCreation"]>[0],
+  ): "created" | "duplicate" | "conflict" {
     return this.db.transaction(() => {
-      if (this.draft(sessionId)) return false; // First mobile input still awaits durable proof.
-      if (this.db.get("SELECT 1 FROM registered_sessions WHERE sessionId = ?", [sessionId]))
-        return false;
-      this.insert({ sessionId, projectId, createdAt, incarnation: current.incarnation }, source);
-      return true;
+      if (this.draft(sessionId)) return "conflict";
+      const current = this.readSession(sessionId);
+      if (
+        !current ||
+        this.project(current.state) !== projectId ||
+        current.state.startedAt !== createdAt
+      )
+        return "conflict";
+      const { state, incarnation } = current;
+      if (state.sessionV2Creation && !expected) return "conflict";
+      if (expected) {
+        const proof = state.sessionV2Creation;
+        if (
+          !proof ||
+          !proof.id ||
+          proof.id !== expected.proofId ||
+          proof.origin !== expected.source.origin ||
+          proof.runtime !== expected.source.runtime ||
+          proof.coverage !== incarnation ||
+          expected.incarnation !== incarnation ||
+          !sameDirectory(state.cwd, expected.cwd) ||
+          this.rootId(state) !== expected.rootId ||
+          proof.mount !== creationMount(state.cwd) ||
+          state.archivedAt !== undefined ||
+          state.outputRecoveryIncomplete ||
+          (proof.runtime === "native" && state.sessionV2CreatedAt !== createdAt)
+        )
+          return "conflict";
+      }
+      if (this.registeredProject(sessionId)) {
+        const row = this.lookup({ hostId: this.hostId, sessionId, projectId });
+        return expected &&
+          row?.incarnation === incarnation &&
+          row.createdAt === createdAt &&
+          this.db.get(
+            "SELECT 1 FROM session_creation_receipts WHERE sessionId=? AND incarnation=? AND proofId=?",
+            [sessionId, incarnation, expected.proofId],
+          )
+          ? "duplicate"
+          : "conflict";
+      }
+      this.insert({ sessionId, projectId, createdAt, incarnation }, source, settings);
+      if (expected) {
+        const visible =
+          expected.source.origin === "desktop" &&
+          expected.source.runtime === "native" &&
+          projectId !== unassignedSessionProject;
+        this.db.run("INSERT INTO session_creation_receipts VALUES (?, ?, ?, ?)", [
+          sessionId,
+          incarnation,
+          expected.proofId,
+          visible ? 0 : 1,
+        ]);
+      }
+      return "created";
     });
   }
 
@@ -156,11 +232,16 @@ export class SessionV2Directory {
   private insert(
     { sessionId, projectId, createdAt, incarnation }: Registration,
     source?: RegisteredSource,
+    settings?: SessionSettingChoices,
   ) {
     this.db.run("INSERT INTO registered_sessions VALUES (?, ?, ?, ?)", [
-      sessionId, projectId, createdAt, incarnation,
+      sessionId,
+      projectId,
+      createdAt,
+      incarnation,
     ]);
     if (source) recordSessionSource(this.db, sessionId, incarnation, source);
+    if (settings) recordInitialSettings(this.db, sessionId, settings, this.now());
     advanceProjectVersion(this.db, projectId);
   }
 
@@ -185,6 +266,100 @@ export class SessionV2Directory {
         meta: storedSessionMeta(this.db, sessionId),
         source: storedSessionSource(this.db, sessionId, row.incarnation),
       };
+    });
+  }
+
+  /** Provider confirmation can change an existing source, never create one. */
+  confirmRuntime(
+    event: { sessionId: string } & (
+      | { runtime: "native"; runId: string }
+      | { runtime: "codex" | "claude-code" | "acp"; createdAt: number }
+    ),
+  ) {
+    const { sessionId, runtime } = event;
+    return this.db.transaction(() => {
+      const projectId = this.registeredProject(sessionId);
+      if (!projectId) return false;
+      const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
+      const state = row && this.current(row);
+      if (!row || !state || state.outputRecoveryIncomplete || state.archivedAt !== undefined)
+        return false;
+      if (
+        event.runtime === "native"
+          ? !event.runId || state.runId !== event.runId
+          : state.startedAt !== event.createdAt || state.provider !== runtime
+      )
+        return false;
+      const source = storedSessionSource(this.db, sessionId, row.incarnation);
+      if (source.origin === "unknown" || source.origin === "cli-room" || source.runtime === runtime)
+        return false;
+      this.db.run(
+        "UPDATE session_sources SET runtime=?, runtimeName=NULL WHERE sessionId=? AND incarnation=?",
+        [runtime, sessionId, row.incarnation],
+      );
+      advanceProjectVersion(this.db, projectId);
+      return true;
+    });
+  }
+
+  /** Claim at most one auxiliary job per physical Session. A failed attempt
+   * stays claimed. Commit rechecks the registration and any manual rename. */
+  generatedTitle(input: {
+    sessionId: string;
+    incarnation: string;
+    runId: string;
+    cwd: string;
+    mount: string;
+    room: boolean;
+    title?: string;
+  }): boolean {
+    const { sessionId, incarnation, runId, cwd, mount, room, title } = input;
+    return this.db.transaction(() => {
+      const projectId = this.registeredProject(sessionId);
+      if (!projectId || !runId || storedSessionMeta(this.db, sessionId).customTitle) return false;
+      const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
+      if (!row || row.incarnation !== incarnation || !this.current(row, undefined, cwd))
+        return false;
+      const source = storedSessionSource(this.db, sessionId, incarnation);
+      if ((source.origin === "cli-room") !== room) return false;
+      const eligible = (state: Readonly<SessionState>) =>
+        !state.title &&
+        !state.outputRecoveryIncomplete &&
+        state.archivedAt === undefined &&
+        state.startedAt === row.createdAt &&
+        this.project(state) === projectId &&
+        creationMount(state.cwd) === mount &&
+        outputCoverageIncarnation(
+          this.root,
+          sessionId,
+          state.startedAt,
+          state.outputJournalBinding ?? null,
+        ) === incarnation &&
+        (room
+          ? state.turnCount === 1 && !state.runId
+          : state.runId === runId && state.status === "completed" && !state.lastCompletionKind);
+      const attempt = this.db.get<{ runId: string }>(
+        "SELECT runId FROM session_title_attempts WHERE sessionId=? AND incarnation=?",
+        [sessionId, incarnation],
+      );
+      const manager = new SessionManager(this.root);
+      const state = manager.readSessionState(sessionId);
+      if (!state || !eligible(state)) return false;
+      if (title === undefined) {
+        if (attempt) return false;
+        this.db.run("INSERT INTO session_title_attempts VALUES (?, ?, ?)", [
+          sessionId,
+          incarnation,
+          runId,
+        ]);
+        return true;
+      }
+      if (attempt?.runId !== runId || !title.trim()) return false;
+      manager.saveGeneratedTitle(sessionId, title, (latest) => {
+        if (!eligible(latest)) throw Error("Session changed while generating title");
+      });
+      advanceProjectVersion(this.db, projectId);
+      return true;
     });
   }
 
@@ -236,10 +411,11 @@ export class SessionV2Directory {
   /** Recovery is tied to the same admitted workbench Session, even after its
    * journal prefix ages out. Older Session state has no creation proof. */
   recover({ sessionId, projectId }: Omit<SessionV2Registration, "createdAt">): boolean {
-    if (this.lookup({ hostId: this.hostId, projectId, sessionId })) return true;
+    const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
+    if (row) return !!this.current(row);
     const current = this.readSession(sessionId);
     if (
-      current?.state.project?.projectId !== projectId ||
+      !current || current.state.sessionV2Creation || this.project(current.state) !== projectId ||
       current.state.sessionV2CreatedAt !== current.state.startedAt
     )
       return false;
@@ -272,10 +448,13 @@ export class SessionV2Directory {
     return this.db.transaction(() => {
       if (key.hostId !== this.hostId || !SESSION_ID.test(key.sessionId)) return null;
       const registration = this.lookup(key);
+      if (!registration && this.registeredProject(key.sessionId)) return null;
       const state = registration && this.current(registration, rootIds);
       let incarnation: string;
       if (registration) {
         if (!state || state.archivedAt !== undefined || state.outputRecoveryIncomplete) return null;
+        if (storedSessionSource(this.db, key.sessionId, registration.incarnation).origin === "cli-room")
+          return null; // Only room.* owns this CLI and its input receipts.
         incarnation = registration.incarnation;
       } else {
         if (!principal.startsWith(hub ? "hub:" : "mobile:")) return null;
@@ -291,7 +470,7 @@ export class SessionV2Directory {
           incarnation = draft.incarnation;
         } else {
           // Only an existing selected, Host-minted ID can reach this private input.
-          if ((hub && !hub.allowFresh) || this.readSession(key.sessionId)) return null;
+          if ((hub && !hub.allowFresh) || existsSync(join(this.root, key.sessionId, "state.json"))) return null;
           if (!reserve) return { kind: "missing" as const };
           if (digest === undefined) return null;
           incarnation = randomUUID();
@@ -340,12 +519,34 @@ export class SessionV2Directory {
         token,
         incarnation,
       ]);
+      if (!registration && draftScope) {
+        this.db.run("INSERT INTO draft_creations VALUES (?, ?, ?, ?, ?)", [
+          token,
+          incarnation,
+          hub ? "hub" : "mobile",
+          draftScope.cwd ? creationMount(draftScope.cwd) : null,
+          JSON.stringify(draftScope.settings ?? {}),
+        ]);
+      }
       // The token is new, so its durable row can only follow the current end.
       const offset = this.transcriptSize(key.sessionId);
       if (offset !== undefined)
         this.db.run("INSERT INTO session_input_offsets VALUES (?, ?)", [token, offset]);
       return { kind: "reserved" as const, token };
     });
+  }
+
+  /** Match the external recorder's durable acceptance to a Host reservation
+   * before the phone has had a chance to request its receipt. */
+  mobileDraftKey(sessionId: string, inputId: string, token: string): SessionInputKey | undefined {
+    const row = this.db.get<{ projectId: string; operationId: string }>(
+      `SELECT d.projectId, i.operationId FROM mobile_session_drafts d
+       JOIN session_inputs i ON d.incarnation=i.incarnation AND d.sessionId=i.sessionId
+       JOIN draft_creations c ON c.token=i.token AND c.incarnation=d.incarnation
+       WHERE d.sessionId=? AND i.inputId=? AND i.token=? AND i.rejection IS NULL AND c.origin='mobile'`,
+      [sessionId, inputId, token],
+    );
+    if (row) return { hostId: this.hostId, sessionId, inputId, ...row };
   }
 
   /** The recorder proves the first durable row once. Moving output cannot
@@ -364,19 +565,22 @@ export class SessionV2Directory {
     return this.db.transaction(() => {
       const proof = readProof?.();
       if (readProof && !proof) return null;
-      if (turnId) {
+      if (key.hostId !== this.hostId) return null;
+      const receipt = this.db.get<{ turnId: string | null }>(
+        "SELECT turnId FROM session_inputs WHERE sessionId = ? AND operationId = ? AND inputId = ? " +
+          "AND token = ? AND rejection IS NULL",
+        args,
+      );
+      if (!receipt) return null;
+      const accepted = receipt.turnId ?? turnId;
+      if (!accepted || (proof && accepted !== turnId)) return null;
+      if (!this.publishDraft(key, token, proof)) return null;
+      if (!receipt.turnId) {
         this.db.run(
-          "UPDATE session_inputs SET turnId = ? " +
-            "WHERE sessionId = ? AND operationId = ? AND inputId = ? AND token = ? AND turnId IS NULL AND rejection IS NULL",
-          [turnId, ...args],
+          "UPDATE session_inputs SET turnId = ? WHERE sessionId = ? AND operationId = ? AND inputId = ? AND token = ?",
+          [accepted, ...args],
         );
       }
-      const accepted = this.db.get<{ turnId: string | null }>(
-        "SELECT turnId FROM session_inputs WHERE sessionId = ? AND operationId = ? AND inputId = ? AND token = ?",
-        args,
-      )?.turnId ?? null;
-      if (proof && accepted !== turnId) return null;
-      if (accepted) this.publishDraft(key, proof);
       return accepted;
     });
   }
@@ -497,20 +701,54 @@ export class SessionV2Directory {
 
   private publishDraft(
     { sessionId, projectId }: SessionInputKey,
+    token: string,
     proof?: NonNullable<ReturnType<SessionV2Directory["readSession"]>>,
   ) {
     const draft = this.draft(sessionId);
-    if (!draft || draft.projectId !== projectId) return;
+    if (!draft) return this.registeredProject(sessionId) === projectId;
+    if (draft.projectId !== projectId) return false;
     const current = proof ?? this.readSession(sessionId);
-    if (!current || this.project(current.state) !== projectId ||
-        this.rootId(current.state) !== draft.rootId || current.state.archivedAt !== undefined)
-      return;
+    if (
+      !current ||
+      this.project(current.state) !== projectId ||
+      this.rootId(current.state) !== draft.rootId ||
+      current.state.archivedAt !== undefined ||
+      current.state.outputRecoveryIncomplete
+    )
+      return false;
     const { incarnation, state } = current;
-    this.insert({ sessionId, projectId, createdAt: state.startedAt, incarnation });
-    this.db.run("UPDATE session_inputs SET incarnation = ? WHERE sessionId = ? AND incarnation = ?", [
-      incarnation, sessionId, draft.incarnation,
+    const creation = this.db.get<{
+      origin: "hub" | "mobile";
+      mount: string | null;
+      settings: string;
+    }>("SELECT origin, mount, settings FROM draft_creations WHERE token=? AND incarnation=?", [
+      token,
+      draft.incarnation,
     ]);
+    if (
+      !creation ||
+      (creation.origin === "hub" && !proof) ||
+      (creation.mount && creationMount(state.cwd) !== creation.mount)
+    )
+      return false;
+    const { provider } = state;
+    const runtime =
+      creation.origin === "mobile" &&
+      (provider === "codex" || provider === "claude-code" || provider === "acp")
+        ? provider
+        : "native";
+    this.insert(
+      { sessionId, projectId, createdAt: state.startedAt, incarnation },
+      { origin: creation.origin, runtime },
+      JSON.parse(creation.settings),
+    );
+    this.db.run("DELETE FROM draft_creations WHERE incarnation=?", [draft.incarnation]);
+    this.db.run(
+      "UPDATE session_inputs SET incarnation = ? WHERE sessionId = ? AND incarnation = ?",
+      [incarnation, sessionId, draft.incarnation],
+    );
     this.db.run("DELETE FROM mobile_session_drafts WHERE sessionId = ?", [sessionId]);
+    return true;
   }
 
   rejectInput(key: SessionInputKey, token: string, message: string) {
@@ -533,7 +771,10 @@ export class SessionV2Directory {
       const boundary = after === undefined ? "" : this.openCursor(after, scope);
       if (boundary === undefined) return null;
       const rows = this.db.all<Registration>(
-        "SELECT * FROM registered_sessions WHERE projectId = ? AND sessionId > ? ORDER BY sessionId LIMIT ?",
+        `SELECT r.* FROM registered_sessions r WHERE projectId = ? AND r.sessionId > ?
+          AND NOT EXISTS (SELECT 1 FROM session_creation_receipts c
+            WHERE c.sessionId=r.sessionId AND c.incarnation=r.incarnation AND c.hiddenV2=1)
+          ORDER BY r.sessionId LIMIT ?`,
         [projectId, boundary, DIRECTORY_PAGE_SIZE + 1],
       );
       return { version, scope, rows };
@@ -793,6 +1034,7 @@ export class SessionV2Directory {
   }
 
   private project(state: SessionState) {
+    if (state.project?.projectId === unassignedSessionProject) return;
     if (state.project?.projectId) return state.project.projectId;
     if (state.project || !this.unassignedRoot) return;
     try {

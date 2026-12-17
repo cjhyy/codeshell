@@ -52,6 +52,9 @@ test("a mobile first input stays out of the catalog until its original reservati
     expect(directory.register({ sessionId, projectId, createdAt: session.state.startedAt })).toBe(false);
     expect(directory.rememberInput(key, reserved.token, "real-turn")).toBe("real-turn");
     expect(directory.list({ hostId: key.hostId, projectId })?.sessions).toHaveLength(1);
+    expect(directory.sessionRecord(key, [rootId])).toMatchObject({
+      source: { origin: "mobile", runtime: "native" }, directoryVersion: 1,
+    });
     expect(read()).toEqual({
       kind: "existing", token: reserved.token, turnId: "real-turn", rejection: null,
     });
@@ -115,6 +118,9 @@ test("Hub first input needs one complete user row from the original reservation 
       key, [root.rootId], owner, "synthetic-digest", false, undefined, [root], { allowFresh: false },
     )).toMatchObject({ kind: "existing", turnId: "verified-turn" });
     expect(directory.list(key)?.sessions).toHaveLength(1);
+    expect(directory.sessionRecord(key, [root.rootId])).toMatchObject({
+      source: { origin: "hub", runtime: "native" }, directoryVersion: 1,
+    });
   } finally {
     directory.close();
     rmSync(cwd, { recursive: true, force: true });
@@ -260,3 +266,85 @@ test("Hub returns a bounded authorized transcript prefix beside the first journa
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+for (const runtime of ["codex", "claude-code"] as const) {
+  test(`mobile ${runtime} publishes only its own accepted draft, including after a power cut`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "codeshell-draft-crash-"));
+    const sessions = join(cwd, "sessions");
+    const v2 = join(cwd, "v2");
+    let directory = new SessionV2Directory(v2, sessions);
+    try {
+      const key = {
+        hostId: directory.hostId,
+        projectId: "p",
+        sessionId: "plain-id",
+        operationId: "op",
+        inputId: "message",
+      };
+      const root = {
+        rootId: "root",
+        identity: "mount",
+        cwd,
+        settings: { model: runtime + "-fixture", permission: "default" as const },
+      };
+      const owner = "mobile:owner";
+      const reserve = (k = key) =>
+        directory.inputReservation(k, [root.rootId], owner, "digest", true, root, [root]);
+      const previous = { ...key, operationId: "before", inputId: "before" };
+      const rejected = reserve(previous);
+      if (rejected?.kind !== "reserved") throw Error("missing first reservation");
+      directory.rejectInput(previous, rejected.token, "failed before delivery");
+      const accepted = reserve();
+      if (accepted?.kind !== "reserved") throw Error("missing second reservation");
+      const manager = new SessionManager(sessions);
+      const { state } = manager.create(cwd, "fixture", runtime, key.sessionId);
+      manager.updateSessionState(key.sessionId, {
+        project: { projectId: key.projectId, mainRootId: "wrong" },
+      });
+      expect(directory.rememberInput(key, accepted.token, "wrong-turn")).toBeNull();
+      expect(reserve()).toMatchObject({ kind: "existing", turnId: null, token: accepted.token });
+      manager.updateSessionState(key.sessionId, {
+        project: { projectId: key.projectId, mainRootId: root.rootId },
+      });
+      expect(directory.mobileDraftKey(key.sessionId, key.inputId, rejected.token)).toBeUndefined();
+      expect(directory.mobileDraftKey(key.sessionId, key.inputId, accepted.token)).toEqual(key);
+      expect(directory.rememberInput(previous, rejected.token, "late-turn")).toBeNull();
+      expect(directory.register({ ...key, createdAt: state.startedAt })).toBe(false);
+      expect(directory.sessionRecord(key, [root.rootId])).toBeNull();
+      directory.close();
+
+      // Kill the writer after all four inserts but before SQLite can commit.
+      const script = `
+        import { SessionV2Directory } from ${JSON.stringify(new URL("./session-v2-directory.ts", import.meta.url).href)};
+        const d = new SessionV2Directory(${JSON.stringify(v2)}, ${JSON.stringify(sessions)});
+        const insert = d.insert.bind(d);
+        d.insert = (...args) => {
+          insert(...args);
+          process.kill(process.pid, "SIGKILL");
+        };
+        d.rememberInput(${JSON.stringify(key)}, ${JSON.stringify(accepted.token)}, "accepted-turn");
+      `;
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        stderr: "pipe",
+        timeout: 15_000,
+      });
+      await child.exited;
+      directory = new SessionV2Directory(v2, sessions);
+      expect(await new Response(child.stderr).text()).toBe("");
+      expect(child.signalCode).toBe("SIGKILL");
+      expect(directory.sessionRecord(key, [root.rootId])).toBeNull();
+      expect(reserve()).toMatchObject({ kind: "existing", turnId: null, token: accepted.token });
+      expect(directory.rememberInput(key, accepted.token, "accepted-turn")).toBe("accepted-turn");
+      expect(directory.rememberInput(key, accepted.token, "late-turn")).toBe("accepted-turn");
+      expect(directory.sessionRecord(key, [root.rootId])).toMatchObject({
+        projectId: key.projectId,
+        source: { origin: "mobile", runtime },
+        settings: root.settings,
+        directoryVersion: 1,
+      });
+    } finally {
+      directory.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+}

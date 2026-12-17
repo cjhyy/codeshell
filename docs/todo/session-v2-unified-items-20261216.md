@@ -308,6 +308,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 `source` 从固定的 `"native"` 扩成 `{ runtime: native | codex | claude-code, origin: desktop | mobile | hub | automation | cli-room | unknown }`。`unknown` 只表示这条已登记会话的创建来源无法证明（登记时没有留下来源记录），不是默认值，不按会话 id 猜，也不在读取时补写。
 
+`source.origin` 固定为创建来源，`source.runtime` 记录最近一次已确认的实际运行时，与下一轮的 `effective.model` 分开。运行时切换不改变创建来源。来源不可证明的既有登记行保持 `unknown`，读取时不补写。
+
+无项目会话只允许使用 Host 控制的 no-repo 根。未挂载的 CLI 房间把会话历史的存储归属放在该根，真实执行目录由房间单独保存。自动化任务保留真实执行 cwd，缺少有效项目绑定时拒绝目录访问并记录原因。
+
 目录里新增两张表（都在 `directory.sqlite`）：
 
 - `session_settings(sessionId, permission, model, effort, updatedAt)`：照搬 12-15 方案 §3.1，另加 `effort`。三个值为 NULL 表示跟随默认。
@@ -606,6 +610,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - 标题：`customTitle`（用户改的）→ `state.title`（生成的）→ 第一条用户消息的前 80 个字 → 会话 id。外部运行时和房间的会话在第一轮正常结束后，用和原生会话同一个 `buildSessionTitle` 生成一次；生成失败就留给回落规则。
 - 桌面的 `session-catalog.json` 和 localStorage 里的会话索引、权限和模型覆盖，升级后不再读写。要带过来就跑迁移脚本（§6.1）。
 
+- 登记时机：原生会话用首次创建凭据；桌面外部运行时在 start 成功后登记；手机和 Hub 草稿在首笔输入得到证明后发布；原生自动化在首次绑定时登记，外部自动化在 durable accepted 后登记；房间在共同创建点登记。创建来源、初始设置、登记回执和项目版本在同一目录事务中提交，首次登记只推进一次版本。
+- 创建重试核对原创建令牌、`startedAt`、根身份和 coverage。重复通知幂等，身份冲突拒绝，结果不确定时只重试原登记。列表、打开、续跑不认领未登记旧会话。新来源在旧版列表里的可见性单独保存，留到第 6、7 步切换。
+- 外部运行时与受控房间在首轮正常完成后，按会话身份抢一次标题生成资格，用原生 `buildSessionTitle` 处理展示问答。写入前复核授权、身份、轮次和人工标题，失败交给回落规则。纯观察房间留到第 8 步，当前不伪造会话历史。
+
 ### 13.8 集成分支和发版（S4）
 
 - 分支 `feat/session-v2-items`，从当时的 origin/main 切。每一步一个 PR，目标是集成分支，CI 照常跑全部检查。
@@ -881,3 +889,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.3、§13.7 活动、分页和订阅版本。项目订阅和 `sessions/list` 继续用 `project_versions`，一次逻辑变更只加一次，无变化不加。跨项目订阅另用全局单调序号，不取各项目版本的最大值，也不比较不同域的版本。订阅采用「先订阅并确认，再读列表对齐」。本 PR 只保证版本按提交递增，序号和订阅在子 PR D 实现。
 
 §6、§13.7 默认值根与房间标题时机。项目默认值只从会话实际获得授权的主根读取，不读未授权的项目主目录，无项目会话只用用户默认。某一层读取失败时相应字段不给出生效值，不回落到下一层。受控房间的标题在第 3 步生成，纯观察房间等第 8 步。房间权限更新仍归 `room.*`。本 PR 只实现默认值解析，标题在子 PR B。
+
+**12-17 第 3 步子 PR B（补登记和标题）采纳的取舍。** 对应实施报告第四节第 2、3、4、9 条。沿用子 PR A 的来源表、目录事务和来源未知规则，创建来源固定，运行时随已确认的实际切换更新。
+
+§6、§13.7 房间历史存储使用已授权项目主根或受控 no-repo，执行目录和接管权限归房间服务。自动化不因登记改变执行 cwd，无有效项目绑定时拒绝目录访问并记录原因。本轮覆盖桌面和 Hub 两个宿主（Hub 现有自动化入口只有续跑），TUI 独立 cron 不在本轮范围内。
+
+§13.7 外部运行时首帧实测已有 `outputCursor`，补真实 `createdSessionAt`。登记 coverage 在首写前后连续，与历史流 incarnation 分离。受控房间在流事件降级前采集首轮展示问答，纯观察房间等第 8 步。

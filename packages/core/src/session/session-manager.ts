@@ -59,6 +59,7 @@ import {
   verifyArchiveInput,
   type ReplayPredecessor,
 } from "./committed-replay.js";
+import { bindSessionCreation, initialSessionState, type SessionCreation } from "./creation.js";
 import { parseSubAgentContinuation } from "./subagent-continuation.js";
 import { SessionError } from "../exceptions.js";
 import { addCumulativeUsage, addTokenUsage, normalizeCumulativeUsageCounters } from "./usage.js";
@@ -454,6 +455,7 @@ export class SessionManager {
     kind: SessionKind = "work",
     ephemeral = false,
     subAgentContinuation?: SubAgentContinuation,
+    creation?: SessionCreation,
   ): SessionBundle {
     // External callers may pass any string; nanoid output is trusted. Either
     // way the ID gets joined into a filesystem path, so the public entry
@@ -471,43 +473,17 @@ export class SessionManager {
       throw new SessionError("Sub-agent session cwd does not match its worktree");
     }
     const sessionId = explicitSessionId ?? nanoid(16);
-    const state: SessionState = {
+    const state = initialSessionState(
       sessionId,
-      kind: normalizedSessionKind(kind),
-      stateRevision: 0,
-      cwd: worktree?.repositoryRoot ?? cwd,
-      workspace: worktree
-        ? {
-            root: worktree.root,
-            kind: "worktree",
-            worktree: {
-              path: worktree.root,
-              branch: worktree.branch,
-              baseRef: worktree.baseRef,
-              createdBy: "codeshell",
-            },
-          }
-        : { root: cwd, kind: "main" },
-      startedAt: Date.now(),
+      cwd,
       model,
       provider,
-      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-      cacheUsageVersion: 1,
-      cumulativePromptTokens: 0,
-      cumulativeCacheReadTokens: 0,
-      cumulativeCacheCreationTokens: 0,
-      turnCount: 0,
-      invokedSkills: [],
-      status: "active",
-      // Always write the key: a sub-agent gets its parent sid; a top-level
-      // session gets explicit null. This lets the desktop disk-rebuild tell a
-      // new top-level session (key present, null) apart from a legacy session
-      // (key absent) and from a sub-agent (key present, non-empty string).
-      parentSessionId: parentSessionId ?? null,
-      ...(continuation ? { subAgentContinuation: continuation } : {}),
-      ...(ephemeral || sessionId.startsWith("qchat-") ? { ephemeral: true } : {}),
-      ...(origin ? { origin } : {}),
-    };
+      parentSessionId,
+      origin,
+      kind,
+      ephemeral,
+      continuation,
+    );
 
     if (isEphemeralSessionState(state)) {
       if (this.processLocalBundle(sessionId)) {
@@ -544,6 +520,7 @@ export class SessionManager {
     // create can't leave a torn state.json that resume() then fails to parse.
     try {
       const stateTarget = join(sessionDir, "state.json");
+      if (creation) bindSessionCreation(this.sessionsDir, state, creation);
       this.writeStateAtomically(stateTarget, state, "create");
 
       const transcript = new Transcript(join(sessionDir, "transcript.jsonl"));
@@ -1438,6 +1415,26 @@ export class SessionManager {
     expectedRunId?: string,
   ): number {
     return this.mergeSessionState(sessionId, () => partial, expectedRunId);
+  }
+
+  confirmSessionCreation(sessionId: string, proofId: string): void {
+    this.mergeSessionState(sessionId, ({ sessionV2Creation: proof }) => {
+      if (proof?.id !== proofId) throw new SessionError("Session creation changed");
+      if (!proof.ready) return { sessionV2Creation: { ...proof, ready: true } };
+    });
+  }
+
+  /** A detached title owns neither the run nor a concurrent manual edit. */
+  saveGeneratedTitle(
+    sessionId: string,
+    title: string,
+    assertCurrent: (state: Readonly<SessionState>) => void,
+  ): void {
+    this.mergeSessionState(sessionId, (state) => {
+      assertCurrent(state);
+      if (state.title !== undefined) throw new SessionError("Session already titled");
+      return { title };
+    }, undefined, () => assertCurrent(this.readPersistedState(sessionId)));
   }
 
   /** Give a pre-ledger Session its first accounting reference without replacing a newer owner. */
