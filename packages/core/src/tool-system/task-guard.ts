@@ -13,24 +13,21 @@
  * touched in N turns, we emit a <system-reminder> that lands at the
  * top of the next turn.
  *
- * Re-nag policy: don't fire more than once per (todo, threshold)
- * pair. TodoWrite replaces the entire snapshot, even when the model
- * reaffirms the same plan. A replacement resets the reminder age;
- * position-based ids ("1", "2", …) are only identities within that
- * snapshot, since a later write can reuse an id for a different task.
+ * Remind once per id while it stays in_progress in the same snapshot.
+ * Leaving in_progress clears both the age and the reminder flag.
+ * TodoWrite replaces the entire snapshot even for an identical plan,
+ * so position-based ids ("1", "2", …) start fresh on every write.
  */
 
 import type { TaskInfo } from "../types.js";
 
 const STALE_TURN_THRESHOLD = 3;
-const RENAG_INTERVAL = 3;
 
 export class TaskGuard {
   /** Return the same array until TodoWrite emits a replacement snapshot. */
   private snapshotSource: () => TaskInfo[];
   private lastSnapshot?: TaskInfo[];
-  private lastNagTurn = new Map<string, number>();
-  private inProgressSince = new Map<string, number>();
+  private inProgress = new Map<string, { since: number; reminded: boolean }>();
 
   constructor(snapshotSource: () => TaskInfo[]) {
     this.snapshotSource = snapshotSource;
@@ -42,36 +39,28 @@ export class TaskGuard {
       this.reset();
       this.lastSnapshot = tasks;
     }
-    const open = tasks.filter((t) => t.status === "in_progress");
 
-    const trackedIds = [...this.inProgressSince.keys()];
-    for (const id of trackedIds) {
-      const stillOpen = open.some((t) => t.id === id);
-      if (!stillOpen) {
-        this.inProgressSince.delete(id);
-        this.lastNagTurn.delete(id);
+    const openIds = new Set<string>();
+    const stale: { task: TaskInfo; age: number }[] = [];
+    for (const task of tasks) {
+      if (task.status !== "in_progress") continue;
+      openIds.add(task.id);
+      const progress = this.inProgress.get(task.id);
+      if (!progress) {
+        this.inProgress.set(task.id, { since: turnNumber, reminded: false });
+        continue;
       }
-    }
-    for (const t of open) {
-      if (!this.inProgressSince.has(t.id)) {
-        this.inProgressSince.set(t.id, turnNumber);
-      }
-    }
 
-    const stale = open
-      .map((t) => ({ task: t, age: turnNumber - (this.inProgressSince.get(t.id) ?? turnNumber) }))
-      .filter(({ task, age }) => {
-        if (age < STALE_TURN_THRESHOLD) return false;
-        const last = this.lastNagTurn.get(task.id);
-        if (last === undefined) return true;
-        return turnNumber - last >= RENAG_INTERVAL;
-      });
+      const age = turnNumber - progress.since;
+      if (progress.reminded || age < STALE_TURN_THRESHOLD) continue;
+      progress.reminded = true;
+      stale.push({ task, age });
+    }
+    for (const id of this.inProgress.keys()) {
+      if (!openIds.has(id)) this.inProgress.delete(id);
+    }
 
     if (stale.length === 0) return undefined;
-
-    for (const { task } of stale) {
-      this.lastNagTurn.set(task.id, turnNumber);
-    }
 
     const lines = stale.map(
       ({ task, age }) => `  - "${task.subject}" (in_progress for ${age} turns)`,
@@ -86,7 +75,6 @@ export class TaskGuard {
 
   reset(): void {
     this.lastSnapshot = undefined;
-    this.lastNagTurn.clear();
-    this.inProgressSince.clear();
+    this.inProgress.clear();
   }
 }
