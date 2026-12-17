@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { journalEvents } from "../../../../tests/helpers/session-v2/replay-journal.js";
 import type { StreamEvent } from "../types.js";
+import { outputCoverageIncarnation } from "./output-coverage-state.js";
 import { SessionOutputJournal } from "./output-journal.js";
 import {
   readPublishedOutputStream,
@@ -287,6 +288,98 @@ for (const file of ["output-journal.jsonl", "output-journal-head.json", "state.j
     expect(f.ok({ after }).result).toMatchObject({ complete: true, events: 1 });
   });
 }
+
+test("a Session without published output is absent under the identity its own state proves", () => {
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "codeshell-stream-test-")));
+  directories.push(root);
+  const id = "quiet-session";
+  const directory = join(root, id);
+  const manager = new SessionManager(root);
+  const read = () => {
+    const events: OutputStreamEvent[] = [];
+    const result = readPublishedOutputStream(root, id, {}, (event) => events.push(event));
+    expect(result.status === "ok" ? events.length : 0).toBe(events.length);
+    return result as Record<string, unknown>;
+  };
+  const stamp = () =>
+    fs.readdirSync(directory).map((name) => {
+      const at = fs.statSync(join(directory, name), { bigint: true });
+      return [name, at.size, at.mtimeNs, at.ctimeNs, at.ino].join(":");
+    });
+
+  const a = manager.create(root, "fixture", "fixture", id);
+  // The independent three-argument form reads the Session state itself.
+  const identityA = outputCoverageIncarnation(root, id, a.state.startedAt);
+  const untouched = stamp();
+  expect(read()).toEqual({
+    status: "absent",
+    reason: "This Session has not published output",
+    coverageIdentity: identityA,
+  });
+  // A stored position changes nothing: there is still no output to compare it with.
+  const position = { sequence: 0, offset: 0, hash: "0".repeat(64) };
+  const after = { incarnation: "f".repeat(64), position };
+  expect(readPublishedOutputStream(root, id, { after }, () => undefined)).toEqual(read() as never);
+  expect(stamp()).toEqual(untouched);
+
+  // Another valid Session of the same name proves another identity, never the asked-for one.
+  fs.renameSync(directory, join(root, "parked-a"));
+  const b = manager.create(root, "fixture", "fixture", id);
+  const identityB = outputCoverageIncarnation(root, id, b.state.startedAt);
+  expect(identityB).not.toBe(identityA);
+  expect(read()).toMatchObject({ status: "absent", coverageIdentity: identityB });
+
+  // What cannot be verified is refused, and carries no identity at all.
+  const statePath = join(directory, "state.json");
+  const intact = fs.readFileSync(statePath);
+  const journalPath = join(directory, "output-journal.jsonl");
+  const refusals: [string, () => void, () => void][] = [
+    [
+      "damaged",
+      () => fs.writeFileSync(statePath, "null"),
+      () => fs.writeFileSync(statePath, intact),
+    ],
+    ["damaged", () => fs.writeFileSync(journalPath, ""), () => fs.rmSync(journalPath)],
+    [
+      "damaged",
+      () =>
+        fs.writeFileSync(
+          statePath,
+          JSON.stringify({
+            ...JSON.parse(intact.toString("utf8")),
+            outputRecoveryIncomplete: true,
+          }),
+        ),
+      () => fs.writeFileSync(statePath, intact),
+    ],
+    [
+      "unavailable",
+      () => fs.renameSync(directory, join(root, "parked-b")),
+      () => fs.renameSync(join(root, "parked-b"), directory),
+    ],
+  ];
+  for (const [status, breakIt, restoreIt] of refusals) {
+    breakIt();
+    const result = read();
+    expect(result.status).toBe(status);
+    expect(result).not.toHaveProperty("coverageIdentity");
+    restoreIt();
+    expect(read()).toMatchObject({ status: "absent", coverageIdentity: identityB });
+  }
+
+  // The same Session keeps its identity across its first published output.
+  fs.renameSync(directory, join(root, "parked-b"));
+  fs.renameSync(join(root, "parked-a"), directory);
+  expect(read()).toMatchObject({ status: "absent", coverageIdentity: identityA });
+  const runId = a.transcript.appendMessage("user", "fixture").id;
+  manager.startSessionRun(manager.readSessionState(id)!, runId);
+  new SessionOutputJournal(root, id, runId).append({
+    type: "text_delta",
+    text: "first output",
+    runId,
+  } as StreamEvent);
+  expect(read()).toMatchObject({ status: "ok", events: 1, coverageIdentity: identityA });
+});
 
 test("invalid options and consumer exceptions stay outside source error classification", () => {
   const f = fixture();

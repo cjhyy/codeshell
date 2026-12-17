@@ -40,26 +40,44 @@ function fixture(options?: SessionHistoryOptions) {
   const live = join(sessions, sessionId);
   let turns = 0;
 
-  /** A whole Session through the real manager and writer, with one finished turn. */
-  function create(body: string, id = sessionId) {
+  /** A valid Session through the real manager that has not published any output yet. */
+  function quiet(id = sessionId) {
     const manager = new SessionManager(sessions);
     const created = manager.create(cwd, "fixture-model", "fixture", id);
     manager.saveStateOrUpdateFields(created.state, { project: { projectId, mainRootId: rootId } });
-    manager.startSessionRun(manager.readSessionState(id)!, runId);
-    const journal = new SessionOutputJournal(sessions, id, runId);
-    const say = (text: string) => {
-      const messageId = `message-${turns}`;
-      for (const event of [
-        { type: "stream_request_start", turnNumber: turns++, messageId, runId },
-        { type: "text_delta", text, runId },
-        { type: "assistant_message", messageId, message: { role: "assistant", content: text } },
-        { type: "turn_complete", reason: "completed", text, runId },
-      ])
-        journal.append({ ...event, runId } as unknown as StreamEvent);
+    /** Its first output through the real writer: one finished turn. */
+    const publish = (body: string) => {
+      manager.startSessionRun(manager.readSessionState(id)!, runId);
+      const journal = new SessionOutputJournal(sessions, id, runId);
+      const say = (text: string) => {
+        const messageId = `message-${turns}`;
+        for (const event of [
+          { type: "stream_request_start", turnNumber: turns++, messageId, runId },
+          { type: "text_delta", text, runId },
+          { type: "assistant_message", messageId, message: { role: "assistant", content: text } },
+          { type: "turn_complete", reason: "completed", text, runId },
+        ])
+          journal.append({ ...event, runId } as unknown as StreamEvent);
+      };
+      journal.append({ type: "session_started", sessionId: id, promptTokens: 0, runId } as never);
+      say(body);
+      return say;
     };
-    journal.append({ type: "session_started", sessionId: id, promptTokens: 0, runId } as never);
-    say(body);
-    return { createdAt: created.state.startedAt, say };
+    return { createdAt: created.state.startedAt, publish };
+  }
+
+  /** A whole Session through the real manager and writer, with one finished turn. */
+  function create(body: string, id = sessionId) {
+    const made = quiet(id);
+    return { createdAt: made.createdAt, say: made.publish(body) };
+  }
+
+  /** The registration identity another Host directory verifies for what is on disk now. */
+  function registeredElsewhere(createdAt: number) {
+    const other = new SessionV2Directory(join(dir, `v2-other-${cleanups.length}`), sessions);
+    cleanups.push(() => other.close());
+    if (!other.register({ sessionId, projectId, createdAt })) throw new Error("not registered");
+    return other.historyIdentity({ hostId: other.hostId, projectId, sessionId }, [rootId], cwd)!;
   }
 
   /** What the journal on disk verifies as, read without any index. */
@@ -93,6 +111,8 @@ function fixture(options?: SessionHistoryOptions) {
     index,
     scope,
     create,
+    quiet,
+    registeredElsewhere,
     source,
     rows,
     identity: (roots: readonly string[] = [rootId], at: string | undefined = cwd) =>
@@ -295,18 +315,102 @@ test("the registered Session keeps projecting incrementally under its identity",
     expect(items).toContain(text);
 });
 
-test("an identity does not turn an unpublished or unknown Session into a mismatch", () => {
+for (const warm of [true, false]) {
+  const mode = warm ? "warm index" : "cold index";
+  test(`an unpublished Session standing in for A is refused under A's identity (${mode})`, () => {
+    const f = fixture();
+    const a = f.create("body of A");
+    expect(f.register(a.createdAt)).toBe(true);
+    const identityA = f.identity()!;
+    if (warm) {
+      const first = f.index.project(sessionId, identityA);
+      expect(first).toMatchObject({ status: "ok", rebuilt: true, events: f.source().events });
+      expect(f.rows().items).toHaveLength(1);
+      expect(JSON.stringify(f.rows().items)).toContain("body of A");
+    }
+    const rowsOfA = f.rows();
+    expect(rowsOfA.projection_state).toHaveLength(warm ? 1 : 0);
+
+    // B: same name, valid, registered nowhere here, and it never published output.
+    f.park("parked-a");
+    const b = f.quiet();
+    const identityB = f.registeredElsewhere(b.createdAt);
+    expect(identityB).toMatch(/^[a-f0-9]{64}$/);
+    expect(identityB).not.toBe(identityA);
+    expect(f.identity()).toBeNull();
+    // Not "empty": nothing of A is dropped, replaced or marked, and no body is returned.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      refused(f.index.project(sessionId, identityA), identityA, identityB, f.dir, "body of");
+      expect(f.rows()).toEqual(rowsOfA);
+    }
+
+    // A is back under its still valid registration: nothing has to be read again.
+    f.park("parked-b");
+    f.restore("parked-a");
+    expect(f.identity()).toBe(identityA);
+    const back = f.index.project(sessionId, identityA);
+    if (warm) {
+      expect(back).toMatchObject({ status: "ok", rebuilt: false, events: 0, bytesRead: 0 });
+      expect(back).toMatchObject({ batches: 0, archiveBatches: 0 });
+      expect(f.rows()).toEqual(rowsOfA);
+    } else {
+      expect(back).toMatchObject({ status: "ok", rebuilt: true, events: f.source().events });
+      expect(JSON.stringify(f.rows().items)).toContain("body of A");
+    }
+    const kept = f.rows();
+    refused(f.index.project(sessionId, identityB), identityA, identityB, f.dir, "body of");
+    expect(f.rows()).toEqual(kept);
+
+    // The real B under its own registration identity is an empty Session, as before.
+    f.park("parked-a");
+    f.restore("parked-b");
+    const empty = f.index.project(sessionId, identityB);
+    expect(empty).toEqual({ status: "empty", sessionId, reason: expect.any(String) });
+    expect(JSON.stringify(empty)).not.toContain("body of");
+    const rowsOfB = f.rows();
+    expect(rowsOfB).toEqual({ turns: [], items: [], removed_items: [], projection_state: [] });
+    // The internal continuation (no identity) is unchanged.
+    expect(f.index.project(sessionId)).toEqual(empty);
+    refused(f.index.project(sessionId, identityA), identityA, identityB, f.dir, "body of");
+    expect(f.rows()).toEqual(rowsOfB);
+  });
+}
+
+test("a registration made before the first output still admits the Session after it", () => {
   const f = fixture();
-  const manager = new SessionManager(f.sessions);
-  const quiet = manager.create(f.cwd, "fixture-model", "fixture", sessionId);
-  manager.saveStateOrUpdateFields(quiet.state, { project: { projectId, mainRootId: rootId } });
-  expect(f.register(quiet.state.startedAt)).toBe(true);
+  const quiet = f.quiet();
+  expect(f.register(quiet.createdAt)).toBe(true);
   const identity = f.identity()!;
   expect(identity).toMatch(/^[a-f0-9]{64}$/);
   const plain = f.index.project(sessionId);
   expect(plain.status).toBe("empty");
   expect(f.index.project(sessionId, identity)).toEqual(plain);
-  expect(f.index.project(sessionId, "f".repeat(64))).toEqual(plain);
+  expect(f.rows().projection_state).toEqual([]);
+
+  const say = quiet.publish("first body");
+  expect(f.identity()).toBe(identity);
+  expect(f.source().coverageIdentity).toBe(identity);
+  const first = f.index.project(sessionId, identity);
+  expect(first).toMatchObject({ status: "ok", rebuilt: true, events: f.source().events });
+  say("second body");
+  expect(f.index.project(sessionId, identity)).toMatchObject({ status: "ok", rebuilt: false });
+  const items = JSON.stringify(f.rows().items);
+  for (const text of ["first body", "second body"]) expect(items).toContain(text);
+  refused(f.index.project(sessionId, "f".repeat(64)), identity, f.dir, "body");
+});
+
+test("an unpublished Session is empty only under its own identity; unknown stays unavailable", () => {
+  const f = fixture();
+  const quiet = f.quiet();
+  expect(f.register(quiet.createdAt)).toBe(true);
+  const identity = f.identity()!;
+  expect(identity).toMatch(/^[a-f0-9]{64}$/);
+  const plain = f.index.project(sessionId);
+  expect(plain.status).toBe("empty");
+  expect(f.index.project(sessionId, identity)).toEqual(plain);
+  const none = f.rows();
+  refused(f.index.project(sessionId, "f".repeat(64)), identity, f.dir);
+  expect(f.rows()).toEqual(none);
   expect(f.index.project("never-created", identity)).toEqual(f.index.project("never-created"));
   expect(f.index.project("never-created").status).toBe("unavailable");
 });
