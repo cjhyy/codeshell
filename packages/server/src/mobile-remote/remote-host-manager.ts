@@ -1063,10 +1063,17 @@ export class RemoteHostManager extends EventEmitter {
    *  per-device replies (chat.accepted, session.list.ok, permission.mode, …) so
    *  one phone's session/permission state never leaks onto another's screen.
    *  A device with no live socket (raced a disconnect) is a silent no-op. */
-  sendToDevice(deviceId: string, event: MobileServerEvent): void {
+  sendToDevice(deviceId: string, event: MobileServerEvent, snapshotViewer?: string): void {
     const payload = JSON.stringify(event);
     for (const client of this.wss?.clients ?? []) {
       if (client.readyState === client.OPEN && this.authed.get(client) === deviceId) {
+        // Explicit session.sync replies share a wire shape with unsolicited recovery.
+        // Only the requesting socket can bypass the live subscription filter.
+        if (event.type === "session.snapshot" && snapshotViewer !== undefined) {
+          if (this.viewers.get(client) === snapshotViewer && this.hasSocketAccess(client))
+            this.sendBounded(client, payload);
+          continue;
+        }
         if (!this.sessionReaders.get(client)?.stream?.hidesLegacy(payload))
           this.sendBounded(client, payload);
       }

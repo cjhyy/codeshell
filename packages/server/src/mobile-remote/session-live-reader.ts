@@ -80,10 +80,15 @@ export class MobileSessionStream {
     if (!this.watched.size && !this.pending.size) return false;
     try {
       const frame = JSON.parse(payload);
+      const sessionId =
+        frame?.type === "session.stream" || frame?.type === "session.snapshot"
+          ? frame.sessionId
+          : frame?.method === "agent/streamEvent" && frame.id === undefined
+            ? frame.params?.sessionId
+            : undefined;
       return (
-        frame?.method === "agent/streamEvent" &&
-        (this.watched.has(frame.params?.sessionId) ||
-          [...this.pending].some((p) => p.sessionId === frame.params?.sessionId))
+        typeof sessionId === "string" &&
+        (this.watched.has(sessionId) || [...this.pending].some((p) => p.sessionId === sessionId))
       );
     } catch {
       return false;
@@ -130,15 +135,19 @@ export class MobileSessionStream {
       },
     ));
     if ("sessionId" in address) this.pending.add(address);
-    const answer = await peer.request(method, address).finally(() => {
-      if ("sessionId" in address) this.pending.delete(address);
-    });
-    if (this.peer !== peer || !current() || session.readGrant(method) !== grant) {
-      if ("result" in answer) answer.cancel();
-      return reply({ error: { code: -32010, message: "Session access expired" } });
-    }
-    if ("error" in answer) return reply(answer);
+    let answer: Awaited<ReturnType<typeof peer.request>> | undefined;
     try {
+      answer = await peer.request(method, address);
+      if (
+        this.generation !== generation ||
+        this.peer !== peer ||
+        !current() ||
+        session.readGrant(method) !== grant
+      ) {
+        if ("result" in answer) answer.cancel();
+        return reply({ error: { code: -32010, message: "Session access expired" } });
+      }
+      if ("error" in answer) return reply(answer);
       answer.assertCurrent();
       if (session.acceptsResult(method, answer.result, grant) && reply({ result: answer.result })) {
         if ("sessionId" in address && "subscriptionId" in answer.result) {
@@ -150,8 +159,10 @@ export class MobileSessionStream {
         answer.delivered();
       } else answer.cancel();
     } catch (error) {
-      answer.cancel();
+      if (answer && "result" in answer) answer.cancel();
       throw error;
+    } finally {
+      if ("sessionId" in address) this.pending.delete(address);
     }
   }
 }

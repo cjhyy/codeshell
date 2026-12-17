@@ -79,14 +79,34 @@ test("mobile push rejects a gap or stale physical peer before any payload escape
       };
     },
   });
-  const watch = () =>
-    stream.handle(sub, { hostId: "host", sessionId: "s", incarnation: "i", since: 0 }, () => true);
+  const watch = (accept = true) =>
+    stream.handle(
+      sub,
+      { hostId: "host", sessionId: "s", incarnation: "i", since: 0 },
+      () => accept,
+    );
+  const hidden = (frame: object) => stream.hidesLegacy(JSON.stringify(frame));
+  const legacy = { type: "session.stream", sessionId: "s" };
+  const rejected = watch(false);
+  expect(hidden(legacy)).toBe(true);
+  expect(hidden({ type: "session.snapshot", sessionId: "s" })).toBe(true);
+  expect(hidden({ ...legacy, sessionId: "other" })).toBe(false);
+  expect(hidden({ type: "permission.mode", sessionId: "s", event: legacy })).toBe(false);
+  expect(hidden({ jsonrpc: "2.0", id: 1, method: "agent/streamEvent", params: legacy })).toBe(
+    false,
+  );
+  expect(hidden({ jsonrpc: "2.0", id: 2, result: legacy })).toBe(false);
+  await rejected;
+  expect(hidden(legacy)).toBe(false);
   await watch();
+  expect(hidden(legacy)).toBe(true);
   expect(callbacks[0]!(1)).toBe(true);
   expect(callbacks[0]!(3)).toBe(false);
   expect(closed).toBe(1);
+  expect(hidden(legacy)).toBe(false);
   await watch();
   expect(callbacks[0]!(2)).toBe(false);
+  expect(hidden(legacy)).toBe(true);
   expect(callbacks[1]!(1)).toBe(true);
   expect(packets).toEqual([
     "session-v2/synchronized",
