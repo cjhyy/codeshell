@@ -18,9 +18,9 @@ import {
   sessionAttachmentParamsV3,
   sessionPending,
   sessionV3,
-  type SessionDirectoryEntry,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
+import type { HistoryOpenInput } from "./session-history-pending.js";
 import { resolveSessionHistoryAttachment } from "./session-history-attachment.js";
 import type { SessionHistoryIndex } from "./session-history-index.js";
 import {
@@ -46,12 +46,7 @@ export interface SessionHistoryReadTrust {
   historyEnvelopeBytes?: number;
 }
 
-export interface SessionHistoryOpenTrust extends SessionHistoryReadTrust {
-  /** 已登记的会话记录，原样返回。 */
-  session: SessionDirectoryEntry;
-  /** Host 上仍有等待方的提问和审批，原样返回。 */
-  pending: SessionV3Result<"session-v2/sessions/open">["pending"];
-}
+export type SessionHistoryOpenTrust = SessionHistoryReadTrust & HistoryOpenInput;
 
 export type SessionHistoryReadCommand =
   | { read: "sessions/open"; params: unknown; context: SessionHistoryOpenTrust }
@@ -147,10 +142,15 @@ export function prepareSessionHistoryRead(
   if (read === "sessions/open") {
     // 会话记录和待处理请求只用上游给的，缺了或不合约定都不补造。
     const session = directoryEntry.safeParse((context as SessionHistoryOpenTrust).session);
-    const pending = sessionPending.safeParse((context as SessionHistoryOpenTrust).pending);
-    if (!session.success || !pending.success) return INVALID_CONTEXT;
+    if (!session.success) return INVALID_CONTEXT;
     if (session.data.hostId !== hostId || session.data.sessionId !== sessionId)
       return INVALID_ADDRESS;
+    const { waiters, pending: given } = context as SessionHistoryOpenTrust;
+    if (Array.isArray(waiters) && given === undefined) {
+      return (pages) => pages.open(address, { ...trusted, session: session.data, waiters });
+    }
+    const pending = sessionPending.safeParse(given);
+    if (!pending.success || waiters !== undefined) return INVALID_CONTEXT;
     const open = { ...trusted, session: session.data, pending: pending.data };
     return (pages) => pages.open(address, open);
   }

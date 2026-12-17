@@ -10,7 +10,11 @@
  * 短文案。内部状态、字节数、定位信息和失败原因都不出去，客户端只按错误码处理。
  * 读取结果放不下是 `sessionHistoryTooLarge`；成功包自己不合约定或已越预算是内部错误。
  */
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { matchesPending } from "./session-history-pending.js";
 import {
+  sessionHistoryPageBytes,
   sessionAccessRevoked,
   sessionDirectoryChanged,
   sessionHistoryTooLarge,
@@ -26,7 +30,7 @@ import {
 import { historyJsonBytes } from "./session-history-item-size.js";
 import { historyEnvelopeBytes } from "./session-history-pages.js";
 
-type Read = "turns/list" | "items/list" | "items/read";
+type Read = "sessions/open" | "turns/list" | "items/list" | "items/read";
 type ReadCommand = Extract<SessionHistoryReadCommand, { read: Read }>;
 type Failure = { error: { code: number; message: string } };
 
@@ -35,7 +39,7 @@ export type SessionHistoryReply<Command extends ReadCommand = ReadCommand> =
   | { result: SessionV3Result<`session-v2/${Command["read"]}`> }
   | Failure;
 
-const READS: readonly string[] = ["turns/list", "items/list", "items/read"];
+const READS: readonly string[] = ["sessions/open", "turns/list", "items/list", "items/read"];
 const failure = (code: number, message: string): Failure => ({ error: { code, message } });
 // 每个错误对象的 JSON 都不超过桌面错误信封预检所用的那一个。
 const INTERNAL = failure(-32603, "会话历史暂时无法读取");
@@ -68,6 +72,39 @@ function failed(reply: { status?: unknown; reason?: unknown }): Failure {
 function unpublished(command: ReadCommand): { result: unknown } | Failure {
   const prepared = prepareSessionHistoryRead(command);
   if (typeof prepared !== "function") return failed(prepared);
+  if (command.read === "sessions/open") {
+    const { session, waiters, pending, expectedCoverageIdentity } = command.context;
+    if (
+      waiters?.length ||
+      session.pendingQuestions ||
+      session.pendingApprovals ||
+      pending?.questions.length ||
+      pending?.approvals.length
+    )
+      return INTERNAL;
+    const incarnation =
+      "unpublished:" +
+      createHash("sha256")
+        .update(
+          JSON.stringify([
+            session.hostId,
+            session.projectId,
+            session.sessionId,
+            session.createdAt,
+            expectedCoverageIdentity,
+          ]),
+        )
+        .digest("hex");
+    return {
+      result: {
+        session,
+        incarnation,
+        turns: [],
+        watermark: 0,
+        pending: { questions: [], approvals: [] },
+      },
+    };
+  }
   if (command.read === "items/read") {
     const { itemIds, range } = sessionV3["session-v2/items/read"].params.parse(command.params);
     return {
@@ -95,17 +132,74 @@ function answer(command: ReadCommand, reply: unknown): { result: unknown } | Fai
   if (status !== "ok" && status !== "empty") return failed(given);
   const envelope = historyEnvelopeBytes(command.context);
   if (envelope === undefined) return INTERNAL;
-  const room = limits.pageBytes - envelope;
+  const room =
+    (command.read === "sessions/open"
+      ? sessionHistoryPageBytes(
+          "session-v2/sessions/open",
+          command.params as Record<string, unknown>,
+        )
+      : limits.pageBytes) - envelope;
 
   if (status === "empty") {
     const sent = unpublished(command);
     if ("result" in sent && historyJsonBytes(sent.result) > room) return TOO_LARGE;
     return sent;
   }
-  // 分页时已按完整结果计量，这里不再序列化整页。
+  // 普通分页沿用分页器的计量。首屏还要复核上游附带的目录、待处理请求和完整字节数。
   if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > room)
     return INTERNAL;
+  if (command.read === "sessions/open") {
+    const parsed = sessionV3["session-v2/sessions/open"].result.safeParse(result);
+    if (
+      !parsed.success ||
+      typeof prepareSessionHistoryRead(command) !== "function" ||
+      historyJsonBytes(result) !== bytes
+    )
+      return INTERNAL;
+    const { session, pending } = parsed.data;
+    if (
+      !isDeepStrictEqual(session, command.context.session) ||
+      !matchesPending(session, pending, command.context.waiters) ||
+      (command.context.pending && !isDeepStrictEqual(pending, command.context.pending))
+    )
+      return INTERNAL;
+    return { result };
+  }
   return sessionV3[`session-v2/${command.read}`].result.safeParse(result).success
     ? { result }
     : INTERNAL;
+}
+
+/** The receiver already validated the v3 shape. Bind a successful open to its
+ * request and remeasure it even on channels with a short envelope. */
+export function fitsSessionOpen(params: unknown, result: unknown, envelopeBytes: number) {
+  const method = "session-v2/sessions/open";
+  const request = sessionV3[method].params.safeParse(params);
+  if (!request.success) return false;
+  const { session, pending, turns, backwardsCursor, watermark } = result as SessionV3Result<
+    typeof method
+  >;
+  const { hostId, sessionId, initialTurnsPage } = request.data;
+  return (
+    session.hostId === hostId &&
+    session.sessionId === sessionId &&
+    matchesPending(session, pending) &&
+    (!backwardsCursor || turns.length > 0) &&
+    new Set(turns.map((t) => t.turnId)).size === turns.length &&
+    turns.every(
+      (t) =>
+        t.ordinal <= watermark &&
+        t.updatedOrdinal <= watermark &&
+        t.items?.every((item) => item.turnId === t.turnId) !== false &&
+        (t.itemsView === "notLoaded"
+          ? !t.items
+          : t.items !== undefined &&
+            initialTurnsPage?.itemsView !== "notLoaded" &&
+            (t.itemsView === "summary" ||
+              (initialTurnsPage?.itemsView === "full" && t.itemsView === "full"))),
+    ) &&
+    turns.length <= (initialTurnsPage?.limit ?? limits.turnsPageDefault) &&
+    historyJsonBytes(result) + Math.max(1024, envelopeBytes) <=
+      sessionHistoryPageBytes(method, request.data)
+  );
 }

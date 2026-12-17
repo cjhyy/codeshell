@@ -26,11 +26,11 @@ import {
   sessionV3,
   summarizeTurn,
   type ItemsView,
-  type SessionDirectoryEntry,
   type SessionItem,
   type SessionTurn,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
+import { projectedPending, type HistoryOpenInput } from "./session-history-pending.js";
 import { HistoryCursorCodec, type HistoryCursorScope } from "./session-history-cursor.js";
 import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-history-index.js";
 import {
@@ -72,12 +72,7 @@ export interface HistoryReadContext {
   historyEnvelopeBytes?: number;
 }
 
-export interface HistoryOpenContext extends HistoryReadContext {
-  /** The registered record of the Session, returned as given. */
-  session: SessionDirectoryEntry;
-  /** The questions and approvals that still have a waiter on the Host, returned as given. */
-  pending: SessionV3Result<"session-v2/sessions/open">["pending"];
-}
+export type HistoryOpenContext = HistoryReadContext & HistoryOpenInput;
 
 export type HistoryReadFailure =
   /** A valid Session that has published nothing. The directory layer answers for it. */
@@ -167,7 +162,7 @@ export class SessionHistoryPages {
     const parsed = sessionV3["session-v2/sessions/open"].params.safeParse(params);
     if (!parsed.success) return INVALID_PARAMS;
     const { hostId, sessionId, initialTurnsPage: first } = parsed.data;
-    const { session, pending } = context;
+    const { session } = context;
     const envelope = historyEnvelopeBytes(context);
     if (envelope === undefined) return INVALID_CONTEXT;
     if (hostId !== context.hostId || session.hostId !== hostId || session.sessionId !== sessionId)
@@ -180,6 +175,10 @@ export class SessionHistoryPages {
     };
     return this.read(sessionId, context, (db, current) => {
       const { incarnation, watermark } = current;
+      const pending = context.waiters
+        ? projectedPending(db, current, session, context.waiters)
+        : context.pending;
+      if (!pending) return { status: "sourceFailed", cause: "busy" };
       const shell: Open = { session, incarnation, turns: [], watermark, pending };
       const fixed = historyJsonBytes(shell);
       const view = first?.itemsView ?? "summary";

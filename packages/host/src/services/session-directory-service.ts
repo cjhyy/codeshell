@@ -112,6 +112,24 @@ export class SessionDirectoryService {
     return (await this.run(authority, projectId)) as DirectorySnapshot;
   }
 
+  /** Open never enumerates a project or touches another session's activity. */
+  async single(authority: DirectoryAuthority, sessionId: string, coverage: string) {
+    const projectId = await this.deps.project(sessionId);
+    if (!projectId) throw denied();
+    const result = (await this.run(authority, projectId, undefined, undefined, {
+      sessionId,
+      coverage,
+    })) as Extract<DirectoryAnswer, { kind: "single" }>;
+    if (
+      result.kind !== "single" ||
+      result.session.projectId !== projectId ||
+      result.activity.sessionId !== sessionId ||
+      result.activity.coverage !== coverage
+    )
+      throw denied();
+    return result;
+  }
+
   async read(method: DirectoryRead, params: unknown, authority: DirectoryAuthority) {
     const parsed = sessionV3[method].params.safeParse(params);
     if (!parsed.success) throw invalid();
@@ -136,6 +154,7 @@ export class SessionDirectoryService {
     projectId?: string,
     list?: List,
     change?: DirectoryChange,
+    focus?: { sessionId: string; coverage: string },
   ): Promise<unknown> {
     let token: string | undefined;
     let repaired = false;
@@ -146,10 +165,11 @@ export class SessionDirectoryService {
         authority.assertCurrent();
         const { ids: projects, scope } = await authority.projects(projectId);
         if (projectId !== undefined && !projects.includes(projectId)) throw denied();
+        const selected = focus ? [projectId!] : projects;
         const inventory = await this.deps.request({
           kind: "inventory",
-          projects,
-          sessionId: change?.input.sessionId,
+          projects: selected,
+          sessionId: focus?.sessionId ?? change?.input.sessionId,
         });
         if (inventory?.kind !== "inventory") throw busy();
         const views: DirectoryView[] = [];
@@ -158,6 +178,13 @@ export class SessionDirectoryService {
           change?.method === "updateSettings" ? (change.input.model ?? undefined) : undefined;
         for (const row of inventory.rows) {
           authority.assertCurrent();
+          if (
+            focus &&
+            (row.sessionId !== focus.sessionId ||
+              row.projectId !== projectId ||
+              row.incarnation !== focus.coverage)
+          )
+            throw denied();
           const grant = await authority.authorize(row, !!change, model);
           if (!grant) continue;
           if (change) {
@@ -174,7 +201,7 @@ export class SessionDirectoryService {
         };
         await check();
         const view = views[0];
-        if (change && (!view || views.length !== 1)) throw denied();
+        if ((change || focus) && (!view || views.length !== 1)) throw denied();
         const result = await this.deps.request(
           change
             ? {
@@ -185,7 +212,15 @@ export class SessionDirectoryService {
                 token,
                 permit: authority.permit,
               }
-            : { kind: "snapshot", projects, views, scope, list, versions: inventory.versions },
+            : {
+                kind: "snapshot",
+                projects: selected,
+                views,
+                scope,
+                list,
+                single: focus?.sessionId,
+                versions: inventory.versions,
+              },
         );
         if (result?.kind === "release") token = result.token;
         await check();
@@ -211,6 +246,8 @@ export class SessionDirectoryService {
             throw invalid();
           case "denied":
             throw denied();
+          case "single":
+            return result;
           case "snapshot":
             return result.snapshot;
           case "result":
