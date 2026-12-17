@@ -71,14 +71,22 @@ export class Inputs {
       if (id === undefined || e.request.sessionId === id) this.entries.delete(k);
     for (const [k, r] of this.confirmed)
       if (id === undefined || r.sessionId === id) this.confirmed.delete(k);
-    for (const [token, sessionId] of this.lookups)
+    for (const [token, { sessionId }] of this.lookups)
       if (id === undefined || sessionId === id) this.lookups.delete(token);
   }
   forgetHistory(id: string) {
     for (const [key, e] of this.entries)
       if (e.request.sessionId === id && e.seen && !e.flight) this.entries.delete(key);
   }
-  private lookups = new Map<symbol, string>();
+  private lookups = new Map<symbol, Lookup>();
+  projectSessions(projectId: string) {
+    const ids = new Set<string>();
+    for (const { request } of this.entries.values())
+      if (request.projectId === projectId) ids.add(request.sessionId);
+    for (const r of this.confirmed.values()) if (r.projectId === projectId) ids.add(r.sessionId);
+    for (const r of this.lookups.values()) if (r.projectId === projectId) ids.add(r.sessionId);
+    return ids;
+  }
   observe(id: string, items: SessionItem[]) {
     for (const i of items)
       if (i.type === "userMessage" && i.clientMessageId) {
@@ -119,7 +127,7 @@ export class Inputs {
   async lookup(params: Lookup) {
     const c = this.transport(),
       token = Symbol();
-    this.lookups.set(token, params.sessionId);
+    this.lookups.set(token, params);
     try {
       const receipt = await c.rpc("session-v2/sessions/getInputReceipt", params);
       check(

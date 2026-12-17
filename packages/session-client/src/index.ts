@@ -46,6 +46,8 @@ export class SessionClient {
   );
   private writes = new Map<symbol, string>();
   private blocked = new Set<string>();
+  private deniedProjects = new Set<string>();
+  private hidden = new Set<string>();
   private active = true;
   constructor(private options: ClientOptions) {}
   get current(): SessionView | undefined {
@@ -167,6 +169,8 @@ export class SessionClient {
     this.cache.clear();
     this.inputs.clear();
     this.blocked.clear();
+    this.deniedProjects.clear();
+    this.hidden.clear();
     this.writes.clear();
   }
   unbind() {
@@ -185,14 +189,41 @@ export class SessionClient {
     this.inputs.clear(id);
     for (const [token, sessionId] of this.writes) if (sessionId === id) this.writes.delete(token);
   }
-  revoke(id: string) {
+  private forget(id: string) {
     this.sessions.get(id)?.release();
     this.sessions.delete(id);
+    if (this.selected === id) this.selected = undefined;
     this.cache.delete(id);
-    this.blocked.add(id);
     this.invalidate(id);
+  }
+  revoke(id: string) {
+    this.blocked.add(id);
+    this.forget(id);
     for (const d of this.directories) d.drop(id);
     this.changed();
+  }
+  private removed(id: string) {
+    // Visibility can be lost temporarily. A future authorized open may
+    // start again, but cannot reuse any previous snapshot or pending data.
+    this.hidden.add(id);
+    this.forget(id);
+  }
+  private denyProject(projectId: string) {
+    this.deniedProjects.add(projectId);
+    const ids = this.inputs.projectSessions(projectId);
+    for (const [id, s] of this.sessions) if (s.projectId === projectId) ids.add(id);
+    for (const [id, h] of this.cache) if (h.session.projectId === projectId) ids.add(id);
+    for (const d of this.directories) for (const id of d.deny(projectId)) ids.add(id);
+    for (const id of ids) {
+      this.blocked.add(id);
+      this.forget(id);
+    }
+    this.changed();
+  }
+  private authorize(row: SessionDirectoryEntry) {
+    if (this.deniedProjects.has(row.projectId) || this.blocked.has(row.sessionId))
+      throw Object.assign(Error("Session access revoked"), { code: -32010 });
+    this.hidden.delete(row.sessionId);
   }
   close(id: string) {
     const history = this.sessions.get(id)?.release();
@@ -233,6 +264,7 @@ export class SessionClient {
         inputs: this.inputs,
         connection: () => this.connection(),
         foreground: () => this.active,
+        authorize: (row) => this.authorize(row),
         changed: () => this.changed(),
         revoke: (id) => this.revoke(id),
         evict: (id) => this.sessions.get(id)?.limit(),
@@ -263,7 +295,11 @@ export class SessionClient {
         changed: () => this.changed(),
         row: (r) => this.row(r),
         blocked: (id) => this.blocked.has(id),
-        revoke: (id) => this.revoke(id),
+        denied: (id) => this.deniedProjects.has(id),
+        deny: (id) => this.denyProject(id),
+        removed: (id) => this.removed(id),
+        peers: () => this.directories,
+        project: (id) => this.sessions.get(id)?.projectId ?? this.cache.get(id)?.session.projectId,
         forget: (d) => this.directories.delete(d),
       },
       [...projects],
@@ -280,6 +316,7 @@ export class SessionClient {
     }
   }
   private row(r: SessionDirectoryEntry) {
+    this.authorize(r);
     this.sessions.get(r.sessionId)?.updateRow(r);
     const h = this.cache.get(r.sessionId);
     if (h && h.session.projectId === r.projectId) h.session = r;
@@ -297,7 +334,12 @@ export class SessionClient {
       check(this.writes.has(token));
       if ("session" in result)
         check(result.session.hostId === c.hostId && result.session.sessionId === params.sessionId);
-      for (const d of this.directories) d.write(params.sessionId, result);
+      if ("session" in result) check(!this.deniedProjects.has(result.session.projectId));
+      const handled = new Set<string>();
+      await Promise.all(
+        [...this.directories].map((d) => d.write(params.sessionId, result, handled)),
+      );
+      check(this.writes.has(token));
       this.changed();
       return result;
     } catch (e) {
@@ -318,7 +360,11 @@ export class SessionClient {
     return this.write("session-v2/sessions/updateSettings", p);
   }
   async submitInput(p: SessionInput): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
-    check(!this.blocked.has(p.sessionId));
+    check(
+      !this.blocked.has(p.sessionId) &&
+        !this.deniedProjects.has(p.projectId) &&
+        !this.hidden.has(p.sessionId),
+    );
     const known = this.sessions.get(p.sessionId)?.state.items ?? [
       ...(this.cache.get(p.sessionId)?.items.values() ?? []),
     ];
@@ -330,7 +376,11 @@ export class SessionClient {
   async getInputReceipt(
     p: SessionV3Params<"session-v2/sessions/getInputReceipt">,
   ): Promise<SessionV3Result<"session-v2/sessions/getInputReceipt">> {
-    check(!this.blocked.has(p.sessionId));
+    check(
+      !this.blocked.has(p.sessionId) &&
+        !this.deniedProjects.has(p.projectId) &&
+        !this.hidden.has(p.sessionId),
+    );
     return this.inputs.lookup(p);
   }
 }

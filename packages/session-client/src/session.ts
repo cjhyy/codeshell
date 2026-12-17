@@ -10,7 +10,16 @@ import {
   type Status,
   type ClientOptions,
 } from "./protocol.js";
-import { History, emptyBatch, address, visibleItems, type ChangeSet } from "./history.js";
+import {
+  History,
+  emptyBatch,
+  address,
+  visibleItems,
+  type ChangeSet,
+  type Direction,
+  type TurnRequest,
+  turnOrder,
+} from "./history.js";
 import { Overlay } from "./live.js";
 import type { Inputs, OptimisticInput } from "./inputs.js";
 
@@ -22,6 +31,7 @@ type Owner = {
   inputs: Inputs;
   connection(): Connection;
   foreground(): boolean;
+  authorize(row: Opened["session"]): void;
   changed(): void;
   revoke(id: string): void;
   evict(id: string): void;
@@ -38,6 +48,9 @@ export type SessionState = ChangeSet & {
   syncing: boolean;
   expanded: string[];
   olderCursor?: string;
+  newerCursor?: string;
+  hasOlder: boolean;
+  hasNewer: boolean;
   evicted: boolean;
   anchor?: Address | { turnId: string };
   visibleItems: SessionItem[];
@@ -49,6 +62,7 @@ export type SessionView = Pick<
   | "state"
   | "listTurns"
   | "older"
+  | "newer"
   | "listItems"
   | "readItems"
   | "expand"
@@ -89,7 +103,12 @@ export class Session {
   ) {
     this.history = history;
     this.previousIncarnation = history?.incarnation;
+    this.project = history?.session.projectId;
     this.mobile = owner.options.profile === "mobile";
+  }
+  private project?: string;
+  get projectId() {
+    return this.history?.session.projectId ?? this.project;
   }
   get state(): SessionState {
     const h = this.history;
@@ -127,6 +146,9 @@ export class Session {
       expanded: [...this.expanded],
       anchor: h?.anchor,
       olderCursor: h?.olderCursor,
+      newerCursor: h?.newerCursor,
+      hasOlder: !!h?.edges.desc,
+      hasNewer: !!h?.edges.asc,
       evicted: !!h?.evicted,
       optimistic: this.closed ? [] : this.owner.inputs.visible(this.id, view.items),
       suppressed: new Map(this.overlay.suppressed),
@@ -178,6 +200,7 @@ export class Session {
     return {
       c: this.owner.connection(),
       h,
+      authority: () => check(this.current(generation) && h === this.history),
       guard: () => check(this.current(generation) && h === this.history && h.revision === revision),
     };
   }
@@ -317,6 +340,8 @@ export class Session {
         answer.session.sessionId === this.id &&
         answer.session.hostId === c.hostId,
     );
+    this.owner.authorize(answer.session);
+    this.project = answer.session.projectId;
     const h = new History(answer, this.owner.options);
     if (this.previousIncarnation && this.previousIncarnation !== answer.incarnation) {
       this.expanded.clear();
@@ -366,31 +391,24 @@ export class Session {
       try {
         const page = await c.rpc("session-v2/turns/list", { ...origin, ...this.address(c) });
         check(this.current(gen));
-        for (const t of page.data) {
-          h.putTurn(t);
-          h.origins.set(t.turnId, origin);
+        if (page.data.some((t) => t.turnId === h.anchor?.turnId)) {
+          h.ingest(page, origin, origin.sortDirection ?? "desc", "seek");
+          return;
         }
-        h.trim();
       } catch (err) {
         if (!this.current(gen) || !origin.cursor || code(err) !== -32602) throw err;
       }
     }
     const seen = new Set<string>();
-    while (h.olderCursor && h.anchor && !h.turns.has(h.anchor.turnId)) {
-      check(!seen.has(h.olderCursor), "Repeated turns cursor");
-      seen.add(h.olderCursor);
-      const page = await c.rpc("session-v2/turns/list", {
-        ...this.address(c),
-        cursor: h.olderCursor,
-        itemsView: this.mobile ? "summary" : "full",
-      });
-      check(this.current(gen));
-      for (const t of page.data) h.putTurn(t);
-      h.olderCursor = page.nextCursor;
-      h.trim();
+    while (h.edges.desc && h.anchor && !h.turns.has(h.anchor.turnId)) {
+      const edge = h.edge("desc")?.turnId;
+      check(edge && !seen.has(edge), "Repeated turns cursor");
+      seen.add(edge);
+      await this.navigate("desc", c, h, () => check(this.current(gen)));
     }
   }
   private async readPending(c: Connection, gen: number) {
+    const prior = this.history?.session;
     // changes has no waiter information. A minimal open refreshes only this
     // live authority, never skipping rows by taking a later open watermark.
     const answer = await c.rpc("session-v2/sessions/open", {
@@ -407,7 +425,11 @@ export class Session {
     const pending = this.owner.foreground() ? answer.pending : undefined;
     const changed = JSON.stringify(this.pending) !== JSON.stringify(pending);
     if (changed) this.pending = pending;
-    if (JSON.stringify(this.history.session) === JSON.stringify(answer.session)) return changed;
+    if (
+      this.history.session !== prior ||
+      JSON.stringify(this.history.session) === JSON.stringify(answer.session)
+    )
+      return changed;
     this.history.session = answer.session;
     return true;
   }
@@ -570,6 +592,8 @@ export class Session {
       }
       default:
         if ("itemId" in n.params) {
+          const { turnId } = n.params;
+          if (!h.tracks(turnId) && !o.batch.turns.some((t) => t.turnId === turnId)) return;
           if (!this.full(n.params.turnId) && n.method !== "session-v2/item/agentMessage/delta")
             return;
           if (!o.delta(n, h)) this.repair(n, gen, n.params);
@@ -626,39 +650,112 @@ export class Session {
     cursor: string | undefined,
     work: (c: Connection, h: History, guard: () => void) => Promise<T>,
   ) {
-    const { c, h, guard } = this.checkpoint();
+    const { c, h, guard, authority } = this.checkpoint();
     try {
       return await work(c, h, guard);
     } catch (e) {
-      guard();
+      // Eviction may retire page data, but never an authority decision
+      // from the still-current connection and session generation.
+      authority();
       if (code(e) === -32010) this.owner.revoke(this.id);
       else if (code(e) === -32021 || (cursor && code(e) === -32602)) await this.start(true);
       throw e;
     }
   }
   older(): Promise<SessionV3Result<"session-v2/turns/list">> {
-    const h = this.checkpoint().h;
-    if (!h.olderCursor && !h.evicted) return Promise.resolve({ data: [] as SessionTurn[] });
-    return this.listTurns({ cursor: h.olderCursor });
+    return this.move("desc");
   }
-  listTurns(
-    options: Options<"session-v2/turns/list"> = {},
+  newer(): Promise<SessionV3Result<"session-v2/turns/list">> {
+    return this.move("asc");
+  }
+  private move(dir: Direction): Promise<SessionV3Result<"session-v2/turns/list">> {
+    const h = this.checkpoint().h;
+    if (!h.edges[dir]) return Promise.resolve({ data: [] });
+    return this.page(h.edges[dir]?.cursor, (c, h, guard) => this.navigate(dir, c, h, guard));
+  }
+  private async navigate(
+    dir: Direction,
+    c: Connection,
+    h: History,
+    guard: () => void,
   ): Promise<SessionV3Result<"session-v2/turns/list">> {
-    return this.page(options.cursor, async (c, h, guard) => {
-      const page = await c.rpc("session-v2/turns/list", {
-        itemsView: this.mobile ? "summary" : "full",
-        ...options,
-        ...this.address(c),
-        limit: Math.min(options.limit ?? 25, c.hello.capabilities.maxTurnsPage),
-      });
+    const edge = h.edge(dir),
+      sign = dir === "asc" ? 1 : -1;
+    const seen = new Set<string>();
+    let params = h.edges[dir]!;
+    let previous: SessionTurn | undefined;
+    const limit = Math.max(
+      1,
+      Math.min(25, this.owner.options.historyTurns ?? 80, c.hello.capabilities.maxTurnsPage),
+    );
+    for (;;) {
       guard();
-      for (const t of page.data) {
-        h.putTurn(t);
-        h.origins.set(t.turnId, { itemsView: this.mobile ? "summary" : "full", ...options });
+      const request = {
+        ...params,
+        itemsView: this.mobile ? ("summary" as const) : ("full" as const),
+        limit,
+      };
+      const outside = h.outsideRevision;
+      let page = await c.rpc("session-v2/turns/list", { ...request, ...this.address(c) });
+      guard();
+      if (h.outsideRevision !== outside) {
+        const current = h.outsideRevision;
+        page = await c.rpc("session-v2/turns/list", { ...request, ...this.address(c) });
+        guard();
+        check(current === h.outsideRevision, "History changed during page read");
       }
-      if (options.cursor === h.olderCursor && options.sortDirection !== "asc")
-        h.olderCursor = page.nextCursor;
-      h.trim(page.data[page.data.length - 1]?.turnId);
+      check(h.edge(dir)?.turnId === edge?.turnId, "Reading window moved");
+      const first = page.data[0];
+      if (first && previous)
+        check(turnOrder(first, previous) * sign > 0, "Nonadvancing turns page");
+      const data = page.data.filter((t) => !edge || turnOrder(t, edge) * sign > 0);
+      if (data.length || !page.nextCursor) {
+        h.ingest(
+          { ...page, data, backwardsCursor: first === data[0] ? page.backwardsCursor : undefined },
+          request,
+          dir,
+        );
+        this.owner.inputs.observe(
+          this.id,
+          page.data.flatMap((t) => t.items ?? []),
+        );
+        this.owner.changed();
+        return {
+          ...page,
+          data: data.filter((t) => h.turns.has(t.turnId)),
+          nextCursor: h.edges[dir]?.cursor,
+        };
+      }
+      check(first && !seen.has(page.nextCursor), "Repeated turns cursor");
+      seen.add(page.nextCursor);
+      previous = page.data.at(-1);
+      params = { cursor: page.nextCursor, sortDirection: dir };
+    }
+  }
+  listTurns(options: TurnRequest = {}): Promise<SessionV3Result<"session-v2/turns/list">> {
+    return this.page(options.cursor, async (c, h, guard) => {
+      const request = {
+        itemsView: this.mobile ? ("summary" as const) : ("full" as const),
+        ...options,
+        limit: Math.min(options.limit ?? 25, c.hello.capabilities.maxTurnsPage),
+      };
+      const outside = h.outsideRevision;
+      const page = await c.rpc("session-v2/turns/list", { ...request, ...this.address(c) });
+      guard();
+      check(outside === h.outsideRevision);
+      const dir =
+        options.sortDirection ??
+        (options.cursor && options.cursor === h.newerCursor ? "asc" : "desc");
+      const adjacent =
+        h.edges[dir] && options.cursor !== undefined && h.edges[dir]?.cursor === options.cursor;
+      const overlap = page.data.some((t) => h.turns.has(t.turnId));
+      if (adjacent || !h.turns.size) h.ingest(page, request, dir);
+      else if (overlap) h.ingest(page, request, dir, "overlap");
+      else if (page.data.length && !h.anchor) {
+        // A direct seek from a different boundary is a new window. Never
+        // splice disconnected ranges or silently displace a pinned anchor.
+        h.ingest(page, request, dir, "seek");
+      }
       this.owner.inputs.observe(
         this.id,
         page.data.flatMap((t) => t.items ?? []),

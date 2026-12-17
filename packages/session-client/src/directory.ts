@@ -4,14 +4,24 @@ import type {
 } from "@cjhyy/code-shell-core/session-v2";
 import { check, code, compareId, type Connection, type Notice } from "./protocol.js";
 
+// One row authority across simultaneous project and global handles. A global
+// commit has no comparable project version, so retain the last known floor.
+// Replacing this object also retires a confirmation for this row alone.
+type Authority = { version: number; global: boolean; row?: Row };
 type Project = {
+  id: string;
   rows: Map<string, Row>;
   version: number;
   cursor?: string;
   page: number;
   loading: boolean;
   buffered: Update[];
-  globalRows: Set<string>;
+  // Only a list describes a project page. Commits on a single row must
+  // never advance the floor for unrelated rows or the stream sequence.
+  records: Map<string, Authority>;
+  invalidated: Set<string>;
+  // Global updates applied through another handle during this list RPC.
+  concurrent?: Set<string>;
 };
 type Update = Extract<
   Notice,
@@ -30,9 +40,16 @@ type Owner = {
   changed(): void;
   row(row: Row): void;
   blocked(id: string): boolean;
-  revoke(id: string): void;
+  deny(projectId: string): void;
+  denied(projectId: string): boolean;
+  removed(id: string): void;
+  project(id: string): string | undefined;
+  peers(): Iterable<Directory>;
   forget(directory: Directory): void;
 };
+function updateId(u: Update) {
+  return "session" in u ? u.session.sessionId : u.sessionId;
+}
 function compare(a: Row, b: Row) {
   return (
     Number(b.pinnedAt !== undefined) - Number(a.pinnedAt !== undefined) ||
@@ -58,14 +75,27 @@ export class Directory {
     check(ids.length && new Set(ids).size === ids.length, "Expected distinct projects");
     this.global = !!options.global || ids.length > 1;
     for (const id of ids)
-      this.projects.set(id, {
-        version: -1,
-        page: 0,
-        loading: false,
-        rows: new Map(),
-        buffered: [],
-        globalRows: new Set(),
-      });
+      if (!owner.denied(id))
+        this.projects.set(id, {
+          id,
+          version: -1,
+          page: 0,
+          loading: false,
+          rows: new Map(),
+          buffered: [],
+          records: this.shared(id),
+          invalidated: new Set(),
+        });
+  }
+  private shared(id: string): Map<string, Authority> {
+    for (const peer of this.owner.peers()) {
+      const p = peer.projects.get(id);
+      if (p) return p.records;
+    }
+    return new Map();
+  }
+  project(sessionId: string) {
+    for (const [id, p] of this.projects) if (p.records.get(sessionId)?.row) return id;
   }
   get scope() {
     return this.global ? undefined : this.ids[0];
@@ -88,6 +118,7 @@ export class Directory {
     this.stop = undefined;
     for (const p of this.projects.values()) {
       p.loading = false;
+      p.concurrent = undefined;
       p.buffered = [];
     }
   }
@@ -97,10 +128,22 @@ export class Directory {
     this.projects.clear();
     this.owner.forget(this);
   }
+  deny(id: string) {
+    const p = this.projects.get(id);
+    if (!p) return [];
+    ++p.page;
+    const ids = new Set(p.rows.keys());
+    for (const [key, record] of p.records) if (record.row) ids.add(key);
+    for (const update of p.buffered) if ("session" in update) ids.add(update.session.sessionId);
+    this.projects.delete(id);
+    if (!this.projects.size) this.close();
+    return ids;
+  }
   drop(id: string) {
     for (const p of this.projects.values()) {
       p.rows.delete(id);
-      p.globalRows.delete(id);
+      p.records.delete(id);
+      if (p.loading) p.invalidated.add(id);
       p.buffered = p.buffered.filter(
         (u) => ("session" in u ? u.session.sessionId : u.sessionId) !== id,
       );
@@ -127,12 +170,15 @@ export class Directory {
     }
   }
   private async readDirectory() {
-    check(!this.closed);
+    check(!this.closed && this.projects.size, "Directory access revoked");
     this.disconnect();
     const gen = this.generation,
       c = this.owner.connection();
     this.error = undefined;
-    for (const p of this.projects.values()) p.loading = true;
+    for (const p of this.projects.values()) {
+      p.loading = true;
+      p.invalidated.clear();
+    }
     this.owner.changed();
     try {
       if (c.push(true)) {
@@ -153,7 +199,7 @@ export class Directory {
         offer.flush();
       }
       check(gen === this.generation);
-      await Promise.all(this.ids.map((id) => this.load(id, false)));
+      await Promise.all([...this.projects.keys()].map((id) => this.load(id, false)));
       check(gen === this.generation);
       this.resets = 0;
     } catch (e) {
@@ -165,8 +211,8 @@ export class Directory {
     this.disconnect();
     this.error = e;
     if (code(e) === -32010) {
-      for (const p of this.projects.values()) for (const id of p.rows.keys()) this.owner.revoke(id);
-      this.close();
+      if (this.scope) this.owner.deny(this.scope);
+      else for (const p of this.projects.values()) p.rows.clear();
     }
     this.owner.changed();
   }
@@ -176,50 +222,115 @@ export class Directory {
     if (!p.cursor) return;
     await this.load(id, true);
   }
+  private async read(c: Connection, id: string, cursor?: string, confirming = false) {
+    const reply = await c.rpc("session-v2/sessions/list", {
+      hostId: c.hostId,
+      projectId: id,
+      ...((confirming || this.options.includeArchived) && { includeArchived: true }),
+      ...(confirming ? { limit: 64 } : this.options.limit && { limit: this.options.limit }),
+      ...(cursor && { cursor }),
+    });
+    check(
+      reply.hostId === c.hostId &&
+        reply.projectId === id &&
+        reply.sessions.every((r) => r.hostId === c.hostId && r.projectId === id),
+      "Directory scope mismatch",
+    );
+    return reply;
+  }
   private async load(id: string, append: boolean): Promise<void> {
     const c = this.owner.connection(),
       gen = this.generation,
       p = this.projects.get(id)!;
     const attempt = ++p.page;
+    const valid = () => gen === this.generation && attempt === p.page;
+    if (!p.loading) p.invalidated.clear();
     p.loading = true;
+    const cursor = append ? p.cursor : undefined;
     try {
-      const reply = await c.rpc("session-v2/sessions/list", {
-        hostId: c.hostId,
-        projectId: id,
-        ...(this.options.includeArchived && { includeArchived: true }),
-        ...(this.options.limit && { limit: this.options.limit }),
-        ...(append && { cursor: p.cursor }),
-      });
-      check(gen === this.generation && attempt === p.page);
-      check(
-        reply.hostId === c.hostId &&
-          reply.projectId === id &&
-          reply.sessions.every((r) => r.hostId === c.hostId && r.projectId === id),
-        "Directory scope mismatch",
-      );
-      if (reply.directoryVersion >= p.version) {
-        if (!append) {
-          p.rows.clear();
-          p.globalRows.clear();
+      const concurrent = (p.concurrent = new Set<string>());
+      let reply = await this.read(c, id, cursor);
+      check(valid());
+      // A global event and a project page have incomparable versions.
+      // If both supply the same address, fence the ambiguity with ONE
+      // read begun after the conflicting delivery. Other ids and notices
+      // arriving during this read must still be applied.
+      if (
+        (!append || reply.directoryVersion > p.version) &&
+        ((this.global && p.buffered.length) || concurrent.size)
+      ) {
+        const before = new Set(p.buffered);
+        const latest = new Map(p.buffered.map((u) => [updateId(u), u]));
+        // Equality can eliminate a redundant read but says nothing about
+        // which of two different rows came first.
+        const conflict = reply.sessions.some((r) => {
+          const u = latest.get(r.sessionId);
+          const known = p.records.get(r.sessionId);
+          const row =
+            this.global && u && "session" in u
+              ? u.session
+              : concurrent.has(r.sessionId) && known?.global
+                ? known.row
+                : undefined;
+          return row && JSON.stringify(row) !== JSON.stringify(r);
+        });
+        if (conflict) {
+          concurrent.clear();
+          const confirmed = await this.read(c, id, cursor);
+          check(valid());
+          if (confirmed.directoryVersion >= reply.directoryVersion) reply = confirmed;
         }
-        p.version = reply.directoryVersion;
-        p.cursor = reply.nextCursor;
-        for (const row of reply.sessions)
-          if (!append || !p.globalRows.has(row.sessionId)) this.put(p, row);
+        const aligned = new Set(reply.sessions.map((r) => r.sessionId));
+        if (this.global)
+          p.buffered = p.buffered.filter((u) => !before.has(u) || !aligned.has(updateId(u)));
       }
-      p.loading = false;
+      const v = reply.directoryVersion;
+      if (v >= p.version) {
+        if (!append) {
+          for (const key of p.rows.keys())
+            if (!concurrent.has(key) && (p.records.get(key)?.version ?? -1) <= v)
+              p.rows.delete(key);
+        }
+        for (const r of reply.sessions) {
+          const key = r.sessionId;
+          if (p.invalidated.has(key) || this.owner.blocked(key)) continue;
+          const known = p.records.get(key);
+          if (
+            known &&
+            ((known.global && (concurrent.has(key) || (append && v === p.version))) ||
+              known.version > v ||
+              (known.version === v && (!known.row || known.global)))
+          ) {
+            if (known.row) this.display(p, known.row);
+            continue;
+          }
+          this.put(p, r, v, false, true);
+        }
+        p.version = v;
+        p.cursor = reply.nextCursor;
+      }
+      p.concurrent = undefined;
       const updates = p.buffered;
       p.buffered = [];
+      p.loading = false;
       for (const update of updates) this.apply(p, update);
       this.owner.changed();
     } catch (e) {
-      if (gen !== this.generation || p.page !== attempt) throw e;
+      if (!valid()) {
+        if (gen === this.generation && this.projects.size && this.owner.denied(id)) return;
+        throw e;
+      }
+      if (code(e) === -32010) {
+        this.owner.deny(id);
+        if (this.projects.size) return;
+        throw e;
+      }
       if (append && (code(e) === -32021 || code(e) === -32602)) return this.load(id, false);
       this.failed(e);
       throw e;
     }
   }
-  private put(p: Project, r: Row) {
+  private display(p: Project, r: Row) {
     if (this.owner.blocked(r.sessionId)) return;
     if (
       r.parentSessionId !== undefined ||
@@ -227,6 +338,16 @@ export class Directory {
     )
       p.rows.delete(r.sessionId);
     else p.rows.set(r.sessionId, r);
+  }
+  private put(p: Project, r: Row, version: number, global = false, fromList = false) {
+    if (this.owner.blocked(r.sessionId)) return;
+    p.records.set(r.sessionId, { version, global, row: r });
+    for (const peer of this.owner.peers()) {
+      const other = peer.projects.get(p.id);
+      if (global) other?.concurrent?.add(r.sessionId);
+      if (other && (!fromList || peer === this || other.rows.has(r.sessionId)))
+        peer.display(other, r);
+    }
     this.owner.row(r);
   }
   private notice(c: Connection, event: Notice) {
@@ -242,9 +363,39 @@ export class Directory {
     )
       return;
     this.sequence = u.directoryVersion;
-    for (const [id, p] of this.projects) {
-      if ("session" in u && id !== u.session.projectId) continue;
-      if (p.loading) {
+    const key = updateId(u);
+    const project =
+      "session" in u ? u.session.projectId : (this.owner.project(key) ?? this.project(key));
+    // Host captureList records every project list delivered on this
+    // connection against the global watch, even for a different handle.
+    const globalRemoval = this.global && !("session" in u);
+    const projects = globalRemoval ? new Map(this.projects) : this.projects;
+    if (globalRemoval)
+      for (const peer of this.owner.peers())
+        for (const [id, p] of peer.projects) projects.set(id, p);
+    let lost = globalRemoval;
+    for (const [id, p] of projects) {
+      if (project && project !== id) continue;
+      if (!("session" in u)) {
+        const prior = p.records.get(key);
+        if (!this.global && u.directoryVersion < (prior?.version ?? p.version)) continue;
+        // Removal affects visibility immediately, including while the first
+        // list is pending. A later upsert can authorize a fresh open.
+        p.records.set(key, {
+          version: this.global ? (prior?.version ?? p.version) : u.directoryVersion,
+          global: this.global,
+        });
+        for (const peer of this.owner.peers()) {
+          const other = peer.projects.get(id);
+          if (!other) continue;
+          other.rows.delete(key);
+          if (other.loading) {
+            other.invalidated.add(key);
+            other.buffered = other.buffered.filter((x) => updateId(x) !== key);
+          }
+        }
+        lost = true;
+      } else if (p.loading) {
         if (p.buffered.length >= 4096) {
           this.restart();
           return;
@@ -252,32 +403,69 @@ export class Directory {
         p.buffered.push(u);
       } else this.apply(p, u);
     }
+    if (lost) this.owner.removed(key);
     this.owner.changed();
   }
   private apply(p: Project, u: Update) {
-    // A global notice carries a commit sequence, never a project version.
-    if (!this.global && u.directoryVersion < p.version) return;
-    const id = "session" in u ? u.session.sessionId : u.sessionId;
-    if (this.global) p.globalRows.add(id);
-    else p.version = u.directoryVersion;
-    if ("session" in u) this.put(p, u.session);
-    else p.rows.delete(id);
+    if (!("session" in u)) return;
+    const key = u.session.sessionId,
+      known = p.records.get(key);
+    const floor = known?.version ?? p.version;
+    if (
+      !this.global &&
+      (u.directoryVersion < floor || (u.directoryVersion === floor && known && !known.row))
+    )
+      return;
+    this.put(p, u.session, this.global ? floor : u.directoryVersion, this.global);
   }
-  write(sessionId: string, result: Write) {
+  async write(sessionId: string, result: Write, handled: Set<string>) {
     for (const [id, p] of this.projects) {
-      const row = p.rows.get(sessionId);
+      const prior = p.records.get(sessionId);
+      const row = prior?.row;
       if (
+        handled.has(id) ||
         ("session" in result ? result.session.projectId !== id : !row) ||
-        result.directoryVersion <= p.version ||
-        p.globalRows.has(sessionId)
+        result.directoryVersion <= (prior?.version ?? p.version)
       )
         continue;
-      p.version = result.directoryVersion;
+      handled.add(id);
+      if (prior?.global) {
+        // A replayed operation may predate the last global notification.
+        // Only a later project read can order them. Do not let traffic for
+        // another row retire this confirmation.
+        const gen = this.generation;
+        const current = () => gen === this.generation && p === this.projects.get(id);
+        try {
+          // Cursors are sealed to one project version. Start fresh and
+          // bound the search to the observed directory plus one page.
+          const pages = Math.ceil(p.records.size / 64) + 1;
+          const seen = new Set<string>();
+          let cursor: string | undefined;
+          for (let page = 0; page < pages; page++) {
+            const answer = await this.read(this.owner.connection(), id, cursor, true);
+            if (!current() || prior !== p.records.get(sessionId)) break;
+            const r = answer.sessions.find((s) => s.sessionId === sessionId);
+            if (r) {
+              if (answer.directoryVersion >= result.directoryVersion)
+                this.put(p, r, answer.directoryVersion);
+              break;
+            }
+            cursor = answer.nextCursor;
+            if (!cursor || seen.has(cursor)) break;
+            seen.add(cursor);
+          }
+        } catch (e) {
+          if (current() && code(e) === -32010) this.owner.deny(id);
+          else if (current()) this.error = e;
+        }
+        continue;
+      }
       this.put(
         p,
         "session" in result
           ? result.session
           : { ...row!, settings: result.settings, effective: result.effective },
+        result.directoryVersion,
       );
     }
   }

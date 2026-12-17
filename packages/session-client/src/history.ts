@@ -20,7 +20,7 @@ export function emptyBatch(): ChangeSet {
 export const address = (i: { turnId: string; itemId: string }) =>
   JSON.stringify([i.turnId, i.itemId]);
 const views: Record<ItemsView, number> = { full: 3, summary: 1, notLoaded: 0 };
-const turnOrder = (a: SessionTurn, b: SessionTurn) =>
+export const turnOrder = (a: SessionTurn, b: SessionTurn) =>
   a.ordinal - b.ordinal || compareId(a.turnId, b.turnId);
 const itemOrder = (a: SessionItem, b: SessionItem) =>
   a.ordinal - b.ordinal ||
@@ -71,21 +71,37 @@ export function visibleItems(
   });
 }
 
+export type Direction = "asc" | "desc";
+export type TurnRequest = Options<"session-v2/turns/list">;
+type TurnPage = { data: SessionTurn[]; nextCursor?: string; backwardsCursor?: string };
+
 /** A turn's array is only a page. Keep bodies separately, including pending
  * children returned inside summaries. Equal revisions prefer richer reads. */
 export class History {
   turns: Map<string, SessionTurn> = new Map();
-  origins = new Map<string, Options<"session-v2/turns/list">>();
+  origins = new Map<string, TurnRequest>();
+  private reverse = new Map<string, TurnRequest>();
+  // Undefined denotes a real end. A route without a cursor starts at the
+  // corresponding Host edge, e.g. a partially retained initial open.
+  edges: Partial<Record<Direction, TurnRequest>> = {};
+  get olderCursor() {
+    return this.edges.desc?.cursor;
+  }
+  get newerCursor() {
+    return this.edges.asc?.cursor;
+  }
   items: Map<string, SessionItem> = new Map();
   removed: Map<string, Removal> = new Map();
   private ranks = new Map<string, number>();
   private costs = new Map<string, number>();
   private size = 0;
   evicted = false;
-  olderCursor?: string;
   anchor?: { turnId: string; itemId?: string };
   // When eviction discards a revision fence, outstanding older pages retire with it.
   revision = 0;
+  // A change outside the retained interval does not leave a row fence.
+  // In-flight turn pages must be read again if they overlap such a change.
+  outsideRevision = 0;
   session: SessionDirectoryEntry;
   readonly incarnation: string;
   watermark: number;
@@ -96,9 +112,62 @@ export class History {
     this.session = open.session;
     this.incarnation = open.incarnation;
     this.watermark = open.watermark;
-    this.olderCursor = open.backwardsCursor;
+    if (open.backwardsCursor)
+      this.edges.desc = { cursor: open.backwardsCursor, sortDirection: "desc" };
     for (const turn of open.turns) this.putTurn(turn);
     this.trim();
+  }
+  private ordered(): SessionTurn[] {
+    return [...this.turns.values()].sort(turnOrder);
+  }
+  edge(dir: Direction): SessionTurn | undefined {
+    const sorted = this.ordered();
+    return dir === "desc" ? sorted[0] : sorted.at(-1);
+  }
+  /** Opposite cursors include the first row. Keep both routes while their
+   * originating rows survive, so an eviction inside a page is reversible. */
+  ingest(
+    page: TurnPage,
+    params: TurnRequest,
+    dir: Direction,
+    mode: "extend" | "seek" | "overlap" = "extend",
+  ) {
+    const { data, backwardsCursor, nextCursor } = page;
+    const opposite = dir === "desc" ? "asc" : "desc";
+    const sign = dir === "asc" ? 1 : -1;
+    const first = data[0],
+      last = data.at(-1);
+    const extendsStart =
+      mode === "overlap" && first && turnOrder(first, this.edge(opposite)!) * sign < 0;
+    const extendsEnd = mode !== "overlap" || (last && turnOrder(last, this.edge(dir)!) * sign > 0);
+    if (mode === "seek" || extendsStart)
+      this.edges[opposite] = params.cursor
+        ? { cursor: backwardsCursor, sortDirection: opposite }
+        : undefined;
+    if (mode === "seek") {
+      for (const t of this.turns.values()) this.dropTurn(t.turnId);
+      this.evicted = true;
+      this.revision++;
+    }
+    for (const t of data) {
+      this.putTurn(t);
+      this.origins.set(t.turnId, { ...params, sortDirection: dir });
+    }
+    if (first && backwardsCursor)
+      this.reverse.set(first.turnId, { cursor: backwardsCursor, sortDirection: opposite });
+    if (extendsEnd)
+      this.edges[dir] = nextCursor ? { cursor: nextCursor, sortDirection: dir } : undefined;
+    this.trim(first?.turnId, extendsStart ? opposite : dir);
+  }
+  private resume(dir: Direction, retained: SessionTurn[]): TurnRequest {
+    // Seek from the nearest retained page on the safe side of the cut.
+    const rows = dir === "desc" ? retained : [...retained].reverse();
+    for (const t of rows) {
+      for (const route of [this.reverse.get(t.turnId), this.origins.get(t.turnId)]) {
+        if (route?.sortDirection === dir) return { cursor: route.cursor, sortDirection: dir };
+      }
+    }
+    return { sortDirection: dir };
   }
   private charge(key: string, row?: object) {
     this.size -= this.costs.get(key) ?? 0;
@@ -126,7 +195,11 @@ export class History {
     for (const row of items ?? [])
       if (row.turnId === turnId) this.putItem(row, views[itemsView ?? "full"]);
   }
+  tracks(turnId: string) {
+    return this.turns.has(turnId) || (!this.edges.asc && !this.edges.desc);
+  }
   putItem(item: SessionItem, rank = 3) {
+    if (!this.tracks(item.turnId)) return;
     const key = address(item),
       old = this.items.get(key);
     if ((this.removed.get(key)?.removedOrdinal ?? -1) >= item.updatedOrdinal) return;
@@ -154,16 +227,42 @@ export class History {
     this.charge(key, row);
   }
   apply(batch: ChangeSet, full: (id: string) => boolean) {
-    for (const t of batch.turns) this.putTurn(t);
-    for (const i of batch.items) {
+    const { turns, items, removed } = this.inWindow(batch);
+    if (
+      turns.length !== batch.turns.length ||
+      items.length !== batch.items.length ||
+      removed.length !== batch.removed.length
+    )
+      this.outsideRevision++;
+    for (const t of turns) this.putTurn(t);
+    for (const i of items) {
       if (full(i.turnId)) this.putItem(i);
       else if (summaryItem(i)) this.putItem(i, 1);
       else if (this.items.has(address(i))) this.putItem(i, 1);
     }
-    for (const r of batch.removed) this.remove(r);
+    for (const r of removed) this.remove(r);
     this.trim();
   }
+  /** A live change outside the contiguous interval will be read from
+   * history on return to that edge. It must not bridge an evicted interval. */
+  private inWindow(batch: ChangeSet): ChangeSet {
+    if (!this.turns.size || (!this.edges.asc && !this.edges.desc)) return batch;
+    const low = this.edge("desc")!,
+      high = this.edge("asc")!;
+    const turns = batch.turns.filter(
+      (t) =>
+        (!this.edges.desc || turnOrder(t, low) >= 0) &&
+        (!this.edges.asc || turnOrder(t, high) <= 0),
+    );
+    const ids = new Set([...this.turns.keys(), ...turns.map((t) => t.turnId)]);
+    return {
+      turns,
+      items: batch.items.filter((i) => ids.has(i.turnId)),
+      removed: batch.removed.filter((r) => ids.has(r.turnId)),
+    };
+  }
   view(batch: ChangeSet, live: Map<string, SessionItem>): ChangeSet {
+    batch = this.inWindow(batch);
     const turns = new Map(this.turns),
       items = new Map(this.items),
       removed = new Map(this.removed);
@@ -193,7 +292,11 @@ export class History {
       items.delete(key);
     }
     for (const [key, i] of live)
-      if (!removed.has(key) && (items.get(key)?.updatedOrdinal ?? -1) <= i.updatedOrdinal)
+      if (
+        ((!this.edges.asc && !this.edges.desc) || turns.has(i.turnId)) &&
+        !removed.has(key) &&
+        (items.get(key)?.updatedOrdinal ?? -1) <= i.updatedOrdinal
+      )
         items.set(key, i);
     return {
       turns: [...turns.values()].sort(turnOrder),
@@ -207,40 +310,68 @@ export class History {
     };
   }
 
-  /** Bound historical bodies independently of the eight-session LRU. Keep
-   * the viewport and the page just fetched. A single visible row may exceed
-   * a user-specified budget. Evicted intervals can be paged again. */
-  trim(focus?: string) {
-    const max = this.options.historyBytes ?? 4 * 1024 * 1024,
-      count = this.options.historyTurns ?? 80;
-    if (this.size <= max && this.turns.size <= count) return;
-    const turns = [...this.turns.values()].sort(turnOrder);
-    const keep = focus ?? turns[turns.length - 1]?.turnId;
-    const remove = new Set<string>();
-    for (const t of turns) {
-      if (this.size <= max && this.turns.size <= count) break;
-      if (t.turnId === this.anchor?.turnId || t.turnId === keep) continue;
-      this.turns.delete(t.turnId);
-      this.origins.delete(t.turnId);
-      this.charge("t" + t.turnId);
-      remove.add(t.turnId);
-      for (const [k, i] of this.items) if (i.turnId === t.turnId) this.drop(k);
+  /** Trim only at the two outside edges. The requested end and the reading
+   * anchor span a protected interval. When a page alone cannot fit, retain
+   * its adjacent prefix and resume from the actual cut, not the wire tail. */
+  trim(focus?: string, dir?: Direction) {
+    const max = this.options.historyBytes ?? 4 * 1024 * 1024;
+    const count = Math.max(1, this.options.historyTurns ?? 80);
+    const over = () => this.size > max || this.turns.size > count;
+    if (!over()) return;
+    const rows = this.ordered();
+    const anchor = rows.findIndex((t) => t.turnId === this.anchor?.turnId);
+    const target = rows.findIndex((t) => t.turnId === focus);
+    const center = anchor >= 0 ? anchor : target >= 0 ? target : rows.length - 1;
+    let left = 0,
+      right = rows.length - 1;
+    const low = dir === "desc" ? 0 : center,
+      high = dir === "asc" ? right : center;
+    while (over() && left < right) {
+      const cutLeft = left < low && (right <= high || center - left >= right - center);
+      if (!cutLeft && right <= high) break;
+      this.dropTurn(rows[cutLeft ? left++ : right--]!.turnId);
     }
+    // The page exceeds a custom budget even on its own. Keep the side
+    // contiguous with the viewport. A pinned row must never disappear.
+    const pivot = anchor >= 0 ? anchor : dir === "desc" ? right : dir === "asc" ? left : center;
+    while (over() && left < right) {
+      if (dir && anchor >= 0 && right - left === 1) break;
+      const cutLeft = pivot - left > right - pivot;
+      this.dropTurn(rows[cutLeft ? left++ : right--]!.turnId);
+    }
+    const kept = rows.slice(left, right + 1);
+    if (left > 0) this.edges.desc = this.resume("desc", kept);
+    if (right < rows.length - 1) this.edges.asc = this.resume("asc", kept);
+    for (const [key] of this.removed) {
+      if (this.size <= max) break;
+      this.removed.delete(key);
+      this.charge(key);
+    }
+    for (const [k, i] of this.items) {
+      if (this.size <= max || this.items.size === 1) break;
+      if (i.turnId === this.anchor?.turnId && i.itemId === this.anchor.itemId) continue;
+      this.drop(k);
+      const t = this.turns.get(i.turnId);
+      if (t) {
+        const row = { ...t, itemsView: "notLoaded" as const };
+        this.turns.set(i.turnId, row);
+        this.charge("t" + i.turnId, row);
+      }
+    }
+    this.revision++;
+    this.evicted = true;
+  }
+  private dropTurn(id: string) {
+    this.turns.delete(id);
+    this.origins.delete(id);
+    this.reverse.delete(id);
+    this.charge("t" + id);
+    for (const [k, i] of this.items) if (i.turnId === id) this.drop(k);
     for (const [k, r] of this.removed)
-      if (remove.has(r.turnId) || this.size > max) {
+      if (r.turnId === id) {
         this.removed.delete(k);
         this.charge(k);
       }
-    if (this.size > max)
-      for (const [k, i] of this.items) {
-        if (this.size <= max || this.items.size === 1) break;
-        if (i.turnId === this.anchor?.turnId && i.itemId === this.anchor.itemId) continue;
-        this.drop(k);
-        const t = this.turns.get(i.turnId);
-        if (t) this.turns.set(i.turnId, { ...t, itemsView: "notLoaded" });
-      }
-    this.revision++;
-    this.evicted = true;
   }
   private drop(k: string) {
     this.items.delete(k);
