@@ -134,8 +134,9 @@ CREATE INDEX turns_page    ON turns(sessionId, ordinal, turnId);
 CREATE INDEX turns_changes ON turns(sessionId, updatedOrdinal, turnId);
 CREATE INDEX items_page    ON items(sessionId, turnId, parentItemId, ordinal, ordinalInFrame, itemId);
 CREATE INDEX items_session_page ON items(sessionId, parentItemId, ordinal, ordinalInFrame, itemId);
-CREATE INDEX items_summary_pending ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId)
+CREATE INDEX items_summary_pending_v2 ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId)
   WHERE (type IN ('question', 'approval') AND status = 'waiting')
+     OR (type = 'question' AND status = 'inProgress')
      OR (type = 'notice' AND parentItemId IS NULL AND json_extract(json, '$.level') = 'error');
 CREATE INDEX items_summary_reply ON items(sessionId, turnId, parentItemId, type, ordinal, ordinalInFrame, itemId)
   WHERE type = 'agentMessage' AND parentItemId IS NULL;
@@ -143,7 +144,7 @@ CREATE INDEX items_changes ON items(sessionId, updatedOrdinal, turnId, itemId);
 CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId, itemId);
 ```
 
-第 2 步用 `EXPLAIN QUERY PLAN` 检查最近 25 轮、摘要的候选条目、轮和条目及撤销记录的增量查询、子代理内部分页、跨轮条目分页。要求按索引定位和排序，不能出现临时排序。摘要按主键取首条用户消息和最终回复。未完成的轮没有最终回复时，用 `items_summary_reply` 逆序取最后一条顶层助手消息。用 `items_summary_pending` 取所有等待中的提问和审批以及顶层错误，保留子代理的待处理项。这些候选交给 `summarizeTurn`，不为摘要加载整轮工具内容。`items/list` 指定 `turnId` 时用 `items_page`，省略时用 `items_session_page`。`sessions/changes` 同时读取顶层和子条目，按 `sessionId` 和更新序号定位，索引中这两列必须相邻。
+第 2 步用 `EXPLAIN QUERY PLAN` 检查最近 25 轮、摘要的候选条目、轮和条目及撤销记录的增量查询、子代理内部分页、跨轮条目分页。要求按索引定位和排序，不能出现临时排序。摘要按主键取首条用户消息和最终回复。未完成的轮没有最终回复时，用 `items_summary_reply` 逆序取最后一条顶层助手消息。用 `items_summary_pending_v2` 取等待中的提问和审批、进行中的同步提问及顶层错误，保留子代理的待处理项。这些候选交给 `summarizeTurn`，不为摘要加载整轮工具内容。`items/list` 指定 `turnId` 时用 `items_page`，省略时用 `items_session_page`。`sessions/changes` 同时读取顶层和子条目，按 `sessionId` 和更新序号定位，索引中这两列必须相邻。
 
 ### 4.2 投影怎么跑
 
@@ -965,3 +966,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.2、§13.4 在同一 Host 上，只让另一会话在两次读取时各新增一条等待请求，未变化的目标会话也返回了 `-32012`。首屏应核对目标会话的等待方及变更，保留原连接、授权、流身份和投影水位的复核。另在测试回包中把审批地址换成同一轮可见的普通工具条目并重新计量，原检查仍交付了这个地址。回包有可核实的条目时须核对类型和归属，不要求页外请求出现在本页。
 
 §13.4 Hub 已绑定连接和代次的请求收到只有请求号的结束通知后，会失去等待方。此类通知须匹配原路由。由 Host 根据原派发记录关联的执行进程确认另行处理，保留提交期间的锁定、重试和补终态语义。
+
+**12-17 第 3 步 E 复验（`6fbb8b03d`）。**
+
+§5.2、§13.3 原生工具按注册声明标记提问。外部提问沿用实际调用号，没有对应调用时单独记录开始和结束。用隔离的 Electron 工作者和本地模拟模型复验，原生同步和异步提问均有可信类型。通过 MessagePort 读取原生和 ACP 提问时，摘要和全文均能定位问题。同一轮的连续 Codex 提问各有独立标识。摘要保留 `inProgress` 的同步提问和 `waiting` 的异步提问，只重建派生索引 `items_summary_pending_v2`，不改历史日志、投影行或折叠检查点。
+
+§5.2、§13.4 能否作答由目标会话的当前等待方决定。另一会话的变更不再使首屏失效。交付前核对可见条目的地址、类型、状态和归属，实测将审批指向普通工具并重新计量后，回包仍会被拒绝。Hub 只接受匹配原连接和代次的终态通知。执行进程的确认绑定当次派发，提交期间不再提供该请求，拒收后仅在原等待方仍有效时恢复。
