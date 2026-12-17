@@ -244,7 +244,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `turns/list` | `cursor?`、`limit`、`sortDirection`（默认 `desc`）、`itemsView`：`notLoaded` / `summary` / `full`（默认 `summary`） | `data: Turn[]`、`nextCursor`、`backwardsCursor` |
 | `items/list` | `turnId?`、`parentItemId?`、`cursor?`、`limit`、`deferOutput?` | `data: Item[]`、`nextCursor`、`backwardsCursor` |
 | `items/read` | `turnId`、`itemIds`（1–100）、`range?` | 完整条目，或某一段输出 |
-| `sessions/changes` | `hostId`、`sessionId`、`incarnation`、`since`（水位或上一页的游标）、可选的 `limit` | `turns[]`、`items[]`、`removed[]`、`next`（下一页游标；没有更多时给当前水位）、`more: boolean`；变化量超过恢复预算时改回 `reset: true` |
+| `sessions/changes` | `hostId`、`sessionId`、`incarnation`、`since`（水位或上一页的游标）、可选的 `limit` | `turns[]`、`items[]`、`removed[]`、`next`（下一页游标；没有更多时给当前水位）、`more: boolean`；变化量超过恢复预算时改回 `reset: true`。对账不分视图，可能含工具条目，不带当前等待方 |
 | `sessions/updateSettings` | `hostId`、`sessionId`、`operationId`，另传 `permission`、`model`、`effort` 中的至少一项 | `settings`、`effective`、`directoryVersion` |
 | `sessions/updateMeta` | `hostId`、`sessionId`、`operationId`，另传 `customTitle`、`pinned`、`archived` 中的至少一项 | 完整的 `session` 和 `directoryVersion` |
 | `sessions/subscribeDirectory` | `hostId`，可选 `projectId` | `subscriptionId`、`epoch`、`directoryVersion` |
@@ -280,19 +280,19 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 通知 | 内容 |
 |---|---|
 | `turn/started`、`turn/completed` | 轮 |
-| `item/started`、`item/completed` | 完整条目 |
+| `item/started`、`item/completed` | 按订阅视图提供条目，摘要订阅按 §13.11 缩减字段 |
 | `item/updated` | 条目的非流式变化（子代理进展、提问被回答、待办变更） |
 | `item/removed` | 被撤销的条目 id |
 | `item/agentMessage/delta`、`item/reasoning/delta` | `{ turnId, itemId, offset, delta }`，`offset` 是这段文字在条目正文里的起始位置 |
 | `item/toolCall/argsDelta`、`item/commandExecution/outputDelta`、`item/fileChange/patchUpdated` | 同上寻址。只有生产侧本来就流式的才有（§13.3） |
 | `session/status` | 运行时线程状态、后台任务和终端、用量仪表、当前可操作的提问和审批。只走实时，不进历史 |
 | `synchronized` | 首次表示补发完毕，随后每批已落盘的变化全部交付后再发送，标明可用于恢复的水位 |
-| `session/upserted`、`session/removed` | 目录订阅（`sessions/subscribeDirectory`）：直接带这一行的最新内容（标题、置顶、归档、最近活动、运行状态、模型、权限、有没有待处理的提问或审批），客户端不用重新拉列表。取代之前的 `sessions/changed` |
+| `session/upserted`、`session/removed` | 目录订阅（`sessions/subscribeDirectory`）更新时发完整行，移除时发 `hostId` 和 `sessionId`。客户端按订阅范围核对版本（§13.5）。 |
 
 - **订阅从水位接上，没有空档**：`subscribe` 带着 `open` 给的 `watermark`。Host 先把水位之后已经落盘的变化按 `changes` 的形状发一遍，再接实时。`open` 和 `subscribe` 之间结束的那一轮不会漏。
 - **由谁产生**：Host 里已有的事件流过同一个 `fold`，结果按订阅发出去。渲染层不再收到 `agent/streamEvent`。
-- **通知有自己的连续序号**：每个订阅一个从 1 开始、逐条加一的 `n`。原始事件的 `seq` 在 50/250 毫秒合并后必然跳号，不能拿来判断丢没丢。客户端发现 `n` 跳了、`epoch` 变了、或收到 `host/streamResync`，就用自己手里最后一个已落盘的水位调 `sessions/changes`，补齐后重新 `subscribe`。
-- **增量带偏移量**：现有日志是「实时先发、每秒合并落盘」（`output-delta-journal.ts`）。断线恢复时从索引读到的正文可能已经包含手里那几段增量，只靠订阅序号分不出来。客户端按 `offset` 处理：等于本地长度就追加；小于就丢掉重复的部分；大于说明中间缺了，用 `items/read` 重取这一条。命令输出和参数增量同样带 `offset`。
+- **通知有自己的连续序号**：每个订阅一个从 1 开始、逐条加一的 `n`。`epoch` 在订阅回执里，通知参数只带 `subscriptionId` 和 `n` 标识交付顺序。按物理连接和订阅分别校验，传输信封另带 `epoch` 时也要核对。原始事件的 `seq` 可能因合并跳号。客户端发现 `n` 跳了、`epoch` 变了、或收到 `host/streamResync`，就用自己手里最后一个已落盘的水位调 `sessions/changes`，补齐后重新 `subscribe`。
+- **增量带偏移量**：现有日志是「实时先发、每秒合并落盘」（`output-delta-journal.ts`）。断线恢复时从索引读到的正文可能已经包含手里那几段增量，只靠订阅序号分不出来。客户端按 `offset` 处理：等于本地长度就追加；小于就丢掉重复的部分；大于说明中间缺了，用 `items/read` 重取这一条。文字和命令输出的偏移按 UTF-16 码元计。工具参数是从 `offset=0` 开始的累计对象，整体替换。文件补丁按路径替换。
 - **手机**：通知经同一条通道推过去，连接支持推送时停掉 1.5 秒轮询。经中继时文字增量合并到 250 毫秒一发。没有推送能力时轮询 `sessions/changes`（§13.5）。
 - **审批和提问**：请求和结果作为条目进历史。「现在还能不能点」不看条目，看 `open` 的 `pending` 和 `session/status`（§13.4）。
 
@@ -581,8 +581,8 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - 文字增量在 Host 侧合并后再发：本机连接 50 毫秒一发（等于现在渲染层的合并窗口，合并器从渲染层挪到 Host）；经中继的连接 250 毫秒一发，单条不超过 16 KiB。
 - 命令输出的增量同样合并；一条命令的实时输出累计超过 256 KiB 后停止推增量，只推「还在输出，已 N 字节」，完成时发 `item/completed`。
 - 连接的未确认通知达到 4096 条后，暂停发送后续通知。排空后发 `host/streamResync`。轮和条目用 `sessions/changes` 补齐。目录重新订阅并按项目读列表对齐，同一条连接必须能继续收到新通知。
-- 目录先订阅，收到确认后缓存通知并读列表。项目订阅与列表共用项目版本，跨项目订阅用全局提交序号，逐个项目对齐列表。每个订阅的 `n` 从 1 开始。目录行更新发完整行，失去可见性时只对收到过该行的连接发移除通知。只有支持推送的连接才公布目录订阅方法。
-- **手机没有推送时**（`capabilities.push` 为 false，即中继还没改成消息级）：客户端包自动改成轮询 `sessions/changes`，前台打开的会话 1.5 秒一次，后台停。上层界面代码不区分两种模式。
+- 目录先订阅，收到确认后缓存通知并读列表。项目订阅与列表共用项目版本，跨项目订阅用全局提交序号，逐个项目对齐列表。不同序列不能直接比较。单行写回执只能证明该行的版本，不能据此跳过其他行的更新。每个订阅的 `n` 从 1 开始。目录行更新发完整行，失去可见性时只对收到过该行的连接发移除通知。只有支持推送的连接才公布目录订阅方法。
+- **手机没有推送时**（`capabilities.push` 为 false，即中继还没改成消息级）：客户端包自动改成轮询 `sessions/changes`，前台打开的会话 1.5 秒一次，后台停。用 `open`（`limit=1`、`itemsView=notLoaded`）核实等待方和会话记录，不使用这次读取的水位跳过变化。上层界面代码不区分两种模式。
 - 中继的「服务端主动消息」做进 12-10 那份「中继改消息级」的方案里；它完成后只需要把能力位打开。
 
 ### 13.6 CLI 房间（S3）
@@ -673,10 +673,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 ```
 
 - **首页只下发摘要**：`summary` 视图每轮给第一条用户消息、最终回复、等人处理的提问和审批，再加 `turns.stats`（耗时、操作数、子代理数、按条目类型的计数、改动文件名和增删行数）。不带任何工具条目，也不带 diff 正文。
-- **点开那一行才加载**：调 `items/list { turnId }` 取这一轮的条目，每条只有类型、一行标题、状态；再点某一条才用 `items/read` 取输出或 diff。点开「本轮改动」里的某个文件才取那个文件的 diff。
+- **点开那一行才加载**：调 `items/list { turnId, deferOutput: true }` 取这一轮的条目，列表显示类型、一行标题和状态。协议保留命令、参数和错误等字段，延后读取工具结果正文和逐文件 diff。再点某一条才用 `items/read` 取明细。点开「本轮改动」里的某个文件才取那个文件的 diff。
 - **始终可见、不被折叠**：最终回复、错误、等人处理的审批和提问。没有最终回复的轮（被停掉、失败）显示最后一段助手文字。执行过程中的中间助手文字在轮结束后收进折叠区。
 - **正在运行的轮**：显示最新一段助手文字，下面是按类型汇总的进度行（「读取 8 个文件」「搜索 3 次」「正在修改 session-v2.ts」「2 个子代理运行中」），加停止和补充指令。计数直接来自条目类型，不解析内容。
-- **摘要级订阅**：手机 `subscribe` 带 `view: "summary"`，只收轮的开始和结束、条目的开始和结束（不带正文）、最终回复所在条目的文字增量、`session/status`。工具参数、命令输出、思考过程的增量不推。用户点开某一轮后，客户端对这一轮改订 `full`。
+- **摘要级订阅**：手机 `subscribe` 带 `view: "summary"`，接收轮和条目的变化、撤销、助手文字增量、`session/status` 和同步水位。工具只推精简条目，保留类型、状态和定位信息。消息、错误及等待中的提问仍可带正文。工具参数、命令输出、思考过程的增量不推。用户点开某一轮后，客户端对这一轮改订 `full`。
 - 用户手动展开过的轮，在这次打开期间保持展开。
 - `stats` 由 `fold` 在轮结束时算好落进索引，运行中随条目变化更新；它是条目的汇总，四条路径（实时、投影、对账、重建）结果相同。
 - 桌面这次不改默认展示（仍是 `full`，逐条显示），折叠组件做在共用层，桌面以后要用可以直接开。
@@ -998,3 +998,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.3、§13.5、§13.11 在 `ddd175802` 上复验。手机按物理连接和会话过滤旧流及主动推送的旧快照，显式 `session.sync` 回包只给请求方。同设备的 v2 连接仍收到原有消息。远端订阅按接收顺序处理，交付或取消一份应答后才确定下一份的淘汰对象。并发新增两份订阅时，回执和实际退订均依次指向最早的两份。取消第一份新增请求时，只淘汰最早的一份。成功应答后、首次同步前撤权，连接只收到一次 `host/streamResync`，不交付失效内容。
 
 §13.5 同一连接上的目录和会话共用 4,096 条积压上限。桌面按 `host/streamAck` 计数，手机直连与 Hub 按 WebSocket 写回调计数，写完成只说明传输层已处理。桌面端口积压时写入一轮，排空后只触发一次重同步。重订补发的两条记录与 `changes`、`items/list` 逐条一致，恢复水位与重新打开时一致。独立 Hub 在输出途中接入第二条连接，重启后 Host 和流身份不变，`epoch` 改变，补发的已提交正文与重启前一致。中继仍声明 `push=false`，第 5 步由客户端轮询 `changes`。中继的 250 毫秒合并窗口和命令输出超过 256 KiB 后仅报累计字节由适配器夹具验证。原生 Bash 维持 §13.3 的输出边界。
+
+**12-18 第 5 步协议核对与初审（`ce057fc18`）。**
+
+§5.2、§5.3、§13.5、§13.11 核对 `session-v3.ts`、`session-history-changes.ts`、`session-history-item-size.ts` 和 `session-live-output.ts`，区分首屏摘要、订阅、断线对账和展开列表的字段。手机首屏仍只取摘要，不下发工具明细。客户端按订阅回执识别进程代次，按通知序号检查丢包，按完整同步或对账末页保存水位。
+
+§7、§13.5、§13.10 用协议校验过的回包连续上翻 110 轮，默认缓存下有 29 轮在显示前被淘汰。新取的页和当前阅读位置必须连续可读，到顶后不能绕回最新页。主审另复现了淘汰过程中收到撤权、项目列表之外的缓存未失效、失权波及其他项目和目录回包倒序。缓存修订与授权代次须分开核对。目录移除时停用旧快照，重新取得可见性后再读。跨项目通知与项目列表交错时，不得用较旧的通知回退新页。
