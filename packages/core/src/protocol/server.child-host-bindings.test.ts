@@ -87,7 +87,7 @@ async function setup() {
         !m.params.childHost?.activate,
     );
   }
-  return { child, factory, manager, router, session, server, sent, approve, requests };
+  return { child, factory, receive, manager, router, session, server, sent, approve, requests };
 }
 function permission(child: ChildHostBindings, sessionId: string, toolName = "Bash") {
   return child.approvalBackend!.requestApproval({
@@ -246,4 +246,49 @@ describe("child host bindings", () => {
       timerSpy.mockRestore();
     }
   });
+});
+
+test("resumed child question carries the actual agent owner through keepWaiting", async () => {
+  const p = await setup();
+  let run = "parent-run";
+  Object.defineProperty(p.session, "activeRunId", { configurable: true, get: () => run });
+  const child = p.factory({
+    parentSessionId: "child-host-parent",
+    sessionId: "resumed",
+    agentId: "current-agent",
+  });
+  child.activate?.();
+  try {
+    const answer = child.askUser!("?", { toolCallId: "ask", autoResolveMs: 10000 });
+    await tick();
+    const message = p.requests("__ask_user__")[0];
+    expect(message.params).toMatchObject({
+      runId: "parent-run",
+      sourceSessionId: "resumed",
+      agentId: "current-agent",
+    });
+    const { connectionId, sessionId, generation, requestId } = message.params;
+    expect(message.params.expiresAt).toBeNumber();
+    run = "later";
+    p.receive({
+      jsonrpc: "2.0",
+      id: "keep",
+      method: Methods.ApprovalKeepWaiting,
+      params: { connectionId, sessionId, generation, requestId },
+    });
+    await tick();
+    const next = p.requests("__ask_user__")[1];
+    expect(next.params).toMatchObject({
+      requestId,
+      runId: "parent-run",
+      sourceSessionId: "resumed",
+      agentId: "current-agent",
+    });
+    expect(next.params.expiresAt).toBeUndefined();
+    p.approve(next, { approved: true, answer: "demo" });
+    expect(await answer).toBe("demo");
+  } finally {
+    Reflect.deleteProperty(p.session, "activeRunId");
+    child.dispose();
+  }
 });

@@ -51,6 +51,8 @@ export class UserDecisionLifecycle {
     opts: AskUserOptions | undefined,
     register: (metadata: PendingApprovalMetadata, resolve: (decision: unknown) => void) => void,
     sourceSessionId?: string,
+    agentId?: string,
+    runId?: string,
   ): Promise<string> {
     if (opts?.signal?.aborted) return Promise.reject(opts.signal.reason);
     return new Promise((resolve, reject) => {
@@ -142,6 +144,8 @@ export class UserDecisionLifecycle {
           ...routeEnvelope,
           ...(deadline !== undefined ? { expiresAt: deadline } : {}),
           ...(sourceSessionId ? { sourceSessionId } : {}),
+          ...(agentId && { agentId }),
+          ...(runId && { runId }),
           request: {
             toolName: "__ask_user__",
             // Model questions stay skippable after the user chose to keep waiting.

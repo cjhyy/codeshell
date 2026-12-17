@@ -486,6 +486,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       const host = parentSessionId
         ? deps.parentConfig.createChildHostBindings?.({
             parentSessionId,
+            agentId: request.agentId,
             sessionId: childSessionId,
             signal: request.signal,
           })
