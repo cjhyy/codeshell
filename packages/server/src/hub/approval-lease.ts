@@ -7,6 +7,11 @@ export interface HubApproval {
   [key: string]: unknown;
 }
 
+/** Private dispatch identity. Never serialized into worker or device messages. */
+export interface HubSubmission {
+  readonly requestId: string;
+}
+
 export interface ApprovalLease {
   requestId: string;
   holderId: string | null;
@@ -16,7 +21,7 @@ export interface ApprovalLease {
 export class ApprovalLeases {
   private readonly entries = new Map<
     string,
-    { approval: HubApproval; holderId: string | null; expiresAt: number; submitted: boolean }
+    { approval: HubApproval; holderId: string | null; expiresAt: number; submitted?: HubSubmission }
   >();
 
   constructor(
@@ -52,7 +57,6 @@ export class ApprovalLeases {
       approval,
       holderId: null,
       expiresAt: 0,
-      submitted: false,
     });
     return true;
   }
@@ -107,12 +111,12 @@ export class ApprovalLeases {
   }
 
   /** Hold until worker acknowledgement; expiry must never permit duplicate decisions. */
-  submit(requestId: string, holderId: string): HubApproval {
+  submit(requestId: string, holderId: string): HubSubmission {
     this.claim(requestId, holderId);
     const entry = this.entries.get(requestId)!;
-    entry.submitted = true;
+    entry.submitted = { requestId };
     this.live?.submitted(entry.approval.sessionId, requestId, true);
-    return entry.approval;
+    return entry.submitted;
   }
 
   release(requestId: string, holderId: string): void {
@@ -127,14 +131,26 @@ export class ApprovalLeases {
     for (const requestId of this.entries.keys()) this.release(requestId, holderId);
   }
 
-  resolved(requestId: string, route?: Record<string, unknown>) {
+  /** An ACK belongs to exactly one dispatch, even after retry or reuse of an id. */
+  finishSubmission(submission: HubSubmission, accepted: boolean) {
+    const { requestId } = submission;
+    const entry = this.entries.get(requestId);
+    if (!entry || entry.submitted !== submission) return false;
+    if (accepted) return this.resolved(requestId, entry.approval);
+    this.retry(requestId);
+    return true;
+  }
+
+  resolved(requestId: string, route: Record<string, unknown> = {}) {
     const approval = this.entries.get(requestId)?.approval;
     if (!approval) return false;
     if (
-      route &&
-      (["sessionId", "connectionId", "generation"] as const).some(
-        (k) => route[k] !== undefined && route[k] !== approval[k],
-      )
+      route.connectionId !== approval.connectionId ||
+      route.generation !== approval.generation ||
+      ((approval.connectionId !== undefined ||
+        approval.generation !== undefined ||
+        route.sessionId !== undefined) &&
+        route.sessionId !== approval.sessionId)
     )
       return false;
     const sessionId = approval.sessionId;
@@ -150,7 +166,7 @@ export class ApprovalLeases {
     const entry = this.entries.get(requestId);
     if (!entry?.submitted) return;
     this.live?.submitted(entry.approval.sessionId, requestId, false);
-    entry.submitted = false;
+    delete entry.submitted;
     entry.holderId = null;
     entry.expiresAt = 0;
     this.onChange({ requestId, holderId: null, expiresAt: null });

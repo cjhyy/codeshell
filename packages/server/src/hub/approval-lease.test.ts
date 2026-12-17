@@ -224,7 +224,7 @@ test("only a matching producer can remove the question deadline", () => {
   now = 121;
   expect(decisions.counts("s").pendingQuestions).toBe(1);
   expect(leases.snapshot()[0]?.expiresAt).toBeUndefined();
-  leases.resolved("q");
+  expect(leases.resolved("q", route)).toBe(true);
   leases.add({ ...route, request: request(false) });
   expect(leases.snapshot()).toEqual([]);
 });
@@ -267,4 +267,35 @@ test("deadline during submission does not unlock the request or discard an owed 
   expect(() => leases.claim("rejected", "another")).toThrow();
   leases.clear();
   expect(events).toEqual(["lost"]);
+});
+
+test("a routed worker ending must include the entire original producer route", () => {
+  const decisions = new SessionLiveDecisions({ publish: () => true });
+  const leases = new ApprovalLeases(() => {}, 30000, Date.now, decisions);
+  const route = { requestId: "question", sessionId: "s", connectionId: "worker", generation: 2 };
+  const request = { toolName: "demo" };
+  for (const submitted of [false, true]) {
+    const req = { ...route, requestId: submitted ? "submitted" : "question" };
+    leases.add({ ...req, request, recorded: true });
+    if (submitted) leases.submit(req.requestId, "device");
+    for (const missing of ["sessionId", "generation", "connectionId"]) {
+      expect(leases.resolved(req.requestId, { ...req, [missing]: undefined })).toBe(false);
+    }
+    expect(leases.resolved(req.requestId, { requestId: req.requestId })).toBe(false);
+    expect(leases.resolved(req.requestId, { ...req, generation: 1 })).toBe(false);
+    expect(decisions.counts("s").pendingApprovals).toBe(submitted ? 0 : 1);
+    expect(leases.resolved(req.requestId, req)).toBe(true);
+  }
+  leases.add({ requestId: "legacy", sessionId: "s", request });
+  expect(leases.resolved("legacy", { requestId: "legacy" })).toBe(true);
+  leases.add({ ...route, requestId: "ack", request });
+  const previous = leases.submit("ack", "holder");
+  expect(leases.resolved("ack")).toBe(false);
+  expect(leases.finishSubmission(previous, false)).toBe(true);
+  const next = leases.submit("ack", "holder");
+  expect(leases.finishSubmission(previous, true)).toBe(false);
+  expect(leases.finishSubmission(previous, false)).toBe(false);
+  expect(leases.get("ack")).toBeUndefined();
+  expect(leases.finishSubmission(next, true)).toBe(true);
+  expect(leases.finishSubmission(next, true)).toBe(false);
 });

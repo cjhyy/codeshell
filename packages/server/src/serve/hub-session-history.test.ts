@@ -566,6 +566,7 @@ async function controlled() {
     f.sessions,
     undefined,
     () => ({
+      projectDirectory: (ids) => index.projectDirectory!(ids),
       async readHistory(command) {
         commands.push(command);
         const reply = await index.readHistory(command);
@@ -597,7 +598,7 @@ async function controlled() {
     JSON.parse(
       await history.read({ method: items, params, id }, connection, { ...login, username }),
     );
-  return { ...f, hello, ask, login, history, state, commands };
+  return { ...f, hello, ask, login, history, state, commands, handler, connection };
 }
 
 test("同一连接降级再升回 v3 不得交付旧结果，失败握手保留授权，游标按用户隔离", async () => {
@@ -803,7 +804,7 @@ test("Hub 真实 worker 提交前校验、提交中锁定、拒绝后重试、AC
  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
  const message=JSON.parse(line)
  if(message.method==="agent/approve"){
- if(first){held=message.id;first=false;emit({method:"test/held",params:message.params});return}
+ if(first){held=message.id;first=false;emit({method:"agent/approvalResolved",params:{requestId:params.requestId}});emit({method:"test/held",params:message.params});return}
  emit({id:message.id,result:message.params});announce();return
  }
  emit({id:held,error:{code:-32602,message:"retry"}})
@@ -886,4 +887,63 @@ test("Hub 真实 worker 提交前校验、提交中锁定、拒绝后重试、AC
     const result = f.sessionV3[open].result.parse((await f.ask(open, f.at)).result);
     assert.equal(result.session.pendingApprovals, 0);
   }
+});
+
+test("Hub rejects a visible tool substituted for an approval at delivery", async () => {
+  const f = await controlled();
+  const { SessionLiveDecisions } = await import("@cjhyy/code-shell-host/session-v2");
+  const { SessionOutputJournal } = await import("@cjhyy/code-shell-core/internal");
+  const decisions = new SessionLiveDecisions({ publish: () => true });
+  f.connection.directory = f.handler.connectDirectory!(f.connection, {
+    login: f.login,
+    decisions,
+    live: (id) => ({ ...decisions.counts(id), running: false }),
+    send: () => true,
+    backlogged: () => false,
+  });
+  cleanups.push(() => f.connection.directory?.close());
+  f.hello(3);
+  f.sessions.startSessionRun(f.sessions.readSessionState(sessionId)!, turnId);
+  const journal = new SessionOutputJournal(f.root, sessionId, turnId);
+  journal.append({ type: "session_started", sessionId, runId: turnId, promptTokens: 0 });
+  journal.append({
+    type: "tool_use_start",
+    runId: turnId,
+    toolCall: { toolName: "Plain", id: "tool", args: {} },
+  });
+  journal.append({
+    type: "approval_requested",
+    requestId: "approval",
+    runId: turnId,
+    action: "review",
+    toolName: "Plain",
+  } as never);
+  decisions.open({
+    sessionId,
+    runId: turnId,
+    kind: "approval",
+    requestId: "approval",
+    generation: 1,
+    recorded: true,
+  });
+  const call = async () =>
+    JSON.parse(
+      await f.history.read(
+        {
+          method: "session-v2/sessions/open",
+          id: 1,
+          params: { ...f.at, initialTurnsPage: { itemsView: "full" } },
+        },
+        f.connection,
+        f.login,
+      ),
+    );
+  assert.equal((await call()).result.pending.approvals[0].itemId, "approval");
+  f.state.onReply = (reply) => {
+    if (reply.status !== "ok" || !("result" in reply) || !("pending" in reply.result))
+      throw Error("fixture");
+    reply.result.pending.approvals[0]!.itemId = "tool";
+    Object.assign(reply, { bytes: Buffer.byteLength(JSON.stringify(reply.result)) });
+  };
+  assert.equal((await call()).error?.code, -32603);
 });

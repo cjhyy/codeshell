@@ -37,7 +37,7 @@ import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
 import { answerHubBackground } from "./hub-run-settings.js";
 import { routeHubDecision } from "./hub-session-decisions.js";
-import { ApprovalLeases, type HubApproval } from "../hub/approval-lease.js";
+import { ApprovalLeases, type HubApproval, type HubSubmission } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
 import { createHubConfiguration, HubConfigurationError } from "../hub/configuration.js";
 import { HubStreamCoverage } from "../hub/stream-coverage.js";
@@ -281,7 +281,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       tabId: number;
       insertedAt: number;
       method?: string;
-      approvalId?: string;
+      submission?: HubSubmission;
     }
   >();
   const pendingResponsesByTab = new Map<number, number>();
@@ -426,7 +426,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     for (const [requestId, route] of pendingWorkerResponses) {
       // A submitted approval still needs its worker ACK after this tab leaves.
       // In particular, an error must reopen the card on the remaining devices.
-      if (route.tabId === tabId && !route.approvalId) deletePendingWorkerResponse(requestId);
+      if (route.tabId === tabId && !route.submission) deletePendingWorkerResponse(requestId);
     }
   };
 
@@ -452,7 +452,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       // Runs answer only at turn end, potentially hours later.
       if (
         hubAuth &&
-        (route.method === "agent/run" || route.approvalId || compactingSessions.has(requestId))
+        (route.method === "agent/run" || route.submission || compactingSessions.has(requestId))
       )
         continue;
       if (now - route.insertedAt < pendingResponseTtlMs) continue;
@@ -712,15 +712,13 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("worker.response_dropped", { reason: "unknown request id", id: message.id });
       return;
     }
-    if (route.approvalId) {
+    if (route.submission && leases.finishSubmission(route.submission, !message.error)) {
       if (message.error) {
-        leases.retry(route.approvalId);
         notify("serve/approvalSnapshot", { approvals: leases.snapshot() });
       } else {
         // The worker's successful ACK is authoritative even if an implementation
         // omits the separate approvalResolved notification.
-        leases.resolved(route.approvalId);
-        notify("agent/approvalResolved", { requestId: route.approvalId });
+        notify("agent/approvalResolved", { requestId: route.submission.requestId });
       }
     }
     deletePendingWorkerResponse(String(message.id));
@@ -1405,7 +1403,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           );
           return;
         }
-        let approvalId: string | undefined;
+        let submission: HubSubmission | undefined;
         let approvalRouted = false;
         let approvalRoute: string | undefined;
         if (
@@ -1422,7 +1420,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             return;
           }
           parsed.params = submit.params;
-          approvalId = submit.approvalId;
+          submission = submit.submission;
         }
         let preparedUploads: PreparedHubUploads | undefined;
         let uploadsTransferred = false;
@@ -1626,9 +1624,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
                 tabId,
                 insertedAt: Date.now(),
                 method: parsed.method,
-                ...(approvalId ? { approvalId } : {}),
+                ...(submission ? { submission } : {}),
               });
-              if (approvalId) approvalRoute = workerRequestId;
+              if (submission) approvalRoute = workerRequestId;
               pendingResponsesByTab.set(tabId, (pendingResponsesByTab.get(tabId) ?? 0) + 1);
             }
             workerMessage.id = workerRequestId;
@@ -1684,10 +1682,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           releasePreparation?.();
           if (preparingRun) preparingRuns--;
           if (!uploadsTransferred) preparedUploads?.release();
-          if (approvalId && !approvalRouted) {
+          if (submission && !approvalRouted) {
             if (approvalRoute) deletePendingWorkerResponse(approvalRoute);
             // Rejected before dispatch: the worker never saw this decision.
-            leases.retry(approvalId);
+            leases.finishSubmission(submission, false);
             notify("serve/approvalSnapshot", { approvals: leases.snapshot() });
           }
         }

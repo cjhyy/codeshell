@@ -1,4 +1,4 @@
-import type { ApprovalLeases } from "../hub/approval-lease.js";
+import type { ApprovalLeases, HubSubmission } from "../hub/approval-lease.js";
 
 /** Use only the worker's route, including when a second tab keeps waiting. */
 export function routeHubDecision(
@@ -6,7 +6,9 @@ export function routeHubDecision(
   holderId: string,
   method: "agent/approve" | "agent/approvalKeepWaiting",
   input?: Record<string, unknown>,
-): { params: Record<string, unknown>; approvalId?: string } | { error: number; message: string } {
+):
+  | { params: Record<string, unknown>; submission?: HubSubmission }
+  | { error: number; message: string } {
   const id = input?.requestId;
   const approval = typeof id === "string" ? leases.get(id) : undefined;
   if (!approval || approval.sessionId !== input?.sessionId)
@@ -28,8 +30,8 @@ export function routeHubDecision(
   )
     return { error: -32602, message: "approval decision required" };
   try {
-    leases.submit(requestId, holderId);
-    return { params: { ...route, decision, decidedOn: "hub" }, approvalId: requestId };
+    const submission = leases.submit(requestId, holderId);
+    return { params: { ...route, decision, decidedOn: "hub" }, submission };
   } catch (error) {
     return { error: -32009, message: (error as Error).message };
   }
