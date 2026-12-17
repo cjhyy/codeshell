@@ -9,6 +9,7 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   fitsSessionOpen,
+  fitsSessionChanges,
   directoryMethods,
   DirectoryError,
   SessionDirectorySubscriptions,
@@ -1290,14 +1291,21 @@ export class RemoteHostManager extends EventEmitter {
           return;
         }
       }
-      if (method === "session-v2/sessions/open" && "result" in response) {
+      if (
+        (method === "session-v2/sessions/open" || method === "session-v2/sessions/changes") &&
+        "result" in response
+      ) {
         const envelope =
           Buffer.byteLength(
             JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, result: null }),
           ) - 4;
         if (
           Object.keys(response).length !== 1 ||
-          !fitsSessionOpen(params, response.result, envelope)
+          !(method === "session-v2/sessions/open" ? fitsSessionOpen : fitsSessionChanges)(
+            params,
+            response.result,
+            envelope,
+          )
         )
           return refuse(-32603, "Invalid session page");
       }

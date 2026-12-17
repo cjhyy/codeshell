@@ -24,7 +24,8 @@ const open = "session-v2/sessions/open";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
 const read = "session-v2/items/read";
-const history = [open, turns, items, read] as const;
+const changes = "session-v2/sessions/changes";
+const history = [open, turns, items, read, changes] as const;
 const offer = (...methods: string[]) => ({
   sessionVersion: 3,
   hostId,
@@ -119,7 +120,7 @@ test("two sockets of the same phone apply separate subsets before calling the Ho
   expect(calls).toEqual([projects, turns]);
 });
 
-test("all four history methods validate successful replies, while v2 and other v3 calls stay separate", async () => {
+test("all five history methods validate successful replies, while v2 and other v3 calls stay separate", async () => {
   const calls: string[] = [];
   let result: unknown;
   const { connect } = await listen(async ({ method }) => {
@@ -170,9 +171,15 @@ test("all four history methods validate successful replies, while v2 and other v
     [turns]: { data: [], nextCursor: "next" },
     [items]: { data: [], backwardsCursor: "back" },
     [read]: { data: [], missing: ["i"] },
+    [changes]: { reset: false, turns: [], items: [], removed: [], next: 0, more: false },
   } satisfies { [M in SessionHistoryReadMethod]: SessionV3Result<M> };
   for (const method of history) {
-    const params = method === read ? { ...address, turnId: "t", itemIds: ["i"] } : address;
+    const params =
+      method === changes
+        ? { ...address, incarnation: "first", since: 0 }
+        : method === read
+          ? { ...address, turnId: "t", itemIds: ["i"] }
+          : address;
     result = pages[method];
     expect((await peer.call(method, params)).result).toEqual(result);
     result = { ...pages[method], private: "hidden" };

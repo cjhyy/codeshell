@@ -3,6 +3,7 @@ import type { OutputPublication } from "./stored-output.js";
 import { dlog } from "../desktop-logger.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import {
+  fitsSessionChanges,
   fitsSessionOpen,
   DirectoryError,
   directoryMethods,
@@ -217,7 +218,7 @@ export class DesktopHostServer {
       initialize: DesktopHostMethod;
       reads: ReadonlyMap<string, DesktopHostMethod>;
       directoryReads?: ReadonlyMap<string, DesktopHostMethod>;
-      checkOpen?(result: unknown): void;
+      checkDelivery?(result: unknown): void;
       desktopSnapshot?(ctx: HostRequestContext, projectId?: string): Promise<DirectorySnapshot>;
     },
   ) {}
@@ -795,12 +796,14 @@ export class DesktopHostServer {
         history &&
         (method === "session-v2/sessions/open"
           ? !fitsSessionOpen(params, result, history.envelopeBytes)
-          : !history.fitsResult(result))
+          : method === "session-v2/sessions/changes"
+            ? !fitsSessionChanges(params, result, history.envelopeBytes)
+            : !history.fitsResult(result))
       ) {
         sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
         return;
       }
-      if (method === "session-v2/sessions/open") this.sessionV2?.checkOpen?.(result);
+      if (history) this.sessionV2?.checkDelivery?.(result);
       port.postMessage({ jsonrpc: "2.0", id, result });
       delivered?.(result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
       if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {

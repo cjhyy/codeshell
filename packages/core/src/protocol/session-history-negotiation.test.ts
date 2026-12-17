@@ -19,7 +19,8 @@ const open = "session-v2/sessions/open";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
 const read = "session-v2/items/read";
-const history = [open, turns, items, read] as const;
+const changes = "session-v2/sessions/changes";
+const history = [open, turns, items, read, changes] as const;
 const hello = { sessionVersions: [2, 3] };
 type Offer = SessionV3Result<"initialize">;
 const offer = (...methods: Offer["capabilities"]["methods"]): Offer => ({
@@ -209,6 +210,7 @@ test("turn pages, item pages, open and detail results use their own strict schem
     [turns]: { data: [turn] },
     [items]: { data: [item] },
     [read]: { data: [item], missing: [] },
+    [changes]: { reset: false, turns: [turn], items: [item], removed: [], next: 1, more: false },
   };
   for (const method of history) {
     validateSessionV3HostResult(method, results[method]);
@@ -231,4 +233,15 @@ test("v3 目录协商在不能推送的连接上只开放列表与写入", () =>
     expect(response.capabilities.methods.some((m) => m === subscription)).toBe(push);
     expect(response.capabilities.methods.some((m) => m === "session-v2/sessions/open")).toBe(false);
   }
+});
+
+test("changes needs its own continuous v3 grant on the same Host even without push", () => {
+  const session = new SessionNegotiation();
+  const page = { reset: false, turns: [], items: [], removed: [], next: 0, more: false };
+  expect(session.begin(hello)(offer(changes))).toBe(true);
+  const grant = session.readGrant(changes);
+  expect(grant).toBeDefined();
+  expect(session.acceptsResult(changes, page, grant)).toBe(true);
+  expect(session.begin(hello)({ ...offer(changes), hostId: "replacement" })).toBe(true);
+  expect(session.acceptsResult(changes, page, grant)).toBe(false);
 });

@@ -31,6 +31,7 @@ export const sessionHistoryReadMethods = Object.freeze([
   "session-v2/turns/list",
   "session-v2/items/list",
   "session-v2/items/read",
+  "session-v2/sessions/changes",
 ] as const satisfies readonly (keyof typeof sessionV3Methods)[]);
 export type SessionHistoryReadMethod = (typeof sessionHistoryReadMethods)[number];
 
@@ -599,6 +600,7 @@ export function sessionHostInitialize(
 export class SessionNegotiation {
   private attempt = 0;
   private selected?: SupportedSessionVersion;
+  private hostId?: string;
   private reads = new Map<string, symbol>();
 
   get version() {
@@ -639,9 +641,13 @@ export class SessionNegotiation {
           if (!reply.capabilities.push && directoryMethods.slice(3).some((name) => name === method))
             continue;
           if (reply.capabilities.methods.includes(method))
-            reads.set(method, this.reads.get(method) ?? Symbol(method));
+            reads.set(
+              method,
+              (this.hostId === reply.hostId && this.reads.get(method)) || Symbol(method),
+            );
         }
       }
+      this.hostId = reply.hostId;
       this.reads = reads;
       this.selected = version;
       return true;

@@ -75,6 +75,7 @@ export function writeJournal(
   root: string,
   sample: ReplayCase,
   beforeFilter: (event: StreamEvent) => StreamEvent = (event) => event,
+  publishSupplements = false,
 ): void {
   const manager = new SessionManager(root);
   const session = manager.create(root, "replay-model", "openai", sample.sessionId);
@@ -87,8 +88,11 @@ export function writeJournal(
     batch = [];
   };
   for (const frame of sample.frames) {
-    if (!journalCarries(frame)) continue;
-    const event = redactEventForJournal(beforeFilter(frame.event));
+    // The original reference matrix injects named supplements during replay.
+    // For the production changes matrix, inject them at the writer instead,
+    // including synthetic background events whose producers are still pending.
+    if (!journalCarries(frame) && !publishSupplements) continue;
+    const event = redactEventForJournal(beforeFilter(frame.event as StreamEvent));
     if (event.runId !== owner || !writer) {
       flush();
       owner = event.runId;

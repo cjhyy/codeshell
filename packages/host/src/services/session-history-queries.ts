@@ -14,6 +14,7 @@
  * has room for it. The private columns are never selected.
  */
 import type { SqlValue, StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import type { ChangeKey } from "./session-history-change-cursor.js";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { historyItemOf, SUMMARY_PENDING } from "./session-history-store.js";
 
@@ -22,7 +23,7 @@ type Row = Record<string, SqlValue>;
 
 export interface HistoryListing {
   select: string;
-  table: "turns" | "items";
+  table: "turns" | "items" | "removed_items";
   where: string;
   params: readonly SqlValue[];
   /** The index order: position columns, then the id that makes it total. */
@@ -207,4 +208,65 @@ export function readLastReply(
     [sessionId, turnId],
   );
   return key && { rowid: key.rowid, item: readItem(db, key.rowid) };
+}
+
+const kinds = ["turns", "items", "removed"] as const;
+type ChangeRow = Row & { rowid: number; turnId: string; itemId?: string };
+function* changeKeys(
+  db: StorageDatabase,
+  sessionId: string,
+  kind: ChangeKey["kind"],
+  after: number | ChangeKey,
+) {
+  const table = kind === "removed" ? "removed_items" : kind;
+  const update = kind === "removed" ? "removedOrdinal" : "updatedOrdinal";
+  const order = [update, "turnId"];
+  if (kind !== "turns") order.push("itemId");
+  const listing: HistoryListing = {
+    table,
+    select: ["rowid", ...order].join(", "),
+    order,
+    where: "sessionId = ?",
+    params: [sessionId],
+  };
+  // Kinds before the anchor have exhausted this ordinal. Kinds after
+  // the anchor must include the entire ordinal. Only one needs an id seek.
+  const start: PageStart = {
+    at: [typeof after === "number" ? after : after.ordinal],
+    inclusive: false,
+  };
+  if (typeof after !== "number") {
+    if (kind === after.kind)
+      start.at =
+        kind === "turns"
+          ? [after.ordinal, after.turnId]
+          : [after.ordinal, after.turnId, after.itemId];
+    else start.inclusive = kinds.indexOf(kind) > kinds.indexOf(after.kind);
+  }
+  for (const row of scanRows<ChangeRow>(db, listing, "asc", start, 16)) {
+    const key: ChangeKey = {
+      kind,
+      ordinal: row[update] as number,
+      turnId: row.turnId,
+      itemId: row.itemId ?? "",
+    };
+    yield { key, rowid: row.rowid };
+  }
+}
+
+/** Each head is already in SQLite BINARY order. Equal ordinals across
+ * streams are resolved by kind alone. No sorting or anchor lookup. */
+export function* scanChanges(db: StorageDatabase, sessionId: string, after: number | ChangeKey) {
+  const scans = kinds.map((kind) => changeKeys(db, sessionId, kind, after));
+  const heads = scans.map((scan) => scan.next().value);
+  for (;;) {
+    let picked = -1;
+    for (let i = 0; i < heads.length; i++) {
+      const head = heads[i];
+      if (head && (picked < 0 || head.key.ordinal < heads[picked]!.key.ordinal)) picked = i;
+    }
+    if (picked < 0) return;
+    yield heads[picked]!;
+    heads[picked] = scans[picked]!.next().value;
+  }
 }

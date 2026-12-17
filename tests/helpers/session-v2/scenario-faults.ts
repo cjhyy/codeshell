@@ -121,6 +121,7 @@ function openGap({ sample, trigger: { after } }: Scenario, dir: string) {
     const subscribe = sessionV3["session-v2/sessions/subscribe"].params.parse({
       hostId,
       sessionId,
+      incarnation: opened.incarnation,
       since: opened.watermark,
     });
     expect(subscribe.since).toBeLessThan(index.watermark(sessionId));

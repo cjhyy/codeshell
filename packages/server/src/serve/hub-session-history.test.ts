@@ -19,6 +19,7 @@ import { basename, join } from "node:path";
 import { WebSocket } from "ws";
 import { installFixtureNetworkGuard } from "../../../../tests/helpers/network-fixture.js";
 
+const changes = "session-v2/sessions/changes";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
 const read = "session-v2/items/read";
@@ -224,7 +225,7 @@ async function loopback(worker?: string) {
   return { ...f, ...tab, server, headers, get, connect };
 }
 
-test("同一登录的两条连接分别授权，完整连接提供四种历史读，失败握手不覆盖上次成功", async () => {
+test("同一登录的两条连接分别授权，完整连接提供五种历史读，失败握手不覆盖上次成功", async () => {
   const f = await loopback();
   const old = await f.connect();
   assert.deepEqual((await old.ask("session-v2/resolve", f.at)).result, {
@@ -242,6 +243,7 @@ test("同一登录的两条连接分别授权，完整连接提供四种历史�
       turns,
       items,
       read,
+      changes,
       "session-v2/sessions/list",
       "session-v2/sessions/updateSettings",
       "session-v2/sessions/updateMeta",
@@ -266,7 +268,18 @@ test("同一登录的两条连接分别授权，完整连接提供四种历史�
   assert.deepEqual(empty.turns, []);
   assert.equal(empty.session.sessionId, sessionId);
   assert.deepEqual(empty.pending, { questions: [], approvals: [] });
-  for (const name of ["changes", "subscribe", "unsubscribe"]) {
+  const poll = { ...f.at, incarnation: empty.incarnation, since: 0 };
+  assert.equal((await old.ask(changes, poll)).error?.code, -32601);
+  assert.equal((await f.ask(changes, f.at)).error?.code, -32602);
+  assert.deepEqual((await f.ask(changes, poll)).result, {
+    reset: false,
+    more: false,
+    next: 0,
+    turns: [],
+    items: [],
+    removed: [],
+  });
+  for (const name of ["subscribe", "unsubscribe"]) {
     assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
   }
   for (const method of [turns, items])
@@ -329,10 +342,38 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   );
   f.publish("追加", "second");
   const open = "session-v2/sessions/open";
-  const escaped = "\\u0001".repeat(9000);
+  const escaped = "\u0001".repeat(9000);
   const packet = await f.ask(open, { ...f.at, initialTurnsPage: { limit: 1 } }, escaped);
   assert.ok(Buffer.byteLength(JSON.stringify(packet)) <= 100 * 1024);
   const recent = f.sessionV3[open].result.parse(packet.result);
+  const poll = { ...f.at, incarnation: recent.incarnation, since: 0 };
+  const delta = await f.ask(changes, { ...poll, limit: 1 }, escaped);
+  const wire = Buffer.byteLength(JSON.stringify(delta));
+  console.log(JSON.stringify({ mode: "hub", changesBytes: wire }));
+  assert.ok(wire <= 1024 * 1024);
+  // The cursor is randomized but fixed-width. Leave room for exactly one
+  // projected row, including its cursor and the escaped JSON-RPC envelope.
+  const exact = escaped + "x".repeat(f.sessionItemLimits.pageBytes - wire);
+  const boundary = await f.ask(changes, { ...poll, limit: 1 }, exact);
+  assert.equal(boundary.error, undefined);
+  assert.equal(Buffer.byteLength(JSON.stringify(boundary)), f.sessionItemLimits.pageBytes);
+  assert.equal((await f.ask(changes, { ...poll, limit: 1 }, exact + "x")).error?.code, -32023);
+  console.log(
+    JSON.stringify({
+      mode: "hub",
+      changesBoundary: Buffer.byteLength(JSON.stringify(boundary)),
+      resultBytes: Buffer.byteLength(JSON.stringify(boundary.result)),
+    }),
+  );
+  const start = f.sessionV3[changes].result.parse(delta.result);
+  assert.ok(!start.reset && start.more);
+  const nextChanges = { ...poll, since: start.next };
+  const tail = f.sessionV3[changes].result.parse((await other.ask(changes, nextChanges)).result);
+  assert.ok(!tail.reset && !tail.more);
+  assert.equal(tail.next, recent.watermark);
+  assert.equal(tail.items.length + start.items.length, 4);
+  for (const text of ["内部输入", "attachmentRefs", f.file.absPath, f.file.sha256])
+    assert.ok(!JSON.stringify([start, tail]).includes(text));
   assert.equal(recent.turns[0]?.turnId, "second");
   assert.ok(recent.backwardsCursor);
   const continuation = f.sessionV3[turns].result.parse(
@@ -365,6 +406,7 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   park("output-journal.jsonl");
   writeFileSync(statePath, unpublished);
   assert.equal((await f.ask(open, f.at)).error?.code, -32012);
+  assert.equal((await f.ask(changes, nextChanges)).error?.code, -32603);
   for (const [method, cursor] of [
     [items, page.nextCursor],
     [turns, latest.nextCursor],
@@ -380,6 +422,7 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   }
   // 恢复到同一登记的首次发布前。游标仍能验签，但已无日志身份。
   park("output-journal-head.json");
+  assert.equal((await f.ask(changes, nextChanges)).error?.code, -32021);
   assert.equal((await f.ask(items, { ...f.at, cursor: page.nextCursor })).error?.code, -32021);
   assert.equal((await f.ask(turns, { ...f.at, cursor: latest.nextCursor })).error?.code, -32021);
   assert.deepEqual((await f.ask(items, f.at)).result, { data: [] });
@@ -390,8 +433,13 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
 test("严格参数和登记拒绝伪造范围、错项目、错根、草稿与工作区替换，不补登记", async () => {
   const f = await loopback();
   await f.hello();
-  for (const method of ["session-v2/sessions/open", turns, items, read]) {
-    const params = method === read ? { ...f.at, turnId, itemIds: [itemId] } : f.at;
+  for (const method of ["session-v2/sessions/open", turns, items, read, changes]) {
+    const params =
+      method === changes
+        ? { ...f.at, incarnation: "public", since: 0 }
+        : method === read
+          ? { ...f.at, turnId, itemIds: [itemId] }
+          : f.at;
     for (const extra of [
       { projectId: f.projectId },
       { access: "fake" },
@@ -586,6 +634,7 @@ async function controlled() {
     turns,
     items,
     read,
+    changes,
   ]);
   const history = handler.history;
   assert.ok(history);
@@ -946,4 +995,43 @@ test("Hub rejects a visible tool substituted for an approval at delivery", async
     Object.assign(reply, { bytes: Buffer.byteLength(JSON.stringify(reply.result)) });
   };
   assert.equal((await call()).error?.code, -32603);
+});
+
+test("Hub 对账在交付前复核原连接能力、用户授权和实际日志", async () => {
+  const f = await controlled();
+  const { readPublishedOutputStream } = await import("@cjhyy/code-shell-core/internal");
+  f.publish("原会话正文");
+  const stream = readPublishedOutputStream(f.root, sessionId, {}, () => {});
+  assert.ok(stream.status === "ok");
+  const ask = async (since: number | string, username = f.login.username) =>
+    JSON.parse(
+      await f.history.read(
+        {
+          id: 1,
+          method: changes,
+          params: { ...f.at, incarnation: stream.incarnation, since, limit: 1 },
+        },
+        f.connection,
+        { ...f.login, username },
+      ),
+    );
+  const first = await ask(0);
+  const next = first.result.next;
+  assert.equal(typeof next, "string");
+  assert.equal((await ask(next, "other")).error.code, -32602);
+  f.state.onReply = () => {
+    f.hello(2);
+    f.hello(3);
+  };
+  assert.equal((await ask(next)).error.code, -32601);
+  f.state.onReply = () => {
+    f.state.authorized = false;
+  };
+  assert.equal((await ask(next)).error.code, -32010);
+  f.state.authorized = true;
+  f.state.onReply = () => {
+    f.state.onReply = () => {};
+    renameSync(join(f.root, sessionId, "output-journal.jsonl"), join(f.dir, "lost"));
+  };
+  assert.equal((await ask(next)).error.code, -32603);
 });

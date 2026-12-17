@@ -38,6 +38,7 @@ import {
   readSessionAttachment,
   sessionHistoryReply,
   openSessionHistory,
+  recoverSessionHistory,
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
   type SessionV2Directory,
@@ -363,10 +364,16 @@ export function sessionV2Methods(
     ),
   ]);
   const deliveries = new WeakMap<object, () => void>();
-  function checkOpen(result: unknown) {
+  function checkDelivery(result: unknown) {
     if (result && typeof result === "object") deliveries.get(result)?.();
   }
-  for (const operation of ["sessions/open", "turns/list", "items/list", "items/read"] as const) {
+  for (const operation of [
+    "sessions/open",
+    "turns/list",
+    "items/list",
+    "items/read",
+    "sessions/changes",
+  ] as const) {
     if (operation === "sessions/open" && !directory?.decisions) continue;
     const method = `session-v2/${operation}` as const;
     const parseHistory = (params: unknown) => {
@@ -406,6 +413,13 @@ export function sessionV2Methods(
               opened.assertCurrent();
             };
             return opened.answer;
+          }
+          if (operation === "sessions/changes") {
+            if (ctx.version !== 3) throw new HostRevokedError();
+            guard = local.checkDelivery;
+            return recoverSessionHistory({ ...context, historyEnvelopeBytes }, input, (command) =>
+              storage.readHistory!(command),
+            );
           }
           const command = {
             read: operation,
@@ -684,7 +698,7 @@ export function sessionV2Methods(
         return { error: { code: -32601, message: "Session read method not found" } };
       if (historyRead) {
         const result = await run(authority, params);
-        checkOpen(result);
+        checkDelivery(result);
         try {
           authority.assertCurrent();
         } catch {
@@ -773,7 +787,7 @@ export function sessionV2Methods(
   return {
     initialize,
     directoryReads,
-    checkOpen,
+    checkDelivery,
     directorySnapshot,
     desktopSnapshot: (ctx: HostRequestContext, projectId?: string) =>
       directorySnapshot(desktopHistoryAuthority(ctx), projectId),

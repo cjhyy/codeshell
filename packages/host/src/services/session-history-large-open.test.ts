@@ -6,6 +6,7 @@ import { SessionHistoryPages } from "./session-history-pages.js";
 import {
   MiB,
   cleanupHistoryFixtures,
+  context,
   home,
   openPage,
   run,
@@ -162,6 +163,32 @@ test("open builds from 65+ MiB once, pages back to the start and reads only the 
       bytesRead: next.offset - head.offset,
     });
     expect(grown.result.turns[0]!.turnId).toBe(newest);
+    for (const since of [head.sequence, next.sequence]) {
+      const start = performance.now();
+      const delta = index.pages.changes(
+        { sessionId, hostId: context.hostId, incarnation: grown.result.incarnation, since },
+        context,
+      );
+      if (delta.status !== "ok" || delta.result.reset) throw Error("incremental read failed");
+      const bytes = Buffer.byteLength(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: delta.result }),
+      );
+      const ms = performance.now() - start;
+      const projection = index.takeProjection();
+      expect(projection).toMatchObject(idle);
+      const changed = since === head.sequence;
+      console.log(
+        JSON.stringify({
+          phase: changed ? "changes" : "idle",
+          ms,
+          bytes,
+          bytesRead: projection.bytesRead,
+        }),
+      );
+      expect(delta.result.items.length).toBe(changed ? tools + 2 : 0);
+      expect(delta.result.turns.length).toBe(changed ? 1 : 0);
+      expect(delta.result.next).toBe(next.sequence);
+    }
   } finally {
     index.close();
   }

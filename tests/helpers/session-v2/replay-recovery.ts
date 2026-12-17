@@ -27,6 +27,10 @@ export class ReplayClient {
     public watermark: number,
   ) {}
 
+  static prefix(snapshot: FoldSnapshot, watermark: number) {
+    return new ReplayClient(snapshot, watermark);
+  }
+
   /** What a client holds after reading everything the index had at that time. */
   static from(index: ReplayIndex, sessionId: string): ReplayClient {
     return new ReplayClient(index.snapshot(sessionId), index.watermark(sessionId));

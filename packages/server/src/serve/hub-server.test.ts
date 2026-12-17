@@ -312,6 +312,7 @@ test("Hub session versions are isolated across tabs sharing a login and across r
         "session-v2/turns/list",
         "session-v2/items/list",
         "session-v2/items/read",
+        "session-v2/sessions/changes",
         "session-v2/sessions/list",
         "session-v2/sessions/updateSettings",
         "session-v2/sessions/updateMeta",

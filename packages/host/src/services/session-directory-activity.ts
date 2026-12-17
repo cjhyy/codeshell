@@ -228,6 +228,13 @@ export function directoryActivitySink(directory: string, root: string) {
     return (db ??= sqliteDriver()?.(path));
   }
   return {
+    // Reproduce open's public identity without reloading directory summaries.
+    registration(sessionId: string, coverage: string) {
+      return database()?.get<{ projectId: string; createdAt: number }>(
+        "SELECT projectId,createdAt FROM registered_sessions WHERE sessionId=? AND incarnation=?",
+        [sessionId, coverage],
+      );
+    },
     publish(value: DirectoryActivity) {
       const connection = database();
       if (connection) applyDirectoryActivity(connection, root, value);

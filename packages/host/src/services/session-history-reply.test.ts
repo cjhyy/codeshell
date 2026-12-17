@@ -538,3 +538,58 @@ test("已登记未发布的会话：空列表和按请求保留的缺项，按�
   expect(code(f.send(f.items({ cursor: cursors.turns })))).toBe(PARAMS);
   expect(identityB).toMatch(/^[a-f0-9]{64}$/);
 });
+
+test("增量从首屏的未发布身份接上，拒绝错水位、超条数、冒用游标和失真的存储回包", async () => {
+  const f = fixture();
+  const { createdAt, turn } = f.create();
+  const identity = f.register(createdAt);
+  const context = f.turns().context;
+  const { createHash } = await import("node:crypto");
+  const incarnation =
+    "unpublished:" +
+    createHash("sha256")
+      .update(JSON.stringify([f.hostId, projectId, sessionId, createdAt, identity]))
+      .digest("hex");
+  const request = (stream: string, since: number | string): Command<"sessions/changes"> => ({
+    read: "sessions/changes",
+    params: { ...f.at, incarnation: stream, since, limit: 1 },
+    context,
+  });
+  const quiet = request(incarnation, 0);
+  expect(result(host.sessionHistoryReply(quiet, f.worker.read(quiet)))).toMatchObject({
+    next: 0,
+    more: false,
+  });
+  expect(code(host.sessionHistoryReply(quiet, EMPTY))).toBe(INTERNAL);
+  turn("body");
+  expect(code(host.sessionHistoryReply(quiet, f.worker.read(quiet)))).toBe(CHANGED);
+  const stream = readPublishedOutputStream(f.sessions, sessionId, {}, () => {});
+  if (stream.status !== "ok") throw Error(stream.status);
+  const command = request(stream.incarnation, 0);
+  const reply = f.worker.read(command);
+  if (reply.status !== "ok" || reply.result.reset) throw Error(reply.status);
+  const page = reply.result;
+  expect(result(host.sessionHistoryReply(command, reply))).toEqual(page);
+  expect(code(host.sessionHistoryReply(command, { ...reply, bytes: reply.bytes - 1 }))).toBe(
+    INTERNAL,
+  );
+  for (const bad of [
+    { ...page, next: 0 },
+    { ...page, more: false },
+    { ...page, private: true },
+    { ...page, turns: [...page.turns, ...page.turns], items: [...page.items, ...page.items] },
+  ])
+    expect(
+      code(
+        host.sessionHistoryReply(
+          command,
+          received({ status: "ok", result: bad, bytes: size(bad) }),
+        ),
+      ),
+    ).toBe(INTERNAL);
+  for (const since of [page.next, stream.published.sequence]) {
+    expect(code(host.sessionHistoryReply(request(stream.incarnation, since), reply))).toBe(
+      INTERNAL,
+    );
+  }
+});

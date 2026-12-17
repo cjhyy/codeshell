@@ -15,6 +15,7 @@ import {
   sessionHistoryReply,
   fitsSessionOpen,
   openSessionHistory,
+  recoverSessionHistory,
   DirectoryError,
   type SessionAttachmentRead,
   type SessionV2Directory,
@@ -34,6 +35,7 @@ const reads = {
   "session-v2/turns/list": "turns/list",
   "session-v2/items/list": "items/list",
   "session-v2/items/read": "items/read",
+  "session-v2/sessions/changes": "sessions/changes",
 } as const;
 type Method = keyof typeof reads;
 const allMethods = Object.freeze(Object.keys(reads) as Method[]);
@@ -163,6 +165,12 @@ export function createHubSessionHistory(options: Options) {
             params: parsed.data,
             read: (command) => getSessionIndex().readHistory(command),
           });
+        }
+        if (operation === "sessions/changes") {
+          const answer = await recoverSessionHistory(context, parsed.data, (command) =>
+            getSessionIndex().readHistory(command),
+          );
+          return { answer, assertCurrent: undefined };
         }
         const command = { read: operation, params: parsed.data, context };
         const reply = await getSessionIndex().readHistory(command);

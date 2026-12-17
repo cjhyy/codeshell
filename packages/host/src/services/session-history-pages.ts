@@ -31,6 +31,8 @@ import {
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import { projectedPending, type HistoryOpenInput } from "./session-history-pending.js";
+import { ChangeCursors } from "./session-history-change-cursor.js";
+import { readChanges, type HistoryRegistration } from "./session-history-changes.js";
 import { HistoryCursorCodec, type HistoryCursorScope } from "./session-history-cursor.js";
 import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-history-index.js";
 import {
@@ -155,7 +157,28 @@ export class SessionHistoryPages {
   constructor(
     private readonly index: SessionHistoryIndex,
     private readonly cursors = new HistoryCursorCodec(),
+    private readonly changesCursors = new ChangeCursors(cursors),
   ) {}
+
+  changes(
+    params: unknown,
+    context: HistoryReadContext,
+    registration?: HistoryRegistration,
+  ): HistoryRead<SessionV3Result<"session-v2/sessions/changes">> {
+    const parsed = sessionV3["session-v2/sessions/changes"].params.safeParse(params);
+    if (!parsed.success) return INVALID_PARAMS;
+    const envelope = historyEnvelopeBytes(context);
+    if (envelope === undefined || !context.access) return INVALID_CONTEXT;
+    if (parsed.data.hostId !== context.hostId) return INVALID_ADDRESS;
+    return readChanges(
+      this.index,
+      this.changesCursors,
+      parsed.data,
+      context,
+      envelope,
+      registration,
+    );
+  }
 
   /** Newest turns first. `backwardsCursor` continues in `turns/list` with the turns before them. */
   open(params: unknown, context: HistoryOpenContext): HistoryRead<Open> {

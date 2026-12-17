@@ -20,6 +20,7 @@ import {
   type FoldEvent,
   type FoldSnapshot,
 } from "@cjhyy/code-shell-core/session-v2";
+import { SessionHistoryPages } from "./session-history-pages.js";
 import { SessionHistoryIndex, type SessionHistoryOptions } from "./session-history-index.js";
 import { historyItemOf, historyTurnOf, SESSION_HISTORY_FILE } from "./session-history-store.js";
 
@@ -163,7 +164,16 @@ test("an index that keeps up never rereads or rebuilds while ranges are sealed a
     projected(stale);
     let read = projected(keptUp);
     expect(read.rebuilt).toBe(true);
-    const { incarnation } = read;
+    const { incarnation, watermark: since } = read;
+    const pages = new SessionHistoryPages(keptUp);
+    const poll = (position: number | string, limit: number) =>
+      pages.changes(
+        { hostId: "host", sessionId: id, incarnation, since: position, limit },
+        { hostId: "host", access: "reader" },
+      );
+    const first = poll(0, 1);
+    if (first.status !== "ok" || first.result.reset || !first.result.more)
+      throw Error("expected a cursor");
     const retired = () =>
       fs.existsSync(join(directory, "output-journal-segments.json")) && manifest().floor.sequence;
     for (let n = 0; n < 30 && !retired(); n++) {
@@ -190,6 +200,15 @@ test("an index that keeps up never rereads or rebuilds while ranges are sealed a
     append({ type: "turn_complete", reason: "completed", runId: "run-2" });
     read = projected(keptUp);
     expect(read).toMatchObject({ rebuilt: false, events: 6, archiveBatches: 0 });
+    for (const position of [since, first.result.next]) {
+      const result = poll(position, 500);
+      if (result.status !== "ok" || result.result.reset) throw Error("expected retained changes");
+      expect(result.result.next).toBe(read.watermark);
+      expect(result.result.items.find((i) => i.itemId === "call-late")).toMatchObject({
+        updatedOrdinal: lateResult,
+        status: "completed",
+      });
+    }
     const actual = expectDirect("kept-up");
 
     // The retired length is known without reading the archive, and is what a restore reports.
