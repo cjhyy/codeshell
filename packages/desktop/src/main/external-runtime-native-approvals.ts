@@ -7,6 +7,7 @@ import type {
   NativeRuntimeApprovalCard,
 } from "../shared/external-runtime-native-policy.js";
 import type { ExternalApprovalResult } from "../shared/external-runtime-port.js";
+import { runProofAutoApproves, type RunProof } from "@cjhyy/code-shell-host/session-v2";
 import {
   answerCodexUserInput,
   codexNativeApprovalAnswer,
@@ -218,13 +219,44 @@ export async function prepareExternalRuntimeApprovals({
   policy: ExternalNativeRuntimePolicy;
   featureFlags: ExternalRuntimeServiceDeps["featureFlags"];
 }) {
+  const prompt =
+    request.permissionMode !== "dontAsk" && requestApproval
+      ? (approval: Parameters<Ask>[1], withdraw?: Parameters<Ask>[2]) =>
+          requestApproval(request.sessionId, approval, withdraw)
+      : undefined;
+  // What this start really runs with, as the execution end knows it. The
+  // Session's settings and whatever a window shows play no part in a decision.
+  const proof: RunProof = {
+    sessionId: request.sessionId,
+    runId: request.sessionId,
+    generation: 0,
+    actual: fullAccess ? "bypassPermissions" : (request.permissionMode ?? "default"),
+    ceilings: [],
+  };
   const toolApprovalBackend = fullAccess
-    ? { requestApproval: async () => ({ approved: true }) }
-    : request.permissionMode !== "dontAsk" && requestApproval
-      ? {
-          requestApproval: (approval: Parameters<Ask>[1], withdraw?: Parameters<Ask>[2]) =>
-            requestApproval(request.sessionId, approval, withdraw),
-        }
+    ? {
+        async requestApproval(approval: Parameters<Ask>[1], withdraw?: Parameters<Ask>[2]) {
+          const options = withdraw as
+            | { signal?: AbortSignal; requireExplicitApproval?: unknown }
+            | undefined;
+          const automatic = runProofAutoApproves(proof, {
+            sessionId: request.sessionId,
+            runId: proof.runId,
+            generation: proof.generation,
+            kind: approval.toolName === "__ask_user__" ? "question" : "approval",
+            explicit: options?.requireExplicitApproval === true,
+            replayed: false,
+            settled: options?.signal?.aborted === true,
+          });
+          if (automatic) return { approved: true };
+          // A question or a call that demands a person is never answered for them.
+          return prompt
+            ? prompt(approval, withdraw)
+            : { approved: false, reason: "This call needs a person's approval." };
+        },
+      }
+    : prompt
+      ? { requestApproval: prompt }
       : undefined;
   const nativeOffer = await policy.offer(
     {

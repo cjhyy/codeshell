@@ -745,6 +745,7 @@ export class ToolExecutor {
           reason,
           {
             sessionId: this.toolCtx?.sessionId,
+            origin: { toolCallId: call.id },
             ...(explicit ? { requireExplicitApproval: true } : {}),
             ...(constraint || clientHosted || explicit
               ? { signal: this.signal ?? this.toolCtx?.signal }

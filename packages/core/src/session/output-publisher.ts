@@ -70,6 +70,10 @@ const visible = new Set([
   "user_message",
   "assistant_text",
   "session_title",
+  // Raised by the protocol server outside the run wrapper, never with a cursor.
+  "approval_requested",
+  "approval_resolved",
+  "question_closed",
 ]);
 // One committed source notification can fan out through several AgentServers.
 // Scope the memo to that actual source object's lifetime and Session identity;

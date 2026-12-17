@@ -3,6 +3,7 @@ import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { getPersistedTrustSync } from "../trust-store.js";
 import { sessionV2Projects } from "./session-v2-projects.js";
+import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
@@ -101,10 +102,12 @@ import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
+import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ingressMethods } from "./ingress-methods.js";
 import { HostApprovalState } from "./approval-state.js";
+import { hostLiveDecisions } from "./live-decisions.js";
 import {
   credentialCommands,
   type CredentialFileCommand,
@@ -121,7 +124,7 @@ import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
-import { SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
+import { SessionManager, SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
 import { cookieFileOperations } from "../../host/composition/cookie-files.js";
 import { approvalLogOperations, kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { approvalLogWorkbench } from "../../host/composition/approval-log-workbench.js";
@@ -357,7 +360,18 @@ const mimiDispatch = new HostedMimiDispatch(
   ),
 );
 let server: DesktopHostServer | undefined;
-const approvals = new HostApprovalState((id, owner) => server?.allows(id, owner) ?? false);
+const liveDecisions = hostLiveDecisions(historyDirectory, () => sessionsRoot());
+try {
+  liveDecisions.decisions.recover();
+} catch (error) {
+  // A debt that cannot be closed now stays in the ledger for the next start.
+  console.error("[desktop-host] pending request recovery failed", error);
+}
+const approvals = new HostApprovalState(
+  (id, owner) => server?.allows(id, owner) ?? false,
+  Date.now,
+  liveDecisions,
+);
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
 const reportedGitRoots = new Set<string>();
@@ -450,6 +464,31 @@ function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
   };
 }
 const historyFence = new OutputHistoryFence();
+// The single place a turn's permission and model are decided, for every sender.
+const runAdmissions = sessionRunAdmissions({
+  hostId: sessionReadHostId,
+  async registeredProject(id) {
+    const answer = await (
+      await storage
+    ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
+    if (!answer) throw new Error("Session registration is unavailable");
+    return answer.projectId;
+  },
+  async record(key, rootIds, mainRoot) {
+    return (await storage).request("session-v2/sessionRecord", [key, rootIds, mainRoot]);
+  },
+  async authority(sessionId) {
+    const state = new SessionManager().readSessionState(sessionId);
+    if (state && (state.ephemeral || state.parentSessionId || state.kind !== "work"))
+      return "outside";
+    // The directory's own archive mark decides; the disk flag is not an access boundary.
+    return mobileSessionCommandAuthority(sessionId);
+  },
+  exists: (sessionId) => existsSync(join(sessionsRoot(), sessionId)),
+  trusted: (mainRoot) => getPersistedTrustSync(mainRoot) === "trusted",
+  noRepo: (mainRoot) => getProjectStore().isNoRepoCwd(mainRoot),
+  userHome: codeShellHome,
+});
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
@@ -523,6 +562,9 @@ const sessionReads = sessionV2Methods(
 );
 
 const business = new HostBusinessCalls({
+  "session/admitRun": async (request) => (await runAdmissions.admit(request)).admission,
+  "session/assertRunAdmission": ({ request, admission }) =>
+    runAdmissions.assertCurrent(request, admission),
   "mobile/sessionV2Host": sessionReadHostId,
   "mobile/sessionV2Registered": async (ids) => {
     const result = await (await storage).request<string[]>("session-v2/registeredSessions", ids);
@@ -837,6 +879,7 @@ parent.on("message", ({ data, ports }) => {
     worker = bindHostWorker(ports[0], data, {
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       historyFence,
+      runAdmission: runAdmissions,
       runOperations,
       output,
       sessionRegistration: {

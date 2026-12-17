@@ -61,6 +61,8 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         connectionId: params.connectionId,
         generation: params.generation,
         decision,
+        // The task's own policy answered; history must not name a person.
+        decidedOn: "host",
       });
       if (outcome.status !== "result" && active.get(params.sessionId) === entry) {
         await rpc("agent/cancel", { sessionId: params.sessionId });

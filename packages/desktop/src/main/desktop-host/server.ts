@@ -709,6 +709,11 @@ export class DesktopHostServer {
         : guard;
       if (history)
         Object.defineProperty(context, "historyEnvelopeBytes", { value: history.envelopeBytes });
+      if (sessionRequest && session.version)
+        Object.defineProperty(context, "sessionProtocol", {
+          value: session.version,
+          enumerable: true,
+        });
       const finish = sessionInitialize ? session.begin(params) : undefined;
       const grant = sessionRequest ? session.readGrant(method) : undefined;
       const result = await handler.run(context, params);

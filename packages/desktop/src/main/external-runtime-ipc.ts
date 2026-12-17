@@ -6,6 +6,7 @@ import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { createExternalRendererCommands } from "./external-runtime-renderer-commands.js";
 import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
 import type { ExternalRendererMethod } from "../shared/external-runtime-rpc.js";
+import { admitRunThroughHost } from "./run-admission-client.js";
 export {
   MAX_EXTERNAL_RUNTIME_TEXT_CHARS,
   MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS,
@@ -39,7 +40,8 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     externalRuntimeModelService.list(refresh === true, true, modelKey),
   );
 
-  const run = createExternalRendererCommands(deps);
+  const admitRun = admitRunThroughHost(deps.callBusiness);
+  const run = createExternalRendererCommands({ ...deps, admitRun });
   const runWorkbench = (
     method: ExternalRendererMethod,
     payload: Record<string, unknown>,
@@ -53,6 +55,8 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
           ownerId,
           check,
           deps.readSessionContext,
+          undefined,
+          admitRun,
         )
       : run(method, payload, ownerId, check);
   const invoke = (

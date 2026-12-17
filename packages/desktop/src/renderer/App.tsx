@@ -740,16 +740,6 @@ function App() {
   /** Max snapshot seq currently buffered inside each bucket's coalescer window. */
   const coalescerSeqRef = useRef<Map<string, number>>(new Map());
   const permissionModeRef = useRef<PermissionMode | null>(permissionMode);
-  /**
-   * Per-bucket permission resolver for the mount-time approval listener
-   * (which closes over stale state). Only explicit per-session choices live
-   * here. Approval defaults are resolved against the requesting Session, never
-   * the foreground page's configuration.
-   */
-  const permissionOverrideForBucketRef = useRef<(bucket: string) => PermissionMode | null>(
-    () => null,
-  );
-
   // A persisted project-config route can outlive a removed project. Fail back
   // to chat instead of leaving a full-page overlay with no project to render.
   useEffect(() => {
@@ -994,10 +984,6 @@ function App() {
   useEffect(() => {
     permissionModeRef.current = permissionMode;
   }, [permissionMode]);
-  useEffect(() => {
-    permissionOverrideForBucketRef.current = (bucket: string): PermissionMode | null =>
-      permissionOverrides[bucket] ?? null;
-  }, [permissionOverrides]);
 
   useEffect(() => {
     const refreshSettings = (event: Event): void => {
@@ -1199,7 +1185,6 @@ function App() {
     },
     permissions: {
       approvalBucketsRef,
-      permissionOverrideForBucketRef,
       setApprovalQueue,
       setApproval,
       setPermissionOverrides,

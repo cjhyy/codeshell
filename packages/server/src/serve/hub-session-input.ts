@@ -27,6 +27,7 @@ import {
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
+import { hubRunSettings, hubSettingDefaults } from "./hub-run-settings.js";
 
 const submitMethod = "session-v2/sessions/submitInput";
 const receiptMethod = "session-v2/sessions/getInputReceipt";
@@ -93,6 +94,7 @@ export function createHubSessionInput(
   sessions: SessionManager,
   driver: typeof sqliteDriver = sqliteDriver,
   getSessionIndex?: () => Pick<SessionIndex, "readHistory">,
+  settingDefaults = () => hubSettingDefaults(workspaceCwd),
 ) {
   const directoryPath = join(dataDir, "session-v2");
   const unavailable = hubSqliteUnavailable(driver);
@@ -160,6 +162,12 @@ export function createHubSessionInput(
   });
   const recover = (sessionId: string, principal?: string) =>
     directory.recoverHubInput({ projectId, sessionId }, workspace, principal);
+  // The Hub decides each turn's permission and model; the browser sends neither.
+  const runSettings = hubRunSettings(
+    (sessionId) => directory.sessionRecord({ hostId, sessionId }, rootIds, workspaceCwd),
+    fresh,
+    settingDefaults,
+  );
   return {
     current,
     history,
@@ -289,9 +297,19 @@ export function createHubSessionInput(
         return "error" in result ? result : { result: { receipt: result } };
       }
       const { token } = row;
+      const settings = runSettings(key.sessionId, connection.version === 3 ? 3 : 2);
+      if ("rejection" in settings) {
+        directory.rejectInput(key, token, settings.rejection);
+        return { result: { receipt: { ...key, status: "rejected", message: settings.rejection } } };
+      }
       return {
         run: {
-          params: { ...command, sessionId: key.sessionId, clientMessageId: key.inputId },
+          params: {
+            ...command,
+            ...settings.params,
+            sessionId: key.sessionId,
+            clientMessageId: key.inputId,
+          },
           workerParams: { workspaceContext, captureSessionV2Creation: true, sessionInputToken: token },
           finish(rejection?: string) {
             if (rejection) directory.rejectInput(key, token, rejection);

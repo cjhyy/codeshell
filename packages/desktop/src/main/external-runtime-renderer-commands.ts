@@ -21,6 +21,8 @@ export function createExternalRendererCommands(deps: {
       }
     | null;
   externalRuntimeMirror: Pick<ExternalRuntimeMirror, "getCwd" | "hasSession">;
+  /** The Host's check that this Session may still take a turn. */
+  admitRun?: import("./run-admission-client.js").AdmitRun;
 }) {
   return async (
     method: Exclude<ExternalRendererMethod, "external/start">,
@@ -121,6 +123,14 @@ export function createExternalRendererCommands(deps: {
           throw new Error("external runtime message or attachment is required");
         }
         assertCurrent();
+        // Identity, archive and mount are judged by the Host now and again at the send.
+        const settings = await deps.admitRun?.({
+          sessionId,
+          version: 2,
+          requested: {},
+          identityOnly: true,
+        });
+        assertCurrent();
         try {
           return await control.send(
             sessionId,
@@ -139,7 +149,10 @@ export function createExternalRendererCommands(deps: {
             ownerId,
             undefined,
             {
-              beforeInput: async () => assertCurrent(),
+              beforeInput: async () => {
+                await settings?.assertCurrent();
+                assertCurrent();
+              },
               assertInputOwner: assertCurrent,
               accepted: () => {},
             },

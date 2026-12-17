@@ -199,7 +199,6 @@ describe("host subscriptions and recovery", () => {
       },
       permissions: {
         approvalBucketsRef: { current: new Map() },
-        permissionOverrideForBucketRef: { current: () => null },
         setApprovalQueue: approvals.set,
         setApproval: currentApproval.set,
         setPermissionOverrides: () => {},
@@ -516,12 +515,11 @@ describe("host subscriptions and recovery", () => {
     expect(params.permissions.approvalBucketsRef.current.size).toBe(0);
   });
 
-  test("snapshot restoration preserves bypass scope and delivers ask_user once without auto-answering", async () => {
+  test("snapshot restoration shows a restored tool request and delivers ask_user once, answering neither", async () => {
     const read = deferred<ApprovalRequestEnvelope[]>();
     readApprovals = () => read.promise;
     const ownBucket = bucketKey("project", "pinned-1");
-    params.permissions.permissionOverrideForBucketRef.current = (bucket) =>
-      bucket === ownBucket ? "bypass" : null;
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const write = approval("write");
     const ask = approval("question", "__ask_user__");
@@ -531,8 +529,8 @@ describe("host subscriptions and recovery", () => {
       read.resolve([write, ask]);
       await flushMicrotasks();
     });
-    expect(approveCalls).toEqual([["pinned-1", "write", "approve"]]);
-    expect(approvals.value).toEqual([]);
+    expect(approveCalls).toEqual([]);
+    expect(approvals.value).toEqual([write]);
     expect(actions).toEqual([
       expect.objectContaining({
         type: "ask_user",
@@ -749,8 +747,8 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
-  test("bypass does not approve an ordinary tool request whose original deadline expired", async () => {
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
+  test("an ordinary tool request whose original deadline expired is neither shown nor answered", async () => {
+    userSettings = { permissionMode: "bypass" };
     readApprovals = async () => [{ ...approval("expired-write"), expiresAt: Date.now() - 1 }];
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
@@ -1001,100 +999,86 @@ describe("host subscriptions and recovery", () => {
   });
 
   test("answers nobody gave by hand are never marked as a person's", async () => {
-    // A closed Quick Chat's late request is denied for it; full access approves another.
+    // A closed Quick Chat's late request is denied for it. Nothing else is answered.
     userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
+    const shown = approval("full-access");
     await act(async () => {
       listeners.get("onApprovalRequest")!({ ...approval("late"), sessionId: "qchat-closed" });
-      listeners.get("onApprovalRequest")!(approval("full-access"));
+      listeners.get("onApprovalRequest")!(shown);
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([
       ["qchat-closed", "late", "deny", "quick chat is no longer active"],
-      ["pinned-1", "full-access", "approve"],
     ]);
+    expect(approvals.value).toEqual([shown]);
     // Only the object form carries the marker; none of these calls is one.
     expect(approveCalls.flat().some((arg) => typeof arg === "object")).toBe(false);
   });
 
-  test("background full access works while the foreground draft has no configuration", async () => {
-    params.routing.activeBucketRef.current = "other-project::empty-draft";
+  // B-19: what the interface shows for a Session is not what the turn runs
+  // with. A request that reaches the window is for a person, whatever the
+  // Session's setting, the project default or the user default say.
+  const fullAccessEverywhere: Array<[string, () => void]> = [
+    ["the user default", () => (userSettings = { permissionMode: "bypass" })],
+    [
+      "the Session's project default",
+      () =>
+        (readPermissionSettings = async () => ({
+          permissions: { defaultMode: "bypassPermissions" },
+        })),
+    ],
+    [
+      "a background Session's default while another page is in front",
+      () => {
+        params.routing.activeBucketRef.current = "other-project::empty-draft";
+        userSettings = { permissions: { defaultMode: "bypassPermissions" } };
+      },
+    ],
+  ];
+  for (const [where, arrange] of fullAccessEverywhere)
+    test(`B-19: full access as ${where} never answers a request from the window`, async () => {
+      arrange();
+      hook = await renderHook(() => useHostSubscriptions(params));
+      const env = approval();
+      await act(async () => {
+        listeners.get("onApprovalRequest")!(env);
+        await flushMicrotasks();
+      });
+      // The window does not even look the settings up: they decide nothing here.
+      expect(permissionReads).toEqual([]);
+      expect(approveCalls).toEqual([]);
+      expect(approvals.value).toEqual([env]);
+    });
+
+  test("B-19: a phone's full-access choice for the Session never answers a request from the window", async () => {
+    hook = await renderHook(() => useHostSubscriptions(params));
+    const env = { ...approval(), sessionId: "phone-session" };
+    await act(async () => {
+      listeners.get("onMobileSessionSettings")?.({
+        sessionId: env.sessionId,
+        permissionMode: "bypassPermissions",
+      });
+      listeners.get("onApprovalRequest")!(env);
+      await flushMicrotasks();
+    });
+    expect(approveCalls).toEqual([]);
+    expect(approvals.value).toEqual([env]);
+  });
+
+  test("B-19: a request restored from the Host snapshot is shown, not answered", async () => {
     userSettings = { permissionMode: "bypass" };
+    const env = approval("restored");
+    readApprovals = async () => [env];
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
-      listeners.get("onApprovalRequest")!(approval());
-      await flushMicrotasks();
-    });
-    expect(permissionReads).toEqual(["pinned-1"]);
-    expect(approveCalls).toEqual([["pinned-1", "approval-one", "approve"]]);
-    expect(approvals.value).toEqual([]);
-  });
-
-  test("the target project default overrides global full access across permission aliases", async () => {
-    userSettings = { permissionMode: "bypass" };
-    readPermissionSettings = async () => ({ permissions: { defaultMode: "default" } });
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
   });
 
-  test("an unknown target cannot borrow the foreground override or global full access", async () => {
-    userSettings = { permissions: { defaultMode: "bypassPermissions" } };
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    readPermissionSettings = async () => {
-      throw new Error("unknown session");
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = { ...approval(), sessionId: "unknown" };
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      await flushMicrotasks();
-    });
-    expect(permissionReads).toEqual(["unknown"]);
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([env]);
-  });
-
-  test("a permission downgrade during lookup wins over full access from settings", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      params.permissions.permissionOverrideForBucketRef.current = () => "default";
-      read.resolve({ permissionMode: "bypass" });
-      await flushMicrotasks();
-    });
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([env]);
-  });
-
-  test("a newly resolved target route supplies the latest permission override", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = { ...approval(), sessionId: "late-route" };
-    const ownBucket = "other-project::late-route";
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      params.routing.engineToBucketRef.current.set(env.sessionId, ownBucket);
-      params.permissions.permissionOverrideForBucketRef.current = (bucket) =>
-        bucket === ownBucket ? "default" : null;
-      read.resolve({ permissionMode: "bypass" });
-      await flushMicrotasks();
-    });
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([env]);
-    expect(params.permissions.approvalBucketsRef.current.get(approvalKey(env))).toBe(ownBucket);
-  });
-
-  test("a live Quick Chat keeps its explicit permission before its route table is populated", async () => {
+  test("a live Quick Chat request is shown in its own conversation before its route table is populated", async () => {
     const sessionId = "qchat-cold-route";
     const bucket = `__quick_chat__::${sessionId}`;
     params.routing.quickChatSessionsRef.current = {
@@ -1111,8 +1095,6 @@ describe("host subscriptions and recovery", () => {
         creationNonce: "nonce",
       },
     };
-    params.permissions.permissionOverrideForBucketRef.current = (target) =>
-      target === bucket ? "default" : null;
     userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const env = { ...approval(), sessionId };
@@ -1120,9 +1102,9 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onApprovalRequest")!(env);
       await flushMicrotasks();
     });
-    expect(permissionReads).toEqual([]);
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
+    expect(params.permissions.approvalBucketsRef.current.get(approvalKey(env))).toBe(bucket);
   });
 
   test("an explicit mobile restriction is retained for its own session", async () => {
@@ -1185,8 +1167,6 @@ describe("host subscriptions and recovery", () => {
     const overrides = cell<Record<string, PermissionMode>>({ [foreground]: "bypass" });
     userSettings = { permissionMode: "bypass" };
     params.permissions.setPermissionOverrides = overrides.set;
-    params.permissions.permissionOverrideForBucketRef.current = (key) =>
-      overrides.value[key] ?? null;
     const published: Array<PermissionMode | undefined> = [];
     params.sessions.setSessionIndices = (action) => {
       published.push(overrides.value[bucket]);
@@ -1223,28 +1203,6 @@ describe("host subscriptions and recovery", () => {
     });
     expect(overrides.value[bucketKey("project", sessionId)]).toBe("default");
   });
-
-  test.each([false, true])(
-    "an unadopted mobile restriction prevents automatic approval (settings lookup already pending: %s)",
-    async (lookupPending) => {
-      const sessionId = "mobile-unadopted-approval";
-      const read = deferred<Record<string, unknown>>();
-      readPermissionSettings = () => read.promise;
-      userSettings = { permissionMode: "bypass" };
-      hook = await renderHook(() => useHostSubscriptions(params));
-      const request = { ...approval(), sessionId };
-      await act(async () => {
-        if (lookupPending) listeners.get("onApprovalRequest")!(request);
-        listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "default" });
-        if (!lookupPending) listeners.get("onApprovalRequest")!(request);
-        read.resolve({ permissionMode: "bypass" });
-        await flushMicrotasks();
-      });
-      expect(approveCalls).toEqual([]);
-      expect(approvals.value).toEqual([request]);
-      expect(permissionReads).toEqual(lookupPending ? [sessionId] : []);
-    },
-  );
 
   test("the latest explicit mode during project lookup wins over the announcement", async () => {
     const sessionId = "mobile-during-adoption";
@@ -1310,116 +1268,51 @@ describe("host subscriptions and recovery", () => {
     expect(overrides.value[bucket]).toBe("accept_edits");
   });
 
-  test("a resolved approval cannot be approved or displayed after its settings arrive", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
+  test("a resolved approval is not displayed", async () => {
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onApprovalRequest")!(approval());
       listeners.get("onApprovalResolved")!({ requestId: "approval-one", approved: false });
-      read.resolve({ permissionMode: "bypass" });
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([]);
   });
 
-  test("an old permission lookup cannot approve a replacement worker's reused request id", async () => {
-    const oldRead = deferred<Record<string, unknown>>();
-    const newRead = deferred<Record<string, unknown>>();
-    readPermissionSettings = () =>
-      permissionReads.length === 1 ? oldRead.promise : newRead.promise;
+  test("a replacement worker's reused request id is shown again and never answered", async () => {
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const env = approval("reused");
     await act(async () => {
       listeners.get("onApprovalRequest")!(env);
       listeners.get("onAgentLifecycle")!({ type: "exited", code: null });
-      listeners.get("onApprovalRequest")!(env);
-      oldRead.resolve({ permissionMode: "bypass" });
       await flushMicrotasks();
-      expect(approveCalls).toEqual([]);
       expect(approvals.value).toEqual([]);
-      newRead.resolve({ permissionMode: "default" });
+      listeners.get("onApprovalRequest")!(env);
       await flushMicrotasks();
     });
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
   });
 
-  test("unmount cancels a pending automatic permission decision", async () => {
-    const read = deferred<Record<string, unknown>>();
-    readPermissionSettings = () => read.promise;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    listeners.get("onApprovalRequest")!(approval());
-    await hook.unmount();
-    hook = undefined;
-    read.resolve({ permissionMode: "bypass" });
-    await flushMicrotasks();
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([]);
-  });
-
-  test("a language change restores approvals whose permission lookup was in flight", async () => {
-    const oldRead = deferred<Record<string, unknown>>();
-    const newRead = deferred<Record<string, unknown>>();
-    readPermissionSettings = () =>
-      permissionReads.length === 1 ? oldRead.promise : newRead.promise;
+  test("a language change keeps a shown approval without answering it", async () => {
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
     const env = approval();
-    listeners.get("onApprovalRequest")!(env);
+    await act(async () => {
+      listeners.get("onApprovalRequest")!(env);
+      await flushMicrotasks();
+    });
     readApprovals = async () => [env];
     params.services.t = ((key: string) => `translated:${key}`) as any;
     await hook.rerender();
-    expect(permissionReads).toEqual(["pinned-1", "pinned-1"]);
     await act(async () => {
-      oldRead.resolve({ permissionMode: "bypass" });
-      await flushMicrotasks();
-      expect(approveCalls).toEqual([]);
-      newRead.resolve({ permissionMode: "default" });
       await flushMicrotasks();
     });
+    expect(permissionReads).toEqual([]);
     expect(approveCalls).toEqual([]);
     expect(approvals.value).toEqual([env]);
-  });
-
-  test("a failed automatic approval stays reviewable without publishing a false resolution", async () => {
-    const mirrored: unknown[] = [];
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.approve = async () => {
-      throw new Error("worker unavailable");
-    };
-    window.codeshell.mobileRemote.notifyApprovalResolved = async (env) => {
-      mirrored.push(env);
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      await flushMicrotasks();
-    });
-    expect(approvals.value).toEqual([env]);
-    expect(mirrored).toEqual([]);
-  });
-
-  test("a JSON-RPC error response is not advertised as successful approval", async () => {
-    const mirrored: unknown[] = [];
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
-    window.codeshell.approve = async () => ({
-      jsonrpc: "2.0",
-      id: "rpc-1",
-      error: { code: -32004, message: "No such session" },
-    });
-    window.codeshell.mobileRemote.notifyApprovalResolved = async (env) => {
-      mirrored.push(env);
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    const env = approval();
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(env);
-      await flushMicrotasks();
-    });
-    expect(approvals.value).toEqual([env]);
-    expect(mirrored).toEqual([]);
   });
 
   test("asynchronous questions survive turn completion and resolve with the actual remote answer", async () => {
@@ -1501,20 +1394,19 @@ describe("host subscriptions and recovery", () => {
   test("worker exit invalidates an in-flight snapshot and permits current worker request ids", async () => {
     const read = deferred<ApprovalRequestEnvelope[]>();
     readApprovals = () => read.promise;
-    params.permissions.permissionOverrideForBucketRef.current = () => "bypass";
+    userSettings = { permissionMode: "bypass" };
     hook = await renderHook(() => useHostSubscriptions(params));
+    const reused = approval("reused");
     await act(async () => {
-      listeners.get("onApprovalRequest")!(approval("reused"));
+      listeners.get("onApprovalRequest")!(reused);
       listeners.get("onAgentLifecycle")!({ type: "exited", code: null });
       read.resolve([approval("old-worker")]);
       await flushMicrotasks();
-      listeners.get("onApprovalRequest")!(approval("reused"));
+      listeners.get("onApprovalRequest")!(reused);
     });
-    expect(approveCalls).toEqual([
-      ["pinned-1", "reused", "approve"],
-      ["pinned-1", "reused", "approve"],
-    ]);
-    expect(approvals.value).toEqual([]);
+    // The old worker's snapshot is gone; the current worker's request waits for a person.
+    expect(approveCalls).toEqual([]);
+    expect(approvals.value).toEqual([reused]);
   });
 
   test("an unmounted renderer ignores a late approval snapshot", async () => {

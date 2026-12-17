@@ -421,6 +421,11 @@ export class ChatSession {
     }
   }
 
+  /** The run now holding the queue, once its first event named it. */
+  get activeRunId(): string | undefined {
+    return this.active?.runId;
+  }
+
   /** Check the queue's actual owner, rather than a persisted previous run. */
   matchesActiveTurn(clientMessageId: string, expectedRunId?: string): boolean {
     return (

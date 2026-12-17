@@ -30,6 +30,8 @@ export interface ApprovalRequestOptions {
    * as not approved with failure `cancelled`; one still queued is never shown.
    */
   signal?: AbortSignal;
+  /** The tool call asking, stamped by its executor; history links the prompt to it. */
+  origin?: { toolCallId?: string };
 }
 
 /** The result of a request its asker withdrew. */
@@ -2077,6 +2079,7 @@ export class PermissionClassifier {
       clientTool?: { route: ApprovalRouteTarget; router: ApprovalRouter | undefined };
       /** Not auto-approved by full-access mode (for example standing automations). */
       requireExplicitApproval?: boolean;
+      origin?: ApprovalRequestOptions["origin"];
     },
   ): Promise<ApprovalResult> {
     if (this.defaultMode === "dontAsk") {
@@ -2146,11 +2149,14 @@ export class PermissionClassifier {
         description,
         riskLevel,
       };
+      const origin = opts?.origin ? { origin: opts.origin } : {};
       const options = opts?.requireExplicitApproval
-        ? { requireExplicitApproval: true, signal: opts.signal }
+        ? { requireExplicitApproval: true, signal: opts.signal, ...origin }
         : opts?.signal
-          ? { signal: opts.signal }
-          : undefined;
+          ? { signal: opts.signal, ...origin }
+          : opts?.origin
+            ? origin
+            : undefined;
       if (opts?.clientTool) {
         const { route, router } = opts.clientTool;
         const prompt = router?.resolveFor(route, request, options);

@@ -26,6 +26,7 @@ import {
 import type { MobileNativeSubmissions } from "./native-submissions.js";
 import { captureMobileHistoryWrite, submitMobileHistoryWrite } from "./output-history-chat.js";
 import { captureMobileRunAdmission } from "./run-admission.js";
+import type { AdmitRun, AdmittedRunSettings } from "../run-admission-client.js";
 
 export const externalInputImageOnlyMessage = "外部会话只支持 PNG、JPEG、GIF 或 WebP 图片附件。";
 
@@ -71,6 +72,8 @@ export interface SessionInputDispatchContext {
     permissionMode?: PermissionMode;
   }): void;
   beforePhysicalSubmit?: () => void;
+  /** The Host's decision of permission and model for every dispatched or dequeued turn. */
+  admitRun?: AdmitRun;
 }
 
 interface SessionInputDispatch {
@@ -122,11 +125,13 @@ export async function dispatchSessionInput(
   const allowRuntimeTransition = { allowUnownedWindow: true } as const;
   let switchedToNative = false;
   const authorizedMode = () => ctx.mobilePermissionModes.get(sessionId) ?? "default";
-  const permissionMode =
+  // What the phone asks for. The Host's admission below decides what runs.
+  let permissionMode =
     input.permissionMode ??
     (ctx.requireModeReceipt
       ? authorizedMode()
       : (ctx.mobilePermissionModes.get(sessionId) ?? selection.permissionMode ?? "default"));
+  let settings: AdmittedRunSettings | undefined;
   const assertMode = () => {
     if (ctx.requireModeReceipt && permissionMode !== authorizedMode())
       throw Error("会话批准方式已改变，请在电脑确认后重新发送。");
@@ -155,6 +160,33 @@ export async function dispatchSessionInput(
       assertSubmissionCurrent();
     } catch (error) {
       return reject(errorMessage(error, "会话选择不可用。"));
+    }
+    if (ctx.admitRun) {
+      try {
+        settings = await ctx.admitRun({
+          sessionId,
+          version: 2,
+          requested: { permission: permissionMode, model: input.modelKey },
+          created: { mainRoot: reserved?.authority.cwd ?? selection.fallbackCwd() },
+        });
+      } catch (error) {
+        return reject(errorMessage(error, "会话设置不可用，请重新选择会话。"));
+      }
+      const { admission } = settings;
+      // A stored choice wins over the phone's snapshot; the phone must reload the row.
+      if (admission.modelExplicit && input.modelKey && admission.model !== input.modelKey)
+        return reject("会话模型已在别处更改，请刷新会话后重新发送。");
+      const decided = admission.permissionMode;
+      // The phone's channel carries three modes. Another one is never widened or narrowed here.
+      if (decided !== "default" && decided !== "acceptEdits" && decided !== "bypassPermissions")
+        return reject("这个会话的批准方式暂不支持从手机发送，请在电脑上继续。");
+      permissionMode = decided;
+      try {
+        // The phone's elevation receipt still has to cover the mode that will run.
+        assertSubmissionCurrent();
+      } catch (error) {
+        return reject(errorMessage(error, "会话选择不可用。"));
+      }
     }
     let commandPrompt: (() => string) | undefined;
     let checkTurnModel: (() => ReturnType<typeof verifyTurnModel>) | undefined;
@@ -348,6 +380,8 @@ export async function dispatchSessionInput(
                   : { goalId: goal.expectedGoalId, revision: goal.expectedRevision };
             }
           }
+          // Identity, archive, mount and settings again, at the physical hand-off.
+          await settings?.assertCurrent();
           assertSubmissionCurrent();
           if (reserved && !external && ctx.getBridge() !== bridge)
             throw new Error("会话运行环境已改变，请重新选择会话。");

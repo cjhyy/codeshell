@@ -57,6 +57,7 @@ import { createSessionHttpResponses } from "../session-http-responses.js";
 import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-bridge-core.js";
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
+import { SessionLiveDecisions, decisionEventPublisher, fileDecisionLedger } from "@cjhyy/code-shell-host/session-v2";
 import { createModelTraceHttp } from "../model-trace-http.js";
 
 import {
@@ -379,7 +380,20 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     });
     return true;
   };
-  const leases = new ApprovalLeases((lease) => notify("serve/approvalLease", lease));
+  // Requests a person can still answer, for `sessions/open`; a restart ends the leftovers.
+  const liveDecisions = hubAuth
+    ? new SessionLiveDecisions({
+        publish: decisionEventPublisher(() => sessionRootDir),
+        ledger: fileDecisionLedger(join(opts.dataDir, "session-v2", "live-decisions.json")),
+      })
+    : undefined;
+  liveDecisions?.recover();
+  const leases = new ApprovalLeases(
+    (lease) => notify("serve/approvalLease", lease),
+    undefined,
+    undefined,
+    liveDecisions,
+  );
   const authReaper = hubAuth
     ? setInterval(() => {
         leases.sweep();
@@ -1414,6 +1428,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               sessionId: approval.sessionId,
               requestId: approval.requestId,
               decision,
+              decidedOn: "hub",
               ...(approval.connectionId !== undefined
                 ? { connectionId: approval.connectionId }
                 : {}),

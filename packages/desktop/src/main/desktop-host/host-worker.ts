@@ -4,7 +4,12 @@ import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import type { PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
-import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
+import { applyNativeRunAdmission, prepareAgentRunMetadata } from "../agent-run-metadata.js";
+import {
+  admitWorkbenchRun,
+  RunAdmissionError,
+  type SessionRunAdmissions,
+} from "./session-run-admission.js";
 import { rendererRunFactReader } from "./renderer-run-facts.js";
 import { WorkerCommandError, type DesktopHostServer } from "./server.js";
 import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
@@ -31,7 +36,9 @@ function withoutManualMarker(request: WorkbenchRequest) {
   )
     return { request, manual: false };
   const { manual, ...rest } = params as Record<string, unknown>;
-  return { request: { ...request, params: rest }, manual: manual === true };
+  // History names the surface a person answered on; the Host states it, not the window.
+  const decided = manual === true ? { ...rest, decidedOn: "desktop" } : rest;
+  return { request: { ...request, params: decided }, manual: manual === true };
 }
 
 /** One stdio executor lives and dies with this particular utility generation. */
@@ -46,6 +53,8 @@ export function bindHostWorker(
       failed(error: unknown): void;
     };
     historyFence?: OutputHistoryFence;
+    /** Decides the permission and model of each workbench run. */
+    runAdmission?: SessionRunAdmissions;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
@@ -436,11 +445,19 @@ export function bindHostWorker(
         method: request.method,
         params: request.params,
       };
-      const normalized = prepareAgentRunMetadata(
+      let normalized = prepareAgentRunMetadata(
         JSON.stringify(frame),
         { origin: "renderer", producer: "agent:msg" },
         rendererRunFactReader(admission.facts ?? {}),
       );
+      // The Host fills permission and model; what the window sent is only a request.
+      const settings =
+        request.method === "agent/run" && normalized.sessionId
+          ? await refusal(
+              admitWorkbenchRun(observers.runAdmission, normalized, request.sessionProtocol ?? 2),
+            )
+          : undefined;
+      if (settings) normalized = applyNativeRunAdmission(normalized, settings.admission);
       beforeDispatch();
       if (!active || generation !== admission.generation || !core.canSend())
         throw new Error("Worker generation changed");
@@ -455,6 +472,10 @@ export function bindHostWorker(
       try {
         const params = JSON.parse(normalized.outLine).params;
         if (registration && normalized.tentative) params.captureSessionV2Creation = true;
+        if (settings) await refusal(settings.assertCurrent());
+        beforeDispatch();
+        if (!active || generation !== admission.generation || !core.canSend())
+          throw new Error("Worker generation changed");
         sent();
         outcome = await core.request(request.method, params, {
           id: admission.id,
@@ -538,6 +559,15 @@ export function bindHostWorker(
       if (observed.length) post({ type: "frames", frames: observed });
     },
   };
+}
+
+/** A refused admission reaches the window with its own message. */
+function refusal<T>(run: Promise<T>): Promise<T> {
+  return run.catch((error) => {
+    throw error instanceof RunAdmissionError
+      ? new WorkerCommandError({ code: error.code, message: error.message })
+      : error;
+  });
 }
 
 /** The existing trusted worker stream supplies the creation receipt. Session

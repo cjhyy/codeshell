@@ -63,6 +63,7 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { AgentBridge, resolveNoRepoCwd } from "./agent-bridge.js";
 import { createNativeExternalRuntime } from "./shell/external-runtime.js";
+import { externalDecisionMirror } from "../shared/pending-approvals.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
@@ -271,6 +272,8 @@ const externalRuntime = createNativeExternalRuntime({
   notices: () => mimiRuntime.notices,
   readNotice: () => mimiRuntime.readNotice,
 });
+// The Host keeps external prompts in its one set of waiting requests and records them.
+externalRuntime.subscribeApprovals(externalDecisionMirror(desktopHost.callBusiness));
 const desktopModules = createDesktopModuleRegistry([externalRuntime]);
 const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
   store: getProjectStore(),

@@ -89,9 +89,10 @@ describe("a window's approval through the Host", () => {
     const params = { sessionId: "s1", requestId: "r1", decision };
     expect(await worker.rendererCommand(approve({ ...params, manual: true }), () => {})).toEqual({
       ok: true,
-      received: params,
+      // The Host, not the window, names the surface for the history event.
+      received: { ...params, decidedOn: "desktop" },
     });
-    expect(accepted).toEqual([params]);
+    expect(accepted).toEqual([{ ...params, decidedOn: "desktop" }]);
   });
 
   test("an answer nobody marked as a person's is not reported", async () => {

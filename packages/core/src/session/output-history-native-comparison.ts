@@ -68,6 +68,10 @@ const observations = new Set([
   "background_agent_completed",
   "turn_diff",
   "session_title",
+  // Records of who was asked and how it ended; never conversation content.
+  "approval_requested",
+  "approval_resolved",
+  "question_closed",
   "thinking_delta",
   "assistant_message",
   "tool_summary",

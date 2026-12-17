@@ -394,6 +394,11 @@ export interface ApproveParams {
   generation?: number;
   requestId: string;
   decision: ApprovalResult;
+  /**
+   * Where a person gave this answer, or `host` when a host policy answered for
+   * nobody. Recorded with the approval; never trusted for access.
+   */
+  decidedOn?: "desktop" | "mobile" | "hub" | "tui" | "im" | "other" | "host";
 }
 
 /** Keep a pending question open past its auto-resolve deadline. */
@@ -711,6 +716,10 @@ export interface ApprovalRequestNotification {
   /** Absolute server deadline; clients must not restart it on replay. */
   expiresAt?: number;
   request: ApprovalRequest;
+  /** True when this approval is in the Session's history as `approval_requested`. */
+  recorded?: true;
+  /** The history item of this request, when the asking run is known. */
+  item?: { turnId: string; itemId: string };
 }
 
 /** Server tells clients a pending approval/ask has been resolved elsewhere. */
