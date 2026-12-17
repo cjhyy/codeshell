@@ -3,12 +3,17 @@ import { join } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import { createSessionTitlesStore } from "@cjhyy/code-shell-server/storage";
 
-const defaultFile = () => join(codeShellHome(), "desktop", "session-titles.json");
-let store = createSessionTitlesStore(defaultFile());
+function createDesktopStore(file?: string | null) {
+  return createSessionTitlesStore(file ?? join(codeShellHome(), "desktop", "session-titles.json"), {
+    strictMutations: true,
+  });
+}
+
+let store = createDesktopStore();
 
 /** Test-only isolation hook. */
 export function __setSessionTitlesFileForTest(next: string | null): void {
-  store = createSessionTitlesStore(next ?? defaultFile());
+  store = createDesktopStore(next);
 }
 export const listTitles = () => store.listTitles();
 export const setTitle = (id: string, title: string, beforeCommit?: () => void) =>

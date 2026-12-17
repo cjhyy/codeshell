@@ -238,12 +238,15 @@ function nextMessage(
 }
 
 describe("headless serve — HTTP gate + static", () => {
-  test("unauthenticated page request gets the passcode challenge, not the app", async () => {
-    const server = await boot();
-    const res = await fetch(`${server.url}/`, { headers: { accept: "text/html" } });
-    expect(res.status).toBe(401);
-    expect(await res.text()).toContain("访问口令");
-  });
+  test.each(["GET", "POST"])(
+    "unauthenticated %s gets the passcode challenge before static method checks",
+    async (method) => {
+      const server = await boot();
+      const res = await fetch(`${server.url}/`, { method, headers: { accept: "text/html" } });
+      expect(res.status).toBe(401);
+      expect(await res.text()).toContain("访问口令");
+    },
+  );
 
   test("correct passcode unlocks the static app and sets a remember cookie", async () => {
     const server = await boot();
@@ -252,6 +255,20 @@ describe("headless serve — HTTP gate + static", () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("ROOT_OK");
   });
+
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    test.each([
+      ["/app.js", "*/*"],
+      ["/", "text/html"],
+      ["/sessions/abc", "text/html"],
+    ])(`authenticated ${method} %s returns 405 without static content`, async (path, accept) => {
+      const server = await boot();
+      const cookie = await authenticate(server);
+      const res = await fetch(`${server.url}${path}`, { method, headers: { cookie, accept } });
+      expect(res.status).toBe(405);
+      expect(await res.json()).toEqual({ error: "method not allowed" });
+    });
+  }
 
   test("HEAD returns asset metadata without a body and missing assets do not fall back", async () => {
     const server = await boot();

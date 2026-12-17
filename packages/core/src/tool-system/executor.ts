@@ -604,7 +604,8 @@ export class ToolExecutor {
     // 0.7. Investigation guard — block redundant reads and tag soft reminders
     // onto results. See investigation-guard.ts for the rules; they enforce the
     // soft prompt guidance in coding.md ("never re-read", "3-call budget").
-    const guardDecision = this.guard?.preToolCheck(call);
+    // A missing registration will yield a tool error and cannot count as an action.
+    const guardDecision = toolDef && this.guard?.preToolCheck(call, toolDef);
     if (guardDecision?.block) {
       this.log.info("guard.block", {
         cat: "guard",

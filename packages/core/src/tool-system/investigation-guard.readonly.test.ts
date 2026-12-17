@@ -10,6 +10,33 @@ function readCall(): ToolCall {
   };
 }
 
+describe("InvestigationGuard without registry metadata", () => {
+  for (const toolName of [
+    "Bash",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "AskUserQuestion",
+    "AskUserQuestionAsync",
+  ]) {
+    test(`${toolName} still interrupts a silent investigation`, () => {
+      const guard = new InvestigationGuard();
+      guard.turnEnded(1);
+      guard.turnEnded(2);
+      guard.preToolCheck({ id: "action", toolName, args: {} });
+      expect(guard.turnEnded(3)).toBeUndefined();
+    });
+  }
+
+  test("an unknown name alone is not evidence of an action", () => {
+    const guard = new InvestigationGuard();
+    guard.turnEnded(1);
+    guard.turnEnded(2);
+    guard.preToolCheck({ id: "unknown", toolName: "UnknownTool", args: {} });
+    expect(guard.turnEnded(3)).toContain("3 consecutive turns of read-only investigation");
+  });
+});
+
 describe("InvestigationGuard — soft-mode suppresses dedupe hard-block (read-only sessions)", () => {
   test("3rd repeated read yields no block when soft-mode is on", () => {
     const g = new InvestigationGuard();
@@ -19,6 +46,7 @@ describe("InvestigationGuard — soft-mode suppresses dedupe hard-block (read-on
       last = g.preToolCheck(readCall());
     }
     expect(last?.block).toBeUndefined();
+    expect(last?.prepend).toContain("has been called 3 times");
   });
 
   test("control: same reads WITHOUT soft-mode DO hard-block by the 3rd", () => {
@@ -45,6 +73,17 @@ describe("InvestigationGuard — soft-mode suppresses dedupe hard-block (read-on
     expect(last?.prepend).not.toContain("make a code change");
     expect(last?.prepend).not.toContain("run a command with side effects");
     expect(last?.prepend).not.toContain("ask the user");
+    expect(g.preToolCheck({ id: "g5", toolName: "Grep", args: { pattern: "p5" } })).toBeUndefined();
+  });
+
+  test("read-only-review keeps the third-read reminder without blocking", () => {
+    const guard = new InvestigationGuard();
+    guard.setPolicy("read-only-review");
+    guard.preToolCheck(readCall());
+    guard.preToolCheck(readCall());
+    const third = guard.preToolCheck(readCall());
+    expect(third?.block).toBeUndefined();
+    expect(third?.prepend).toContain("has been called 3 times");
   });
 
   test("read-only-review silent-turn reminder asks for status, not side effects", () => {

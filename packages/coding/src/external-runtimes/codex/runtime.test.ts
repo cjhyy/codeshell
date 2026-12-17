@@ -467,6 +467,32 @@ setOnLine((m) => {
     ]);
   });
 
+  test("resumes a long thread without asking Codex for its whole history", async () => {
+    // Codex answers thread/resume with every turn on one line unless told not
+    // to; a long thread's answer outgrows the client's line limit.
+    const file = fakeServerScript(`
+      setOnLine((m) => {
+        if (m.method === "initialize") return send({ id: m.id, result: {} });
+        if (m.method !== "thread/resume") return;
+        const turns = m.params.excludeTurns === true ? [] : ["x".repeat(17 * 1024 * 1024)];
+        send({ id: m.id, result: { thread: { id: m.params.threadId, turns } } });
+      });
+    `);
+    const runtime = new CodexRuntime(
+      {
+        cwd: process.cwd(),
+        businessSessionId: "sess-long-resume",
+        bridge,
+        resumeRuntimeSessionId: "thread-long",
+        client: { command: process.execPath, args: [file] },
+      },
+      { onEvent: () => {} },
+    );
+    runtimes.push(runtime);
+    await runtime.start();
+    expect(runtime.runtimeSessionId).toBe("thread-long");
+  });
+
   test("announces the business session once when thread/started precedes the RPC response", async () => {
     const events: StreamEvent[] = [];
     const runtime = makeRuntime(

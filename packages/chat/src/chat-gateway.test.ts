@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -58,6 +59,102 @@ describe("ChatGateway standalone runtime", () => {
 
     expect(first.replies).toEqual([]);
     expect(second.replies).toEqual([{ target: "room-2", message: { text: "ok" } }]);
+  });
+
+  test("leaves a corrupt inbox intact and can restart after it is repaired", async () => {
+    const path = inboxPath();
+    mkdirSync(dirname(path), { recursive: true });
+    const corrupt = '{"version":1,"pending":[';
+    writeFileSync(path, corrupt);
+    const abort = new AbortController();
+    const adapter = fakeAdapter("custom");
+    const gateway = new ChatGateway({ adapters: [adapter], delivery: { path, maxConcurrent: 0 } });
+    let active: Record<string, unknown> | undefined;
+    adapter.run = async (_handler, _signal, lifecycle) => {
+      lifecycle?.ready();
+      active = gateway.healthSnapshot();
+      abort.abort();
+    };
+
+    await expect(gateway.run(abort.signal)).rejects.toMatchObject({
+      cause: expect.any(SyntaxError),
+    });
+    expect(readFileSync(path, "utf8")).toBe(corrupt);
+    expect(active).toBeUndefined();
+    expectIdle(gateway, abort.signal);
+
+    writeLegacyRecord(path, "custom:0");
+    await gateway.run(abort.signal);
+    expect(active).toMatchObject({ status: "ready", inbox: { pending: 1 } });
+    expectIdle(gateway, abort.signal);
+  });
+
+  test("retries queue construction after invalid delivery options", async () => {
+    const gateway = new ChatGateway({ adapters: [], delivery: { maxAttempts: 0 } });
+    const { signal } = new AbortController();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(gateway.run(signal)).rejects.toThrow("maxAttempts must be a positive integer");
+      expectIdle(gateway, signal);
+    }
+  });
+
+  test("rejects a concurrent run without releasing the active run", async () => {
+    const abort = new AbortController();
+    const adapter = emittingAdapter("custom");
+    const gateway = new ChatGateway({ adapters: [adapter], delivery: { maxConcurrent: 0 } });
+    const running = gateway.run(abort.signal);
+    try {
+      await waitUntil(adapter.ready);
+      await adapter.emit({ channel: "custom", target: "room", senderId: "user", text: "hello" });
+      const active = gateway.healthSnapshot();
+      await expect(gateway.run(AbortSignal.abort())).rejects.toThrow(
+        "ChatGateway is already running",
+      );
+      expect(gateway.healthSnapshot()).toEqual(active);
+      expect(getEventListeners(abort.signal, "abort")).toHaveLength(1);
+    } finally {
+      abort.abort();
+      await running;
+    }
+    expectIdle(gateway, abort.signal);
+  });
+
+  test("stops earlier adapters and preserves a webhook setup error even if shutdown fails", async () => {
+    const failure = new Error("webhook setup failed");
+    const abort = new AbortController();
+    let stopped = false;
+    const first = fakeAdapter("first");
+    first.run = async (_handler, signal) => {
+      await waitForSignal(signal);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      stopped = true;
+    };
+    const broken = {
+      ...fakeAdapter("second"),
+      get webhookPath(): string {
+        throw failure;
+      },
+    };
+    const gateway = new ChatGateway({ adapters: [first, broken] });
+    try {
+      const running = gateway.run(abort.signal);
+      failQueueStop(gateway);
+      await expect(running).rejects.toBe(failure);
+      expect(stopped).toBe(true);
+      expectIdle(gateway, abort.signal);
+    } finally {
+      abort.abort();
+    }
+  });
+
+  test("releases the gateway even when stopping the queue fails", async () => {
+    const gateway = new ChatGateway({ adapters: [] });
+    const { signal } = new AbortController();
+    const running = gateway.run(signal);
+    const failure = failQueueStop(gateway);
+    await expect(running).rejects.toBe(failure);
+    expectIdle(gateway, signal);
+    await gateway.run(signal);
   });
 
   test("restarts one failed adapter without stopping healthy channels", async () => {
@@ -242,6 +339,27 @@ describe("ChatGateway durable account identity", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).pending).toHaveLength(1);
   });
 });
+
+function failQueueStop(gateway: ChatGateway): Error {
+  const queue = gateway["queue"]!;
+  const stop = queue.stop.bind(queue);
+  const failure = new Error("stop failed");
+  queue.stop = async () => {
+    await stop();
+    throw failure;
+  };
+  return failure;
+}
+
+function expectIdle(gateway: ChatGateway, signal: AbortSignal): void {
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  expect(gateway.healthSnapshot()).toMatchObject({
+    status: "degraded",
+    startedAt: undefined,
+    inbox: { pending: 0, inFlight: 0, delayed: 0, deadLetters: 0 },
+  });
+  expect(gateway["queue"]).toBeUndefined();
+}
 
 function inboxPath(): string {
   const root = mkdtempSync(join(tmpdir(), "codeshell-chat-gateway-"));
