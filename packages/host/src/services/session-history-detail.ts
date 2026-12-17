@@ -40,7 +40,7 @@ function same(a: HistoryPosition, b: HistoryPosition): boolean {
 interface SelectedField {
   text?: string;
   totalLength?: number;
-  file?: { index: number; path: string };
+  file?: { turnId: string; path: string };
 }
 
 function select(
@@ -51,13 +51,12 @@ function select(
   if ((field === "result" || field === "error") && fields.withheld) return "withheld";
   if (field === "diff") {
     if (item.type !== "fileChange" || !item.files || !path) return "missing";
-    const index = item.files.findIndex((file) => file.path === path);
-    const file = item.files[index];
+    const file = item.files.find((file) => file.path === path);
     if (!file || (!file.diff && !file.diffDeferred)) return "missing";
     return {
       text: file.diff?.truncated ? undefined : file.diff?.text,
       totalLength: file.diff?.totalLength,
-      file: { index, path },
+      file: { turnId: item.turnId, path },
     };
   }
   if (field === "args") {

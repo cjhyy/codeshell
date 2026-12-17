@@ -64,7 +64,7 @@ export function historyDetailField(
   event: FoldEvent,
   field: "text" | "args" | "command" | "result" | "error" | "action" | "diff",
   block?: number,
-  file?: { index: number; path: string },
+  file?: { turnId: string; path: string },
 ): string | undefined {
   switch (event.type) {
     case "session_user_message":
@@ -104,9 +104,17 @@ export function historyDetailField(
       if (field === "command") return event.command;
       return field === "result" ? event.finalText : field === "error" ? event.error : undefined;
     case "turn_diff": {
-      if (field !== "diff" || !file) return;
-      const selected = event.files[file.index];
-      return selected?.path === file.path ? selected.diff : undefined;
+      if (field !== "diff" || !file || event.turnId !== file.turnId || event.agentId !== undefined)
+        return;
+      // Look up the unique original record, not a position in the filtered
+      // display array. Equal previews do not establish file identity.
+      let selected: (typeof event.files)[number] | undefined;
+      for (const entry of event.files) {
+        if (entry?.path !== file.path) continue;
+        if (selected) return;
+        selected = entry;
+      }
+      return selected?.diff;
     }
   }
 }

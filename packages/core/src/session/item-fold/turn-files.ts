@@ -32,30 +32,31 @@ export function turnDiff(c: FoldContext, event: Capture) {
   if (!displayName(event.cwd) || !Array.isArray(event.files) || !Array.isArray(event.omissions))
     return;
   const { cwd } = event;
-  let complete = event.complete === true && !event.omissions.length;
+  const complete = event.complete === true && !event.omissions.length;
   const files: NonNullable<SessionItemOf<"fileChange">["files"]> = [];
   const seen = new Set<string>();
   let budget: number = limits.itemDiffBudget,
     added = 0,
     removed = 0;
-  // A deferred diff is selected by the original file index and path. Never
-  // shorten, sort or splice a damaged list into a different set of selectors.
+  // The journal selector is an exact path, so ambiguous keys cannot be
+  // displayed. Scan even past the cap to catch a duplicate of a retained key.
+  const candidates = new Map<string, Capture["files"][number] | undefined>();
   for (const file of event.files) {
+    if (!file || !displayName(file.path)) continue;
+    if (candidates.has(file.path)) candidates.set(file.path, undefined);
+    else if (candidates.size < limits.filesPerChange) candidates.set(file.path, file);
+  }
+  for (const file of candidates.values()) {
     if (
-      files.length === limits.filesPerChange ||
       !file ||
-      !displayName(file.path) ||
-      seen.has(file.path) ||
       !natural(file.added) ||
       !natural(file.removed) ||
       !natural(added + file.added) ||
       !natural(removed + file.removed) ||
       typeof file.diff !== "string" ||
       !(file.status === "added" || file.status === "modified" || file.status === "deleted")
-    ) {
-      complete = false;
-      break;
-    }
+    )
+      continue;
     const diff = boundedText(file.diff),
       size = utf8Length(diff.text);
     files.push({
