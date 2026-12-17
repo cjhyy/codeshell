@@ -66,6 +66,7 @@ export const sessionItemLimits = {
   /** All diffs of one `fileChange` item together; later files keep only their counts. */
   itemDiffBudget: 4 * 64 * 1024,
   filesPerChange: 512,
+  turnToolCalls: 4096,
   summaryUserText: 1024,
   summaryAgentText: 2048,
   turnsPageDefault: 25,

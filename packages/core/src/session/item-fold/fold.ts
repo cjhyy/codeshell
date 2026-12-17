@@ -11,15 +11,15 @@ import type { SessionItemOf } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
 import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
 import { trackReply, terminalSegment, segmentId } from "./segments.js";
-import { updateChanges } from "./changes.js";
-import { utf8Length, utf8Prefix } from "./utf8.js";
+import { turnDiff } from "./turn-files.js";
+import { utf8Prefix } from "./utf8.js";
 import { boundedArguments, boundedText } from "./apply.js";
 import { assistantBody, assistantText, displayedResult, userMessageText } from "./detail.js";
 import { snapshotStats, FoldContext, remember, statNames, type FoldTarget } from "./context.js";
 import type { FoldEvent, FoldInput, TurnUsage } from "./events.js";
 import { foldStateLimits, sessionItemLimits, type SessionItemType } from "./limits.js";
 import { fallbackPresentation, redactEventForJournal } from "./presentation.js";
-import type { FoldOp, FoldState, FoldTurn, ItemPatch, OpenTool, TurnPatch } from "./types.js";
+import type { FoldOp, FoldState, ItemPatch, OpenTool, TurnPatch } from "./types.js";
 import { closeScope, foldWorkEvent, settleAgent, targetFor } from "./fold-work.js";
 
 type Of<T extends FoldEvent["type"]> = Extract<FoldEvent, { type: T }>;
@@ -720,57 +720,6 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   };
   delete turn.lastError;
   c.ops.push({ op: "endTurn", turnId, updatedOrdinal: c.ordinal, fields });
-}
-
-function turnDiff(c: FoldContext, event: Of<"turn_diff">): void {
-  const { state } = c;
-  // The snapshot names the turn that owns the changes; trust it when it is known.
-  const owner: FoldTurn | undefined = event.agentId ? undefined : state.turns[event.turnId];
-  const target: FoldTarget = owner
-    ? { turnId: owner.turnId, turn: owner, scope: owner.scope }
-    : targetFor(c, event);
-  let budget: number = sessionItemLimits.itemDiffBudget;
-  const files = event.files.slice(0, sessionItemLimits.filesPerChange).map((file) => {
-    const diff = boundedText(file.diff);
-    const bytes = utf8Length(diff.text);
-    const fits = bytes <= budget;
-    if (fits) budget -= bytes;
-    return {
-      path: file.path.slice(0, 4096),
-      status: file.status,
-      ...(fits ? { diff } : { diffDeferred: true as const }),
-      added: count(file.added) ?? 0,
-      removed: count(file.removed) ?? 0,
-    };
-  });
-  const itemId = `${target.parent?.agentId ?? target.turnId}:fileChange:turn`;
-  c.add(
-    target.turnId,
-    target.parent,
-    itemId,
-    "completed",
-    {
-      type: "fileChange",
-      scope: "turn",
-      files,
-      ...(event.files.length > files.length ? { filesTruncated: true as const } : {}),
-      cwd: event.cwd.slice(0, 4096),
-      complete: event.complete,
-      ...(event.omissions.length ? { omitted: event.omissions.length } : {}),
-    },
-    // The turn's summary is not one of its operations.
-    false,
-  );
-  if (target.parent || !target.turn) return;
-  const unique = new Map(event.files.map((file) => [file.path, file]));
-  const changed = Array.from(unique.values());
-  target.turn.diffFiles = {
-    cwd: event.cwd,
-    paths: changed.map((file) => file.path.slice(0, 4096)),
-    added: changed.reduce((sum, file) => sum + (count(file.added) ?? 0), 0),
-    removed: changed.reduce((sum, file) => sum + (count(file.removed) ?? 0), 0),
-  };
-  updateChanges(c, target.turn);
 }
 
 function goal(

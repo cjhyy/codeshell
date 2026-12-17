@@ -1,3 +1,4 @@
+import { turnFileSummary } from "./session-history-turn-files.js";
 import { createHash } from "node:crypto";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
@@ -97,13 +98,20 @@ function page(
     const removed = kind === "removed" ? { turnId, itemId, removedOrdinal: ordinal } : undefined;
     // HistoryBatch stores JSON.stringify(publicItem) verbatim. Measure the
     // blob in SQLite before fetching any potentially oversized body.
-    const size =
+    const stored =
       kind === "items"
-        ? db.get<{ bytes: number }>(
-            "SELECT length(CAST(json AS BLOB)) AS bytes FROM items WHERE rowid = ?",
+        ? db.get<{ bytes: number; type: string }>(
+            "SELECT type,length(CAST(json AS BLOB)) AS bytes FROM items WHERE rowid = ?",
             [rowid],
-          )!.bytes
-        : historyJsonBytes(turn ?? removed);
+          )!
+        : undefined;
+    // Count the public capture window rather than charging private indexed
+    // detail against recovery or delivering it in a push.
+    const capture =
+      stored?.type === "fileChange" ? turnFileSummary(readItem(db, rowid)) : undefined;
+    const size = capture
+      ? historyJsonBytes(capture)
+      : (stored?.bytes ?? historyJsonBytes(turn ?? removed));
     bytes += size;
     if (bytes + (prior?.bytes ?? 0) > limits.changesBudgetBytes) return reset();
     current = keys.next();
@@ -117,7 +125,7 @@ function page(
     if (turn) result.turns.push(turn);
     else if (removed) result.removed.push(removed);
     else {
-      const item = readItem(db, rowid);
+      const item = capture ?? readItem(db, rowid);
       if (
         historyJsonBytes(item) !== size ||
         item.updatedOrdinal !== ordinal ||

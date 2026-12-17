@@ -257,6 +257,8 @@ export const sessionV3Methods = {
         ...address,
         turnId: v3Id,
         itemIds: z.array(v3Id).min(1).max(limits.itemsReadMax),
+        /** Continue this revision's file evidence without splicing different captures. */
+        filePage: z.strictObject({ offset: count, updatedOrdinal: v3Ordinal }).optional(),
         /** One slice of one large field, read back from the journal. */
         range: z
           .strictObject({
@@ -268,6 +270,7 @@ export const sessionV3Methods = {
           })
           .optional(),
       })
+      .refine(({ filePage, range, itemIds }) => !filePage || (!range && itemIds.length === 1))
       .refine(({ range, itemIds }) => !range || itemIds.length === 1)
       .refine(({ range }) => !range || (range.field === "diff") === (range.path !== undefined)),
     result: z.strictObject({

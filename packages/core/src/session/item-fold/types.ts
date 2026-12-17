@@ -114,7 +114,7 @@ export interface FoldTurn {
   closed: boolean;
   scope: FoldScope;
   stats: TurnStats;
-  diffFiles?: { paths: string[]; added: number; removed: number; cwd: string };
+  diffFiles?: { capturedAt?: number; paths: string[]; added: number; removed: number; cwd: string };
   workFiles?: { workId: string; paths: string[]; cwd?: string }[];
   firstUserItemId?: string;
   /** Client id of the first user message, to attribute late background results. */

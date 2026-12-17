@@ -889,8 +889,53 @@ export class Session {
           };
         }
       };
+      const file = () => {
+        if (!options.filePage && options.range?.field !== "diff") return;
+        const item = h
+          .view(this.overlay.batch, this.overlay.live)
+          .items.find((i) => i.turnId === options.turnId && i.itemId === options.itemIds[0]);
+        return item?.type === "fileChange" && item.scope === "turn" ? item : undefined;
+      };
+      const before = file();
       const answer = await read(options.itemIds);
       guard();
+      // A continuation is display detail, never a replacement for the row.
+      // Recheck the live overlay too: a notice can precede its durable watermark.
+      const page = options.filePage;
+      if (page || before) {
+        const current = file(),
+          i = answer.data[0];
+        check(before?.updatedOrdinal === current?.updatedOrdinal, "Capture changed");
+        if (!page && !i) return answer;
+        check(
+          answer.data.length === 1 &&
+            !answer.missing.length &&
+            i?.type === "fileChange" &&
+            i.scope === "turn" &&
+            i.turnId === options.turnId &&
+            i.itemId === options.itemIds[0] &&
+            (!before || before.updatedOrdinal === i.updatedOrdinal),
+          "Wrong capture",
+        );
+        if (page) {
+          const count =
+            (i.files?.length ?? 0) +
+            (i.trackedPaths?.length ?? 0) +
+            (i.omissions?.length ?? 0) +
+            (i.toolCallIds?.length ?? 0);
+          check(
+            !answer.range &&
+              i.updatedOrdinal === page.updatedOrdinal &&
+              i.fileWindow?.offset === page.offset &&
+              (!before?.fileWindow || i.fileWindow.total === before.fileWindow.total) &&
+              count > 0 &&
+              page.offset + count <= i.fileWindow.total &&
+              !i.files?.some((f) => f.diff),
+            "Invalid capture window",
+          );
+        }
+        return answer;
+      }
       for (const i of answer.data) {
         check(
           i.turnId === options.turnId && options.itemIds.includes(i.itemId),

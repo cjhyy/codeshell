@@ -1,3 +1,4 @@
+import { hasEvidence, turnFileSummary, turnFileWindow } from "./session-history-turn-files.js";
 import {
   sessionItem,
   sessionItemLimits,
@@ -8,7 +9,11 @@ import {
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { readSessionHistoryRange, type HistoryRange } from "./session-history-detail.js";
 import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-history-index.js";
-import { fitHistoryItem, historyJsonBytes } from "./session-history-item-size.js";
+import {
+  deferHistoryItemOutput,
+  fitHistoryItem,
+  historyJsonBytes,
+} from "./session-history-item-size.js";
 import {
   historyEnvelopeBytes,
   type HistoryRead,
@@ -43,7 +48,7 @@ export function readSessionHistoryItems(
 ): HistoryRead<ItemsRead> {
   const parsed = sessionV3["session-v2/items/read"].params.safeParse(params);
   if (!parsed.success) return { status: "invalid", reason: "params" };
-  const { hostId, sessionId, turnId, itemIds, range } = parsed.data;
+  const { hostId, sessionId, turnId, itemIds, range, filePage } = parsed.data;
   const envelope = historyEnvelopeBytes(context);
   if (envelope === undefined) return { status: "invalid", reason: "context" };
   if (hostId !== context.hostId) return { status: "invalid", reason: "address" };
@@ -58,8 +63,34 @@ export function readSessionHistoryItems(
     for (const itemId of itemIds) {
       let entry = cache.get(itemId);
       if (!entry) {
-        const item = readItemById(db, sessionId, turnId, itemId)?.item;
+        let item = readItemById(db, sessionId, turnId, itemId)?.item;
         if (item) {
+          if (filePage) {
+            if (
+              item.type !== "fileChange" ||
+              item.scope !== "turn" ||
+              item.updatedOrdinal !== filePage.updatedOrdinal ||
+              filePage.offset >=
+                (item.files?.length ?? 0) +
+                  (item.omissions?.length ?? 0) +
+                  (item.trackedPaths?.length ?? 0) +
+                  (item.toolCallIds?.length ?? 0)
+            )
+              return { status: "invalid", reason: "params" };
+            const window = turnFileWindow(
+              deferHistoryItemOutput(item) as typeof item,
+              filePage.offset,
+              itemBudget,
+            );
+            if (!window) return { status: "tooLarge", turnId, itemId };
+            item = window;
+          } else if (
+            item.type === "fileChange" &&
+            item.scope === "turn" &&
+            (range || historyJsonBytes(item) > itemBudget)
+          ) {
+            item = hasEvidence(item) ? turnFileSummary(item) : deferHistoryItemOutput(item);
+          }
           // 只有单条请求可缩减。批量按原条目计量，合计超限由客户端拆批。
           entry =
             itemIds.length === 1

@@ -21,6 +21,7 @@
  * send its text to a client.
  */
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import { hasEvidence, turnFileSummary } from "./session-history-turn-files.js";
 import {
   sessionItemLimits as limits,
   sessionV3,
@@ -292,7 +293,7 @@ export class SessionHistoryPages {
           more = true;
           break;
         }
-        const stored = readItem(db, key.rowid);
+        const stored = turnFileSummary(readItem(db, key.rowid), true);
         const fitted = fitHistoryItem(deferOutput ? deferHistoryItemOutput(stored) : stored, room);
         const size = (fitted?.bytes ?? room) + (data.length ? 1 : 0);
         if (data.length && bytes + size > room) {
@@ -493,7 +494,14 @@ function topLevelItems(
     ITEM_CHUNK,
   )) {
     if (items.length === limits.itemsPageMax) return;
-    const item = readItem(db, key.rowid);
+    const original = readItem(db, key.rowid);
+    if (
+      original.type === "fileChange" &&
+      !hasEvidence(original) &&
+      historyJsonBytes(original) > room
+    )
+      return;
+    const item = turnFileSummary(original);
     bytes += historyJsonBytes(item) + (items.length ? 1 : 0);
     if (bytes > room) return;
     items.push(item);
