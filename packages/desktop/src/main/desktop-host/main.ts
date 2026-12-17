@@ -298,6 +298,23 @@ export function createDesktopHost(
     onWechatEvent(listener: NonNullable<DesktopHostSupervisor["wechatEvent"]>) { supervisor.wechatEvent = listener; },
     remote,
     im,
+    mobileSessionPort({
+      hostId,
+      deviceId,
+      viewerId,
+    }: {
+      hostId: string;
+      deviceId: string;
+      viewerId: string;
+    }) {
+      const { port1, port2 } = new MessageChannelMain();
+      if (!supervisor.post({ type: "mobile-session-live", hostId, deviceId, viewerId }, [port2])) {
+        port1.close();
+        port2.close();
+        throw Error("Mobile session Host unavailable");
+      }
+      return electronPrivatePort(port1);
+    },
     setRemoteTerminals(client: NativeRemoteTerminals) { terminals = client; },
     mimiRecordListeners: supervisor.mimiRecordListeners,
     mimiChatListeners: supervisor.mimiChatListeners,

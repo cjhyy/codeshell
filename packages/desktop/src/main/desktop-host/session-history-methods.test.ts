@@ -1,3 +1,4 @@
+import { bindMobileLive, connectMobileLive } from "./mobile-session-live.js";
 import { expect, test } from "bun:test";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -691,6 +692,21 @@ test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的�
   };
   failure(await desktop(open, f.address), -32603);
   f.adapter.readHistory = read;
+  const statuses: { method: string; params: { status?: { pending: typeof first.pending } } }[] = [];
+  const watch = connect(server, 9, statuses);
+  result(await watch("initialize", hello));
+  result(
+    await watch("session-v2/sessions/subscribe", {
+      ...f.address,
+      incarnation: first.incarnation,
+      since: first.watermark,
+      view: "summary",
+    }),
+  );
+  await watch(changes, { ...f.address, incarnation: first.incarnation, since: first.watermark });
+  const latest = () =>
+    statuses.filter((n) => n.method === "session-v2/session/status").at(-1)?.params.status?.pending;
+  expect(latest()).toEqual(first.pending);
   announce({
     requestId: "later",
     request: {
@@ -703,7 +719,16 @@ test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的�
     turnId: runId,
     itemId: "async",
   });
+  for (let i = 0; i < 100 && latest()?.questions.length !== 3; i++) await Bun.sleep(20);
+  expect(latest()?.questions.at(-1)).toEqual({
+    requestId: "later",
+    turnId: runId,
+    itemId: "async",
+  });
   announce({ requestId: "later" }, "agent/approvalResolved");
+  for (let i = 0; i < 100 && latest()?.questions.length !== 2; i++) await Bun.sleep(20);
+  expect(latest()).toEqual(first.pending);
+  result(await watch("initialize", { sessionVersions: [2] }));
   f.decisions.open({
     sessionId,
     generation: 1,
@@ -771,7 +796,7 @@ test("首写更换流身份，默认 25 轮，长转义信封及跨页排重", a
 test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验、撤权与断线", async (mode) => {
   const f = await fixture();
   for (let i = 0; i < 21; i++) f.turn("mobile-" + i, "文".repeat(800));
-  const { mobile, phone } = f.endpoints(f.adapter, true, true);
+  const { mobile, phone, methods } = f.endpoints(f.adapter, true, true);
   const devices = new TrustedDeviceStore(join(f.base, "devices.json"));
   const secretHash = randomUUID(),
     code = randomUUID();
@@ -790,11 +815,27 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
     },
     sessionRead: {
       hostId: async () => f.address.hostId,
+      openLive: ({ viewerId, hostId }, send, resync) => {
+        const { port1, port2 } = new MessageChannel();
+        const adapt = (port: MessagePort) => ({
+          send: (message: unknown) => port.postMessage(message),
+          close: () => port.close(),
+          listen: (fn: (v: unknown) => void, close: () => void) => {
+            port.onmessage = (e) => fn(e.data);
+            port.addEventListener("close", close);
+          },
+        });
+        bindMobileLive(adapt(port1), hostId, methods.liveSource!, (params, refresh) =>
+          methods.liveRead({ ...phone(viewerId), version: 3 }, params, refresh),
+        );
+        return connectMobileLive(adapt(port2), send, resync);
+      },
       read: async (input, signal) => {
         const reply = await mobile(input.method, input.params as object, {
           ...phone(input.viewerId),
           version: input.sessionVersion,
           push: input.push,
+          sessionPush: input.sessionPush,
           assertCurrent: () => signal.throwIfAborted(),
         });
         if (input.method === changes && "result" in reply) {
@@ -880,7 +921,9 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
   expect(first.bytes).toBeLessThanOrEqual(100 * 1024);
   expect(first.reply.result.turns).toHaveLength(20);
   expect(one.reply.result.capabilities.methods).toContain(changes);
-  expect(one.reply.result.capabilities.methods).not.toContain("session-v2/sessions/subscribe");
+  const sub = "session-v2/sessions/subscribe";
+  expect(one.reply.result.capabilities.methods.includes(sub)).toBe(mode === "lan");
+  expect(one.reply.result.capabilities.push).toBe(mode === "lan");
   const input = {
     ...f.address,
     incarnation: first.reply.result.incarnation,
@@ -899,6 +942,59 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
   expect(
     (await a.ask(changes, { ...input, since: delta.reply.result.next })).reply.result.items,
   ).toEqual([]);
+  if (mode === "relay") expect((await a.ask(sub, input)).reply.error.code).toBe(-32601);
+  else {
+    const packets: { method?: string; params?: { n: number; watermark?: number } }[] = [];
+    a.ws.on("message", (raw) => packets.push(JSON.parse(String(raw))));
+    const subscribed = (await a.ask(sub, input)).reply;
+    const ack = sessionV3[sub].result.parse(subscribed.result);
+    for (let i = 0; i < 100 && packets.at(-1)?.method !== "session-v2/synchronized"; i++)
+      await Bun.sleep(20);
+    expect(packets[0]).toEqual(subscribed);
+    expect(packets.at(-1)?.params?.watermark).toBe(delta.reply.result.next);
+    expect(packets.slice(1).map((packet) => packet.params?.n)).toEqual(
+      packets.slice(1).map((_, i) => i + 1),
+    );
+    expect(JSON.stringify(packets)).toContain("增量");
+    const runId = "phone-live";
+    f.manager.startSessionRun(f.state, runId);
+    const { sessionId } = f.address;
+    const journal = new SessionOutputJournal(f.manager.getStorageDir(), sessionId, runId);
+    const event = { type: "session_started" as const, runId, sessionId, promptTokens: 0 };
+    const outputCursor = journal.append(event);
+    methods.liveSource!.publish(sessionId, { ...event, outputCursor });
+    const head = JSON.parse(Buffer.from(outputCursor, "base64url").toString()).sequence;
+    for (let i = 0; i < 100 && packets.at(-1)?.params?.watermark !== head; i++) await Bun.sleep(20);
+    expect(packets.at(-1)?.params?.watermark).toBe(head);
+    expect(packets.some((n) => n.method === "session-v2/turn/started")).toBe(true);
+    expect(JSON.stringify(packets)).not.toContain(outputCursor);
+    expect(packets.slice(1).map((n) => n.params?.n)).toEqual(packets.slice(1).map((_, i) => i + 1));
+    const legacyStream = (sessionId: string) =>
+      host.broadcastRaw(
+        JSON.stringify({ jsonrpc: "2.0", method: "agent/streamEvent", params: { sessionId } }),
+      );
+    const nextLegacy = once(a.ws, "message");
+    legacyStream(f.address.sessionId);
+    legacyStream("other");
+    host.broadcastRaw(JSON.stringify({ method: "marker" }));
+    expect(JSON.parse(String((await nextLegacy)[0]))).toMatchObject({
+      params: { sessionId: "other" },
+    });
+    for (let i = 0; i < 50 && packets.at(-1)?.method !== "marker"; i++) await Bun.sleep(5);
+    expect(
+      (
+        await a.ask("session-v2/sessions/unsubscribe", {
+          hostId: f.address.hostId,
+          subscriptionId: ack.subscriptionId,
+        })
+      ).reply.result,
+    ).toEqual({});
+    const resumed = once(a.ws, "message");
+    legacyStream(f.address.sessionId);
+    expect(JSON.parse(String((await resumed)[0]))).toMatchObject({
+      params: { sessionId: f.address.sessionId },
+    });
+  }
   const next = await a.ask(turns, { ...f.address, cursor: first.reply.result.backwardsCursor });
   expect(next.reply.result.data.map((t: { turnId: string }) => t.turnId)).toEqual(["mobile-0"]);
   expect((await a.ask(open, { ...f.address, pending: {} })).reply.error.code).toBe(-32602);
@@ -1044,7 +1140,7 @@ test("房间未发布、缓存丢失与原始日志替换分别核验，旧流�
 
 test("外部运行时实际轮次随私有审批抵达首屏，窗口与等待方失效后不再提供", async () => {
   const f = await fixture();
-  const { desktop } = f.endpoints(f.adapter, true, true);
+  const { desktop, server } = f.endpoints(f.adapter, true, true);
   const { sessionId } = f.address,
     runId = "original";
   result(await desktop("initialize", hello));
@@ -1128,6 +1224,21 @@ test("外部运行时实际轮次随私有审批抵达首屏，窗口与等待�
     const first = await page();
     expect(first.pending.approvals).toEqual([{ requestId, turnId: runId, itemId: requestId }]);
     expect(JSON.stringify(first.pending)).not.toContain("private prompt");
+    const notices: { method: string; params: { status?: { pending: typeof first.pending } } }[] =
+      [];
+    const peer = connect(server, 8, notices);
+    result(await peer("initialize", hello));
+    result(
+      await peer("session-v2/sessions/subscribe", {
+        ...f.address,
+        since: first.watermark,
+        incarnation: first.incarnation,
+        view: "summary",
+      }),
+    );
+    await peer(changes, { ...f.address, incarnation: first.incarnation, since: first.watermark });
+    expect(notices.find((n) => n.params.status)?.params.status?.pending).toEqual(first.pending);
+    expect(JSON.stringify(notices)).not.toContain("private prompt");
     entry.recorder.outputRunId = "newer";
     expect((await page()).pending.approvals).toEqual([]);
   } finally {

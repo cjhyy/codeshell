@@ -13,6 +13,7 @@ export class HostRunOperations {
     private readonly storage: Promise<Pick<StateStorage, "request">>,
     private readonly key: (create: boolean) => Promise<PreparedOperationKey | null>,
     private readonly capture: (id: string) => DocumentGuard,
+    private readonly changed?: (id: string) => void,
   ) {}
   isRunning(sessionId: string) {
     for (const scope of this.live) if (scope.sessionId === sessionId) return true;
@@ -35,6 +36,7 @@ export class HostRunOperations {
       closed = true;
       for (const permit of permits) Atomics.compareExchange(permit, 0, 0, -1);
       this.live.delete(scope);
+      this.changed?.(sessionId);
       guard.release?.();
       key = null;
       if (usedStorage)
@@ -50,6 +52,7 @@ export class HostRunOperations {
       close,
     };
     this.live.add(scope);
+    this.changed?.(sessionId);
     return {
       close,
       run: async (request: OperationLedgerRequest) => {

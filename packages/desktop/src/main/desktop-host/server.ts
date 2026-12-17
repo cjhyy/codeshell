@@ -8,6 +8,11 @@ import {
   DirectoryError,
   directoryMethods,
   SessionDirectorySubscriptions,
+  SessionLiveConnection,
+  type LiveAnswer,
+  type LiveBatch,
+  type LiveParams,
+  type SessionLiveSource,
   type DirectorySnapshot,
 } from "@cjhyy/code-shell-host/session-v2";
 import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
@@ -15,6 +20,7 @@ import { isTerminalCommand } from "../../shared/pty.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
 import {
   isSessionHistoryReadMethod,
+  isSessionSubscriptionMethod,
   isSessionMethod,
   sessionHistoryResponseBudget,
   sessionHistorySizeError,
@@ -94,6 +100,8 @@ interface Connection {
   initialized: boolean;
   session: SessionNegotiation;
   directory?: SessionDirectorySubscriptions;
+  live?: SessionLiveConnection;
+  unpaid?: number;
   sessionV2Sessions?: Set<string>;
   commits: Map<Int32Array, { guard?: HostRequestContext; abort?: () => void }>;
   pending: Map<
@@ -216,6 +224,12 @@ export class DesktopHostServer {
     private readonly changed?: () => void,
     private readonly sessionV2?: {
       initialize: DesktopHostMethod;
+      liveSource?: SessionLiveSource;
+      desktopLiveRead?(
+        ctx: HostRequestContext,
+        params: LiveParams,
+        refresh: boolean,
+      ): Promise<LiveBatch>;
       reads: ReadonlyMap<string, DesktopHostMethod>;
       directoryReads?: ReadonlyMap<string, DesktopHostMethod>;
       checkDelivery?(result: unknown): void;
@@ -248,6 +262,7 @@ export class DesktopHostServer {
   }
 
   notifyOutput({ origin, envelope, requestId }: OutputPublication): void {
+    this.sessionV2?.liveSource?.publish(envelope.sessionId, envelope.event);
     const run =
       origin === "worker" && typeof requestId === "string"
         ? this.mobileRuns.get(requestId)
@@ -475,12 +490,14 @@ export class DesktopHostServer {
   setDeleting(sessionId: string, deleting: boolean): void {
     if (deleting) this.revokeMobileRuns(sessionId);
     this.sessions.setDeleting(sessionId, deleting);
+    if (deleting) this.sessionV2?.liveSource?.revoke(sessionId);
     this.notifySessionV2Revocation(sessionId);
     this.rejectRevoked();
   }
 
   sessionV2WorkspaceChanged(sessionId?: string) {
     this.sessions.sessionV2WorkspaceChanged(sessionId);
+    this.sessionV2?.liveSource?.revoke(sessionId);
     this.notifySessionV2Revocation(sessionId, true);
     this.rejectRevoked();
   }
@@ -488,6 +505,8 @@ export class DesktopHostServer {
   notifySessionV2Revocation(sessionId?: string, workspaceChanged = false) {
     for (const [id, connection] of this.windows) {
       connection.directory?.invalidate();
+      if (!sessionId || workspaceChanged || !this.sessions.allowsSessionV2Read(sessionId, id))
+        connection.live?.revoke(sessionId);
       const seen = connection.sessionV2Sessions;
       if (!seen?.size) continue;
       if (sessionId !== undefined) {
@@ -532,11 +551,14 @@ export class DesktopHostServer {
       connection.directory?.invalidate();
       if (!connection.initialized) continue;
       try {
+        if (method === "agent/streamEvent" && connection.live?.has(sessionId)) continue;
         const stream = method === "agent/streamEvent" ? connection.stream : undefined;
         if (method === "agent/streamEvent" && mobile && this.sessions.isUnowned(sessionId))
           connection.authority.capture();
         else if (method === "agent/streamEvent") connection.authority.assertStreamAccess(sessionId);
         else connection.authority.capture(sessionId);
+        if (stream && connection.live?.watching && stream.unacked >= MAX_UNACKED_STREAM_FRAMES)
+          stream.skipped ??= new Set();
         if (stream?.skipped) {
           stream.skipped.add(sessionId);
           continue;
@@ -554,6 +576,7 @@ export class DesktopHostServer {
     if (this.windows.get(id) !== connection) return;
     this.windows.delete(id);
     connection.directory?.close();
+    connection.live?.close();
     connection.authority.revoke();
     this.changed?.();
     for (const [permit, lease] of connection.commits) {
@@ -620,9 +643,34 @@ export class DesktopHostServer {
       // Both streams share one port. Its single resync also retires directory
       // watches so a queued retry cannot invalidate their replacements.
       connection.directory?.close();
+      connection.live?.close();
     } catch {
       this.detach(connection);
     }
+  }
+
+  private sendNotice(
+    connection: Connection,
+    notice: { method: string; params: Record<string, unknown> },
+  ) {
+    const stream = connection.stream;
+    const resync = notice.method === "host/streamResync";
+    const count = stream?.unacked ?? connection.unpaid ?? 0;
+    if (
+      stream?.skipped ||
+      (!resync && count >= MAX_UNACKED_STREAM_FRAMES) ||
+      (resync && stream && count)
+    )
+      return false;
+    const packet = { jsonrpc: "2.0", ...notice };
+    if (Buffer.byteLength(JSON.stringify(packet)) > 1024 * 1024) return false;
+    connection.port.postMessage(packet);
+    if (resync) {
+      connection.unpaid = 0;
+      connection.live?.close();
+    } else if (stream) stream.unacked++;
+    else connection.unpaid = count + 1;
+    return true;
   }
 
   private async receive(connection: Connection, raw: unknown): Promise<void> {
@@ -676,12 +724,26 @@ export class DesktopHostServer {
       return;
     }
     let handler: DesktopHostMethod | undefined;
+    let liveReply: Extract<LiveAnswer, { result: unknown }> | undefined;
     if (sessionInitialize) handler = this.sessionV2?.initialize;
     else if (!sessionRequest) handler = this.methods.get(method);
     else if (session.methodAvailable(method)) {
-      if (session.version === 3 && (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe)) {
-        if (connection.directory) handler = { run: () => connection.directory!.handle(method, params) };
-      } else if (session.version === 3 && Object.values(directoryMethods).some(m => m === method))
+      if (isSessionSubscriptionMethod(method) && connection.live) {
+        handler = {
+          run: async () => {
+            const answer = await connection.live!.request(method, params);
+            if ("error" in answer) throw new WorkerCommandError(answer.error);
+            liveReply = answer;
+            return answer.result;
+          },
+        };
+      } else if (
+        session.version === 3 &&
+        (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe)
+      ) {
+        if (connection.directory)
+          handler = { run: () => connection.directory!.handle(method, params) };
+      } else if (session.version === 3 && Object.values(directoryMethods).some((m) => m === method))
         handler = this.sessionV2?.directoryReads?.get(method);
       else handler = this.sessionV2?.reads.get(method);
     }
@@ -761,30 +823,47 @@ export class DesktopHostServer {
           sendError(port, id, -32600, "Session initialization superseded");
           return;
         }
+        connection.live?.close();
+        connection.live = undefined;
+        const source = this.sessionV2?.liveSource;
+        const liveGrant = session.readGrant("session-v2/sessions/subscribe");
+        if (source && liveGrant && this.sessionV2?.desktopLiveRead) {
+          const current = () =>
+            this.windows.get(authority.identity.webContentsId) === connection &&
+            session.readGrant("session-v2/sessions/subscribe") === liveGrant;
+          connection.live = new SessionLiveConnection({
+            source,
+            current,
+            hostId: (result as { hostId: string }).hostId,
+            read: (params, refresh) =>
+              this.sessionV2!.desktopLiveRead!(authority.capture(), params, refresh),
+            send: (notice) => this.sendNotice(connection, notice),
+            resync: () => {
+              if (!current()) return;
+              connection.live?.close();
+              connection.directory?.close();
+              const stream = connection.stream;
+              if (stream && stream.unacked) {
+                stream.skipped ??= new Set();
+                return;
+              }
+              this.sendNotice(connection, {
+                method: "host/streamResync",
+                params: { sessionIds: [] },
+              });
+            },
+          });
+        }
         if (!session.readGrant(directoryMethods.subscribe)) {
           connection.directory?.close();
           connection.directory = undefined;
         } else if (this.sessionV2?.desktopSnapshot && !connection.directory) {
-          let unacknowledged = 0;
           connection.directory = new SessionDirectorySubscriptions({
             hostId: (result as { hostId: string }).hostId,
             snapshot: (project) => this.sessionV2!.desktopSnapshot!(authority.capture(), project),
             current: () => this.windows.get(authority.identity.webContentsId) === connection &&
               !!session.readGrant(directoryMethods.subscribe),
-            send: notice => {
-              const stream = connection.stream;
-              if (stream && (stream.skipped || stream.unacked >= MAX_UNACKED_STREAM_FRAMES ||
-                (notice.method === "host/streamResync" && stream.unacked))) return false;
-              if (!stream && notice.method !== "host/streamResync" &&
-                unacknowledged >= MAX_UNACKED_STREAM_FRAMES) return false;
-              port.postMessage({ jsonrpc: "2.0", ...notice });
-              // Without ACKs a delivered resync ends the bounded directory stream.
-              // Reinitializing or replacing an individual watch grants no credit.
-              if (notice.method === "host/streamResync") unacknowledged = 0;
-              else if (stream) stream.unacked++;
-              else unacknowledged++;
-              return true;
-            },
+            send: (notice) => this.sendNotice(connection, notice),
           });
         }
         this.rejectRevoked();
@@ -804,7 +883,10 @@ export class DesktopHostServer {
         return;
       }
       if (history) this.sessionV2?.checkDelivery?.(result);
+      liveReply?.assertCurrent();
       port.postMessage({ jsonrpc: "2.0", id, result });
+      liveReply?.delivered();
+      liveReply = undefined;
       delivered?.(result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
       if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {
         const seen = (connection.sessionV2Sessions ??= new Set());
@@ -825,6 +907,7 @@ export class DesktopHostServer {
         sendError(port, id, -32602, error.message || "Invalid params");
       else sendError(port, id, -32603, "Desktop Host request failed", delivery);
     } finally {
+      liveReply?.cancel();
       guard?.release?.();
       if (guard && pending.get(id)?.guard === guard) pending.delete(id);
     }
