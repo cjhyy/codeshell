@@ -1,11 +1,7 @@
 import { listHubSessionEntries } from "./indexed-session-list.js";
 import type { SessionIndex } from "../session-index.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import {
-  SessionFileError,
-  readSessionFileSync,
-  readSessionListStateSync,
-} from "@cjhyy/code-shell-host/session-files";
+import { SessionFileError, readSessionFileSync } from "@cjhyy/code-shell-host/session-files";
 import { withoutContextEvents, withoutLocalContextState } from "@cjhyy/code-shell-core/internal";
 import { join, resolve } from "node:path";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
@@ -45,10 +41,6 @@ function boundedSessionFile(
 ): string {
   safeSessionId(sessionId);
   try {
-    // A live worker commits state with rename. Reopen only an ordinary
-    // replacement inside the same pinned directory, as for directory grants.
-    if (filename === "state.json")
-      return readSessionListStateSync(resolve(rootDir), sessionId, limit);
     return readSessionFileSync(resolve(rootDir), sessionId, filename, limit);
   } catch (error) {
     if (error instanceof SessionFileError) {

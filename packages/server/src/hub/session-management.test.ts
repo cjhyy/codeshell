@@ -381,9 +381,10 @@ test("in-process Hub handlers redact nested checkpoints and preserve local archi
   }
 });
 
-test.each([false, true])(
-  "a live grant pins the session directory through a state commit (replace directory=%s)",
-  async (replaceDirectory) => {
+test.each(["commit", "directory", "revoked", "strict"])(
+  "a live grant pins the session directory through a state commit (%s)",
+  async (mode) => {
+    const { verifiedHubWorkspace } = await import("../serve/hub-session-history.js");
     const f = await fixture();
     const { state } = f.manager.create(f.cwd, "model", "provider");
     const root = join(f.root, "sessions"),
@@ -395,7 +396,7 @@ test.each([false, true])(
     const spy = spyOn(fs, "lstatSync").mockImplementation(((...args: Parameters<typeof lstat>) => {
       if (args[0] === path && !replaced) {
         replaced = true;
-        if (replaceDirectory) {
+        if (mode === "directory") {
           fs.renameSync(folder, folder + "-previous");
           mkdirSync(folder);
         }
@@ -405,9 +406,17 @@ test.each([false, true])(
       return lstat(...args);
     }) as typeof lstat);
     try {
-      const read = () => readHubSessionState(root, state.sessionId);
-      if (replaceDirectory) expect(read).toThrow();
-      else expect(read().stateRevision).toBe(7);
+      let checks = 0;
+      const authorized = () => {
+        ++checks;
+        if (mode === "revoked" && replaced) return;
+        return "same";
+      };
+      const read = () =>
+        verifiedHubWorkspace(root, state.sessionId, f.cwd, authorized, mode !== "strict");
+      if (mode === "commit") expect(read()).toBe("same");
+      else expect(read()).toBeUndefined();
+      expect(checks).toBe(mode === "strict" ? 1 : 2);
       expect(replaced).toBe(true);
     } finally {
       spy.mockRestore();

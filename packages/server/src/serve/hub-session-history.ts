@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   sessionAccessRevoked,
@@ -24,7 +25,7 @@ import { createSessionAttachmentHttp } from "../desktop-web/session-attachment.j
 import { readHubSessionToken, type HubAuth } from "../hub/auth-http.js";
 import type { HubSession } from "../hub/auth-store.js";
 import { HubConfigurationError } from "../hub/configuration.js";
-import { readHubSessionState } from "../hub/session-management.js";
+import { readHubSessionState, SessionRequestError } from "../hub/session-management.js";
 import { hubJson } from "../hub/uploads.js";
 import type { SessionIndex } from "../session-index.js";
 import type { HubSessionConnection } from "./hub-session-input.js";
@@ -86,14 +87,61 @@ export interface HubHistoryRequest {
 const invalidRequest = () => hostQueryError(null, -32600, "Invalid request");
 const attachmentLogin = new AsyncLocalStorage<HubHistoryLogin>();
 
+// A single authorization probe remains strict. A live reader may acquire a
+// fresh grant once after a concurrent state commit, pinned to the original
+// directory and registration. Never reuse the conflicting read.
+export function verifiedHubWorkspace(
+  root: string,
+  sessionId: string,
+  workspaceCwd: string,
+  registered: () => string | undefined,
+  live: boolean,
+) {
+  const identity = registered();
+  if (!identity) return;
+  try {
+    const folder = join(root, sessionId);
+    const before = live ? lstatSync(folder) : undefined;
+    if (before && !before.isDirectory()) return;
+    const check = () => {
+      const { workspace } = readHubSessionState(root, sessionId);
+      if (workspace !== undefined && realpathSync(workspace.root) !== realpathSync(workspaceCwd))
+        return;
+      if (before) {
+        const after = lstatSync(folder);
+        if (!after.isDirectory() || before.dev !== after.dev || before.ino !== after.ino) return;
+      }
+      return identity;
+    };
+    try {
+      return check();
+    } catch (error) {
+      if (
+        !live ||
+        !(error instanceof SessionRequestError) ||
+        error.status !== 409 ||
+        registered() !== identity
+      )
+        return;
+      return check();
+    }
+  } catch {
+    return;
+  }
+}
+
 export function createHubSessionHistory(options: Options) {
   const { directory, projectId, rootId, workspaceCwd, current, getSessionIndex } = options;
   const { hostId } = directory;
 
-  function authorize(address: { hostId: string; sessionId: string }, login: HubHistoryLogin) {
+  function authorize(
+    address: { hostId: string; sessionId: string },
+    login: HubHistoryLogin,
+    live = false,
+  ) {
     const { sessionId } = address;
     const scope = { hostId, projectId, sessionId };
-    const registration = () => {
+    const registered = () => {
       if (
         !login.isAuthorized() ||
         !current() ||
@@ -101,18 +149,10 @@ export function createHubSessionHistory(options: Options) {
         directory.registeredProject(sessionId) !== projectId
       )
         return;
-      const identity = directory.historyIdentity(scope, [rootId], workspaceCwd);
-      if (!identity) return;
-      // 切换执行目录不会修改旧的 state.cwd。独立 Hub 只授权启动时的工作区。
-      try {
-        const { workspace } = readHubSessionState(options.sessionsRoot, sessionId);
-        if (workspace !== undefined && realpathSync(workspace.root) !== realpathSync(workspaceCwd))
-          return;
-        return identity;
-      } catch {
-        return;
-      }
+      return directory.historyIdentity(scope, [rootId], workspaceCwd) ?? undefined;
     };
+    const registration = () =>
+      verifiedHubWorkspace(options.sessionsRoot, sessionId, workspaceCwd, registered, live);
     const expectedCoverageIdentity = registration();
     if (!expectedCoverageIdentity) return;
     return {
@@ -261,5 +301,7 @@ export function createHubSessionHistory(options: Options) {
       hubJson(res, error.status, { error: error.message });
     }
   }
-  return { methods, allMethods, authorize, read, attachment, handleAttachment };
+  const authorizeLive = (address: { hostId: string; sessionId: string }, login: HubHistoryLogin) =>
+    authorize(address, login, true);
+  return { methods, allMethods, authorize: authorizeLive, read, attachment, handleAttachment };
 }
