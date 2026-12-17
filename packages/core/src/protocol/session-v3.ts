@@ -413,7 +413,7 @@ const textDelta = z.strictObject({
   ...itemRef.shape,
   /** Where `delta` starts in the item's text. Equal to the local length means append. */
   offset: count.describe("UTF-16 code unit offset"),
-  delta: byteString(limits.largeField),
+  delta: byteString(limits.relayDeltaBytes),
 });
 
 export const sessionStatus = z.strictObject({
@@ -472,7 +472,7 @@ export const sessionV3Notifications = {
     ...notice,
     ...itemRef.shape,
     offset: count,
-    delta: byteString(limits.largeField),
+    delta: byteString(limits.relayDeltaBytes),
     /** Past the live budget only the running total is sent. */
     suppressedBytes: count.optional(),
   }),

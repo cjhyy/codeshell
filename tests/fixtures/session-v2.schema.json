@@ -1714,8 +1714,8 @@
             },
             "delta": {
               "type": "string",
-              "maxLength": 65536,
-              "description": "At most 65536 UTF-8 bytes"
+              "maxLength": 16384,
+              "description": "At most 16384 UTF-8 bytes"
             },
             "suppressedBytes": {
               "$ref": "#/$defs/__schema39"
@@ -5463,8 +5463,8 @@
         },
         "delta": {
           "type": "string",
-          "maxLength": 65536,
-          "description": "At most 65536 UTF-8 bytes"
+          "maxLength": 16384,
+          "description": "At most 16384 UTF-8 bytes"
         }
       },
       "required": [

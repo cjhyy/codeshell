@@ -98,6 +98,8 @@ test("even an untyped Host cannot enable the whole v3 table or reuse v2 sessions
     "session-v2/sessions/updateSettings",
   ];
   const push = [
+    "session-v2/sessions/subscribe",
+    "session-v2/sessions/unsubscribe",
     "session-v2/sessions/subscribeDirectory",
     "session-v2/sessions/unsubscribeDirectory",
   ];
@@ -244,4 +246,52 @@ test("changes needs its own continuous v3 grant on the same Host even without pu
   expect(session.acceptsResult(changes, page, grant)).toBe(true);
   expect(session.begin(hello)({ ...offer(changes), hostId: "replacement" })).toBe(true);
   expect(session.acceptsResult(changes, page, grant)).toBe(false);
+});
+
+test("session push is an independent physical connection grant", () => {
+  const session = new SessionNegotiation();
+  const sub = "session-v2/sessions/subscribe";
+  const unsub = "session-v2/sessions/unsubscribe";
+  const live = sessionHostInitialize(3, hostId, {}, history, undefined, true);
+  expect(live.capabilities.push).toBe(true);
+  expect(session.begin(hello)(live)).toBe(true);
+  expect(session.methodAvailable(sub)).toBe(true);
+  expect(session.methodAvailable(unsub)).toBe(true);
+  expect(session.methodAvailable("session-v2/sessions/subscribeDirectory")).toBe(false);
+  const previous = session.readGrant(sub);
+  session.begin(hello)(live);
+  const grant = session.readGrant(sub);
+  expect(grant).not.toBe(previous);
+  for (const push of [true, false]) {
+    session.begin(hello)(sessionHostInitialize(3, hostId, {}, history, { push }));
+    expect(session.methodAvailable(sub)).toBe(false);
+    expect(session.methodAvailable(changes)).toBe(true);
+  }
+  session.begin(hello)(live);
+  expect(session.readGrant(sub)).not.toBe(grant);
+  session.begin(hello)(offer(sub, unsub));
+  expect(session.methodAvailable(sub)).toBe(false);
+  expect(sessionHostMethodAvailable(sub, 2, history, { push: true }, true)).toBe(false);
+});
+
+test("all text streams enforce the same UTF-8 chunk ceiling", async () => {
+  const { sessionV3Notifications } = await import("./session-v2.js");
+  for (const key of [
+    "session-v2/item/agentMessage/delta",
+    "session-v2/item/reasoning/delta",
+    "session-v2/item/commandExecution/outputDelta",
+  ] as const) {
+    const parse = (delta: string) =>
+      sessionV3Notifications[key].safeParse({
+        subscriptionId: "s",
+        n: 1,
+        turnId: "r",
+        itemId: "i",
+        offset: 0,
+        delta,
+      }).success;
+    const exact = "😀".repeat(4096);
+    expect(parse(exact)).toBe(true);
+    expect(parse(exact + "a")).toBe(false);
+  }
 });

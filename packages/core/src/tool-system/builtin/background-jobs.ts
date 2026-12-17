@@ -246,6 +246,11 @@ async function waitForAbort(
 class BackgroundJobRegistry {
   private jobs = new Map<string, BackgroundJobEntry>(); // jobId -> entry (insertion-ordered)
   private listeners = new Set<Listener>();
+  private progressListeners = new Set<(entry: BackgroundJobEntry) => void>();
+  observeProgress(listener: (entry: BackgroundJobEntry) => void) {
+    this.progressListeners.add(listener);
+    return () => this.progressListeners.delete(listener);
+  }
   private persisted = new Set<string>();
   private lastPersistedAt = new Map<string, number>();
 
@@ -401,6 +406,13 @@ class BackgroundJobRegistry {
         : {}),
       ...permissionProgressFields(progress),
     };
+    for (const listener of this.progressListeners) {
+      try {
+        listener(entry);
+      } catch {
+        /* a disconnected observer cannot block the job */
+      }
+    }
     if (Date.now() - (this.lastPersistedAt.get(jobId) ?? 0) >= 2_000) this.persist(jobId);
   }
 

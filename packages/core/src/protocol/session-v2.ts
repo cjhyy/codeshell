@@ -530,12 +530,26 @@ const directoryMethods = [
   "session-v2/sessions/unsubscribeDirectory",
 ] as const;
 export type SessionDirectoryMethod = (typeof directoryMethods)[number];
-const hostV3Reads = [projectsMethod, ...sessionHistoryReadMethods, ...directoryMethods] as const;
+export const sessionSubscriptionMethods = [
+  "session-v2/sessions/subscribe",
+  "session-v2/sessions/unsubscribe",
+] as const;
+export type SessionSubscriptionMethod = (typeof sessionSubscriptionMethods)[number];
+export function isSessionSubscriptionMethod(method: unknown): method is SessionSubscriptionMethod {
+  return sessionSubscriptionMethods.some((m) => m === method);
+}
+const hostV3Reads = [
+  projectsMethod,
+  ...sessionHistoryReadMethods,
+  ...directoryMethods,
+  ...sessionSubscriptionMethods,
+] as const;
 const hostV3Methods = [...hostV3Reads, ...sessionInputMethods];
 type SessionHostMethod =
   | Exclude<SessionV2Method, "initialize">
   | SessionHistoryReadMethod
-  | SessionDirectoryMethod;
+  | SessionDirectoryMethod
+  | SessionSubscriptionMethod;
 
 /** Synchronous Hosts use the same enabled history subset here and in initialize. */
 export function sessionHostMethodAvailable(
@@ -543,11 +557,13 @@ export function sessionHostMethodAvailable(
   version: SupportedSessionVersion | undefined,
   history: readonly SessionHistoryReadMethod[] = [],
   directory?: { push: boolean },
+  live = false,
 ): method is SessionHostMethod {
   if (version === sessionVersion) return sessionMethodAvailable(method, version);
   return (
     version === sessionVersion3 &&
     (method === projectsMethod ||
+      (live === true && isSessionSubscriptionMethod(method)) ||
       (!!directory &&
         directoryMethods.some((name, i) => name === method && (directory.push || i < 3))) ||
       sessionInputMethods.some((name) => name === method) ||
@@ -571,6 +587,7 @@ export function sessionHostInitialize(
   }: Pick<SessionV2Params<"initialize">, "inputReceipts" | "ordinaryInput">,
   history: readonly SessionHistoryReadMethod[] = [],
   directory?: { push: boolean },
+  live = false,
 ) {
   const input = {
     ...(inputReceipts && { inputReceipts }),
@@ -581,9 +598,9 @@ export function sessionHostInitialize(
       ? { methods: sessionReadMethods, maxPageFrames: 64, ...input }
       : {
           methods: hostV3Reads.filter((m) =>
-            sessionHostMethodAvailable(m, version, history, directory),
+            sessionHostMethodAvailable(m, version, history, directory, live),
           ),
-          push: directory?.push === true,
+          push: live === true || directory?.push === true,
           maxTurnsPage: sessionItemLimits.turnsPageMax,
           maxItemsPage: sessionItemLimits.itemsPageMax,
           ...input,
@@ -612,7 +629,7 @@ export class SessionNegotiation {
     return this.reads.has(method) || sessionInputMethods.some((name) => name === method);
   }
 
-  /** A read keeps its grant only while continuously advertised, even across repeated hellos. */
+  /** Continuous reads keep their grants. Each new hello retires session watches. */
   readGrant(method: string) {
     return this.reads.get(method);
   }
@@ -638,12 +655,19 @@ export class SessionNegotiation {
       const reads = new Map<string, symbol>();
       if (reply.sessionVersion === sessionVersion3) {
         for (const method of hostV3Reads) {
-          if (!reply.capabilities.push && directoryMethods.slice(3).some((name) => name === method))
+          if (
+            !reply.capabilities.push &&
+            (isSessionSubscriptionMethod(method) ||
+              directoryMethods.slice(3).some((name) => name === method))
+          )
             continue;
           if (reply.capabilities.methods.includes(method))
             reads.set(
               method,
-              (this.hostId === reply.hostId && this.reads.get(method)) || Symbol(method),
+              (!isSessionSubscriptionMethod(method) &&
+                this.hostId === reply.hostId &&
+                this.reads.get(method)) ||
+                Symbol(method),
             );
         }
       }
