@@ -96,8 +96,11 @@ export class HistoryCursorCodec {
     ]).toString("base64url");
   }
 
-  /** `incarnation` is the one the Session was just projected with. */
-  open(scope: HistoryCursorScope, token: string, incarnation: string): OpenedHistoryCursor {
+  /**
+   * `incarnation` is the one the Session was just projected with; `null` when it
+   * has published nothing, so an authentic cursor of this scope can only be `expired`.
+   */
+  open(scope: HistoryCursorScope, token: string, incarnation: string | null): OpenedHistoryCursor {
     const invalid = { status: "invalid" } as const;
     if (typeof token !== "string" || !TOKEN.test(token)) return invalid;
     const bytes = Buffer.from(token, "base64url");
@@ -126,7 +129,7 @@ export class HistoryCursorCodec {
       body[67] !== 0
     )
       return invalid;
-    if (!sha256(incarnation).subarray(0, 16).equals(body.subarray(2, 18)))
+    if (incarnation === null || !sha256(incarnation).subarray(0, 16).equals(body.subarray(2, 18)))
       return { status: "expired" };
     const digest = Buffer.from(body.subarray(34, 66));
     return {

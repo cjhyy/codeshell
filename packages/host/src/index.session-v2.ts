@@ -1,3 +1,4 @@
+import { sessionHistoryReply } from "./services/session-history-reply.js";
 import {
   createSessionHistoryWorker,
   type SessionHistoryReadCommand,
@@ -11,6 +12,7 @@ export {
 } from "./services/session-attachment.js";
 export {
   createSessionHistoryWorker,
+  sessionHistoryReply,
   SessionV2Directory,
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
