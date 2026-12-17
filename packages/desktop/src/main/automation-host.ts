@@ -260,6 +260,14 @@ export function buildDesktopAutomationRunner(
     signal?: AbortSignal,
   ) => Promise<{ input: string } | { cancelled: true }> | undefined,
   creationId?: string,
+  admitCreation?: (input: {
+    cwd: string;
+    model?: string;
+    effort?: string;
+  }) => Promise<{
+    sessionId: string;
+    permissionMode: import("@cjhyy/code-shell-core").PermissionMode;
+  }>,
 ): CronRunner {
   return async (req): Promise<CronRunResult> => {
     const workspace = await resolveDesktopAutomationWorkspace(req.job);
@@ -408,7 +416,10 @@ export function buildDesktopAutomationRunner(
         publish(sid ?? req.job.id, e);
       };
       try {
+        const admitted = await admitCreation?.({ cwd: jobCwd, ...target.selection });
+        req.signal?.throwIfAborted();
         const result = await engine.run(req.prompt, {
+          ...admitted,
           captureSessionV2Creation: creationId ?? true,
           cwd: jobCwd,
           workspaceContext: workspace.workspaceContext,

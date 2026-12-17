@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { creationMount } from "@cjhyy/code-shell-core/internal";
+import type { NativeRetryScope } from "./native-creation-retry.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import type { NativeCreation, RuntimeConfirmation } from "./session-creation.js";
 import type { SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
@@ -7,7 +9,12 @@ import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
 import { isRootMigrationReply } from "../../shared/project-migration.js";
 import { hostRuntimePath } from "../../host/runtime-path.js";
 import type { PetProjectionSnapshotResult } from "@cjhyy/code-shell-pet";
-import { prepareAgentRunMetadata } from "../agent-run-metadata.js";
+import { applyNativeRunAdmission, prepareAgentRunMetadata } from "../agent-run-metadata.js";
+import {
+  admitWorkbenchRun,
+  RunAdmissionError,
+  type SessionRunAdmissions,
+} from "./session-run-admission.js";
 import { rendererRunFactReader } from "./renderer-run-facts.js";
 import { WorkerCommandError, type DesktopHostServer } from "./server.js";
 import { routeAudienceOutput } from "../../host/composition/output-audiences.js";
@@ -29,12 +36,13 @@ function withoutManualMarker(request: WorkbenchRequest) {
   if (
     request.method !== "agent/approve" ||
     !params ||
-    typeof params !== "object" ||
-    !("manual" in params)
+    typeof params !== "object"
   )
     return { request, manual: false };
-  const { manual, ...rest } = params as Record<string, unknown>;
-  return { request: { ...request, params: rest }, manual: manual === true };
+  const { manual, decidedOn: _untrusted, ...rest } = params as Record<string, unknown>;
+  // History names the surface a person answered on; the Host states it, not the window.
+  const decided = manual === true ? { ...rest, decidedOn: "desktop" } : rest;
+  return { request: { ...request, params: decided }, manual: manual === true };
 }
 
 /** One stdio executor lives and dies with this particular utility generation. */
@@ -44,12 +52,15 @@ export function bindHostWorker(
   observers: {
     output?: HostOutput;
     sessionRegistration?: {
+      retry?(scope: NativeRetryScope, check: () => void): Promise<boolean>;
       confirmRuntime?(event: RuntimeConfirmation): Promise<unknown>;
       register(receipt: SessionV2Registration, creation: NativeCreation): Promise<boolean | null>;
       recover(scope: Omit<SessionV2Registration, "createdAt">, creation: NativeCreation): Promise<boolean | null>;
       failed(error: unknown): void;
     };
     historyFence?: OutputHistoryFence;
+    /** Decides the permission and model of each workbench run. */
+    runAdmission?: SessionRunAdmissions;
     observeMobileRun?: DesktopHostServer["observeMobileRun"];
     runOperations?: HostRunOperations;
     observeWorkerLine?(line: ParsedWorkerLine): void;
@@ -263,6 +274,7 @@ export function bindHostWorker(
       env = {
         ...message.env,
         ...(path !== undefined && { PATH: path }),
+        CODE_SHELL_BACKGROUND_ADMISSION: "1",
         CODE_SHELL_PRIVATE_LEDGER: runs ? "host" : undefined,
         ELECTRON_RUN_AS_NODE: "1",
         CODESHELL_AGENT_STDIO: "1",
@@ -441,14 +453,43 @@ export function bindHostWorker(
         method: request.method,
         params: request.params,
       };
-      const normalized = prepareAgentRunMetadata(
+      let normalized = prepareAgentRunMetadata(
         JSON.stringify(frame),
         { origin: "renderer", producer: "agent:msg" },
         rendererRunFactReader(admission.facts ?? {}),
       );
-      beforeDispatch();
-      if (!active || generation !== admission.generation || !core.canSend())
-        throw new Error("Worker generation changed");
+      // The Host fills permission and model; what the window sent is only a request.
+      const admit = () =>
+        refusal(
+          admitWorkbenchRun(observers.runAdmission, normalized, request.sessionProtocol ?? 2),
+        );
+      let settings =
+        request.method === "agent/run" && normalized.sessionId ? await admit() : undefined;
+      const check = () => {
+        beforeDispatch();
+        if (!active || generation !== admission.generation || !core.canSend())
+          throw new Error("Worker generation changed");
+      };
+      check();
+      const retry = observers.sessionRegistration?.retry;
+      if (retry && normalized.sessionId && settings && !settings.admission.creating) {
+        const restored = await retry(
+          {
+            sessionId: normalized.sessionId,
+            projectId: normalized.resolvedProjectId ?? unassignedSessionProject,
+            registered: !!settings.admission.registration,
+            revalidate: settings.assertCurrent,
+            trusted: admission.facts?.trust?.result === true,
+          },
+          check,
+        );
+        if (restored) {
+          // The first decision had no directory row. Never dispatch with it.
+          settings = await admit();
+          if (!settings?.admission.registration) throw new Error("Session registration changed");
+        }
+      }
+      if (settings) normalized = applyNativeRunAdmission(normalized, settings.admission);
       const { sessionId, resolvedProjectId, tentative } = normalized;
       const projectId =
         resolvedProjectId ??
@@ -457,7 +498,7 @@ export function bindHostWorker(
         tentative?.mainRootId ??
         (projectId === unassignedSessionProject ? unassignedSessionProject : undefined);
       const registration =
-        request.method === "agent/run" && sessionId && tentative && projectId && rootId
+        settings?.admission.creating && sessionId && tentative && projectId && rootId
           ? {
               sessionId,
               projectId,
@@ -465,7 +506,9 @@ export function bindHostWorker(
                 sessionId,
                 projectId,
                 rootId,
+                settings: settings.admission.initial,
                 proofId: randomUUID(),
+                mount: creationMount(tentative.cwd),
                 cwd: tentative.cwd,
               },
             }
@@ -475,6 +518,8 @@ export function bindHostWorker(
       try {
         const params = JSON.parse(normalized.outLine).params;
         if (registration) params.captureSessionV2Creation = registration.creation.proofId;
+        if (settings) await refusal(settings.assertCurrent());
+        check();
         sent();
         outcome = await core.request(request.method, params, {
           id: admission.id,
@@ -579,6 +624,15 @@ export function bindHostWorker(
       if (observed.length) post({ type: "frames", frames: observed });
     },
   };
+}
+
+/** A refused admission reaches the window with its own message. */
+function refusal<T>(run: Promise<T>): Promise<T> {
+  return run.catch((error) => {
+    throw error instanceof RunAdmissionError
+      ? new WorkerCommandError({ code: error.code, message: error.message })
+      : error;
+  });
 }
 
 /** The existing trusted worker stream supplies the creation receipt. Session

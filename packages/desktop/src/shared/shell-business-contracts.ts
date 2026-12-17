@@ -41,6 +41,17 @@ type Operation<F extends (...args: any[]) => Promise<unknown>> = {
 /** Private calls from authenticated Electron adapters. These methods are never
  * registered on a renderer port or exposed by the window preload. */
 export interface ShellBusinessOperations extends CookieFileOperations, AgentDefinitionChanges, MimiAttentionOperations, GoalRecoveryOperations, ProjectMigrationOperations, MimiReplyOperations, MimiChatOperations, MimiProjectionOperations, MimiFollowUpOperations, MarketplaceOperations, PluginPackageOperations, GitOperations, PendingApprovalOperations, LabFileOperations, ConfiguredMcpProbe, RoomHistoryOperations, SkillOperations, MediaProtocolOperations, AttachmentOperations, WechatLoginOperations, ActivityOperations, NativeCcRoomReads, MemoryOperations, PrivateMemoryReads, ProjectRegistryOperations, CatalogEdits, ProfileLibraryOperations {
+  "session/admitRun": {
+    input: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
+    result: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
+  };
+  "session/assertRunAdmission": {
+    input: {
+      request: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
+      admission: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
+    };
+    result: void;
+  };
   "mobile/sessionV2Host": { input: undefined; result: string };
   "mobile/sessionV2Read": {
     input: {

@@ -13,6 +13,9 @@ import type { ApprovalRequestEnvelope } from "../../preload/types.js";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
 import type { ParsedWorkerLine } from "../worker-line.js";
 import type { DesktopHostMethod } from "./server.js";
+import { announcedDecision } from "@cjhyy/code-shell-host/session-v2";
+import type { HostLiveDecisions } from "./live-decisions.js";
+import type { ExternalDecisionChange } from "../../shared/pending-approvals.js";
 
 interface CallerView {
   epoch: string;
@@ -29,7 +32,8 @@ interface SeenRequest {
 const SEEN_LIMIT = 1_000;
 const SETTLED_MEMORY_MS = 10 * 60_000;
 const seenKey = (sessionId: string, requestId: string) => JSON.stringify([sessionId, requestId]);
-
+/** An external runtime outlives native workers; only its own endings and a Host restart close it. */
+const EXTERNAL_GENERATION = Number.MAX_SAFE_INTEGER;
 /** Pending decisions live for one worker generation. Each bound document gets
  * a revision for just the sessions it can currently see. Journal cursors play
  * no role in restoring approval state. */
@@ -38,9 +42,14 @@ export class HostApprovalState {
   private callers = new WeakMap<Readonly<DesktopHostIdentity>, CallerView>();
   private readonly seen = new Map<string, SeenRequest>();
 
+  /** Native requests belong to the worker that raised them; this counts its exits. */
+  private generation = 0;
+
   constructor(
     private readonly visible: (session: string, owner: number) => boolean,
     private readonly now = Date.now,
+    /** Waiting requests as `sessions/open` and the directory read them. */
+    private readonly live?: HostLiveDecisions,
   ) {
     this.pending = new PendingMobileApprovals(now);
   }
@@ -55,8 +64,12 @@ export class HostApprovalState {
     if (typeof requestId !== "string") return;
     if (method === "agent/approvalResolved") {
       const settle = (seen: SeenRequest | undefined) => {
-        if (seen) seen.settledAt ??= this.now();
+        if (!seen) return;
+        seen.settledAt ??= this.now();
+        // Core recorded this ending itself; the request just stops waiting here.
+        this.live?.decisions.settle(seen.sessionId, requestId);
       };
+      if (typeof sessionId === "string") this.live?.decisions.settle(sessionId, requestId);
       if (typeof sessionId === "string") settle(this.seen.get(seenKey(sessionId, requestId)));
       else
         for (const [key, seen] of this.seen)
@@ -71,14 +84,73 @@ export class HostApprovalState {
     this.seen.delete(key);
     this.seen.set(key, { sessionId, subject: approvalLogSubject(params?.request as never) });
     this.prune();
+    const announced = this.live && announcedDecision(params ?? {}, this.generation);
+    if (announced) this.live!.decisions.open(announced);
+  }
+
+  /** Main reports an external runtime's prompt; this Host records and keeps it. */
+  private external(change: ExternalDecisionChange) {
+    const live = this.live;
+    if (!live) return;
+    const { sessionId, requestId } = change;
+    if (change.type === "requested") {
+      if (live.decisions.find(sessionId, requestId)) return;
+      let recorded = false;
+      if (!change.question)
+        try {
+          recorded = live.publish(sessionId, {
+            type: "approval_requested",
+            requestId,
+            toolName: change.toolName,
+            action: change.action,
+            ...(change.risk ? { risk: change.risk } : {}),
+          });
+        } catch {
+          // Without its request in history, the prompt gets no ending there either.
+        }
+      live.decisions.open({
+        sessionId,
+        requestId,
+        kind: change.question ? "question" : "approval",
+        generation: EXTERNAL_GENERATION,
+        ...(change.question?.toolCallId ? { toolCallId: change.question.toolCallId } : {}),
+        ...(recorded ? { recorded: true } : {}),
+      });
+      return;
+    }
+    const known = live.decisions.find(sessionId, requestId);
+    if (!known) return;
+    if (known.recorded) {
+      const { decision, surface } = change;
+      try {
+        live.publish(sessionId, {
+          type: "approval_resolved",
+          requestId,
+          decision,
+          decidedBy:
+            decision === "expired"
+              ? { kind: "timeout" }
+              : decision === "cancelled"
+                ? { kind: "host" }
+                : { kind: "user", surface: surface ?? "other" },
+        });
+      } catch {
+        // It no longer waits, and its ending stays owed until the next start.
+        return live.decisions.abandon(sessionId, requestId);
+      }
+    }
+    live.decisions.settle(sessionId, requestId);
   }
   forgetSession(id: string) {
     this.pending.forgetSession(id);
+    this.live?.decisions.forgetSession(id);
     for (const [key, seen] of this.seen) if (seen.sessionId === id) this.seen.delete(key);
   }
   reset(generation: number) {
     this.pending.setWorkerState(generation, false);
     this.callers = new WeakMap();
+    // Nobody can answer the exited worker's requests; those it recorded get their ending.
+    this.live?.decisions.closeGeneration(this.generation++);
     // The exited worker's decisions may still be reported as accepted for a moment.
     for (const seen of this.seen.values()) seen.settledAt ??= this.now();
   }
@@ -167,6 +239,10 @@ export class HostApprovalState {
     "approvals/forget": ({ sessionId }, grant) => {
       grant.assertCurrent();
       this.forgetSession(sessionId);
+    },
+    "approvals/external": (change, grant) => {
+      grant.assertCurrent();
+      this.external(change);
     },
   } satisfies Pick<BusinessMethods, keyof PendingApprovalOperations>;
 

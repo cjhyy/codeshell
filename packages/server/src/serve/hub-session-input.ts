@@ -27,6 +27,7 @@ import {
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { SessionIndex } from "../session-index.js";
 import { createHubSessionHistory } from "./hub-session-history.js";
+import { hubRunSettings, hubSettingDefaults } from "./hub-run-settings.js";
 
 const submitMethod = "session-v2/sessions/submitInput";
 const receiptMethod = "session-v2/sessions/getInputReceipt";
@@ -93,6 +94,7 @@ export function createHubSessionInput(
   sessions: SessionManager,
   driver: typeof sqliteDriver = sqliteDriver,
   getSessionIndex?: () => Pick<SessionIndex, "readHistory">,
+  settingDefaults = () => hubSettingDefaults(workspaceCwd),
 ) {
   const directoryPath = join(dataDir, "session-v2");
   const unavailable = hubSqliteUnavailable(driver);
@@ -160,9 +162,47 @@ export function createHubSessionInput(
   });
   const recover = (sessionId: string, principal?: string) =>
     directory.recoverHubInput({ projectId, sessionId }, workspace, principal);
+  // The Hub decides each turn's permission and model; the browser sends neither.
+  const runSettings = hubRunSettings(
+    (sessionId) => directory.sessionRecord({ hostId, sessionId }, rootIds, workspaceCwd),
+    fresh,
+    settingDefaults,
+  );
   return {
     current,
     history,
+    hostRun(sessionId: string, hostMode: import("@cjhyy/code-shell-core").PermissionMode) {
+      const denied = () => {
+        throw Error("Hub automation Session is unavailable");
+      };
+      const prepare = () => {
+        if (!current() || !sessions.exists(sessionId)) return denied();
+        const state = sessions.readSessionState(sessionId);
+        if (
+          !state ||
+          state.outputRecoveryIncomplete ||
+          (!directory.ownsSession(sessionId) && state.archivedAt !== undefined) ||
+          realpathSync(state.cwd) !== realpathSync(workspaceCwd) ||
+          (directory.ownsSession(sessionId) && recover(sessionId) !== "registered")
+        )
+          return denied();
+        const settings = runSettings(sessionId, 3, hostMode);
+        if (!settings.admission) throw Error(settings.rejection);
+        return { settings, startedAt: state.startedAt };
+      };
+      const first = prepare();
+      return {
+        admission: first.settings.admission!,
+        assertCurrent() {
+          const now = prepare();
+          if (
+            first.startedAt !== now.startedAt ||
+            first.settings.revision !== now.settings.revision
+          )
+            denied();
+        },
+      };
+    },
     ownsSession: (id: string) => directory.ownsSession(id),
     observeFirstInput(sessionId: string) {
       if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
@@ -289,10 +329,41 @@ export function createHubSessionInput(
         return "error" in result ? result : { result: { receipt: result } };
       }
       const { token } = row;
+      const prepare = () => runSettings(key.sessionId, connection.version === 3 ? 3 : 2);
+      const settings = prepare();
+      if (
+        !settings.admission ||
+        (settings.admission.creating &&
+          !directory.stageDraftSettings(key.sessionId, token, settings.admission.initial ?? {}))
+      ) {
+        const message = settings.rejection ?? "会话草稿已失效。";
+        directory.rejectInput(key, token, message);
+        return { result: { receipt: { ...key, status: "rejected", message } } };
+      }
       return {
         run: {
-          params: { ...command, sessionId: key.sessionId, clientMessageId: key.inputId },
-          workerParams: { workspaceContext, captureSessionV2Creation: true, sessionInputToken: token },
+          params: {
+            ...command,
+            ...settings.params,
+            sessionId: key.sessionId,
+            clientMessageId: key.inputId,
+          },
+          workerParams: {
+            workspaceContext,
+            captureSessionV2Creation: true,
+            sessionInputToken: token,
+          },
+          // Upload preparation and authentication both yield. Check the original
+          // reservation, disk binding and settings together before taking ownership.
+          checkDispatch(): string | undefined {
+            if (!current()) return "工作区授权已改变。";
+            const held = reserve(key, principal, digest);
+            if (held?.kind !== "existing" || held.token !== token || held.rejection || held.turnId)
+              return "会话输入已失效。";
+            const now = prepare();
+            if (now.revision !== settings.revision || !current())
+              return now.rejection ?? "会话设置或身份已改变，请重新发送。";
+          },
           finish(rejection?: string) {
             if (rejection) directory.rejectInput(key, token, rejection);
             return { receipt: rejection

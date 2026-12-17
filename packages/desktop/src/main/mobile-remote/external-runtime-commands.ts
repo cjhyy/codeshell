@@ -619,6 +619,7 @@ export class MobileExternalRuntimeCommands {
     options?: {
       modelKey?: string;
       permissionMode?: MobileRuntimeStart["permissionMode"];
+      checkAdmission?: () => Promise<void>;
       checkGoal?: () => Promise<void>;
       /**
        * The submission's own authority: a phone Stop fence (run admission) and,
@@ -733,6 +734,7 @@ export class MobileExternalRuntimeCommands {
                   attachment.path
                 )
                   throw new Error("External attachment changed before input");
+              await options?.checkAdmission?.();
               // Path validation awaits; check the socket/selection/runtime again before returning to send.
               const final = await this.authorize(viewer, device, sessionId);
               if (

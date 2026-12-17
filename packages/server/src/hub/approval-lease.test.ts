@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
 import { ApprovalLeases, type ApprovalLease } from "./approval-lease.js";
 
 describe("Hub approval leases", () => {
@@ -81,5 +82,77 @@ describe("Hub approval leases", () => {
     expect(leases.snapshot()).toEqual([{ requestId: "q", sessionId: "s" }]);
     expect(leases.snapshotLeases()).toEqual([claimed]);
     now = 20;
+  });
+});
+
+describe("ApprovalLeases live decisions", () => {
+  // Synthetic placeholder data only.
+  const announce = (requestId: string, extra: Record<string, unknown> = {}) => ({
+    requestId,
+    sessionId: "s-1",
+    request: { toolName: "Bash", args: { command: "placeholder" }, description: "run placeholder" },
+    recorded: true,
+    item: { turnId: "run-1", itemId: requestId },
+    ...extra,
+  });
+  function live() {
+    const written: Array<[string, { requestId: string }]> = [];
+    const decisions = new SessionLiveDecisions({
+      publish(sessionId, event) {
+        written.push([sessionId, event]);
+        return true;
+      },
+    });
+    return {
+      decisions,
+      written,
+      leases: new ApprovalLeases(() => {}, 30_000, Date.now, decisions),
+    };
+  }
+
+  test("two approvals with the same text settle one by one, each at its own item", () => {
+    const { decisions, written, leases } = live();
+    leases.add(announce("a"));
+    leases.add(announce("b"));
+    // A republished request replaces its payload and is not a second request.
+    leases.add(announce("a"));
+    expect(decisions.pending("s-1").pending.approvals).toEqual([
+      { requestId: "a", turnId: "run-1", itemId: "a" },
+      { requestId: "b", turnId: "run-1", itemId: "b" },
+    ]);
+    leases.submit("b", "device-1");
+    leases.resolved("b");
+    leases.resolved("b");
+    expect(decisions.pending("s-1").pending.approvals).toEqual([
+      { requestId: "a", turnId: "run-1", itemId: "a" },
+    ]);
+    // The worker recorded the answered request; the Hub wrote nothing.
+    expect(written).toEqual([]);
+  });
+
+  test("a lost worker ends what it recorded, once; a decision retried is still waiting", () => {
+    const { decisions, written, leases } = live();
+    leases.add(announce("a"));
+    leases.add(announce("auto", { recorded: undefined }));
+    leases.add(
+      announce("q", {
+        recorded: undefined,
+        item: { turnId: "run-1", itemId: "call-q" },
+        request: { toolName: "__ask_user__", args: { question: "?", toolCallId: "call-q" } },
+      }),
+    );
+    leases.submit("a", "device-1");
+    leases.retry("a");
+    expect(decisions.counts("s-1")).toEqual({ pendingQuestions: 1, pendingApprovals: 2 });
+    leases.clear();
+    leases.clear();
+    expect(written.map(([sessionId, event]) => [sessionId, event.requestId])).toEqual([
+      ["s-1", "a"],
+    ]);
+    expect(decisions.counts("s-1")).toEqual({ pendingQuestions: 0, pendingApprovals: 0 });
+    expect(leases.snapshot()).toEqual([]);
+    // The next worker's requests belong to a new generation.
+    leases.add(announce("next"));
+    expect(decisions.find("s-1", "next")?.generation).toBe(2);
   });
 });

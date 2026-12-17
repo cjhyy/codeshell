@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Worker, MessageChannel } from "node:worker_threads";
+import { resolveWritePolicy } from "@cjhyy/code-shell-core/internal";
+import type { SessionSettingChoices } from "@cjhyy/code-shell-core/session-v2";
 import type { CronJob, CronRunResult } from "@cjhyy/code-shell-core/internal";
 import { isOperationLedgerRequest } from "@cjhyy/code-shell-core/internal/operations";
 import {
@@ -16,7 +18,14 @@ export type AutomationRunNotice =
 interface AutomationRunServices {
   operations: Pick<HostRunOperations, "open">;
   notice(message: AutomationRunNotice): void;
-  register?(id: string, proofId: string, createdAt: number, cwd: string): Promise<void>;
+  admitRun?: import("../../main/run-admission-client.js").AdmitRun;
+  register?(
+    id: string,
+    proofId: string,
+    createdAt: number,
+    cwd: string,
+    settings?: SessionSettingChoices,
+  ): Promise<void>;
   share(sessionId: string, enabled: boolean): void;
   publish(sessionId: string, event: unknown): void;
   drain(): Promise<void>;
@@ -90,6 +99,7 @@ export class HostAutomationRuns {
   ) {
     const { port1, port2 } = new MessageChannel();
     const creationId = randomUUID();
+    let admitted: { sessionId: string; initial?: SessionSettingChoices } | undefined;
     let registration: Promise<void> | undefined;
     let worker: Worker;
     try {
@@ -117,6 +127,22 @@ export class HostAutomationRuns {
       async (method, input, requestSignal) => {
         const active = AbortSignal.any([signal, requestSignal]);
         active.throwIfAborted();
+        if (method === "session/admit" && !meta && !admitted && services.admitRun) {
+          const { cwd, model, effort } = input as { cwd: string; model?: string; effort?: string };
+          const sessionId = randomUUID();
+          const settings = await services.admitRun({
+            sessionId,
+            version: 3,
+            requested: { model, effort },
+            created: { mainRoot: cwd },
+            hostMode: resolveWritePolicy(job.permissionLevel).permissionMode,
+          });
+          if (!settings.admission.creating) throw Error("Automation Session already exists");
+          await settings.assertCurrent();
+          active.throwIfAborted();
+          admitted = { sessionId, initial: settings.admission.initial };
+          return { sessionId, permissionMode: settings.admission.permissionMode };
+        }
         if (method === "operation" && cap && isOperationLedgerRequest(input)) return cap.run(input);
         if (!meta) throw new Error("Automation session unavailable");
         if (method === "browser/action") {
@@ -143,7 +169,13 @@ export class HostAutomationRuns {
       (method, input) => {
         if (method === "session") {
           const value = input as AutomationSessionMeta;
-          if (meta || value.cronJobId !== job.id || !value.sessionId) return;
+          if (
+            meta ||
+            value.cronJobId !== job.id ||
+            !value.sessionId ||
+            (services.admitRun && admitted?.sessionId !== value.sessionId)
+          )
+            return;
           meta = value;
           services.share(value.sessionId, true);
           services.notice({ type: "session", meta: value });
@@ -169,7 +201,7 @@ export class HostAutomationRuns {
           Number.isSafeInteger(event.createdSessionAt)
         ) {
           registration = services
-            .register?.(sessionId, creationId, event.createdSessionAt!, meta.cwd)
+            .register?.(sessionId, creationId, event.createdSessionAt!, meta.cwd, admitted?.initial)
             .catch((error) =>
               console.warn("[Automation] Session registration refused", job.id, error),
             );

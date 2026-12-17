@@ -783,7 +783,7 @@ export async function handleClientEvent(
     const result = await injectAndAwaitResult(
       bridge,
       "agent/approve",
-      { ...route, decision },
+      { ...route, decision, decidedOn: "mobile" },
       { origin: "mobile", producer: "mobile-approval" },
     );
     if (workerHoldsNoSuchRequest(result)) {

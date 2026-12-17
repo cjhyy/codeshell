@@ -1,4 +1,3 @@
-import { parseMobileWorkSessionInput } from "@cjhyy/code-shell-server/mobile-remote";
 import { readLinkedText } from "../mobile-remote/workspace-preview.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -78,7 +77,6 @@ export type MobileDraftRoot = {
   rootId: string;
   identity: string;
   cwd?: string;
-  settings?: import("@cjhyy/code-shell-core/session-v2").SessionSettingChoices;
 };
 
 export type MobileInputAdmission =
@@ -655,17 +653,10 @@ export function sessionV2Methods(
       const authority = draft ? await mobileDraftAuthority(ctx, key.sessionId) : ctx;
       return await projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
         current();
-        const fields = draft && parseMobileWorkSessionInput(input.input);
         const bound = draft && {
           rootId: draft.rootId,
           identity: draft.identity,
           cwd: allowed.find(({ id }) => id === draft.rootId)?.path,
-          settings: fields
-            ? {
-                permission: fields.permissionMode,
-                model: fields.modelKey ?? fields.nativeConnectionId,
-              }
-            : {},
         };
         const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
         return record.kind === "reserved"

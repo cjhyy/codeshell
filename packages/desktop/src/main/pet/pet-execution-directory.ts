@@ -179,7 +179,7 @@ function selection(
   } catch {
     throw new Unavailable("permissions", "当前委派权限超出数字人上限或运行时能力。");
   }
-  return { choice, name, runtimeId, modelKey, row, permissionMode };
+  return { choice, name, runtimeId, modelKey, row, permissionMode } as const;
 }
 
 export class PetExecutionDirectory {

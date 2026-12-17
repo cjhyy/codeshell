@@ -27,6 +27,7 @@ import {
   type ApprovalLogEntry,
   type ApprovalLogRuntime,
   type ApprovalLogSink,
+  type ApprovalLogVia,
   type ApprovalLogViaSource,
 } from "../shared/approval-log.js";
 
@@ -111,6 +112,8 @@ export type ExternalApprovalEvent =
       cause: ExternalApprovalCause;
       approved?: boolean;
       answer?: string;
+      /** Where a person answered, when the caller already knew. */
+      via?: ApprovalLogVia["kind"];
     };
 
 const MAX_APPROVAL_RESPONSE_CHARS = 512 * 1024;
@@ -564,6 +567,7 @@ export class ExternalRuntimeApprovals {
       cause,
       ...(timedOut ? {} : { approved: decision.approved }),
       ...(decision.answer !== undefined ? { answer: decision.answer } : {}),
+      ...(cause === "answered" && via && typeof via !== "function" ? { via: via.kind } : {}),
     });
     return true;
   }

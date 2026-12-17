@@ -531,6 +531,7 @@ const agentServer = new AgentServer({
   transport: stdioTransport,
   claimGoalControl: goalControlClaims.claim,
   composition,
+  backgroundRunAdmission: process.env.CODE_SHELL_BACKGROUND_ADMISSION === "1",
   workspaceBridge: workspaceBridgeEnabled,
   panelBridge: true,
   // Cold background-wakeup rehydrate must read the same sessions store the

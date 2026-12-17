@@ -1,3 +1,5 @@
+import { announcedDecision, type SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
+
 /** One runtime's live approvals. A lease reserves a decision; commit is one-shot. */
 export interface HubApproval {
   requestId: string;
@@ -21,7 +23,12 @@ export class ApprovalLeases {
     private readonly onChange: (lease: ApprovalLease) => void,
     private readonly ttlMs = 30_000,
     private readonly now: () => number = Date.now,
+    /** Waiting requests as `sessions/open` and the directory read them. */
+    private readonly live?: Pick<SessionLiveDecisions, "open" | "settle" | "closeGeneration">,
   ) {}
+
+  /** Requests belong to the worker that raised them; this counts its exits. */
+  private generation = 0;
 
   add(approval: HubApproval): void {
     const existing = this.entries.get(approval.requestId);
@@ -38,6 +45,8 @@ export class ApprovalLeases {
       expiresAt: 0,
       submitted: false,
     });
+    const announced = this.live && announcedDecision(approval, this.generation);
+    if (announced) this.live!.open(announced);
   }
 
   hasSession(sessionId: string): boolean {
@@ -105,6 +114,9 @@ export class ApprovalLeases {
   }
 
   resolved(requestId: string): void {
+    const sessionId = this.entries.get(requestId)?.approval.sessionId;
+    // The worker recorded this ending itself; the request just stops waiting.
+    if (sessionId) this.live?.settle(sessionId, requestId);
     if (this.entries.delete(requestId)) {
       this.onChange({ requestId, holderId: null, expiresAt: null });
     }
@@ -119,7 +131,9 @@ export class ApprovalLeases {
     this.onChange({ requestId, holderId: null, expiresAt: null });
   }
 
+  /** The worker is gone: nobody can answer, and what it recorded gets its ending. */
   clear(): void {
+    this.live?.closeGeneration(this.generation++);
     for (const id of this.entries.keys()) this.resolved(id);
   }
 

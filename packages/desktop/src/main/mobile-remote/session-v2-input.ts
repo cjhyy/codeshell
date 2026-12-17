@@ -23,7 +23,12 @@ import {
 } from "./dispatch-session-input.js";
 
 type WorkUploads = Pick<MobileUploadService, "beginForInput" | "retireRejectedInput">;
-type PhoneRequest = { viewerId: string; deviceId: string; params: unknown };
+type PhoneRequest = {
+  viewerId: string;
+  deviceId: string;
+  params: unknown;
+  sessionVersion?: 2 | 3;
+};
 
 interface PhoneSessionInputCommands {
   lookup(
@@ -54,6 +59,7 @@ interface PhoneSessionInputCommands {
     command: {
       viewerId: string;
       deviceId: string;
+      sessionVersion?: 2 | 3;
       key: SessionInputKey;
       input: MobileSessionInputFields;
     },
@@ -173,7 +179,11 @@ export async function submitPhoneSessionInput(
     // An exception can arrive after a producer has written. The durable
     // receipt remains authoritative unless dispatch proves a rejection.
     const outcome = await deps
-      .dispatch({ viewerId, deviceId, key, input }, admitted.token, authority)
+      .dispatch(
+        { viewerId, deviceId, key, input, sessionVersion: request.sessionVersion },
+        admitted.token,
+        authority,
+      )
       .catch(() => undefined);
     if (outcome?.status === "rejected")
       await deps.reject(key, admitted.token, outcome.message, lifetime);

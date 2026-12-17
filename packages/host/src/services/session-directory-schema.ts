@@ -42,7 +42,7 @@ const TABLES = `
   -- the current default is still an explicit choice.
   CREATE TABLE IF NOT EXISTS session_settings (
     sessionId TEXT PRIMARY KEY, permission TEXT, model TEXT, effort TEXT,
-    updatedAt INTEGER NOT NULL
+    updatedAt INTEGER NOT NULL, written INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS session_meta (
     sessionId TEXT PRIMARY KEY, customTitle TEXT, pinnedAt INTEGER, archivedAt INTEGER,

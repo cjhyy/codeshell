@@ -154,6 +154,13 @@ export function applyStreamEvent(
   // A journal replay or delayed/reconnected delivery must retain the source
   // event's time. Sample the fallback clock once so one event has one timestamp.
   // A commit notice for live deltas: only its cursor matters to callers.
+  // Decision cards belong to the live approval channel until the item UI replaces it.
+  if (
+    event.type === "approval_requested" ||
+    event.type === "approval_resolved" ||
+    event.type === "question_closed"
+  )
+    return state;
   if (event.type === "output_checkpoint") return state;
   const eventTime = validTimestamp(event.timestamp) ?? now();
   now = () => eventTime;

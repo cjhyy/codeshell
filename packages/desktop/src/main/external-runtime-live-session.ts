@@ -21,6 +21,7 @@ export interface ExternalRuntimeLiveSession {
   recorder: ExternalRuntimeSessionRecorder;
   kind: ExternalRuntimeKind;
   cwd: string;
+  modelKey?: string;
   model?: string;
   developerInstructions: string;
   initialContext?: string;

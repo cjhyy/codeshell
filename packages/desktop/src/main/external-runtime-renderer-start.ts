@@ -9,6 +9,17 @@ import {
 } from "./external-runtime-renderer-commands.js";
 import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import type { ReadExternalRuntimeSessionContext } from "./external-runtime-session-context.js";
+import type { AdmitRun } from "./run-admission-client.js";
+
+/** External runtimes run plan as a flag and have no auto mode. */
+function externalPermissionMode(mode: unknown) {
+  return mode === "default" ||
+    mode === "acceptEdits" ||
+    mode === "bypassPermissions" ||
+    mode === "dontAsk"
+    ? mode
+    : "default";
+}
 
 export async function startExternalRendererSession(
   control: ExternalRuntimeControl | null,
@@ -17,25 +28,21 @@ export async function startExternalRendererSession(
   assertCurrent: () => void,
   readSessionContext: ReadExternalRuntimeSessionContext,
   resolveWorkspace = resolveExternalRuntimeStartWorkspace,
+  /** The Host's decision of this Session's permission and model. */
+  admitRun?: AdmitRun,
+  version: 2 | 3 = 2,
 ) {
   if (!control) throw Error("External runtime service unavailable");
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
   assertDesktopSessionId(sessionId);
-  const modelKey = typeof payload?.modelKey === "string" ? payload.modelKey : "";
-  if (!modelKey || modelKey.length > MAX_EXTERNAL_RUNTIME_ID_CHARS) {
+  const requestedKey = typeof payload?.modelKey === "string" ? payload.modelKey : "";
+  if (!requestedKey || requestedKey.length > MAX_EXTERNAL_RUNTIME_ID_CHARS) {
     throw new Error("a bounded modelKey is required");
   }
-  const parsed = parseExternalRuntimeModelKey(modelKey);
-  if (!parsed) throw new Error(`not an external runtime model: ${modelKey}`);
+  if (!parseExternalRuntimeModelKey(requestedKey))
+    throw new Error(`not an external runtime model: ${requestedKey}`);
   // An explicit three-state choice is never replaced by the catalog's legacy name.
   const profileChoice = parseExternalRuntimeProfileChoice(payload?.profileChoice);
-  const permissionMode =
-    payload?.permissionMode === "default" ||
-    payload?.permissionMode === "acceptEdits" ||
-    payload?.permissionMode === "bypassPermissions" ||
-    payload?.permissionMode === "dontAsk"
-      ? payload.permissionMode
-      : "default";
 
   const initialContext =
     typeof payload?.initialContext === "string" ? payload.initialContext : undefined;
@@ -50,6 +57,31 @@ export async function startExternalRendererSession(
   assertCurrent();
   const workspace = await resolveWorkspace(sessionId, payload?.cwd);
   assertCurrent();
+  // The window's values are a request. With the workspace authorized, the Host
+  // decides permission and model before any binding or configuration is built.
+  const settings = await admitRun?.({
+    sessionId,
+    version,
+    requested: {
+      permission: payload?.planMode === true ? "plan" : payload?.permissionMode,
+      effort: payload?.effort,
+      model: requestedKey,
+      planMode: payload?.planMode,
+    },
+    created: { mainRoot: workspace.mainRoot },
+  });
+  assertCurrent();
+  const directoryOnly = version === 3 && settings?.admission.registration !== undefined;
+  const modelKey =
+    settings?.admission.model ??
+    (directoryOnly || settings?.admission.modelCleared ? "" : requestedKey);
+  const parsed = parseExternalRuntimeModelKey(modelKey);
+  // The Session's own model decides the executor; a native choice is not started here.
+  if (!parsed) throw new Error("会话当前选择的不是外部运行时模型，请重新打开会话后再发送。");
+  const permissionMode = externalPermissionMode(
+    settings ? settings.admission.permissionMode : payload?.permissionMode,
+  );
+  const planMode = settings ? settings.admission.planMode : payload?.planMode === true;
   const context = await readSessionContext(sessionId, workspace.mainRoot);
   const instructions = [context.developerInstructions, developerInstructions]
     .filter(Boolean)
@@ -60,12 +92,7 @@ export async function startExternalRendererSession(
   const started = await control.ensure({
     creation: {
       origin: "desktop",
-      settings: {
-        model: modelKey,
-        ...(payload.planMode === true
-          ? { permission: "plan" }
-          : payload.permissionMode === permissionMode && { permission: permissionMode }),
-      },
+      settings: settings?.admission.initial ?? {},
     },
     kind: parsed.kind,
     ...(parsed.runtimeId ? { runtimeId: parsed.runtimeId } : {}),
@@ -75,11 +102,13 @@ export async function startExternalRendererSession(
     authorize: async () => {
       assertCurrent();
       await workspace.assertStartAuthority();
+      // Identity, archive, mount and the settings themselves, again at the real start.
+      await settings?.assertCurrent();
       assertCurrent();
     },
     modelKey,
     permissionMode,
-    planMode: payload?.planMode === true,
+    planMode,
     hasGoal: payload?.hasGoal === true,
     ...(initialContext ? { initialContext } : {}),
     ...(instructions ? { developerInstructions: instructions } : {}),

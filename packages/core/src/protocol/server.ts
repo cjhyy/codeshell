@@ -107,6 +107,7 @@ import {
 import { logger } from "../logging/logger.js";
 import { nanoid } from "nanoid";
 import { clientQuestionOptions, UserDecisionLifecycle } from "./user-decision-lifecycle.js";
+import { DecisionJournal, decisionItem, decisionSurface } from "./decision-journal.js";
 import {
   ModelSelectionError,
   withRunTrigger,
@@ -242,6 +243,8 @@ export interface AgentServerOptions {
    * service.
    */
   workspaceBridge?: boolean;
+  /** The parent Host can admit native background wakeups over the private loopback. */
+  backgroundRunAdmission?: boolean;
   /** Enable model-driven panel discovery/focus for interactive Desktop sessions. */
   panelBridge?: boolean;
   /** Stable transport connection identity. Supplying it enables strict
@@ -321,6 +324,7 @@ export class AgentServer {
   private readonly clearActiveGoalOnDisk:
     | ((sessionId: string, expected?: { goalId?: string; revision?: number }) => boolean)
     | null;
+  private readonly backgroundRunAdmission: boolean;
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
@@ -413,6 +417,10 @@ export class AgentServer {
     observeCreated: (metadata) => this.observeApprovalCreated(metadata),
     notify: (method, params) => this.notify(method, params),
   });
+  /** Approvals a person is asked for, and unanswered questions, as Session history. */
+  private readonly decisions = new DecisionJournal((sessionId, event) =>
+    this.notify(Methods.StreamEvent, { sessionId, event }),
+  );
   /** Host-loopback operations have a separate mechanical timeout. */
   private static readonly APPROVAL_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -483,6 +491,7 @@ export class AgentServer {
     this.readActiveGoalFromDisk = options.readActiveGoalFromDisk ?? null;
     this.updateActiveGoalOnDisk = options.updateActiveGoalOnDisk ?? null;
     this.clearActiveGoalOnDisk = options.clearActiveGoalOnDisk ?? null;
+    this.backgroundRunAdmission = options.backgroundRunAdmission === true;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
@@ -775,6 +784,28 @@ export class AgentServer {
       },
       notificationMailbox: this.notificationMailbox,
       backgroundPark: this.backgroundPark,
+      admitBackground: this.backgroundRunAdmission
+        ? async (session, permissionMode) => {
+            if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
+              throw Error("Background owner changed");
+            const reply = (await this.requestHostLoopback(
+              session,
+              sessionId,
+              hostActionLoopback("session.backgroundRun", { permissionMode }),
+            )) as Record<string, unknown>;
+            if (
+              reply.ok !== true ||
+              reply.permissionMode !== permissionMode ||
+              (reply.model !== undefined && typeof reply.model !== "string") ||
+              (reply.effort !== undefined && typeof reply.effort !== "string")
+            )
+              throw Error("Background turn refused");
+            return {
+              model: reply.model as string | undefined,
+              effort: reply.effort as string | undefined,
+            };
+          }
+        : undefined,
       resolveWorkspace: this.workspaceBridgeEnabled
         ? async (session) => {
             const slice = await this.resolveHostSessionWorkspace(session, sessionId);
@@ -1824,6 +1855,7 @@ export class AgentServer {
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           registeredRunTools: clientTools?.(approvalRegistration.target),
+          hostApprovalPolicy: params.hostApprovalPolicy,
           captureSessionV2Creation: params.captureSessionV2Creation,
           sessionInputToken: params.sessionInputToken,
           ...(this.backgroundPark &&
@@ -2197,6 +2229,7 @@ export class AgentServer {
         this.transport.send(approvalNotPending(req.id, message));
         return;
       }
+      this.decisions.decidedOn(params.requestId, decisionSurface(params.decidedOn));
       if (entry.metadata.expiresAt !== undefined && Date.now() >= entry.metadata.expiresAt) {
         if (entry.metadata.kind === "internal") {
           this.retireSessionApproval(s, params.requestId, "expired");
@@ -3342,7 +3375,10 @@ export class AgentServer {
             expiresAt,
             surfaceable: !internal,
           },
-          (decision: unknown) => resolve(decision as ApprovalResult),
+          (decision: unknown) => {
+            this.decisions.resolved(requestId, decision);
+            resolve(decision as ApprovalResult);
+          },
           scope,
         );
       } else {
@@ -3380,6 +3416,19 @@ export class AgentServer {
       }, timeoutMs);
       this.approvalTimers.set(requestId, timer);
 
+      // Only a prompt a person must answer becomes history; the request's
+      // executor names its tool call, and a delegated child's call is not ours.
+      const runId = session?.activeRunId;
+      const recorded =
+        !!session &&
+        !internal &&
+        request.toolName !== "__ask_user__" &&
+        !session.hostApprovalPolicy &&
+        this.decisions.requested(sessionId, requestId, request, {
+          runId,
+          ...(scope ? {} : options?.origin),
+        });
+      const item = recorded ? decisionItem({ kind: "approval", requestId, runId }) : undefined;
       this.notify(Methods.ApprovalRequest, {
         connectionId: effectiveRoute.connectionId,
         ...(sessionId ? { sessionId } : {}),
@@ -3387,6 +3436,8 @@ export class AgentServer {
         requestId,
         expiresAt,
         request,
+        ...(recorded ? { recorded: true } : {}),
+        ...(item ? { item } : {}),
       });
 
       // The asker went away (a delegated worker ended): retire this one card on
@@ -3454,6 +3505,7 @@ export class AgentServer {
     const createdAt = Date.now();
     const continuation = session.captureFollowUpOptions();
     const requestingRun = session.settled;
+    const askingRunId = session.activeRunId;
     let answerActive = true;
     session.lastActivityAt = Date.now();
     this.userDecisions.hooks.describe(requestId, { question, header: opts?.header });
@@ -3482,6 +3534,8 @@ export class AgentServer {
         // Cancellation and ownership loss retire the card; they are never
         // synthetic user answers and must not restart a stopped session.
         if (!hasAnswer) {
+          if (answerActive)
+            this.decisions.questionClosed(sessionId, requestId, decision, askingRunId);
           answerActive = false;
           return;
         }
@@ -3916,7 +3970,28 @@ export class AgentServer {
     return this.userDecisions.askLegacy(question, opts);
   }
 
+  /** A question raised by this Session's own tool call names that call's item. */
+  private addressQuestion(params: Record<string, unknown>): Record<string, unknown> {
+    const { sessionId, requestId, request, sourceSessionId } = params as {
+      sessionId?: string;
+      requestId?: string;
+      request?: ApprovalRequest;
+      sourceSessionId?: string;
+    };
+    if (!sessionId || !requestId || sourceSessionId || request?.toolName !== "__ask_user__")
+      return params;
+    const toolCallId = request.args?.toolCallId;
+    const item = decisionItem({
+      kind: "question",
+      requestId,
+      runId: this.chatManager?.get(sessionId)?.activeRunId,
+      ...(typeof toolCallId === "string" ? { toolCallId } : {}),
+    });
+    return item ? { ...params, item } : params;
+  }
+
   private notify(method: string, params: Record<string, unknown>, source?: object): void {
+    if (method === Methods.ApprovalRequest) params = this.addressQuestion(params);
     publishProtocolNotification(this.outputPublisher, this.transport, method, params, source);
   }
 

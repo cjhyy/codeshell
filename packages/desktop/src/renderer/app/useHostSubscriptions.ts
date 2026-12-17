@@ -50,7 +50,6 @@ import { isCaseInsensitivePlatform } from "../automation/pathMatch";
 import { browserPartitionForBucket, fromMobilePermissionMode, stablePromptHash } from "./appUtils";
 import { titleFromWire } from "../chat/attachments";
 import { normalizeExternalRuntimeModelKey } from "../../shared/external-runtime-models";
-import { readApprovalPermission } from "./approvalPermission";
 import {
   questionOrigin,
   syncQuestionCards,
@@ -91,7 +90,6 @@ interface Params {
   };
   permissions: {
     approvalBucketsRef: MutableRefObject<Map<string, string>>;
-    permissionOverrideForBucketRef: MutableRefObject<(bucket: string) => PermissionMode | null>;
     setApprovalQueue: Dispatch<SetStateAction<ApprovalRequestEnvelope[]>>;
     setApproval: Dispatch<SetStateAction<ApprovalState>>;
     setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
@@ -155,7 +153,6 @@ export function useHostSubscriptions({
   } = routing;
   const {
     approvalBucketsRef,
-    permissionOverrideForBucketRef,
     setApprovalQueue,
     setApproval,
     setPermissionOverrides,
@@ -793,7 +790,6 @@ export function useHostSubscriptions({
     let approvalHandlingActive = true;
     const approvalRequests = new Map<string, object>();
     const approvalDeadlines = new Map<string, ReturnType<typeof setTimeout>>();
-    const pendingApprovalDecisions = new Set<string>();
     let restoringApprovals = true;
     const resolvedDuringRestore = new Set<string>();
     const liveDuringRestore = new Set<string>();
@@ -1005,8 +1001,7 @@ export function useHostSubscriptions({
         approvalHandlingActive &&
         approvalRequests.get(key) === token &&
         (env.expiresAt === undefined || env.expiresAt > Date.now());
-      // Display may fall back to the active tab for an unknown route. Authority
-      // must not: only an exact route can supply a per-session UI override.
+      // Display may fall back to the active tab for an unknown route.
       const currentRoute = () => {
         if (env.sessionId && isQuickChatSessionId(env.sessionId)) {
           return (
@@ -1022,105 +1017,18 @@ export function useHostSubscriptions({
           runningBucketRef.current,
         );
       };
-      const currentOverride = () => {
-        const bucket = currentRoute();
-        // A fast first tool request may precede the async sidebar adoption.
-        // Its explicit phone restriction already belongs to this Session.
-        return (
-          pendingMobileSettingsRef.current.get(env.sessionId ?? "")?.permissionMode ??
-          (bucket ? permissionOverrideForBucketRef.current(bucket) : null)
-        );
-      };
       const showApproval = () => {
         if (!isCurrent()) return;
         if (!fromSnapshot) playThemeSound("approval", env.requestId);
-        pendingApprovalDecisions.delete(key);
         approvalBucketsRef.current.set(key, currentRoute() ?? displayBucket);
         setApprovalQueue((q) =>
           q.some((queued) => approvalKey(queued) === key) ? q : [...q, env],
         );
         setApproval((cur) => cur ?? env);
       };
-      const applyPermission = (mode: PermissionMode | null, source: string) => {
-        if (!isCurrent()) return;
-        window.codeshell.log("approval.permission", {
-          requestId: env.requestId,
-          engineSessionId: env.sessionId ?? null,
-          bucket: currentRoute(),
-          mode,
-          source,
-        });
-        if (mode !== "bypass") {
-          showApproval();
-          return;
-        }
-        pendingApprovalDecisions.add(key);
-        const approved = env.sessionId
-          ? window.codeshell.approve(env.sessionId, env.requestId, "approve")
-          : window.codeshell.approve(env.requestId, "approve");
-        void approved
-          .then((response) => {
-            // Native approve returns a JSON-RPC envelope; a server rejection
-            // resolves the transport promise rather than rejecting it.
-            const error = (response as { error?: { message?: string } } | undefined)?.error;
-            if (error) throw new Error(error.message || "Approval rejected by worker");
-            if (!isCurrent()) return;
-            pendingApprovalDecisions.delete(key);
-            // Native Core publishes the accepted route identity itself. The
-            // legacy mirror lacks that identity and is only needed externally.
-            if (env.source !== "external-runtime") return;
-            // Mirror only an accepted decision, so failed RPCs never advertise
-            // a successful approval to other clients.
-            void window.codeshell.mobileRemote
-              .notifyApprovalResolved({
-                requestId: env.requestId,
-                sessionId: env.sessionId,
-                approved: true,
-              })
-              .catch((error) =>
-                window.codeshell.log("approval.mirror_failed", {
-                  requestId: env.requestId,
-                  error: String(error),
-                }),
-              );
-          })
-          .catch((error) => {
-            window.codeshell.log("approval.auto_approve_failed", {
-              requestId: env.requestId,
-              error: String(error),
-            });
-            showApproval();
-          });
-      };
-      const override = currentOverride();
-      if (override !== null) {
-        applyPermission(override, "session-override");
-      } else if (env.sessionId) {
-        pendingApprovalDecisions.add(key);
-        void readApprovalPermission(env.sessionId).then(
-          (mode) => {
-            // A permission choice made while IPC was in flight takes effect
-            // before this request is approved. Request tokens also prevent a
-            // previous worker's lookup from approving a reused request id.
-            const latestOverride = currentOverride();
-            applyPermission(
-              latestOverride ?? mode,
-              latestOverride === null ? "session-settings" : "session-override",
-            );
-          },
-          (error) => {
-            if (!isCurrent()) return;
-            window.codeshell.log("approval.permission_failed", {
-              requestId: env.requestId,
-              engineSessionId: env.sessionId,
-              error: String(error),
-            });
-            applyPermission(null, "unavailable");
-          },
-        );
-      } else {
-        applyPermission(null, "unresolved-session");
-      }
+      // The run's real permission is decided where it executes. The window
+      // only shows what still needs a person; it never answers by itself.
+      showApproval();
     };
     const offApproval = window.codeshell.onApprovalRequest(handleApproval);
     // Live requests with this id, in any session.
@@ -1171,7 +1079,6 @@ export function useHostSubscriptions({
         refreshExternalApprovals((version) => version + 1);
       }
       approvalRequests.delete(key);
-      pendingApprovalDecisions.delete(key);
       pendingApprovalIdsRef.current.delete(key);
       coreApprovalIdsRef.current.delete(key);
       if (restoringApprovals) resolvedDuringRestore.add(key);
@@ -1428,13 +1335,6 @@ export function useHostSubscriptions({
       approvalRequests.clear();
       for (const timer of approvalDeadlines.values()) clearTimeout(timer);
       approvalDeadlines.clear();
-      // A language change re-registers these listeners. Let the new listener's
-      // snapshot recover requests whose permission lookup or approval RPC was still in flight.
-      for (const key of pendingApprovalDecisions) {
-        pendingApprovalIdsRef.current.delete(key);
-        coreApprovalIdsRef.current.delete(key);
-      }
-      pendingApprovalDecisions.clear();
       offStream();
       offAutomationSession();
       offMobileSession();

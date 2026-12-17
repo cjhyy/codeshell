@@ -71,6 +71,7 @@ const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {
       );
     },
     workerData.creationId,
+    (input) => host.call("session/admit", input, signal),
   );
   return runner({
     job,

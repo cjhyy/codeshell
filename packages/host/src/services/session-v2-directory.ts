@@ -262,7 +262,7 @@ export class SessionV2Directory {
         projectId: row.projectId,
         createdAt: row.createdAt,
         directoryVersion: projectVersion(this.db, row.projectId),
-        settings: storedSessionSettings(this.db, sessionId),
+        ...storedSessionSettings(this.db, sessionId),
         meta: storedSessionMeta(this.db, sessionId),
         source: storedSessionSource(this.db, sessionId, row.incarnation),
       };
@@ -533,6 +533,28 @@ export class SessionV2Directory {
       if (offset !== undefined)
         this.db.run("INSERT INTO session_input_offsets VALUES (?, ?)", [token, offset]);
       return { kind: "reserved" as const, token };
+    });
+  }
+
+  /** Bind the Host's admission to precisely the first input that can publish it.
+   * The directory row and settings stay invisible until saveInputReceipt commits. */
+  stageDraftSettings(sessionId: string, token: string, initial: SessionSettingChoices): boolean {
+    return this.db.transaction(() => {
+      const draft = this.draft(sessionId);
+      if (!draft) return false;
+      const pending = this.db.get(
+        `SELECT 1 FROM session_inputs JOIN draft_creations USING (incarnation, token)
+         WHERE session_inputs.sessionId=? AND incarnation=? AND token=?
+         AND rejection IS NULL AND turnId IS NULL`,
+        [sessionId, draft.incarnation, token],
+      );
+      if (!pending) return false;
+      this.db.run("UPDATE draft_creations SET settings=? WHERE token=? AND incarnation=?", [
+        JSON.stringify(initial),
+        token,
+        draft.incarnation,
+      ]);
+      return true;
     });
   }
 

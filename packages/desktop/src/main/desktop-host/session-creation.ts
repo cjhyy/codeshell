@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
-import { creationMount } from "@cjhyy/code-shell-core/internal";
+import { creationMount, outputCoverageIncarnation } from "@cjhyy/code-shell-core/internal";
 import {
   unassignedSessionProject,
   type SessionSettingChoices,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
-import type { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import type { SessionV2Directory, SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
 import { resolveNoRepoCwd } from "../no-repo-cwd.js";
 import { getProjectStore } from "../project-store.js";
+import {
+  NativeCreationRetry,
+  type NativeRetryContext,
+  type NativeRetryScope,
+} from "./native-creation-retry.js";
 
 export class SessionCreationConflict extends Error {}
 
@@ -23,6 +28,7 @@ export type NativeCreation = {
   rootId: string;
   settings?: SessionSettingChoices;
   createdAt?: number;
+  mount?: string;
 };
 export type ExternalCreation = {
   sessionId: string;
@@ -51,6 +57,24 @@ export class SessionCreation {
       console.warn("[Desktop Host] Session registration failed", error),
   ) {}
 
+  workbench(context: NativeRetryContext) {
+    const retry = new NativeCreationRetry(context);
+    const confirm = async (
+      scope: Omit<SessionV2Registration, "createdAt">,
+      proof: NativeCreation,
+    ) =>
+      scope.sessionId === proof.sessionId &&
+      scope.projectId === proof.projectId &&
+      this.native(proof, retry);
+    return {
+      register: (receipt: SessionV2Registration, proof: NativeCreation) =>
+        confirm(receipt, { ...proof, createdAt: receipt.createdAt }),
+      recover: confirm,
+      retry: (scope: NativeRetryScope, check: () => void) => this.retryNative(retry, scope, check),
+      failed: this.failed,
+    };
+  }
+
   private identity(state: SessionState) {
     const mounted = this.project(state.cwd);
     if (
@@ -70,7 +94,7 @@ export class SessionCreation {
     );
   }
 
-  private async commit(
+  private command(
     state: SessionState,
     source: Creation["source"],
     settings?: SessionSettingChoices,
@@ -83,7 +107,7 @@ export class SessionCreation {
       proof.mount !== creationMount(state.cwd)
     )
       throw new SessionCreationConflict("Session creation proof mismatch");
-    const input: Creation = {
+    return {
       ...this.identity(state),
       sessionId: state.sessionId,
       cwd: state.cwd,
@@ -92,10 +116,18 @@ export class SessionCreation {
       incarnation: proof.coverage,
       source,
       settings,
-    };
+    } satisfies Creation;
+  }
+
+  private async commit(...args: Parameters<SessionCreation["command"]>) {
+    return this.submit(this.command(...args));
+  }
+
+  private async submit(input: Creation, pending?: { clear(): void }, check?: () => void) {
     // A lost reply can follow COMMIT. Only repeat the same idempotent storage
     // command. Never repeat a provider launch or accepted input.
     for (let attempt = 0; attempt < 3; attempt++) {
+      check?.();
       let result: Result | null;
       try {
         result = await this.write(input);
@@ -103,33 +135,128 @@ export class SessionCreation {
         if (attempt === 2) throw error;
         continue;
       }
+      if (!result) continue;
+      pending?.clear();
       if (result === "conflict")
-        throw new SessionCreationConflict("Session creation identity conflict: " + state.sessionId);
-      if (result) return result;
+        throw new SessionCreationConflict("Session creation identity conflict: " + input.sessionId);
+      return result;
     }
-    throw Error("Session creation commit is unconfirmed: " + state.sessionId);
+    throw Error("Session creation commit is unconfirmed: " + input.sessionId);
   }
 
-  async native(event: NativeCreation) {
+  private matchesNative(state: SessionState, sessionId: string) {
+    const proof = state.sessionV2Creation;
+    return (
+      state.sessionId === sessionId &&
+      state.kind === "work" &&
+      state.parentSessionId === null &&
+      !state.ephemeral &&
+      !state.outputRecoveryIncomplete &&
+      state.archivedAt === undefined &&
+      state.sessionV2CreatedAt === state.startedAt &&
+      proof?.origin === "desktop" &&
+      proof.runtime === "native" &&
+      proof.coverage ===
+        outputCoverageIncarnation(
+          this.sessions.getStorageDir(),
+          sessionId,
+          state.startedAt,
+          state.outputJournalBinding ?? null,
+        )
+    );
+  }
+
+  async native(event: NativeCreation, retry?: NativeCreationRetry) {
     const state = this.sessions.readSessionState(event.sessionId);
     if (
       !state ||
       state.sessionV2Creation?.id !== event.proofId ||
+      !this.matchesNative(state, event.sessionId) ||
+      (event.mount !== undefined && state.sessionV2Creation.mount !== event.mount) ||
       (event.createdAt !== undefined && event.createdAt !== state.startedAt)
     )
       return false;
-    const identity = this.identity(state);
+    const input = this.command(state, { origin: "desktop", runtime: "native" }, event.settings);
     if (
-      identity.projectId !== event.projectId ||
-      identity.rootId !== event.rootId ||
+      input.projectId !== event.projectId ||
+      input.rootId !== event.rootId ||
       creationMount(event.cwd) !== creationMount(state.cwd)
     )
       return false;
-    await this.commit(state, { origin: "desktop", runtime: "native" }, event.settings);
+    let pending: ReturnType<NativeCreationRetry["save"]> | undefined;
+    if (retry) {
+      try {
+        const hostId = await retry.context.hostId();
+        pending = retry.save({ hostId, input, mount: state.sessionV2Creation.mount });
+      } catch (error) {
+        // Failure of the retry store must not suppress the original commit.
+        this.failed(error);
+      }
+    }
+    await this.submit(input, pending);
     return true;
   }
 
-  async automation(sessionId: string, proofId: string, createdAt: number, cwd: string) {
+  /** Only after a new workbench Run has passed Main and Host admission.
+   * The receipt expires with its Host, Session incarnation or directory row. */
+  private async retryNative(
+    retry: NativeCreationRetry,
+    scope: NativeRetryScope,
+    check: () => void,
+  ) {
+    const pending = retry.read(scope.sessionId);
+    if (!pending) return false;
+    const { input, mount } = pending;
+    if (scope.registered || pending.hostId !== (await retry.context.hostId())) {
+      pending.clear();
+      return false;
+    }
+    if (
+      scope.projectId !== input.projectId ||
+      (!scope.trusted && scope.projectId !== unassignedSessionProject)
+    )
+      throw new SessionCreationConflict("Session creation authority unavailable");
+    const authority = await retry.context.authorize({
+      sessionId: scope.sessionId,
+      projectId: scope.projectId,
+    });
+    await scope.revalidate();
+    const current = () => {
+      check();
+      authority.assertCurrent();
+      if (
+        (authority.rootId ?? unassignedSessionProject) !== input.rootId ||
+        creationMount(authority.mainRoot) !== mount
+      )
+        throw new SessionCreationConflict("Session creation root changed");
+    };
+    current();
+    const state = this.sessions.readSessionState(scope.sessionId);
+    if (
+      !state ||
+      !this.matchesNative(state, scope.sessionId) ||
+      state.sessionV2Creation?.id !== input.proofId ||
+      state.startedAt !== input.createdAt ||
+      state.sessionV2Creation.coverage !== input.incarnation ||
+      state.sessionV2Creation.mount !== mount
+    ) {
+      pending.clear();
+      return false;
+    }
+    const identity = this.identity(state);
+    if (identity.projectId !== input.projectId || identity.rootId !== input.rootId)
+      throw new SessionCreationConflict("Session creation project changed");
+    await this.submit(input, pending, current);
+    return true;
+  }
+
+  async automation(
+    sessionId: string,
+    proofId: string,
+    createdAt: number,
+    cwd: string,
+    settings?: SessionSettingChoices,
+  ) {
     const state = this.sessions.readSessionState(sessionId);
     if (
       !state ||
@@ -138,7 +265,7 @@ export class SessionCreation {
       creationMount(cwd) !== creationMount(state.cwd)
     )
       throw Error("Automation first binding does not match its Session");
-    await this.commit(state, { origin: "automation", runtime: "native" });
+    await this.commit(state, { origin: "automation", runtime: "native" }, settings);
   }
 
   async external(event: ExternalCreation) {

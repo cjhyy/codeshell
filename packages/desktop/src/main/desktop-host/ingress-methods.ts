@@ -98,7 +98,13 @@ export function ingressMethods(
           }
           assertCurrent();
           return send(
-            { id: "workbench:" + randomUUID(), identity: ctx.identity, method, params: params! },
+            {
+              id: "workbench:" + randomUUID(),
+              identity: ctx.identity,
+              method,
+              params: params!,
+              ...(ctx.sessionProtocol === 3 && { sessionProtocol: 3 as const }),
+            },
             ctx.assertCurrent,
             assertCurrent,
             () => ctx.markSent?.(),

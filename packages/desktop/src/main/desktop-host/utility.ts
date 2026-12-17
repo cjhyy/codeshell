@@ -5,6 +5,7 @@ import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { getPersistedTrustSync } from "../trust-store.js";
 import { sessionV2Projects } from "./session-v2-projects.js";
+import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
@@ -103,10 +104,12 @@ import { settingsOperations } from "../../host/composition/settings.js";
 import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
+import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ingressMethods } from "./ingress-methods.js";
 import { HostApprovalState } from "./approval-state.js";
+import { hostLiveDecisions } from "./live-decisions.js";
 import {
   credentialCommands,
   type CredentialFileCommand,
@@ -123,7 +126,7 @@ import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
-import { SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
+import { SessionManager, SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
 import { cookieFileOperations } from "../../host/composition/cookie-files.js";
 import { approvalLogOperations, kernelDecisionLog } from "../../host/composition/approval-log.js";
 import { approvalLogWorkbench } from "../../host/composition/approval-log-workbench.js";
@@ -196,21 +199,25 @@ const creation = new SessionCreation(async (input) =>
 );
 const confirmRuntime = async (event: RuntimeConfirmation) =>
   (await storage).request("session-v2/confirmRuntime", event);
-const automation = new HostAutomationRuns({
-  register: (id, proofId, createdAt, cwd) => creation.automation(id, proofId, createdAt, cwd),
-  operations: runOperations,
-  notice: (notice) => parent.postMessage({ type: "automation-notice", notice }),
-  share: (id, enabled) => server?.setStreamView(id, enabled),
-  publish: (sessionId, event) => {
-    void output
-      .mutate({ type: "publish", sessionId, event, visibility: "hidden" })
-      .catch((error) => {
-        console.error("[Desktop Host] Automation output storage unavailable", error);
-        process.exit(1);
-      });
+const automation = new HostAutomationRuns(
+  {
+    admitRun: admitLocalRun,
+    register: (...args) => creation.automation(...args),
+    operations: runOperations,
+    notice: (notice) => parent.postMessage({ type: "automation-notice", notice }),
+    share: (id, enabled) => server?.setStreamView(id, enabled),
+    publish: (sessionId, event) => {
+      void output
+        .mutate({ type: "publish", sessionId, event, visibility: "hidden" })
+        .catch((error) => {
+          console.error("[Desktop Host] Automation output storage unavailable", error);
+          process.exit(1);
+        });
+    },
+    drain: () => output.drain(),
   },
-  drain: () => output.drain(),
-}, new URL("./automation-worker.mjs", import.meta.url));
+  new URL("./automation-worker.mjs", import.meta.url),
+);
 const scheduler = new HostScheduler(schedulerPorts.port1, automation, undefined, (id) =>
   taskChanges.mark(["automation"], id),
 );
@@ -368,7 +375,18 @@ const mimiDispatch = new HostedMimiDispatch(
   ),
 );
 let server: DesktopHostServer | undefined;
-const approvals = new HostApprovalState((id, owner) => server?.allows(id, owner) ?? false);
+const liveDecisions = hostLiveDecisions(historyDirectory, () => sessionsRoot());
+try {
+  liveDecisions.decisions.recover();
+} catch (error) {
+  // A debt that cannot be closed now stays in the ledger for the next start.
+  console.error("[desktop-host] pending request recovery failed", error);
+}
+const approvals = new HostApprovalState(
+  (id, owner) => server?.allows(id, owner) ?? false,
+  Date.now,
+  liveDecisions,
+);
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
 const reportedGitRoots = new Set<string>();
@@ -467,6 +485,48 @@ function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
   };
 }
 const historyFence = new OutputHistoryFence();
+// The single place a turn's permission and model are decided, for every sender.
+const runAdmissions = sessionRunAdmissions({
+  hostId: sessionReadHostId,
+  async registeredProject(id) {
+    const answer = await (
+      await storage
+    ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
+    if (!answer) throw new Error("Session registration is unavailable");
+    return answer.projectId;
+  },
+  async record(key, rootIds, mainRoot) {
+    return (await storage).request("session-v2/sessionRecord", [key, rootIds, mainRoot]);
+  },
+  async authority(sessionId) {
+    const state = new SessionManager().readSessionState(sessionId);
+    if (state && (state.ephemeral || state.parentSessionId || state.kind !== "work"))
+      return "outside";
+    // The directory's own archive mark decides; the disk flag is not an access boundary.
+    return mobileSessionCommandAuthority(sessionId);
+  },
+  exists: (sessionId) => {
+    // A failed external start can leave an unconfirmed creation on disk. Only
+    // SessionCreation can consume it, with matching provider, origin and nonce.
+    if (!existsSync(join(sessionsRoot(), sessionId))) return false;
+    const state = new SessionManager().readSessionState(sessionId);
+    const proof = state?.sessionV2Creation;
+    return !(
+      proof &&
+      proof.runtime !== "native" &&
+      !proof.ready &&
+      !state?.runId &&
+      !state?.turnCount
+    );
+  },
+  trusted: (mainRoot) => getPersistedTrustSync(mainRoot) === "trusted",
+  noRepo: (mainRoot) => getProjectStore().isNoRepoCwd(mainRoot),
+  userHome: codeShellHome,
+});
+async function admitLocalRun(request: import("./session-run-admission.js").RunAdmissionRequest) {
+  const { admission } = await runAdmissions.admit(request);
+  return { admission, assertCurrent: () => runAdmissions.assertCurrent(request, admission) };
+}
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
@@ -522,6 +582,19 @@ const sessionReads = sessionV2Methods(
 );
 
 const business = new HostBusinessCalls({
+  "session/admitRun": async (request) => {
+    const { admission } = await runAdmissions.admit(request);
+    if (request.draftToken) {
+      const staged = admission.creating && (await (await storage).request(
+        "session-v2/stageDraftSettings",
+        [request.sessionId, request.draftToken, admission.initial ?? {}],
+      ));
+      if (!staged) throw Error("手机会话草稿已失效。");
+    }
+    return admission;
+  },
+  "session/assertRunAdmission": ({ request, admission }) =>
+    runAdmissions.assertCurrent(request, admission),
   "mobile/sessionV2Host": sessionReadHostId,
   "mobile/sessionV2Registered": async (ids) => {
     const result = await (await storage).request<string[]>("session-v2/registeredSessions", ids);
@@ -777,7 +850,9 @@ parent.on("message", ({ data, ports }) => {
           externalDraft: async (sessionId, inputId, token) =>
             (await storage).request("session-v2/externalDraft", { sessionId, inputId, token }),
         },
-        (id,args) => mimiDispatch.readSessions(id,args)),
+        (id, args) => mimiDispatch.readSessions(id, args),
+        admitLocalRun,
+      ),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),
         cancel: cancelBackgroundWorkForUI,
@@ -844,13 +919,16 @@ parent.on("message", ({ data, ports }) => {
     worker = bindHostWorker(ports[0], data, {
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       historyFence,
+      runAdmission: runAdmissions,
       runOperations,
       output,
       sessionRegistration: {
         confirmRuntime,
-        register: (receipt, proof) => creation.native({ ...proof, createdAt: receipt.createdAt }),
-        recover: (_scope, proof) => creation.native(proof),
-        failed: creation.failed,
+        ...creation.workbench({
+          directory: join(historyDirectory, "native-creations"),
+          hostId: sessionReadHostId,
+          authorize: (scope) => captureSessionWorkspace(scope, true),
+        }),
       },
       ...approvals.workerObservers(decisionLog, (error) =>
         console.warn("[Desktop Host] Approval log", error),
@@ -952,7 +1030,13 @@ parent.on("message", ({ data, ports }) => {
               if (runtimeControl !== connection) throw Error("External runtime connection changed");
               fence();
             };
-            return connection.renderer(method, params, ctx.identity.webContentsId, check);
+            return connection.renderer(
+              method,
+              params,
+              ctx.identity.webContentsId,
+              check,
+              ctx.sessionProtocol,
+            );
           },
         ),
         businessRead("external/available", noBusinessArguments, () =>

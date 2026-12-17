@@ -180,19 +180,16 @@ export function externalRuntimePermissionPolicy(request: {
   planMode?: boolean;
   toolProfile?: ExternalRuntimeToolProfile;
 }) {
-  const fullAccess = request.permissionMode === "bypassPermissions";
+  const readOnly =
+    request.planMode || request.permissionMode === "plan" || request.toolProfile?.readOnly;
+  const fullAccess = !readOnly && request.permissionMode === "bypassPermissions";
   // Keep host tool deny rules and exposure checks while honoring the user's
   // full-access selection for file paths and tool approval requests.
   const hostPermissionMode =
     request.permissionMode === "acceptEdits" || fullAccess
       ? ("acceptEdits" as const)
       : ("default" as const);
-  const sandbox =
-    request.planMode || request.toolProfile?.readOnly
-      ? "read-only"
-      : fullAccess
-        ? "danger-full-access"
-        : "workspace-write";
+  const sandbox = readOnly ? "read-only" : fullAccess ? "danger-full-access" : "workspace-write";
   const approvalPolicy =
     fullAccess || request.permissionMode === "dontAsk" ? "never" : "on-request";
   return { fullAccess, hostPermissionMode, sandbox, approvalPolicy };

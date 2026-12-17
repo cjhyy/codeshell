@@ -11,6 +11,7 @@ export interface HubAutomationWorkerOptions {
   cwd: string;
   /** Must synchronously exclude other runs/configuration changes until release. */
   reserve(job: CronJob, requestId: string): () => void;
+  hostRun?: import("./hub-run-settings.js").HubHostRun;
   model(): string | undefined;
   admissionTimeoutMs?: number;
 }
@@ -61,6 +62,8 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         connectionId: params.connectionId,
         generation: params.generation,
         decision,
+        // The task's own policy answered; history must not name a person.
+        decidedOn: "host",
       });
       if (outcome.status !== "result" && active.get(params.sessionId) === entry) {
         await rpc("agent/cancel", { sessionId: params.sessionId });
@@ -84,9 +87,12 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
     active.set(sessionId, entry);
     let cancel: (() => void) | undefined;
     try {
-      const model = options.model();
+      const settings = options.hostRun?.(sessionId, request.permissionMode);
+      const admitted = settings?.admission;
+      const model = admitted?.modelExplicit ? admitted.model : options.model();
       if (!model) throw Error("Configure a default text model before running automations");
       request.signal?.throwIfAborted();
+      settings?.assertCurrent();
       const result = options.bridge.request(
         "agent/run",
         {
@@ -99,8 +105,10 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
           displayText: request.prompt,
           disableGoal: true,
           trigger: "host_message",
-          permissionMode: request.permissionMode,
+          permissionMode: admitted?.permissionMode ?? request.permissionMode,
+          ...(admitted?.effort && { effort: admitted.effort }),
           sandboxMode: request.sandboxMode,
+          hostApprovalPolicy: true,
           allowBackgroundShells: false,
         },
         {

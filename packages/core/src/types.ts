@@ -11,6 +11,7 @@ import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle
 import type { ProfileChoice } from "./session/profile-choice.js";
 import type {
   BackgroundWorktree,
+  SessionItemEvent,
   SessionItemEventMetadata,
   UserMessageDisplayPayload,
   TurnUsage,
@@ -1054,6 +1055,10 @@ type StreamEventPayload =
   | { type: "goal_cleared"; goalId?: string; revision?: number }
   | { type: "error"; error: string; agentId?: string }
   | { type: "tombstone"; messageId: string; agentId?: string }
+  | Extract<
+      SessionItemEvent,
+      { type: "approval_requested" | "approval_resolved" | "question_closed" }
+    >
   | ProtocolStreamObservation
   | { type: "task_update"; tasks: TaskInfo[]; agentId?: string }
   // 记忆被召回(用户拍板可见性):MemoryRead 命中一条记忆时发出,渲染端显示

@@ -134,6 +134,8 @@ export interface MobileRemoteOrchestratorDeps {
   listDiskSessions?: OrchestratorCtx["listDiskSessions"];
   remote: RemoteHostManager;
   registeredSessions?: (ids: string[]) => Promise<string[]>;
+  /** The Host's decision of permission and model for each phone turn. */
+  admitRun?: import("./run-admission-client.js").AdmitRun;
   uploads: MobileUploadService;
   pendingApprovals: MobileApprovalAccess;
   /** Desktop's local log of the decisions people make on a phone. */
@@ -686,6 +688,7 @@ export class MobileRemoteOrchestrator {
     return {
       listDiskSessions: this.deps.listDiskSessions,
       registeredSessions: this.deps.registeredSessions,
+      admitRun: this.deps.admitRun,
       readColdGoal: this.deps.readColdGoal,
       remote: this.deps.remote,
       outputRecovery: this.outputRecovery,
@@ -896,6 +899,7 @@ export class MobileRemoteOrchestrator {
 
   async submitSessionInput(
     {
+      sessionVersion,
       deviceId,
       viewerId,
       key,
@@ -903,6 +907,7 @@ export class MobileRemoteOrchestrator {
     }: {
       deviceId: string;
       viewerId: string;
+      sessionVersion?: 2 | 3;
       key: SessionInputKey;
       input: MobileSessionInputFields;
     },
@@ -914,6 +919,7 @@ export class MobileRemoteOrchestrator {
     return dispatchSessionInput(this.ctx(), {
       deviceId,
       viewerId,
+      sessionVersion,
       sessionId: key.sessionId,
       clientMessageId: key.inputId,
       input,

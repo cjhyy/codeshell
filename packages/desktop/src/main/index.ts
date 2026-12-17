@@ -63,6 +63,7 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { AgentBridge, resolveNoRepoCwd } from "./agent-bridge.js";
 import { createNativeExternalRuntime } from "./shell/external-runtime.js";
+import { externalDecisionMirror } from "../shared/pending-approvals.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
@@ -79,6 +80,7 @@ import { inspectReadableReplyAttachment } from "./image-read-service.js";
 import { NativeMediaProtocol } from "./hosted-media-protocol.js";
 import { browserRuntime } from "./browser-runtime/index.js";
 import type { AutomationSessionMeta } from "./automation-host.js";
+import { admitRunThroughHost, backgroundHostAction } from "./run-admission-client.js";
 import { createAutomationResumeTurn } from "./automation-resume-turn.js";
 import { automationResumeTarget } from "./automation-resume-target.js";
 import { createDesktopAutomationExternal } from "./automation-external-wiring.js";
@@ -271,6 +273,8 @@ const externalRuntime = createNativeExternalRuntime({
   notices: () => mimiRuntime.notices,
   readNotice: () => mimiRuntime.readNotice,
 });
+// The Host keeps external prompts in its one set of waiting requests and records them.
+externalRuntime.subscribeApprovals(externalDecisionMirror(desktopHost.callBusiness));
 const desktopModules = createDesktopModuleRegistry([externalRuntime]);
 const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
   store: getProjectStore(),
@@ -609,6 +613,10 @@ async function createWindow(): Promise<BrowserWindow> {
       }),
     );
 
+    bridge.setHostActionHandler(
+      "session.backgroundRun",
+      backgroundHostAction(admitRunThroughHost(desktopHost.callBusiness)),
+    );
     bridge.mobileOutput.setMobileSink((output, viewers) => {
       if (output.type === "stream") {
         const { sessionId, seq, epoch, event } = output;
@@ -822,6 +830,7 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     taskInboxDisposers.push(() => desktopHost.automationListeners.delete(onAutomationNotice));
     // Targeted tasks on an external runtime go through its formal start entry.
     const automationExternal = createDesktopAutomationExternal({
+      admitRun: admitRunThroughHost(desktopHost.callBusiness),
       control: () => externalRuntime.control,
       mirror: externalRuntime.mirror,
       initialContext: (sessionId) =>
@@ -830,6 +839,7 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     // "Continue this conversation" jobs feed their prompt into the live session.
     const injectResumeTurn = createAutomationResumeTurn({
+      admitRun: admitRunThroughHost(desktopHost.callBusiness),
       bridge: () => bridge,
       resumeTarget: (job) => automationResumeTarget(job),
       external: automationExternal.external,
@@ -1150,7 +1160,13 @@ const { externalRuntimeModelService, runWorkbench: runExternalWorkbench } =
     externalRuntimeApprovals: () => externalRuntime.approvals,
   });
 desktopHost.setExternalAdmission((request, check) =>
-  runExternalWorkbench(request.method, request.params, request.identity.webContentsId, check),
+  runExternalWorkbench(
+    request.method,
+    request.params,
+    request.identity.webContentsId,
+    check,
+    request.sessionProtocol,
+  ),
 );
 const { sweepStaleWorktrees } = registerGitReviewIpc({
   knownGitRoots,

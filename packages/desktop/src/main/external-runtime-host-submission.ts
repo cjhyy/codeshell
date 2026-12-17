@@ -87,6 +87,7 @@ interface SubmissionOptions {
 
 /** Main-originated IM/delegation submissions keep their selected provider. */
 export function createExternalRuntimeHostSubmission(deps: {
+  admitRun?: import("./run-admission-client.js").AdmitRun;
   control(): Pick<
     ExternalRuntimeControl,
     "epoch" | "prepareSubmission" | "lookupSubmission" | "send" | "stop" | "interrupt"
@@ -171,12 +172,35 @@ export function createExternalRuntimeHostSubmission(deps: {
         return current;
       };
       assertCurrent();
-      const authorize = () => {
+      const hostMode =
+        params.permissionMode === "dontAsk" ||
+        params.permissionMode === "acceptEdits" ||
+        params.permissionMode === "bypassPermissions" ||
+        params.permissionMode === "plan"
+          ? params.permissionMode
+          : "default";
+      const settings = await deps.admitRun?.({
+        sessionId,
+        version: 3,
+        hostMode,
+        requested: { model: modelKey, planMode: params.planMode },
+        ...((!state || options.newOccurrence) && { created: { mainRoot: workspace.mainRoot } }),
+      });
+      const admitted = settings?.admission;
+      if (admitted?.modelExplicit && admitted.model !== modelKey)
+        throw new Error("外部会话模型已改变，请重新确认执行目标。");
+      assertCurrent();
+      const authorize = async () => {
+        await settings?.assertCurrent();
         assertCurrent();
       };
       const request: ExternalRuntimeStartRequest = {
         ...(options.newOccurrence && {
-          creation: { origin: "automation", occurrence: options.newOccurrence },
+          creation: {
+            origin: "automation",
+            occurrence: options.newOccurrence,
+            ...(admitted?.initial && { settings: admitted.initial }),
+          },
         }),
         kind: parsed.kind,
         sessionId,
@@ -188,6 +212,7 @@ export function createExternalRuntimeHostSubmission(deps: {
           ? { permissionMode: params.permissionMode as PermissionMode }
           : {}),
         ...(typeof params.planMode === "boolean" ? { planMode: params.planMode } : {}),
+        ...(admitted && { permissionMode: admitted.permissionMode, planMode: admitted.planMode }),
         ...profileRequest,
         ...(options.toolProfile ? { toolProfile: options.toolProfile } : {}),
         ...(ownerWindow ? { ownerWebContentsId: ownerWindow.webContents.id } : {}),
@@ -271,6 +296,7 @@ export function createExternalRuntimeHostSubmission(deps: {
             expectedGoal,
             {
               beforeInput: async () => {
+                await settings?.assertCurrent();
                 assertPrepared();
                 submitting = true;
               },

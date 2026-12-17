@@ -1,3 +1,4 @@
+import { admitRunThroughHost } from "../run-admission-client.js";
 import {
   app,
   BrowserWindow,
@@ -467,6 +468,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       return response === 1 && !window.isDestroyed();
     },
     registeredSessions: (ids) => desktopHost.callBusiness("mobile/sessionV2Registered", ids),
+    admitRun: admitRunThroughHost(desktopHost.callBusiness),
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),

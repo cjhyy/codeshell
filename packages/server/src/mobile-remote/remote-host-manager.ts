@@ -106,6 +106,8 @@ export interface RemoteHostManagerOptions {
       input: {
         deviceId: string;
         viewerId: string;
+        /** The negotiated socket version, never supplied by the input payload. */
+        sessionVersion?: 2 | 3;
         method: MobileHostReadMethod | typeof mobilePrepareInputAttachments;
         params: unknown;
       },
@@ -1212,7 +1214,13 @@ export class RemoteHostManager extends EventEmitter {
       const finish = method === "initialize" ? session.begin(params) : undefined;
       const grant = session.readGrant(method);
       const response = await service.read(
-        { deviceId, viewerId: viewer, method, params },
+        {
+          deviceId,
+          viewerId: viewer,
+          method,
+          params,
+          ...(method === "session-v2/sessions/submitInput" && { sessionVersion: session.version }),
+        },
         reader.lifetime.signal,
       );
       if (reader.lifetime.signal.aborted) return;

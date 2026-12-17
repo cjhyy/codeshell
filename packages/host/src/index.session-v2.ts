@@ -13,12 +13,34 @@ import {
   type SessionSettingDefaults,
   type SettingDefaultsLayer,
 } from "./services/session-settings.js";
+import {
+  admitRunSettings,
+  runProofAutoApproves,
+  type AutoDecisionRequest,
+  type RunAdmission,
+  type RunAdmissionResult,
+  type RunPermissionMode,
+  type RunProof,
+  type RunSettingsRequest,
+  type RunSettingsSession,
+} from "./services/session-run-settings.js";
 import type {
   DirectorySource,
   DirectoryWrite,
   RegisteredSource,
   SessionMeta,
 } from "./services/session-directory-writes.js";
+import {
+  announcedDecision,
+  decisionEventPublisher,
+  fileDecisionLedger,
+  SessionLiveDecisions,
+  type DecisionItem,
+  type DecisionLedger,
+  type DecisionTerminalEvent,
+  type LiveDecision,
+  type SessionPending,
+} from "./services/session-live-decisions.js";
 import {
   SessionV2Directory,
   type SessionDirectoryWriteAccess,
@@ -30,7 +52,25 @@ export {
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  admitRunSettings,
+  announcedDecision,
   createSessionHistoryWorker,
+  decisionEventPublisher,
+  fileDecisionLedger,
+  SessionLiveDecisions,
+  type DecisionItem,
+  type DecisionLedger,
+  type DecisionTerminalEvent,
+  type LiveDecision,
+  type SessionPending,
+  runProofAutoApproves,
+  type AutoDecisionRequest,
+  type RunAdmission,
+  type RunAdmissionResult,
+  type RunPermissionMode,
+  type RunProof,
+  type RunSettingsRequest,
+  type RunSettingsSession,
   resolveSessionSettings,
   sessionHistoryReply,
   sessionPermission,

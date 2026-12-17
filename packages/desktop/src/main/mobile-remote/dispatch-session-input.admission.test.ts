@@ -1,0 +1,125 @@
+import { expect, test } from "bun:test";
+import type { RunAdmission } from "@cjhyy/code-shell-host/session-v2";
+import { dispatchSessionInput } from "./dispatch-session-input.js";
+import type { AdmitRun } from "../run-admission-client.js";
+
+const admission = (over: Partial<RunAdmission> = {}): RunAdmission => ({
+  permissionMode: "default",
+  planMode: false,
+  modelExplicit: false,
+  settingsRevision: "r",
+  ...over,
+});
+
+/** A phone turn for an external-runtime Session, up to the hand-off to its runtime. */
+function phone(decide: AdmitRun, authorized?: "default" | "bypassPermissions") {
+  const prepared: Array<Record<string, unknown>> = [];
+  const modes = new Map<string, any>(authorized ? [["s-1", authorized]] : []);
+  const ctx = {
+    remote: {},
+    getBridge: () => ({}) as never,
+    uploads: {} as never,
+    mobileSessionCwds: new Map(),
+    mobilePermissionModes: modes,
+    requireModeReceipt: true,
+    resolveSessionWorkspaceRoot: async () => "/repo",
+    broadcastDesktopSessionSettings() {},
+    broadcastMobileSession() {},
+    admitRun: decide,
+    externalCommands: {
+      isExternal: () => true,
+      async prepare(
+        _viewer: unknown,
+        _device: unknown,
+        _id: unknown,
+        options: Record<string, unknown>,
+      ) {
+        prepared.push(options);
+        // Stop at the runtime boundary: these tests are about what reaches it.
+        throw new Error("stopped at the runtime boundary");
+      },
+    } as never,
+  };
+  const send = (input: Record<string, unknown>) =>
+    dispatchSessionInput(ctx as never, {
+      sessionId: "s-1",
+      clientMessageId: "m-1",
+      viewerId: "viewer",
+      deviceId: "device",
+      input: { text: "go", ...input } as never,
+      selection: { fallbackCwd: () => "/repo" },
+    });
+  return { send, prepared };
+}
+
+test("the phone's permission and model are a request the Host decides on", async () => {
+  const asked: unknown[] = [];
+  const { send, prepared } = phone(async (request) => {
+    asked.push(request);
+    return { admission: admission(), assertCurrent: async () => {} };
+  });
+  await send({ modelKey: "codex/gpt-6" });
+  expect(asked).toEqual([
+    {
+      sessionId: "s-1",
+      version: 2,
+      requested: { permission: "default", model: "codex/gpt-6" },
+      created: { mainRoot: "/repo" },
+    },
+  ]);
+  expect(prepared[0]).toMatchObject({ permissionMode: "default" });
+});
+
+test("a Session set to full access elsewhere does not run so from a phone without its receipt", async () => {
+  const fullAccess: AdmitRun = async () => ({
+    admission: admission({ permissionMode: "bypassPermissions" }),
+    assertCurrent: async () => {},
+  });
+  // The phone was only ever authorized for default: the Host's decision is not adopted silently.
+  const unconfirmed = phone(fullAccess, "default");
+  expect(await unconfirmed.send({})).toMatchObject({ status: "rejected" });
+  expect(unconfirmed.prepared).toEqual([]);
+  // With the receipt for that mode, the turn is handed over with the Host's value.
+  const confirmed = phone(fullAccess, "bypassPermissions");
+  await confirmed.send({});
+  expect(confirmed.prepared[0]).toMatchObject({ permissionMode: "bypassPermissions" });
+});
+
+test("a Host refusal or a model changed elsewhere stops the turn before any runtime is touched", async () => {
+  const refused = phone(async () => {
+    throw new Error("会话不可用或已归档，请重新打开后再发送。");
+  });
+  expect(await refused.send({})).toEqual({
+    status: "rejected",
+    message: "会话不可用或已归档，请重新打开后再发送。",
+    external: undefined,
+  });
+  expect(refused.prepared).toEqual([]);
+  const moved = phone(async () => ({
+    admission: admission({ modelExplicit: true, model: "claude-code/sonnet" }),
+    assertCurrent: async () => {},
+  }));
+  expect(await moved.send({ modelKey: "codex/gpt-6" })).toMatchObject({ status: "rejected" });
+  expect(moved.prepared).toEqual([]);
+});
+
+test("a mode the phone's channel cannot carry is refused, never widened or narrowed", async () => {
+  for (const permissionMode of ["plan", "dontAsk", "auto"] as const) {
+    const run = phone(async () => ({
+      admission: admission({ permissionMode, planMode: permissionMode === "plan" }),
+      assertCurrent: async () => {},
+    }));
+    expect(await run.send({})).toMatchObject({ status: "rejected" });
+    expect(run.prepared).toEqual([]);
+  }
+});
+
+test("a cleared Host model blocks the old mobile executor before preparing a runtime", async () => {
+  const cleared = phone(async () => ({
+    admission: admission({ modelCleared: true }),
+    assertCurrent: async () => {},
+  }));
+  expect(await cleared.send({})).toMatchObject({ status: "rejected" });
+  expect(await cleared.send({ modelKey: "codex/previous" })).toMatchObject({ status: "rejected" });
+  expect(cleared.prepared).toEqual([]);
+});
