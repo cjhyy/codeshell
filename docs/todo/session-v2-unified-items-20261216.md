@@ -22,7 +22,7 @@
 
 | 端 | 数据从哪来 | 谁拼成气泡 | 打开一个会话的代价 |
 |---|---|---|---|
-| 桌面 | Host 推原始流事件 `agent/streamEvent`；历史走 IPC `sessions:outputJournal` | 渲染层 `messages-reducer/`（8 个文件 2283 行，测试 11 个文件约 9100 行） | 从头重放整份日志，每页 2048 帧 |
+| 桌面 | Host 推原始流事件 `agent/streamEvent`；历史走 IPC `sessions:outputJournal` | 渲染层 `messages-reducer/`（8 个文件 2283 行，第 6 步起点有 11 个直接调用测试文件，共 9782 行） | 从头重放整份日志，每页 2048 帧 |
 | 手机（v2 会话） | `session-v2/sessions/readOutput`，每 1.5 秒轮询一次 | Host 的 `projectJournal`：一帧一条，`kind` 就是事件类型名 | 每次读都回放日志；文件一追加就可能整份重算校验链 |
 | 网页 Hub | `serve/sessionOutputPage`（投影 + 原始帧） | `packages/web` 的 `reduceStream` | 同上 |
 | CLI 房间（桌面和手机） | 房间自己的 `messages.jsonl`，`room.history` | 桌面用的也是 `packages/web` 的 `reduceStream` | 首次打开把整个房间历史下载一遍 |
@@ -382,7 +382,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 2 | **索引和读接口**：`history-1.sqlite`、投影器、`open` / `turns/list` / `items/list` / `items/read` | `packages/host/src/services/`、存储 worker | 追加一半时读、日志被换、索引文件删掉重建、65MB 会话首页耗时，各有测试 · 完成 · [#850](https://github.com/cjhyy/codeshell/pull/850) |
 | 3 | **目录补齐**：外部运行时、无项目、自动化会话登记；`session_settings`、`session_meta`、`updateSettings`、`updateMeta`、目录订阅；发送路径由主进程填权限和模型；外部运行时生成标题 | `host-worker.ts`、外部运行时启动路径、`agent-run-metadata.ts` | 12-15 方案的第 1–3 步原样并入 · 完成 · [#851](https://github.com/cjhyy/codeshell/pull/851)、[#852](https://github.com/cjhyy/codeshell/pull/852)、[#853](https://github.com/cjhyy/codeshell/pull/853)、[#856](https://github.com/cjhyy/codeshell/pull/856)、[#857](https://github.com/cjhyy/codeshell/pull/857) |
 | 4 | **实时**：`subscribe`、条目通知、`sessions/changes` 对账、中继限频 | `desktop-host/`、`mobile-remote/` | 断线、积压触发 resync、Host 重启换 `epoch` 三种情况下，客户端最终状态和直接读历史一致 · 完成 · [#858](https://github.com/cjhyy/codeshell/pull/858) |
-| 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 |
+| 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 · 完成 · [#859](https://github.com/cjhyy/codeshell/pull/859) |
 | 6 | **桌面迁移** | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
 | 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） |
 | 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 |
@@ -423,7 +423,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - `tests/session-v2-reducer.test.ts` 对照桌面 `transcriptsReducer` 的 `stream` 入口。按输入去重后有 40 组、792 帧。旧入口能接收其中 782 帧，另 10 帧属于五类新增事件。旧 Host 单独派发的提问和审批不属于这条路径。用 `bun tests/helpers/session-v2/reducer-review.ts` 列出场景，命令后加场景名和可选的条目 id 即可查来源和差异理由。
 - 这批录制没有 `thinking_delta`，思考增量由单元测试覆盖。两处后台子轮缺少对应文字增量，无法从脱敏占位内容判断其原始终态文字是否与子代理结果相同。两条路径均按 `agent_end` 结算。
 
-规模：这是一件大事，不是一两个 PR。最重的是第 6 步（渲染层约 2300 行逻辑加 9100 行测试要搬），其次是第 1、2 步。步骤 5 之后，6、7、8 三步可以并行。
+规模：这是一件大事，不是一两个 PR。最重的是第 6 步（8 个折叠文件共 2283 行，直接调用的 11 个测试文件之外还有间接依赖），其次是第 1、2 步。步骤 5 之后，6、7、8 三步可以并行。
 
 ## 10. 核实结果（12-16，含评审后的更正）
 
@@ -1014,3 +1014,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §7、§13.5 在 `a20e5b919` 上复验。设置和整行各自核对版本，改名、置顶和模型设置的两组测试共覆盖 144 种回执顺序，均与各组最终提交的值一致。首屏与同一会话的目录行冲突时只补读一轮 `notLoaded` 核实会话记录，保留原来的水位、历史和等待方。原 20 项探针均通过。另复现推送连接尚未取得目录行时，写回执已到，核实期间切走再切回或刷新同一会话，会话视图仍持有旧标题。会话订阅和 `changes` 都不提供标题。复用历史时须让当前视图完成未决的记录核实，已退役视图的回包不得改变当前授权。
 
 §7、§13.5 在 `9af5e48ab` 上复验。切回会话时先显示缓存历史。若写入成功后会话记录仍待核实，复用这份历史的当前视图会在订阅同步后独立核实一次，也可在旧读取先完成时提前核实。核实异步完成，`open` 返回时可能仍在进行。旧视图的回包和拒权不影响新视图，当前撤权继续生效。没有推送时复用前台读取等待方的请求。原 20 项探针、144 种回执顺序、8 个切换和同步场景、129 项客户端回归均通过。再次双向遍历 337 轮并回放 42 组输入，Chromium 与 Hermes 的恢复结果均与 Host 直读一致。
+
+**12-18 第 6 步桌面迁移前核对（`07762f675`）。**
+
+§7、§9 桌面有 11 个测试文件直接调用 `applyStreamEvent`，其中渲染层 10 个，另一个是主进程的 `pet-notice-external-stream.test.ts`。计入使用 `transcriptsReducer` 的测试后共 27 个文件。逐项核对场景再删除旧实现，保留 §9.1 的逐帧对照证据。Mimi 的 `PetStateProvider` 也借用旧实现显示当前轮草稿，聊天历史仍由自己的接口提供。拆除这处依赖时保持当前轮展示，不将 Mimi 历史接入工作会话目录。
+
+§13.1 桌面 `DesktopHostClient` 在提交普通输入前仍用 v2 的 `resolve` 查项目。v3 提供原有提交和回执方法，没有 `resolve`。同一端口重新协商会使既有订阅失效。桌面切换后，已登记会话使用当前授权的会话记录确定项目，Host 继续复核。保留首轮创建路径及未决输入的原始身份，不能用读取失败推定未登记或重发输入。
