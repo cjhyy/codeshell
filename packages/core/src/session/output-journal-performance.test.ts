@@ -182,7 +182,7 @@ test("sibling writers of one journal never rescan each other's committed appends
 });
 
 test("a synchronous append burst rechecks custody and releases its descriptor at the next yield", async () => {
-  const root = fs.mkdtempSync(join(tmpdir(), "journal-burst-"));
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "journal-burst-")));
   try {
     const manager = new SessionManager(root);
     const session = manager.create(root, "fixture", "fixture", "burst");

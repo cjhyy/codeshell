@@ -13,6 +13,7 @@ import {
   sessionHostInitialize,
   sessionHostMethodAvailable,
   sessionInputConflict,
+  SessionNegotiation,
   sessionUpgradeRequired,
   sessionV2,
   sessionVersion,
@@ -22,6 +23,8 @@ import {
   type SupportedSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import type { SessionIndex } from "../session-index.js";
+import { createHubSessionHistory } from "./hub-session-history.js";
 
 const submitMethod = "session-v2/sessions/submitInput";
 const receiptMethod = "session-v2/sessions/getInputReceipt";
@@ -40,6 +43,7 @@ export function isHubSessionMethod(method: unknown): method is string {
 export interface HubSessionConnection {
   /** Legacy tabs can send v2 requests without a hello. A failed first hello grants nothing. */
   version?: SupportedSessionVersion | null;
+  negotiation?: SessionNegotiation;
 }
 
 function nativeInput(input: SessionInput["input"]) {
@@ -86,6 +90,7 @@ export function createHubSessionInput(
   projectId: string,
   sessions: SessionManager,
   driver: typeof sqliteDriver = sqliteDriver,
+  getSessionIndex?: () => Pick<SessionIndex, "readHistory">,
 ) {
   const directoryPath = join(dataDir, "session-v2");
   const unavailable = hubSqliteUnavailable(driver);
@@ -116,6 +121,17 @@ export function createHubSessionInput(
       return false;
     }
   };
+  const history = getSessionIndex
+    ? createHubSessionHistory({
+        directory,
+        projectId,
+        rootId,
+        workspaceCwd,
+        sessionsRoot: sessions.getStorageDir(),
+        current,
+        getSessionIndex,
+      })
+    : undefined;
   const fresh = (sessionId: string) => !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
   const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false) =>
     directory.inputReservation(
@@ -141,6 +157,7 @@ export function createHubSessionInput(
     directory.recoverHubInput({ projectId, sessionId }, workspace, principal);
   return {
     current,
+    history,
     ownsSession: (id: string) => directory.ownsSession(id),
     observeFirstInput(sessionId: string) {
       if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
@@ -153,19 +170,25 @@ export function createHubSessionInput(
       connection: HubSessionConnection = {},
     ) {
       if (!isHubSessionMethod(method)) return;
+      if (method === "initialize") connection.version ??= null;
       if (!current()) return denied();
       if (method === "initialize") {
-        connection.version ??= null;
         const parsed = sessionV2.initialize.params.safeParse(params);
         if (!parsed.success) return invalid();
         const version = negotiateSessionVersion(parsed.data.sessionVersions);
         if (!version)
           return error(sessionUpgradeRequired, "Hub and Web require a compatible session protocol");
         const { inputReceipts, ordinaryInput } = parsed.data;
-        const result = sessionHostInitialize(version, hostId, {
-          inputReceipts,
-          ordinaryInput: inputReceipts && ordinaryInput,
-        });
+        const result = sessionHostInitialize(
+          version,
+          hostId,
+          { inputReceipts, ordinaryInput: inputReceipts && ordinaryInput },
+          history?.methods,
+        );
+        if (history) {
+          const negotiation = (connection.negotiation ??= new SessionNegotiation());
+          negotiation.begin(parsed.data)(result, hostId);
+        }
         connection.version = version;
         return { result };
       }

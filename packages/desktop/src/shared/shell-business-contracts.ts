@@ -66,6 +66,13 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     };
     result: import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead;
   };
+  "mobile/sessionAttachmentV3": {
+    input: {
+      deviceId: string;
+      params: import("@cjhyy/code-shell-core/session-v2").SessionAttachmentParamsV3;
+    };
+    result: import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead;
+  };
   "mobile/sessionV2Registered": { input: string[]; result: string[] };
   "approvalLog/append": ApprovalLogOperations["approvalLog/append"];
   "approvalLog/list": ApprovalLogOperations["approvalLog/list"];

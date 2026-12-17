@@ -9,6 +9,7 @@ import {
 } from "../../../packages/core/src/session/output-journal.js";
 import { redactEventForJournal } from "../../../packages/core/src/session/item-fold/index.js";
 import { SessionManager } from "../../../packages/core/src/session/session-manager.js";
+import { expectRetiredProjection } from "./projection-check.js";
 import { foldLive, normalize } from "./replay-cases.js";
 import { ReplayIndex } from "./replay-index.js";
 import {
@@ -60,6 +61,7 @@ export function physicalRotation(dir: string, compact: Scenario) {
   expect(manifest().floor.sequence).toBe(0);
   const head = [...journalEvents(root, sessionId, undefined, cursors[after - 1])];
   expect(head).toHaveLength(after);
+  expect(head.map((frame) => frame.cursor)).toEqual(cursors.slice(0, after));
   const sequence = head.at(-1)!.sequence;
   expect(sequence).toBeGreaterThan(after);
   expect(first.end.sequence).toBe(sequence);
@@ -78,7 +80,7 @@ export function physicalRotation(dir: string, compact: Scenario) {
     const client = ReplayClient.from(index, sessionId);
     const pending = client.snapshot.items.id2!.id5!;
     expect(pending).toMatchObject({ ordinal: 7, status: "inProgress" });
-    append(after + 1, frames.length);
+    cursors.push(...append(after + 1, frames.length));
     expect(manifest().floor.sequence).toBe(sequence);
     expect(manifest().anchor.retained).toBe(false);
     expect(existsSync(retired)).toBe(false);
@@ -120,10 +122,15 @@ export function physicalRotation(dir: string, compact: Scenario) {
     });
     let ordinal = checkpoint.through;
     let previous = sequence;
-    for (const { event, sequence: next } of journalEvents(root, sessionId, checkpoint.after)) {
+    for (const { event, sequence: next, cursor } of journalEvents(
+      root,
+      sessionId,
+      checkpoint.after,
+    )) {
       // Use the disk event for projection. The case only checks provenance.
       if (!isDeepStrictEqual(event, frames[ordinal]?.event))
         throw new Error("Unexpected retained event");
+      expect(cursor).toBe(cursors[ordinal]);
       expect(next).toBeGreaterThan(previous);
       previous = next;
       rebuilt.project(sessionId, [{ ordinal: ++ordinal, event }]);
@@ -148,4 +155,5 @@ export function physicalRotation(dir: string, compact: Scenario) {
   } finally {
     rebuilt.close();
   }
+  expectRetiredProjection(join(dir, "production"), root, sample, after, cursors);
 }

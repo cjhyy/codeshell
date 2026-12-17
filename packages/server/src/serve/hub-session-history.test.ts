@@ -1,0 +1,699 @@
+import { afterEach, test } from "bun:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { WebSocket } from "ws";
+import { installFixtureNetworkGuard } from "../../../../tests/helpers/network-fixture.js";
+
+const turns = "session-v2/turns/list";
+const items = "session-v2/items/list";
+const read = "session-v2/items/read";
+const projects = "session-v2/projects/list";
+const sessionId = "hub-history";
+const turnId = "first-turn";
+const itemId = "user-input";
+const attachmentPath = "/api/v1/session-attachments/content";
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+// 先准备登记，再将目录交给 Hub。历史库只由它自己的业务线程打开。
+async function fixture() {
+  const guard = installFixtureNetworkGuard();
+  cleanups.push(guard.restore);
+  const { SessionManager } = await import("@cjhyy/code-shell-core");
+  const { SessionOutputJournal, historyAttachmentInput } =
+    await import("@cjhyy/code-shell-core/internal");
+  const { sessionV3, sessionItemLimits } = await import("@cjhyy/code-shell-core/session-v2");
+  const { SessionV2Directory } = await import("@cjhyy/code-shell-host/session-v2");
+  const { environmentIdentity } = await import("../environment-identity.js");
+  const { stageFileBytes } = await import("../attachment-service.js");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hub-history-")));
+  cleanups.push(() => rmSync(dir, { force: true, recursive: true }));
+  const dataDir = join(dir, "data");
+  const cwd = join(dir, "workspace");
+  const workerDataRoot = join(dir, "runtime");
+  const root = join(workerDataRoot, "sessions");
+  const historyDirectory = join(dataDir, "session-v2");
+  mkdirSync(cwd);
+  mkdirSync(root, { recursive: true });
+  const projectId = await environmentIdentity(dataDir);
+  const { dev, ino } = statSync(cwd, { bigint: true });
+  const identity = JSON.stringify([cwd, String(dev), String(ino)]);
+  const rootId = createHash("sha256").update(identity).digest("hex");
+  const sessions = new SessionManager(root);
+  const directory = new SessionV2Directory(historyDirectory, root);
+  const { hostId } = directory;
+  const at = { hostId, sessionId };
+  const create = (id: string, project = projectId, mainRootId = rootId, path = cwd) => {
+    const { state } = sessions.create(path, "fixture", "fixture", id);
+    sessions.saveStateOrUpdateFields(state, {
+      project: { projectId: project, mainRootId },
+      sessionV2CreatedAt: state.startedAt,
+    });
+    return { sessionId: id, projectId: project, createdAt: state.startedAt };
+  };
+  try {
+    for (const row of [
+      create(sessionId),
+      create("wrong-project", "another"),
+      create("wrong-root", projectId, "another"),
+      create("wrong-cwd", projectId, rootId, dir),
+    ])
+      assert.ok(directory.register(row));
+    create("unregistered");
+    const key = { hostId, projectId, sessionId: "draft", operationId: "op", inputId: "input" };
+    const workspace = { rootId, identity };
+    const draft = directory.inputReservation(
+      key,
+      [rootId],
+      "hub:admin",
+      "digest",
+      true,
+      workspace,
+      [workspace],
+      { allowFresh: true },
+    );
+    assert.ok(draft?.kind === "reserved");
+    create("draft");
+    appendFileSync(
+      join(root, "draft", "transcript.jsonl"),
+      JSON.stringify({
+        type: "message",
+        id: "draft-row",
+        data: {
+          role: "user",
+          content: "草稿",
+          clientMessageId: key.inputId,
+          sessionInputToken: draft.token,
+        },
+      }) + "\n",
+    );
+  } finally {
+    directory.close();
+  }
+  const bytes = Buffer.from("仅用于测试的附件");
+  const file = await stageFileBytes({ cwd, sessionId, name: "资料.txt", bytes, origin: "picker" });
+  const address = { ...at, turnId, itemId, attachmentId: file.id };
+  const publish = (text: string, runId = turnId) => {
+    sessions.startSessionRun(sessions.readSessionState(sessionId)!, runId);
+    const journal = new SessionOutputJournal(root, sessionId, runId);
+    journal.append({ type: "session_started", sessionId, runId, promptTokens: 0 });
+    journal.append({
+      type: "session_user_message",
+      runId,
+      sessionId,
+      clientMessageId: itemId,
+      text: "内部输入",
+      historyAttachments: historyAttachmentInput([file], sessionId, "问题"),
+    });
+    journal.append({ type: "text_delta", text, runId });
+    journal.append({ type: "turn_complete", text, reason: "completed", runId });
+  };
+  const move = () => {
+    renameSync(cwd, join(dir, "previous"));
+    mkdirSync(cwd);
+  };
+  return {
+    dir,
+    dataDir,
+    cwd,
+    root,
+    workerDataRoot,
+    historyDirectory,
+    projectId,
+    sessions,
+    at,
+    hostId,
+    file,
+    address,
+    bytes,
+    publish,
+    move,
+    guard,
+    sessionV3,
+    sessionItemLimits,
+  };
+}
+
+interface Packet {
+  id: string | number | null;
+  result?: unknown;
+  error?: { code: number; message: string };
+}
+
+async function loopback() {
+  const f = await fixture();
+  const { startHeadlessServer } = await import("./headless-server.js");
+  const server = await startHeadlessServer({
+    authMode: "hub",
+    host: "127.0.0.1",
+    port: 0,
+    cwd: f.cwd,
+    dataDir: f.dataDir,
+    workerDataRoot: f.workerDataRoot,
+    workerEntryPath: join(f.dir, "unused.cjs"),
+  });
+  cleanups.push(() => server.close());
+  const origin = server.url;
+  f.guard.allowOrigin(origin);
+  const setup = await fetch(origin + "/api/v1/auth/setup", {
+    method: "POST",
+    redirect: "error",
+    headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({
+      token: server.bootstrapToken,
+      username: "admin",
+      password: "synthetic-password-only",
+      deviceName: "test",
+    }),
+  });
+  assert.equal(setup.status, 200);
+  const cookie = setup.headers.get("set-cookie")!.split(";", 1)[0]!;
+  let sequence = 0;
+  async function connect() {
+    const ws = new WebSocket(origin.replace("http:", "ws:") + "/ws", {
+      headers: { origin, cookie },
+    });
+    cleanups.push(() => ws.terminate());
+    await once(ws, "open");
+    const ask = (method: string, params: unknown, id: string | number | null = ++sequence) =>
+      new Promise<Packet>((resolve, reject) => {
+        const closed = () => reject(Error("Hub 在应答前断开连接 " + method));
+        const receive = (line: unknown) => {
+          const reply: Packet = JSON.parse(String(line));
+          if (reply.id !== id && reply.id !== null) return;
+          ws.off("close", closed);
+          ws.off("message", receive);
+          resolve(reply);
+        };
+        ws.once("close", closed);
+        ws.on("message", receive);
+        ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      });
+    const hello = (version = 3) => ask("initialize", { sessionVersions: [version] });
+    return { ws, ask, hello };
+  }
+  const tab = await connect();
+  const headers = { origin, cookie };
+  const get = (
+    query: Record<string, string> | URLSearchParams = f.address,
+    requestHeaders: Record<string, string> = headers,
+  ) =>
+    fetch(origin + attachmentPath + "?" + new URLSearchParams(query), {
+      headers: requestHeaders,
+      redirect: "error",
+    });
+  return { ...f, ...tab, server, headers, get, connect };
+}
+
+test("同一登录的两条连接分别授权，只有三种历史读可用，失败握手不覆盖上次成功", async () => {
+  const f = await loopback();
+  const old = await f.connect();
+  assert.deepEqual((await old.ask("session-v2/resolve", f.at)).result, {
+    kind: "v2",
+    projectId: f.projectId,
+  });
+  assert.equal((await f.ask(items, f.at)).error?.code, -32601);
+  assert.equal((await f.hello(1)).error?.code, -32020);
+  assert.equal((await f.ask(items, f.at)).error?.code, -32600);
+  const hello = f.sessionV3.initialize.result.parse((await f.hello()).result);
+  assert.deepEqual(hello.capabilities, {
+    methods: [projects, turns, items, read],
+    maxTurnsPage: 100,
+    maxItemsPage: 200,
+    push: false,
+  });
+  assert.equal((await f.hello(1)).error?.code, -32020);
+  for (const method of [turns, items, read])
+    assert.equal((await old.ask(method, f.at)).error?.code, -32601);
+  assert.equal((await old.ask("initialize", { sessionVersions: [3] }, null)).error?.code, -32600);
+  assert.equal((await old.ask("session-v2/resolve", f.at)).error?.code, -32600);
+  for (const name of [
+    "list",
+    "open",
+    "changes",
+    "subscribe",
+    "unsubscribe",
+    "subscribeDirectory",
+  ]) {
+    assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
+  }
+  for (const method of [turns, items])
+    assert.deepEqual((await f.ask(method, f.at)).result, { data: [] });
+  const key = { ...f.at, turnId, itemIds: [itemId, itemId] };
+  assert.deepEqual((await f.ask(read, key)).result, { data: [], missing: key.itemIds });
+  assert.deepEqual(
+    (
+      await f.ask(read, {
+        ...key,
+        itemIds: [itemId],
+        range: { field: "text", offset: 0, length: 1 },
+      })
+    ).result,
+    { data: [], missing: [itemId], range: { status: "missing" } },
+  );
+  await f.hello(2);
+  assert.equal((await f.ask(items, f.at)).error?.code, -32601);
+  assert.equal(f.server.bridge.hasChild(), false);
+});
+
+test("已登记会话经业务线程读取，追加、双连接续页、缺项及跨预览的 UTF-8 范围", async () => {
+  const f = await loopback();
+  const other = await f.connect();
+  await f.hello();
+  await other.hello();
+  const statePath = join(f.root, sessionId, "state.json");
+  const unpublished = readFileSync(statePath);
+  const offset = f.sessionItemLimits.largeField;
+  f.publish("a".repeat(offset) + "界🌱");
+  const first = await f.ask(items, { ...f.at, limit: 1 });
+  assert.equal(first.error, undefined);
+  const page = f.sessionV3[items].result.parse(first.result);
+  assert.equal(page.data[0]?.itemId, itemId);
+  assert.ok(page.nextCursor);
+  const next = f.sessionV3[items].result.parse(
+    (await other.ask(items, { ...f.at, cursor: page.nextCursor })).result,
+  );
+  const agent = next.data[0]!;
+  assert.equal(agent.type, "agentMessage");
+  const detail = { ...f.at, turnId, itemIds: [agent.itemId] };
+  const batch = f.sessionV3[read].result.parse(
+    (await f.ask(read, { ...detail, itemIds: ["missing", agent.itemId, "missing", agent.itemId] }))
+      .result,
+  );
+  assert.deepEqual(batch, { data: [agent, agent], missing: ["missing", "missing"] });
+  const range = { field: "text", offset, length: 3 };
+  const slice = f.sessionV3[read].result.parse((await f.ask(read, { ...detail, range })).result);
+  assert.deepEqual(slice.range, {
+    field: "text",
+    offset,
+    status: "ok",
+    text: "界",
+    totalLength: offset + 7,
+    end: false,
+  });
+  assert.equal(
+    (await f.ask(read, { ...detail, range: { ...range, offset: offset + 1 } })).error?.code,
+    -32602,
+  );
+  f.publish("追加", "second");
+  const latest = f.sessionV3[turns].result.parse(
+    (await f.ask(turns, { ...f.at, limit: 1 })).result,
+  );
+  assert.deepEqual(
+    latest.data.map((t) => t.turnId),
+    ["second"],
+  );
+  assert.ok(latest.nextCursor);
+  const older = f.sessionV3[turns].result.parse(
+    (await other.ask(turns, { ...f.at, cursor: latest.nextCursor })).result,
+  );
+  assert.deepEqual(
+    older.data.map((t) => t.turnId),
+    [turnId],
+  );
+  for (const cursor of ["bad", page.nextCursor])
+    assert.equal((await f.ask(turns, { ...f.at, cursor })).error?.code, -32602);
+  assert.ok(existsSync(join(f.historyDirectory, "history-1.sqlite")));
+  // 水位仍能证明曾发布过，不能用刚读过的索引回包。
+  const park = (name: string) => renameSync(join(f.root, sessionId, name), join(f.dir, name));
+  park("output-journal.jsonl");
+  writeFileSync(statePath, unpublished);
+  for (const [method, cursor] of [
+    [items, page.nextCursor],
+    [turns, latest.nextCursor],
+  ]) {
+    for (const params of [{ ...f.at, cursor }, f.at]) {
+      const reply = await f.ask(method, params);
+      assert.equal(reply.error?.code, -32603);
+      assert.ok(!("result" in reply));
+      const packet = JSON.stringify(reply);
+      for (const text of [itemId, "问题", "a".repeat(16), "界", "追加"])
+        assert.ok(!packet.includes(text));
+    }
+  }
+  // 恢复到同一登记的首次发布前。游标仍能验签，但已无日志身份。
+  park("output-journal-head.json");
+  assert.equal((await f.ask(items, { ...f.at, cursor: page.nextCursor })).error?.code, -32021);
+  assert.equal((await f.ask(turns, { ...f.at, cursor: latest.nextCursor })).error?.code, -32021);
+  assert.deepEqual((await f.ask(items, f.at)).result, { data: [] });
+  assert.deepEqual((await f.ask(turns, f.at)).result, { data: [] });
+  assert.equal(f.server.bridge.hasChild(), false);
+});
+
+test("严格参数和登记拒绝伪造范围、错项目、错根、草稿与工作区替换，不补登记", async () => {
+  const f = await loopback();
+  await f.hello();
+  for (const method of [turns, items, read]) {
+    const params = method === read ? { ...f.at, turnId, itemIds: [itemId] } : f.at;
+    for (const extra of [
+      { projectId: f.projectId },
+      { access: "fake" },
+      { historyEnvelopeBytes: 1 },
+      { expectedCoverageIdentity: "a".repeat(64) },
+      { after: "cursor" },
+      { username: "admin" },
+      { workspaceCwd: f.cwd },
+    ]) {
+      assert.equal((await f.ask(method, { ...params, ...extra })).error?.code, -32602);
+    }
+    for (const sessionId of [
+      "wrong-root",
+      "wrong-cwd",
+      "wrong-project",
+      "unregistered",
+      "draft",
+      "missing",
+    ]) {
+      assert.equal((await f.ask(method, { ...params, sessionId })).error?.code, -32010);
+    }
+    assert.equal((await f.ask(method, { ...params, hostId: "another" })).error?.code, -32010);
+  }
+  const { sqliteDriver } = await import("@cjhyy/code-shell-core/internal/storage");
+  const db = sqliteDriver()!(join(f.historyDirectory, "directory.sqlite"), true);
+  try {
+    assert.deepEqual(
+      db.all(
+        "SELECT sessionId FROM registered_sessions WHERE sessionId IN ('draft','unregistered')",
+      ),
+      [],
+    );
+    assert.deepEqual(
+      db.all("SELECT sessionId FROM mobile_session_drafts").map((row) => row.sessionId),
+      ["draft"],
+    );
+  } finally {
+    db.close();
+  }
+  f.sessions.setSessionWorkspace(sessionId, { kind: "main", root: f.dir });
+  assert.equal((await f.ask(items, f.at)).error?.code, -32010);
+  assert.equal((await f.get()).status, 403);
+  f.sessions.setSessionWorkspace(sessionId, { kind: "main", root: f.cwd });
+  f.move();
+  assert.equal((await f.ask(items, f.at)).error?.code, -32010);
+  assert.equal(existsSync(join(f.historyDirectory, "history-1.sqlite")), false);
+  assert.equal(f.server.bridge.hasChild(), false);
+});
+
+test("整包以转义后的 id 实测，恰好 1 MiB 成功，多 1 字节要求拆批", async () => {
+  const f = await loopback();
+  await f.hello();
+  f.publish("x".repeat(f.sessionItemLimits.largeField));
+  const params = { ...f.at, turnId, itemIds: Array<string>(15).fill(turnId + ":agentMessage:0") };
+  const sample = await f.ask(read, params);
+  assert.equal(sample.error, undefined);
+  assert.equal(f.sessionV3[read].result.parse(sample.result).data.length, 15);
+  const limit = f.sessionItemLimits.pageBytes;
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const id = "\u0001".repeat(256) + "🌱";
+  const size = bytes({ ...sample, id });
+  assert.ok(size < limit);
+  const exact = id + "x".repeat(limit - size);
+  const ok = await f.ask(read, params, exact);
+  assert.equal(ok.error, undefined);
+  assert.ok(ok.id === exact);
+  assert.equal(bytes(ok), limit);
+  console.log("Hub 历史整包实测", {
+    结果: bytes(ok.result),
+    信封: limit - bytes(ok.result),
+    合计: bytes(ok),
+  });
+  const large = await f.ask(read, params, exact + "x");
+  assert.equal(large.error?.code, -32023);
+  assert.ok(large.id === exact + "x");
+  assert.ok(bytes(large) <= limit);
+  const { sessionHistorySizeError } = await import("@cjhyy/code-shell-core/session-v2");
+  const maxId = limit - bytes({ jsonrpc: "2.0", id: "", error: sessionHistorySizeError });
+  const invalid = await f.ask(items, undefined, "x".repeat(maxId + 1));
+  assert.equal(invalid.id, null);
+  assert.equal(invalid.error?.code, -32600);
+  assert.equal(f.server.bridge.hasChild(), false);
+});
+
+test("附件按已登记条目读取，核对同源、文件摘要、展示名、地址与撤权", async () => {
+  const f = await loopback();
+  f.publish("附件测试");
+  const ok = await f.get();
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("cache-control"), "no-store");
+  assert.equal(
+    ok.headers.get("content-disposition"),
+    "attachment; filename*=UTF-8''" + encodeURIComponent("资料.txt"),
+  );
+  assert.deepEqual(Buffer.from(await ok.arrayBuffer()), f.bytes);
+  await f.hello();
+  const page = JSON.stringify(await f.ask(items, f.at));
+  assert.ok(page.includes(f.file.id));
+  for (const secret of [f.file.sha256, basename(f.file.absPath), f.cwd, "内部输入"])
+    assert.ok(!page.includes(secret));
+  async function refused(status: number, response: Response) {
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const body = await response.text();
+    for (const secret of [f.bytes.toString(), f.file.sha256, basename(f.file.absPath), f.cwd])
+      assert.ok(!body.includes(secret));
+  }
+  await refused(401, await f.get(f.address, {}));
+  await refused(403, await f.get(f.address, { ...f.headers, origin: "http://127.0.0.1:1" }));
+  await refused(410, await f.get({ ...f.address, variant: "thumbnail" }));
+  const duplicate = new URLSearchParams(f.address);
+  duplicate.append("itemId", itemId);
+  await refused(400, await f.get(duplicate));
+  for (const [name, value] of Object.entries({
+    after: "x",
+    projectId: f.projectId,
+    path: f.file.absPath,
+    roomId: "room",
+  }))
+    await refused(400, await f.get({ ...f.address, [name]: value }));
+  const legacy = {
+    ...f.at,
+    projectId: f.projectId,
+    after: "cursor",
+    itemId: "a".repeat(64),
+    attachmentId: f.file.id,
+  };
+  await refused(404, await f.get(legacy));
+  for (const extra of [{ hostId: "other" }, { sessionId: "wrong-root" }, { sessionId: "draft" }])
+    await refused(403, await f.get({ ...f.address, ...extra }));
+  for (const extra of [
+    { itemId: "other" },
+    { turnId: "other" },
+    { attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111" },
+  ])
+    await refused(410, await f.get({ ...f.address, ...extra }));
+  writeFileSync(f.file.absPath, Buffer.alloc(f.bytes.length));
+  await refused(410, await f.get());
+  writeFileSync(f.file.absPath, f.bytes);
+  f.move();
+  await refused(403, await f.get());
+  const closed = once(f.ws, "close");
+  const logout = await fetch(f.server.url + "/api/v1/auth/logout", {
+    method: "POST",
+    headers: { ...f.headers, "content-type": "application/json" },
+    body: "{}",
+    redirect: "error",
+  });
+  assert.equal(logout.status, 200);
+  assert.equal((await closed)[0], 4401);
+  await refused(401, await f.get());
+  assert.equal(f.server.bridge.hasChild(), false);
+});
+
+// 在真实业务线程应答和交付之间同步切换授权，无计时竞态。
+async function controlled() {
+  const f = await fixture();
+  const { createSessionIndex } = await import("../session-index.js");
+  const { createHubSessionInput } = await import("./hub-session-input.js");
+  const index = createSessionIndex(f.root, { historyDirectory: f.historyDirectory });
+  cleanups.push(() => index.close());
+  const commands: import("@cjhyy/code-shell-host/session-v2").SessionHistoryReadCommand[] = [];
+  const state = {
+    authorized: true,
+    onReply: (_reply: import("@cjhyy/code-shell-host/session-v2").SessionHistoryReadReply) => {},
+  };
+  const handler = createHubSessionInput(
+    f.dataDir,
+    f.cwd,
+    f.projectId,
+    f.sessions,
+    undefined,
+    () => ({
+      async readHistory(command) {
+        commands.push(command);
+        const reply = await index.readHistory(command);
+        state.onReply(reply);
+        return reply;
+      },
+    }),
+  );
+  cleanups.push(handler.close);
+  const connection: import("./hub-session-input.js").HubSessionConnection = {};
+  const hello = (version: number) =>
+    handler.handle("initialize", { sessionVersions: [version] }, "admin", connection);
+  const initialized = hello(3);
+  assert.ok(initialized && "result" in initialized);
+  assert.deepEqual(f.sessionV3.initialize.result.parse(initialized.result).capabilities.methods, [
+    projects,
+    turns,
+    items,
+    read,
+  ]);
+  const history = handler.history;
+  assert.ok(history);
+  const login = { username: "admin", isAuthorized: () => state.authorized };
+  const ask = async (
+    id: string | number = 1,
+    params: Record<string, unknown> = f.at,
+    username = "admin",
+  ): Promise<Packet> =>
+    JSON.parse(
+      await history.read({ method: items, params, id }, connection, { ...login, username }),
+    );
+  return { ...f, hello, ask, login, history, state, commands };
+}
+
+test("同一连接降级再升回 v3 不得交付旧结果，失败握手保留授权，游标按用户隔离", async () => {
+  const f = await controlled();
+  f.publish("私有正文");
+  f.state.onReply = () => {
+    f.hello(2);
+    f.hello(3);
+  };
+  const stale = await f.ask();
+  assert.equal(stale.error?.code, -32601);
+  assert.ok(!("result" in stale));
+  f.state.onReply = () => {
+    f.hello(1);
+  };
+  const page = f.sessionV3[items].result.parse((await f.ask(2, { ...f.at, limit: 1 })).result);
+  assert.ok(page.nextCursor);
+  const next = { ...f.at, cursor: page.nextCursor };
+  assert.equal((await f.ask(3, next, "different")).error?.code, -32602);
+  assert.equal((await f.ask(4, next)).error, undefined);
+  f.state.onReply = () => {
+    f.state.authorized = false;
+  };
+  const revoked = await f.ask();
+  assert.equal(revoked.error?.code, -32010);
+  assert.ok(!JSON.stringify(revoked).includes("私有正文"));
+  f.state.authorized = true;
+  f.state.onReply = f.move;
+  assert.equal((await f.ask()).error?.code, -32010);
+});
+
+test("错误信封预检不分派，实传信封与登记身份，失真或溢出的成功应答不出站", async () => {
+  const f = await controlled();
+  const { sessionHistoryEnvelopeBytes, sessionHistorySizeError } =
+    await import("@cjhyy/code-shell-core/session-v2");
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const limit = f.sessionItemLimits.pageBytes;
+  const error = { jsonrpc: "2.0", id: "", error: sessionHistorySizeError };
+  const id = "x".repeat(limit - bytes(error));
+  const invalid = await f.ask(id + "x");
+  assert.equal(invalid.id, null);
+  assert.equal(invalid.error?.code, -32600);
+  assert.equal(f.commands.length, 0);
+  const denied = await f.ask(id, { ...f.at, hostId: "wrong" });
+  assert.equal(denied.error?.code, -32010);
+  assert.ok(denied.id === id && bytes(denied) <= limit);
+  assert.equal(f.commands.length, 0);
+  f.publish("私有正文");
+  const escaped = "\u0001🌱";
+  assert.ok((await f.ask(escaped)).result);
+  const command = f.commands[0]!;
+  assert.equal(command.read, "items/list");
+  assert.deepEqual(command.params, f.at);
+  assert.equal(command.context.historyEnvelopeBytes, sessionHistoryEnvelopeBytes(escaped));
+  assert.equal(command.context.expectedCoverageIdentity.length, 64);
+  const secret = "私有标识" + f.cwd;
+  f.state.onReply = () => {
+    throw Error(secret);
+  };
+  const failed = await f.ask();
+  assert.equal(failed.error?.code, -32603);
+  assert.ok(!JSON.stringify(failed).includes(secret));
+  f.state.onReply = (reply) => {
+    if (reply.status === "ok" && "result" in reply)
+      Object.assign(reply.result, { privateId: secret });
+  };
+  assert.equal((await f.ask()).error?.code, -32603);
+  let validOversized = false;
+  f.state.onReply = (reply) => {
+    if (reply.status === "ok" && "result" in reply && "data" in reply.result) {
+      const source = reply.result.data.find(
+        (item) => "type" in item && item.type === "agentMessage",
+      );
+      assert.ok(source && "type" in source && source.type === "agentMessage");
+      source.text.text = "x".repeat(64 * 1024);
+      Object.assign(reply.result, { data: Array(17).fill(source) });
+      validOversized =
+        f.sessionV3[items].result.safeParse(reply.result).success && bytes(reply.result) > limit;
+    }
+  };
+  assert.equal((await f.ask()).error?.code, -32603);
+  assert.ok(validOversized);
+});
+
+test("附件定位后和文件读取后都复核原授权，登记替换不返回旧结果", async () => {
+  const f = await controlled();
+  f.publish("私有正文");
+  const signal = new AbortController().signal;
+  const load = () => f.history.attachment(f.address, signal, f.login);
+  f.state.onReply = () => {
+    f.state.authorized = false;
+  };
+  assert.deepEqual(await load(), { status: "denied" });
+  f.state.authorized = true;
+  f.state.onReply = () => {};
+  let checks = 0;
+  const late = await f.history.attachment(f.address, signal, {
+    username: "admin",
+    isAuthorized: () => ++checks < 3,
+  });
+  assert.deepEqual(late, { status: "denied" });
+  assert.ok(checks >= 3);
+  f.state.onReply = () => {
+    renameSync(join(f.root, sessionId), join(f.dir, "replaced"));
+    f.sessions.create(f.cwd, "fixture", "fixture", sessionId);
+  };
+  assert.equal((await f.ask()).error?.code, -32010);
+});
+
+test("未接入历史读取的同步调用方只公布原能力，不触发存储线程", async () => {
+  const f = await fixture();
+  const { createHubSessionInput } = await import("./hub-session-input.js");
+  const handler = createHubSessionInput(f.dataDir, f.cwd, f.projectId, f.sessions);
+  cleanups.push(handler.close);
+  const connection = {};
+  const call = (method: string, params: unknown) =>
+    handler.handle(method, params, "admin", connection);
+  const hello = call("initialize", { sessionVersions: [3], inputReceipts: true });
+  assert.ok(hello && "result" in hello);
+  assert.deepEqual(f.sessionV3.initialize.result.parse(hello.result).capabilities.methods, [
+    projects,
+  ]);
+  assert.equal(handler.history, undefined);
+  for (const method of [turns, items, read]) {
+    const answer = call(method, f.at);
+    assert.ok(answer && "error" in answer);
+    assert.equal(answer.error.code, -32601);
+  }
+  assert.equal(existsSync(join(f.historyDirectory, "history-1.sqlite")), false);
+});

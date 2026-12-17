@@ -68,13 +68,16 @@ export function appendLargeText(current: LargeText, offset: number, delta: strin
   return preview(text, total, held + fresh.length, highAtEnd(fresh));
 }
 
-export function boundedArguments(args: Record<string, unknown>): ToolArguments {
-  let serialized: string;
+export function serializeArguments(args: Record<string, unknown>): string {
   try {
-    serialized = JSON.stringify(args) ?? "{}";
+    return JSON.stringify(args) ?? "{}";
   } catch {
-    serialized = "{}";
+    return "{}";
   }
+}
+
+export function boundedArguments(args: Record<string, unknown>): ToolArguments {
+  const serialized = serializeArguments(args);
   const bytes = utf8Length(serialized);
   return bytes <= sessionItemLimits.largeField
     ? { value: JSON.parse(serialized) }

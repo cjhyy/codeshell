@@ -1,7 +1,13 @@
 /** Fixed offline repair format. Hash-chain proof never grants a new cursor authority. */
 import { createHash } from "node:crypto";
 import type { OutputHeadPin, PublishedOutputHead } from "./output-journal-head.js";
-import type { OutputPosition, OutputStoragePin } from "./output-journal-storage.js";
+import {
+  HISTORY_ARCHIVE_NAME,
+  pendingOutputArchive,
+  type OutputArchiveProgress,
+  type OutputPosition,
+  type OutputStoragePin,
+} from "./output-journal-storage.js";
 import {
   isValidPersistentFileIdentity,
   persistentFileIdentityKey,
@@ -64,6 +70,16 @@ export interface RepairStorageManifest {
   floor: OutputPosition;
   anchor: { end: OutputPosition; retained: boolean };
   segments: RepairSegment[];
+  archive?: OutputArchiveProgress;
+}
+export function repairInventory(storage?: RepairStorageManifest): string[] {
+  return [
+    "state.json",
+    OUTPUT_ANCHOR,
+    OUTPUT_HEAD,
+    ...(storage ? [OUTPUT_SEGMENTS, ...storage.segments.map((s) => s.name)] : []),
+    ...(storage?.archive ? [HISTORY_ARCHIVE_NAME] : []),
+  ];
 }
 export class OutputJournalRepairError extends Error {
   constructor(
@@ -187,7 +203,8 @@ export function parseRepairStorage(
   for (let index = 0; index < manifest.segments.length; index++) {
     const segment = manifest.segments[index]!;
     requireRepair(
-      /^output-segment-[a-f0-9-]{36}\.jsonl$/.test(segment.name) &&
+      typeof segment.name === "string" &&
+        /^output-segment-[a-f0-9-]{36}\.jsonl$/.test(segment.name) &&
         !seen.has(segment.name) &&
         validIdentity(segment) &&
         validPosition(segment.start) &&
@@ -212,18 +229,50 @@ export function parseRepairStorage(
   );
   return manifest;
 }
+/** Tie the archive to the original header and to exactly the sealed ranges still retained. */
+export function verifyArchiveProgress(storage: RepairStorageManifest, start: OutputPosition): void {
+  const { archive, floor } = storage;
+  requireRepair(
+    floor.sequence ? archive : samePosition(floor, start),
+    "retention_mismatch",
+    "Retention floor has no complete history proof",
+  );
+  if (archive === undefined) return;
+  requireRepair(
+    archive?.version === 1 &&
+      validIdentity(archive.file) &&
+      validPosition(archive.start) &&
+      samePosition(archive.start, start) &&
+      validPosition(archive.through) &&
+      archive.through.sequence > 0 &&
+      Number.isSafeInteger(archive.bytes) &&
+      Number.isSafeInteger(archive.checkpoint?.offset) &&
+      archive.checkpoint.offset > 0 &&
+      archive.checkpoint.offset < archive.bytes &&
+      Number.isSafeInteger(archive.sections) &&
+      archive.sections > 0 &&
+      Array.isArray(archive.retained) &&
+      archive.retained.length <= 16 &&
+      (floor.sequence > 0
+        ? archive.sections > archive.retained.length
+        : archive.sections === archive.retained.length),
+    "manifest_unproved",
+    "Invalid committed history archive progress",
+  );
+  try {
+    pendingOutputArchive(storage);
+  } catch (cause) {
+    throw new OutputJournalRepairError("manifest_unproved", "History archive ranges differ", {
+      cause,
+    });
+  }
+}
 export function encodeRepairStorage(manifest: RepairStorageManifest): Buffer {
   const data = Buffer.from(JSON.stringify({ manifest, sha256: sha256(JSON.stringify(manifest)) }));
   requireRepair(data.length <= 32768, "manifest_unproved", "Segment manifest exceeds its bound");
   const result = Buffer.alloc(32768, 0x20);
   data.copy(result);
   return result;
-}
-export function logicalStorage(manifest: RepairStorageManifest): string {
-  return JSON.stringify({
-    ...manifest,
-    segments: manifest.segments.map(({ dev: _dev, ino: _ino, stable: _stable, ...s }) => s),
-  });
 }
 export function outputRepairCursor(authority: RepairAuthority, position: OutputPosition): string {
   return Buffer.from(
@@ -341,7 +390,7 @@ export function verifyBackupChain(
   if (authority.storagePin) {
     const item = entries.get(OUTPUT_SEGMENTS);
     requireRepair(
-      item && sameFileIdentity(item, authority.storagePin.file),
+      item && item.bytes === 32768 && sameFileIdentity(item, authority.storagePin.file),
       "manifest_unproved",
       "Backup segment manifest inode changed",
     );
@@ -350,6 +399,21 @@ export function verifyBackupChain(
       bytes = Buffer.concat([bytes, chunk]);
     });
     storage = parseRepairStorage(bytes, authority);
+    verifyArchiveProgress(storage, start);
+    if (storage.archive) {
+      const { file, bytes } = storage.archive;
+      const copy = entries.get(HISTORY_ARCHIVE_NAME);
+      requireRepair(
+        copy &&
+          copy.bytes === bytes &&
+          copy.ino === file.ino &&
+          copy.stable &&
+          Number(copy.stable.fileId) === file.ino &&
+          sameFileIdentity(copy, file),
+        "bundle_invalid",
+        "Backup archive is missing or differs from the committed source",
+      );
+    }
     requireRepair(
       samePosition(storage.floor, manifest.floor),
       "retention_mismatch",
@@ -406,14 +470,9 @@ export function verifyBackupChain(
     );
     regions.push({ name: OUTPUT_ANCHOR, base: 0, from: start.offset, to: anchor.bytes });
   }
-  const expectedNames = [
-    "state.json",
-    OUTPUT_ANCHOR,
-    OUTPUT_HEAD,
-    ...(storage ? [OUTPUT_SEGMENTS, ...storage.segments.map((s) => s.name)] : []),
-  ].sort();
+  const expectedNames = repairInventory(storage);
   requireRepair(
-    [...entries.keys()].sort().join() === expectedNames.join(),
+    entries.size === expectedNames.length && expectedNames.every((name) => entries.has(name)),
     "bundle_invalid",
     "Backup inventory is incomplete or ambiguous",
   );

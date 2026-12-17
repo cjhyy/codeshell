@@ -9,10 +9,12 @@
  */
 import type { SessionItemOf } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
+import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
 import { trackReply, terminalSegment, segmentId } from "./segments.js";
 import { updateChanges } from "./changes.js";
 import { utf8Length, utf8Prefix } from "./utf8.js";
 import { boundedArguments, boundedText } from "./apply.js";
+import { assistantBody, assistantText, displayedResult, userMessageText } from "./detail.js";
 import { snapshotStats, FoldContext, remember, statNames, type FoldTarget } from "./context.js";
 import type { FoldEvent, FoldInput, TurnUsage } from "./events.js";
 import { foldStateLimits, sessionItemLimits, type SessionItemType } from "./limits.js";
@@ -272,15 +274,6 @@ function sessionStarted(c: FoldContext, event: Of<"session_started">): void {
   if (Object.keys(fields).length) c.patchTurn(turn.turnId, fields);
 }
 
-function userText(event: Of<"session_user_message"> | Of<"steer_injected">): string {
-  if (event.text) return event.text;
-  const shown = event.transcriptMessage;
-  if (!shown) return "";
-  if (typeof shown.displayText === "string") return shown.displayText;
-  if (typeof shown.content === "string") return shown.content;
-  return shown.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-}
-
 function userMessage(
   c: FoldContext,
   event: Of<"session_user_message"> | Of<"steer_injected">,
@@ -289,6 +282,7 @@ function userMessage(
   if ("agentId" in event && (event as { agentId?: string }).agentId) return;
   const typed = event.type === "session_user_message" ? event : undefined;
   if (typed?.injected || (typed?.authority && typed.authority !== "user")) return;
+  const history = itemHistoryAttachments(event.historyAttachments);
   // Server display echoes precede run admission. Only the admitted event owns
   // a new client id. Journal inputs, steers and Goal answers can be runless.
   if (
@@ -298,7 +292,7 @@ function userMessage(
     !typed.sessionId &&
     !typed.withinRun &&
     !typed.transcriptMessage &&
-    !typed.historyAttachments &&
+    !history &&
     !typed.asyncAnswer &&
     !typed.itemSource &&
     !typed.outputCursor &&
@@ -307,8 +301,9 @@ function userMessage(
     return;
   const turn = c.turnFor(event.runId);
   const target: FoldTarget = { turnId: turn.turnId, turn, scope: turn.scope };
-  const text = userText(event);
-  const files = event.historyAttachments?.files ?? [];
+  // With an attachment payload, the transcript can contain model-only
+  // instructions. A malformed payload cannot authorize a fallback to it.
+  const text = userMessageText(event, history);
   const steer = event.type === "steer_injected";
   const clientMessageId = event.clientMessageId;
   const itemId =
@@ -328,20 +323,8 @@ function userMessage(
   c.add(turn.turnId, undefined, itemId, "completed", {
     type: "userMessage",
     text: boundedText(text),
-    ...(files.length
-      ? {
-          attachments: files
-            .slice(0, sessionItemLimits.attachmentsPerMessage)
-            .map(({ attachmentId, name, mime, size, width, height }) => ({
-              attachmentId,
-              name,
-              mime,
-              size,
-              ...(width && height ? { width, height } : {}),
-            })),
-        }
-      : {}),
-    ...(event.historyAttachments?.unavailable ? { attachmentsUnavailable: true as const } : {}),
+    ...(history?.files.length ? { attachments: history.files.map(displayHistoryFile) } : {}),
+    ...(history?.unavailable ? { attachmentsUnavailable: true as const } : {}),
     ...(clientMessageId !== undefined ? { clientMessageId } : {}),
     ...(steer ? { steer: true as const } : {}),
     ...(typed?.withinRun ? { withinRun: true as const } : {}),
@@ -418,25 +401,20 @@ function assistantMessage(c: FoldContext, event: Of<"assistant_message">): void 
   const target = targetFor(c, event);
   const stable = c.externalId ?? (c.external ? event.messageId : undefined);
   const content = event.message.content;
-  if (typeof content === "string")
-    return settleMessage(c, target, event, stable, content || undefined);
-  const blocks = content.flatMap((b, index) =>
-    b.type === "text" && b.text ? [{ index, text: b.text }] : [],
-  );
-  if (stable && content.length > 1 && event.itemSource?.blockIndex === undefined) {
-    for (const block of blocks)
-      settleMessage(c, target, event, `${stable}:block:${block.index}`, block.text);
+  if (
+    stable &&
+    Array.isArray(content) &&
+    content.length > 1 &&
+    event.itemSource?.blockIndex === undefined
+  ) {
+    for (const [index, block] of content.entries())
+      if (block.type === "text" && block.text)
+        settleMessage(c, target, event, `${stable}:block:${index}`, block.text, index);
     return;
   }
-  // An aggregate containing tool blocks cannot be flattened into one string.
-  // Only the trailing text belongs to the segment after the last tool.
-  const boundary = content.map((b) => b.type).lastIndexOf("tool_use");
-  if (boundary >= 0) {
-    const trailing = blocks.filter((b) => b.index > boundary);
-    if (!trailing.length) return c.closeSegments(target.turnId, target.scope);
-    return settleMessage(c, target, event, stable, trailing.map((b) => b.text).join(""));
-  }
-  settleMessage(c, target, event, stable, blocks.map((b) => b.text).join("") || undefined);
+  const body = assistantBody(content);
+  if (body === undefined) return c.closeSegments(target.turnId, target.scope);
+  settleMessage(c, target, event, stable, body || undefined);
 }
 
 function settleMessage(
@@ -445,6 +423,7 @@ function settleMessage(
   event: Of<"assistant_message">,
   stable: string | undefined,
   final: string | undefined,
+  block?: number,
 ): void {
   const { scope, turnId } = target;
   const id = segmentId(c, target, stable, "agentMessage");
@@ -467,7 +446,7 @@ function settleMessage(
     c.closeText(turnId, scope, "text");
     if (final !== undefined) {
       trackReply(scope, streamed.itemId, final);
-      c.patch(turnId, streamed.itemId, { text: boundedText(final) });
+      c.patch(turnId, streamed.itemId, { text: assistantText(final, block) });
     }
     return;
   }
@@ -475,12 +454,12 @@ function settleMessage(
   if (final === undefined) return;
   if (own.length === 1 && id === undefined && scope.replyId === own[0]!.itemId) {
     trackReply(scope, scope.replyId, final);
-    return c.patch(turnId, scope.replyId, { text: boundedText(final) });
+    return c.patch(turnId, scope.replyId, { text: assistantText(final, block) });
   }
   const itemId = id ?? c.derivedId(target, "agentMessage");
   c.add(turnId, target.parent, itemId, "completed", {
     type: "agentMessage",
-    text: boundedText(final),
+    text: assistantText(final, block),
   });
   trackReply(scope, itemId, final);
   request?.items.push({ itemId, type: "agentMessage" });
@@ -557,10 +536,7 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
 function resultFields(
   result: ToolResult,
 ): Pick<SessionItemOf<"toolCall">, "result" | "error" | "isError" | "withheld" | "sandbox"> {
-  const withheld = result.withheld === true || result.sensitive === true;
-  const shown =
-    result.displayResult ?? result.transcriptResult ?? (withheld ? undefined : result.result);
-  const error = withheld ? undefined : result.error;
+  const { withheld, shown, error } = displayedResult(result);
   return {
     ...(shown !== undefined ? { result: boundedText(shown) } : {}),
     ...(error !== undefined ? { error: boundedText(error) } : {}),

@@ -1,6 +1,13 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, spyOn, test } from "bun:test";
 import {
+  type SessionHistoryReadMethod,
+  sessionHostInitialize,
+  sessionV3,
+  sessionV3ReadMethods,
+  validateSessionV3HostResult,
+} from "@cjhyy/code-shell-core/session-v2";
+import {
   DesktopHostErrors,
   type DesktopHostIdentity,
   type RpcNotification,
@@ -26,8 +33,13 @@ import { workbenchCatalogEdits } from "../../host/composition/workbench-catalog-
 import { workbenchSettings } from "../../host/composition/workbench-settings.js";
 import { claimBusinessCommit } from "../../host/composition/business-calls.js";
 
+type PortMessage =
+  | RpcResponse
+  | RpcNotification
+  | { jsonrpc: "2.0"; id: null; error: { code: -32600; message: string } };
+
 class TestPort extends EventEmitter {
-  messages: Array<RpcResponse | RpcNotification> = [];
+  messages: PortMessage[] = [];
   closed = false;
   started = false;
 
@@ -41,19 +53,19 @@ class TestPort extends EventEmitter {
     this.emit("close");
   }
 
-  postMessage(message: RpcResponse | RpcNotification) {
+  postMessage(message: PortMessage) {
     this.messages.push(message);
     if ("result" in message) this.emit("result");
   }
 
-  request(id: number, method: string, params?: Record<string, unknown>) {
+  request(id: string | number, method: string, params?: Record<string, unknown>) {
     this.emit("message", {
       data: { jsonrpc: "2.0", id, method, ...(params && { params }) },
       ports: [],
     });
   }
 
-  responses(id: number) {
+  responses(id: string | number) {
     return this.messages.filter((msg): msg is RpcResponse => "id" in msg && msg.id === id);
   }
 }
@@ -1016,4 +1028,431 @@ test("linked Room takeover uses only the current authenticated workbench documen
   waiting.resolve();
   await tick();
   expect(accepted).toEqual([{ sessionId: input.sessionId, owner: 5 }]);
+});
+
+describe("negotiated history on Desktop Host ports", () => {
+  const hostId = "host";
+  const projects = "session-v2/projects/list";
+  const turns = "session-v2/turns/list";
+  const items = "session-v2/items/list";
+  const read = "session-v2/items/read";
+  const open = "session-v2/sessions/open";
+  const legacy = "session-v2/sessions/readItem";
+  const history = [open, turns, items, read];
+  const address = { hostId, sessionId };
+  const hello = { sessionVersions: [3] };
+  const offer = (...methods: string[]) => ({
+    sessionVersion: 3,
+    hostId,
+    capabilities: { methods, maxTurnsPage: 100, maxItemsPage: 200, push: false },
+  });
+
+  function setup(
+    initialize: DesktopHostMethod["run"],
+    result: (method: string, ...args: Parameters<DesktopHostMethod["run"]>) => unknown,
+  ) {
+    const calls: string[] = [];
+    const reads = new Map<string, DesktopHostMethod>();
+    for (const method of [projects, legacy, ...sessionV3ReadMethods]) {
+      reads.set(method, {
+        ...(history.includes(method) && {
+          historyRead: "session-v2" as const,
+          sessionId: () => sessionId,
+        }),
+        run(context, params) {
+          calls.push(method);
+          return result(method, context, params);
+        },
+      });
+    }
+    const server = new DesktopHostServer("test", new Map(), undefined, {
+      initialize: { run: initialize },
+      reads,
+    });
+    return { server, calls };
+  }
+
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  const escaped = "\u0001".repeat(256);
+  const tooLarge = { code: -32603, message: "会话历史读取响应超过字节上限" };
+  const detail = { ...address, turnId: "t", itemIds: ["i0", "i1", "i2"] };
+
+  async function historyPort(method: SessionHistoryReadMethod, run: DesktopHostMethod["run"]) {
+    const { server, calls } = setup(
+      () => offer(method),
+      (_, context, params) => run(context, params),
+    );
+    const port = connect(server, frame(1));
+    port.request(1, "initialize", hello);
+    await tick();
+    expect(port.responses(1)[0]?.result).toEqual(offer(method));
+    return { port, calls };
+  }
+
+  function page(method: SessionHistoryReadMethod, size: number) {
+    const data = detail.itemIds.map((itemId, ordinal) => ({
+      itemId,
+      turnId: "t",
+      ordinal,
+      ordinalInFrame: 0,
+      updatedOrdinal: ordinal,
+      status: "failed",
+      source: { channel: "native" },
+      type: "notice",
+      level: "error",
+      notice: "error",
+      text: { text: "合成正文" },
+    }));
+    const turn = {
+      turnId: "t",
+      ordinal: 0,
+      updatedOrdinal: 2,
+      status: "failed",
+      stats: { operations: 0, subAgents: 0, byType: {}, backgroundRunning: 0 },
+      itemsView: "summary",
+      items: data,
+    };
+    const results = {
+      [open]: {
+        session: {
+          ...address,
+          projectId: "p",
+          kind: "work",
+          source: { runtime: "native", origin: "desktop" },
+          title: "合成会话",
+          titleSource: "custom",
+          createdAt: 1,
+          lastActivityAt: 2,
+          runState: "idle",
+          settings: {},
+          effective: {},
+          pendingQuestions: 0,
+          pendingApprovals: 0,
+        },
+        incarnation: "first",
+        turns: [turn],
+        watermark: 2,
+        pending: { questions: [], approvals: [] },
+      },
+      [turns]: { data: [turn] },
+      [items]: { data },
+      [read]: { data, missing: [] },
+    };
+    const result = results[method];
+    // 每个控制字符转义为 6 字节，分给三条后各条原文都在 64 KiB 内。
+    const chunk = "\u0001".repeat(Math.floor((size - bytes(result)) / (6 * data.length)));
+    for (const item of data) item.text.text += chunk;
+    data[0]!.text.text += "x".repeat(size - bytes(result));
+    validateSessionV3HostResult(method, result);
+    expect(bytes(result)).toBe(size);
+    return result;
+  }
+
+  test("默认摘要满页保留普通标识，转义后超限只回固定错误，同一标识可读小页", async () => {
+    const ascii = "a".repeat(256);
+    let result = page(open, 101_376);
+    const { port } = await historyPort(open, () => result);
+    for (const id of [ascii, escaped]) port.request(id, open, address);
+    await tick();
+    expect(bytes(port.responses(ascii)[0])).toBe(101_667);
+    expect(port.responses(ascii)[0]?.result).toEqual(result);
+    expect(bytes({ jsonrpc: "2.0", id: escaped, result })).toBe(102_947);
+    const [reply] = port.responses(escaped);
+    expect(bytes(reply)).toBeLessThanOrEqual(102_400);
+    expect(reply?.error).toEqual(tooLarge);
+    expect(reply).toEqual({ jsonrpc: "2.0", id: escaped, error: tooLarge });
+    expect(bytes(reply)).toBe(1640);
+    result = page(open, 2048);
+    port.request(escaped, open, address);
+    await tick();
+    expect(port.responses(escaped)[1]).toEqual({ jsonrpc: "2.0", id: escaped, result });
+  });
+
+  test("信封从 1024 增至 1025 字节时开始检查，长标识仍可读装得下的整页", async () => {
+    let result = page(open, 101_376);
+    const { port } = await historyPort(open, () => result);
+    const id = "x".repeat(989);
+    port.request(id, open, address);
+    port.request(id + "x", open, address);
+    await tick();
+    expect(bytes(port.responses(id)[0])).toBe(102_400);
+    expect(port.responses(id + "x")[0]?.error).toEqual(tooLarge);
+    const long = "文".repeat(32_000);
+    result = page(open, 6365);
+    port.request(long, open, address);
+    await tick();
+    expect(port.responses(long)[0]).toEqual({ jsonrpc: "2.0", id: long, result });
+    expect(bytes(port.responses(long)[0])).toBe(102_400);
+  });
+
+  const summaryLimit = 100 * 1024;
+  const pageLimit = 1024 * 1024;
+  test.each([
+    [open, address, summaryLimit],
+    [open, { ...address, initialTurnsPage: { limit: 1 } }, summaryLimit],
+    [open, { ...address, initialTurnsPage: { itemsView: "summary" } }, summaryLimit],
+    [open, { ...address, initialTurnsPage: { itemsView: "full" } }, pageLimit],
+    [open, { ...address, initialTurnsPage: { itemsView: "notLoaded" } }, pageLimit],
+    [turns, { ...address, itemsView: "summary" }, pageLimit],
+    [items, address, pageLimit],
+    [read, detail, pageLimit],
+  ] as const)("%s 按请求 %j 的预算 %i 放行等号、拒绝多一个字节", async (method, params, limit) => {
+    const seen: unknown[] = [];
+    let result = page(method, limit - 1571);
+    const { port } = await historyPort(method, (context, received) => {
+      seen.push([context.historyEnvelopeBytes, received]);
+      return result;
+    });
+    port.request(escaped, method, params);
+    await tick();
+    expect(bytes(port.responses(escaped)[0])).toBe(limit);
+    expect(port.responses(escaped)[0]?.result).toEqual(result);
+    result = page(method, limit - 1571 + 1);
+    port.request(escaped, method, params);
+    await tick();
+    const reply = port.responses(escaped)[1];
+    expect(reply?.error).toEqual(tooLarge);
+    expect(reply).toEqual({ jsonrpc: "2.0", id: escaped, error: tooLarge });
+    expect(seen).toEqual([
+      [1571, params],
+      [1571, params],
+    ]);
+  });
+
+  test.each([
+    [open, summaryLimit],
+    [turns, pageLimit],
+  ] as const)("%s 错误包刚好装满保留标识，多一字节分派前拒绝", async (method, limit) => {
+    const result = page(method, 2048);
+    const { port, calls } = await historyPort(method, () => result);
+    const errorBytes = bytes({ jsonrpc: "2.0", id: escaped, error: tooLarge });
+    const id = escaped + "x".repeat(limit - errorBytes);
+    port.request(id, method, address);
+    port.request(id + "x", method, address);
+    await tick();
+    expect(calls).toEqual([method]);
+    expect(port.responses(id)[0]?.error).toEqual(tooLarge);
+    expect(bytes(port.responses(id)[0])).toBe(limit);
+    expect(port.messages).toContainEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid request" },
+    });
+    expect(port.responses(id + "x")).toHaveLength(0);
+  });
+
+  test("仅协商的历史读取收到实际开销，参数不能覆盖，普通信封不再序列化整页", async () => {
+    const seen: unknown[] = [];
+    const result = Object.defineProperty({ data: [] }, "toJSON", {
+      value: () => {
+        throw new Error("不应序列化普通页");
+      },
+    });
+    const { server } = setup(
+      (_, params) =>
+        Array.isArray(params?.sessionVersions) && params.sessionVersions.includes(3)
+          ? offer(turns, projects)
+          : sessionHostInitialize(2, hostId, {}),
+      (method, context) => {
+        seen.push([method, "historyEnvelopeBytes" in context, context.historyEnvelopeBytes]);
+        if (method === projects) return { hostId, projects: [] };
+        if (method === legacy)
+          return { ...address, projectId: "p", itemId: "i", status: "missing" };
+        return result;
+      },
+    );
+    const port = connect(server, frame(1));
+    port.request(1, "initialize", hello);
+    await tick();
+    const forged = { ...address, historyEnvelopeBytes: 0 };
+    expect(sessionV3[turns].params.safeParse(forged).success).toBe(false);
+    const exact = "x".repeat(989);
+    port.request(2, turns, forged);
+    port.request(exact, turns, address);
+    port.request(escaped, projects, { hostId });
+    await tick();
+    expect(port.responses(2)[0]?.result).toBe(result);
+    expect(port.responses(exact)[0]?.result).toBe(result);
+    expect(port.responses(escaped)[0]?.result).toEqual({ hostId, projects: [] });
+    port.request(3, "initialize", { sessionVersions: [2] });
+    await tick();
+    port.request(4, turns, address);
+    port.request(escaped, legacy, { ...address, projectId: "p", itemId: "i", after: "a" });
+    await tick();
+    expect(port.responses(4)[0]?.error?.code).toBe(-32601);
+    expect(port.responses(escaped)[1]?.result).toHaveProperty("status", "missing");
+    expect(seen).toEqual([
+      [turns, true, 34],
+      [turns, true, 1024],
+      [projects, false, undefined],
+      [legacy, false, undefined],
+    ]);
+  });
+
+  test("并发读取按请求保留信封，重握手撤销仅影响本连接且优先于大小检查", async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const seen: unknown[] = [];
+    let reply = offer(open);
+    const { server } = setup(
+      () => reply,
+      (_, context) => {
+        seen.push([context.identity.webContentsId, context.historyEnvelopeBytes]);
+        return pending.promise;
+      },
+    );
+    const a = connect(server, frame(1));
+    const b = connect(server, frame(2));
+    for (const port of [a, b]) port.request(1, "initialize", hello);
+    await tick();
+    for (const port of [a, b]) port.request(escaped, open, address);
+    b.request(2, open, address);
+    reply = offer(projects);
+    a.request(3, "initialize", hello);
+    await tick();
+    pending.resolve(page(open, 101_376));
+    await tick();
+    expect(a.responses(escaped).map((r) => r.error?.code)).toEqual([-32601]);
+    expect(b.responses(escaped).map((r) => r.error?.code)).toEqual([-32603]);
+    expect(bytes(b.responses(2)[0])).toBe(101_410);
+    expect(seen).toEqual([
+      [1, 1571],
+      [2, 1571],
+      [2, 34],
+    ]);
+  });
+
+  test("two ports dispatch only their own advertised reads", async () => {
+    const { server, calls } = setup(
+      ({ identity }) =>
+        identity.webContentsId === 1 ? offer(projects) : offer(turns, items, read),
+      (method) => (method === projects ? { hostId, projects: [] } : { data: [] }),
+    );
+    const a = connect(server, frame(1));
+    const b = connect(server, frame(2));
+    for (const port of [a, b]) port.request(1, "initialize", hello);
+    await tick();
+    expect(a.responses(1)[0]?.result).toEqual(offer(projects));
+    expect(b.responses(1)[0]?.result).toEqual(offer(turns, items, read));
+
+    for (const port of [a, b]) port.request(2, projects, { hostId });
+    for (const port of [a, b]) port.request(3, turns, address);
+    await tick();
+    const outcomes = [2, 3].flatMap((id) =>
+      [a, b].map((port) => {
+        const [reply] = port.responses(id);
+        return reply?.error?.code ?? reply?.result;
+      }),
+    );
+    expect(outcomes).toEqual([{ hostId, projects: [] }, -32601, -32601, { data: [] }]);
+    expect(calls).toEqual([projects, turns]);
+  });
+
+  test("only the four history handlers can be enabled and invalid successes stay private", async () => {
+    let result: unknown = { data: [], private: "hidden" };
+    const { server, calls } = setup(
+      () => offer(...sessionV3ReadMethods),
+      () => result,
+    );
+    const port = connect(server, frame(1));
+    port.request(1, "initialize", hello);
+    await tick();
+    for (const [index, method] of sessionV3ReadMethods.entries()) {
+      const params = method === read ? { ...address, turnId: "t", itemIds: ["i"] } : address;
+      port.request(index + 2, method, params);
+      await tick();
+      const reply = port.responses(index + 2)[0];
+      expect(reply?.error?.code).toBe(history.includes(method) ? -32603 : -32601);
+      expect(reply).not.toHaveProperty("result");
+    }
+    expect(calls).toEqual(history);
+    result = { data: [], missing: ["i"] };
+    port.request(100, read, { ...address, turnId: "t", itemIds: ["i"] });
+    await tick();
+    expect(port.responses(100)[0]?.result).toEqual(result);
+  });
+
+  test("a late hello cannot restore a superseded method subset", async () => {
+    const pending = Promise.withResolvers<unknown>();
+    let reply: unknown = pending.promise;
+    const { server, calls } = setup(
+      () => reply,
+      () => ({ data: [] }),
+    );
+    const port = connect(server, frame(1));
+    port.request(1, "initialize", hello);
+    reply = offer(items);
+    port.request(2, "initialize", hello);
+    await tick();
+    expect(port.responses(2)[0]?.result).toEqual(reply);
+    pending.resolve(offer(turns));
+    await tick();
+    expect(port.responses(1)[0]?.error?.code).toBe(-32600);
+    port.request(3, turns, address);
+    port.request(4, items, address);
+    await tick();
+    expect(port.responses(3)[0]?.error?.code).toBe(-32601);
+    expect(port.responses(4)[0]?.result).toEqual({ data: [] });
+    expect(calls).toEqual([items]);
+  });
+
+  test.each(["withdraw", "restore", "version", "retain", "failure"] as const)(
+    "a pending turn page requires uninterrupted access across hello (%s)",
+    async (change) => {
+      let reply: unknown = offer(turns);
+      const pending = Promise.withResolvers<unknown>();
+      const { server, calls } = setup(
+        () => reply,
+        () => pending.promise,
+      );
+      const port = connect(server, frame(1));
+      port.request(1, "initialize", hello);
+      await tick();
+      port.request(2, turns, address);
+      expect(calls).toEqual([turns]);
+      if (change === "version") {
+        reply = sessionHostInitialize(2, hostId, {});
+        port.request(3, "initialize", { sessionVersions: [2] });
+        await tick();
+        expect(port.responses(3)[0]?.result).toEqual(reply);
+      } else {
+        reply = change === "retain" ? offer(turns, items) : offer(projects);
+        if (change === "failure") reply = { ...offer(projects), hostId: "" };
+        port.request(3, "initialize", hello);
+        await tick();
+        if (change === "failure") expect(port.responses(3)[0]?.error?.code).toBe(-32603);
+        else expect(port.responses(3)[0]?.result).toEqual(reply);
+      }
+      if (change === "version" || change === "restore") {
+        reply = offer(turns);
+        port.request(4, "initialize", hello);
+        await tick();
+        expect(port.responses(4)[0]?.result).toEqual(reply);
+      }
+      pending.resolve({ data: [] });
+      await tick();
+      if (change === "retain" || change === "failure")
+        expect(port.responses(2)[0]?.result).toEqual({ data: [] });
+      else expect(port.responses(2)[0]?.error?.code).toBe(-32601);
+    },
+  );
+
+  test("a replacement document cannot inherit history or an old reply", async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const { server, calls } = setup(
+      () => offer(items),
+      () => pending.promise,
+    );
+    const old = connect(server, frame(1));
+    old.request(1, "initialize", hello);
+    await tick();
+    old.request(2, items, address);
+    expect(calls).toEqual([items]);
+    const next = connect(server, frame(1, 2));
+    next.request(2, items, address);
+    pending.resolve({ data: [] });
+    await tick();
+    expect(old.responses(2).map((r) => r.error?.code)).toEqual([revoked]);
+    expect(next.responses(2).map((r) => r.error?.code)).toEqual([-32600]);
+    expect(calls).toEqual([items]);
+  });
 });

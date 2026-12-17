@@ -116,6 +116,19 @@ export {
   backupOutputJournal,
   restoreOutputJournalBackup,
   inspectOutputJournalRepair,
+  readPublishedOutputStream,
+  restoreOutputHistoryArchive,
+  applyHistoryArchiveOps,
+  foldHistoryEvent,
+  type OutputStreamEvent,
+  type OutputStreamIdentity,
+  type OutputStreamOptions,
+  type OutputStreamPosition,
+  type OutputStreamRead,
+  type OutputHistoryArchiveRestore,
+  type ArchivedFoldOp,
+  type HistoryArchiveBatch,
+  type HistoryAttachmentRef,
   type OutputJournalPage,
   type OutputJournalOptions,
   type OutputJournalFrame,
@@ -646,7 +659,11 @@ export {
 export { inspectRuntimePanelApp } from "./panel-apps/installer.js";
 
 export {
+  historyBlockIndex,
+  historyDetailField,
+  displayHistoryFile,
   historyAttachmentInput,
+  itemHistoryAttachments,
   parseHistoryAttachmentInput,
   type HistoryAttachmentInput,
-} from "./session/history-attachments.js";
+} from "./session/output-history-attachments.js";

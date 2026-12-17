@@ -306,7 +306,12 @@ test("Hub session versions are isolated across tabs sharing a login and across r
     sessionVersion: 3,
     hostId,
     capabilities: {
-      methods: [projects],
+      methods: [
+        projects,
+        "session-v2/turns/list",
+        "session-v2/items/list",
+        "session-v2/items/read",
+      ],
       maxTurnsPage: 100,
       maxItemsPage: 200,
       push: false,
@@ -326,7 +331,7 @@ test("Hub session versions are isolated across tabs sharing a login and across r
     "session-v2/sessions/readOutput",
     "session-v2/sessions/readItem",
     "serve/sessionOutputPage",
-    ...sessionV3ReadMethods,
+    ...sessionV3ReadMethods.filter((m) => !b.result.capabilities.methods.includes(m)),
   ];
   const [legacy, ...unavailable] = await Promise.all([
     ask(old, list, project),

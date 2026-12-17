@@ -116,6 +116,8 @@ import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { HostOutput } from "./host-output.js";
+import { sessionHistoryAttachmentOperation } from "./session-history-attachment-operation.js";
+import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
@@ -152,8 +154,10 @@ taskRefreshPorts.port1.on("message", (event) => {
 });
 taskRefreshPorts.port1.unref();
 const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);
+const historyDirectory = join(codeShellHome(), "session-v2");
 const storage = openStateStorage(sessionsRoot(), {
   workerConfig: {
+    historyDirectory,
     taskInboxDirectory: process.argv[2],
     schedulerPort: schedulerPorts.port2,
     taskRefreshPort: taskRefreshPorts.port2,
@@ -415,6 +419,9 @@ async function captureSessionWorkspace(
     if ((session.projectId ?? unassignedSessionProject) !== projectId) throw new HostRevokedError();
     return {
       cwd: session.cwd,
+      mainRoot: session.mainRoot,
+      rootId: session.rootId,
+      stamp: session.stamp,
       assertCurrent() {
         try {
           session.assertCurrent();
@@ -437,6 +444,7 @@ function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
     assertCurrent,
     projects: (projectId?: string) => readSessionProjects(projectId, true),
     visible: () => true,
+    historyVisible: (id: string) => hostSessionVisible((options) => catalog.list(options), id),
     capture: (scope: { projectId: string; sessionId: string }) =>
       captureSessionWorkspace(scope, "operationId" in scope),
   };
@@ -445,12 +453,20 @@ const historyFence = new OutputHistoryFence();
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
+    readHistory: (command) => index.readHistory(command),
     async registeredProject(id) {
       const answer = await (
         await storage
       ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
       if (!answer) throw new Error("Session registration is unavailable");
       return answer.projectId;
+    },
+    async historyIdentity(scope, rootIds, mainRoot) {
+      return (await storage).request<string>("session-v2/historyIdentity", [
+        scope,
+        rootIds,
+        mainRoot,
+      ]);
     },
     async recoverMobileProject(sessionId) {
       let session: Awaited<ReturnType<typeof mobileSessionCommandAuthority>>;
@@ -502,7 +518,7 @@ const sessionReads = sessionV2Methods(
   historyFence,
   () => server!.sessionV2VisibilityRevision(),
   watchSessionTrust,
-  (scope) => captureSessionWorkspace(scope, true),
+  captureSessionWorkspace,
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
 );
 
@@ -527,6 +543,9 @@ const business = new HostBusinessCalls({
       mobileSessionAuthority(deviceId, grant.assertCurrent),
       grant.signal,
     ),
+  ...sessionHistoryAttachmentOperation(sessionReads, mobileSessionAuthority, (command) =>
+    index.readHistory(command),
+  ),
   ...startupOperations,
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),
@@ -661,6 +680,7 @@ const business = new HostBusinessCalls({
 } satisfies BusinessMethods);
 const index = createSessionIndex(sessionsRoot(), {
   storage,
+  historyDirectory,
   maintenanceUrl: new URL("./session-index-maintenance.mjs", import.meta.url),
 });
 const catalog = new DesktopSessionListVisibility(index);
@@ -691,6 +711,7 @@ const output = new HostOutput(
     for (const frame of frames) {
       const { envelope } = frame;
       worker?.observeSessionCreation(frame);
+      notifySessionHistory(index, frame);
       server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
       taskChanges.sessionEvent(

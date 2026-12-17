@@ -633,8 +633,21 @@ export class SessionV2Directory {
     rootIds: readonly string[],
     cwd: string,
   ): boolean {
+    return this.historyIdentity(scope, rootIds, cwd) !== null;
+  }
+
+  /** The coverage identity of the registration a history read was admitted
+   * under, for the storage worker to compare with the journal it then reads.
+   * Null unless the registered row still matches the Session on disk. A read
+   * never admits a draft, recovers or registers. Host-internal: not a response field. */
+  historyIdentity(
+    scope: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
+    rootIds: readonly string[],
+    cwd?: string,
+  ): string | null {
+    if (!Array.isArray(rootIds) || !rootIds.length) return null;
     const row = this.lookup(scope);
-    return !!(row && this.current(row, rootIds, cwd));
+    return row && this.current(row, rootIds, cwd) ? row.incarnation : null;
   }
 
   item(

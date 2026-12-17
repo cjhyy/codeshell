@@ -6,8 +6,10 @@ import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-s
 import { isTerminalCommand } from "../../shared/pty.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
 import {
+  isSessionHistoryReadMethod,
   isSessionMethod,
-  sessionHostMethodAvailable,
+  sessionHistoryResponseBudget,
+  sessionHistorySizeError,
   SessionNegotiation,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
@@ -658,10 +660,17 @@ export class DesktopHostServer {
     let handler: DesktopHostMethod | undefined;
     if (sessionInitialize) handler = this.sessionV2?.initialize;
     else if (!sessionRequest) handler = this.methods.get(method);
-    else if (sessionHostMethodAvailable(method, session.version))
-      handler = this.sessionV2?.reads.get(method);
+    else if (session.methodAvailable(method)) handler = this.sessionV2?.reads.get(method);
     if (!handler) {
       sendError(port, id, -32601, "Method not found");
+      return;
+    }
+    const history =
+      sessionRequest && isSessionHistoryReadMethod(method)
+        ? sessionHistoryResponseBudget(method, params, id)
+        : undefined;
+    if (history && !history.errorFits) {
+      sendError(port, null, -32600, "Invalid request");
       return;
     }
     if (atRequestLimit(connection, method, "port")) {
@@ -698,7 +707,10 @@ export class DesktopHostServer {
             },
           })
         : guard;
+      if (history)
+        Object.defineProperty(context, "historyEnvelopeBytes", { value: history.envelopeBytes });
       const finish = sessionInitialize ? session.begin(params) : undefined;
+      const grant = sessionRequest ? session.readGrant(method) : undefined;
       const result = await handler.run(context, params);
       guard.assertCurrent();
       if (finish) {
@@ -706,17 +718,21 @@ export class DesktopHostServer {
           sendError(port, id, -32600, "Session initialization superseded");
           return;
         }
-      } else if (sessionRequest && !session.acceptsResult(method, result)) {
+      } else if (sessionRequest && !session.acceptsResult(method, result, grant)) {
         sendError(port, id, -32601, "Method not found");
         return;
       }
-      if (sessionId && method === "session-v2/sessions/readOutput") {
+      if (history && !history.fitsResult(result)) {
+        sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
+        return;
+      }
+      port.postMessage({ jsonrpc: "2.0", id, result });
+      if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {
         const seen = (connection.sessionV2Sessions ??= new Set());
         seen.delete(sessionId);
         seen.add(sessionId);
         if (seen.size > 128) seen.delete(seen.values().next().value!);
       }
-      port.postMessage({ jsonrpc: "2.0", id, result });
     } catch (error) {
       // Revocation already delivered the error, and the peer may have reused
       // this id for a new request while the old handler finished its awaits.

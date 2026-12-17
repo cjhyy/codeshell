@@ -6,8 +6,9 @@
  * Nothing here reads tool output or prose. Classification is a declaration on
  * the tool or a fixed name table; everything else is a generic `toolCall`.
  */
-import type { SessionItemEventMetadata } from "./events.js";
-import type { FoldEvent } from "./events.js";
+import type { ContentBlock, ToolResult } from "../../types.js";
+import { SENSITIVE_TOOL_RESULT_PLACEHOLDER } from "../../utils/sensitive-result.js";
+import type { FoldEvent, SessionItemEventMetadata } from "./events.js";
 import type { ToolPresentation } from "./limits.js";
 
 const CLAUDE_CODE_TOOLS: ReadonlyMap<string, ToolPresentation> = new Map([
@@ -83,39 +84,92 @@ export function selectItemId(
     : `${source.itemId}:block:${source.blockIndex}`;
 }
 
-/**
- * Call on every event before it is appended to the Session output journal.
- *
- * A result marked `withheld` (a room hides it) or `sensitive` (model-facing
- * for one round only) loses its body here, so neither the journal nor
- * `items/read` can return it. The safe display forms stay. Other events are
- * returned as the same object.
- */
+/** A tool_result content block can itself contain other blocks. */
+function mirrorsContent(value: string, blocks: ContentBlock[] | undefined): boolean {
+  if (!blocks) return false;
+  const pending = new Set([blocks]);
+  for (const group of pending) {
+    if (!Array.isArray(group)) return true;
+    for (const block of group) {
+      if (
+        !block ||
+        value === block.text ||
+        value === block.content ||
+        value === block.source?.data ||
+        value === block.reasoningContent
+      )
+        return true;
+      if (Array.isArray(block.content)) pending.add(block.content);
+    }
+  }
+  return false;
+}
+
+/** Only explicit display fields that do not mirror private data can be kept. */
+function displayFields(result: ToolResult): ToolResult {
+  const { id, toolName, presentation, uiVisibility, sensitive, isError, sandbox } = result;
+  const approved = (value: unknown): value is string =>
+    uiVisibility !== "hidden" &&
+    typeof value === "string" &&
+    value !== result.result &&
+    value !== result.error &&
+    !(result.question?.status === "answered" && result.question.answer === value) &&
+    !mirrorsContent(value, result.contentBlocks);
+  const { displayResult, transcriptResult } = result;
+  return {
+    id,
+    toolName,
+    withheld: true,
+    ...(presentation ? { presentation } : {}),
+    ...(uiVisibility ? { uiVisibility } : {}),
+    ...(sensitive ? { sensitive: true } : {}),
+    ...(isError ? { isError: true } : {}),
+    ...(sandbox
+      ? {
+          sandbox: {
+            backend: sandbox.backend,
+            ...(sandbox.network ? { network: sandbox.network } : {}),
+          },
+        }
+      : {}),
+    ...(approved(displayResult) ? { displayResult } : {}),
+    ...(approved(transcriptResult) ? { transcriptResult } : {}),
+  };
+}
+
+// Only this projection creates a key. A copy, including a JSON round trip,
+// loses the association. Never trust a mutable stream object's .result.
+const projections = new WeakMap<ToolResult, Readonly<ToolResult>>();
+
+export function projectSensitiveToolDisplay(result: ToolResult): ToolResult {
+  const { displayResult, transcriptResult, withheld: _withheld, ...fields } = displayFields(result);
+  const text = displayResult ?? transcriptResult ?? SENSITIVE_TOOL_RESULT_PLACEHOLDER;
+  const stream = {
+    ...fields,
+    ...(result.withheld ? { withheld: true as const } : {}),
+    result: text,
+  };
+  projections.set(
+    stream,
+    Object.freeze({
+      ...fields,
+      ...(fields.sandbox && { sandbox: Object.freeze({ ...fields.sandbox }) }),
+      withheld: true as const,
+      ...(fields.uiVisibility !== "hidden" && { displayResult: text }),
+    }),
+  );
+  return stream;
+}
+
+/** Shared by the journal and live fold. No body or question answer crosses
+ * this boundary on a hidden, withheld or sensitive result. */
 export function redactEventForJournal<E extends FoldEvent>(event: E): E {
   if (event.type === "tool_use_start" && event.toolCall.uiVisibility === "hidden")
     return { ...event, toolCall: { ...event.toolCall, args: {} } };
   if (event.type !== "tool_result") return event;
   const { result } = event;
-  const hidden = result.uiVisibility === "hidden";
-  if (!result.withheld && !result.sensitive && !hidden) return event;
-  // Only explicitly displayable fields may cross the journal boundary. In
-  // particular, never spread an adapter's raw payload or question answer.
-  const { id, toolName, presentation, uiVisibility, sensitive, isError, sandbox } = result;
-  const approved = (value: string | undefined) =>
-    !hidden && value !== undefined && value !== result.result && value !== result.error;
-  return {
-    ...event,
-    result: {
-      id,
-      toolName,
-      withheld: true,
-      ...(presentation ? { presentation } : {}),
-      ...(uiVisibility ? { uiVisibility } : {}),
-      ...(sensitive ? { sensitive } : {}),
-      ...(isError ? { isError } : {}),
-      ...(sandbox ? { sandbox } : {}),
-      ...(approved(result.displayResult) ? { displayResult: result.displayResult } : {}),
-      ...(approved(result.transcriptResult) ? { transcriptResult: result.transcriptResult } : {}),
-    },
-  };
+  const projected = projections.get(result);
+  if (projected && result.uiVisibility !== "hidden") return { ...event, result: projected };
+  if (!result.withheld && !result.sensitive && result.uiVisibility !== "hidden") return event;
+  return { ...event, result: displayFields(result) };
 }

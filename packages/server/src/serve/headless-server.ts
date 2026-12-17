@@ -32,6 +32,8 @@ import { sessionVersion3, validateSessionV3HostResult } from "@cjhyy/code-shell-
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { streamStaticFile } from "../static-files.js";
+import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
+import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
 import { ApprovalLeases, type HubApproval } from "../hub/approval-lease.js";
 import { HubUploads, hubJson, type PreparedHubUploads } from "../hub/uploads.js";
@@ -175,7 +177,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   );
   const sessionRootDir = resolve(opts.sessionRootDir ?? join(workerDataRoot, "sessions"));
   let sessionIndex: SessionIndex | undefined;
-  const getSessionIndex = () => (sessionIndex ??= createSessionIndex(sessionRootDir));
+  const getSessionIndex = () =>
+    (sessionIndex ??= createSessionIndex(sessionRootDir, {
+      historyDirectory: join(opts.dataDir, "session-v2"),
+    }));
   const expectedSessionRootDir = resolve(join(workerDataRoot, "sessions"));
   if (sessionRootDir !== expectedSessionRootDir) {
     throw new Error(
@@ -237,7 +242,14 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         })
       : undefined;
   const hubInputs = environment
-    ? createHubSessionInput(opts.dataDir, workspaceCwd, environment.id, sessionManager)
+    ? createHubSessionInput(
+        opts.dataDir,
+        workspaceCwd,
+        environment.id,
+        sessionManager,
+        undefined,
+        getSessionIndex,
+      )
     : undefined;
   // Sessions owned by the Session input protocol refuse agent/run; clients
   // that only speak agent/run (Desktop cloud projects) show them read-only.
@@ -346,6 +358,18 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     } catch {
       log("stream.coverage_unavailable", { sessionId });
       return false;
+    }
+    if (
+      hubInputs &&
+      !closing &&
+      typeof output?.outputCursor === "string" &&
+      output.outputCursor.trim()
+    ) {
+      try {
+        getSessionIndex().outputPublished(sessionId);
+      } catch {
+        log("session-history.unavailable", { sessionId });
+      }
     }
     notify("agent/streamEvent", {
       sessionId,
@@ -945,6 +969,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           return;
         }
         responses.track(session.id, res);
+        if (pathname === sessionAttachmentPath && hubInputs?.history) {
+          const login = historyLogin(hubAuth, req, session, () => !closing && !res.destroyed);
+          return hubInputs.history.handleAttachment(req, res, session.id, login);
+        }
         if (pathname === "/api/v1/environment" && req.method === "GET") {
           hubJson(res, 200, environment);
           return;
@@ -1049,6 +1077,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         );
       }
       log("tab.connected", { tabs: tabs.size });
+      let pendingReads = 0;
       const handleMessage = async (data: unknown): Promise<void> => {
         if (ws.readyState !== ws.OPEN) return;
         const identity = await hubAuth?.authenticate(req);
@@ -1082,7 +1111,25 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         if (!identity || !hubInputs || !isHubSessionMethod(parsed.method)) return routeMessage(parsed);
         const { id, method } = parsed;
         if (typeof id !== "string" && typeof id !== "number") {
+          if (method === "initialize") sessionProtocol.version ??= null;
           sendToTab(ws, hostQueryError(null, -32600, "request id required"), "session-input");
+          return;
+        }
+        if (isHubHistoryMethod(method) && hubInputs.history && hubAuth && session) {
+          const connected = () =>
+            !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session.id;
+          const login = historyLogin(hubAuth, req, session, connected);
+          // 存储读取不能挡住后续的重新协商。在途请求仍计入同一连接的上限。
+          pendingReads++;
+          void hubInputs.history
+            .read({ method, id, params: parsed.params }, sessionProtocol, login)
+            .then((line) => {
+              if (connected()) sendToTab(ws, line, "session-history");
+            })
+            .catch(() => log("session-history.reply_failed"))
+            .finally(() => {
+              pendingReads--;
+            });
           return;
         }
         try {
@@ -1645,7 +1692,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       let queued = 0;
       let chain = Promise.resolve();
       ws.on("message", (data) => {
-        if (++queued > 64) {
+        if (++queued + pendingReads > 64) {
           ws.close(1008, "too many queued requests");
           queued--;
           return;
