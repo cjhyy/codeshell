@@ -239,7 +239,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 方法 | 参数 | 返回 |
 |---|---|---|
 | `sessions/list` | `hostId`、`projectId`，可选 `cursor`、`limit`（1–64）、`includeArchived` | `hostId`、`projectId`、`directoryVersion`、`sessions`，有下一页才给 `nextCursor`。每行含来源、运行时、标题和标题来源、创建和活动时间、运行状态、设置、生效值、工作区、置顶、归档及待处理数量 |
-| `sessions/open` | `sessionId`、`initialTurnsPage?: { limit, itemsView }` | 会话记录 + 第一页轮 + `backwardsCursor` + **水位 `watermark`** + 当前仍可操作的提问和审批 `pending` |
+| `sessions/open` | `hostId`、`sessionId`，可选 `initialTurnsPage`（`limit` 和 `itemsView` 均可省略） | 会话记录 `session`、流身份 `incarnation`、首屏的轮 `turns`、可选的 `backwardsCursor`、水位 `watermark` 和当前仍可操作的提问与审批 `pending` |
 | `turns/list` | `cursor?`、`limit`、`sortDirection`（默认 `desc`）、`itemsView`：`notLoaded` / `summary` / `full`（默认 `summary`） | `data: Turn[]`、`nextCursor`、`backwardsCursor` |
 | `items/list` | `turnId?`、`parentItemId?`、`cursor?`、`limit`、`deferOutput?` | `data: Item[]`、`nextCursor`、`backwardsCursor` |
 | `items/read` | `turnId`、`itemIds`（1–100）、`range?` | 完整条目，或某一段输出 |
@@ -254,7 +254,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - `open` 从最新一轮开始倒序返回，`backwardsCursor` 供 `turns/list` 接着读更早的轮，排除刚读到的最早一轮。没有更早的轮就省略。`turns/list` 无游标默认倒序，`items/list` 无游标按展示顺序升序。两个列表的 `nextCursor` 沿本页方向继续，排除末行。`backwardsCursor` 从本页首行向相反方向读，包含首行，便于更新边界。方向和是否含锚点由游标认证。带游标时可省略方向，显式指定的方向必须与游标一致。改变页长不改变位置。
 - `full` 只标在顶层条目已经给全的轮上。后续轮放不下时先结束该页，游标指向还没返回的轮。单独一轮也超过 200 条或 1 MiB 时，该轮返回实际的 `itemsView: "summary"`，由需要全文的客户端按 `turnId` 调 `items/list` 续读。若摘要本身也无法装入单页，用 `notLoaded` 和同一分页入口。不得把截断的数组标成 `full`，也不得反复返回相同的空页。
 - `summary` 每轮给：第一条用户消息、最终回复，再加还在等人处理的提问和审批。
-- **已登记且确认尚未发布输出**。无游标时，`turns/list` 和 `items/list` 返回空列表。`items/read` 按请求顺序保留全部缺项及重复次数，请求范围时另给 `range.status: "missing"`。照常核对回包预算。带游标时仍先核对签名、访问范围和筛选条件。无效游标返回参数错误，核对通过的旧游标因当前没有已发布的日志身份而返回 `-32021`。登记失败、来源损坏和存储不可用均不能按空会话处理。
+- **已登记且确认尚未发布输出**。存储核实登记身份一致且没有已发布的日志凭据后，`sessions/open` 返回空的 `turns`、与本次登记绑定的独立 `incarnation` 和零水位，仍须核对当前等待方。首条输出发布后流身份改变，客户端须重新打开，不能沿用原水位。无游标时，`turns/list` 和 `items/list` 返回空列表。`items/read` 按请求顺序保留全部缺项及重复次数，请求范围时另给 `range.status: "missing"`。照常核对回包预算。带游标时仍先核对签名、访问范围和筛选条件。无效游标返回参数错误，核对通过的旧游标因当前没有已发布的日志身份而返回 `-32021`。登记失败、来源损坏和存储不可用均不能按空会话处理。
 
 单页按完整结果序列化后的 UTF-8 字节计量，包含 JSON 转义、游标和其余元数据。`turns/list` 和 `items/list` 查无结果时不带游标，扣除响应信封后能放下 `{"data":[]}` 的 11 字节就返回空列表。有记录但放不下首行时，仍按下述规则缩减或报告超限。下一条放不下时，结束当前非空页，从该条继续。单条本身就超限时，先将可分段读取的内容改成带长度的预览，逐文件 diff 可置 `diffDeferred`。文件或待办列表仍超限时，只保留放得下的完整元素，标记 `filesTruncated` 或 `tasksTruncated`。不缩短业务标识、路径和统计值，不改库中原条目。没有安全缩减方式时明确返回超限错误，避免空页循环。
 
@@ -949,3 +949,11 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §5.3、§13.7 原生登记的 Electron 验收原来把跨轮的目录版本当作登记次数。在隔离环境逐次核对目录事务，控制会话收到新输入时，活动更新把项目版本从 1 推到 3。写锁期间、关闭、重启和重放原输入都保持 3。补登记只插入一行并把版本推进到 4，随后活动更新到 5。已登记会话再运行时只有活动更新，未登记旧会话续跑不影响目录。验收须分开核对登记事务、有效活动变化和无变化的重放，不固定每轮中间投影的次数。
 
 §9 第 3 步 D 登记验收。隔离测试库分别记录登记插入、有效活动时间变化和项目版本写入。以已完成的轮和相符的投影身份、序号、哈希为核对边界，逐项检查每个原因只推进一个版本。复验写锁、重启、回执重放和旧会话续跑均无额外登记或版本变化。只在测试副本中额外推进一次版本，断言能抓住多出的写入。
+
+**第 3 步子 PR E（首屏和待处理请求）的取舍与验收。**
+
+§5.2、§13.4 用合成事件验证审批号和工具调用号相同的情形。通知给出的初始地址指向工具本身，折叠器另为审批分配了条目。两个子代理使用相同调用号提问时，条目分别归属各自的代理。同步提问尚无工具结果时是 `inProgress`，异步提问已经有 `waiting` 也不能证明仍有等待方。以经过核验的投影确定地址，以当前等待方确定能否操作。重新使用子会话时，子会话 id 和当前代理 id 可能不同。
+
+§13.4 在 Hub 提交审批至收到执行进程确认之间，重复提交已被拒绝，待处理计数仍为一。应在此期间停止提供可答请求，只有执行进程未接收决定且原请求仍有效时才能重新提供。另在桌面和 Hub 验证了继续等待的情形。生产方撤掉期限后，用原请求号再次通知，等待队列仍按旧时间移除问题。须以原生产方确认的期限为准，重放和已结束的请求不能复活。
+
+§4.2、§5.2 采纳实施报告第四节第 8 条。已登记且经存储确认尚未发布输出、身份一致的会话，首屏使用与登记身份绑定的独立标识和零水位，不公开内部登记凭据。首条输出发布后切到真实流身份，客户端重新打开。不能沿用空会话的水位接收另一条流，也不能把损坏、失去授权或无法核实的来源当成空会话。
