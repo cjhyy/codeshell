@@ -243,7 +243,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | `sessions/open` | `hostId`、`sessionId`，可选 `initialTurnsPage`（`limit` 和 `itemsView` 均可省略） | 会话记录 `session`、流身份 `incarnation`、首屏的轮 `turns`、可选的 `backwardsCursor`、水位 `watermark` 和当前仍可操作的提问与审批 `pending` |
 | `turns/list` | `cursor?`、`limit`、`sortDirection`（默认 `desc`）、`itemsView`：`notLoaded` / `summary` / `full`（默认 `summary`） | `data: Turn[]`、`nextCursor`、`backwardsCursor` |
 | `items/list` | `turnId?`、`parentItemId?`、`cursor?`、`limit`、`deferOutput?` | `data: Item[]`、`nextCursor`、`backwardsCursor` |
-| `items/read` | `turnId`、`itemIds`（1–100）、`range?` | 完整条目，或某一段输出 |
+| `items/read` | `turnId`、`itemIds`（1–100）、`range?`、`filePage?` | 条目和缺项，可另取某一字段的一段正文，或续读一条本轮改动的明细 |
 | `sessions/changes` | `hostId`、`sessionId`、`incarnation`、`since`（水位或上一页的游标）、可选的 `limit` | `turns[]`、`items[]`、`removed[]`、`next`（下一页游标；没有更多时给当前水位）、`more: boolean`；变化量超过恢复预算时改回 `reset: true`。对账不分视图，可能含工具条目，不带当前等待方 |
 | `sessions/updateSettings` | `hostId`、`sessionId`、`operationId`，另传 `permission`、`model`、`effort` 中的至少一项 | `settings`、`effective`、`directoryVersion` |
 | `sessions/updateMeta` | `hostId`、`sessionId`、`operationId`，另传 `customTitle`、`pinned`、`archived` 中的至少一项 | 完整的 `session` 和 `directoryVersion` |
@@ -262,6 +262,10 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 桌面、手机和 Hub 对经过分页、缩减后仍放不下的读取结果统一返回错误码 `-32023`。客户端只在 `items/read` 请求含多条且收到此码时拆分批次，保留原顺序和重复次数。单条不能再拆，不能原样循环重试。传输层发现成功包违反预算或结构时仍按内部错误 `-32603` 处理。客户端不依赖错误文案或可选的 `error.data`。
 
 `items/read` 没有分页游标。在同一轮内按请求顺序分别返回 `data` 和 `missing`，重复请求保留次数。只有条目不存在才记入 `missing`。指定了 `range` 时仍返回所请求的条目或缺项记录，字段状态由 `range.status` 单独表示。多条请求合计超限时，明确返回批量过大，由客户端拆成更小的批次重试，不把未返回的条目标为 `missing`。按范围读允许因转义开销缩短实际回包，按返回正文的 UTF-8 字节数推进。起点不在字符边界、长度连下一个字符都装不下时，返回参数错误。
+
+`filePage` 只用于一个 `scope: "turn"` 的 `fileChange`，与 `range` 互斥。首段有 `fileWindow` 时，按文件、遗漏记录、跟踪路径、调用标识的顺序累计已收条数，以 `offset` 和原条目的 `updatedOrdinal` 续读，直到达到 `total`。每段最多 128 条，首段的记录预算为 32 KiB，头部和信封另计并受总预算约束。续页不覆盖原条目。快照换版后放弃旧页和旧补丁，以新版本为准。按文件读取补丁仍用 `range.field = "diff"` 和原路径。
+
+`range.field` 要覆盖条目中可截断的展示正文。目标的 `objective`、`gaps`、`waitingForUser`、`openQuestion`，交接的 `transferSummary` 和提问的 `answer` 也按各自的有效写入位置读取。异步回答归原提问，依据请求标识关联，不能把用户消息或其他工具的正文当成答案。
 
 同一帧可以有多条消息，一个条目的起止事件之间也可以穿插其他条目。对索引没放全的字段，投影时依据实际生效的折叠操作，在详情游标中记录重取所需的来源位置，例如事件序号、块序号或文字增量的有效区间。只存定位信息，不复制正文或每条事件的折叠状态。整条替换、字段覆盖、清除、回执转移和撤销同步更新定位。读取时在同一会话、同一轮内按条目核对字段，逐文件 diff 还要核对路径。只在原始区间的身份和哈希链验证成功后返回结果。不得按预览或长度猜测归属，也不得从头重放整个会话。已完整保存在索引里的内容可直接分段返回。所需的原始内容已淘汰时，保留条目预览并在范围结果返回 `archived`。跨淘汰边界的条目仍能取回保留段内完整写入的新字段。
 - **`sessions/changes` 是唯一的增量接口**，断线恢复和手机轮询都用它。之前设计的 `items/list { updatedAfter }` 取消，因为它漏四种情况：
@@ -510,6 +514,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - 插话（`steer_injected`）：当前轮里的一条 `userMessage`，带 `steer: true`。
 - 没有 `runId` 的事件（Host 在运行之外发的后台任务完成、迟到的错误）：挂到这个会话最近的一轮末尾；会话还没有任何一轮时，放进一个合成的轮 `pre:<sessionId>`。
 - 状态：`inProgress`、`completed`、`interrupted`（用户停止）、`failed`（带 `error`）。来自 `turn_complete.reason`，按现有 `TerminalReason` 的固定取值映射。
+- 完成轮保留 `turn_complete.outcome.modelStop` 明确提供的 `refused` 或 `filtered`。两者都维持 `completed` 状态，界面各展示一次对应的终止原因，保留已有的部分回复。没有该字段时不从回复内容或空白推断。
 - 最终回复：`turn_complete.text` 对应的那条 `agentMessage`，记进 `finalAgentItemId`；没有文本的轮（只跑了工具就被停掉）这一项为空。
 - 用量：`turn_complete` 上现在没有用量。结束时取 `getRunUsage()`（`run-finalize.ts:423`，只含本轮，不混会话累计值）并进 `turn_complete` 一起落盘，投影写进 `turns.usage`。`usage_update` 继续只走实时。
 - `summary` 视图每轮返回：第一条非插话的 `userMessage`、最终回复、所有 `status` 为等待中的 `question` 和 `approval`。
@@ -1049,3 +1054,11 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §4.3、§13.3 对照 `engine.ts` 的捕获轮标识、`turn-diff.ts` 的捕获时间和原桌面 `messages-reducer/turnDiff.ts`。新折叠的 8 项独立测试有 5 项失败。捕获时间 40 的空快照之后收到时间 20 的旧快照会恢复已撤销文件。显式未知轮可清空当前轮。连续 67 轮后，第 1 轮的迟到快照在连续折叠和恢复检查点两条路径上均清空第 67 轮。遗漏文件只剩数量，无法展示路径和原因。按上述归属和顺序在共用折叠层修正，再核对界面。
 
 §7 另核对两项在本段起点即失败的浏览器夹具。390 像素视口下顶栏宽 366 像素，会话身份按钮使滚动宽度达到 369 像素。子代理导航夹具传空项目列表，面板按现有规则过滤了所属项目。对照中仅补入对应项目，16 次导航均通过。工作台接入时保留项目移除保护、原断言和宽度容差。
+
+**第 6 步，文件改动复验与条目正文核对**
+
+§5.2、§13.3 修正捕获轮和时间后，主审原 8 项、新增 23 项及架构等 76 项检查均通过。SQLite 到 Chromium 的合成回放中，水位依次为 7、8、11、13，条目首次位置始终为 3，更新序号为 3、8、8、12。迟到快照没有替换已展示的补丁，最后净改动归零。另核实 `trackedPaths` 含还原和遗漏，`toolCallIds` 属于整轮，不能据此计算每文件写入次数或断言父快照已包含子代理改动。跨工作树来源和覆盖关系仍待逐项核实。
+
+§13.3 用真实 `TurnDiffTracker` 在临时目录捕获两个文件。首个文件名含制表符时，生产方仍给出两条记录，折叠在第一条停止，后一个普通文件的短补丁和超过 64 KiB 的补丁末段均返回 `missing`。换成普通文件名后均可读取。单条无法展示的路径不能遮掉后续合法文件，按原记录和精确路径核对差异，不能因筛选而错位。
+
+§5.2、§13.2 经日志写入和 SQLite 投影，普通消息从字节偏移 69,000 处可读，目标四个字段、交接摘要及同步、异步回答的同一读取均被拒为参数错误。`run-finalize.ts` 已给出拒答和过滤的结构化原因，原桌面按原因展示，但完整和摘要两种 v3 读取各自都无法区分普通完成、拒答和过滤。下一段按上述字段补齐受控读取和展示。
