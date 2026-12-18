@@ -520,6 +520,7 @@ describe("BackgroundBrowserRuntime", () => {
       url: "about:blank",
       show: false,
       backgroundThrottling: false,
+      useChromiumUserAgent: true,
       partition: "persist:browser:automation:job-1",
     });
     expect(h.calls).toEqual(["navigate:https://example.com/"]);

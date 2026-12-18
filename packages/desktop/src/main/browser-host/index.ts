@@ -30,7 +30,9 @@ export interface BrowserHostOpenOptions {
   show?: boolean;
   /** Keep timers/rendering active while the window is hidden. */
   backgroundThrottling?: boolean;
-  /** 覆盖 UA(伪装桌面 Chrome 等);省略用默认。 */
+  /** Only built-in task windows opt in. Leave credential windows on their native UA. */
+  useChromiumUserAgent?: boolean;
+  /** An explicit UA takes precedence over the task default. */
   userAgent?: string;
   onFailLoad?: (info: { errorCode: number; errorDescription: string; url: string }) => void;
   onRenderGone?: (info: { reason: string }) => void;
@@ -142,7 +144,14 @@ export async function openBrowserHost(opts: BrowserHostOpenOptions): Promise<Bro
     });
   }
 
-  if (opts.userAgent) win.webContents.setUserAgent(opts.userAgent);
+  if (opts.userAgent !== undefined) {
+    win.webContents.setUserAgent(opts.userAgent);
+  } else if (opts.useChromiumUserAgent) {
+    // Keep Chromium's own platform and version, scoped to this window before its first request.
+    const native = win.webContents.getUserAgent();
+    const chromium = native.replace(/ Electron\/[\w.+-]+(?= |$)/g, "");
+    if (chromium !== native) win.webContents.setUserAgent(chromium);
+  }
   // 不能裸 await:登录页常在初始导航里就客户端重定向(location.href / meta-refresh),
   // 会让 loadURL 以 ERR_ABORTED reject。这属正常,吞掉别让 openBrowserHost 抛错关窗;
   // 真正的加载失败由 did-fail-load(onFailLoad)上报。
