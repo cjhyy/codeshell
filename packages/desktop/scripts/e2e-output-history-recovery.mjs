@@ -77,6 +77,11 @@ const step = async (name, body) => {
   await body();
   observations.push(name);
 };
+// An earlier process already confirmed and published the checkpoint, then
+// ended with only its registration change prepared. A fresh App must show it.
+const confirmedBeforeLaunch = process.argv.includes("--confirmed-before-launch");
+const reviewStep = (name, body) => (confirmedBeforeLaunch ? undefined : step(name, body));
+const coldStep = (name, body) => (confirmedBeforeLaunch ? step(name, body) : undefined);
 async function verifyProcesses() {
   mainIdentity = await verifyElectronMainIdentity(app, {
     executable: createRequire(import.meta.url)("electron"),
@@ -180,7 +185,7 @@ async function verifyRecoveredAnswer(seed) {
   answerViews.push({ pages: pages.length, chars: expected.length, sha256: hash(expected) });
 }
 try {
-  await seedRecords();
+  await seedRecords(...(confirmedBeforeLaunch ? ["--confirmed-before-launch"] : []));
   // A late no-project prompt must not cover the recovery review after hydration.
   await seedViewOnlyWorkbench(isolated);
   const seed = await json(join(isolated.home, "recovery-seed.json"));
@@ -191,6 +196,11 @@ try {
       mainEntry: fixture.mainEntry,
       env: fixture.env,
       runtimeTimeoutMs: 120_000,
+      ...(confirmedBeforeLaunch && {
+        mainBootstrap: fileURLToPath(
+          new URL("./output-history-recovery-observer.cjs", import.meta.url),
+        ),
+      }),
     });
     mainPid = app.process().pid;
     win = await findCodeShellWindow(app);
@@ -212,7 +222,7 @@ try {
   });
   const rendererErrors = captureRendererErrors(win);
   const recovery = win.locator("[data-native-output-recovery]");
-  await step(
+  await reviewStep(
     "incomplete history blocks sending and exposes an actual recovery review",
     async () => {
       await recovery.getByRole("button", { name: "Review recovery", exact: true }).waitFor();
@@ -241,7 +251,7 @@ try {
       await win.screenshot({ path: join(evidence, "review.png"), animations: "disabled" });
     },
   );
-  await step(
+  await reviewStep(
     "explicit confirmation checkpoints the same session and fully reloads all journal pages",
     async () => {
       await recovery
@@ -358,7 +368,7 @@ try {
       await win.screenshot({ path: join(evidence, "recovered.png"), animations: "disabled" });
     },
   );
-  await step(
+  await reviewStep(
     "new production-writer output and renderer reload retain the gap without replaying old work",
     async () => {
       await seedRecords("--append-after-checkpoint");
@@ -391,6 +401,62 @@ try {
         [],
       );
       assert.equal(await readFile(seed.attachment, "utf8"), "OWNED ATTACHMENT PRESERVED");
+    },
+  );
+  await coldStep(
+    "a fresh App shows the already confirmed checkpoint on first open without another acceptance",
+    async () => {
+      const prepared = await json(join(isolated.home, "prepared.json"));
+      assert.notEqual(prepared.pid, mainPid);
+      assert.notEqual(prepared.before, prepared.after);
+      // Read on the first open: no reload, review, confirmation or input.
+      await verifyRecoveredAnswer(seed);
+      await recovery
+        .getByText("This conversation has a known history gap", { exact: true })
+        .waitFor();
+      const order = await app.evaluate(() => globalThis.outputRecoveryOrder);
+      const opens = order.filter((event) => event.startsWith("reply session-v2/sessions/open"));
+      assert.ok(opens.length >= 1);
+      assert.deepEqual(
+        opens.filter((event) => event !== "reply session-v2/sessions/open ok"),
+        [],
+        "the replaced registration is never opened",
+      );
+      const firstOpen = order.indexOf("request session-v2/sessions/open");
+      assert.ok(order.indexOf("history reset") >= 0 && order.indexOf("history reset") < firstOpen);
+      assert.ok(order.indexOf("end status") >= 0 && order.indexOf("end status") < firstOpen);
+      assert.equal(order.includes("begin plan"), false);
+      assert.equal(order.includes("request agent/run"), false);
+      assert.equal(order.includes("request session-v2/sessions/submitInput"), false);
+      await win.screenshot({ path: join(evidence, "cold-open.png"), animations: "disabled" });
+      await win.reload();
+      await verifyRecoveredAnswer(seed);
+      assert.equal(answerViews.length, 2);
+      assert.deepEqual(answerViews[0], answerViews[1]);
+      await verifyProcesses();
+      assert.deepEqual(rendererErrors, []);
+      const operations = await rows(join(isolated.home, "recovery-operations.jsonl"));
+      assert.deepEqual(
+        operations.filter(
+          (item) =>
+            item.operation === "sessions:outputRecoveryApply" ||
+            item.operation === "sessions:outputJournal" ||
+            item.kind === "forbidden",
+        ),
+        [],
+      );
+      // The same single checkpoint, accepted once in the earlier process.
+      const state = await json(join(seed.directory, "state.json"));
+      assert.equal(state.outputHistoryRecovery.planId, prepared.planId);
+      assert.equal(state.outputHistoryRecovery.recoveryId, prepared.recoveryId);
+      assert.equal(state.outputJournalBinding.coverageIdentity, prepared.after);
+      assert.equal(state.outputCoverage.unpaired, false);
+      assert.deepEqual(await readdir(join(seed.directory, ".output-history-recovery")), [
+        prepared.recoveryId,
+      ]);
+      await writeFile(join(evidence, "cold-order.json"), JSON.stringify(order, null, 2), {
+        mode: 0o600,
+      });
     },
   );
   passed = true;
