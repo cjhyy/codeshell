@@ -82,6 +82,7 @@ export function foldWorkEvent(c: FoldContext, event: FoldEvent): boolean {
       return true;
     case "approval_requested": {
       const target = targetFor(c, event);
+      if (event.toolCallId && target.scope.tools[event.toolCallId]?.suppressed) return true;
       const seen = (target.scope.approvalsSeen ??= []);
       if (c.state.approvals[event.requestId] || seen.includes(event.requestId)) return true;
       remember(seen, event.requestId, foldStateLimits.waitingRequests);
@@ -325,6 +326,10 @@ function workStarted(c: FoldContext, event: Of<"background_work_started">): void
     } else admitWork(c, workId, entry);
   };
   if (tool) {
+    if (state.browserOwners)
+      state.browserOwners = state.browserOwners.filter(
+        (o) => o.turnId !== turnId || o.itemId !== tool.itemId,
+      );
     tool.workId = workId;
     tool.bound = true;
   }
@@ -390,6 +395,9 @@ function workStarted(c: FoldContext, event: Of<"background_work_started">): void
         clear: [
           "images",
           "imageCount",
+          "browser",
+          "browserBoundary",
+          "uiVisibility",
           "result",
           "error",
           "isError",

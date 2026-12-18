@@ -11,6 +11,8 @@ import type { SessionItemOf } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
 import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
 import { trackReply, terminalSegment, segmentId } from "./segments.js";
+import { activity, journalActivity } from "./browser.js";
+import { trackBrowser, settleBrowser } from "./browser-work.js";
 import { imageMetadata } from "./tool-images.js";
 import { turnDiff } from "./turn-files.js";
 import { utf8Prefix } from "./utf8.js";
@@ -105,6 +107,13 @@ export function foldEvent(state: FoldState, input: FoldInput): FoldOp[] {
   const event = redactEventForJournal(input.event);
   if (IGNORED.has(event.type)) return [];
   const c = new FoldContext(state, event, input.ordinal);
+  if (event.type === "background_agent_completed" && event.browserWork) {
+    const { kind, id } = event.browserWork;
+    if (event.agentId === "browser-" + kind + "-" + id)
+      settleBrowser(c, event.browserWork, event.status);
+    return c.finish();
+  }
+  if ("agentId" in event && event.agentId) state.childBoundary = input.ordinal;
   const agent = "agentId" in event && event.agentId ? state.agents[event.agentId] : undefined;
   if (agent?.suppressed) {
     if (event.type === "agent_end" || event.type === "background_agent_completed")
@@ -153,7 +162,7 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
     case "tool_use_args_delta": {
       const target = targetFor(c, event);
       const tool = target.scope.tools[event.toolCallId];
-      if (tool && !tool.hidden && !tool.settled && !tool.workId)
+      if (tool && !tool.hidden && !tool.settled && !tool.workId && !tool.browser)
         c.ops.push({
           op: "patchItem",
           turnId: target.turnId,
@@ -518,7 +527,15 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
     scope.tools[toolCall.id] = { itemId, type: presentation, hidden: true };
     return;
   }
+  const uiVisibility =
+    !c.external && presentation === "toolCall" && !toolCall.serverName
+      ? visible(toolCall.uiVisibility)
+      : undefined;
+  const start = uiVisibility && journalActivity(toolCall.toolName, toolCall.browser);
+  const browser = start && activity(start.operation);
   scope.tools[toolCall.id] = {
+    ...(uiVisibility && { uiVisibility, browserName: toolCall.toolName }),
+    ...(browser && { browser }),
     itemId,
     type: presentation,
     ...(known?.workId ? { workId: known.workId } : {}),
@@ -534,7 +551,10 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
   c.add(turnId, target.parent, itemId, "inProgress", {
     type: presentation,
     ...tool,
-    ...argumentFields(presentation, toolCall.args),
+    ...(uiVisibility && { uiVisibility }),
+    ...(browser
+      ? { browser, browserBoundary: c.state.childBoundary ?? 0 }
+      : argumentFields(presentation, toolCall.args)),
     ...(known?.workId ? { workId: known.workId, background: true } : {}),
     ...(presentation === "fileChange" ? { scope: "tool" as const } : {}),
     ...(presentation === "mcpToolCall" && toolCall.serverName !== undefined
@@ -561,6 +581,10 @@ function resultFields(
   };
 }
 
+function visible(value: unknown) {
+  return value === "milestones" || value === "full" ? value : undefined;
+}
+
 function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   const target = targetFor(c, event);
   const { scope, turnId } = target;
@@ -584,6 +608,7 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
     };
     return;
   }
+  if (tool?.browserName && (c.external || tool.browserName !== result.toolName)) return;
   if (tool) tool.settled = true;
   const fields = resultFields(result);
   // Keep the existing standalone late receipt, without a cross-turn image address.
@@ -591,7 +616,21 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
     delete fields.images;
     delete fields.imageCount;
   }
-  const failed = fields.isError === true;
+  const uiVisibility =
+    !c.external && !fallback && (tool?.type ?? result.presentation ?? "toolCall") === "toolCall"
+      ? (tool?.uiVisibility ?? visible(result.uiVisibility))
+      : undefined;
+  const metadata =
+    uiVisibility && !fields.withheld && (!tool || tool.browser)
+      ? journalActivity(result.toolName, result.browser, fields.isError)
+      : undefined;
+  const browser =
+    metadata ||
+    (!fields.withheld && tool?.browser
+      ? activity(tool.browser.operation, undefined, fields.isError)
+      : undefined);
+  const failed = fields.isError === true || !!browser?.failed;
+  if (browser && (fields.images || failed)) browser.milestone = true;
   const ended = c.at !== undefined ? { completedAt: c.at } : {};
   if (tool?.hidden || (!tool && isHidden(result))) {
     // A spawn that failed before any agent or work existed still has to show.
@@ -641,8 +680,24 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
       ...ended,
     });
   }
+  if (browser) trackBrowser(c, { turnId, itemId, browser });
+  if (fields.withheld && (tool.browser || uiVisibility)) {
+    c.ops.push({
+      op: "patchItem",
+      turnId,
+      itemId,
+      updatedOrdinal: c.ordinal,
+      clear: ["browser", "browserBoundary", "args", "summary"],
+      fields: {},
+    });
+  }
   c.patch(turnId, itemId, {
     ...fields,
+    ...(uiVisibility && { uiVisibility }),
+    ...(browser && {
+      browser,
+      ...(!tool.browser && { browserBoundary: c.state.childBoundary ?? 0 }),
+    }),
     status: tool.declined ? "declined" : failed ? "failed" : "completed",
     ...ended,
   });

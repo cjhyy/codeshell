@@ -77,6 +77,9 @@ export interface OpenText {
 }
 
 export interface OpenTool {
+  uiVisibility?: "milestones" | "full";
+  browser?: import("./browser.js").BrowserActivity;
+  browserName?: string;
   itemId: string;
   type: SessionItemType;
   settled?: true;
@@ -175,6 +178,8 @@ export interface FoldState {
   version: 1;
   sessionId: string;
   turns: Record<string, FoldTurn>;
+  browserOwners?: import("./browser-work.js").BrowserOwner[];
+  childBoundary?: number;
   /** The turn that unanchored events attach to. */
   latestTurnId?: string;
   /**

@@ -1,4 +1,12 @@
 /** Session v3 item and turn shapes. One definition for every client and the index. */
+import {
+  browserOperations,
+  browserCodes,
+  receiptPattern,
+  takeoverReasons,
+  takeoverStates,
+  downloadStates,
+} from "../session/item-fold/browser.js";
 import { z } from "zod";
 import { displayName, executionPath } from "../session/item-fold/capture-source.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
@@ -104,6 +112,21 @@ export const toolImagePage = z
   .min(1)
   .max(limits.toolImages);
 
+const receiptId = z.string().max(128).regex(receiptPattern);
+const browserActivity = z.strictObject({
+  operation: z.enum(browserOperations),
+  milestone: z.boolean(),
+  code: z.enum(browserCodes).optional(),
+  failed: flag,
+  takeover: z
+    .strictObject({ id: receiptId, state: z.enum(takeoverStates), reason: z.enum(takeoverReasons) })
+    .optional(),
+  downloads: z
+    .array(z.strictObject({ id: receiptId, state: z.enum(downloadStates) }))
+    .min(1)
+    .max(16)
+    .optional(),
+});
 const tool = {
   /** Absent only for background work whose launching call was never recorded. */
   toolCallId: v3Id.optional(),
@@ -285,7 +308,14 @@ const itemShape = z.discriminatedUnion("type", [
     type: z.literal("mcpToolCall"),
     server: z.string().max(256).optional(),
   }),
-  z.strictObject({ ...base, ...tool, type: z.literal("toolCall") }),
+  z.strictObject({
+    ...base,
+    ...tool,
+    type: z.literal("toolCall"),
+    uiVisibility: z.enum(["milestones", "full"]).optional(),
+    browser: browserActivity.optional(),
+    browserBoundary: v3Ordinal.optional(),
+  }),
   z.strictObject({
     ...base,
     type: z.literal("subAgent"),
@@ -430,6 +460,12 @@ const itemShape = z.discriminatedUnion("type", [
   }),
 ]);
 export const sessionItem = itemShape.refine((item) => {
+  if (
+    item.type === "toolCall" &&
+    item.browser &&
+    (!item.uiVisibility || !item.toolCallId || item.source.channel !== "native" || item.withheld)
+  )
+    return false;
   if (!("images" in item && item.images))
     return !("imageCount" in item && item.imageCount !== undefined);
   return (
