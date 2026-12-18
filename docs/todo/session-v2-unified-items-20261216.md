@@ -356,7 +356,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 端 | 换成 | 删掉 |
 |---|---|---|
 | 桌面渲染层 | 用客户端包的存储；现有消息组件改成按条目类型画 | `messages-reducer/`、`renderer/types.ts` 的 `applyStreamEvent`、`streamCoalescer.ts`、`outputJournalRecovery.ts`、`useTranscriptBuckets.ts` 里的三段式加载、`transcript-cache/`、IPC `sessions:outputJournal` / `sessions:transcriptPage`、localStorage 里的会话索引和权限/模型覆盖 |
-| 网页 Hub | 同上 | `serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
+| 网页 Hub | 主聊天目录和会话共用当前 WebSocket 上的 v3 客户端。重连后重新协商，按原水位对账 | 主聊天目录的 `readManagedSessions` 调用、`serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
 | 手机 | 同上；`WorkSessionTranscript` 和 `ChatItemView` 合成一套按类型画的组件，命令画终端块、改动画 diff、子代理可点进去 | `mobileSessionReads.ts` 的轮询和追帧、`mobileOutputClient.ts` 的旧历史接口（`session.history*`、`session.outputJournal`、`session.stream`）、`MobileHistoryItem` |
 | CLI 房间界面 | 就是普通会话界面，加「只读观察 / 接管」的状态条 | `CCConversationView` 的 `roomMsgToEvent` / `ccHistoryToEvents` |
 
@@ -1014,3 +1014,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §7、§13.5 在 `a20e5b919` 上复验。设置和整行各自核对版本，改名、置顶和模型设置的两组测试共覆盖 144 种回执顺序，均与各组最终提交的值一致。首屏与同一会话的目录行冲突时只补读一轮 `notLoaded` 核实会话记录，保留原来的水位、历史和等待方。原 20 项探针均通过。另复现推送连接尚未取得目录行时，写回执已到，核实期间切走再切回或刷新同一会话，会话视图仍持有旧标题。会话订阅和 `changes` 都不提供标题。复用历史时须让当前视图完成未决的记录核实，已退役视图的回包不得改变当前授权。
 
 §7、§13.5 在 `9af5e48ab` 上复验。切回会话时先显示缓存历史。若写入成功后会话记录仍待核实，复用这份历史的当前视图会在订阅同步后独立核实一次，也可在旧读取先完成时提前核实。核实异步完成，`open` 返回时可能仍在进行。旧视图的回包和拒权不影响新视图，当前撤权继续生效。没有推送时复用前台读取等待方的请求。原 20 项探针、144 种回执顺序、8 个切换和同步场景、129 项客户端回归均通过。再次双向遍历 337 轮并回放 42 组输入，Chromium 与 Hermes 的恢复结果均与 Host 直读一致。
+
+**12-19 第 7 步网页 Hub 接入前核对（`c468f6305`）。**
+
+§7、§13.1 用已登记的合成会话连接独立 Hub。网页主聊天在首连和重连时都用 HTTP 读取目录，选中会话后只申请版本 2，随后调用 `session-v2/resolve` 和 `serve/sessionOutputPage`。断线期间追加的一轮在重连后可见。另用模拟传输复现握手返回 `-32601` 时网页会回退到 `agent/query` 的 `session_detail`。迁移时主聊天的目录、正文和恢复路径都要切换，协商失败不得再读旧记录。
+
+同一回环场景下，共享客户端两次都协商到版本 3，重连时从水位 4 调用 `sessions/changes` 补到 8。按轮次序号排列后，两轮共四个条目的标识、类型、更新序号和正文均与重新 `sessions/open` 一致。两次独立复验结果相同。此项只验证接入前的读取链路，网页切换后还需重跑。
