@@ -28,3 +28,44 @@ export function toolRequest(
     typeof req.modelSupportsVision === "boolean"
   );
 }
+
+/** Job ids the browser takeover follower assigns; structured, never derived from page text. */
+export const BROWSER_HANDOFF_JOB_PREFIX = "browser-handoff-";
+export const MAX_FORWARDED_RESULTS = 16;
+export const MAX_FORWARDED_TEXT = 16_000;
+
+/** A Main-owned browser handoff result crossing the session's private authority port. */
+export interface ForwardedBrowserResult {
+  /** Main's mailbox envelope id: the Host deduplicates replays across port generations. */
+  id: string;
+  agentId: string;
+  status: "completed" | "failed" | "cancelled";
+  finalText: string;
+  enqueuedAt: number;
+}
+
+function forwardedResult(value: unknown): value is ForwardedBrowserResult {
+  return (
+    record(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    value.id.length <= 128 &&
+    typeof value.agentId === "string" &&
+    value.agentId.length <= 200 &&
+    value.agentId.startsWith(BROWSER_HANDOFF_JOB_PREFIX) &&
+    (value.status === "completed" || value.status === "failed" || value.status === "cancelled") &&
+    typeof value.finalText === "string" &&
+    value.finalText.length <= MAX_FORWARDED_TEXT &&
+    typeof value.enqueuedAt === "number" &&
+    Number.isFinite(value.enqueuedAt)
+  );
+}
+
+export function forwardedResults(value: unknown): value is ForwardedBrowserResult[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_FORWARDED_RESULTS &&
+    value.every(forwardedResult)
+  );
+}
