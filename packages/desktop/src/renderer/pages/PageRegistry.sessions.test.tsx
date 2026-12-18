@@ -1,3 +1,4 @@
+import { historyBridge } from "../../../scripts/history-page-fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -40,7 +41,7 @@ describe("session history page route", () => {
     });
     Object.defineProperty(window, "codeshell", {
       configurable: true,
-      value: { listSessions: async () => [], listSessionTitles: async () => ({}) },
+      value: { sessionV3: historyBridge({ rows: () => [] }).bridge },
     });
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -106,10 +107,9 @@ describe("session history page route", () => {
     Object.defineProperty(window, "codeshell", {
       configurable: true,
       value: {
-        listSessions: async () => [
-          { id: "history-engine-id", title: "History item", updatedAt: 1000, size: 10 },
-        ],
-        listSessionTitles: async () => ({}),
+        sessionV3: historyBridge({
+          rows: () => [{ id: "history-engine-id", title: "History item", updatedAt: 1000 }],
+        }).bridge,
       },
     });
     await import("../sessions/SessionsView");

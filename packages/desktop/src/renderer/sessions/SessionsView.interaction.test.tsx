@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SessionsView } from "./SessionsView";
-import type { DesktopSessionSummary } from "../../preload/types";
+import { historyBridge, type HistorySeed as Seed } from "../../../scripts/history-page-fixture";
+import { installDesktopSessions } from "../session-connection";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 
 function descendants(node: Element): Element[] {
@@ -27,17 +28,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-const FIRST: DesktopSessionSummary = {
+const FIRST: Seed = {
   id: "first-session",
-  file: "/fixture/first.jsonl",
-  size: 1024,
-  createdAt: 1000,
   updatedAt: 2000,
 };
-const SECOND: DesktopSessionSummary = {
+const SECOND: Seed = {
   ...FIRST,
   id: "second-session",
-  file: "/fixture/second.jsonl",
 };
 
 describe("SessionsView editing and recovery", () => {
@@ -48,10 +45,13 @@ describe("SessionsView editing and recovery", () => {
   let inputPrototype: object;
   let selectBefore: PropertyDescriptor | undefined;
   const selectedInputs: HTMLInputElement[] = [];
-  let sessions: DesktopSessionSummary[];
+  let sessions: Seed[];
   let titles: Record<string, string>;
   let readFailure: string | null;
-  let titlesFailure: string | null;
+  let host: ReturnType<typeof historyBridge>;
+  let projects: string[];
+  let read: NonNullable<Parameters<typeof historyBridge>[0]["read"]>;
+  const operations: string[] = [];
   let reads: number;
   const operationReviews: string[] = [];
   const renames: Array<{ id: string; title: string; result: ReturnType<typeof deferred> }> = [];
@@ -79,30 +79,37 @@ describe("SessionsView editing and recovery", () => {
     sessions = [FIRST, SECOND];
     titles = { [FIRST.id]: "Alpha review", [SECOND.id]: "Beta planning" };
     readFailure = null;
-    titlesFailure = null;
+    projects = ["p"];
+    read = () => {};
     reads = 0;
+    operations.length = 0;
     operationReviews.length = 0;
     renames.length = 0;
     deletes.length = 0;
+    host = historyBridge({
+      projects: () => projects,
+      rows: () => sessions.map((s) => ({ ...s, title: titles[s.id] || s.title })),
+      read: (method, p) => read(method, p),
+      list: async (p) => {
+        reads++;
+        expect(p.includeArchived).toBe(true);
+        expect(p.limit).toBe(64);
+        if (readFailure) throw Error(readFailure);
+      },
+      rename: async ({ sessionId: id, customTitle, operationId }) => {
+        operations.push(operationId);
+        const title = customTitle ?? "";
+        const result = deferred();
+        renames.push({ id, title, result });
+        await result.promise;
+        if (customTitle === null) delete titles[id];
+        else titles[id] = title;
+      },
+    });
     Object.defineProperty(window, "codeshell", {
       configurable: true,
       value: {
-        listSessions: async () => {
-          reads++;
-          if (readFailure) throw new Error(readFailure);
-          return sessions;
-        },
-        listSessionTitles: async () => {
-          if (titlesFailure) throw new Error(titlesFailure);
-          return titles;
-        },
-        renameSession: (id: string, title: string) => {
-          const result = deferred();
-          renames.push({ id, title, result });
-          return result.promise.then(() => {
-            titles = { ...titles, [id]: title };
-          });
-        },
+        sessionV3: host.bridge,
         deleteSession: (id: string) => {
           const result = deferred();
           deletes.push({ id, result });
@@ -281,7 +288,7 @@ describe("SessionsView editing and recovery", () => {
     await key("Enter");
     expect(renames[0].title).toBe("");
     await finish(renames[0].result);
-    delete titles[FIRST.id]; // The title registry removes empty overrides.
+    expect(titles[FIRST.id]).toBeUndefined();
     expect(textOf(rows()[0])).toContain("Durable title");
     expect(notifications).toEqual([[FIRST.id, "Durable title"]]);
     await click(button("刷新"));
@@ -308,6 +315,8 @@ describe("SessionsView editing and recovery", () => {
     expect(document.activeElement === editor()).toBe(true);
     await click(button("保存"));
     expect(renames).toHaveLength(2);
+    expect(operations[0]).toBeTruthy();
+    expect(operations[1]).toBe(operations[0]);
     await finish(renames[1].result);
     expect(editor()).toBeUndefined();
     expect(textOf(rows()[0])).toContain("Updated review");
@@ -436,17 +445,65 @@ describe("SessionsView editing and recovery", () => {
     expect(textOf(container)).not.toContain("workspace unavailable");
   });
 
-  test("keeps session records usable when the optional titles read fails", async () => {
-    sessions = [{ ...FIRST, title: "Durable title" }, SECOND];
-    titlesFailure = "title store unavailable";
+  test("a failed second directory page retains both Host titles until retry", async () => {
+    sessions = [
+      { ...FIRST, title: "Durable title" },
+      SECOND,
+      ...Array.from({ length: 64 }, (_, i) => ({ id: "z" + i, updatedAt: 0 })),
+    ];
+    delete titles[FIRST.id];
     await render();
-    expect(rows()).toHaveLength(2);
+    expect(reads).toBe(2);
     expect(textOf(rows()[0])).toContain("Durable title");
-    expect(textOf(container)).toContain("部分标题未能读取");
-    titlesFailure = null;
+    titles[FIRST.id] = "Alpha review";
+    read = (method, p) => {
+      if (method === "session-v2/sessions/list" && p.cursor) throw Error("second page unavailable");
+    };
+    await click(button("刷新"));
+    expect(rows()).toHaveLength(50);
+    expect(textOf(rows()[0])).toContain("Durable title");
+    expect(textOf(rows()[1])).toContain("Beta planning");
+    expect(textOf(container)).toContain("second page unavailable");
+    read = () => {};
     await click(button("重试"));
     expect(textOf(rows()[0])).toContain("Alpha review");
-    expect(textOf(container)).not.toContain("title store unavailable");
+    expect(textOf(container)).not.toContain("second page unavailable");
+  });
+
+  test("searches an archived last project and actual unassigned grant, ignoring nested rows", async () => {
+    projects = ["p", "session-v2:unassigned", "last"];
+    sessions = [
+      FIRST,
+      { ...SECOND, projectId: projects[1] },
+      { id: "archived", updatedAt: 3000, projectId: "last", archivedAt: 4000 },
+      { id: "nested", updatedAt: 6000, parentSessionId: FIRST.id },
+    ];
+    await render();
+    expect(reads).toBe(3);
+    expect(rows()).toHaveLength(3);
+    expect(textOf(rows()[0])).toContain("archived");
+    await change(search(), "Beta");
+    expect(textOf(rows()[0])).toContain(SECOND.id);
+  });
+
+  test("revocation fences a late rename even if the id is listed again", async () => {
+    const changed: string[] = [];
+    await render(undefined, { onSessionRenamed: (id) => changed.push(id) });
+    await click(button("重命名"));
+    await change(editor()!, "Late");
+    await key("Enter");
+    await act(async () =>
+      host.send({
+        type: "notice",
+        notice: { method: "session-v2/accessRevoked", params: { sessionId: FIRST.id } },
+      }),
+    );
+    expect(editor()).toBeUndefined();
+    await finish(renames[0].result);
+    await click(button("刷新"));
+    expect(changed).toEqual([]);
+    expect(rows()).toHaveLength(1);
+    expect(textOf(container)).not.toContain("Late");
   });
 
   test("sorts and paginates the full result set, and resets pagination for multiword search", async () => {
@@ -476,26 +533,20 @@ describe("SessionsView editing and recovery", () => {
   });
 
   test("renders invalid historical dates without crashing the page", async () => {
-    sessions = [{ ...FIRST, updatedAt: Number.NaN }];
+    sessions = [{ ...FIRST, updatedAt: Number.MAX_SAFE_INTEGER }];
     await render();
     expect(rows()).toHaveLength(1);
     expect(textOf(container)).toContain("更新时间未知");
   });
 
   test("reads a historical transcript without opening a workspace and preserves it on refresh failure", async () => {
-    const reads: Array<[string, number]> = [];
+    const reads: unknown[] = [];
     let fail = false;
-    Object.assign(window.codeshell, {
-      getSessionTranscriptPage: async (id: string, options: { maxBytes: number }) => {
-        reads.push([id, options.maxBytes]);
-        if (fail) throw new Error("historical read failed");
-        return {
-          items: [{ kind: "user", text: "Original legacy input" }],
-          loadedBytes: options.maxBytes,
-          hasMore: true,
-        };
-      },
-    });
+    read = (method, p) => {
+      if (method === "session-v2/sessions/open") reads.push([p.sessionId, p.initialTurnsPage]);
+      if (method === "session-v2/turns/list") reads.push([p.sessionId, p.cursor, p.sortDirection]);
+      if (fail && method === "session-v2/sessions/changes") throw Error("historical read failed");
+    };
     let opened = false;
     await render(undefined, {
       onOpenSession: () => {
@@ -511,25 +562,28 @@ describe("SessionsView editing and recovery", () => {
       for (let tick = 0; tick < 50 && reads.length === 0; tick++)
         await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(reads).toEqual([[FIRST.id, 512 * 1024]]);
+    expect(reads).toEqual([[FIRST.id, { itemsView: "full", limit: 10 }]]);
     expect(opened).toBe(false);
     expect(textOf(container)).toContain("只读历史记录");
-    expect(textOf(container)).toContain("Original legacy input");
-    await click(button("加载更早记录"));
-    expect(reads[1]).toEqual([FIRST.id, 1024 * 1024]);
+    expect(textOf(container)).toContain("Historical transcript from original storage");
+    await click(button("更早的消息"));
+    expect(reads[1]).toEqual([FIRST.id, "older", "desc"]);
+    expect(textOf(container)).toContain("Earlier answer");
     fail = true;
     await click(button("刷新"));
-    expect(textOf(container)).toContain("historical read failed");
-    expect(textOf(container)).toContain("Original legacy input");
+    expect(textOf(container)).toContain("无法加载消息");
+    expect(textOf(container)).toContain("Earlier answer");
+    fail = false;
+    await click(button("重试"));
+    expect(textOf(container)).not.toContain("无法加载消息");
+    expect(textOf(container)).toContain("Historical transcript from original storage");
     await click(button("返回会话历史"));
     expect(rows()).toHaveLength(2);
     expect(document.activeElement).toBe(search());
   });
 
   test("falls back to read-only history when the retained session cannot be resumed", async () => {
-    Object.assign(window.codeshell, {
-      getSessionTranscript: async () => [{ kind: "user", text: "Archived original input" }],
-    });
+    sessions = [{ ...FIRST, archivedAt: 3000 }];
     await render(undefined, { onOpenSession: async () => false });
     await click(button("打开会话"));
     await act(async () => {
@@ -537,7 +591,39 @@ describe("SessionsView editing and recovery", () => {
       await flushMicrotasks();
     });
     expect(textOf(container)).toContain("只读历史记录");
-    expect(textOf(container)).toContain("Archived original input");
+    expect(textOf(container)).toContain("Historical transcript from original storage");
+  });
+
+  test("viewing, leaving and reopening while a read is pending never changes the workbench", async () => {
+    const owner = installDesktopSessions();
+    try {
+      await owner.ready();
+      const active = await owner.client.open(FIRST.id);
+      const hold = deferred();
+      read = (m, p) => {
+        if (m === "session-v2/sessions/open" && p.sessionId === FIRST.id) return hold.promise;
+      };
+      await render();
+      await click(button("查看记录"));
+      await click(button("返回会话历史"));
+      await click(button("查看记录", 1));
+      expect(textOf(container)).toContain("Beta planning");
+      expect(textOf(container)).toContain("Current answer");
+      await finish(hold);
+      expect(textOf(container)).not.toContain("Alpha review");
+      expect(owner.client.current).toBe(active);
+      await act(async () =>
+        host.send({
+          type: "notice",
+          notice: { method: "session-v2/accessRevoked", params: { sessionId: SECOND.id } },
+        }),
+      );
+      expect(textOf(container)).not.toContain("Current answer");
+      expect(textOf(container)).not.toContain("Beta planning");
+      expect(owner.client.current).toBe(active);
+    } finally {
+      owner.dispose();
+    }
   });
 
   test("returns to the last populated page after deleting the final row on a page", async () => {
@@ -558,5 +644,175 @@ describe("SessionsView editing and recovery", () => {
     expect(rows()).toHaveLength(50);
     expect(textOf(container)).toContain("第 2 / 2 页");
     expect(document.activeElement === search()).toBe(true);
+  });
+  test("loading, no projects, unavailable authority and legacy-only preload stay distinct", async () => {
+    const hold = deferred();
+    projects = [];
+    read = (method) => (method === "session-v2/projects/list" ? hold.promise : undefined);
+    await render();
+    expect(textOf(container)).not.toContain("还没有会话记录");
+    await finish(hold);
+    expect(textOf(container)).toContain("还没有会话记录");
+    expect(reads).toBe(0);
+    projects = ["p"];
+    read = (method) => {
+      if (method === "session-v2/sessions/list")
+        throw Object.assign(Error("busy"), { code: -32012 });
+    };
+    await click(button("刷新"));
+    expect(textOf(container)).toContain("会话记录暂时无法读取");
+    expect(textOf(container)).not.toContain("还没有会话记录");
+    read = () => {};
+    await click(button("重试"));
+    expect(rows()).toHaveLength(2);
+    await act(async () => root.render(null));
+    let old = 0;
+    Object.assign(window.codeshell, {
+      sessionV3: undefined,
+      listSessions: () => old++,
+      listSessionTitles: () => old++,
+    });
+    await render();
+    expect(textOf(container)).toContain("会话记录暂时无法读取");
+    expect(old).toBe(0);
+  });
+
+  test("global notices update membership and a reconnect rediscovers all projects without stale history", async () => {
+    await render();
+    const extra = { id: "extra", title: "Posted", updatedAt: 4000 };
+    await act(async () =>
+      host.send({
+        type: "notice",
+        notice: {
+          method: "session-v2/session/upserted",
+          epoch: "e",
+          params: { subscriptionId: "dir1", n: 1, directoryVersion: 2, session: host.row(extra) },
+        },
+      }),
+    );
+    expect(textOf(rows()[0])).toContain("Posted");
+    await act(async () =>
+      host.send({
+        type: "notice",
+        notice: {
+          method: "session-v2/session/removed",
+          epoch: "e",
+          params: {
+            subscriptionId: "dir1",
+            n: 2,
+            directoryVersion: 3,
+            hostId: "host",
+            sessionId: "extra",
+          },
+        },
+      }),
+    );
+    expect(rows()).toHaveLength(2);
+    await click(button("查看记录"));
+    expect(textOf(container)).toContain("Current answer");
+    const hold = deferred();
+    read = (m) => (m === "session-v2/sessions/changes" ? hold.promise : undefined);
+    await click(button("刷新"));
+    await act(async () => host.send({ type: "disconnected" }));
+    expect(textOf(container)).not.toContain("Current answer");
+    expect(textOf(container)).not.toContain("Alpha review");
+    projects = ["other"];
+    sessions = [{ ...extra, projectId: "other" }];
+    await act(async () => {
+      host.ready("other-host");
+      await flushMicrotasks();
+    });
+    expect(textOf(container)).toContain("Posted");
+    await finish(hold);
+    expect(textOf(container)).not.toContain("Current answer");
+    expect(textOf(container)).not.toContain("Alpha review");
+    expect(reads).toBe(2);
+  });
+
+  test("a changed draft gets a new identity and a late global notification cannot regress a committed title", async () => {
+    await render();
+    await click(button("重命名"));
+    await change(editor()!, "one");
+    await key("Enter");
+    await finish(renames[0].result, "unknown");
+    await change(editor()!, "two");
+    await key("Enter");
+    expect(operations[1]).not.toBe(operations[0]);
+    await finish(renames[1].result);
+    await act(async () =>
+      host.send({
+        type: "notice",
+        notice: {
+          method: "session-v2/session/upserted",
+          epoch: "e",
+          params: {
+            subscriptionId: "dir1",
+            n: 1,
+            directoryVersion: 90,
+            session: host.row({ ...FIRST, title: "one" }),
+          },
+        },
+      }),
+    );
+    expect(textOf(rows()[0])).toContain("two");
+    expect(textOf(rows()[0])).not.toContain("one");
+    expect(reads).toBe(2);
+  });
+
+  test("a removal during a filtered edit unlocks the page and late completion cannot close a new editor", async () => {
+    await render();
+    await change(search(), "Alpha");
+    await click(button("重命名"));
+    await change(editor()!, "one");
+    await key("Enter");
+    await act(async () =>
+      host.send({
+        type: "notice",
+        notice: {
+          method: "session-v2/session/removed",
+          epoch: "e",
+          params: {
+            subscriptionId: "dir1",
+            n: 1,
+            directoryVersion: 2,
+            hostId: "host",
+            sessionId: FIRST.id,
+          },
+        },
+      }),
+    );
+    expect(props(search()).disabled).toBe(false);
+    await change(search(), "");
+    await click(button("重命名"));
+    expect(props(editor()!).value).toBe("Beta planning");
+    expect(props(editor()!).readOnly).toBe(false);
+    await finish(renames[0].result);
+    expect(props(editor()!).value).toBe("Beta planning");
+  });
+
+  test("a directory title change cannot hide the active filtered editor", async () => {
+    await render();
+    await change(search(), "Alpha");
+    await click(button("重命名"));
+    await change(editor()!, "unsaved");
+    await act(async () =>
+      host.send({
+        type: "notice",
+        notice: {
+          method: "session-v2/session/upserted",
+          epoch: "e",
+          params: {
+            subscriptionId: "dir1",
+            n: 1,
+            directoryVersion: 2,
+            session: host.row({ ...FIRST, title: "other" }),
+          },
+        },
+      }),
+    );
+    expect(props(editor()!).value).toBe("unsaved");
+    await key("Escape");
+    expect(rows()).toHaveLength(0);
+    expect(document.activeElement).toBe(search());
   });
 });

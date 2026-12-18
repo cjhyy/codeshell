@@ -438,13 +438,15 @@ async function sessionReadHostId() {
   return id;
 }
 
-// Keep v2 desktop discovery unchanged. An explicit unassigned Session address
-// and the phone's existing discovery path can resolve the controlled root.
-const readSessionProjects = (projectId?: string, mobile = false) =>
+// Desktop v3 and mobile discover the controlled root. Desktop v2
+// continues to resolve it only for an explicit unassigned address.
+const readSessionProjects = (projectId?: string, includeUnassigned = false) =>
   sessionV2Projects(
     projectId,
     (path) => externalTrust.isChanging(path),
-    mobile || projectId === unassignedSessionProject ? join(codeShellHome(), "no-repo") : undefined,
+    includeUnassigned || projectId === unassignedSessionProject
+      ? join(codeShellHome(), "no-repo")
+      : undefined,
   );
 const watchSessionTrust = (path: string) => {
   const watcher = externalTrust.watch(path);
@@ -600,7 +602,7 @@ const sessionReads = sessionV2Methods(
       return (await storage).request("session-v2/item", [input, roots]);
     },
   },
-  (_ctx, projectId) => readSessionProjects(projectId),
+  (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
   (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
   historyFence,
   () => server!.sessionV2VisibilityRevision(),

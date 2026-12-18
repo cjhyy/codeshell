@@ -1,0 +1,172 @@
+import {
+  sessionHostInitialize,
+  sessionHistoryReadMethods,
+  sessionV3,
+  type SessionV3Method,
+  type SessionV3Params,
+  type SessionV3Result,
+  type SessionDirectoryEntry,
+} from "@cjhyy/code-shell-core/session-v2";
+import type {
+  DesktopSessionBridge,
+  DesktopSessionEvent,
+  SessionReply,
+} from "../src/shared/session-transport";
+import { project, user, done } from "./session-items-fixture";
+
+export type HistorySeed = {
+  id: string;
+  title?: string;
+  updatedAt: number;
+  projectId?: string;
+  archivedAt?: number;
+  parentSessionId?: string;
+};
+type Meta = SessionV3Params<"session-v2/sessions/updateMeta">;
+export function historyBridge(options: {
+  rows(): HistorySeed[];
+  projects?(): string[];
+  list?(request: SessionV3Params<"session-v2/sessions/list">): Promise<void | HistorySeed[]>;
+  rename?(request: Meta): Promise<void>;
+  read?(method: SessionV3Method, params: any): void | Promise<void>;
+  message?: string;
+}) {
+  let receive: ((event: DesktopSessionEvent) => void) | undefined;
+  let directoryVersion = 1,
+    serial = 0,
+    hostId = "host";
+  const seed = project([]).open.session;
+  function row(s: HistorySeed): SessionDirectoryEntry {
+    return {
+      ...seed,
+      hostId,
+      projectId: s.projectId ?? "p",
+      sessionId: s.id,
+      title: s.title ?? s.id,
+      lastActivityAt: s.updatedAt,
+      archivedAt: s.archivedAt,
+      parentSessionId: s.parentSessionId,
+    };
+  }
+  const turns = (sessionId: string) =>
+    project(
+      [
+        { ...user("Earlier question", "early"), sessionId, runId: "old" },
+        { ...done("Earlier answer"), runId: "old" },
+        { ...user(options.message ?? "Historical transcript from original storage"), sessionId },
+        done("Current answer"),
+      ],
+      sessionId,
+    ).open;
+  const handlers: Partial<{
+    [M in SessionV3Method]: (
+      p: SessionV3Params<M>,
+    ) => SessionV3Result<M> | Promise<SessionV3Result<M>>;
+  }> = {
+    initialize: (p) =>
+      sessionV3.initialize.result.parse(
+        sessionHostInitialize(3, hostId, p, sessionHistoryReadMethods, { push: true }, true),
+      ),
+    "session-v2/projects/list": () => ({
+      hostId,
+      projects: (options.projects?.() ?? ["p"]).map((projectId) => ({
+        projectId,
+        name: projectId,
+      })),
+    }),
+    "session-v2/sessions/subscribeDirectory": () => ({
+      subscriptionId: "dir" + ++serial,
+      epoch: "e",
+      directoryVersion,
+    }),
+    "session-v2/sessions/unsubscribeDirectory": () => ({}),
+    "session-v2/sessions/list": async (p) => {
+      const snapshot = await options.list?.(p);
+      const rows = (snapshot ?? options.rows())
+        .map(row)
+        .filter(
+          (s) => s.projectId === p.projectId && (p.includeArchived || s.archivedAt === undefined),
+        );
+      const start = Number(p.cursor ?? 0),
+        end = start + (p.limit ?? 64);
+      return {
+        hostId,
+        projectId: p.projectId,
+        directoryVersion,
+        sessions: rows.slice(start, end),
+        ...(end < rows.length && { nextCursor: String(end) }),
+      };
+    },
+    "session-v2/sessions/updateMeta": async (p) => {
+      await options.rename?.(p);
+      return {
+        session: row(options.rows().find((s) => s.id === p.sessionId)!),
+        directoryVersion: ++directoryVersion,
+      };
+    },
+    "session-v2/sessions/open": ({ sessionId }) => {
+      const open = turns(sessionId);
+      return {
+        ...open,
+        session: row(options.rows().find((s) => s.id === sessionId)!),
+        turns: open.turns.slice(0, 1),
+        backwardsCursor: "older",
+      };
+    },
+    "session-v2/turns/list": ({ sessionId }) => ({ data: turns(sessionId).turns.slice(-1) }),
+    "session-v2/sessions/changes": (p) => ({
+      turns: [],
+      items: [],
+      removed: [],
+      next: Number(p.since),
+      more: false,
+      reset: false,
+    }),
+    "session-v2/sessions/subscribe": () => ({
+      subscriptionId: "watch" + ++serial,
+      epoch: "e",
+      watermark: 4,
+    }),
+    "session-v2/sessions/unsubscribe": () => ({}),
+  };
+  async function request<M extends SessionV3Method>(
+    method: M,
+    input: SessionV3Params<M>,
+  ): Promise<SessionReply<M>> {
+    const params = sessionV3[method].params.parse(input) as SessionV3Params<M>;
+    await options.read?.(method, params);
+    const handler = handlers[method];
+    if (!handler) throw Error("Unexpected request " + method);
+    return {
+      ok: true,
+      result: sessionV3[method].result.parse(await handler(params)) as SessionV3Result<M>,
+    };
+  }
+  function ready(host = "host") {
+    hostId = host;
+    receive?.({ type: "ready", frameGeneration: 1, request, retireSession() {} });
+  }
+  const bridge: DesktopSessionBridge = {
+    createDraftId() {
+      throw Error("Unexpected draft");
+    },
+    listen(listener) {
+      if (receive) throw Error("Duplicate listener");
+      receive = listener;
+      queueMicrotask(() => {
+        if (receive === listener) ready();
+      });
+      return () => {
+        receive = undefined;
+      };
+    },
+  };
+  return {
+    bridge,
+    ready,
+    row,
+    send(event: DesktopSessionEvent) {
+      receive?.(event);
+    },
+  };
+}

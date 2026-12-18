@@ -171,11 +171,43 @@ describe("session history successful mutation synchronization", () => {
     ]);
     expect(indices.value[NO_REPO_KEY].sessions[0].title).toBe("Updated title");
     expect(indices.value.project.sessions.slice(0, 2).every((row) => row.titleManual)).toBe(true);
-    expect(loadSessionIndex("project")).toEqual(indices.value.project);
-    expect(loadSessionIndex(null)).toEqual(indices.value[NO_REPO_KEY]);
+    expect(loadSessionIndex("project").sessions.map((s) => s.title)).toEqual([
+      "Old ui-a",
+      "Old ui-b",
+      `Old ${TARGET}`,
+    ]);
+    expect(loadSessionIndex(null).sessions[0].title).toBe("Old ui-c");
     expect(params.sessionIndicesRef.current).toEqual(indices.value);
     expect(params.activeBucketRef.current).toBe(A);
     expect(ipcCalls).toEqual([]);
+  });
+
+  test("a workbench snapshot cannot rewind a Host rename or propagate it to a rebound alias", async () => {
+    await mount();
+    const before = indices.value;
+    await act(async () => hook!.result.current.onSessionRenamed(TARGET, "First"));
+    await act(async () => hook!.result.current.onSessionRenamed(TARGET, "Second"));
+    const replay = async (rows: SessionSummary[]) => {
+      params.sessionIndicesRef.current = indices.value = {
+        ...before,
+        project: { ...before.project, sessions: rows },
+      };
+      await hook!.rerender();
+    };
+    const rows = before.project.sessions;
+    await replay([
+      { ...rows[0], updatedAt: 99 },
+      { ...rows[1], engineSessionId: "replacement" },
+      rows[2],
+    ]);
+    expect(indices.value.project.sessions[0]).toMatchObject({ title: "Second", updatedAt: 99 });
+    expect(indices.value.project.sessions[1].title).toBe("Old ui-b");
+    expect(loadSessionIndex("project").sessions[0].title).toBe("Old ui-a");
+    await replay([{ ...rows[0], title: "Later local name" }, rows[1], rows[2]]);
+    expect(indices.value.project.sessions[0].title).toBe("Later local name");
+    expect(indices.value.project.sessions[1].title).toBe("Old ui-b");
+    await replay(rows);
+    expect(indices.value.project.sessions[0].title).toBe("Old ui-a");
   });
 
   test("a retained success callback uses the latest localized empty-title fallback", async () => {
@@ -225,6 +257,15 @@ describe("session history successful mutation synchronization", () => {
     expect(ipcCalls).toEqual([]);
   });
 
+  test("deleting a different session preserves the Host title only in loaded aliases", async () => {
+    await mount();
+    await act(async () => hook!.result.current.onSessionRenamed("other-engine", "Host name"));
+    await act(async () => hook!.result.current.onSessionDeleted(TARGET));
+    expect(indices.value.project.sessions.map((s) => s.title)).toEqual(["Host name"]);
+    expect(loadSessionIndex("project").sessions.map((s) => s.title)).toEqual(["Old " + TARGET]);
+    expect(ipcCalls).toEqual([]);
+  });
+
   test("deleting background aliases preserves the active and running unrelated conversation", async () => {
     indices.value.project.activeSessionId = TARGET;
     saveSessionIndex("project", indices.value.project);
@@ -246,6 +287,9 @@ describe("session history successful mutation synchronization", () => {
     await mount();
     await act(async () => hook!.result.current.onSessionRenamed("unbound", "Before first turn"));
     expect(loadSessionIndex("project").sessions.find((row) => row.id === "unbound")?.title).toBe(
+      "Old unbound",
+    );
+    expect(indices.value.project.sessions.find((row) => row.id === "unbound")?.title).toBe(
       "Before first turn",
     );
     await act(async () => hook!.result.current.onSessionDeleted("unbound"));

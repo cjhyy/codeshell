@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDown, ChevronDown, ChevronUp } from "lucide-react";
-import type { SessionClient, SessionState } from "@cjhyy/code-shell-session-client";
+import type { SessionClient, SessionState, SessionView } from "@cjhyy/code-shell-session-client";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { useT } from "../../i18n/I18nProvider";
 import { useStickToBottom } from "../../chat/stickToBottom";
@@ -20,10 +20,10 @@ export type { SessionMessageActions, TurnSelection, ToolPresentationRequest } fr
 
 // SessionView.state returns a new immutable projection on every read. Sample
 // once per notification, including the subscription race at first mount.
-function observe(client: SessionClient) {
+function observe(client: SessionClient, inspection?: SessionView) {
   let generation = 0;
   function sample() {
-    const view = client.current;
+    const view = inspection ?? client.current;
     return { view, state: view?.state, hello: client.hello, generation };
   }
   let snapshot = sample();
@@ -52,19 +52,27 @@ function observe(client: SessionClient) {
 const none: SessionMessageActions = {};
 export function SessionMessages({
   client,
+  inspection,
   actions = none,
   sendEpoch,
 }: {
   client: SessionClient;
+  inspection?: SessionView;
   actions?: SessionMessageActions;
   sendEpoch?: number;
 }) {
   const { t } = useT();
-  const [owner, setOwner] = useState(() => ({ client, store: observe(client), serial: 0 }));
+  const [owner, setOwner] = useState(() => ({
+    client,
+    inspection,
+    store: observe(client, inspection),
+    serial: 0,
+  }));
   const { store, serial } = owner;
   // Two clients can address the very same journal. Their in-flight reads,
   // disclosures and command handlers must never be shared.
-  if (owner.client !== client) setOwner({ client, store: observe(client), serial: serial + 1 });
+  if (owner.client !== client || owner.inspection !== inspection)
+    setOwner({ client, inspection, store: observe(client, inspection), serial: serial + 1 });
 
   useLayoutEffect(() => {
     store.retired = false;
@@ -92,7 +100,8 @@ export function SessionMessages({
           type="button"
           className={linkClass}
           onClick={() => {
-            if (!store.retired && client.current === view) void view.refresh().catch(() => {});
+            if (!store.retired && (inspection ?? client.current) === view)
+              void view.refresh().catch(() => {});
           }}
         >
           {t("sessionItems.retry")}
@@ -110,7 +119,9 @@ export function SessionMessages({
     if (item.type === "userMessage" && !item.parentItemId && item.answers && item.text.text)
       replies.add(JSON.stringify([item.answers, item.itemId]));
   }
-  const bound = current(client, view);
+  const bound = inspection
+    ? () => !!hello && client.hello === hello && inspection === view
+    : current(client, view);
   const active = () => !store.retired && bound() && store.get().generation === generation;
   const key = JSON.stringify([hostId, projectId, sessionId, state.incarnation, serial, generation]);
   return (
@@ -119,7 +130,7 @@ export function SessionMessages({
       value={{
         identity,
         view,
-        actions,
+        actions: inspection ? none : actions,
         active,
         status: state.status,
         replies,
