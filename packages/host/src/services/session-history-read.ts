@@ -20,6 +20,7 @@ import {
   type HistoryReadContext,
 } from "./session-history-pages.js";
 import { readItemById } from "./session-history-queries.js";
+import { withChildLink } from "./session-child-links.js";
 
 type ItemsRead = SessionV3Result<"session-v2/items/read">;
 type Projection = Extract<SessionHistoryProjection, { status: "ok" }>;
@@ -67,6 +68,7 @@ export function readSessionHistoryItems(
       let entry = cache.get(itemId);
       if (!entry) {
         let item = readItemById(db, sessionId, turnId, itemId)?.item;
+        if (item) item = withChildLink(item, context.childLinks);
         if (item) {
           if (filePage) {
             if (

@@ -14,6 +14,7 @@ import { fitHistoryItem, historyJsonBytes } from "./session-history-item-size.js
 import type { HistoryRead, HistoryReadContext } from "./session-history-pages.js";
 import { readItem, scanChanges } from "./session-history-queries.js";
 import { historyTurnOf } from "./session-history-store.js";
+import { withChildLink, type ChildLinks } from "./session-child-links.js";
 
 type Method = "session-v2/sessions/changes";
 type Params = SessionV3Params<Method>;
@@ -66,6 +67,7 @@ function page(
   start: number | Recovery,
   limit: number,
   room: number,
+  links?: ChildLinks,
 ): HistoryRead<Changes> {
   const { watermark, incarnation, sessionId } = projection;
   const prior = typeof start === "number" ? undefined : start;
@@ -109,12 +111,16 @@ function page(
     // detail against recovery or delivering it in a push.
     // A goal can contain three independently escaped 64 KiB previews.
     // Fit the whole row before charging the same JSON to recovery and push.
+    // A sub-agent carries a child Session id only from a verified link, never
+    // the copy Core folded into the stored row.
     const preview =
       stored?.type === "fileChange"
         ? turnFileSummary(readItem(db, rowid))
-        : stored?.type === "goal" && stored.bytes + continuing > room
-          ? fitHistoryItem(readItem(db, rowid), room - continuing)?.item
-          : undefined;
+        : stored?.type === "subAgent"
+          ? withChildLink(readItem(db, rowid), links)
+          : stored?.type === "goal" && stored.bytes + continuing > room
+            ? fitHistoryItem(readItem(db, rowid), room - continuing)?.item
+            : undefined;
     const size = preview
       ? historyJsonBytes(preview)
       : (stored?.bytes ?? historyJsonBytes(turn ?? removed));
@@ -187,7 +193,7 @@ export function readChanges(
       const start = resume(projection.incarnation);
       if (typeof start !== "number" && "status" in start) return start;
       if (projection.incarnation !== incarnation) return expired;
-      return page(db, projection, scope, cursors, start, limit, room);
+      return page(db, projection, scope, cursors, start, limit, room, context.childLinks);
     },
     coverage,
   );

@@ -231,6 +231,8 @@ export function directoryActivitySink(directory: string, root: string) {
     return (db ??= sqliteDriver()?.(path));
   }
   return {
+    /** This worker's directory connection for Host-internal lookups, if a directory exists. */
+    database,
     // Reproduce open's public identity without reloading directory summaries.
     registration(sessionId: string, coverage: string) {
       return database()?.get<{ projectId: string; createdAt: number }>(
