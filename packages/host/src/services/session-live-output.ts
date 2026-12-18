@@ -30,6 +30,7 @@ type Pending = {
   runtime: Runtime;
 };
 type Listener = (immediate: boolean, command?: CommandChunk | "revoked" | "gap") => void;
+type Tasks = NonNullable<Runtime["backgroundTasks"]>;
 
 /** The journal publishes an uncommitted suffix and then a cursor covering
  * that suffix. Keep only the current suffix, never a second event history. */
@@ -48,10 +49,25 @@ export class SessionLiveSource {
   }
   private sessions = new Map<string, Pending>();
   private listeners = new Map<string, Set<Listener>>();
+  // The delta cache above is bounded and may evict an idle session. A verified
+  // task snapshot is not part of that cache: it lasts while its journal reports
+  // a running task, and the producer does not resend an unchanged snapshot.
+  private tasks = new Map<string, { identity: string; backgroundTasks: Tasks }>();
   private ensure(id: string) {
     let tail = this.sessions.get(id);
     if (!tail) {
-      tail = { bytes: 0, events: [], runtime: {} };
+      const kept = this.tasks.get(id);
+      // Only the task state is restored. The evicted suffix stays lost until
+      // the same journal publishes its next cursor.
+      tail = kept
+        ? {
+            identity: kept.identity,
+            bytes: 0,
+            events: [],
+            lost: true,
+            runtime: { backgroundTasks: kept.backgroundTasks },
+          }
+        : { bytes: 0, events: [], runtime: {} };
       this.sessions.set(id, tail);
     }
     if (this.sessions.size > 32) {
@@ -76,10 +92,17 @@ export class SessionLiveSource {
     runtime.backgroundWork = pending;
     this.invalidate(sessionId);
   }
+  private remember(id: string, tail: Pending) {
+    const backgroundTasks = tail.runtime.backgroundTasks;
+    if (tail.identity && backgroundTasks?.length)
+      this.tasks.set(id, { identity: tail.identity, backgroundTasks });
+    else this.tasks.delete(id);
+  }
   workerExited() {
     const active = [...this.controls.keys()];
     this.controls.clear();
     for (const id of active) this.invalidate(id);
+    this.tasks.clear();
     for (const [id, tail] of this.sessions) {
       tail.runtime = {};
       tail.events = [];
@@ -92,21 +115,30 @@ export class SessionLiveSource {
     else this.controls.delete(id);
     for (const [key, listeners] of this.listeners)
       if (id === undefined || key === id) listeners.forEach((wake) => wake(true, "revoked"));
-    if (id === undefined) this.sessions.clear();
-    else this.sessions.delete(id);
+    if (id === undefined) {
+      this.sessions.clear();
+      this.tasks.clear();
+    } else {
+      this.sessions.delete(id);
+      this.tasks.delete(id);
+    }
   }
   watch(id: string, wake: Listener) {
     let listeners = this.listeners.get(id);
     if (!listeners) this.listeners.set(id, (listeners = new Set()));
     listeners.add(wake);
     return () => {
-      listeners.delete(wake);
+      if (!listeners.delete(wake)) return;
       if (!listeners.size) {
         this.listeners.delete(id);
         const tail = this.sessions.get(id);
         if (tail) {
-          tail.runtime = {};
+          // Tasks outlive a subscription, including retirement of the empty
+          // stream on first publication. Only keep the current journal's tasks.
+          const { backgroundTasks } = tail.runtime;
+          tail.runtime = tail.identity && backgroundTasks?.length ? { backgroundTasks } : {};
           if (tail.events.length) {
+            tail.bytes = 0;
             tail.events = [];
             tail.lost = true;
           }
@@ -121,7 +153,7 @@ export class SessionLiveSource {
     this.listeners.get(id)?.forEach((listener) => listener(immediate));
   }
   tail(id: string) {
-    return this.sessions.get(id);
+    return this.sessions.get(id) ?? (this.tasks.has(id) ? this.ensure(id) : undefined);
   }
   publish(id: string, raw: unknown) {
     if (!raw || typeof raw !== "object" || !("type" in raw)) return;
@@ -138,6 +170,7 @@ export class SessionLiveSource {
   }
   private gap(id: string) {
     this.sessions.delete(id);
+    this.tasks.delete(id);
     this.listeners.get(id)?.forEach((wake) => wake(true, "gap"));
   }
   private accept(id: string, event: FoldEvent & { outputCursor?: string }) {
@@ -154,6 +187,8 @@ export class SessionLiveSource {
       const runtime = identity === tail.identity ? tail.runtime : {};
       tail = { identity, hash, events: [], bytes: 0, runtime };
       if (this.sessions.has(id)) this.sessions.set(id, tail);
+      // A different or unreadable identity retires the previous journal's tasks.
+      this.remember(id, tail);
     } else if (
       event.type === "text_delta" ||
       event.type === "thinking_delta" ||
@@ -162,8 +197,11 @@ export class SessionLiveSource {
       if (tail.identity && !tail.lost) {
         tail.bytes += Buffer.byteLength(JSON.stringify(event));
         if (tail.bytes > limits.pageBytes || tail.events.length >= limits.notificationBacklog) {
+          // Drop only the speculative suffix; the next cursor resynchronizes it.
+          // Runtime status belongs to the same verified journal and stays.
           tail.lost = true;
           tail.events = [];
+          tail.bytes = 0;
         } else tail.events.push(event);
       }
       this.invalidate(id, false);
@@ -206,10 +244,13 @@ export class SessionLiveSource {
         delete tail.runtime.thread;
         break;
     }
+    // Two absent identities cannot prove ownership of a task snapshot.
+    if (!tail.identity) delete tail.runtime.backgroundTasks;
     if (!runtimeStatus.safeParse(tail.runtime).success) {
       this.gap(id);
       return;
     }
+    this.remember(id, tail);
     this.invalidate(id);
   }
 }
