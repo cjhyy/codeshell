@@ -5,6 +5,7 @@ import { deliverSessionInput, SessionInputNotSent } from "./session-input-delive
 import { isDesktopSessionId } from "../shared/disk-session-query.js";
 import {
   sessionV2,
+  unassignedSessionProject,
   isSessionHistoryReadMethod,
   sessionHistoryPageBytes,
   type SessionHistoryReadMethod,
@@ -155,10 +156,11 @@ export class DesktopHostClient {
   private sessionPort?: DesktopSessionPort;
   private sessionReceiver?: (event: DesktopSessionEvent) => void;
   readonly sessionV3: DesktopSessionBridge = {
-    createDraftId: () => {
+    unassignedProject: unassignedSessionProject,
+    createDraftId: (projectId) => {
       if (!this.sessionPort || !this.sessionReceiver || !this.methods.has("agent/run"))
         throw new Error("Native Session creation unavailable");
-      return this.sessionPort.createDraftId();
+      return this.sessionPort.createDraftId(projectId);
     },
     listen: (receive) => this.listenSessions(receive),
   };
@@ -495,7 +497,7 @@ export class DesktopHostClient {
     generation: number | undefined,
     scopes: SessionInputScopes,
   ) {
-    if (this.sessionsRevoked || this.sessionReader === 2 || this.sessionPort)
+    if (this.sessionsRevoked || this.sessionReader !== undefined || this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, "Desktop Session reader already bound");
     this.sessionReader = 3;
     return (this.sessionPort = new DesktopSessionPort(
@@ -516,7 +518,7 @@ export class DesktopHostClient {
   private listenSessions(receive: (event: DesktopSessionEvent) => void) {
     if (typeof receive !== "function" || this.sessionReceiver)
       throw new Error("Invalid Session listener");
-    if (this.sessionsRevoked || this.sessionReader === 2 || this.sessionPort) {
+    if (this.sessionsRevoked || this.sessionReader !== undefined || this.sessionPort) {
       receive({ type: "unavailable" });
       return () => {};
     }
@@ -534,7 +536,7 @@ export class DesktopHostClient {
         !generation ||
         !Number.isSafeInteger(generation) ||
         generation < 1 ||
-        this.sessionReader === 2 ||
+        this.sessionReader !== undefined ||
         this.sessionPort
       ) {
         receive({ type: "unavailable" });
@@ -763,17 +765,19 @@ export class DesktopHostClient {
     legacy: () => Promise<T>,
   ): Promise<T> {
     const { sessionId, clientMessageId, ...payload } = params;
-    const usesLegacyInput =
-      params.goal !== undefined ||
-      params.goalReplyKey !== undefined ||
-      params.goalContinuation !== undefined ||
+    const transient =
       params.injected !== undefined ||
       params.quickChatClaimId !== undefined ||
       params.behaviorMode !== undefined ||
       params.ephemeral !== undefined;
+    const usesLegacyInput =
+      transient ||
+      params.goal !== undefined ||
+      params.goalReplyKey !== undefined ||
+      params.goalContinuation !== undefined;
     if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") {
       if (
-        !usesLegacyInput &&
+        !transient &&
         sessionId !== undefined &&
         (this.sessionReader === 3 || this.sessionReceiver)
       )
@@ -786,8 +790,9 @@ export class DesktopHostClient {
     const prior = await this.sessionInputs.get(slot);
     if ((original && this.port !== original) || binding !== this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    const fresh = binding?.takeDraft(sessionId);
-    if (!prior && (usesLegacyInput || (fresh && channel === "native"))) return legacy();
+    const fresh = channel === "native" && binding?.takeDraft(sessionId, params.projectId);
+    if (!prior && (fresh || transient || (!binding && !this.sessionReceiver && usesLegacyInput)))
+      return legacy();
     if (!binding && (this.sessionReader === 3 || this.sessionReceiver))
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
 
@@ -808,7 +813,7 @@ export class DesktopHostClient {
           inputId: clientMessageId,
         }
       : binding
-        ? binding.key(sessionId, clientMessageId)
+        ? await binding.workKey(sessionId, clientMessageId)
         : await this.workInputKey(sessionId, clientMessageId).catch((error) => {
             throw inputError(error, "not_sent");
           });
@@ -816,8 +821,17 @@ export class DesktopHostClient {
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
     if (!key) return legacy();
     const port = this.port;
-    if (params.projectId !== undefined && params.projectId !== key.projectId)
+    const expectedProject =
+      params.projectId ??
+      (binding && (params.bucket !== undefined || params.projectId === null)
+        ? unassignedSessionProject
+        : undefined);
+    if (expectedProject !== undefined && expectedProject !== key.projectId)
       throw rpcError(DesktopHostErrors.revoked, "Session input project changed");
+    // Goal control still uses its own command, after the same open and
+    // project checks as an ordinary turn in a registered chat.
+    if (!prior && usesLegacyInput) return legacy();
+    if (channel === "external" && binding) delete payload.projectId;
     const input = sessionV2["session-v2/sessions/submitInput"].params.parse({
       ...key,
       channel,
@@ -869,7 +883,15 @@ export class DesktopHostClient {
     params: Record<string, unknown>,
     legacy: () => Promise<T>,
   ): Promise<T> {
+    const binding = this.sessionPort;
     const port = await this.workbenchPort(method);
+    if (method === "external/start" && (binding || this.sessionReceiver)) {
+      if (!port || this.port !== port || !binding || binding !== this.sessionPort)
+        throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
+      // The runtime now owns creation. A lost reply must not leave a native
+      // creation capability behind for the same id.
+      binding.startExternal(params.sessionId);
+    }
     return port ? (await this.request(port, method, params, 0)) as T : legacy();
   }
 

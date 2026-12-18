@@ -1159,6 +1159,9 @@ export interface CodeshellApi
     prompt: string,
     opts?: {
       cwd?: string;
+      projectId?: string;
+      effort?: string;
+      disableGoal?: boolean;
       sessionId?: string;
       /** Main-only browser routing metadata; AgentBridge strips before worker. */
       bucket?: string;
@@ -1582,6 +1585,7 @@ export interface CodeshellApi
       profileSwitch?: "changed" | "legacy";
     }>;
     send(payload: {
+      projectId?: string | null;
       sessionId: string;
       text: string;
       submissionTarget?: string;

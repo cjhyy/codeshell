@@ -1,5 +1,6 @@
 import {
   SessionNegotiation,
+  unassignedSessionProject,
   isSessionHistoryReadMethod,
   sessionV3,
   type SessionDirectoryEntry,
@@ -74,21 +75,29 @@ function errorCode(e: unknown) {
 // A receipt may instead use a previously persisted, exact input scope.
 export class SessionInputScopes {
   private host?: string;
-  private generation?: number;
   private projects = new Map<string, Route>();
-  bind(host: string, generation: number) {
-    if (this.host !== host || this.generation !== generation) this.projects.clear();
+  // A display id alone cannot identify a chat after switching Hosts.
+  // These pins can only deny a route. Every port must establish fresh grants.
+  private owners = new Map<string, string>();
+  pin(id: string) {
+    const previous = this.owners.get(id);
+    if (!this.host || (previous && previous !== this.host)) throw revoked();
+    this.owners.set(id, this.host);
+  }
+  bind(host: string) {
+    this.projects.clear();
     this.host = host;
-    this.generation = generation;
   }
   // Only an open establishes identity. Archiving suspends that proof;
   // deletion, a project change or revocation destroys it.
   open(row: SessionDirectoryEntry, floor: number) {
     if (row.parentSessionId !== undefined) return this.revoke(row.sessionId);
+    if (!this.owners.has(row.sessionId)) this.owners.set(row.sessionId, row.hostId);
     const prior = this.projects.get(row.sessionId);
     this.projects.set(row.sessionId, {
       projectId: row.projectId,
       writable: this.writable(row),
+      locked: prior?.projectId === row.projectId && prior.locked,
       version: prior?.projectId === row.projectId ? Math.max(prior.version, floor) : floor,
     });
   }
@@ -193,18 +202,48 @@ export class DesktopSessionPort {
 
   // Native workbench drafts have a local id before agent/run. Issue the
   // id here so neither an arbitrary target nor a failed open can claim creation.
-  private drafts = new Set<string>();
-  createDraftId() {
-    if (this.closed || !this.hello) throw unavailable();
+  private drafts = new Map<string, string>();
+  createDraftId(projectId?: string | null) {
+    if (this.closed || !this.hello || !this.negotiation.readGrant("session-v2/sessions/open"))
+      throw unavailable();
     const id = "s-" + Date.now().toString(36) + "-" + crypto.randomUUID();
-    this.drafts.add(id);
+    this.scopes.pin(id);
+    this.drafts.set(id, projectId ?? unassignedSessionProject);
     return id;
   }
-  takeDraft(id: string) {
-    return !this.closed && this.drafts.delete(id);
+  takeDraft(id: string, projectId: unknown) {
+    if (this.closed || this.denied.has(id)) throw revoked();
+    const project = this.drafts.get(id);
+    if (!project) return false;
+    if (project !== (projectId ?? unassignedSessionProject)) throw revoked();
+    return this.drafts.delete(id);
   }
-  key(sessionId: string, inputId: string) {
-    return this.scopes.key(sessionId, inputId);
+
+  startExternal(id: unknown) {
+    if (this.closed || !this.hello || typeof id !== "string" || this.denied.has(id))
+      throw revoked();
+    this.scopes.pin(id);
+    this.drafts.delete(id);
+  }
+
+  // Check the target on this physical port even for an immediate follow-up.
+  // This read belongs to the command, independent of view retirement.
+  async workKey(sessionId: string, inputId: string) {
+    if (!this.hello || this.generation === undefined) throw unavailable();
+    this.scopes.pin(sessionId);
+    const { session } = await this.run(
+      "session-v2/sessions/open",
+      {
+        hostId: this.hello.hostId,
+        sessionId,
+        initialTurnsPage: { itemsView: "notLoaded", limit: 1 },
+      },
+      undefined,
+      true,
+    );
+    const key = this.scopes.key(sessionId, inputId);
+    if (this.closed || session.projectId !== key.projectId) throw revoked();
+    return key;
   }
   close() {
     this.closed = true;
@@ -311,6 +350,7 @@ export class DesktopSessionPort {
     method: M,
     params: SessionV3Params<M>,
     prior?: Attempt,
+    commandRead = false,
   ): Promise<SessionV3Result<M>> {
     if (this.closed) throw revoked();
     if (typeof method !== "string" || !Object.hasOwn(sessionV3, method)) throw unavailable();
@@ -339,7 +379,7 @@ export class DesktopSessionPort {
       caps.methods = caps.methods.filter((m) => this.negotiation.readGrant(m));
       if (!p.inputReceipts) delete caps.inputReceipts;
       if (!p.ordinaryInput || !caps.inputReceipts) delete caps.ordinaryInput;
-      if (this.generation !== undefined) this.scopes.bind(hello.hostId, this.generation);
+      if (this.generation !== undefined) this.scopes.bind(hello.hostId);
       this.hello = hello;
       return hello as SessionV3Result<M>;
     }
@@ -348,6 +388,7 @@ export class DesktopSessionPort {
     if (p.hostId !== hello.hostId) throw revoked();
     const grant = this.negotiation.readGrant(method);
     const read: Watch | undefined =
+      !commandRead &&
       (method === subscribe || isSessionHistoryReadMethod(method)) &&
       "sessionId" in p &&
       typeof p.sessionId === "string"
@@ -376,6 +417,12 @@ export class DesktopSessionPort {
       )) as SessionV3Result<M>;
     }
     if (!grant) throw unavailable();
+    if (
+      method === "session-v2/sessions/updateSettings" &&
+      "sessionId" in p &&
+      typeof p.sessionId === "string"
+    )
+      this.scopes.pin(p.sessionId);
     const { maxTurnsPage, maxItemsPage } = hello.capabilities;
     if (method === "session-v2/sessions/open") {
       const page = (p as SessionV3Params<"session-v2/sessions/open">).initialTurnsPage;

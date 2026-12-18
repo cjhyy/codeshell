@@ -594,6 +594,12 @@ function externalRequest<T>(
   return desktopHost ? desktopHost.externalRuntime<T>(method, params, legacy) : legacy();
 }
 
+function submitExternal<T>(payload: Record<string, unknown>): Promise<T> {
+  const { projectId: _project, ...input } = payload;
+  const send = () => externalRequest<T>("external/send", input, input);
+  return desktopHost ? desktopHost.submitWorkInput("external", payload, send) : send();
+}
+
 function externalModels(
   refresh?: boolean,
   modelKey?: string,
@@ -1721,6 +1727,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       }),
     /** Send one user turn. Resolves when the turn completes. */
     send: (payload: {
+      projectId?: string | null;
       sessionId: string;
       text: string;
       submissionTarget?: string;
@@ -1729,12 +1736,13 @@ contextBridge.exposeInMainWorld("codeshell", {
       goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
-    }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean; code?: string }> =>
-      desktopHost
-        ? desktopHost.submitWorkInput("external", payload, () =>
-            externalRequest("external/send", payload, payload),
-          )
-        : externalRequest("external/send", payload, payload),
+    }): Promise<{
+      ok: boolean;
+      reason?: string;
+      text?: string;
+      streamed?: boolean;
+      code?: string;
+    }> => submitExternal(payload),
     interrupt: (sessionId: string): Promise<void> =>
       externalRequest("external/interrupt", { sessionId }, sessionId),
     answerRunningGoal: (

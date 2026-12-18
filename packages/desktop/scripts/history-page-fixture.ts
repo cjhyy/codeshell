@@ -1,4 +1,5 @@
 import {
+  unassignedSessionProject,
   sessionHostInitialize,
   sessionHistoryReadMethods,
   sessionV3,
@@ -18,6 +19,7 @@ export type HistorySeed = {
   id: string;
   title?: string;
   updatedAt: number;
+  model?: string;
   projectId?: string;
   archivedAt?: number;
   parentSessionId?: string;
@@ -43,6 +45,7 @@ export function historyBridge(options: {
       projectId: s.projectId ?? "p",
       sessionId: s.id,
       title: s.title ?? s.id,
+      ...(s.model && { effective: { model: s.model } }),
       lastActivityAt: s.updatedAt,
       archivedAt: s.archivedAt,
       parentSessionId: s.parentSessionId,
@@ -147,6 +150,7 @@ export function historyBridge(options: {
     receive?.({ type: "ready", frameGeneration: 1, request, retireSession() {} });
   }
   const bridge: DesktopSessionBridge = {
+    unassignedProject: unassignedSessionProject,
     createDraftId() {
       throw Error("Unexpected draft");
     },

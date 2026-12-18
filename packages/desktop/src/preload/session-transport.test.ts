@@ -97,7 +97,7 @@ function setup(attempts = memorySessionInputAttempts()) {
           ? {
               protocolVersion: "2.0",
               host: { kind: "electron", version: "test" },
-              methods: ["links/listLocalProviders", "agent/run"],
+              methods: ["links/listLocalProviders", "agent/run", "external/start"],
             }
           : ((handlers[req.method] ?? defaults[req.method])?.(req.params, req) ?? {});
       if (result !== pause) reply(req, result);
@@ -1055,3 +1055,291 @@ test.each(["occupied", "observing"])(
     expect(p.requests(submit)).toHaveLength(1);
   },
 );
+
+test("workbench creates once, then opens before the next input and after a port change", async () => {
+  const { host, install, attach } = setup();
+  const root = install();
+  const handlers = {
+    [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
+    [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
+    [submit]: ({ channel: _, input: _body, ...params }) => ({
+      receipt: { ...params, status: "accepted", turnId: "t" },
+      execution: { ok: true },
+    }),
+  };
+  const p = await attach(handlers);
+  await root.ready();
+  const history = install();
+  history.dispose();
+  const id = host.sessionV3.createDraftId("project");
+  const create = [] as string[];
+  const run = (clientMessageId: string, projectId = "project") =>
+    host.submitWorkInput(
+      "native",
+      { sessionId: id, clientMessageId, task: "text", projectId },
+      async () => {
+        create.push(id);
+        return { ok: true };
+      },
+    );
+  await run("first");
+  expect(p.requests(open)).toHaveLength(0);
+  expect(await run("next")).toEqual({ ok: true });
+  expect(await run("foreign", "other").catch((e) => e)).toBeInstanceOf(Error);
+  expect(p.requests(submit)).toHaveLength(1);
+  expect(p.requests(receipt)[0]?.params).toMatchObject({
+    inputId: "next",
+    operationId: "next",
+    sessionId: id,
+  });
+  await root.client.open(id);
+  const detail = install();
+  const reader = detail.client.inspect(id, "project");
+  const active = root.client.current;
+  await reader.view.refresh();
+  reader.close();
+  detail.dispose();
+  expect(root.client.current).toBe(active);
+  expect(p.requests(sub)).toHaveLength(1);
+  const q = await attach(handlers);
+  await root.ready();
+  await run("again");
+  expect(q.requests(open).length).toBeGreaterThan(0);
+  expect(q.requests(submit)).toHaveLength(1);
+  expect(create).toEqual([id]);
+  for (const wire of [p, q]) {
+    expect(wire.requests("initialize").filter((r) => r.params.sessionVersions)).toHaveLength(1);
+    expect(wire.requests("session-v2/resolve")).toHaveLength(0);
+  }
+});
+
+test("workbench external start must register before send, including follow-ups", async () => {
+  const { host, install, attach } = setup();
+  const root = install();
+  let registered = false;
+  const p = await attach({
+    "external/start": () => {
+      registered = true;
+      return { submissionTarget: "target" };
+    },
+    [open]: ({ sessionId }, req) => {
+      if (registered)
+        return {
+          ...opened,
+          session: {
+            ...opened.session,
+            sessionId,
+            source: { runtime: "codex", origin: "desktop" },
+          },
+        };
+      p.fail(req, -32012);
+      return pause;
+    },
+    [receipt]: ({ inputDigest: _, ...params }) => ({ ...params, status: "missing" }),
+    [submit]: ({ channel: _, input: _body, ...params }) => ({
+      receipt: { ...params, status: "accepted", turnId: "turn" },
+      execution: { ok: true },
+    }),
+  });
+  await root.ready();
+  const id = host.sessionV3.createDraftId("project");
+  const send = (clientMessageId: string) =>
+    host.submitWorkInput(
+      "external",
+      {
+        sessionId: id,
+        clientMessageId,
+        projectId: "project",
+        text: "sample",
+        submissionTarget: "target",
+      },
+      async () => {
+        throw Error("legacy");
+      },
+    );
+  expect(await send("absent").catch((e) => e)).toBeInstanceOf(Error);
+  await host.externalRuntime("external/start", { sessionId: id }, async () => {
+    throw Error("legacy");
+  });
+  expect(p.requests("external/start")).toHaveLength(1);
+  await send("first");
+  await send("second");
+  expect(p.requests(submit).map((r) => r.params.channel)).toEqual(["external", "external"]);
+  expect(p.requests(open).length).toBeGreaterThanOrEqual(2);
+});
+
+test("workbench does not reuse a stale writable open, changed project draft, or disconnected draft", async () => {
+  const { host, install, attach } = setup();
+  const owner = install();
+  let row: object = {};
+  const p = await attach({ [open]: () => ({ ...opened, session: { ...opened.session, ...row } }) });
+  await owner.ready();
+  let creates = 0;
+  const run = (sessionId: string) =>
+    host.submitWorkInput(
+      "native",
+      { sessionId, projectId: "project", clientMessageId: key.inputId, task: "test" },
+      async () => ++creates,
+    );
+  for (const target of [
+    { archivedAt: 2 },
+    { link: "observing" },
+    { link: "occupied" },
+    { projectId: "other" },
+    { hostId: "other" },
+  ]) {
+    row = {};
+    await owner.client.open(address.sessionId);
+    row = target;
+    expect(await run(key.sessionId).catch((e) => e)).toBeInstanceOf(Error);
+  }
+  expect(await run(host.sessionV3.createDraftId("other")).catch((e) => e)).toBeInstanceOf(Error);
+  const retired = host.sessionV3.createDraftId("project");
+  host.disconnect("reconnecting");
+  expect(await run(retired).catch((e) => e)).toBeInstanceOf(Error);
+  const q = await attach();
+  await owner.ready();
+  expect(await run(retired).catch((e) => e)).toBeInstanceOf(Error);
+  expect(creates).toBe(0);
+  for (const wire of [p, q]) expect(wire.requests(submit)).toHaveLength(0);
+});
+
+test("late workbench opens cannot route a turn across a new port or Host", async () => {
+  const { host, install, attach } = setup();
+  const root = install();
+  const p = await attach({ [open]: () => pause });
+  await root.ready();
+  let creates = 0;
+  const run = () =>
+    host
+      .submitWorkInput(
+        "native",
+        {
+          sessionId: key.sessionId,
+          projectId: key.projectId,
+          clientMessageId: key.inputId,
+          task: "test",
+        },
+        async () => ++creates,
+      )
+      .catch((e) => e);
+  const waiting = run();
+  await until(() => p.requests(open).length === 1);
+  const other = "second-host";
+  const q = await attach({
+    initialize: () =>
+      sessionHostInitialize(3, other, hello, sessionHistoryReadMethods, { push: true }, true),
+    [open]: () => ({ ...opened, session: { ...opened.session, hostId: other } }),
+  });
+  await root.ready();
+  p.reply(p.requests(open)[0]!, opened);
+  expect(await waiting).toBeInstanceOf(Error);
+  expect(await run()).toBeInstanceOf(Error);
+  for (const wire of [p, q]) {
+    expect(wire.requests(receipt)).toHaveLength(0);
+    expect(wire.requests(submit)).toHaveLength(0);
+  }
+  expect(creates).toBe(0);
+});
+
+test("workbench preserves an unknown delivery until an explicit retry confirms the original input", async () => {
+  const { host, install, attach, attempts } = setup();
+  const owner = install();
+  const p = await attach({ [submit]: () => pause });
+  await owner.ready();
+  const run = () =>
+    host
+      .submitWorkInput(
+        "native",
+        {
+          sessionId: key.sessionId,
+          projectId: key.projectId,
+          clientMessageId: key.inputId,
+          task: "sample",
+        },
+        async () => {
+          throw Error("unexpected creation");
+        },
+      )
+      .catch((e) => e);
+  const pending = run();
+  await until(() => p.requests(submit).length === 1);
+  host.disconnect("reconnecting");
+  expect(await pending).toMatchObject({ delivery: "unknown" });
+  const slot = JSON.stringify([key.sessionId, key.inputId]);
+  const original = await attempts.get(slot);
+  expect(original?.key).toEqual(key);
+  const accepted = { ...key, status: "accepted", turnId: "turn" };
+  const q = await attach({ [receipt]: () => accepted });
+  await owner.ready();
+  expect(q.requests(submit)).toHaveLength(0);
+  expect(q.requests(receipt)).toHaveLength(0);
+  expect(await run()).toMatchObject({ receipt: accepted });
+  expect(q.requests(receipt).map((r) => r.params)).toEqual([
+    { ...key, inputDigest: original!.digest },
+  ]);
+  expect(q.requests(submit)).toHaveLength(0);
+  expect(await attempts.get(slot)).toBeUndefined();
+});
+
+test("revocation invalidates drafts, and releasing the last owner never renegotiates a port", async () => {
+  const { host, install, attach } = setup();
+  const owner = install();
+  const p = await attach();
+  await owner.ready();
+  const id = host.sessionV3.createDraftId();
+  p.push("session-v2/accessRevoked", {});
+  await until(() => !owner.client.hello);
+  let created = false;
+  const failed = await host
+    .submitWorkInput(
+      "native",
+      { sessionId: id, task: "sample", clientMessageId: "a" },
+      async () => {
+        created = true;
+      },
+    )
+    .catch((e) => e);
+  expect(failed).toBeInstanceOf(Error);
+  expect(created).toBe(false);
+  expect(() => host.sessionV3.createDraftId()).toThrow();
+  owner.dispose();
+  const q = await attach();
+  const next = install();
+  await next.ready();
+  next.dispose();
+  expect(
+    await install()
+      .ready()
+      .catch((e) => e),
+  ).toBeInstanceOf(Error);
+  expect(q.requests("initialize").filter((r) => r.params.sessionVersions)).toHaveLength(1);
+  expect(q.requests("session-v2/resolve")).toHaveLength(0);
+});
+
+test("a replacement advertising v2 cannot inherit a workbench draft or accept its input", async () => {
+  const { host, install, attach } = setup();
+  const owner = install();
+  await attach();
+  await owner.ready();
+  const sessionId = host.sessionV3.createDraftId();
+  const p = await attach({ initialize: () => sessionHostInitialize(2, hostId, {}) });
+  expect(await owner.ready().catch((e) => e)).toBeInstanceOf(Error);
+  expect(() => host.sessionV3.createDraftId()).toThrow();
+  let creations = 0;
+  const send = () =>
+    host
+      .submitWorkInput(
+        "native",
+        { sessionId, task: "sample", clientMessageId: key.inputId },
+        async () => ++creations,
+      )
+      .catch((e) => e);
+  expect(await send()).toBeInstanceOf(Error);
+  expect(p.calls.map((r) => r.params.sessionVersions)).toEqual([undefined, [3]]);
+  const q = await attach();
+  await owner.ready();
+  expect(await send()).toBeInstanceOf(Error);
+  expect(q.requests(submit)).toHaveLength(0);
+  expect(creations).toBe(0);
+});

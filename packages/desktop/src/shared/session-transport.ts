@@ -25,7 +25,8 @@ export type DesktopSessionEvent =
   | { type: "notice"; notice: Parameters<Receiver["notice"]>[0] }
   | { type: "disconnected" | "unbound" | "unavailable" };
 export interface DesktopSessionBridge {
+  readonly unassignedProject: string;
   /** Allocate a new native draft only. Existing ids can never be marked fresh. */
-  createDraftId(): string;
+  createDraftId(projectId?: string | null): string;
   listen(receive: (event: DesktopSessionEvent) => void): () => void;
 }
