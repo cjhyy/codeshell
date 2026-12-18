@@ -23,7 +23,12 @@
  * through `ToolExecutor`, so this translator must NOT emit a second tool card for
  * it. Third-party MCP servers have no CodeShell-side lifecycle and do get cards.
  */
-import type { StreamEvent, TerminalReason } from "@cjhyy/code-shell-core/extension";
+import {
+  codexItemPresentation,
+  type StreamEvent,
+  type TerminalReason,
+} from "@cjhyy/code-shell-core/extension";
+import { externalItemSource as itemSource, visiblePresentation } from "../shared/item-source.js";
 
 /** MCP server name CodeShell advertises its own tools under. */
 const CODESHELL_MCP_SERVER = "codeshell_tools";
@@ -44,6 +49,23 @@ const TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
   "imageGeneration",
 ]);
 
+/** Open command streams remembered per translator; a turn rarely has more. */
+const MAX_COMMAND_STREAMS = 64;
+
+/**
+ * One `item/commandExecution/outputDelta` piece of a visible, still-running
+ * command. `turnId` is the CLI's own turn id; the Host maps it to its run id
+ * where it trusts the binding. `offset` counts UTF-16 code units already
+ * forwarded for this command.
+ */
+export interface CodexCommandOutputChunk {
+  threadId: string;
+  turnId: string;
+  itemId: string;
+  offset: number;
+  delta: string;
+}
+
 export interface CodexEventTranslatorOptions {
   /** The ONE Codex thread this translator serves. */
   threadId: string;
@@ -51,6 +73,12 @@ export interface CodexEventTranslatorOptions {
   sessionId: string;
   /** Override the suppressed MCP server name (tests). */
   codeshellServerName?: string;
+  /**
+   * Private live command output. Never part of the event stream: it is not
+   * assistant text, not tool arguments, and the completed item still carries
+   * the whole output exactly once.
+   */
+  onCommandOutput?: (chunk: CodexCommandOutputChunk) => void;
 }
 
 type TurnTokenUsage = {
@@ -160,10 +188,18 @@ export class CodexEventTranslator {
    * when they differ — otherwise the transcript keeps the empty snapshot.
    */
   private readonly openedToolArgs = new Map<string, string>();
+  /** Text streamed so far for each agentMessage item of the current turn. */
+  private readonly agentText = new Map<string, string>();
+  /** agentMessage items already settled by `item/completed` this turn. */
+  private readonly settledMessages = new Set<string>();
+  /** Visible commands that started in the active turn and have not completed. */
+  private readonly commandStreams = new Map<string, { turnId: string; offset: number }>();
+  private readonly onCommandOutput?: (chunk: CodexCommandOutputChunk) => void;
 
   constructor(options: CodexEventTranslatorOptions) {
     this.threadId = options.threadId;
     this.codeshellServer = options.codeshellServerName ?? CODESHELL_MCP_SERVER;
+    this.onCommandOutput = options.onCommandOutput;
   }
 
   /**
@@ -196,6 +232,8 @@ export class CodexEventTranslator {
         return this.onError(params);
       case "item/agentMessage/delta":
         return this.onAgentDelta(params);
+      case "item/commandExecution/outputDelta":
+        return threadId === this.threadId ? this.onCommandOutputDelta(params) : [];
       case "item/reasoning/summaryTextDelta":
       case "item/reasoning/textDelta":
         return this.onReasoningDelta(params);
@@ -248,6 +286,14 @@ export class CodexEventTranslator {
     // A tool item opened but never completed (interrupt, crash) would otherwise
     // keep its entry forever on this long-lived translator.
     this.openedToolArgs.clear();
+    this.clearTurnItems();
+  }
+
+  /** Per-turn item state; a finished or superseded turn streams nothing more. */
+  private clearTurnItems(): void {
+    this.agentText.clear();
+    this.settledMessages.clear();
+    this.commandStreams.clear();
   }
 
   private onTurnStarted(params: Record<string, unknown>): StreamEvent[] {
@@ -259,6 +305,7 @@ export class CodexEventTranslator {
     if (turnId && this.finishedTurns.has(turnId)) return [];
     if (turnId && turnId === this.activeTurnId) return [];
     this.activeTurnId = turnId;
+    this.clearTurnItems();
     this.threadStatus = undefined;
     // Usage may arrive before turn/started. Keep the counts already attributed
     // to this turn, and reset only when a different user turn begins.
@@ -308,13 +355,85 @@ export class CodexEventTranslator {
   private onAgentDelta(params: Record<string, unknown>): StreamEvent[] {
     if (this.isStale(str(params.turnId))) return [];
     const delta = str(params.delta);
-    return delta ? [{ type: "text_delta", text: delta }] : [];
+    if (!delta) return [];
+    const itemId = str(params.itemId);
+    if (!itemId) return [{ type: "text_delta", text: delta }];
+    // The completion already published this item's whole text.
+    if (this.settledMessages.has(itemId)) return [];
+    this.agentText.set(itemId, (this.agentText.get(itemId) ?? "") + delta);
+    return [{ type: "text_delta", text: delta, itemSource: itemSource(itemId) }];
   }
 
   private onReasoningDelta(params: Record<string, unknown>): StreamEvent[] {
     if (this.isStale(str(params.turnId))) return [];
     const delta = str(params.delta);
-    return delta ? [{ type: "thinking_delta", text: delta }] : [];
+    if (!delta) return [];
+    const itemId = str(params.itemId);
+    return [
+      {
+        type: "thinking_delta",
+        text: delta,
+        ...(itemId ? { itemSource: itemSource(itemId) } : {}),
+      },
+    ];
+  }
+
+  /**
+   * Reconcile a completed agentMessage with what streamed: only the missing
+   * suffix is new text; a completion alone carries the whole reply; a
+   * completion that contradicts the stream settles the item to its final text.
+   */
+  private onAgentMessageCompleted(item: Record<string, unknown>, itemId: string): StreamEvent[] {
+    if (this.settledMessages.has(itemId)) return [];
+    const text = typeof item.text === "string" ? item.text : undefined;
+    if (text === undefined) return [];
+    this.settledMessages.add(itemId);
+    const streamed = this.agentText.get(itemId) ?? "";
+    this.agentText.delete(itemId);
+    if (text.startsWith(streamed)) {
+      const rest = text.slice(streamed.length);
+      return rest ? [{ type: "text_delta", text: rest, itemSource: itemSource(itemId) }] : [];
+    }
+    return [
+      {
+        type: "assistant_message",
+        message: { role: "assistant", content: [{ type: "text", text }] },
+        itemSource: itemSource(itemId),
+      },
+    ];
+  }
+
+  /**
+   * Live output of a command this translator showed as started, in the active
+   * turn of this thread, and not yet completed. Everything else — another
+   * thread or turn, an unknown, hidden or finished item, a malformed frame —
+   * is dropped. Nothing is returned as a `StreamEvent`.
+   */
+  private onCommandOutputDelta(params: Record<string, unknown>): StreamEvent[] {
+    const turnId = str(params.turnId);
+    const itemId = str(params.itemId);
+    const delta = typeof params.delta === "string" ? params.delta : "";
+    if (!turnId || !itemId || !delta || !this.activeTurnId || turnId !== this.activeTurnId)
+      return [];
+    const stream = this.commandStreams.get(itemId);
+    if (!stream || stream.turnId !== turnId) return [];
+    const offset = stream.offset;
+    stream.offset += delta.length;
+    try {
+      this.onCommandOutput?.({ threadId: this.threadId, turnId, itemId, offset, delta });
+    } catch {
+      // The consumer owns its failures; translation must stay total.
+    }
+    return [];
+  }
+
+  private trackCommand(params: Record<string, unknown>, itemId: string): void {
+    const turnId = this.activeTurnId;
+    const announced = str(params.turnId);
+    if (!turnId || (announced !== undefined && announced !== turnId)) return;
+    if (this.commandStreams.has(itemId)) return; // A repeated start keeps its offset.
+    if (this.commandStreams.size >= MAX_COMMAND_STREAMS) return;
+    this.commandStreams.set(itemId, { turnId, offset: 0 });
   }
 
   private resetTurnUsage(turnId: string | undefined): void {
@@ -430,7 +549,21 @@ export class CodexEventTranslator {
     if (this.isCodeshellHostTool(item)) return [];
     const args = toolArgsOf(item);
     this.openedToolArgs.set(id, JSON.stringify(args));
-    return [{ type: "tool_use_start", toolCall: { id, toolName: toolNameOf(item, type), args } }];
+    if (type === "commandExecution") this.trackCommand(params, id);
+    const server = type === "mcpToolCall" ? str(item.server) : undefined;
+    return [
+      {
+        type: "tool_use_start",
+        toolCall: {
+          id,
+          toolName: toolNameOf(item, type),
+          ...(server ? { serverName: server } : {}),
+          args,
+          presentation: presentationOf(type),
+        },
+        itemSource: itemSource(id),
+      },
+    ];
   }
 
   private onItemCompleted(params: Record<string, unknown>): StreamEvent[] {
@@ -439,8 +572,10 @@ export class CodexEventTranslator {
     const id = str(item?.id);
     const type = str(item?.type);
     if (!item || !id || !type) return [];
+    if (type === "agentMessage") return this.onAgentMessageCompleted(item, id);
     if (!TOOL_ITEM_TYPES.has(type)) return [];
     if (this.isCodeshellHostTool(item)) return [];
+    if (type === "commandExecution") this.commandStreams.delete(id);
     const rawOutput =
       item.aggregatedOutput ?? item.output ?? item.text ?? item.result ?? item.changes;
     let output: string | undefined;
@@ -461,7 +596,12 @@ export class CodexEventTranslator {
     if (openedArgs !== undefined) {
       const settledArgs = toolArgsOf(item);
       if (Object.keys(settledArgs).length > 0 && JSON.stringify(settledArgs) !== openedArgs) {
-        events.push({ type: "tool_use_args_delta", toolCallId: id, args: settledArgs });
+        events.push({
+          type: "tool_use_args_delta",
+          toolCallId: id,
+          args: settledArgs,
+          itemSource: itemSource(id),
+        });
       }
     }
     events.push({
@@ -469,10 +609,16 @@ export class CodexEventTranslator {
       result: {
         id,
         toolName: toolNameOf(item, type),
+        presentation: presentationOf(type),
         ...(output !== undefined ? { result: output } : {}),
         ...(errorMessage ? { error: errorMessage, isError: true } : {}),
       },
+      itemSource: itemSource(id),
     });
     return events;
   }
+}
+
+function presentationOf(type: string) {
+  return visiblePresentation(codexItemPresentation(type));
 }

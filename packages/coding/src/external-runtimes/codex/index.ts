@@ -4,4 +4,4 @@
  * a bearer token, so there is one bridge implementation, not two.
  */
 export { CodexEventTranslator } from "./event-translator.js";
-export type { CodexEventTranslatorOptions } from "./event-translator.js";
+export type { CodexCommandOutputChunk, CodexEventTranslatorOptions } from "./event-translator.js";

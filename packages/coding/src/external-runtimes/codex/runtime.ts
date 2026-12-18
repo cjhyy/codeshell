@@ -24,7 +24,7 @@ import {
   type AppServerClientOptions,
 } from "./app-server-client.js";
 import type { CodexThreadWriter } from "./thread-writer.js";
-import { CodexEventTranslator } from "./event-translator.js";
+import { CodexEventTranslator, type CodexCommandOutputChunk } from "./event-translator.js";
 import { buildRuntimeSpawnEnv } from "../shared/spawn-env.js";
 import { codexBridgeConfigArgs, type McpBridgeHandle } from "../shared/mcp-bridge.js";
 import {
@@ -156,6 +156,12 @@ export interface CodexRuntimeHooks {
   onNotification?: (method: string, params: unknown) => void;
   /** Answer Codex's request_user_input tool through the owning CodeShell UI. */
   onUserInput?: (request: { method: string; params: unknown }) => Promise<unknown> | unknown;
+  /**
+   * Live output of a visible command still running in the active turn, keyed
+   * by the CLI turn id. Private to the Host: it never enters `onEvent`, and the
+   * command's completed result still carries the whole output once.
+   */
+  onCommandOutput?: (chunk: CodexCommandOutputChunk) => void;
 }
 
 /** A Stop requested while the turn id was still unknown. */
@@ -461,6 +467,15 @@ export class CodexRuntime {
     this.translator = new CodexEventTranslator({
       threadId,
       sessionId: this.options.businessSessionId,
+      onCommandOutput: (chunk) => {
+        try {
+          this.hooks.onCommandOutput?.(chunk);
+        } catch (error) {
+          this.log("runtime.command_output_handler_failed", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        }
+      },
     });
     this.log("runtime.thread_started", {
       businessSessionId: this.options.businessSessionId,
