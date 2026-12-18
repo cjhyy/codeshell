@@ -50,10 +50,12 @@ export function BackgroundShellPanel({
   sessionId,
   active = true,
   target,
+  onProgressOpened,
 }: {
   sessionId: string | null;
   target?: { kind: string; id: string };
   active?: boolean;
+  onProgressOpened?: () => void;
 }) {
   const { t, lang } = useT();
   const [history, setHistory] = useState<{ sessionId: string; rows: ShellDeliverySummary[] }>();
@@ -507,7 +509,9 @@ export function BackgroundShellPanel({
                             {t(`panels.shells.worktreeLifecycle.${j.worktreeLifecycle}`)}
                           </span>
                         )}
-                        {cliLink && <DriveAgentLinkButton detail={cliLink} />}
+                        {cliLink && (
+                          <DriveAgentLinkButton detail={cliLink} onOpened={onProgressOpened} />
+                        )}
                         <SourceSessionBadge source={j.sourceSession} t={t} />
                         <span className="shrink-0 text-[10px] text-muted-foreground">
                           {statusLabel}
