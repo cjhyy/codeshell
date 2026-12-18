@@ -891,7 +891,7 @@ export class Session {
         }
       };
       const selected = () => {
-        if (!options.filePage && !options.range) return;
+        if (!options.filePage && !options.range && !options.imagePage) return;
         return h
           .view(this.overlay.batch, this.overlay.live)
           .items.find((i) => i.turnId === options.turnId && i.itemId === options.itemIds[0]);
@@ -905,7 +905,7 @@ export class Session {
       // A continuation is display detail, never a replacement for the row.
       // Recheck the live overlay too: a notice can precede its durable watermark.
       const page = options.filePage;
-      if (page || options.range) {
+      if (page || options.range || options.imagePage) {
         const i = answer.data[0];
         check(before?.updatedOrdinal === current?.updatedOrdinal, "Item changed");
         if (!page && !i) return answer;

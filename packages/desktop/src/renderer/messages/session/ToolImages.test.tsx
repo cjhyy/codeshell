@@ -15,7 +15,10 @@ afterEach(() => {
 async function mount(frames: Frame[]) {
   ensureMiniDom();
   const f = await fixture([user("check"), ...frames], {
-    "session-v2/items/read": () => ({ data: [item], missing: [], range: { status: "archived" } }),
+    "session-v2/items/read": (p) =>
+      p.imagePage
+        ? { data: [item], missing: [], imagePage: { status: "archived" } }
+        : { data: [item], missing: [], range: { status: "archived" } },
   });
   const rootNode = document.createElement("div"),
     root = createRoot(rootNode);
@@ -44,6 +47,12 @@ async function mount(frames: Frame[]) {
     ...f,
     item,
     toggle,
+    next: async () => {
+      const button = all(rootNode).find((el) => props(el)["data-image-page"] === "next");
+      await act(async () => {
+        props(button).onClick();
+      });
+    },
     images: () => all(rootNode).filter((el) => props(el)["data-tool-images"] !== undefined),
     reads: () => f.calls.filter((c) => c.method === "session-v2/items/read"),
   };
@@ -83,4 +92,28 @@ test("26.21: plain text and restricted blocks leave images undefined and trigger
     expect(f.images()).toHaveLength(0);
     expect(f.reads()).toEqual([]);
   }
+});
+
+test("one page stays resident and an unavailable continuation cannot retry itself", async () => {
+  const f = await mount([
+    tool("shot"),
+    result("shot", "sample", { contentBlocks: Array(25).fill(block) }),
+  ]);
+  expect(f.item).toMatchObject({
+    imageCount: 25,
+    images: Array(12).fill({ mediaType: "image/png", totalLength: data.length }),
+  });
+  await f.toggle();
+  expect(f.reads().map((c) => c.params.range.imageIndex)).toEqual(
+    Array.from({ length: 12 }, (_, i) => i),
+  );
+  await f.next();
+  expect(f.reads()).toHaveLength(13);
+  expect(f.reads().at(-1)?.params.imagePage).toEqual({
+    offset: 12,
+    updatedOrdinal: f.item.updatedOrdinal,
+  });
+  await f.toggle();
+  expect(f.images()).toHaveLength(0);
+  expect(f.reads()).toHaveLength(13);
 });

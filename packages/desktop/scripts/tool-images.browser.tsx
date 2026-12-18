@@ -17,13 +17,18 @@ export async function select(sessionId: string) {
   await wire.client.open(sessionId);
   if (sessionId === "history") deliver(early.splice(0));
 }
-export async function replace() {
-  const data = await rpc("takeover", {});
+export async function replace(id = "shot1") {
+  const data = await rpc("takeover", { id });
   deliver(data.delivered);
   if (wire.client.current!.state.watermark !== data.watermark) throw Error("unsynchronized");
   return data;
 }
+let received = Promise.withResolvers<void>();
+export function pendingPage() {
+  return received.promise;
+}
 export function pause() {
+  received = Promise.withResolvers<void>();
   gate = Promise.withResolvers<void>();
 }
 export function release() {
@@ -38,7 +43,10 @@ export async function mount() {
   wire = await fixture([], {
     "session-v2/sessions/open": (p) =>
       p.sessionId === "other" ? other : rpc("session-v2/sessions/open", p),
-    "session-v2/sessions/changes": (p) => rpc("session-v2/sessions/changes", p),
+    "session-v2/sessions/changes": (p) =>
+      p.sessionId === "other"
+        ? { reset: false, turns: [], items: [], removed: [], next: other.watermark, more: false }
+        : rpc("session-v2/sessions/changes", p),
     "session-v2/sessions/subscribe": async (p) => {
       if (p.sessionId === "other") return { epoch, subscriptionId: "other", watermark: p.since };
       const { reply, delivered } = await rpc("session-v2/sessions/subscribe", p);
@@ -49,6 +57,7 @@ export async function mount() {
     "session-v2/items/read": async (p) => {
       const wait = gate?.promise;
       const answer = await rpc("session-v2/items/read", p);
+      if (wait && p.imagePage) received.resolve();
       await wait;
       return answer;
     },
@@ -56,8 +65,12 @@ export async function mount() {
   root.render(<SessionMessages client={wire.client} />);
   await select("history");
 }
+let lastImage: string;
+export function matchesLast(src: string) {
+  return src === "data:image/png;base64," + lastImage;
+}
 export async function publish() {
-  const image = (width: number, height: number, mime: string) => {
+  const image = (width: number, height: number, mime: string, label?: string) => {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
@@ -73,10 +86,15 @@ export async function publish() {
     ctx.fillRect(0, 0, width, height / 4);
     ctx.font = "bold " + Math.floor(height / 6) + "px sans-serif";
     ctx.fillStyle = "white";
-    ctx.fillText(mime === "image/jpeg" ? "1   JPEG" : "2   PNG", width / 12, height / 5);
+    ctx.fillText(label ?? (mime === "image/jpeg" ? "1   JPEG" : "2   PNG"), width / 12, height / 5);
     return canvas.toDataURL(mime).split(",")[1];
   };
-  const data = await rpc("seed", [image(85, 60, "image/jpeg"), image(340, 230, "image/png")]);
+  const many = Array.from({ length: 25 }, (_, i) => image(110 + i, 72, "image/png", String(i + 1)));
+  lastImage = many[24]!;
+  const data = await rpc("seed", {
+    pair: [image(85, 60, "image/jpeg"), image(340, 230, "image/png")],
+    many,
+  });
   deliver(data.delivered);
   if (wire.client.current!.state.watermark !== data.watermark) throw Error("unsynchronized");
   return data;

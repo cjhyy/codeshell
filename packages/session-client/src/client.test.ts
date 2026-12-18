@@ -1363,6 +1363,7 @@ test("image ranges require the current item and never join fragments across revi
     ...item,
     type: "toolCall",
     toolCallId: "a",
+    imageCount: 1,
     images: [{ mediaType: "image/png", totalLength: 96 }],
   };
   w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [tool] }] });
@@ -1416,5 +1417,77 @@ test("image ranges require the current item and never join fragments across revi
   wait.resolve(answer);
   await expect(read).rejects.toThrow();
   expect(JSON.stringify(view.state)).not.toContain(part.text);
+  c.dispose();
+});
+
+test("image continuation keeps the prefix, checks each page and drops retired responses", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  const png = { mediaType: "image/png", totalLength: 96 };
+  const images = Array(12).fill(png);
+  const tool = { ...item, type: "toolCall", toolCallId: "a", images, imageCount: 25 };
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [tool] }] });
+  const view = await c.open("s");
+  const page = { offset: 24, updatedOrdinal: 1 };
+  const read = (imagePage = page) => view.readItems({ turnId: "t", itemIds: ["a"], imagePage });
+  for (const extra of [{ offset: 0 }, { offset: 23 }, { offset: 36 }, { updatedOrdinal: 2 }])
+    await expect(read({ ...page, ...extra })).rejects.toThrow();
+  expect(w.requests("items/read")).toHaveLength(0);
+  const last = { mediaType: "image/jpeg", totalLength: 120 } as const;
+  const imagePage = { status: "ok" as const, ...page, images: [last] };
+  const answer = { data: [tool], missing: [], imagePage };
+  w.handlers["items/read"] = () => answer;
+  expect((await read()).imagePage).toEqual(imagePage);
+  expect(view.state.items[0]).toMatchObject({ imageCount: 25, images });
+  await expect(view.readItems({ turnId: "t", itemIds: ["a"] })).rejects.toThrow();
+  for (const bad of [
+    { offset: 12 },
+    { updatedOrdinal: 2 },
+    { images: [] },
+    { images: [last, last] },
+    { images: [{ ...last, data: "raw" }] },
+    { images: [{ ...last, mediaType: "image/svg+xml" }] },
+    { images: [{ ...last, totalLength: 3 }] },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, imagePage: { ...imagePage, ...bad } });
+    await expect(read()).rejects.toThrow();
+  }
+  for (const bad of [
+    { images: Array(12).fill(last) },
+    { imageCount: 26 },
+    { source: { channel: "native", agentId: "child" } },
+    { updatedOrdinal: 2 },
+    { itemId: "other" },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, data: [{ ...tool, ...bad }] });
+    await expect(read()).rejects.toThrow();
+  }
+  const target = { field: "image" as const, imageIndex: 24, updatedOrdinal: 1, offset: 0 };
+  const range = { ...target, length: 4 };
+  w.handlers["items/read"] = () => ({
+    data: [tool],
+    missing: [],
+    range: { ...target, status: "ok", text: "/9j/", totalLength: 120, end: false },
+  });
+  expect((await view.readRange("t", "a", range)).next).toEqual({ ...range, offset: 4 });
+  await expect(view.readRange("t", "a", { ...range, imageIndex: 25 })).rejects.toThrow();
+  const wait = deferred<typeof answer>();
+  w.handlers["items/read"] = () => wait.promise;
+  const late = read();
+  w.send("item/updated", { item: { ...tool, updatedOrdinal: 2 } }, 1);
+  wait.resolve(answer);
+  await expect(late).rejects.toThrow();
+  expect(view.state.items[0]).toMatchObject({ updatedOrdinal: 2, images });
+  const revoked = deferred<unknown>();
+  w.handlers["items/read"] = () => revoked.promise;
+  const pending = read({ ...page, updatedOrdinal: 2 });
+  w.receiver.notice({ method: "session-v2/accessRevoked", params: { sessionId: "s" } });
+  revoked.resolve({
+    data: [{ ...tool, updatedOrdinal: 2 }],
+    missing: [],
+    imagePage: { ...imagePage, updatedOrdinal: 2 },
+  });
+  await expect(pending).rejects.toThrow();
+  expect(c.current).toBeUndefined();
   c.dispose();
 });

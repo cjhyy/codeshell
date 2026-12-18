@@ -30,7 +30,8 @@ const host = spawn("bun", [join(desktop, "scripts/tool-images-host.mjs")], {
 });
 const lines = createInterface({ input: host.stdout })[Symbol.asyncIterator]();
 const closed = once(host, "exit");
-const reads = [];
+const reads = [],
+  pages = [];
 let queue = Promise.resolve();
 try {
   const page = await browser.newPage({ viewport: { width: 920, height: 650 } });
@@ -40,7 +41,9 @@ try {
       const line = await lines.next();
       assert.ok(!line.done, "History worker stopped");
       const answer = JSON.parse(line.value);
-      if (method === "session-v2/items/read")
+      if (params.imagePage)
+        pages.push([params.itemIds[0], params.imagePage.offset, answer.imagePage.images.length]);
+      else if (method === "session-v2/items/read")
         reads.push([
           params.itemIds[0],
           params.range.imageIndex,
@@ -115,6 +118,7 @@ try {
     await card(id).click();
   }
   assert.deepEqual(reads, []);
+  assert.deepEqual(pages, []);
   const sizes = [
     [85, 60, "data:image/jpeg"],
     [340, 230, "data:image/png"],
@@ -176,6 +180,93 @@ try {
   assert.deepEqual(await decode(thumbs), [sizes[1]]);
   await save("view-image");
   await card("local").click();
+  await page.setViewportSize({ width: 1120, height: 1200 });
+  const shown = [];
+  const many = card("many");
+  const next = page.locator('[data-image-page="next"]');
+  const previous = page.locator('[data-image-page="previous"]');
+  const absolute = () => reads.filter((r) => r[0] === "many").map((r) => r[1]);
+  const visible = async (offset) => {
+    const count = Math.min(12, 25 - offset);
+    await thumbs.nth(count - 1).waitFor();
+    const dimensions = await decode(thumbs);
+    shown.push({ offset, dimensions });
+    assert.deepEqual(
+      dimensions,
+      Array.from({ length: count }, (_, i) => [110 + offset + i, 72, "data:image/png"]),
+    );
+    assert.deepEqual(
+      absolute().slice(-count),
+      Array.from({ length: count }, (_, i) => offset + i),
+    );
+  };
+  await many.click();
+  await visible(0);
+  assert.equal(absolute().length, 12);
+  assert.deepEqual(pages, []);
+  await save("page-1");
+  await next.press("Enter");
+  await visible(12);
+  assert.deepEqual(pages, [["many", 12, 12]]);
+  await save("page-2");
+  await next.press("Space");
+  await visible(24);
+  assert.deepEqual(pages, [
+    ["many", 12, 12],
+    ["many", 24, 1],
+  ]);
+  assert.equal(absolute().length, 25);
+  assert.equal(await evaluate("matchesLast", await thumbs.first().getAttribute("src")), true);
+  await save("page-3");
+  await thumbs.first().locator("..").press("Enter");
+  await zoom.waitFor();
+  assert.deepEqual(await decode(zoom), [[134, 72, "data:image/png"]]);
+  assert.equal(await evaluate("matchesLast", await zoom.getAttribute("src")), true);
+  await save("last-original");
+  await page.keyboard.press("Escape");
+  await zoom.waitFor({ state: "detached" });
+  await previous.press("Enter");
+  await visible(12);
+  await previous.press("Enter");
+  await visible(0);
+  assert.deepEqual(
+    pages.map((p) => p[1]),
+    [12, 24, 12],
+  );
+  // Delay the second page across closing, switching and replacing its owner.
+  for (const action of ["close", "switch", "replace"]) {
+    const count = absolute().length;
+    await evaluate("pause");
+    await next.click();
+    await evaluate("pendingPage");
+    await next.press("Enter");
+    await settle();
+    assert.equal(await thumbs.count(), 0);
+    if (action === "close") await many.click();
+    if (action === "switch") {
+      await evaluate("select", "other");
+      await page.getByText("另一会话").waitFor();
+      await evaluate("select", "history");
+      await many.waitFor();
+    }
+    if (action === "replace") {
+      const takeover = await evaluate("replace", "many");
+      assert.ok(takeover.watermark > replacement.watermark);
+      writeFileSync(join(out, "many-replacement.json"), JSON.stringify(takeover, null, 2));
+    }
+    await evaluate("release");
+    await settle();
+    assert.equal(absolute().length, count);
+    assert.equal(await boxes.count(), 0);
+    if (action !== "replace") {
+      await many.click();
+      await visible(0);
+    }
+  }
+  assert.deepEqual(
+    pages.map((p) => p[1]),
+    [12, 24, 12, 12, 12, 12],
+  );
   const before = reads.length;
   await evaluate("pause");
   await card("local").click();
@@ -193,6 +284,8 @@ try {
     replacement: replacement.watermark,
     reserved,
     sizes,
+    pages,
+    shown,
     reads,
   };
   writeFileSync(join(out, "report.json"), JSON.stringify(report, null, 2));

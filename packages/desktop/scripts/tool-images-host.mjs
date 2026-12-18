@@ -35,7 +35,7 @@ const context = {
   expectedCoverageIdentity: publishedHead(h.root, sessionId).coverage,
 };
 const notices = [];
-let sync, images;
+let sync, images, many;
 const sub = new SessionLiveConnection({
   source,
   read: (params) =>
@@ -48,13 +48,19 @@ const sub = new SessionLiveConnection({
 });
 async function dispatch(method, params) {
   if (method === "seed") {
-    images = params;
+    images = params.pair;
+    many = params.many;
     const [first, second] = images;
     const blocks = [
       { type: "image", source: { type: "base64", media_type: "image/jpeg", data: first } },
       { type: "text", text: "caption" },
       { type: "image", source: { type: "base64", media_type: "image/png", data: second } },
     ];
+    const mixed = many.flatMap((data) => [
+      { type: "text", text: "caption" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data } },
+    ]);
     const events = [];
     for (const [id, toolName, flags] of [
       ["shot1", "browser_observe", {}],
@@ -63,6 +69,7 @@ async function dispatch(method, params) {
       ["hidden", "view_image", { uiVisibility: "hidden" }],
       ["held", "view_image", { withheld: true }],
       ["local", "view_image", {}],
+      ["many", "browser_observe", {}],
     ]) {
       const args = id === "shot1" ? { mode: "vision" } : {};
       events.push(
@@ -79,7 +86,14 @@ async function dispatch(method, params) {
             toolName,
             result: id === "shot1" ? "[screenshot loaded]" : "ok",
             ...flags,
-            contentBlocks: id === "r1" ? undefined : id === "local" ? blocks.slice(2) : blocks,
+            contentBlocks:
+              id === "r1"
+                ? undefined
+                : id === "local"
+                  ? blocks.slice(2)
+                  : id === "shot1"
+                    ? blocks
+                    : mixed,
           },
         },
       );
@@ -96,6 +110,13 @@ async function dispatch(method, params) {
       item.images.map((i) => i.totalLength),
       images.map((d) => d.length),
     );
+    const row = delivered.find((n) => n.params.item?.itemId === "many" && n.params.item.images)
+      ?.params.item;
+    assert.equal(row.imageCount, 25);
+    assert.deepEqual(
+      row.images.map((i) => i.totalLength),
+      many.slice(0, 12).map((d) => d.length),
+    );
     return { watermark, delivered };
   }
   if (method === "takeover") {
@@ -105,8 +126,8 @@ async function dispatch(method, params) {
         type: "background_work_started",
         runId,
         workKind: "shell",
-        workId: "replacement",
-        toolCallId: "shot1",
+        workId: "replacement-" + params.id,
+        toolCallId: params.id,
         background: true,
       },
     ]);
@@ -131,13 +152,28 @@ async function dispatch(method, params) {
         ? { ...context, session: { ...entry(sessionId), ...address }, pending: nothingPending }
         : context,
   };
-  const reply = sessionHistoryReply(command, worker.read(command));
+  const raw = worker.read(command);
+  const reply = sessionHistoryReply(command, raw);
+  if ("error" in reply) console.error(method, params.sessionId, raw.status, reply.error.code);
   assert.ok("result" in reply);
   const answer = schema.result.parse(reply.result);
   assert.ok(Buffer.byteLength(JSON.stringify(answer)) + 1024 <= 1024 * 1024);
+  if (answer.imagePage) {
+    assert.equal(params.itemIds[0], "many");
+    const { offset } = params.imagePage;
+    assert.deepEqual(
+      answer.imagePage.images.map((i) => i.totalLength),
+      many.slice(offset, offset + 12).map((d) => d.length),
+    );
+    assert.equal(answer.data[0].images.length, 12);
+    assert.equal(answer.data[0].imageCount, 25);
+  }
   if (answer.range) {
     const { text, offset, imageIndex } = answer.range;
-    const data = images[params.itemIds[0] === "local" ? 1 : imageIndex];
+    const data =
+      params.itemIds[0] === "many"
+        ? many[imageIndex]
+        : images[params.itemIds[0] === "local" ? 1 : imageIndex];
     assert.equal(text, data.slice(offset, offset + text.length));
   }
   return answer;
@@ -147,7 +183,8 @@ try {
     const { method, params } = JSON.parse(line);
     const answer = await dispatch(method, params);
     if (images && !answer.range)
-      for (const data of images) assert.ok(!JSON.stringify(answer).includes(data.slice(0, 100)));
+      for (const data of [...images, ...many])
+        assert.ok(!JSON.stringify(answer).includes(data.slice(0, 100)));
     process.stdout.write(JSON.stringify(answer) + "\n");
   }
 } finally {
