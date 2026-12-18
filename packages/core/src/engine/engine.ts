@@ -1,3 +1,4 @@
+import { browserDisplay } from "./browser-display.js";
 import { expireRunContextReminders } from "./context-reminders.js";
 import { keepExplicitEffort, withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
@@ -1131,8 +1132,10 @@ export class Engine {
    */
   setBrowserBridge(
     bridge: import("../tool-system/browser-bridge.js").BrowserBridge | undefined,
+    visibility: EngineConfig["browserVisibility"] = "milestones",
   ): void {
     this.config.browserBridge = bridge;
+    this.config.browserVisibility = visibility;
   }
 
   setChildHostBindings(factory: EngineConfig["createChildHostBindings"]): void {
@@ -1649,6 +1652,11 @@ export class Engine {
         : createTurnOutcomeTracker(
             (toolName) => this.toolRegistry.getTool(toolName)?.bookkeeping === true,
           );
+    const display = browserDisplay(
+      this.toolRegistry,
+      this.config.browserVisibility ?? "full",
+      this.config.origin === "automation" && !!options?.pendingHostInput,
+    );
     const wrappedOnStream = buildWrappedOnStream({
       outputJournal: createRunOutputJournalPolicy(
         this.sessionManager,
@@ -1657,7 +1665,7 @@ export class Engine {
       ),
       userOnStream,
       prepareEvent: (event) => {
-        event = runTiming.prepareEvent(event);
+        event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
         return event.type === "session_started"

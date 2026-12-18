@@ -38,6 +38,7 @@ export class AutomationHandoff {
         publish({
           type: "background_agent_completed",
           agentId: "browser-handoff-" + id,
+          browserWork: { kind: "handoff", id },
           name: "browser handoff",
           status: snapshot ? "completed" : "cancelled",
           description: snapshot

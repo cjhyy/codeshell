@@ -493,6 +493,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         : undefined;
       if (host) {
         childConfig.browserBridge = host.browserBridge;
+        childConfig.browserVisibility = deps.parentConfig.browserVisibility;
         childConfig.askUser = host.askUser;
         childConfig.askUserAsync = host.askUserAsync;
         childConfig.injectCredentialToBrowser = host.injectCredentialToBrowser;

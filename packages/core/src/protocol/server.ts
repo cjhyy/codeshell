@@ -894,7 +894,7 @@ export class AgentServer {
       this.requestAskUserAsyncForSession(session, sid, question, opts),
     );
     const browserBridge = this.makeBrowserBridge(session, sid);
-    session.engine.setBrowserBridge(browserBridge);
+    session.engine.setBrowserBridge(browserBridge, "milestones");
     // A worker that exited left Host-held handoffs/downloads of this session behind.
     void reattachBrowserWork(browserBridge, sid);
     session.engine.setInjectCredential((credentialId, credentialScope, expectedApprovalIdentity) =>

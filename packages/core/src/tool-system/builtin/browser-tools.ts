@@ -1,3 +1,5 @@
+import { observeBrowserReply } from "./browser-activity.js";
+import { browserActions } from "../../session/item-fold/browser.js";
 /**
  * Browser automation tools — drive a host-owned Browser Runtime through the
  * BrowserBridge compatibility port. The default target is the session's own
@@ -232,6 +234,7 @@ export async function browserObserveTool(
   switch (mode) {
     case "snapshot": {
       const snap = await b.snapshot();
+      observeBrowserReply(ctx, snap);
       if (snap.takeover) return "Browser handoff: " + JSON.stringify(snap.takeover);
       if (snap.detail) return observationFailure(snap, "snapshot failed", args, ctx);
       const header = `URL: ${snap.url}${snap.title ? `\nTitle: ${snap.title}` : ""}${renderIdentity(snap.identity)}`;
@@ -252,6 +255,7 @@ export async function browserObserveTool(
         cursor: typeof args.cursor === "string" ? args.cursor : undefined,
         maxChars: typeof args.max_chars === "number" ? args.max_chars : undefined,
       });
+      observeBrowserReply(ctx, c);
       if (!c.ok) return observationFailure(c, "could not read page content", args, ctx);
       const progress =
         c.done && c.warnings?.length
@@ -273,6 +277,7 @@ export async function browserObserveTool(
     }
     case "extract": {
       const r = await b.extractLinks();
+      observeBrowserReply(ctx, r);
       if (!r.ok) return observationFailure(r, "could not extract URLs", args, ctx);
       const head = `URL: ${r.url}${r.title ? `\nTitle: ${r.title}` : ""}${r.truncated ? "\n(truncated — page had more; narrow it and re-extract)" : ""}`;
       const links =
@@ -324,6 +329,7 @@ export async function browserObserveTool(
       }
       const ref = args.ref as string | undefined;
       const d = await b.screenshot(ref);
+      observeBrowserReply(ctx, d);
       const block = toImageBlock(d);
       if (!block) return `Error: ${d.detail ?? "screenshot failed"}`;
       return {
@@ -354,28 +360,7 @@ function tabPlacementLabel(tab: BrowserTab): string {
 // browser_act — interact with the page (action-dispatched)
 // ════════════════════════════════════════════════════════════════════════════
 
-const BROWSER_ACT_ACTIONS = [
-  "click",
-  "download",
-  "download_status",
-  "wait_download",
-  "cancel_download",
-  "upload",
-  "accept_dialog",
-  "dismiss_dialog",
-  "set_value",
-  "type_text",
-  "steps",
-  "select",
-  "press_key",
-  "hover",
-  "scroll",
-  "wait",
-  "request_takeover",
-  "resume_control",
-  "list_tabs",
-  "switch_tab",
-];
+const BROWSER_ACT_ACTIONS: readonly string[] = browserActions;
 
 export const browserActToolDef: ToolDefinition = {
   name: "browser_act",
@@ -507,7 +492,12 @@ export async function browserActTool(
   if (["download_status", "wait_download", "cancel_download"].includes(action)) {
     if (!b.downloadStatus || typeof args.downloadId !== "string" || !args.downloadId)
       return "Error: this action requires a supported browser and a downloadId";
-    const reply = await b.downloadStatus(args.downloadId, action === "wait_download" ? 15_000 : action === "cancel_download" ? 3_000 : 0, action === "cancel_download");
+    const reply = await b.downloadStatus(
+      args.downloadId,
+      action === "wait_download" ? 15_000 : action === "cancel_download" ? 3_000 : 0,
+      action === "cancel_download",
+    );
+    observeBrowserReply(ctx, reply, args.downloadId);
     if (!reply.ok || !reply.download) return `Error: ${reply.detail ?? "Unknown download"}`;
     return downloadMessage(reply.download);
   }
@@ -515,6 +505,7 @@ export async function browserActTool(
   // Optional tabId on a non-tab action → switch to that tab first, then act.
   if (tabId && action !== "switch_tab" && action !== "list_tabs") {
     const sw = await b.switchTab(tabId);
+    observeBrowserReply(ctx, sw);
     if (!sw.ok) return `Error: could not switch to tab ${tabId} — ${sw.detail ?? "not found"}`;
   }
 
@@ -542,14 +533,21 @@ export async function browserActTool(
       let completed = 0;
       const downloads: string[] = [];
       for (const step of steps) {
-        if (ctx?.signal?.aborted) return [`Stopped after ${completed}/${steps.length} steps`, ...downloads].join("\n");
+        if (ctx?.signal?.aborted)
+          return [`Stopped after ${completed}/${steps.length} steps`, ...downloads].join("\n");
         try {
           const reply = await browserActTool(step, ctx);
           if (reply.startsWith("Download")) downloads.push(reply);
           if (reply.startsWith("Error"))
-            return [`Stopped after ${completed}/${steps.length} steps: ${reply}`, ...downloads].join("\n");
+            return [
+              `Stopped after ${completed}/${steps.length} steps: ${reply}`,
+              ...downloads,
+            ].join("\n");
         } catch (error) {
-          return [`Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`, ...downloads].join("\n");
+          return [
+            `Stopped after ${completed}/${steps.length} acknowledged steps: ${String(error)}. Observe before retrying.`,
+            ...downloads,
+          ].join("\n");
         }
         completed++;
       }
@@ -559,6 +557,7 @@ export async function browserActTool(
       if (!ref || !b.upload)
         return "Error: upload requires a file input ref and a supported browser";
       const result = await b.upload(ref);
+      observeBrowserReply(ctx, result);
       return result.ok
         ? "File attached to the selected input"
         : browserFailure(result, "file selection failed", true);
@@ -567,7 +566,11 @@ export async function browserActTool(
       if (!ref || !b.download)
         return "Error: download requires an element ref and a supported browser";
       const receipt = await performDownloadClick(b, ref, true, ctx?.sessionId);
-      if (receipt.download) return (receipt.download.state === "failed" ? "Error: " : "") + downloadMessage(receipt.download);
+      observeBrowserReply(ctx, receipt);
+      if (receipt.download)
+        return (
+          (receipt.download.state === "failed" ? "Error: " : "") + downloadMessage(receipt.download)
+        );
       return receipt.ok
         ? `Downloaded to ${receipt.detail}`
         : browserFailure(receipt, "download failed", true);
@@ -576,6 +579,7 @@ export async function browserActTool(
       if (!b.insertText || !ref || typeof args.text !== "string")
         return "Error: text insertion requires a supported browser, ref and text";
       const r = await b.insertText(ref, args.text);
+      observeBrowserReply(ctx, r);
       return r.ok ? `Inserted text into ${ref}` : browserFailure(r, "text insertion failed", true);
     }
     case "accept_dialog":
@@ -592,6 +596,7 @@ export async function browserActTool(
         action === "accept_dialog",
         args.text as string | undefined,
       );
+      observeBrowserReply(ctx, result);
       return result.ok
         ? "Dialog answered. Observe the current page before continuing."
         : browserFailure(result, "dialog response failed", true);
@@ -599,6 +604,7 @@ export async function browserActTool(
     case "resume_control": {
       if (!b.resumeControl) return "Error: this browser does not support resuming control";
       const r = await b.resumeControl();
+      observeBrowserReply(ctx, r);
       return r.ok
         ? "Browser control resumed — take a new snapshot before acting"
         : `Error: ${r.detail ?? "could not resume browser control"}`;
@@ -612,7 +618,7 @@ export async function browserActTool(
         reason !== "other"
       )
         return "Error: invalid handoff reason";
-      return requestBrowserTakeover(b, ctx?.sessionId, reason);
+      return requestBrowserTakeover(b, ctx?.sessionId, reason, ctx);
     }
     case "list_tabs": {
       const tabs = await b.listTabs();
@@ -630,6 +636,7 @@ export async function browserActTool(
     case "switch_tab": {
       if (!tabId) return "Error: tabId is required for switch_tab (see list_tabs)";
       const r = await b.switchTab(tabId);
+      observeBrowserReply(ctx, r);
       return r.ok
         ? `Switched to tab ${tabId} — re-observe to see it`
         : `Error: ${r.detail ?? "switch failed"}`;
@@ -637,7 +644,9 @@ export async function browserActTool(
     case "click": {
       if (!ref) return "Error: ref is required for click";
       const r = await performDownloadClick(b, ref, false, ctx?.sessionId);
-      if (r.download) return (r.download.state === "failed" ? "Error: " : "") + downloadMessage(r.download);
+      observeBrowserReply(ctx, r);
+      if (r.download)
+        return (r.download.state === "failed" ? "Error: " : "") + downloadMessage(r.download);
       if (r.ok) return `Clicked ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, "click failed", true);
     }
@@ -646,6 +655,7 @@ export async function browserActTool(
       if (!ref) return `Error: ref is required for ${action}`;
       if (typeof text !== "string") return `Error: text is required for ${action}`;
       const r = await b.type(ref, text);
+      observeBrowserReply(ctx, r);
       if (r.ok) return `Typed into ${ref}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, `${action} failed`, true);
     }
@@ -654,18 +664,21 @@ export async function browserActTool(
       if (!ref) return "Error: ref is required for select";
       if (typeof value !== "string") return "Error: value is required for select";
       const r = await b.selectOption(ref, value);
+      observeBrowserReply(ctx, r);
       if (r.ok) return `Selected${r.detail ? ` ${r.detail}` : ""} in ${ref}`;
       return r.staleRef ? STALE(ref) : browserFailure(r, "select failed", true);
     }
     case "press_key": {
       const key = (args.key as string) || "Enter";
       const r = await b.pressKey(key, ref);
+      observeBrowserReply(ctx, r);
       if (r.ok) return `Pressed ${key}${r.detail ? ` — ${r.detail}` : ""}`;
       return r.staleRef && ref ? STALE(ref) : browserFailure(r, "press_key failed", true);
     }
     case "hover": {
       if (!ref) return "Error: ref is required for hover";
       const r = await b.hover(ref);
+      observeBrowserReply(ctx, r);
       if (r.ok) return `Hovered ${ref}`;
       return r.staleRef ? STALE(ref) : `Error: ${r.detail ?? "hover failed"}`;
     }
@@ -673,6 +686,7 @@ export async function browserActTool(
       const dir = args.direction as "up" | "down";
       if (dir !== "up" && dir !== "down") return "Error: direction must be 'up' or 'down'";
       const r = await b.scroll(dir, args.amount as number | undefined);
+      observeBrowserReply(ctx, r);
       if (!r.ok) {
         const code = r.code ? ` [${r.code}]` : "";
         return `Error${code}: ${r.detail ?? "scroll failed"}`;
@@ -711,6 +725,7 @@ export async function browserActTool(
             }
           : undefined;
       const r = await b.waitForLoad(args.timeout_ms as number | undefined, condition);
+      observeBrowserReply(ctx, r);
       return r.ok
         ? `${condition ? "Requested condition met" : "Page ready"}${r.detail ? ` (${r.detail})` : ""}`
         : browserFailure(r, "wait failed");
@@ -765,6 +780,7 @@ export async function browserNavigateTool(
   if (show !== undefined && show !== "hidden" && show !== "panel")
     return 'Error: show must be "hidden" or "panel"';
   const r = show === undefined ? await b.navigate(url) : await b.navigate(url, { show });
+  observeBrowserReply(ctx, r);
   if (!r.ok) return `Error: ${r.detail ?? "navigation failed"}`;
   const where =
     show === "panel"

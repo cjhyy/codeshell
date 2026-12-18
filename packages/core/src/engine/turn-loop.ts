@@ -2549,7 +2549,12 @@ export class TurnLoop {
   }
 
   /** Ignore model metadata, including on early streamed previews and resolved wrappers. */
-  private presentedCall({ presentation: _untrusted, ...call }: ToolCall): ToolCall {
+  private presentedCall({
+    presentation: _untrusted,
+    browser: _browser,
+    uiVisibility: _visibility,
+    ...call
+  }: ToolCall): ToolCall {
     const presentation = this.deps.toolExecutor.presentationOf?.(call.toolName);
     return presentation ? { ...call, presentation } : call;
   }

@@ -73,6 +73,7 @@ export interface ProgressPayload {
 }
 
 export interface ResultPayload {
+  browserWork?: import("../../session/item-fold/browser.js").BrowserWork;
   workId: string;
   workRef?: string;
   shellDelivery?: ShellDeliveryRef;
@@ -257,6 +258,7 @@ export type DirectionAck =
 
 /** Deprecated producer shape. Queue storage is always NotificationEnvelope. */
 export type NotificationItem = {
+  browserWork?: ResultPayload["browserWork"];
   agentId: string;
   name?: string;
   description: string;
@@ -469,6 +471,7 @@ function legacyItemToDraft(item: NotificationItem, sessionId: string): ResultEnv
     delivery: item.delivery ?? "idle-drain",
     payload: {
       workId: item.agentId,
+      ...(item.browserWork && { browserWork: item.browserWork }),
       ...(item.workRef ? { workRef: item.workRef } : {}),
       ...(item.shellDelivery ? { shellDelivery: item.shellDelivery } : {}),
       ...(item.name !== undefined ? { name: item.name } : {}),
@@ -1156,6 +1159,7 @@ function resultEnvelopeToItem(envelope: ResultEnvelope): NotificationItem {
   const payload = envelope.payload;
   return {
     agentId: envelope.from.agentId ?? payload.workId,
+    ...(payload.browserWork && { browserWork: payload.browserWork }),
     ...(payload.name !== undefined ? { name: payload.name } : {}),
     description: payload.description,
     status: payload.status,
@@ -1187,6 +1191,7 @@ export function notificationItemToStreamEvent(
   const event: BackgroundAgentCompletedEvent = {
     type: "background_agent_completed",
     agentId: item.agentId,
+    ...(item.browserWork && { browserWork: item.browserWork }),
     description: item.description,
     status: item.status,
     enqueuedAt: item.enqueuedAt,

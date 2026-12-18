@@ -104,6 +104,7 @@ export interface ToolCall {
   args: Record<string, unknown>;
   /** Provider could not decode an argument object. Never execute the fallback args. */
   invalidArguments?: true;
+  browser?: import("./session/item-fold/browser.js").BrowserActivity;
   /** Host-projected UI visibility. Does not affect execution or transcript retention. */
   uiVisibility?: "hidden" | "milestones" | "full";
   /** The tool definition's declared history presentation. Absent folds to `toolCall`. */
@@ -113,6 +114,7 @@ export interface ToolCall {
 export interface ToolResult {
   id: string;
   toolName: string;
+  browser?: import("./session/item-fold/browser.js").BrowserActivity;
   /** Host-projected UI visibility. Does not affect the model-facing result. */
   uiVisibility?: "hidden" | "milestones" | "full";
   /** Echo of the call's declared presentation, for a result seen without its start. */
@@ -1193,6 +1195,7 @@ type StreamEventPayload =
   // detached external CLI job does not leave a session waiting forever.
   | {
       type: "background_agent_completed";
+      browserWork?: import("./session/item-fold/browser.js").BrowserWork;
       agentId: string;
       name?: string;
       description: string;
