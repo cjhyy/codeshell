@@ -146,7 +146,11 @@ function GoalProgressViewImpl({
                 <DialogTitle>{detail.label}</DialogTitle>
               </DialogHeader>
               <Suspense fallback={null}>
-                <TaskDetail sessionId={sessionId} target={detail} />
+                <TaskDetail
+                  sessionId={sessionId}
+                  target={detail}
+                  onProgressOpened={() => setSelectedTask(undefined)}
+                />
               </Suspense>
             </DialogContent>
           </Dialog>
