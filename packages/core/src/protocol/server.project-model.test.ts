@@ -1,5 +1,5 @@
 import { test, expect, afterAll } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const originalFetch = globalThis.fetch;
@@ -31,16 +31,14 @@ test("model keys resolve the current project connection without changing the sha
       join(cwd, ".code-shell/settings.json"),
       JSON.stringify({
         credentials: [{ id: "shared-key", catalogId: "openai", apiKey: "synthetic-" + suffix }],
-        modelConnections: [
-          {
-            id: "openai-1",
-            catalogId: "openai",
-            tag: "text",
-            model: "gpt-4o-mini",
-            baseUrl: "https://review-" + suffix + ".invalid/v1",
-            credentialId: "shared-key",
-          },
-        ],
+        modelConnections: (cwd === a ? [suffix] : [suffix, "alternate"]).map((endpoint, index) => ({
+          id: index ? "alternate" : "openai-1",
+          catalogId: "openai",
+          tag: "text",
+          model: "gpt-4o-mini",
+          baseUrl: "https://review-" + endpoint + ".invalid/v1",
+          credentialId: "shared-key",
+        })),
         defaults: { text: "openai-1" },
       }),
     );
@@ -56,15 +54,27 @@ test("model keys resolve the current project connection without changing the sha
   });
   runtime.reloadModelsFromSettings();
   const requests: any[] = [];
+  const sessionId = "desktop-b";
+  const desktopTask = "Respond to the desktop fixture";
+  const state = () =>
+    JSON.parse(readFileSync(join(dir, "sessions", sessionId, "state.json"), "utf8"));
+  const claims: { clientMessageId: string; modelConnectionId: string; url: string }[] = [];
   const fetchFn = async (input: any, init: any) => {
     const url = String(input);
     if (
       ![
         "https://review-a.invalid/v1/chat/completions",
         "https://review-b.invalid/v1/chat/completions",
+        "https://review-alternate.invalid/v1/chat/completions",
       ].includes(url)
     )
       throw Error("Unexpected network " + url);
+    // A title or memory request can finish after the next turn has started.
+    const { messages } = JSON.parse(init.body);
+    if (messages.some((message: { content: unknown }) => message.content === desktopTask)) {
+      const { clientMessageId, modelConnectionId } = state();
+      claims.push({ clientMessageId, modelConnectionId, url });
+    }
     requests.push({ url, key: new Headers(init?.headers).get("authorization") });
     return new Response(
       'data: {"choices":[{"index":0,"delta":{"content":"fixture ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
@@ -96,12 +106,13 @@ test("model keys resolve the current project connection without changing the sha
     } as any,
     chatManager: manager,
   });
-  const request = async (id: number, params: any) => {
+  const request = async (id: number, params: any, method = "agent/run") => {
+    const task = params.sessionId === sessionId ? desktopTask : "Respond fixture ok";
     receive({
       jsonrpc: "2.0",
       id,
-      method: "agent/run",
-      params: { task: "Respond fixture ok", cwd: b, ...params },
+      method,
+      params: method === "agent/run" ? { task, cwd: b, ...params } : params,
     });
     const end = Date.now() + 8000;
     while (!sent.some((v) => v.id === id)) {
@@ -110,14 +121,16 @@ test("model keys resolve the current project connection without changing the sha
     }
     const response = sent.find((v) => v.id === id);
     if (response.error) throw Error(JSON.stringify(response.error));
-    expect(response.result.reason).toBe("completed");
+    if (method === "agent/run") expect(response.result.reason).toBe("completed");
+    return response.result;
   };
   try {
-    await request(1, { sessionId: "desktop-b", model: "openai-1" });
+    await request(1, { sessionId, model: "openai-1", clientMessageId: "first" });
     expect(requests[0]).toEqual({
       url: "https://review-b.invalid/v1/chat/completions",
       key: "Bearer synthetic-b",
     });
+    expect(state().modelConnectionId).toBe("openai-1");
     await request(2, {
       sessionId: "mobile-b",
       configuredModel: {
@@ -130,6 +143,38 @@ test("model keys resolve the current project connection without changing the sha
       url: "https://review-b.invalid/v1/chat/completions",
       key: "Bearer synthetic-b",
     });
+    const ack = await request(3, { sessionId, model: "alternate" }, "agent/configure");
+    expect(ack).toMatchObject({ ok: true, key: "alternate" });
+    const alternate = "https://review-alternate.invalid/v1/chat/completions";
+    for (const [id, clientMessageId] of [
+      [4, "switched"],
+      [5, "follow"],
+    ] as const) {
+      await request(id, { sessionId, clientMessageId });
+      expect(state()).toMatchObject({ clientMessageId, modelConnectionId: "alternate" });
+    }
+    const count = claims.length;
+    await request(6, { sessionId, model: "openai-1", clientMessageId: "first" });
+    expect(claims).toHaveLength(count);
+    expect(state()).toMatchObject({ clientMessageId: "follow", modelConnectionId: "alternate" });
+    await manager.close(sessionId);
+    await request(7, { sessionId, clientMessageId: "cold" });
+    expect(state()).toMatchObject({ clientMessageId: "cold", modelConnectionId: "alternate" });
+    // The queue ACK can precede admission. Inspect the claim at each actual request.
+    expect(claims).toEqual([
+      {
+        clientMessageId: "first",
+        modelConnectionId: "openai-1",
+        url: "https://review-b.invalid/v1/chat/completions",
+      },
+      ...["switched", "follow", "cold"].map((clientMessageId) => ({
+        clientMessageId,
+        modelConnectionId: "alternate",
+        url: alternate,
+      })),
+    ]);
+    expect(runtime.modelPool.get()?.key).toBe("openai-1");
+    expect(new SettingsManager(b).get().defaults?.text).toBe("openai-1");
   } finally {
     await manager.close("desktop-b");
     await manager.close("mobile-b");
