@@ -12,6 +12,11 @@ import type { ExternalRuntimeServiceDeps } from "../external-runtime-service-dep
 import type { ExternalMainToolDispatch } from "../external-runtime-interactive-tools.js";
 import { ExternalRuntimeMainCallbacks } from "../external-runtime-main-callbacks.js";
 import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
+import { dlog } from "../desktop-logger.js";
+import {
+  mainBrowserHandoffResults,
+  type ExternalRuntimeResultSource,
+} from "./external-runtime-browser-results.js";
 
 /** Created by Main after admitting a session. The port can never change this owner or project. */
 export interface ExternalRuntimePortBinding {
@@ -47,6 +52,7 @@ export function serveExternalRuntimeAuthority(
   port: PrivatePort,
   binding: ExternalRuntimePortBinding,
   onClose?: () => void,
+  results: ExternalRuntimeResultSource = mainBrowserHandoffResults,
 ) {
   const { services, sessionId } = binding;
   const callbacks = new ExternalRuntimeMainCallbacks();
@@ -56,8 +62,49 @@ export function serveExternalRuntimeAuthority(
   const workers = new Map<string, AbortController>();
   const activeTools = new Set<number>();
   let turn: { id: string; controller: AbortController } | undefined;
+  let stopResults: (() => void) | undefined;
+  let forwarding = false;
+  /** Serially hand this session's Main-held results to the Host while the claim lasts. */
+  async function forwardResults() {
+    // The running pass takes whatever arrives meanwhile: it stops only when nothing is left.
+    if (forwarding) return;
+    forwarding = true;
+    try {
+      for (;;) {
+        if (!claimed || retired) return;
+        try {
+          binding.assertCurrent();
+        } catch {
+          dlog("external-runtime", "background_result.held", { sessionId, reason: "authority" });
+          return;
+        }
+        const taken = results.take(sessionId);
+        if (!taken) return;
+        try {
+          await peer.call<number>("background/result", taken.results, lifetime.signal);
+          taken.acknowledge();
+          dlog("external-runtime", "background_result.forwarded", {
+            sessionId,
+            count: taken.results.length,
+          });
+        } catch {
+          // Returned to Main's mailbox; the next registration or arrival retries.
+          taken.restore();
+          dlog("external-runtime", "background_result.held", {
+            sessionId,
+            reason: retired ? "retired" : "host_refused",
+          });
+          return;
+        }
+      }
+    } finally {
+      forwarding = false;
+    }
+  }
   function release() {
     retired = true;
+    stopResults?.();
+    stopResults = undefined;
     lifetime.abort();
     for (const worker of workers.values()) worker.abort();
     workers.clear();
@@ -136,6 +183,9 @@ export function serveExternalRuntimeAuthority(
         if (!claimed) {
           services.registerSession(sessionId, binding.cwd, binding.ownerWebContentsId);
           claimed = true;
+          stopResults = results.watch(sessionId, () => void forwardResults());
+          // After this reply: results that ended while no port was registered.
+          setTimeout(() => void forwardResults(), 0);
         }
         return;
       }
@@ -330,6 +380,7 @@ export class NativeExternalRuntimePorts {
   >();
   private readonly claims = new Map<string, symbol>();
   private readonly ports = new Set<ReturnType<typeof serveExternalRuntimeAuthority>>();
+  constructor(private readonly results?: ExternalRuntimeResultSource) {}
 
   open(binding: ExternalRuntimePortBinding, port: PrivatePort, candidate = false) {
     const { sessionId, services } = binding;
@@ -366,6 +417,7 @@ export class NativeExternalRuntimePorts {
         session.delete(server);
         if (!session.size) this.sessions.delete(sessionId);
       },
+      this.results,
     );
     session.add(server);
     this.sessions.set(sessionId, session);

@@ -13,12 +13,18 @@ import type { ExternalRuntimeMainAuthority } from "../../main/external-runtime-a
 import type { ExternalMainToolDispatch } from "../../main/external-runtime-interactive-tools.js";
 import type { ExternalRuntimeMainCallbackPort } from "../../main/external-runtime-main-callbacks.js";
 import type { PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
+import { notificationQueue } from "@cjhyy/code-shell-core/internal";
 import {
+  forwardedResults,
   record,
   type ExternalApprovalRequest,
   type ExternalApprovalResult,
   type ExternalToolNotice,
+  type ForwardedBrowserResult,
 } from "../../shared/external-runtime-port.js";
+
+/** Takes results Main forwarded for this port's own Session; returns how many were new. */
+type AcceptResults = (sessionId: string, results: ForwardedBrowserResult[]) => number;
 
 type Call = Parameters<ExternalMainToolDispatch>[1];
 type Wait = ReturnType<NonNullable<Call["beginUserDecisionWait"]>>;
@@ -31,6 +37,7 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
   private next = 0;
   private currentTurnId?: string;
   private snapshot?: ExternalRuntimeMainAuthority;
+  private registered = false;
   private authorityTrust?: ReturnType<ReturnType<ExternalProjectTrust["watch"]>["capture"]>;
   constructor(
     port: PrivatePort,
@@ -38,6 +45,8 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
     private readonly captureWrite: () => () => void,
     private readonly trust: ReturnType<ExternalProjectTrust["watch"]>,
     onClose: () => void,
+    private readonly sessionId = "",
+    private readonly acceptResults?: AcceptResults,
   ) {
     this.peer = new PrivateHostPeer(
       port,
@@ -50,9 +59,17 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
           signal.throwIfAborted();
           return this.drain();
         }
+        if (method === "background/result" && forwardedResults(_input) && this.acceptResults) {
+          signal.throwIfAborted();
+          // Only a registered, still-trusted Session takes results; Main keeps them otherwise.
+          if (!this.registered) throw Error("External runtime session is not registered");
+          this.authority();
+          return this.acceptResults(this.sessionId, _input);
+        }
         throw Error("Unknown Host external runtime callback");
       },
       () => {
+        this.registered = false;
         this.snapshot = undefined;
         this.currentTurnId = undefined;
         trust.release();
@@ -145,10 +162,12 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
   admitRun() {
     return this.peer.call<void>("run/admit", null);
   }
-  register() {
-    return this.peer.call<void>("session/register", null);
+  async register() {
+    await this.peer.call<void>("session/register", null);
+    this.registered = true;
   }
   release() {
+    this.registered = false;
     return this.peer.call<void>("session/release", null);
   }
   /** A single physical provider round, including nested Goal continuations. */
@@ -294,16 +313,35 @@ export class HostedExternalRuntimePort implements ExternalRuntimeMainCallbackPor
   }
 }
 
+const MAX_ACCEPTED_RESULT_IDS = 256;
+
 export class HostedExternalRuntimePorts {
   private readonly ports = new Map<
     string,
     { sessionId: string; mainRoot: string; admitted: boolean; port: HostedExternalRuntimePort }
   >();
+  /** Main ids already enqueued here: a reply lost with its port must not deliver twice. */
+  private readonly accepted = new Set<string>();
   constructor(
     private readonly drain: () => Promise<void>,
     private readonly fence: OutputHistoryFence,
     private readonly trust: ExternalProjectTrust,
+    private readonly mailbox: Pick<typeof notificationQueue, "enqueue"> = notificationQueue,
   ) {}
+  private acceptResults(sessionId: string, results: ForwardedBrowserResult[]) {
+    let count = 0;
+    for (const { id, agentId, status, finalText, enqueuedAt } of results) {
+      if (this.accepted.has(id)) continue;
+      const item = { agentId, name: "browser handoff", description: finalText, status, finalText };
+      if (!this.mailbox.enqueue({ ...item, enqueuedAt }, sessionId))
+        throw Error("External runtime result was refused");
+      this.accepted.add(id);
+      if (this.accepted.size > MAX_ACCEPTED_RESULT_IDS)
+        this.accepted.delete(this.accepted.values().next().value as string);
+      count++;
+    }
+    return count;
+  }
   bind(id: string, sessionId: string, mainRoot: string, port: PrivatePort) {
     if (!isAbsolute(mainRoot) || this.ports.has(id) || this.ports.size >= 128) {
       port.close();
@@ -315,6 +353,8 @@ export class HostedExternalRuntimePorts {
       () => this.fence.capture(sessionId),
       this.trust.watch(mainRoot),
       () => this.ports.delete(id),
+      sessionId,
+      (session, results) => this.acceptResults(session, results),
     );
     this.ports.set(id, { sessionId, mainRoot, admitted: false, port: authority });
   }

@@ -88,6 +88,7 @@ import {
   type ExternalRuntimeAuthority,
 } from "./external-runtime-authority.js";
 import { dlog } from "./desktop-logger.js";
+import { logBackgroundWakeSkip } from "./external-runtime-background-wake-reason.js";
 import {
   assertLocalRuntimeSelection,
   connectExternalRuntimeProvider,
@@ -674,12 +675,18 @@ export class ExternalRuntimeLifecycle {
    * while a job is running does not consume a result nobody can receive.
    */
   private maybeWakeForBackgroundWork(sessionId: string): void {
-    if (
-      !this.deps.backgroundWork?.hasPending(sessionId) ||
-      this.backgroundWakeups.has(sessionId) ||
-      !this.mayWakeForBackgroundWork(sessionId)
-    )
+    if (!this.deps.backgroundWork?.hasPending(sessionId) || this.backgroundWakeups.has(sessionId))
       return;
+    if (!this.mayWakeForBackgroundWork(sessionId)) {
+      const entry = this.sessions.get(sessionId);
+      return logBackgroundWakeSkip(
+        sessionId,
+        entry,
+        this.backgroundWakePaused.has(sessionId),
+        () => (entry ? this.authorityStillCurrent(entry.cwd, entry.authority) : false),
+        this.goals,
+      );
+    }
     this.backgroundWakeups.add(sessionId);
     const owner = this.sessions.get(sessionId);
     let recheckPending = false;

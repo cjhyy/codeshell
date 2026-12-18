@@ -182,12 +182,15 @@ export class BrowserTakeovers {
               documentId: snapshot.documentId,
               detail: snapshot.detail?.slice(0, 1024),
               needsHuman: snapshot.needsHuman?.slice(0, 512),
-              elements: snapshot.elements.slice(0, 64).map(({ ref, role, name, sensitive }) => ({
-                ref: ref.slice(0, 128),
-                role: role.slice(0, 64),
-                name: name.slice(0, 180),
-                sensitive,
-              })),
+              elements: snapshot.elements
+                .slice(0, 64)
+                .map(({ ref, role, name, sensitive, requiresHumanInput }) => ({
+                  ref: ref.slice(0, 128),
+                  role: role.slice(0, 64),
+                  name: name.slice(0, 180),
+                  sensitive,
+                  requiresHumanInput,
+                })),
             };
             this.finish(entry, "returned");
           }

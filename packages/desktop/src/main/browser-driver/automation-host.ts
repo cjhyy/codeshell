@@ -16,13 +16,14 @@ import type {
   BrowserWaitCondition,
 } from "@cjhyy/code-shell-core";
 import type { WebContents } from "electron";
+import { manualFieldResult, protectedFieldRefs } from "./manual-fields.js";
 import {
   acquireElectronBrowser,
   authorizeElectronBrowser,
   releaseElectronBrowser,
   driverFor,
 } from "./electron-cdp.js";
-import { isDomainAllowed, isWriteAction, type BrowserAutomationPolicy } from "./policy.js";
+import { isDomainAllowed, type BrowserAutomationPolicy } from "./policy.js";
 
 /** Driver state survives tools while a target connection is live. */
 const drivers = new Map<number, BrowserBridge>();
@@ -273,13 +274,12 @@ async function performBrowserAction(
     });
   }
 
-  if (isWriteAction(req.action) && req.ref && protectedRefsByGuest.get(guest.id)?.has(req.ref)) {
-    return JSON.stringify({
-      ok: false,
-      code: "NEEDS_HUMAN",
-      detail: "This field requires human input.",
-    });
-  }
+  const protectedRefs = protectedRefsByGuest.get(guest.id);
+  if (
+    (req.ref && protectedRefs?.has(req.ref)) ||
+    (req.action === "screenshot" && protectedRefs?.size)
+  )
+    return JSON.stringify(manualFieldResult);
   // Reuse the per-guest driver so the snapshot's ref map survives into the
   // following click/type calls (each is a separate worker request).
   try {
@@ -304,10 +304,7 @@ async function performBrowserAction(
         break;
       case "snapshot": {
         const snapshot = await driver.snapshot();
-        protectedRefsByGuest.set(
-          guest.id,
-          new Set(snapshot.elements.filter((field) => field.sensitive).map((field) => field.ref)),
-        );
+        protectedRefsByGuest.set(guest.id, protectedFieldRefs(snapshot));
         result = snapshot;
         break;
       }
