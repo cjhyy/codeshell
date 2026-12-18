@@ -475,6 +475,7 @@ describe("subagent conversation dock requests", () => {
 
   const cliTask = (overrides: Record<string, unknown> = {}) =>
     new CustomEvent("codeshell:open-cli-session", {
+      cancelable: true,
       detail: {
         jobId: "cc-new",
         sourceSessionId: "engine-parent-a",
@@ -484,6 +485,27 @@ describe("subagent conversation dock requests", () => {
         ...overrides,
       },
     });
+
+  test("only accepted manual task routes acknowledge the originating click", async () => {
+    hook = await renderHook(useHarness);
+    const rejected = [
+      cliTask({ autoOpen: true }),
+      cliTask({ cwd: " " }),
+      cliTask({ sourceSessionId: "missing-owner" }),
+    ];
+    const accepted = cliTask({ cliKind: "claude-code", externalSessionId: "linked" });
+    await act(async () => {
+      for (const event of rejected) window.dispatchEvent(event);
+      window.dispatchEvent(accepted);
+    });
+    for (const event of rejected) expect(event.defaultPrevented).toBe(false);
+    expect(accepted.defaultPrevented).toBe(true);
+    expect(hook.result.current.activePanelState).toMatchObject({
+      requestNonce: 1,
+      requestKind: "ccRoom",
+      openCliSession: accepted.detail,
+    });
+  });
 
   test("a manual request opens a task before its external session id arrives", async () => {
     hook = await renderHook(useHarness);
