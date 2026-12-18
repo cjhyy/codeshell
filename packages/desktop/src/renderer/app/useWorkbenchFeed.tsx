@@ -1,6 +1,8 @@
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
 import { loadSessionIndex, renameSessionLocal } from "../transcripts";
-import React, { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useT } from "../i18n/I18nProvider";
+import { openAfterRecoveryStatus } from "./workbenchRecoveryStatus";
 import type { SessionState } from "@cjhyy/code-shell-session-client";
 import { workbenchClient } from "../session-connection";
 import { SessionMessages, type SessionMessageActions } from "../messages/session/SessionMessages";
@@ -84,6 +86,21 @@ function acknowledgeSteers(c: Controls, state: SessionState) {
   }
 }
 
+// Before the first open of a Session on a connection, the same status read
+// the recovery controls make is still running. It has no messages to show yet.
+function AwaitingRecoveryStatus() {
+  const { t } = useT();
+  return (
+    <div
+      className="p-5 text-center text-sm text-muted-foreground"
+      data-phase="loading"
+      role="status"
+    >
+      {t("sessionItems.loading")}
+    </div>
+  );
+}
+
 // Only the selected workbench owns client.current. The history page may
 // inspect a different conversation without changing this selection.
 export function useWorkbenchFeed(controls: Controls) {
@@ -98,6 +115,8 @@ export function useWorkbenchFeed(controls: Controls) {
     [client],
   );
   const hello = useSyncExternalStore(observe, () => client?.hello);
+  // The Session whose first open waits for its recovery status read.
+  const [awaiting, setAwaiting] = useState<{ hello: object; sessionId: string }>();
   const phase = useSyncExternalStore(observe, () => {
     if (!client || !sessionId || !projectId) return;
     if (pending) return client.localInputs(sessionId, projectId).length ? "draft" : undefined;
@@ -232,62 +251,96 @@ export function useWorkbenchFeed(controls: Controls) {
       client.selectedSessionId === sessionId
     )
       return;
-    const opening = client.open(sessionId);
-    const view = client.current;
-    // A commit makes the id addressable. A simultaneous append can still
-    // invalidate the Host's two snapshots of the first page (-32012).
-    void opening
-      .catch(async (error) => {
-        if (error?.code === -32012 && view && client.hello === hello && client.current === view)
-          await view.refresh();
-      })
-      .catch(() => {});
+    let alive = true;
+    const current = () =>
+      alive &&
+      client.hello === hello &&
+      latest.current.sessionId === sessionId &&
+      client.selectedSessionId !== sessionId;
+    const open = () => {
+      const opening = client.open(sessionId);
+      const view = client.current;
+      // A commit makes the id addressable. A simultaneous append can still
+      // invalidate the Host's two snapshots of the first page (-32012).
+      void opening
+        .catch(async (error) => {
+          if (error?.code === -32012 && view && client.hello === hello && client.current === view)
+            await view.refresh();
+        })
+        .catch(() => {});
+    };
+    // Main may first finish a recovery the user already confirmed; the
+    // previous registration identity must never be opened (and revoked).
+    const waits = openAfterRecoveryStatus(hello, sessionId, current, () => {
+      setAwaiting((value) =>
+        value?.hello === hello && value.sessionId === sessionId ? undefined : value,
+      );
+      open();
+    });
+    if (waits) setAwaiting({ hello, sessionId });
+    return () => {
+      alive = false;
+      setAwaiting((value) =>
+        value?.hello === hello && value.sessionId === sessionId ? undefined : value,
+      );
+    };
   }, [client, sessionId, projectId, pending, hello]);
+  const waiting =
+    !!client &&
+    !!sessionId &&
+    !!projectId &&
+    awaiting?.hello === hello &&
+    awaiting?.sessionId === sessionId &&
+    client.selectedSessionId !== sessionId &&
+    !client.localInputs(sessionId, projectId).length;
   const render =
     client && sessionId && projectId && phase
       ? (onRetry?: (id: string) => void) =>
-          (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) => (
-            <SessionMessages
-              client={client}
-              key={bucket}
-              target={{ projectId, sessionId }}
-              sendEpoch={sendEpoch}
-              actions={{
-                ...interaction,
-                browser: hello && desktopBrowserActions(hello.hostId),
-                onReview: controls.review
-                  ? ({ item, path }) => {
-                      if (
-                        latest.current.bucket !== bucket ||
-                        client.selectedSessionId !== sessionId ||
-                        client.hello !== hello
-                      )
-                        return;
-                      const diff = item.files?.find((file) => file.path === path)?.diff;
-                      const capture =
-                        item.scope === "turn" && diff && !diff.truncated
-                          ? {
-                              diff: diff.text,
-                              capture: {
-                                cwd: item.cwd,
-                                complete: item.complete,
-                                capturedAt: item.capturedAt,
-                                captureSource: item.captureSource,
-                              },
-                            }
-                          : {};
-                      window.dispatchEvent(
-                        new CustomEvent("codeshell:review-files", {
-                          detail: { files: [path], ...capture },
-                        }),
-                      );
-                    }
-                  : undefined,
-              }}
-              trailing={trailing}
-              onRetry={onRetry}
-            />
-          )
+          (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) =>
+            waiting ? (
+              <AwaitingRecoveryStatus key={bucket} />
+            ) : (
+              <SessionMessages
+                client={client}
+                key={bucket}
+                target={{ projectId, sessionId }}
+                sendEpoch={sendEpoch}
+                actions={{
+                  ...interaction,
+                  browser: hello && desktopBrowserActions(hello.hostId),
+                  onReview: controls.review
+                    ? ({ item, path }) => {
+                        if (
+                          latest.current.bucket !== bucket ||
+                          client.selectedSessionId !== sessionId ||
+                          client.hello !== hello
+                        )
+                          return;
+                        const diff = item.files?.find((file) => file.path === path)?.diff;
+                        const capture =
+                          item.scope === "turn" && diff && !diff.truncated
+                            ? {
+                                diff: diff.text,
+                                capture: {
+                                  cwd: item.cwd,
+                                  complete: item.complete,
+                                  capturedAt: item.capturedAt,
+                                  captureSource: item.captureSource,
+                                },
+                              }
+                            : {};
+                        window.dispatchEvent(
+                          new CustomEvent("codeshell:review-files", {
+                            detail: { files: [path], ...capture },
+                          }),
+                        );
+                      }
+                    : undefined,
+                }}
+                trailing={trailing}
+                onRetry={onRetry}
+              />
+            )
       : undefined;
   return { render, overview, phase, actionable, offline: !!window.codeshell.sessionV3 && !hello };
 }

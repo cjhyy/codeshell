@@ -9,6 +9,7 @@ import {
   type SetStateAction,
 } from "react";
 import { persistedWorkbenchModelKey } from "../../shared/external-runtime-models";
+import { afterRecoveryStatus } from "./workbenchRecoveryStatus";
 
 export const SESSION_MODEL_RESELECT = "";
 
@@ -172,6 +173,10 @@ export function useSessionModelReconcile(
       if (bridge) {
         if (!client || !hello || client.hello !== hello)
           throw Error("Desktop Session disconnected");
+        // Like the feed's first open, never read the Session before Main has
+        // finished a recovery the user already confirmed (one shared read).
+        await afterRecoveryStatus(hello, engineSessionId);
+        if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
         // Recheck the effective choice after a run without retiring the live feed.
         const reader = client.inspect(engineSessionId, projectId ?? bridge.unassignedProject);
         close = reader.close;

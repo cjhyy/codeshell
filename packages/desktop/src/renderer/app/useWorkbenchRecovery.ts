@@ -3,6 +3,7 @@ import type { SessionClient } from "@cjhyy/code-shell-session-client";
 import { loadPersistedTranscript } from "../transcripts";
 import type { UserMessage } from "../types";
 import type { useTranscriptBuckets } from "./useTranscriptBuckets";
+import { readWorkbenchRecoveryStatus } from "./workbenchRecoveryStatus";
 
 type Flags = { incomplete: boolean; historicalGap: boolean; held: UserMessage[] };
 type History = ReturnType<typeof useTranscriptBuckets>;
@@ -35,10 +36,12 @@ export function useWorkbenchRecovery(
     const stop = window.codeshell.onSessionOutputHistoryReset?.((id) => {
       if (id === sessionId && applying !== id) refresh();
     });
-    void window.codeshell
-      .getSessionOutputRecoveryStatus?.(sessionId)
+    // Shares the read the feed waits on before its first open. A reset or a
+    // recovery asks again rather than reusing an answer from before it.
+    if (!window.codeshell.getSessionOutputRecoveryStatus) return stop;
+    void readWorkbenchRecoveryStatus(hello, sessionId, version > 0 || applying !== undefined)
       .then(async (flags) => {
-        if (!current || client.hello !== hello || flags.projectId !== projectId) return;
+        if (!flags || !current || client.hello !== hello || flags.projectId !== projectId) return;
         const held: UserMessage[] = [];
         if (flags.incomplete) {
           const cached = await loadPersistedTranscript(projectId, alias).catch(() => undefined);
