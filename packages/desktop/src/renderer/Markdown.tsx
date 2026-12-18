@@ -155,11 +155,18 @@ import type { SessionUiAuthority } from "./sessionUiAuthority";
 import { classifyMediaPath } from "../shared/media-preview";
 import { InlineMedia } from "./chat/InlineMedia";
 import { useLocalRuntimeActions } from "./runtime/RuntimeCapabilities";
+import {
+  ChatFilePaths,
+  useCandidates,
+  useChatFilePaths,
+  useMention,
+} from "./markdown/chatFilePaths";
 import { nativeBasename } from "./nativePath";
 
 export type MarkdownRootStatus = SessionUiAuthority["rootStatus"];
 
 interface Props {
+  filePaths?: ChatFilePaths | null;
   text: string;
   /** Opaque Session authority used for file-existence checks. */
   sessionId?: string | null;
@@ -231,6 +238,8 @@ export const streamingMarkdownClassName = cn(
 
 /** Session scope the link and image components resolve paths against. */
 interface MarkdownLinkScope {
+  filePaths?: ChatFilePaths | null;
+  document?: boolean;
   cwd?: string | null;
   sessionId?: string | null;
   sessionMainRootId?: string | null;
@@ -330,7 +339,7 @@ function MarkdownImage({ src, alt, node: _node, ...rest }: MarkdownImageProps) {
 
 type MarkdownLinkProps = React.ComponentPropsWithoutRef<"a"> & { node?: unknown };
 function MarkdownLink({ href, children, node: _node, ...rest }: MarkdownLinkProps) {
-  const { cwd, sessionId, sessionMainRootId, rootStatus } =
+  const { cwd, sessionId, sessionMainRootId, rootStatus, filePaths, document } =
     React.useContext(MarkdownLinkScopeContext);
   const localActions = useLocalRuntimeActions();
   const schemeDecoded = href ? decodePathHref(href) : null;
@@ -338,6 +347,7 @@ function MarkdownLink({ href, children, node: _node, ...rest }: MarkdownLinkProp
   const mediaFilename = href ? decodeLocalMediaPath(href) : null;
   const decoded = schemeDecoded ?? localDecoded ?? (mediaFilename ? { path: mediaFilename } : null);
   const isPathLink = decoded !== null;
+  useMention(localActions ? (filePaths ?? null) : null, decoded?.path);
   if (decoded && !localActions) return <span title={decoded.path}>{children}</span>;
   const mediaKind = decoded ? classifyMediaPath(decoded.path) : null;
   if (decoded && mediaKind && !decoded.line) {
@@ -385,16 +395,28 @@ function MarkdownLink({ href, children, node: _node, ...rest }: MarkdownLinkProp
   // invented — or `obj.method` shaped like a path — never becomes a
   // dead link. The link shows just the filename; hover reveals the
   // full path.
+  if (
+    !document &&
+    schemeDecoded &&
+    !schemeDecoded.path.includes("/") &&
+    !schemeDecoded.path.includes("\\")
+  ) {
+    return (
+      <FilenameLink paths={filePaths ?? null} name={schemeDecoded.path} line={schemeDecoded.line}>
+        {children}
+      </FilenameLink>
+    );
+  }
   if (isPathLink && decoded) {
     return (
       <PathLink
         path={decoded.path}
         line={decoded.line}
+        auto={schemeDecoded !== null}
         cwd={cwd}
         sessionId={sessionId}
         sessionMainRootId={sessionMainRootId}
         rootStatus={rootStatus}
-        isScheme={schemeDecoded !== null}
       >
         {children}
       </PathLink>
@@ -451,6 +473,7 @@ const MarkdownSource = memo(function MarkdownSource({ text }: { text: string }) 
  * in long sessions.
  */
 function MarkdownImpl({
+  filePaths,
   text,
   cwd,
   sessionId,
@@ -459,9 +482,30 @@ function MarkdownImpl({
   // Named apart from the global `document` inside this component.
   document: isDocument = false,
 }: Props) {
+  const standalone = useChatFilePaths(
+    !filePaths && !isDocument && rootStatus === "ok" ? sessionId : null,
+    sessionMainRootId,
+    cwd,
+  );
+  const paths =
+    filePaths &&
+    filePaths.sessionId === sessionId &&
+    filePaths.rootId === sessionMainRootId &&
+    filePaths.cwd === cwd &&
+    rootStatus === "ok" &&
+    !isDocument
+      ? filePaths
+      : standalone;
   const scope = React.useMemo<MarkdownLinkScope>(
-    () => ({ cwd, sessionId, sessionMainRootId, rootStatus }),
-    [cwd, sessionId, sessionMainRootId, rootStatus],
+    () => ({
+      cwd,
+      sessionId,
+      sessionMainRootId,
+      rootStatus,
+      filePaths: paths,
+      document: isDocument,
+    }),
+    [cwd, sessionId, sessionMainRootId, rootStatus, paths, isDocument],
   );
   if (!isDocument && needsPagedMarkdown(text)) return <PagedText text={text} sourceNotice />;
   return (
@@ -608,29 +652,28 @@ function subscribeFilesChanged(cb: () => void): () => void {
  */
 
 function PathLink({
+  auto,
   path,
   line,
   cwd,
   sessionId,
   sessionMainRootId,
   rootStatus,
-  isScheme,
   children,
 }: {
+  auto: boolean;
   path: string;
   line?: number;
   cwd?: string | null;
   sessionId?: string | null;
   sessionMainRootId?: string | null;
   rootStatus?: MarkdownRootStatus;
-  /** True when the link came from the codeshell-path: scheme (vs a local href). */
-  isScheme: boolean;
   children?: React.ReactNode;
 }) {
   const localActions = useLocalRuntimeActions();
-  // null = still checking; true/false once known. While checking we render
-  // plain text (no flash of a link that might turn out dead).
-  const [exists, setExists] = useState<boolean | null>(null);
+  // A positive result belongs only to this exact path and authority.
+  const key = JSON.stringify([path, cwd, sessionId, sessionMainRootId, rootStatus]);
+  const [confirmed, setConfirmed] = useState<string | null>(null);
 
   // Re-checks existence when an AI turn writes files (see filesChangedNonce):
   // a path to a just-created file whose FIRST check raced the write (→ false)
@@ -644,12 +687,9 @@ function PathLink({
   useEffect(() => {
     let cancelled = false;
     if (!localActions) {
-      setExists(false);
+      setConfirmed(null);
       return;
     }
-    // Don't blink an already-resolved link back to plain text on a re-check;
-    // only show the neutral "checking" state on a genuinely new path/cwd.
-    setExists((prev) => (prev === true ? true : null));
     void checkExists(
       sessionId ?? null,
       sessionMainRootId ?? null,
@@ -657,18 +697,91 @@ function PathLink({
       cwd ?? null,
       path,
     ).then((ok) => {
-      if (!cancelled) setExists(ok);
+      if (!cancelled) setConfirmed(ok ? key : null);
     });
     return () => {
       cancelled = true;
     };
-  }, [path, cwd, filesNonce, sessionId, sessionMainRootId, rootStatus, localActions]);
+  }, [path, cwd, filesNonce, sessionId, sessionMainRootId, rootStatus, localActions, key]);
 
   // Not (yet) a known-existing file → render the original text, unstyled.
-  if (!localActions || (!isAbsolutePath(path) && rootStatus !== "ok") || exists !== true) {
+  if (!localActions || (!isAbsolutePath(path) && rootStatus !== "ok") || confirmed !== key) {
     return <span>{children}</span>;
   }
 
+  return <ConfirmedLink path={path} cwd={cwd} line={line} auto={auto} />;
+}
+
+function FilenameLink({
+  paths,
+  name,
+  line,
+  children,
+}: {
+  paths: ChatFilePaths | null;
+  name: string;
+  line?: number;
+  children: React.ReactNode;
+}) {
+  const candidates = useCandidates(paths, name);
+  const nonce = useSyncExternalStore(
+    subscribeFilesChanged,
+    () => filesChangedNonce,
+    () => 0,
+  );
+  const request = React.useMemo(
+    () => ({ paths, candidates, nonce, line }),
+    [paths, candidates, nonce, line],
+  );
+  const [match, setMatch] = useState<{ request: typeof request; path: string } | null>(null);
+  const current = useRef<typeof request | null>(null);
+  React.useLayoutEffect(() => {
+    current.current = request;
+    if (paths && candidates.length) {
+      void paths.lookup(candidates, nonce).then((path) => {
+        if (current.current === request) setMatch(path ? { request, path } : null);
+      });
+    }
+    return () => {
+      current.current = null;
+    };
+  }, [request, paths, candidates, nonce]);
+  if (!paths || match?.request !== request) return <span>{children}</span>;
+  return (
+    <ConfirmedLink
+      auto
+      path={match.path}
+      cwd={paths.cwd}
+      line={line}
+      verify={async () => {
+        const path = await paths.unique(candidates);
+        if (
+          current.current !== request ||
+          paths.candidates(name) !== candidates ||
+          filesChangedNonce !== nonce
+        )
+          return false;
+        if (path === match.path) return true;
+        setMatch(null);
+        return false;
+      }}
+    />
+  );
+}
+
+function ConfirmedLink({
+  path,
+  cwd,
+  line,
+  verify,
+  auto,
+}: {
+  auto: boolean;
+  path: string;
+  cwd?: string | null;
+  line?: number;
+  verify?: () => Promise<boolean>;
+}) {
   const abs = toAbsolute(path, cwd);
   const tooltip = line ? `${abs}:${line}` : abs;
   const label = basename(path);
@@ -679,7 +792,17 @@ function PathLink({
       data-path-link="true"
       className="inline-flex max-w-full items-baseline rounded-sm px-0.5 font-mono text-primary underline-offset-2 hover:bg-primary/10 hover:underline"
       title={tooltip}
-      onClick={(e) => openFileTarget(e, { path, cwd, line, isScheme })}
+      onClick={async (e) => {
+        e.preventDefault();
+        if (auto && !isAbsolutePath(abs)) return;
+        if (verify && !(await verify())) return;
+        openFileTarget(e, {
+          path,
+          cwd,
+          line,
+          absolutePath: auto && isAbsolutePath(abs) ? abs : undefined,
+        });
+      }}
     >
       <span className="truncate">{label}</span>
     </a>

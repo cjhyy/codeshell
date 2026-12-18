@@ -339,6 +339,8 @@ export async function startExternalRuntimeSession(
   const effectiveCapabilities = (): RuntimeCapabilities => {
     if (closed) return {};
     const authorization = options.getRuntimeAuthorization?.();
+    if (!admission && adapter.processPerTurn && options.getRuntimeToolAuthorization?.() === false)
+      narrowed.add("toolResultImages");
     const result: Partial<Record<(typeof RUNTIME_CAPABILITIES)[number], boolean>> = {};
     for (const operation of RUNTIME_CAPABILITIES) {
       if (
@@ -567,6 +569,14 @@ export async function startExternalRuntimeSession(
         return {
           ...("accepted" in turn && turn.accepted === true ? { accepted: true as const } : {}),
           done: turn.done.finally(() => {
+            // A process may decline without ever calling a tool. Remember the
+            // refusal before its replacement clears the handshake.
+            if (adapter.processPerTurn) {
+              for (const operation of RUNTIME_CAPABILITIES) {
+                if (activeRuntime.negotiatedCapabilities?.[operation] === false)
+                  narrowed.add(operation);
+              }
+            }
             turnSink = undefined;
             turnActive = false;
           }),

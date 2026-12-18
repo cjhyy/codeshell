@@ -382,7 +382,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 2 | **索引和读接口**：`history-1.sqlite`、投影器、`open` / `turns/list` / `items/list` / `items/read` | `packages/host/src/services/`、存储 worker | 追加一半时读、日志被换、索引文件删掉重建、65MB 会话首页耗时，各有测试 · 完成 · [#850](https://github.com/cjhyy/codeshell/pull/850) |
 | 3 | **目录补齐**：外部运行时、无项目、自动化会话登记；`session_settings`、`session_meta`、`updateSettings`、`updateMeta`、目录订阅；发送路径由主进程填权限和模型；外部运行时生成标题 | `host-worker.ts`、外部运行时启动路径、`agent-run-metadata.ts` | 12-15 方案的第 1–3 步原样并入 · 完成 · [#851](https://github.com/cjhyy/codeshell/pull/851)、[#852](https://github.com/cjhyy/codeshell/pull/852)、[#853](https://github.com/cjhyy/codeshell/pull/853)、[#856](https://github.com/cjhyy/codeshell/pull/856)、[#857](https://github.com/cjhyy/codeshell/pull/857) |
 | 4 | **实时**：`subscribe`、条目通知、`sessions/changes` 对账、中继限频 | `desktop-host/`、`mobile-remote/` | 断线、积压触发 resync、Host 重启换 `epoch` 三种情况下，客户端最终状态和直接读历史一致 · 完成 · [#858](https://github.com/cjhyy/codeshell/pull/858) |
-| 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 |
+| 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 · 完成 · [#859](https://github.com/cjhyy/codeshell/pull/859) |
 | 6 | **桌面迁移** | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
 | 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） |
 | 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 |
@@ -1014,3 +1014,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §7、§13.5 在 `a20e5b919` 上复验。设置和整行各自核对版本，改名、置顶和模型设置的两组测试共覆盖 144 种回执顺序，均与各组最终提交的值一致。首屏与同一会话的目录行冲突时只补读一轮 `notLoaded` 核实会话记录，保留原来的水位、历史和等待方。原 20 项探针均通过。另复现推送连接尚未取得目录行时，写回执已到，核实期间切走再切回或刷新同一会话，会话视图仍持有旧标题。会话订阅和 `changes` 都不提供标题。复用历史时须让当前视图完成未决的记录核实，已退役视图的回包不得改变当前授权。
 
 §7、§13.5 在 `9af5e48ab` 上复验。切回会话时先显示缓存历史。若写入成功后会话记录仍待核实，复用这份历史的当前视图会在订阅同步后独立核实一次，也可在旧读取先完成时提前核实。核实异步完成，`open` 返回时可能仍在进行。旧视图的回包和拒权不影响新视图，当前撤权继续生效。没有推送时复用前台读取等待方的请求。原 20 项探针、144 种回执顺序、8 个切换和同步场景、129 项客户端回归均通过。再次双向遍历 337 轮并回放 42 组输入，Chromium 与 Hermes 的恢复结果均与 Host 直读一致。
+
+**12-19 合并预演（集成分支 `c468f6305` 和 main `26b83d74e`）。**
+
+§13.5、§13.8 两边在 `external-runtime-port.ts` 的同一处增加了回调。合并时同时保留工具提问的在途调用校验和浏览器交还结果的会话登记、授权校验。两个回调的处理代码逐字核对通过。组合构建后，端口和交还 24 项、问答与审批 80 项、外部会话生命周期 360 项、模型与视觉 45 项、外部输出日志 19 项均通过。桌面弹窗和文件链接另有 69 项单测、18 个 Goal 浏览器场景及文件链接浏览器测试通过。组合后的 `external-runtime-lifecycle.ts` 原为 2,502 行，超出 2,500 行上限。将单会话串行调度和结束后补唤醒检查移到 `external-runtime-background-wake.ts` 后降到 2,472 行。会话状态、授权和结果投递仍由生命周期模块管理。主审复跑调度 6 项、端口和交还 24 项、问答与审批 80 项、生命周期 360 项、外部输出日志 19 项、契约与预算 75 项，均通过。
