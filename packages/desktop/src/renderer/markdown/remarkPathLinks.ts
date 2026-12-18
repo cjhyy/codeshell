@@ -223,7 +223,7 @@ function inlineCodePath(value: string): { path: string; line?: string } | null {
   return { path, line: m[3] };
 }
 
-function makePathLink(pathPart: string, line: string | undefined): MdastNode {
+function makePathLink(pathPart: string, line: string | undefined, original?: MdastNode): MdastNode {
   // Encode into a URL the markdown anchor renderer can recognise.
   const href = line
     ? `codeshell-path:${encodeURIComponent(pathPart)}:${line}`
@@ -232,7 +232,7 @@ function makePathLink(pathPart: string, line: string | undefined): MdastNode {
   return {
     type: "link",
     url: href,
-    children: [{ type: "text", value: displayed }],
+    children: [original ?? { type: "text", value: displayed }],
   };
 }
 
@@ -266,7 +266,9 @@ function splitTextNode(node: MdastNode): MdastNode[] | null {
     } else if (m[4] !== undefined) {
       out.push(makePathLink(m[4], m[5]));
     } else if (m[6] !== undefined && bareFilenameExtOk(m[6])) {
-      out.push(makePathLink(m[6], m[7] ?? m[8]));
+      // Preserve the original citation (including a range or "(line N)")
+      // if the chat cannot establish a unique file.
+      out.push(makePathLink(m[6], m[7] ?? m[8], { type: "text", value: m[0] }));
     } else {
       out.push({ type: "text", value: m[0]! });
     }
@@ -316,7 +318,7 @@ function walk(node: MdastNode): void {
     if (child.type === "inlineCode" && child.value) {
       const hit = inlineCodePath(child.value);
       if (hit) {
-        next.push(makePathLink(hit.path, hit.line));
+        next.push(makePathLink(hit.path, hit.line, hit.path.includes("/") ? undefined : child));
         continue;
       }
     }

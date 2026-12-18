@@ -226,9 +226,10 @@ describe("shared current model configuration", () => {
       engine.buildToolContext = originalContext;
       await run(engine, "ordinary-switch");
       expect(requests.at(-1)?.url).toContain("owned-b.invalid");
-      expect(state().modelConnectionId).toBeUndefined();
+      expect(state().modelConnectionId).toBe("shared");
       await run(engine, "ordinary-next");
       expect(requests.at(-1)?.url).toContain("owned-b.invalid");
+      expect(state().modelConnectionId).toBe("shared");
       switchBeforeClaim = true;
       engine.buildToolContext = (...args) => {
         const context = originalContext(...args);
@@ -313,12 +314,118 @@ describe("shared current model configuration", () => {
       try {
         expect(engine.buildToolContext().llmConfig.model).toBe("future");
         expect(engine.buildToolContext().llmConfig.supportsVision).toBe(true);
-        expect((await engine.run("check fixture")).text).toBe("ok");
+        const result = await engine.run("check fixture");
+        expect(result.text).toBe("ok");
+        const file = join(cwd, "sessions", result.sessionId, "state.json");
+        expect(JSON.parse(readFileSync(file, "utf8")).modelConnectionId).toBeUndefined();
       } finally {
         await engine.dispose();
       }
     }
   });
+  test("native effort survives refresh and a turn override, while an SDK switch clears identity", async () => {
+    const cwd = fixture();
+    mkdirSync(join(cwd, ".code-shell"));
+    const file = join(cwd, ".code-shell", "settings.json");
+    const connections = ["primary", "alternate"].map((id) => ({
+      id,
+      catalogId: "openai",
+      tag: "text",
+      model: "gpt-5",
+      credentialId: "fixture",
+      baseUrl: "https://" + id + ".invalid/v1",
+      paramValues: { reasoning: "low" },
+    }));
+    const save = (modelConnections = connections) =>
+      writeFileSync(
+        file,
+        JSON.stringify({
+          credentials: [{ id: "fixture", catalogId: "openai", apiKey: "fixture-only" }],
+          modelConnections,
+          defaults: { text: "primary" },
+        }),
+      );
+    save();
+    const sessionId = "native";
+    const state = () =>
+      JSON.parse(readFileSync(join(cwd, "sessions", sessionId, "state.json"), "utf8"));
+    const requests: unknown[] = [];
+    const engine = new Engine({
+      cwd,
+      llm: { provider: "openai", model: "seed" },
+      sessionStorageDir: join(cwd, "sessions"),
+      enabledBuiltinTools: [],
+      headless: true,
+      clientDefaults: {
+        retryMaxAttempts: 1,
+        fetch: async (input, init) => {
+          const host = new URL(String(input)).hostname;
+          if (!["primary.invalid", "alternate.invalid"].includes(host))
+            throw Error("Unexpected endpoint");
+          requests.push([
+            host,
+            JSON.parse(String(init?.body)).reasoning_effort,
+            state().modelConnectionId,
+          ]);
+          return new Response(
+            'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      },
+    });
+    (engine as any).hooks.clear();
+    const chat = new ChatSession({ id: sessionId, engine });
+    try {
+      const first = engine.run("default", { sessionId });
+      engine.switchModel("alternate", { persist: false, effort: "high" });
+      expect((await first).reason).toBe("completed");
+      expect(state().modelConnectionId).toBe("primary");
+      expect(requests[0]).toEqual(["primary.invalid", "low", "primary"]);
+      await chat.enqueueTurn("explicit", {});
+      expect(requests.at(-1)).toEqual(["alternate.invalid", "high", "alternate"]);
+      await chat.enqueueTurn("temporary", {
+        turnModel: {
+          id: "primary",
+          effort: "medium",
+          expectedFingerprint: resolveConfiguredTextModel(cwd, "primary").turnFingerprint,
+        },
+      });
+      expect(requests.at(-1)).toEqual(["primary.invalid", "medium", "alternate"]);
+      const before = state();
+      const count = requests.length;
+      const build = engine.buildToolContext.bind(engine);
+      engine.buildToolContext = (...args) => {
+        const context = build(...args);
+        save([connections[0]]);
+        return context;
+      };
+      await expect(chat.enqueueTurn("revoked before claim", {})).rejects.toThrow("changed");
+      engine.buildToolContext = build;
+      save([...connections, connections[1]]);
+      await expect(chat.enqueueTurn("duplicate connection", {})).rejects.toThrow("unavailable");
+      save([connections[0]]);
+      await expect(chat.enqueueTurn("removed connection", {})).rejects.toThrow("unavailable");
+      expect(requests).toHaveLength(count);
+      expect(state()).toEqual(before);
+      save();
+      await chat.enqueueTurn("restored", {});
+      expect(requests.at(-1)).toEqual(["alternate.invalid", "high", "alternate"]);
+      const { configuredConnectionId: _id, ...entry } = engine.resolveModelEntry("primary")!;
+      engine.getModelPool().register({ ...entry, key: "sdk" });
+      chat.requestModelSwitch("sdk");
+      await chat.enqueueTurn("unbound", {});
+      expect(requests.at(-1)).toEqual(["primary.invalid", "low", undefined]);
+      expect(state()).not.toHaveProperty("modelConnectionId");
+      chat.requestModelSwitch("primary");
+      expect(state()).not.toHaveProperty("modelConnectionId");
+      await chat.enqueueTurn("reselected", {});
+      expect(state().modelConnectionId).toBe("primary");
+    } finally {
+      await engine.dispose();
+    }
+  });
+
   test("A to B replaces all model metadata and leaves permissions unchanged", async () => {
     const cwd = fixture();
     const engine = new Engine({

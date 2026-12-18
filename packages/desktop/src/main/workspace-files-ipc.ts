@@ -48,12 +48,12 @@ export function registerWorkspaceFilesIpc(deps: WorkspaceFilesIpcDeps) {
     await revealInFinder(p, authorizedCwd);
   });
 
-  ipcMain.handle("shell:openPath", async (_e, p: string, cwd?: string) => {
+  ipcMain.handle("shell:openPath", async (_e, p: string, cwd?: string, requireFile?: boolean) => {
     if (typeof p !== "string" || !p || p.length > 32_768 || p.includes("\0")) {
       throw new Error("openPath requires a bounded path");
     }
     const authorizedCwd = cwd ? await requireRendererProjectPath(cwd) : undefined;
-    return openPath(p, authorizedCwd);
+    return openPath(p, authorizedCwd, requireFile === true);
   });
 
   ipcMain.handle("shell:openInEditor", async (_e, p: string, cwd?: string) => {
