@@ -1,3 +1,4 @@
+import { ToolImages } from "./ToolImages";
 import { TurnFiles } from "./TurnFiles";
 import React from "react";
 import { Files, Terminal, Search, FileText, Globe, Plug, Wrench, Bot } from "lucide-react";
@@ -195,6 +196,7 @@ export function ToolCard({ item }: { item: Tool }) {
   const location = "cwd" in item ? item.cwd : undefined;
   const details = !!(
     item.withheld ||
+    item.images?.length ||
     item.args ||
     item.summary ||
     item.result ||
@@ -245,6 +247,7 @@ export function ToolCard({ item }: { item: Tool }) {
                 ))}
               <Arguments item={item} args={item.args} />
               <Output item={item} field="result" value={item.result} />
+              {item.images?.length ? <ToolImages key={item.updatedOrdinal} item={item} /> : null}
               <Output item={item} field="error" value={item.error} />
             </>
           )}

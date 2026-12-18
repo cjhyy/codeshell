@@ -20,6 +20,7 @@ import {
   type TurnRequest,
   turnOrder,
 } from "./history.js";
+import { checkImage, imageRequest } from "./images.js";
 import { Overlay } from "./live.js";
 import type { Inputs, OptimisticInput } from "./inputs.js";
 
@@ -896,14 +897,16 @@ export class Session {
           .items.find((i) => i.turnId === options.turnId && i.itemId === options.itemIds[0]);
       };
       const before = selected();
+      imageRequest(options, before);
       const answer = await read(options.itemIds);
       guard();
+      const current = selected();
+      checkImage(options, answer, current);
       // A continuation is display detail, never a replacement for the row.
       // Recheck the live overlay too: a notice can precede its durable watermark.
       const page = options.filePage;
       if (page || options.range) {
-        const current = selected(),
-          i = answer.data[0];
+        const i = answer.data[0];
         check(before?.updatedOrdinal === current?.updatedOrdinal, "Item changed");
         if (!page && !i) return answer;
         check(

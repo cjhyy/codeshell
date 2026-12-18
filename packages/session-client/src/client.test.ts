@@ -1355,3 +1355,66 @@ test.each([false, true])(
     expect(next.requests("sessions/submitInput")).toHaveLength(retry ? 1 : 0);
   },
 );
+
+test("image ranges require the current item and never join fragments across revisions", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  const tool = {
+    ...item,
+    type: "toolCall",
+    toolCallId: "a",
+    images: [{ mediaType: "image/png", totalLength: 96 }],
+  };
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [tool] }] });
+  const view = await c.open("s");
+  const range = { field: "image" as const, imageIndex: 0, updatedOrdinal: 1, offset: 0, length: 4 };
+  const part = {
+    status: "ok",
+    field: "image",
+    imageIndex: 0,
+    updatedOrdinal: 1,
+    offset: 0,
+    text: "iVBO",
+    end: false,
+    totalLength: 96,
+  };
+  const answer = { data: [tool], missing: [], range: part };
+  for (const extra of [{ imageIndex: 1 }, { updatedOrdinal: 2 }, { path: "file" }, { offset: 97 }])
+    await expect(view.readRange("t", "a", { ...range, ...extra })).rejects.toThrow();
+  expect(w.requests("items/read")).toHaveLength(0);
+  w.handlers["items/read"] = () => answer;
+  expect((await view.readRange("t", "a", range)).next).toEqual({ ...range, offset: 4 });
+  for (const bad of [
+    { text: "" },
+    { field: "text" },
+    { imageIndex: 1 },
+    { updatedOrdinal: 3 },
+    { offset: 1 },
+    { end: true },
+    { totalLength: 4 },
+    { text: "iVBORw" },
+    { text: "<svg" },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, range: { ...part, ...bad } });
+    await expect(view.readRange("t", "a", range)).rejects.toThrow();
+  }
+  for (const bad of [
+    { toolCallId: "b" },
+    { parentItemId: "other" },
+    { images: [{ mediaType: "image/jpeg", totalLength: 96 }] },
+    { withheld: true },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, data: [{ ...tool, ...bad }] });
+    await expect(view.readRange("t", "a", range)).rejects.toThrow();
+  }
+  w.handlers["items/read"] = () => answer;
+  await expect(view.readItems({ turnId: "t", itemIds: ["a"] })).rejects.toThrow();
+  const wait = deferred<typeof answer>();
+  w.handlers["items/read"] = () => wait.promise;
+  const read = view.readRange("t", "a", range);
+  w.send("item/updated", { item: { ...tool, updatedOrdinal: 2 } }, 1);
+  wait.resolve(answer);
+  await expect(read).rejects.toThrow();
+  expect(JSON.stringify(view.state)).not.toContain(part.text);
+  c.dispose();
+});
