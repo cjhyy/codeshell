@@ -1275,3 +1275,35 @@ test("a narrower project scope drops open, cached and pending work without block
   expect(c.current?.state.session?.projectId).toBe("p");
   await expect(c.getInputReceipt(key)).resolves.toMatchObject({ status: "accepted" });
 });
+test("a reconnect settles every restore before reporting its first failure", async () => {
+  for (const failing of ["sessions/list", "sessions/changes"]) {
+    const w = new Wire(),
+      c = await setup(w, true);
+    await c.directory(["p"]);
+    await c.open("s");
+    c.disconnect();
+    const next = new Wire();
+    const other = failing === "sessions/list" ? "sessions/changes" : "sessions/list";
+    const slow = deferred<void>();
+    const fallback = next.handlers[other];
+    next.handlers[failing] = () => Promise.reject(error(-32012));
+    next.handlers[other] = async (p) => {
+      await slow.promise;
+      return other === "sessions/list"
+        ? { hostId: "h", projectId: p.projectId, directoryVersion: 1, sessions: [row] }
+        : (fallback?.(p) ?? { ...changes, next: p.since });
+    };
+    let settled = false;
+    const connecting = c.connect(next, "device").finally(() => (settled = true));
+    connecting.catch(() => {});
+    for (let i = 0; i < 5; i++) await tick();
+    expect(next.requests(failing).length).toBe(1);
+    expect(settled).toBe(false);
+    slow.resolve();
+    await expect(connecting).rejects.toMatchObject({ code: -32012 });
+    expect(c.hello?.hostId).toBe("h");
+    // Busy is not a revocation: the Session and its grant survive for a retry.
+    expect(c.isRevoked("s")).toBe(false);
+    expect(c.current?.state.session?.sessionId).toBe("s");
+  }
+});

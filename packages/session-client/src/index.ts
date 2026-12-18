@@ -133,18 +133,22 @@ export class SessionClient {
       this.cache.clear();
     }
     if (!this.link.has("session-v2/sessions/list")) for (const d of this.directories) d.close();
-    await this.resume();
+    const failure = await this.resume();
     check(this.attempt === attempt);
+    if (failure) throw failure.reason;
     return reply;
   }
+  // Every restore settles before the connection reports back, even when one
+  // fails early. The first failure is returned; each view keeps its own error.
   private async resume() {
     const jobs = [
       ...[...this.sessions.values()].map((s) => s.refresh()),
       ...[...this.directories].map((d) => d.refresh()),
       this.inputs.reconcile(),
     ];
-    await Promise.all(jobs);
+    const results = await Promise.allSettled(jobs);
     this.changed();
+    return results.find((r): r is PromiseRejectedResult => r.status === "rejected");
   }
   setForeground(active: boolean) {
     if (this.active === active) return;

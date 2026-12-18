@@ -77,10 +77,12 @@ const errorCode = (error: unknown) =>
  * port's `observe`, and call `disconnect` when the socket ends. The cache
  * belongs to one Host and device pair; any other pair starts empty.
  *
- * Reads (`refreshCatalog`, `select`) need `phase === "ready"`. Before that,
- * including while `connecting`, they reject at once without sending
- * anything and leave the snapshot unchanged; the caller retries after the
- * snapshot reports `ready`. Nothing is queued across the handshake.
+ * Reads (`refreshCatalog`, `select`) need `phase === "ready"`. A reconnect
+ * stays `connecting` until the restored directory, open Sessions and input
+ * checks have all settled, even when one of them already failed; the first
+ * failure is then reported as `error` with `ready`. Until then reads reject
+ * at once without sending anything and leave the snapshot unchanged; the
+ * caller retries after the snapshot reports `ready`. Nothing is queued.
  */
 export class MobileSessionLink {
   readonly client: SessionClient;
@@ -95,6 +97,8 @@ export class MobileSessionLink {
   // Issue order of project list reads, and the newest one applied.
   private issued = 0;
   private applied = 0;
+  // Set while one scope change is applied, so subscribers see it whole.
+  private muted = false;
   private listeners = new Set<() => void>();
   private snapshot: MobileSessionSnapshot = { phase: "idle", projects: [], sessions: [] };
   private stop: () => void;
@@ -115,6 +119,7 @@ export class MobileSessionLink {
   getSnapshot = () => this.snapshot;
 
   private publish(patch: Partial<MobileSessionSnapshot>) {
+    if (this.muted) return;
     const directory = this.catalog?.directory;
     const projects = this.catalog?.projects ?? [];
     // The client drops its selection when the Session is revoked or leaves the scope.
@@ -220,6 +225,11 @@ export class MobileSessionLink {
     this.applied = this.issued;
   }
 
+  private ready() {
+    if (this.snapshot.phase !== "ready" || !this.port?.open)
+      throw new MobileSessionTransportError("Session reader not ready", "notSent");
+  }
+
   setForeground(active: boolean) {
     this.client.setForeground(active);
   }
@@ -228,6 +238,7 @@ export class MobileSessionLink {
   select(sessionId: string): Promise<SessionView> {
     let opening: Promise<SessionView>;
     try {
+      this.ready();
       opening = this.client.open(sessionId);
     } catch (error) {
       return Promise.reject(error);
@@ -254,6 +265,7 @@ export class MobileSessionLink {
    * ignored. Sessions without a project keep their own Host authorization.
    */
   async refreshCatalog(): Promise<void> {
+    this.ready();
     const port = this.port;
     const ticket = ++this.issued;
     const projects = await this.client.projects();
@@ -261,12 +273,18 @@ export class MobileSessionLink {
     if (ticket < this.applied) return;
     this.applied = ticket;
     const ids = projects.map((p) => p.projectId);
-    this.client.retainProjects([...ids, unassignedSessionProject]);
-    for (const id of this.retained.keys()) if (!ids.includes(id)) this.retained.delete(id);
     const previous = this.catalog?.directory;
     const kept = previous && ids.length ? previous : undefined;
-    if (previous && !kept) previous.close();
-    this.catalog = { projects, directory: kept };
+    // The client notifies while it drops Sessions; publish once, complete.
+    this.muted = true;
+    try {
+      this.client.retainProjects([...ids, unassignedSessionProject]);
+      for (const id of this.retained.keys()) if (!ids.includes(id)) this.retained.delete(id);
+      if (previous && !kept) previous.close();
+      this.catalog = { projects, directory: kept };
+    } finally {
+      this.muted = false;
+    }
     this.publish({});
     if (!ids.length) return;
     let directory: DirectoryView;

@@ -99,6 +99,8 @@ class Host {
   pending = new Map<string, Read>();
   peak = 0;
   hold = false;
+  /** Methods whose replies are parked in `held` while the rest answer. */
+  park = new Set<string>();
   online = true;
   held: Read[] = [];
   answers: Record<string, (params: any) => Payload>;
@@ -152,7 +154,7 @@ class Host {
     }
     this.pending.set(event.requestId, event);
     this.peak = Math.max(this.peak, this.pending.size);
-    if (this.hold) this.held.push(event);
+    if (this.hold || this.park.has(event.method)) this.held.push(event);
     else queueMicrotask(() => this.answer(event));
     return true;
   };
@@ -789,4 +791,218 @@ describe("mobile catalog follows the newest authorized project list", () => {
     expect(link.getSnapshot().selected).toBeUndefined();
     link.dispose();
   });
+});
+
+/** Every snapshot a subscriber receives, as plain data. */
+function frames(link: MobileSessionLink) {
+  const seen: ReturnType<typeof view>[] = [];
+  const off = link.subscribe(() => seen.push(view(link)));
+  return { seen, off };
+}
+const projectOf = (id: string | undefined) =>
+  id === undefined ? undefined : id === sessionId ? projectId : id.slice(2);
+
+describe("each published snapshot agrees with the applied scope", () => {
+  for (const push of [true, false]) {
+    test(`an empty list publishes no old project, row or selection push=${push}`, async () => {
+      const host = new Host(push);
+      const { scope } = scoped(host, [projectId]);
+      const { link } = await connected(push, new Clock(), host);
+      await link.refreshCatalog();
+      await link.select(sessionId);
+      await settle();
+      scope.ids = [];
+      const { seen, off } = frames(link);
+      await link.refreshCatalog();
+      off();
+      expect(seen.length).toBeGreaterThan(0);
+      for (const frame of seen) expect(frame).toEqual(empty);
+      link.dispose();
+    });
+
+    test(`a partial shrink with a busy page keeps allowed rows in every frame push=${push}`, async () => {
+      const host = new Host(push);
+      const { scope } = scoped(host, ["stays", projectId, unassignedSessionProject]);
+      const { link } = await connected(push, new Clock(), host);
+      await link.refreshCatalog();
+      await link.select("s-stays");
+      await settle();
+      scope.ids = ["stays", unassignedSessionProject];
+      host.park.add(dir + "list");
+      const { seen, off } = frames(link);
+      const refresh = link.refreshCatalog().catch((e) => e);
+      await settle();
+      expect(host.held.length).toBeGreaterThan(0);
+      for (const event of host.held.splice(0))
+        host.reply(event, { error: { code: -32012, message: "busy" } });
+      host.park.clear();
+      expect(await refresh).toMatchObject({ code: -32012 });
+      await settle();
+      off();
+      expect(seen.length).toBeGreaterThan(0);
+      for (const frame of seen) {
+        expect(frame.projects).toEqual(["stays", unassignedSessionProject]);
+        expect(frame.sessions.sort()).toEqual(["s-loose", "s-stays"]);
+        expect(frame.selected).toBe("s-stays");
+        expect(frame.session === undefined || frame.session === "s-stays").toBe(true);
+      }
+      expect(view(link).session).toBe("s-stays");
+      link.dispose();
+    });
+
+    test(`a selected session in a removed project leaves every frame at once push=${push}`, async () => {
+      const host = new Host(push);
+      const { scope } = scoped(host, ["stays", projectId]);
+      const { link } = await connected(push, new Clock(), host);
+      await link.refreshCatalog();
+      await link.select(sessionId);
+      await settle();
+      scope.ids = ["stays"];
+      const { seen, off } = frames(link);
+      await link.refreshCatalog();
+      off();
+      for (const frame of seen) {
+        expect(frame.projects).toEqual(["stays"]);
+        expect(frame.sessions.every((id) => projectOf(id) === "stays")).toBe(true);
+        expect([frame.selected, frame.session, frame.current]).toEqual([
+          undefined,
+          undefined,
+          undefined,
+        ]);
+      }
+      expect(view(link).sessions).toEqual(["s-stays"]);
+      link.dispose();
+    });
+  }
+});
+
+/** Reconnects the same device; the given methods stay parked on the new Host. */
+async function reconnect(link: MobileSessionLink, push: boolean, park: string[], device?: string) {
+  link.disconnect();
+  const next = new Host(push);
+  scoped(next, [projectId]);
+  for (const method of park) next.park.add(method);
+  next.port = link.connect(auth(device), next.send);
+  await settle();
+  return next;
+}
+async function opened2(push: boolean) {
+  const host = new Host(push);
+  scoped(host, [projectId]);
+  const { link } = await connected(push, new Clock(), host);
+  await link.refreshCatalog();
+  await link.select(sessionId);
+  await settle();
+  return { link, host };
+}
+const attempt = async (link: MobileSessionLink, host: Host) => {
+  const before = host.sent.length;
+  const selected = link.getSnapshot().selected;
+  const results = await Promise.allSettled([link.refreshCatalog(), link.select("s-other")]);
+  return {
+    statuses: results.map((r) => r.status),
+    sent: host.sent.length - before,
+    selected: link.getSnapshot().selected === selected,
+  };
+};
+const refused = { statuses: ["rejected", "rejected"], sent: 0, selected: true };
+
+describe("reads wait for the Session reader to be ready", () => {
+  for (const push of [true, false]) {
+    test(`restoring after a reconnect refuses reads until both restores end push=${push}`, async () => {
+      const { link } = await opened2(push);
+      const next = await reconnect(link, push, [dir + "list", dir + "changes"]);
+      expect(next.reads("initialize")).toHaveLength(1);
+      expect(next.held.length).toBe(2);
+      expect(link.getSnapshot().phase).toBe("connecting");
+      expect(await attempt(link, next)).toEqual(refused);
+      expect(link.getSnapshot().selected).toBe(sessionId);
+      const [first, second] = next.held.splice(0);
+      next.park.clear();
+      next.answer(first);
+      await settle();
+      expect(link.getSnapshot().phase).toBe("connecting");
+      expect(await attempt(link, next)).toEqual(refused);
+      next.answer(second);
+      await settle();
+      expect(link.getSnapshot()).toMatchObject({ phase: "ready", error: undefined });
+      await link.refreshCatalog();
+      await link.select(sessionId);
+      await settle();
+      expect(view(link).session).toBe(sessionId);
+      link.dispose();
+    });
+
+    for (const failing of ["directory", "history"] as const)
+      test(`${failing} failing first still waits for the other restore push=${push}`, async () => {
+        const { link } = await opened2(push);
+        const next = await reconnect(link, push, [dir + "list", dir + "changes"]);
+        const phases: string[] = [];
+        const off = link.subscribe(() => phases.push(link.getSnapshot().phase));
+        const failed = failing === "directory" ? dir + "list" : dir + "changes";
+        const held = next.held.splice(0);
+        next.park.clear();
+        for (const event of held.filter((e) => e.method === failed))
+          next.reply(event, { error: { code: -32012, message: "busy" } });
+        await settle();
+        expect(link.getSnapshot().phase).toBe("connecting");
+        expect(phases).not.toContain("ready");
+        expect(await attempt(link, next)).toEqual(refused);
+        for (const event of held.filter((e) => e.method !== failed)) next.answer(event);
+        await settle();
+        off();
+        // The error stays visible, busy is not a revocation, and reads can retry.
+        expect(link.getSnapshot()).toMatchObject({ phase: "ready", error: { code: -32012 } });
+        expect(view(link).selected).toBe(sessionId);
+        await link.refreshCatalog();
+        expect(view(link).sessions).toEqual([sessionId]);
+        await link.select(sessionId);
+        await settle();
+        expect(link.getSnapshot().session?.phase).toBe("ready");
+        link.dispose();
+      });
+
+    test(`a restore cut off by another disconnect never reports later push=${push}`, async () => {
+      const { link } = await opened2(push);
+      const stale = await reconnect(link, push, [dir + "list", dir + "changes"]);
+      const held = stale.held.splice(0);
+      const next = await reconnect(link, push, [dir + "list"]);
+      // The old socket's late replies and failures are ignored.
+      for (const event of held) stale.reply(event, { error: { code: -32012, message: "late" } });
+      await settle();
+      expect(link.getSnapshot()).toMatchObject({ phase: "connecting", error: undefined });
+      expect(await attempt(link, next)).toEqual(refused);
+      next.park.clear();
+      next.release();
+      await settle();
+      expect(link.getSnapshot()).toMatchObject({ phase: "ready", error: undefined });
+      await link.refreshCatalog();
+      expect(view(link).sessions).toEqual([sessionId]);
+      link.dispose();
+    });
+
+    test(`switching device or unbinding during a restore refuses and forgets push=${push}`, async () => {
+      const { link } = await opened2(push);
+      const stale = await reconnect(link, push, [dir + "list", dir + "changes"]);
+      const held = stale.held.splice(0);
+      const other = await reconnect(link, push, [], "device-b");
+      for (const event of held) stale.answer(event);
+      expect(link.getSnapshot()).toMatchObject({ deviceId: "device-b", sessions: [] });
+      expect(link.getSnapshot().selected).toBeUndefined();
+      await settle();
+      expect(link.getSnapshot().phase).toBe("ready");
+      expect(other.reads(dir + "open")).toEqual([]);
+      await link.refreshCatalog();
+      expect(view(link).sessions).toEqual([sessionId]);
+
+      link.revoke();
+      const before = other.sent.length;
+      expect(link.getSnapshot().phase).toBe("idle");
+      await expect(link.refreshCatalog()).rejects.toThrow();
+      await expect(link.select(sessionId)).rejects.toThrow();
+      expect(other.sent.length).toBe(before);
+      expect(link.getSnapshot().selected).toBeUndefined();
+      link.dispose();
+    });
+  }
 });
