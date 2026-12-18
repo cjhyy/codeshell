@@ -1695,3 +1695,74 @@ test("a minimal refresh cannot carry inspected turns into a different project or
     client.dispose();
   }
 });
+
+test("a staged desktop input survives navigation, can only be retried explicitly and merges by identity", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  const request = { ...input, input: { task: "original", attachments: [{ name: "file" }] } };
+  const first = c.stageInput(request);
+  expect(c.localInputs("s", "p")[0]?.status).toBe("sending");
+  expect(c.localInputs("s", "other")).toEqual([]);
+  expect(c.localInputs("other", "p")).toEqual([]);
+  expect(w.requests("sessions/open")).toHaveLength(0);
+  const reader = c.inspect("s", "p");
+  await reader.view.refresh();
+  expect(reader.view.state.optimistic).toEqual([]);
+  reader.close();
+  first.unsent();
+  await c.open("other");
+  const view = await c.open("s");
+  expect(view.state.optimistic).toEqual([
+    { clientMessageId: "in", input: request.input, status: "unsent" },
+  ]);
+  expect(c.retryInput(key)).toEqual(request);
+  const retry = c.stageInput(request);
+  first.unsent();
+  expect(c.retryInput(key)).toBeUndefined();
+  expect(() => c.stageInput(request)).toThrow();
+  expect(view.state.optimistic[0]?.status).toBe("sending");
+  retry.posted();
+  w.send(
+    "item/completed",
+    {
+      item: {
+        ...item,
+        type: "userMessage",
+        status: "completed",
+        updatedOrdinal: 2,
+        clientMessageId: "in",
+        text: { text: "original" },
+      },
+    },
+    1,
+  );
+  w.send("synchronized", { watermark: 2 }, 2);
+  expect(view.state.optimistic).toEqual([]);
+  retry.unsent();
+  expect(c.retryInput(key)).toBeUndefined();
+  expect(w.requests("sessions/submitInput")).toEqual([]);
+});
+
+test("only a posted operation with unknown delivery is checked on reconnect", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  const first = c.stageInput(input);
+  first.posted();
+  const other = { ...input, sessionId: "other" };
+  const cancelled = c.stageInput(other);
+  cancelled.unsent();
+  c.disconnect();
+  const next = new Wire();
+  next.handlers["sessions/getInputReceipt"] = () => accepted;
+  await c.connect(next, "device");
+  expect(next.requests("sessions/getInputReceipt")).toEqual([key]);
+  expect(next.requests("sessions/submitInput")).toEqual([]);
+  expect(c.localInputs("s", "p")[0]?.status).toBe("accepted");
+  expect(c.retryInput(key)).toBeUndefined();
+  expect(c.retryInput(other)).toEqual(other);
+  c.revoke("other");
+  expect(c.localInputs("other", "p")).toEqual([]);
+  expect(() => c.stageInput(other)).toThrow();
+  await c.connect(new Wire(), "new-access");
+  expect(c.localInputs("s", "p")).toEqual([]);
+});

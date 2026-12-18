@@ -129,6 +129,9 @@ export class Session {
   get projectId() {
     return this.history?.session.projectId ?? this.project;
   }
+  private observeInputs(items: SessionItem[]) {
+    this.owner.inputs?.observe(this.id, items, this.projectId);
+  }
   get state(): SessionState {
     const h = this.history;
     const view = h?.view(this.overlay.batch, this.overlay.live) ?? emptyBatch();
@@ -169,7 +172,9 @@ export class Session {
       hasOlder: !!h?.edges.desc,
       hasNewer: !!h?.edges.asc,
       evicted: !!h?.evicted,
-      optimistic: this.closed ? [] : (this.owner.inputs?.visible(this.id, view.items) ?? []),
+      optimistic: this.closed
+        ? []
+        : (this.owner.inputs?.visible(this.id, view.items, this.projectId) ?? []),
       suppressed: new Map(this.overlay.suppressed),
     };
   }
@@ -308,9 +313,9 @@ export class Session {
   resync() {
     this.restart(false, true);
   }
-  refresh() {
+  refresh(options?: { reopen?: boolean }) {
     this.restarts = 0;
-    return this.start();
+    return this.start(options?.reopen);
   }
   async start(reopen = false, expanding?: string) {
     check(!this.closed);
@@ -425,7 +430,7 @@ export class Session {
     this.owner.observed(row);
     this.previousIncarnation = h.incarnation;
     this.pending = this.owner.foreground() ? answer.pending : undefined;
-    this.owner.inputs?.observe(this.id, [...h.items.values()]);
+    this.observeInputs([...h.items.values()]);
     this.owner.changed();
     if (h.anchor && !h.turns.has(h.anchor.turnId))
       await this.restoreAnchor(c, h, gen, old?.origins.get(h.anchor.turnId));
@@ -560,7 +565,7 @@ export class Session {
       check(typeof page.next === "number" && page.next >= h.watermark, "Invalid changes watermark");
       h.apply(batch, this.full);
       h.watermark = page.next;
-      this.owner.inputs?.observe(this.id, batch.items);
+      this.observeInputs(batch.items);
       return true;
     }
   }
@@ -673,7 +678,7 @@ export class Session {
           this.restart(false, true);
           return;
         }
-        this.owner.inputs?.observe(this.id, items);
+        this.observeInputs(items);
         this.owner.resumeRow(h, true);
         if (!this.busy) this.restarts = 0;
         break;
@@ -804,10 +809,7 @@ export class Session {
           request,
           dir,
         );
-        this.owner.inputs?.observe(
-          this.id,
-          page.data.flatMap((t) => t.items ?? []),
-        );
+        this.observeInputs(page.data.flatMap((t) => t.items ?? []));
         this.owner.changed();
         return {
           ...page,
@@ -845,10 +847,7 @@ export class Session {
         // splice disconnected ranges or silently displace a pinned anchor.
         h.ingest(page, request, dir, "seek");
       }
-      this.owner.inputs?.observe(
-        this.id,
-        page.data.flatMap((t) => t.items ?? []),
-      );
+      this.observeInputs(page.data.flatMap((t) => t.items ?? []));
       this.owner.changed();
       return page;
     });
@@ -881,7 +880,7 @@ export class Session {
       h.putItem(item, deferOutput ? 2 : 3);
     }
     h.trim(options.turnId);
-    this.owner.inputs?.observe(this.id, page.data);
+    this.observeInputs(page.data);
     this.owner.changed();
     return page;
   }
@@ -971,7 +970,7 @@ export class Session {
         h.putItem(i, 4);
       }
       h.trim(options.turnId);
-      this.owner.inputs?.observe(this.id, answer.data);
+      this.observeInputs(answer.data);
       this.owner.changed();
       return answer;
     });

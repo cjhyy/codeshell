@@ -1,6 +1,7 @@
 import type {
   SessionDirectoryEntry,
   SessionInput,
+  SessionInputKey,
   SessionV3Params,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -55,6 +56,9 @@ export class SessionClient {
   private hidden = new Set<string>();
   private active = true;
   constructor(private options: ClientOptions) {}
+  get selectedSessionId() {
+    return this.selected;
+  }
   get current(): SessionView | undefined {
     return this.selected ? this.sessions.get(this.selected) : undefined;
   }
@@ -520,6 +524,23 @@ export class SessionClient {
     p: SessionV3Params<"session-v2/sessions/updateSettings">,
   ): Promise<SessionV3Result<"session-v2/sessions/updateSettings">> {
     return this.write("session-v2/sessions/updateSettings", p);
+  }
+  localInputs(sessionId: string, projectId: string) {
+    return this.inputs.visible(sessionId, [], projectId);
+  }
+  retryInput(key: SessionInputKey) {
+    if (this.hello?.hostId === key.hostId) return this.inputs.retry(key);
+  }
+  stageInput(p: SessionInput) {
+    check(
+      this.connection().hostId === p.hostId &&
+        !this.blocked.has(p.sessionId) &&
+        !this.deniedProjects.has(p.projectId) &&
+        !this.hidden.has(p.sessionId),
+    );
+    const h = this.snapshot(p.sessionId);
+    check(!h || h.session.projectId === p.projectId);
+    return this.inputs.stage(p);
   }
   async submitInput(p: SessionInput): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
     check(
