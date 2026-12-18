@@ -1,6 +1,7 @@
 import { startDesktopPreferences, startPopoutPreferences } from "./account/desktop-preferences.js";
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { installDesktopSessions } from "./session-connection";
 import { App } from "./App.js";
 import { DialogProvider } from "./ui/DialogProvider";
 import { ToastProvider } from "./ui/ToastProvider";
@@ -75,6 +76,9 @@ if (params.get("popout") === "pet") {
     </React.StrictMode>,
   );
 } else {
+  // The document owns this handle until pagehide. StrictMode and route
+  // unmounts may release their own handles without retiring the port.
+  if (window.codeshell.sessionV3) installDesktopSessions();
   startDesktopPreferences(window.codeshell.accountPreferences);
   installQuickChatPanelApp();
   root.render(

@@ -66,7 +66,9 @@ export function switchActiveModel({
     }));
   }
 
-  if (engineSessionId && !nextExternal) {
+  // The v3 launcher commits this choice through the authorized Session
+  // settings operation. A worker configure here can race that admission.
+  if (engineSessionId && !nextExternal && !window.codeshell.sessionV3) {
     const targetEngineId = wasExternal && activeSessionId ? activeSessionId : engineSessionId;
     void window.codeshell
       .configure({ sessionId: targetEngineId, model: nextModelKey })

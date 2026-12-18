@@ -2869,6 +2869,7 @@ export function ChatView({
                           anchors.length === 0 &&
                           remoteFiles.length === 0) ||
                         composerDisabled ||
+                        Boolean(sessionModelError) ||
                         (attachments.length > 0 && !activeSupportsVision)
                       }
                       aria-label={t(

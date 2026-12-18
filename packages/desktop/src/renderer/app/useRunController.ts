@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { captureWorkbenchPort } from "../session-connection";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
@@ -10,8 +11,9 @@ import {
 } from "../chat/compactFeedback";
 import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions.js";
 import {
-  hasDesktopModelChoice,
+  holdsWorkbenchRoute,
   markDesktopModelChoiceSent,
+  pendingDesktopModelChoice,
   noteDesktopModelChoice,
   type WorkbenchModelRoute,
 } from "./useSessionModelReconcile";
@@ -93,6 +95,7 @@ interface Params {
     ensureActiveSession: (projectId: string | null) => string;
   };
   preferences: {
+    pendingPermissions?: MutableRefObject<Map<string, symbol>>;
     permissionOverrides: Record<string, PermissionMode>;
     setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
     defaultPermissionMode: PermissionMode | null;
@@ -514,6 +517,13 @@ export function useRunController({
       "key" in draftRoute && draftRoute.key === sendModelKey ? draftRoute.effort : undefined;
     const targetProjectId = parsedBucket ? parsedBucket.projectId : activeProjectId;
     const targetSessionId = parsedBucket ? parsedBucket.sessionId : activeSessionId;
+    let port: ReturnType<typeof captureWorkbenchPort>;
+    try {
+      port = captureWorkbenchPort();
+    } catch (error) {
+      sendOpts.onUnsent?.(sendOpts.bucket ?? activeBucket);
+      throw error;
+    }
     const wasDraft = targetSessionId === null;
     const sid = targetSessionId ?? ensureActiveSession(targetProjectId);
     const bucket = bucketKey(targetProjectId, sid);
@@ -681,27 +691,8 @@ export function useRunController({
     const needsBinding = summary?.engineSessionId !== engineSessionId;
     setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: touched }));
 
-    const opts: {
-      cwd?: string;
-      projectId?: string;
-      sessionId?: string;
-      bucket?: string;
-      browserPartition?: string;
+    const opts: NonNullable<Parameters<typeof window.codeshell.run>[1]> & {
       permissionMode?: ReturnType<typeof toCorePermissionMode>;
-      goal?: string;
-      disableGoal?: boolean;
-      clientMessageId?: string;
-      attachments?: InputAttachmentMeta[];
-      workspaceProfile?: string;
-      profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
-      effort?: string;
-      sessionBrief?: string;
-      sessionMessageTargets?: Array<{
-        sessionId: string;
-        title: string;
-        workspaceRoot: string;
-        workspaceProfile?: string;
-      }>;
     } = {
       sessionId: engineSessionId,
       bucket,
@@ -787,6 +778,10 @@ export function useRunController({
           opts.sessionMessageTargets,
         )
       : undefined;
+    // v3 takes settings from the registered row. Only an explicit local
+    // choice can edit it. Never publish cached UI defaults over Host settings.
+    const permissionEdit = preferences.pendingPermissions?.current.get(bucket);
+    const modelEdit = pendingDesktopModelChoice(bucket, sendModelKey);
     let directorySaved = false;
     let routeRevoked = false;
     let inputSubmitted = false;
@@ -794,31 +789,18 @@ export function useRunController({
     const pendingLaunch = { cancelled: false, followUps: new Set<string>() };
     const verifyTarget = () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) throw new Error("Launch cancelled");
+      port?.verify();
       const current = workbenchModelRoute(bucket);
       // The visible Session's pending external handoff outranks both pins
       // below: its transcript is not ready, so nothing is sent to it yet.
       const handoffWaiting =
         bucket === handoffRef.current.activeBucket && handoffRef.current.externalHandoffPending;
-      // Materializing a new session pins its first choice as part of the
-      // launch. Its own identity lookup may still be pending before this turn.
-      const pinnedFirstRun =
-        firstRun &&
-        "reason" in current &&
-        current.reason === "loading" &&
-        (sendModelKey === null || hasDesktopModelChoice(bucket, sendModelKey)) &&
-        !handoffWaiting;
-      // A bound turn whose effort was resolved at capture keeps it when the
-      // view moves on and that bucket's list is no longer the proven one.
-      const heldBound =
-        !firstRun &&
-        !handoffWaiting &&
-        "key" in draftRoute &&
-        "reason" in current &&
-        current.reason === "loading" &&
-        current.held?.key === sendModelKey &&
-        current.held.confirmation === draftRoute.confirmation;
-      const valid = pinnedFirstRun || heldBound || stillConfirmed(bucket);
-      if (valid) return;
+      if (
+        (!handoffWaiting &&
+          holdsWorkbenchRoute(current, draftRoute, firstRun, bucket, sendModelKey)) ||
+        stillConfirmed(bucket)
+      )
+        return;
       routeRevoked = true;
       throw new Error(t("misc.app.reselectSessionModel"));
     };
@@ -881,6 +863,18 @@ export function useRunController({
       // External runtimes have no effort channel yet: refuse with the exact reason.
       if (externalRuntime && sendModelKey !== null && sendEffort)
         throw new Error(t("misc.app.effortUnsupported", { effort: sendEffort }));
+      if (port && !firstRun && (modelEdit || permissionEdit)) {
+        await port.configure(engineSessionId, targetProjectId, {
+          ...(modelEdit && { model: modelEdit, effort: sendEffort ?? null }),
+          ...(permissionEdit && { permission: opts.permissionMode ?? null }),
+        });
+        verifyTarget();
+        if (
+          permissionEdit &&
+          preferences.pendingPermissions?.current.get(bucket) === permissionEdit
+        )
+          preferences.pendingPermissions.current.delete(bucket);
+      }
       return externalRuntime && sendModelKey !== null
         ? runExternalRuntimeTurn({
             sessionId: engineSessionId,
@@ -913,7 +907,9 @@ export function useRunController({
               send: (payload) => {
                 verifyTarget();
                 publishInput();
-                return window.codeshell.externalRuntime.send(payload);
+                return window.codeshell.externalRuntime.send(
+                  port ? { ...payload, projectId: targetProjectId } : payload,
+                );
               },
             },
           })
@@ -1007,7 +1003,8 @@ export function useRunController({
           pendingLaunchesRef.current.delete(bucket);
         }
         // Put the confirmed unsent head back before the queue can observe idle.
-        if (routeRevoked || startupFailed) restoreUnsentInput();
+        if (routeRevoked || startupFailed || (port && directorySaved && !inputSubmitted))
+          restoreUnsentInput();
         const delivery = inputSubmitted && !externalRuntime && readRunDelivery(err, clientMessageId);
         if (delivery) {
           const scope = {

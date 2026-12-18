@@ -4,6 +4,7 @@ import {
   type Receiver,
   type SessionTransport,
 } from "@cjhyy/code-shell-session-client";
+import type { SessionSettingsPatch } from "@cjhyy/code-shell-core/session-v2";
 import type { DesktopSessionBridge, DesktopSessionEvent } from "../shared/session-transport.js";
 
 type Page = Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> &
@@ -138,4 +139,57 @@ export function installDesktopSessions(bridge = window.codeshell.sessionV3, page
     installed.set(bridge, owner);
   }
   return owner.acquire();
+}
+
+export function workbenchClient() {
+  const bridge = window.codeshell.sessionV3;
+  return bridge && installed.get(bridge)?.client;
+}
+
+/** Pin a launch across persistence, model setup and external/start. */
+export function captureWorkbenchPort() {
+  const bridge = window.codeshell.sessionV3;
+  if (!bridge) return;
+  const owner = installed.get(bridge);
+  const hello = owner?.client.hello;
+  if (!owner || !hello) throw new Error("Desktop Session unavailable");
+  const verify = () => {
+    if (owner.client.hello !== hello) throw new Error("Desktop Session port changed");
+  };
+  return {
+    verify,
+    async configure(sessionId: string, projectId: string | null, patch: SessionSettingsPatch) {
+      verify();
+      const reader = owner.client.inspect(sessionId, projectId ?? bridge.unassignedProject);
+      try {
+        await reader.view.refresh();
+        verify();
+        const row = reader.view.state.session;
+        if (
+          !row ||
+          row.archivedAt !== undefined ||
+          row.parentSessionId !== undefined ||
+          row.link === "occupied" ||
+          row.link === "observing"
+        )
+          throw Error("Session is not writable");
+        const result = await owner.client.updateSettings({
+          hostId: hello.hostId,
+          sessionId,
+          operationId: crypto.randomUUID(),
+          ...patch,
+        });
+        verify();
+        if (
+          Object.entries(patch).some(
+            ([field, value]) =>
+              (result.settings[field as keyof SessionSettingsPatch] ?? null) !== value,
+          )
+        )
+          throw Error("Session settings changed");
+      } finally {
+        reader.close();
+      }
+    },
+  };
 }

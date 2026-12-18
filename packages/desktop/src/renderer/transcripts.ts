@@ -903,7 +903,8 @@ export function createSession(
   options: CreateSessionOptions = {},
 ): { index: SessionIndex; sessionId: string } {
   const idx = loadSessionIndex(projectId);
-  const id = makeSessionId();
+  const bridge = typeof window !== "undefined" && window.codeshell?.sessionV3;
+  const id = bridge ? bridge.createDraftId(projectId) : makeSessionId();
   const now = Date.now();
   const summary: SessionSummary = {
     id,

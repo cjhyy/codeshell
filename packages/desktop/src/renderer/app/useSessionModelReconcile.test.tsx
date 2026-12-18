@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, useState } from "react";
+import { historyBridge } from "../../../scripts/history-page-fixture";
+import { captureWorkbenchPort, installDesktopSessions } from "../session-connection";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import {
   markDesktopModelChoiceSent,
@@ -146,6 +148,55 @@ describe("useSessionModelReconcile", () => {
     });
     return hook;
   };
+
+  test("workbench reopens against a replacement port without selecting a stream or using disk", async () => {
+    let model = "selected";
+    let projectionPending = true;
+    const methods: string[] = [];
+    const host = historyBridge({
+      rows: () => [{ id: "bound", updatedAt: 1, model }],
+      read(method) {
+        methods.push(method);
+        if (method === "session-v2/sessions/open" && projectionPending) {
+          projectionPending = false;
+          throw Object.assign(Error("pending"), { code: -32012 });
+        }
+      },
+    });
+    Object.assign(window.codeshell, { sessionV3: host.bridge });
+    const root = installDesktopSessions(
+      host.bridge,
+      Object.assign(new EventTarget(), { hidden: false }),
+    );
+    try {
+      await root.ready();
+      const captured = captureWorkbenchPort()!;
+      const hook = await renderHook(() => {
+        const [models, setModels] = useState<Record<string, string>>({});
+        const route = useSessionModelReconcile("p::bound", "bound", setModels, false, "p");
+        return { models, route: route("p::bound", "bound") };
+      });
+      hooks.push(hook);
+      expect(hook.result.current.route).toMatchObject({ key: "selected" });
+      await act(async () => host.send({ type: "disconnected" }));
+      expect(hook.result.current.route).toEqual({ reason: "loading" });
+      expect(() => captureWorkbenchPort()).toThrow();
+      model = "replacement";
+      await act(async () => {
+        host.ready();
+        await root.ready();
+      });
+      expect(() => captured.verify()).toThrow();
+      expect(hook.result.current.route).toMatchObject({ key: model });
+      expect(hook.result.current.models["p::bound"]).toBe(model);
+      expect(root.client.current).toBeUndefined();
+      expect(methods.filter((m) => m === "session-v2/sessions/open")).toHaveLength(3);
+      expect(methods).not.toContain("session-v2/sessions/subscribe");
+      expect(reads).toEqual([]);
+    } finally {
+      await act(async () => root.dispose());
+    }
+  });
 
   test("opening a Session corrects a stale pill to the model it actually runs on", async () => {
     disk["s1"] = { provider: "codex", model: "codex/gpt-6-astra" };

@@ -523,7 +523,8 @@ function App() {
     activeBucket,
     activeEngineSessionId,
     setModelOverrides,
-    pendingFirstRun,
+    pendingFirstRun || (Boolean(window.codeshell.sessionV3) && busyKeys.has(activeBucket)),
+    activeProjectId,
   );
   // Overrides from disk or localStorage are presentation state. A bound
   // session needs a resolved identity or an explicit choice for its next turn.
@@ -1203,6 +1204,7 @@ function App() {
     activity: { mobileAnnounceSeqRef, setBusyForKey, setLifecycle, setBusyKeys },
   });
 
+  const pendingPermissions = useRef(new Map<string, symbol>());
   const runController = useRunController({
     shell: { t, lang, toast, setView },
     session: {
@@ -1215,6 +1217,7 @@ function App() {
       ensureActiveSession,
     },
     preferences: {
+      pendingPermissions,
       permissionOverrides,
       setPermissionOverrides,
       defaultPermissionMode,
@@ -1885,6 +1888,8 @@ function App() {
   };
 
   const onPermissionChange = (m: PermissionMode): void => {
+    if (activeSessionId && !pendingFirstRun && !cloudSelected)
+      pendingPermissions.current.set(activeBucket, Symbol());
     setPermissionOverrides((prev) => {
       if (m === defaultPermissionMode) {
         const { [activeBucket]: _removed, ...rest } = prev;
@@ -1904,7 +1909,7 @@ function App() {
     // when this bucket has no explicit override yet — the user can still
     // dial it back afterward, and we never override a deliberate choice.
     if (next && permissionOverrides[activeBucket] === undefined) {
-      setPermissionOverrides((prev) => ({ ...prev, [activeBucket]: "bypass" }));
+      onPermissionChange("bypass");
     }
   };
 

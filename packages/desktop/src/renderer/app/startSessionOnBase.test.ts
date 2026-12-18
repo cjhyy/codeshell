@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { startOnBaseFromApp, startSessionOnBase } from "./startSessionOnBase";
 import { hasDesktopModelChoice } from "./useSessionModelReconcile";
 import { loadSessionIndex, type SessionIndex } from "../transcripts";
@@ -66,16 +66,34 @@ describe("DK-25 use directly", () => {
 });
 
 describe("App onStartWithBase wiring", () => {
+  let previousWindow: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  });
+  afterEach(() => {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
   test("starts one Session, wires every App projection and writes no profile", () => {
     const events: unknown[] = [];
     const ipc: string[] = [];
     let projected: SessionIndex | undefined;
-    // Any preload call would be a profile/IPC write; the handler must make none.
-    const previousWindow = (globalThis as { window?: unknown }).window;
+    // Draft issuance is local to the preload. No IPC or profile write.
+    const projects: string[] = [];
+    const draft = "s-" + crypto.randomUUID();
+    const sessionV3 = {
+      createDraftId(project: string) {
+        projects.push(project);
+        return draft;
+      },
+    };
     Object.assign(globalThis, {
       window: {
         localStorage: storage,
-        codeshell: new Proxy({}, { get: (_t, name) => () => ipc.push(String(name)) }),
+        codeshell: new Proxy(
+          {},
+          { get: (_t, name) => (name === "sessionV3" ? sessionV3 : () => ipc.push(String(name))) },
+        ),
       },
     });
     const id = startOnBaseFromApp(
@@ -95,6 +113,8 @@ describe("App onStartWithBase wiring", () => {
       { base: { label: "Codex" }, modelKey: "codex/gpt-5" },
     );
     expect(id).toBeString();
+    expect(id).toBe(draft);
+    expect(projects).toEqual(["p1"]);
     const bucket = (events[1] as string[])[1];
     expect(events).toEqual([
       ["local", id],
@@ -110,7 +130,6 @@ describe("App onStartWithBase wiring", () => {
     expect(row?.workspaceProfile).toBeUndefined();
     expect(ipc).toEqual([]);
     expect(storage.writes.every((key) => !/profile/i.test(key))).toBe(true);
-    Object.assign(globalThis, { window: previousWindow });
   });
 
   test("without an active project nothing is created", () => {
