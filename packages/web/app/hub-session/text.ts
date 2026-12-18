@@ -1,0 +1,53 @@
+import React from "react";
+import { interpolate, type WebTranslateParams } from "../../src/i18n/translate.js";
+import { useWebsiteLanguage } from "../website-language.js";
+
+const messages = {
+  loading: ["正在打开会话…", "Opening conversation…"],
+  failed: ["会话读取失败：{error}", "The conversation could not be read: {error}"],
+  failedUnknown: ["会话读取失败。", "The conversation could not be read."],
+  retry: ["重试", "Retry"],
+  unpublished: [
+    "会话已登记，尚无已发布的内容。",
+    "This conversation is registered but has no published output yet.",
+  ],
+  showFull: ["显示完整内容", "Show full content"],
+  loadingFull: ["正在读取…", "Loading…"],
+  archived: [
+    "原始内容已归档，仅保留上方预览。",
+    "The original was archived; only the preview remains.",
+  ],
+  withheld: ["内容已隐藏。", "The content was withheld."],
+  missing: ["这条记录已不存在。", "This record no longer exists."],
+  readFailed: ["读取失败，请重试。", "Could not read it. Try again."],
+  details: ["详情", "Details"],
+  attachmentFailed: ["附件读取失败（{status}）。", "The attachment could not be read ({status})."],
+  attachmentDenied: [
+    "已无权读取此附件，请重新连接。",
+    "You no longer have access to this attachment. Reconnect and try again.",
+  ],
+  attachmentUnavailable: ["附件已不可用。", "The attachment is no longer available."],
+  reasoning: ["思考过程", "Reasoning"],
+  interrupted: ["本轮已停止。", "This turn was stopped."],
+  turnFailed: ["本轮失败。", "This turn failed."],
+  sending: ["发送中…", "Sending…"],
+  unsent: ["未确认送达", "Delivery not confirmed"],
+  openSubAgent: ["查看子代理", "Open subagent"],
+  exitCode: ["退出码 {code}", "Exit code {code}"],
+  answered: ["已回答", "Answered"],
+  steer: ["插话", "Steer"],
+  compaction: ["上下文已压缩", "Context compacted"],
+  transfer: ["上下文已转移", "Context transferred"],
+  goal: ["目标", "Goal"],
+} as const;
+
+export type HubSessionMessage = keyof typeof messages;
+export type HubSessionText = (key: HubSessionMessage, params?: WebTranslateParams) => string;
+
+export function useHubSessionText(): HubSessionText {
+  const language = useWebsiteLanguage();
+  return React.useCallback(
+    (key, params) => interpolate(messages[key][language === "en" ? 1 : 0], params),
+    [language],
+  );
+}

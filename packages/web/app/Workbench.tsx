@@ -37,6 +37,8 @@ import { useWorkbenchNavigation } from "./useWorkbenchNavigation.js";
 import { getApiProject } from "./api-context.js";
 import { useLatestMessages } from "./useLatestMessages.js";
 import { useTranscriptWindow } from "./useTranscriptWindow.js";
+import { hubSessionRows, type HubSessionRow } from "./hub-session/rows.js";
+import type { ChatItem } from "../src/lib/streamReducer.js";
 import { TurnQueueList } from "./TurnQueueList.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
 import {
@@ -252,10 +254,12 @@ export function Workbench({
     active: chatVisible,
     approvalCount: controller.approvals.length,
   });
-  const transcript = useTranscriptWindow({
-    items: chat.items,
+  const feed = controller.sessionFeed;
+  const feedRows = React.useMemo(() => feed && hubSessionRows(feed), [feed]);
+  const transcript = useTranscriptWindow<ChatItem | HubSessionRow>({
+    items: feedRows ?? chat.items,
     scope: JSON.stringify([controller.workspaceKey, activeId]),
-    loading: Boolean(controller.loading),
+    loading: Boolean(controller.loading) || feed?.phase === "loading",
     listRef: latest.listRef,
     pauseFollowing: latest.pauseFollowing,
   });
@@ -655,7 +659,9 @@ export function Workbench({
   const otherApprovals = controller.approvals.filter(
     (a) => a.sessionId && a.sessionId !== activeId,
   );
-  const empty = chat.items.length === 0 && approvals.length === 0;
+  const empty =
+    (feedRows ? feed!.phase === "empty" && !feedRows.length : !chat.items.length) &&
+    approvals.length === 0;
   const approvalsOffscreen = useApprovalOffscreen(
     latest.listRef,
     approvalAnchor,
@@ -713,7 +719,7 @@ export function Workbench({
     view === "chat" &&
     !controller.subagentView &&
     !controller.loading &&
-    chat.items.length > 0;
+    (feedRows ?? chat.items).length > 0;
   React.useEffect(() => setFindOpen(false), [activeId, controller.workspaceKey, view, web]);
   const showFind = () => {
     setFindOpen(true);
@@ -1766,7 +1772,7 @@ export function Workbench({
         </section>
         {canOutline && outlineOpen && (
           <ConversationOutline
-            items={transcript.items}
+            items={feedRows ? [] : (transcript.items as ChatItem[])}
             onJump={(id) => {
               const list = latest.listRef.current;
               const target = Array.from(
