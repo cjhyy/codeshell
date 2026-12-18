@@ -186,7 +186,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 **轮结束先于输出送达。** 顶层 `turn_complete` 确定轮的终态。若中断时回复尚未交付完，折叠器在已关闭轮的保留窗口内，按原轮、请求及条目标识保留核对后续输出所需的有限状态。同一段的迟到增量接在原偏移处。原生同一请求的完整消息原位校正这一段，重复交付不增加条目。工具、插话和新请求等已有分段边界保持有效。已交付完整的外部条目仍按来源和条目标识去重。后到的文字不重开轮，也不改写另一轮或已确定的终态正文。
 
-**撤销（`tombstone`）。** 流式请求失败后，引擎会撤销已经显示的助手文字和没执行的工具占位，再重试（`turn-loop.ts:2595`）；现在的渲染层会删掉对应的消息、思考和子代理里的工具记录（`turnEndEvents.ts:90`）。所以 `fold` 要记住「每个 `messageId` 产生了哪些条目」，收到 `tombstone` 时发 `removeItems`。投影把它们从 `items` 删掉并记进 `removed_items`；实时发 `item/removed`。否则失败请求的半截回答会和重试成功的回答同时显示。
+**撤销（`tombstone`）。** 流式请求失败后，引擎会撤销已经显示的助手文字和没执行的工具占位，再重试（`turn-loop.ts` 的 `revokePartialStream`）；现在的渲染层会删掉对应的消息、思考和子代理里的工具记录（`turnEndEvents.ts:90`）。所以 `fold` 要记住「每个 `messageId` 产生了哪些条目」，收到 `tombstone` 时发 `removeItems`。投影把它们从 `items` 删掉并记进 `removed_items`；实时发 `item/removed`。否则失败请求的半截回答会和重试成功的回答同时显示。在中断轮的保留窗口内，同一请求的撤销先于或晚于中断到达，都要移除该请求的全部文字与思考条目。去重窗口只约束重放记录，不能截断撤销范围。中断后的迟到条目也要遵守折叠状态的空间约束。
 
 **核心约束。** 同一份事件序列，经过实时折叠、分批历史投影、断线恢复、删除索引后重建，得到相同的条目、顺序和终态。第 1 步的测试直接验这句话。
 
@@ -463,7 +463,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | **日志容量**（新增） | 分段存储，约 16 MiB 一段、最多 16 段、总预算 256 MiB，超出删老段并推进 `floor`，`incarnation` 不变 | `output-journal-storage.ts:56-63` | 淘汰前归档（§4.2） |
 | **CLI 房间现状**（更正） | 新版驱动已接线，Codex 房间和外部运行时共用 app-server 连接；逐文件 diff 和完整工具结果都保留，400 字只是预览；手机已有 diff 明细界面 | `desktop-host/utility.ts:792`、`host/rooms/codex-room-launch.ts:72`、`codex-room-items.ts:63`、`apps/mobile/src/RoomToolDetail.tsx` | §13.6 重写；Codex 房间 diff 从「不做」改成回归项 |
 | **房间的流事件在哪被降级**（新增） | `sessionRoomOutput` 把流事件转成房间事件时会过滤子代理事件、截断助手文本、忽略参数增量 | `desktop/src/host/rooms/session-room-shared.ts:67` | 统一投影接在它之前 |
-| **流式失败的撤销**（新增） | `tombstone` 会撤销已显示的文字和工具占位 | `turn-loop.ts:2595`、`turnEndEvents.ts:90` | `fold` 加 `removeItems`（§4.3） |
+| **流式失败的撤销**（新增） | `tombstone` 会撤销已显示的文字和工具占位 | `turn-loop.ts` 的 `revokePartialStream`、`turnEndEvents.ts:90` | `fold` 加 `removeItems`（§4.3） |
 | **原生 Bash 输出**（新增） | 写日志前已经头尾截断到 10 万字符，也不流式 | `tool-system/builtin/bash.ts:260` | 这次不承诺原生命令的完整输出和实时输出（§13.3） |
 | **自动化会话的登记点**（已确认） | 原生：第一次收到 `session_started` 时；外部运行时：`onAccepted` | `automation-host.ts:376`、`automation-external-run.ts:64` | 登记加在这两处 |
 | **白名单里三个陌生事件**（已确认） | `room_tool_result`、`user_message`、`assistant_text` 是旧房间消息和历史转换用的 | `packages/web/src/lib/messageMappers.ts:30-86` | 删旧转换层时一起清 |
@@ -1161,3 +1161,5 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 **第 6 步，主聊天性能基准的测量路径**
 
 §9、§13.10 在 `cc452e16e` 核对脚本和生产入口。`benchmark-host-stream.mjs` 对旧聊天容器的父节点发送滚轮事件，列表调用 `listDiskSessions`，实际走 `sessions/listDisk`。工作台主聊天已由 `SessionMessages` 的 `[data-session-feed]` 自身滚动。迁移基准时以主聊天回复和实际滚动区域为准，列表采样走同一端口的 `session-v2/sessions/list`，核实项目和流中会话。保留原负载、写锁、样本量和判定阈值，记录读口变化。采样不得再次协商或替换工作台订阅。
+
+§4.3 在 `d72239936` 上，原有 100 种中断交付顺序分别用原始和带来源标识的输入重放，界面与状态均符合预期。增加长请求后，90 组折叠对照有 12 组失败。`holdSegments` 只保留最后 512 个文字和思考条目，迟到的撤销漏掉更早的条目。反过来先中断再交付，迟到的条目标识继续累积。用真实 `TurnLoop` 和模拟模型产生流式失败、撤销与重试事件，分别在撤销前和重试后插入中断帧。40 组中有 8 组残留草稿或思考，均为中断先到，513 个条目残留 1 个，768 个残留 256 个。连续回放与恢复检查点的结果相同。引擎发出撤销的位置为 `turn-loop.ts` 的 `revokePartialStream` 和 `revokeToolPlaceholders`。
