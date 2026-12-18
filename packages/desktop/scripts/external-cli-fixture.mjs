@@ -231,14 +231,19 @@ process.stdin.on("end", async () => {
     }
     if (step.backgroundGate) {
       const system = (subtype, fields) => send({ type: "system", subtype, session_id: "acceptance-fixture-session", ...fields });
+      const waitFile = async (path, label) => {
+        const deadline = Date.now() + 30000;
+        while (!existsSync(path)) {
+          if (Date.now() > deadline) throw new Error("Background fixture " + label + " timed out");
+          await new Promise(done => setTimeout(done, 20));
+        }
+      };
+      // Optionally hold the only task snapshot until the client confirms a live subscription.
+      if (step.subscribedGate) await waitFile(step.backgroundGate + ".subscribed", "subscription");
       system("background_tasks_changed", { tasks: [{ task_id: "original-agent", task_type: "local_agent" }] });
       send({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 5, output_tokens: 2 } });
       writeFileSync(step.backgroundGate + ".pid", String(process.pid));
-      const deadline = Date.now() + 30000;
-      while (!existsSync(step.backgroundGate)) {
-        if (Date.now() > deadline) throw new Error("Background fixture release timed out");
-        await new Promise(done => setTimeout(done, 20));
-      }
+      await waitFile(step.backgroundGate, "release");
       system("background_tasks_changed", { tasks: [] });
     }
     const text = step.text ?? "fixture reply";

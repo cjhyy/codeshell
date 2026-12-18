@@ -30,6 +30,7 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
   waitForAsyncFunction,
 } from "./electron-harness.mjs";
 import { nativeBrowserInputFixture } from "./native-browser-input-fixture.mjs";
@@ -72,6 +73,10 @@ async function launch() {
   app = await launchCodeShellElectron({
     appDir,
     mainEntry: guard?.mainEntry,
+    // Records receipts and status frames; every frame is forwarded unchanged.
+    ...(backgroundQueue && {
+      mainBootstrap: fileURLToPath(new URL("./external-queue-port-observer.cjs", import.meta.url)),
+    }),
     home: isolated.home,
     userDataDir: isolated.userDataDir,
     // This suite includes a real 60-second permit timeout, interactive goal and recovery.
@@ -183,6 +188,287 @@ async function waitForTurns(count, { timeout = 40_000, until, approve = true } =
   return record;
 }
 
+/** Structured frames recorded by external-queue-port-observer.cjs in Main. */
+const frames = () => app.evaluate(() => globalThis.externalQueueFrames.map((row) => ({ ...row })));
+async function waitForFrame(predicate, label, timeout = 20_000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const found = (await frames()).find(predicate);
+    if (found) return found;
+    assert(Date.now() < deadline, "Timed out waiting for " + label);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+async function waitForPath(path, label, timeout = 20_000) {
+  const deadline = Date.now() + timeout;
+  while (!(await readdir(dirname(path))).includes(path.slice(dirname(path).length + 1))) {
+    assert(Date.now() < deadline, "Timed out waiting for " + label);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+
+/**
+ * The first turn leaves one Claude local agent running. Its only snapshot is
+ * sent after the workbench holds a live subscription (immediate), then the
+ * workbench leaves and reopens the session (late subscription). A second input
+ * waits in the queue, is admitted once the agent finishes, and starts exactly
+ * one resumed CLI turn of its own.
+ */
+async function backgroundQueueScenario(errors) {
+  const receipts = async () =>
+    (await readFile(join(isolated.home, "queue-launches.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const { main, host } = await app.evaluate(({ app }) => ({
+    main: process.pid,
+    host: app.getAppMetrics().find((row) => row.name === "CodeShell Desktop Host")?.pid,
+  }));
+  const ready = new Set((await receipts()).map((row) => row.ready));
+  assert(main && host && ready.has(main) && ready.has(host), "Missing Main or Host process guard");
+  await writeFile(join(isolated.home, "queue-permit.json"), JSON.stringify({ main, host }), {
+    flag: "wx",
+    mode: 0o600,
+  });
+  const gate = join(isolated.home, "release-claude-subagent");
+  await cli.script([
+    { backgroundGate: gate, subscribedGate: true, text: "original agent completed" },
+    { text: "follow-up delivered" },
+  ]);
+  const inputs = ["start the original fixture", "follow up while the original agent runs"];
+  const answers = ["original agent completed", "follow-up delivered"];
+  const feed = win.locator("[data-session-feed]");
+  const turnRows = feed.locator("article[data-turn-id]");
+  const running = feed.locator('article[data-turn-status="inProgress"]');
+  const exact = (root, zh, en) =>
+    root.getByText(zh, { exact: true }).or(root.getByText(en, { exact: true }));
+  // Only the task footer of a turn is a <footer role="status">. The whole page
+  // is checked when it must be absent, so a missing running turn cannot pass.
+  const footers = win.locator('[data-session-feed] footer[role="status"]');
+  const anyTaskLabel = exact(win, "1 个子代理", "Subagents · 1");
+  const badge = exact(running.locator('footer[role="status"]'), "1 个子代理", "Subagents · 1");
+  const noTaskShown = async (message) => {
+    assert((await footers.count()) === 0 && (await anyTaskLabel.count()) === 0, message);
+  };
+  const taskFrames = (rows, subscriptionId) =>
+    rows.filter(
+      (row) =>
+        row.method === "session-v2/session/status" &&
+        (!subscriptionId || row.subscriptionId === subscriptionId),
+    );
+
+  await send(inputs[0]);
+  const live = await waitForFrame(
+    (row) => row.method === "session-v2/session/status" && row.runState === "running",
+    "a running status on a live subscription",
+  );
+  const sessionId = live.sessionId;
+  assert(sessionId, "The running status names no session");
+  assert(
+    taskFrames(await frames()).every((row) => !row.tasks?.length),
+    "A task was reported before the producer sent one",
+  );
+  await writeFile(gate + ".subscribed", "ready", { flag: "wx" });
+  await waitForPath(gate + ".pid", "the background task snapshot");
+  // Immediate: the existing subscription receives the one snapshot.
+  const immediate = await waitForFrame(
+    (row) =>
+      row.method === "session-v2/session/status" &&
+      row.subscriptionId === live.subscriptionId &&
+      row.tasks?.join() === "subagent",
+    "the task on the existing subscription",
+  );
+  await badge.waitFor();
+  assert((await running.count()) === 1, "Expected one running turn");
+  const firstId = await running.getAttribute("data-turn-id");
+  assert(firstId && !firstId.startsWith("pre:"), "The input started in a synthetic turn");
+  assert(
+    (await running
+      .locator('[data-item-type="userMessage"]')
+      .getByText(inputs[0], { exact: true })
+      .count()) === 1,
+    "The admitted input is not in its own turn",
+  );
+  await screenshot("background-immediate.png");
+
+  await send(inputs[1]);
+  await win
+    .locator("[data-queued-input-card]")
+    .getByText(inputs[1], { exact: true })
+    .first()
+    .waitFor();
+  const pid = Number(await readFile(gate + ".pid", "utf8"));
+  assert(Number.isInteger(pid) && pid > 1, "Expected a live CLI process");
+  assert(
+    (await receipts()).some((row) => row.pid === pid && row.parent === host),
+    "Missing background fixture launch receipt",
+  );
+  process.kill(pid, 0);
+  assert(
+    (await cli.invocations()).length === 0,
+    "Second user input must wait for the original CLI",
+  );
+  assert(
+    (await frames()).filter((row) => row.method === "session-v2/sessions/submitInput").length === 1,
+    "The queued input was submitted before the original turn ended",
+  );
+  // Late: leave the session, so its last subscription ends, then reopen it.
+  const row = win.locator('aside button[aria-current="page"]');
+  await row.waitFor();
+  const title = (await row.innerText()).trim();
+  assert(title, "The running session has no sidebar row");
+  await expandSidebar(win);
+  await win
+    .locator("aside")
+    .getByRole("button", { name: "新对话", exact: true })
+    .or(win.locator("aside").getByRole("button", { name: "New chat", exact: true }))
+    .first()
+    .click();
+  await waitForFrame(
+    (row) =>
+      row.method === "session-v2/sessions/unsubscribe" &&
+      row.subscriptionId === live.subscriptionId,
+    "release of the first subscription",
+  );
+  await noTaskShown("A new conversation showed another session's task");
+  await expandSidebar(win);
+  const back = win.locator("aside button").filter({ hasText: title });
+  if (
+    !(await back
+      .first()
+      .waitFor({ timeout: 10_000 })
+      .then(
+        () => true,
+        () => false,
+      ))
+  )
+    throw new Error(
+      "Session row missing: " +
+        JSON.stringify(
+          await win.locator("aside button").evaluateAll((rows) => rows.map((r) => r.innerText)),
+        ),
+    );
+  await back.first().click();
+  const late = await waitForFrame(
+    (row) =>
+      row.method === "session-v2/session/status" &&
+      row.sessionId === sessionId &&
+      row.subscriptionId !== live.subscriptionId &&
+      row.tasks?.join() === "subagent",
+    "the retained task on a later subscription",
+  );
+  await badge.waitFor();
+  assert((await running.getAttribute("data-turn-id")) === firstId, "The reopened turn changed");
+  await win
+    .locator("[data-queued-input-card]")
+    .getByText(inputs[1], { exact: true })
+    .first()
+    .waitFor();
+  await screenshot("background-late.png");
+
+  await writeFile(gate, "continue");
+  await waitForTurns(2, { approve: false });
+  const completed = feed.locator('article[data-turn-status="completed"]');
+  await completed.nth(1).getByText(answers[1], { exact: true }).waitFor();
+  await waitForFrame(
+    (row) =>
+      row.method === "session-v2/session/status" &&
+      row.subscriptionId === late.subscriptionId &&
+      row.runState === "idle" &&
+      !row.tasks?.length,
+    "the cleared task",
+  );
+  assert((await completed.count()) === 2, "The finished session is not shown");
+  await noTaskShown("The finished task is still shown");
+
+  const turns = await cli.invocations();
+  const launches = await receipts();
+  assert(
+    turns.every((turn) => launches.some((row) => row.pid === turn.pid && row.parent === host)),
+    "Both turns must come from the verified fixture executable",
+  );
+  assert(
+    turns.length === 2 &&
+      turns[0].pid === pid &&
+      turns[1].pid !== pid &&
+      turns[0].prompt.includes(inputs[0]) &&
+      turns[1].prompt.includes(inputs[1]) &&
+      !turns[0].resumed &&
+      turns[1].resumed,
+    "Expected two ordered turns of the same Claude conversation",
+  );
+  assert((await turnRows.count()) === 2 && (await completed.count()) === 2, "Expected two turns");
+  assert((await feed.locator('[data-turn-id^="pre:"]').count()) === 0, "A synthetic turn remains");
+  assert((await feed.locator("[data-optimistic]").count()) === 0, "An unconfirmed input remains");
+  assert((await completed.first().getAttribute("data-turn-id")) === firstId, "First turn changed");
+  const recorded = await frames();
+  const submits = recorded.filter((row) => row.method === "session-v2/sessions/submitInput");
+  assert(
+    submits.length === 2 && new Set(submits.map((row) => row.inputId)).size === 2,
+    "Expected two distinct inputs",
+  );
+  for (const [index, call] of submits.entries()) {
+    const turn = completed.nth(index);
+    assert(
+      call.status === "accepted" &&
+        call.receipt === call.inputId &&
+        call.sessionId === sessionId &&
+        call.turnId === (await turn.getAttribute("data-turn-id")),
+      "Receipt " +
+        index +
+        " does not name its turn: " +
+        JSON.stringify({ call, turn: await turn.getAttribute("data-turn-id"), sessionId }),
+    );
+    const users = turn.locator('[data-item-type="userMessage"]');
+    assert(
+      (await users.count()) === 1 &&
+        (await users.getByText(inputs[index], { exact: true }).count()) === 1,
+      "Input " + index + " is not the only user message of its turn",
+    );
+    assert(
+      (await turn
+        .locator('[data-item-type="agentMessage"]')
+        .getByText(answers[index], { exact: true })
+        .count()) === 1,
+      "Reply " + index + " is not in its turn",
+    );
+  }
+  // The task count rose once per subscription and fell once, never from text.
+  const counts = taskFrames(recorded)
+    .filter((row) => row.sessionId === sessionId)
+    .map((row) => [
+      row.subscriptionId === late.subscriptionId
+        ? "late"
+        : row.subscriptionId === live.subscriptionId
+          ? "live"
+          : "other",
+      row.tasks?.length ?? 0,
+    ]);
+  assert(
+    counts
+      .filter(([, n]) => n === 1)
+      .map(([sub]) => sub)
+      .join() === "live,late" &&
+      counts.at(-1)?.join() === "late,0" &&
+      immediate.subscriptionId === live.subscriptionId,
+    "Unexpected task counts " + JSON.stringify(counts),
+  );
+  assert(!errors.length, "Renderer reported an error");
+  await screenshot("background-done.png");
+  const gitQueries = launches.filter((row) => row.query === "git-common-dir");
+  assert(
+    gitQueries.every((row) => row.caller === host || row.caller === main),
+    "A Git query ran outside Main or Host",
+  );
+  console.log(
+    "acceptance: background queue " +
+      JSON.stringify({ counts, turns: turns.length, gitQueries: gitQueries.length }),
+  );
+  console.log(
+    "acceptance: real workbench queued a second message through the Claude subagent result; one resumed turn",
+  );
+}
+
 async function runScenarios() {
   const fixture = await installExternalCliFixture(join(isolated.home, "external-cli"));
   cli = codexPriority ? {
@@ -256,6 +542,8 @@ async function runScenarios() {
   page.listen(0, "127.0.0.1");
   await once(page, "listening");
 
+  // The queue scenario starts from a fresh no-repo workbench; others keep their setup.
+  if (backgroundQueue) await seedViewOnlyWorkbench(isolated);
   const errors = await launch();
   const downloads = join(isolated.home, "Downloads");
   await mkdir(downloads, { recursive: true });
@@ -280,70 +568,7 @@ async function runScenarios() {
   await selectModel();
 
   if (backgroundQueue) {
-    const receipts = async () =>
-      (await readFile(join(isolated.home, "queue-launches.jsonl"), "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-    const { main, host } = await app.evaluate(({ app }) => ({
-      main: process.pid,
-      host: app.getAppMetrics().find((row) => row.name === "CodeShell Desktop Host")?.pid,
-    }));
-    const ready = new Set((await receipts()).map((row) => row.ready));
-    assert(main && host && ready.has(main) && ready.has(host), "Missing Main or Host process guard");
-    await writeFile(join(isolated.home, "queue-permit.json"), JSON.stringify({ main, host }), {
-      flag: "wx", mode: 0o600,
-    });
-    const gate = join(isolated.home, "release-claude-subagent");
-    await cli.script([
-      { backgroundGate: gate, text: "original agent completed" },
-      { text: "follow-up delivered" },
-    ]);
-    await send("start the original fixture");
-    await win.getByText("外部运行时正在等待后台任务（1 个子代理）。").first().waitFor();
-    await send("follow up while the original agent runs");
-    await win
-      .locator("[data-queued-input-card]")
-      .getByText("follow up while the original agent runs")
-      .first()
-      .waitFor();
-    const pid = Number(await readFile(gate + ".pid", "utf8"));
-    assert(Number.isInteger(pid) && pid > 1, "Expected a live CLI process");
-    assert(
-      (await receipts()).some((row) => row.pid === pid && row.parent === host),
-      "Missing background fixture launch receipt",
-    );
-    process.kill(pid, 0);
-    assert(
-      (await cli.invocations()).length === 0,
-      "Second user input must wait for the original CLI",
-    );
-    await writeFile(gate, "continue");
-    await waitForTurns(2, { approve: false });
-    await win.getByText("follow-up delivered", { exact: true }).first().waitFor();
-    const turns = await cli.invocations();
-    const launches = await receipts();
-    assert(
-      turns.every((turn) => launches.some((row) => row.pid === turn.pid && row.parent === host)),
-      "Both turns must come from the verified fixture executable",
-    );
-    assert(
-      turns.length === 2 &&
-        turns[0].pid === pid &&
-        turns[1].pid !== pid &&
-        turns[0].prompt.includes("start the original fixture") &&
-        turns[1].prompt.includes("follow up while the original agent runs") &&
-        turns[1].resumed,
-      "Expected two ordered turns of the same Claude conversation",
-    );
-    assert(
-      (await win.getByText("original agent completed", { exact: true }).count()) > 0,
-      "Original reply missing",
-    );
-    assert(!errors.length, "Renderer reported an error");
-    console.log(
-      "acceptance: real workbench queued a second message through the Claude subagent result; one resumed turn",
-    );
+    await backgroundQueueScenario(errors);
     return;
   }
 
@@ -1078,6 +1303,20 @@ try {
   await runScenarios();
 } catch (error) {
   await screenshot("failure.png").catch(() => undefined);
+  if (backgroundQueue && app) {
+    console.error(JSON.stringify(await frames().catch(() => [])).slice(0, 8000));
+    const rows = win?.locator("[data-session-feed] article[data-turn-id]");
+    const turns = await rows
+      ?.evaluateAll((list) =>
+        list.map((row) => [
+          row.dataset.turnId,
+          row.dataset.turnStatus,
+          Array.from(row.querySelectorAll("[data-item-type]"), (item) => item.dataset.itemType),
+        ]),
+      )
+      .catch(() => []);
+    console.error(JSON.stringify(turns));
+  }
   // The failing turn is among the latest ones.
   if (cli) {
     const recent = (await cli.invocations().catch(() => [])).slice(-3);
