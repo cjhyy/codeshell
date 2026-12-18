@@ -1679,7 +1679,7 @@ export interface CodeshellApi
    * the open (uncommon — usually the file just doesn't exist, in
    * which case we reveal the parent in Finder instead).
    */
-  openPath(path: string, cwd?: string): Promise<string>;
+  openPath(path: string, cwd?: string, requireFile?: boolean): Promise<string>;
   /**
    * Open a path in an external editor (Cursor / VS Code by default; override
    * with the `CODE_SHELL_EDITOR` env var). A trailing `:line[:col]` suffix is

@@ -14,6 +14,7 @@ export interface OpenTarget {
   /** Workspace dir used to resolve a relative path. */
   cwd?: string | null;
   reference?: ExternalFileOrigin;
+  line?: number;
 }
 
 /** Open in the OS default application. */
@@ -34,6 +35,7 @@ export function openInternalPanel(t: OpenTarget): void {
       detail: {
         path: t.path,
         cwd: t.cwd ?? null,
+        ...(t.line ? { line: t.line } : {}),
         ...(t.reference ? { reference: t.reference } : {}),
       },
     }),
@@ -44,20 +46,22 @@ export function openInternalPanel(t: OpenTarget): void {
  * Click contract shared by every clickable file reference: a plain click opens
  * the in-app Files panel; ⌘/Ctrl-click escapes to the OS default app. Used by
  * assistant path links (Markdown) and file-change card rows so they behave
- * identically (#13). `isScheme` skips passing cwd for `codeshell-path:` links,
- * whose relative paths are resolved in main.
+ * identically (#13). Markdown supplies its resolved absolute target so a
+ * worktree link never falls back to the main process working directory.
  */
 export function openFileTarget(
   e: { metaKey: boolean; ctrlKey: boolean; preventDefault(): void },
-  opts: OpenTarget & { line?: number; isScheme?: boolean },
+  opts: OpenTarget & { absolutePath?: string },
 ): void {
   e.preventDefault();
-  const { path, cwd, line, isScheme, reference } = opts;
+  const { path, cwd, line, absolutePath, reference } = opts;
   if ((e.metaKey || e.ctrlKey) && reference?.ref?.presence !== "missing") {
-    const arg = line ? `${path}:${line}` : path;
-    void openDefault({ path: arg, cwd: isScheme ? undefined : cwd });
+    const target = absolutePath ?? path;
+    const arg = line ? `${target}:${line}` : target;
+    if (absolutePath) void window.codeshell.openPath(arg, undefined, true).catch(() => {});
+    else void openDefault({ path: arg, cwd });
   } else {
-    openInternalPanel({ path, cwd, reference });
+    openInternalPanel({ path, cwd, reference, line });
   }
 }
 
