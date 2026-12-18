@@ -362,8 +362,12 @@ export function useHostSubscriptions({
         const prev = coalescerSeqRef.current.get(target) ?? 0;
         coalescerSeqRef.current.set(target, Math.max(prev, env.seq));
       }
-      const coalescer = getCoalescer(target);
+      // Workbench history has one source. Unsubscribed background sessions
+      // still need command lifecycle and queue acknowledgments below.
+      const items = window.codeshell.sessionV3 && !isQuickChatBucket(target);
+      const coalescer = items ? undefined : getCoalescer(target);
       if (
+        coalescer &&
         !("agentId" in event && event.agentId !== undefined) &&
         (event.type === "turn_complete" || event.type === "error")
       ) {
@@ -392,7 +396,7 @@ export function useHostSubscriptions({
           }
         }
       } else {
-        coalescer.push(event, env.seq, env.epoch);
+        coalescer?.push(event, env.seq, env.epoch);
       }
       const ownsCurrentTurn = isCurrentStreamRunEvent(transcriptsRef.current[target], event);
 
@@ -424,6 +428,7 @@ export function useHostSubscriptions({
           engineToBucketRef.current.set(event.sessionId, target);
           return;
         }
+        if (items) return;
         const sep = target.indexOf("::");
         if (sep > 0) {
           const projectBucketSegment = target.slice(0, sep);

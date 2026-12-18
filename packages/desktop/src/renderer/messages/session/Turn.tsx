@@ -8,7 +8,7 @@ import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
 import { Item, type Children } from "./Item";
 import { duration, span } from "./Fields";
-import { Disclosure, ItemPages, itemKey, TurnPages, type PageRoute } from "./scope";
+import { Disclosure, ItemPages, itemKey, TurnPages, useScope, type PageRoute } from "./scope";
 import { toolTitle } from "./Tools";
 
 function background(item: SessionItem) {
@@ -44,6 +44,21 @@ function elapsed(turn: SessionTurn, items: SessionItem[]) {
     if (row.completedAt && row.completedAt > 0) end = Math.max(end, row.completedAt);
   }
   return duration(span({ startedAt: start, completedAt: end }));
+}
+
+function BackgroundTasks() {
+  const { t } = useT();
+  const { status, active } = useScope();
+  const tasks = status?.backgroundTasks;
+  if (!active() || !tasks?.length) return null;
+  return (
+    <footer role="status" className="flex gap-2 px-4 py-1 text-xs text-muted-foreground">
+      {(["subagent", "shell", "other"] as const).map((kind) => {
+        const count = tasks.filter((task) => task.kind === kind).length;
+        return count ? <span key={kind}>{t(`sessionItems.tasks.${kind}`, { count })}</span> : null;
+      })}
+    </footer>
+  );
 }
 
 export function Turn({
@@ -159,6 +174,7 @@ export function Turn({
         {(turn.itemsView === "summary" || turn.itemsView === "notLoaded") && (
           <ItemPages turnId={turn.turnId} />
         )}
+        {live && <BackgroundTasks />}
         {turn.modelStop && (
           <p
             role="status"

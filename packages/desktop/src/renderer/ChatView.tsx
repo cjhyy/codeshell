@@ -123,11 +123,17 @@ interface Props {
   /** Remote runtimes use the same chat while local-only capabilities fail closed. */
   localRuntime?: boolean;
   composerDisabled?: boolean;
+  recoveryPending?: boolean;
   outputHistoryRecovery?: React.ReactNode;
   deliveryEpoch?: number;
   remoteFiles?: Array<{ id: string; name: string; size: number }>;
   onSelectRemoteFiles?: (files: File[]) => Promise<void>;
   onRemoveRemoteFile?: (id: string) => void;
+  sessionFeed?: (
+    sendEpoch: number,
+    trailing: React.ReactNode,
+    actions: import("./messages/session/SessionMessages").SessionMessageActions,
+  ) => React.ReactNode;
   messages: Message[];
   /** Recent read-only projection shown before the durable journal catches up. */
   displayMessages?: Message[];
@@ -433,11 +439,13 @@ const EMPTY_PLUGIN_COMMANDS: PluginCommandDescriptor[] = [];
 export function ChatView({
   variant = "main",
   localRuntime = true,
-  composerDisabled = false,
+  composerDisabled: locked = false,
+  recoveryPending = false,
   remoteFiles = [],
   onSelectRemoteFiles,
   onRemoveRemoteFile,
   messages,
+  sessionFeed,
   displayMessages,
   pageHistory = false,
   awaitingHydration = false,
@@ -1082,6 +1090,8 @@ export function ChatView({
   }, [measureComposer]);
 
   // Compaction holds delivery for this conversation while its composer stays editable.
+  // A damaged history fences delivery while preserving the editable draft.
+  const composerDisabled = locked || recoveryPending;
   const controlsDisabled = composerDisabled || busy || compacting || expandingPluginCommand;
   const inputDisabled = composerDisabled || expandingPluginCommand;
   // The goal's open question is answered here, in the one composer. A blocking
@@ -1408,7 +1418,8 @@ export function ChatView({
           // Not sent: the question is still open, so give the answer back.
           setFailedGoalReply(question);
           // (Unless the user has already typed something else meanwhile.)
-          if (!latestDraft.current || latestDraft.current === draft) setDraft(draft);
+          if (!sessionFeed && (!latestDraft.current || latestDraft.current === draft))
+            setDraft(draft);
         });
       }
     }
@@ -1798,6 +1809,7 @@ export function ChatView({
   // NOT render as the welcome hero (see awaitingHydration) — it shows a loading
   // placeholder below instead.
   const isNewChat =
+    !sessionFeed &&
     (displayMessages ?? messages).length === 0 &&
     !awaitingHydration &&
     !historyFailed &&
@@ -2083,7 +2095,34 @@ export function ChatView({
         The welcome block below owns the flex-1 and centers itself instead.
       */}
       {outputHistoryRecovery}
-      {awaitingHydration ? (
+      {sessionFeed ? (
+        sessionFeed(
+          sendEpoch,
+          <>
+            {inlineApproval}
+            {chatLinkResources}
+          </>,
+          {
+            onApproval: pendingApproval
+              ? ({ request }) => {
+                  if (request.requestId !== pendingApproval.requestId) return;
+                  inlineApprovalRef.current?.querySelector<HTMLElement>("button:enabled")?.focus();
+                }
+              : undefined,
+            onQuestion: hasQuestions
+              ? ({ request }) => {
+                  const dock = questionDockRef.current;
+                  const card = Array.from(
+                    dock?.querySelectorAll<HTMLElement>("[data-question-request]") ?? [],
+                  ).find((el) => el.dataset.questionRequest === request.requestId);
+                  card
+                    ?.querySelector<HTMLElement>("textarea:enabled, input:enabled, button:enabled")
+                    ?.focus();
+                }
+              : undefined,
+          },
+        )
+      ) : awaitingHydration ? (
         // Existing session picked from the sidebar, not hydrated yet: owns the
         // flex-1 stream space with a centered spinner so the pane isn't blank
         // and doesn't flash the new-chat hero before history paints.
@@ -2210,17 +2249,22 @@ export function ChatView({
           {hasQuestions && (
             <div ref={questionDockRef} className="cs-chat-question-dock">
               {[...(openAsk ? [openAsk] : []), ...openAsyncAsks].map((question) => (
-                <AskUserMessageView
+                <div
+                  className="contents"
                   key={question.requestId}
-                  embedded
-                  message={question}
-                  onAnswer={answerQuestion}
-                  onKeepWaiting={
-                    question.engineSessionId && question.source !== "external-runtime"
-                      ? (onKeepWaitingQuestion ?? keepWaitingOnQuestion)
-                      : undefined
-                  }
-                />
+                  data-question-request={question.requestId}
+                >
+                  <AskUserMessageView
+                    embedded
+                    message={question}
+                    onAnswer={answerQuestion}
+                    onKeepWaiting={
+                      question.engineSessionId && question.source !== "external-runtime"
+                        ? (onKeepWaitingQuestion ?? keepWaitingOnQuestion)
+                        : undefined
+                    }
+                  />
+                </div>
               ))}
             </div>
           )}
@@ -2607,7 +2651,7 @@ export function ChatView({
                 onCompositionEnd={() => setIsComposing(false)}
                 onPaste={(e) => void handlePaste(e)}
                 placeholder={placeholder}
-                disabled={inputDisabled}
+                disabled={locked || expandingPluginCommand}
                 rows={1}
                 className={cn(
                   "max-h-[200px] w-full resize-none rounded-none border-0 bg-transparent px-2 py-1.5 text-sm leading-relaxed shadow-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60",

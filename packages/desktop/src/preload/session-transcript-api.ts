@@ -8,6 +8,9 @@ import type {
 
 export interface SessionOutputRecoveryApi {
   onSessionOutputHistoryReset?(listener: (sessionId: string) => void): () => void;
+  getSessionOutputRecoveryStatus?(
+    sessionId: string,
+  ): Promise<{ projectId: string | null; incomplete: boolean; historicalGap: boolean }>;
   getSessionOutputRecoveryPlan?(sessionId: string): Promise<OutputHistoryRecoveryPlan>;
   applySessionOutputRecovery?(
     sessionId: string,
@@ -28,6 +31,8 @@ export function createSessionTranscriptApi(
   ipc: Pick<IpcRenderer, "invoke" | "on" | "removeListener">,
   host?: DesktopHostClient,
 ) {
+  const recoveryPlan = (input: string | { sessionId: string; read: "status" }) =>
+    ipc.invoke("sessions:outputRecoveryPlan", input);
   const readIpc = (opts: DiskSessionListOptions = {}) => ipc.invoke("sessions:listDisk", opts);
   return {
     onSessionOutputHistoryReset(listener: (sessionId: string) => void) {
@@ -37,8 +42,9 @@ export function createSessionTranscriptApi(
       ipc.on("sessions:outputHistoryReset", handler);
       return () => ipc.removeListener("sessions:outputHistoryReset", handler);
     },
-    getSessionOutputRecoveryPlan: (sessionId: string) =>
-      ipc.invoke("sessions:outputRecoveryPlan", sessionId),
+    getSessionOutputRecoveryStatus: (sessionId: string) =>
+      recoveryPlan({ sessionId, read: "status" }),
+    getSessionOutputRecoveryPlan: (sessionId: string) => recoveryPlan(sessionId),
     applySessionOutputRecovery: (sessionId: string, acceptance: OutputHistoryRecoveryAcceptance) =>
       ipc.invoke("sessions:outputRecoveryApply", sessionId, acceptance),
     getSessionTranscript: (sessionId: string) => ipc.invoke("sessions:transcript", sessionId),

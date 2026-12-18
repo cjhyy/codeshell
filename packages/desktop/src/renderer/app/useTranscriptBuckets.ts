@@ -173,9 +173,11 @@ export function useTranscriptBuckets({
   reloadOutputHistory: () => void;
   outputRecoveryPending: boolean;
   historicalGap: boolean;
+  recoveryDrafts?: import("../types").UserMessage[];
   appliedSeqRef: MutableRefObject<Map<string, number>>;
   setBusyForKey: (key: string, val: boolean) => void;
 } {
+  const items = Boolean(window.codeshell.sessionV3);
   const appliedSeqRef = useRef<Map<string, number>>(new Map());
   const hydratedBucketsRef = useRef(new Map<string, string | undefined>());
   const [historyPages, setHistoryPages] = useState<Record<string, HistoryPageState>>({});
@@ -293,6 +295,7 @@ export function useTranscriptBuckets({
     () =>
       window.codeshell.onSessionOutputHistoryReset?.((sessionId) => {
         const buckets: string[] = [];
+        if (items) return;
         for (const [projectKey, index] of Object.entries(sessionIndicesRef.current)) {
           const projectId = projectKey === NO_REPO_KEY ? null : projectKey;
           for (const session of index.sessions) {
@@ -333,6 +336,7 @@ export function useTranscriptBuckets({
   useEffect(
     () =>
       subscribeSessionPersistenceFlush((scope) => {
+        if (items) return;
         for (const [projectKey, index] of Object.entries(sessionIndicesRef.current)) {
           const projectId = projectKey === NO_REPO_KEY ? null : projectKey;
           for (const session of index.sessions) {
@@ -395,6 +399,7 @@ export function useTranscriptBuckets({
   }, [transcripts, activeBucket]);
 
   useEffect(() => {
+    if (items) return;
     if (!activeSessionId || outputRecoveriesRef.current[activeBucket] === "held") return;
     if (
       hydratedBucketsRef.current.has(activeBucket) &&
@@ -958,7 +963,7 @@ export function useTranscriptBuckets({
   }, [activeBucket, activeProjectId, activeSessionId, engineId, dispatch, reloadOutputHistory]);
 
   useEffect(() => {
-    if (!activeSessionId) return;
+    if (items || !activeSessionId) return;
     if (
       !hydratedBucketsRef.current.has(activeBucket) ||
       hydratedBucketsRef.current.get(activeBucket) !== engineId
@@ -973,7 +978,7 @@ export function useTranscriptBuckets({
   }, [transcripts, activeBucket, activeProjectId, activeSessionId, engineId]);
 
   const fallbackState = useMemo<MessagesReducerState>(() => {
-    if (!activeSessionId) return INITIAL_STATE;
+    if (items || !activeSessionId) return INITIAL_STATE;
     const local = loadTranscript(activeProjectId, activeSessionId);
     return local.messages.length > 0 ? local : INITIAL_STATE;
     // activeBucket captures both project and session identity.
@@ -996,6 +1001,7 @@ export function useTranscriptBuckets({
   // While a failed load is retried it is still loading, not failed.
   const retrying = retryingBuckets[activeBucket] === true;
   const awaitingHydration =
+    !items &&
     activeSessionId !== null &&
     (!hydratedBucketsRef.current.has(activeBucket) ||
       hydratedBucketsRef.current.get(activeBucket) !== engineId) &&

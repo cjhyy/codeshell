@@ -867,6 +867,30 @@ test("canonical prose, request boundaries, tool-first reasoning and replay clock
   ]);
 });
 
+test("external background activity follows the live status without adding a chat item", async () => {
+  const f = await mount([user("check"), delta("work")]);
+  const status = async (tasks: { id: string; kind: "subagent" | "shell" }[]) =>
+    act(async () =>
+      f.send("session-v2/session/status", {
+        status: {
+          sessionId: "s",
+          runState: "running",
+          pending: { questions: [], approvals: [] },
+          backgroundTasks: tasks,
+        },
+      }),
+    );
+  await status([
+    { id: "a", kind: "subagent" },
+    { id: "b", kind: "shell" },
+  ]);
+  expect(f.text()).toContain("1 个子代理");
+  expect(f.text()).toContain("1 个后台命令");
+  expect(f.find("data-item-type")).toHaveLength(2);
+  await status([]);
+  expect(f.text()).not.toContain("1 个子代理");
+});
+
 test("a live steer and completed commentary keep the process open until the real terminal frame", async () => {
   const frames = [
     user("review"),

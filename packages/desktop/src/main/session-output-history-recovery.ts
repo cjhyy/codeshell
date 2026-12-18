@@ -108,6 +108,20 @@ export class SessionOutputHistoryRecovery {
     this.pendingRetirement.delete(sessionId);
     return true;
   }
+  // Recovery state is not part of a v3 chat page. Return flags only, under
+  // the same caller and physical workspace checks as a recovery review.
+  async status(sessionId: string, caller: OutputHistoryRecoveryCaller) {
+    const authorized = await this.deps.authorize(sessionId, caller);
+    authorized.assertCurrent();
+    const state = new SessionManager().readSessionState(sessionId);
+    authorized.assertCurrent();
+    return {
+      projectId: authorized.projectId,
+      incomplete:
+        state?.outputCoverage?.unpaired === true || state?.outputRecoveryIncomplete === true,
+      historicalGap: state?.outputHistoryRecovery?.historicalGap === true,
+    };
+  }
   async plan(
     sessionId: string,
     caller: OutputHistoryRecoveryCaller,

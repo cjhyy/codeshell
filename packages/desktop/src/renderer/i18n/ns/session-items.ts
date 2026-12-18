@@ -61,6 +61,11 @@ export const sessionItemsNs = {
       kept: "已保留",
       discarded: "已丢弃",
       detached: "已分离",
+      tasks: {
+        subagent: "{count} 个子代理",
+        shell: "{count} 个后台命令",
+        other: "{count} 个其他后台任务",
+      },
       subAgent: "子代理",
       children: "内部过程",
       child: "打开子会话",
@@ -170,6 +175,11 @@ export const sessionItemsNs = {
       kept: "Kept",
       discarded: "Discarded",
       detached: "Detached",
+      tasks: {
+        subagent: "Subagents · {count}",
+        shell: "Background commands · {count}",
+        other: "Other tasks · {count}",
+      },
       subAgent: "Subagent",
       children: "Steps",
       child: "Open child session",

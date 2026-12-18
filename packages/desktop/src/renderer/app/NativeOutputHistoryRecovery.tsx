@@ -115,7 +115,7 @@ export function NativeOutputHistoryRecoveryController(props: {
       heldInputs={controller.heldRecoveryInputs}
       onConfirmHeld={controller.confirmHeldRecoveryInputs}
       beforeApply={() => {
-        controller.beginOutputHistoryRecovery();
+        controller.beginOutputHistoryRecovery(undefined, history.recoveryDrafts);
         history.beginOutputHistoryRecovery();
       }}
       onApplied={history.reloadOutputHistory}

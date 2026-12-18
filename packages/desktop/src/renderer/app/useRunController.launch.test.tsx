@@ -1,3 +1,4 @@
+import { useWorkbenchFeed } from "./useWorkbenchFeed";
 import { afterEach, expect, test } from "bun:test";
 import { historyBridge } from "../../../scripts/history-page-fixture";
 import { installDesktopSessions } from "../session-connection";
@@ -480,4 +481,120 @@ test.each([
     await flushMicrotasks();
   });
   expect(busy).toBe(false);
+});
+
+test("workbench waits for registration, fences a late page and keeps history reads out of the live slot", async () => {
+  ensureMiniDom();
+  originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  originalBridge = Object.getOwnPropertyDescriptor(window, "codeshell");
+  const slow = deferred();
+  const opened: string[] = [],
+    watches: string[] = [];
+  let first = true;
+  const host = historyBridge({
+    rows: () => ["a", "b", "detail"].map((id) => ({ id, updatedAt: 1 })),
+    async read(method, args) {
+      if (method === "session-v2/sessions/open") {
+        opened.push(args.sessionId);
+        if (args.sessionId === "a" && first) {
+          first = false;
+          await slow.promise;
+        }
+      }
+      if (method === "session-v2/sessions/subscribe") watches.push(args.sessionId);
+    },
+  });
+  Object.assign(window, { codeshell: { sessionV3: host.bridge } });
+  const owner = installDesktopSessions(
+    host.bridge,
+    Object.assign(new EventTarget(), { hidden: false }),
+  );
+  await owner.ready();
+  const client = owner.client;
+  let alias = "";
+  let selected = "a",
+    pending = true;
+  const hook = await renderHook(() =>
+    useWorkbenchFeed({
+      bucket: "p::" + (alias || selected),
+      sessionId: selected,
+      projectId: "p",
+      pending,
+      setBusyForKey: () => {},
+      queuedInputs: {},
+      setQueuedInputs: () => {},
+      steeredIdsRef: { current: new Set() },
+      injectedSteerIdsRef: { current: new Set() },
+      transcriptsRef: { current: {} },
+      dispatch: () => {},
+    }),
+  );
+  cleanup = async () => {
+    await hook.unmount();
+    owner.dispose();
+  };
+  const key = {
+    sessionId: "a",
+    projectId: "p",
+    hostId: "host",
+    inputId: "local",
+    operationId: "local",
+  };
+  await act(async () => {
+    client.stageInput({ ...key, input: { text: "local" }, channel: "native" }).unsent();
+  });
+  expect(hook.result.current.phase).toBe("draft");
+  expect(opened).toEqual([]);
+  pending = false;
+  await hook.rerender();
+  expect(opened).toEqual(["a"]);
+  selected = "b";
+  await hook.rerender();
+  await act(async () => {
+    slow.resolve(undefined);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+  expect(watches).toEqual(["b"]);
+  expect(client.current?.state.session?.sessionId).toBe("b");
+  expect(client.current?.state.optimistic).toEqual([]);
+  await act(async () => {
+    const detail = client.inspect("detail", "p");
+    try {
+      await detail.view.refresh();
+      expect(detail.view.state.optimistic).toEqual([]);
+    } finally {
+      detail.close();
+    }
+  });
+  expect(watches).toEqual(["b"]);
+  selected = "a";
+  await hook.rerender();
+  await act(async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+  expect(client.current?.state.optimistic[0]?.status).toBe("unsent");
+  expect(watches).toEqual(["b", "a"]);
+  // An old desktop alias can become the canonical id without changing
+  // the authorized engine session. The new bucket still needs a live view.
+  alias = "canonical";
+  await hook.rerender();
+  expect(client.selectedSessionId).toBe("a");
+  expect(client.current?.state.optimistic).toHaveLength(1);
+  expect(watches).toEqual(["b", "a"]);
+  await act(async () => {
+    host.send({ type: "disconnected" });
+    host.ready();
+    await owner.ready();
+  });
+  expect(client.current?.state.optimistic).toHaveLength(1);
+  expect(client.selectedSessionId).toBe("a");
+  await act(async () =>
+    host.send({
+      type: "notice",
+      notice: { method: "session-v2/accessRevoked", params: { sessionId: "a" } },
+    }),
+  );
+  expect(client.current).toBeUndefined();
+  expect(client.localInputs("a", "p")).toEqual([]);
+  expect(client.retryInput(key)).toBeUndefined();
 });

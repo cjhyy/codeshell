@@ -139,6 +139,11 @@ import {
   type ComposerDraftsMap,
 } from "./app/appUtils";
 import { useBucketOverrides } from "./app/useBucketOverrides";
+import { readSummary } from "./app/workbenchInput";
+import { workbenchClient } from "./session-connection";
+import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
+import { countMessageMatches } from "./app/useWorkbenchOverview";
+import { useWorkbenchFeed } from "./app/useWorkbenchFeed";
 import { useTranscriptBuckets } from "./app/useTranscriptBuckets";
 import { useAutomationSessionImport } from "./app/useAutomationSessionImport";
 import { useMimiPresence } from "./app/useMimiPresence";
@@ -222,9 +227,6 @@ function PageLoading({ label }: { label: string }) {
     </div>
   );
 }
-
-/** Per-message search match counts for the current query (see matchCount). */
-const searchMatchCounts = new WeakMap<object, { query: string; count: number }>();
 
 function App() {
   useThemeAudio();
@@ -1078,11 +1080,37 @@ function App() {
   const { state, awaitingHydration, historyLoading, historyFailed, appliedSeqRef, setBusyForKey } =
     transcriptHistory;
 
+  const feed = useWorkbenchFeed({
+    search: searchQuery,
+    review: reviewAvailability.available,
+    sessionId: cloudSelected ? null : activeEngineSessionId,
+    projectId: activeProjectId,
+    bucket: activeBucket,
+    pending: pendingFirstRun,
+    setBusyForKey,
+    queuedInputs,
+    setQueuedInputs,
+    steeredIdsRef,
+    injectedSteerIdsRef,
+    transcriptsRef,
+    dispatch,
+  });
+
+  const recovery = useWorkbenchRecovery(
+    workbenchClient(),
+    pendingFirstRun || cloudSelected ? null : activeEngineSessionId,
+    activeProjectId,
+    activeSessionId,
+    transcriptHistory,
+    feed.phase,
+  );
   // A preview can render before the canonical transcript joins it. External
   // startup must not build a handoff from that incomplete projection.
   const externalHandoffPending =
-    !!activeEngineSessionId && !pendingFirstRun && isExternalRuntimeModelKey(activeModelKey) &&
-    (awaitingHydration || historyLoading);
+    !!activeEngineSessionId &&
+    !pendingFirstRun &&
+    isExternalRuntimeModelKey(activeModelKey) &&
+    (awaitingHydration || historyLoading || feed.phase === "loading" || feed.phase === "failed");
 
   // The "正在思考…" live line shows whenever a turn is busy. Normally
   // streamingAssistantId flips it on once stream_request_start arrives; but on
@@ -1973,30 +2001,10 @@ function App() {
   }, [activeEngineSessionId]);
 
   const searchMessages = cloudSelected ? (cloudRuntime?.state.messages ?? []) : state.messages;
-  const matchCount = useMemo(() => {
-    if (!searchQuery) return 0;
-    const q = searchQuery.toLowerCase();
-    return searchMessages.reduce((n, m) => {
-      const text =
-        m.kind === "user" || m.kind === "assistant" || m.kind === "thinking" || m.kind === "system"
-          ? m.text
-          : "";
-      if (!text) return n;
-      // Messages are immutable snapshots: while a query is open only the
-      // streaming tail is recounted on each batch, not the whole transcript.
-      const cached = searchMatchCounts.get(m);
-      if (cached?.query === q) return n + cached.count;
-      let count = 0;
-      const lower = text.toLowerCase();
-      let idx = lower.indexOf(q);
-      while (idx !== -1) {
-        count++;
-        idx = lower.indexOf(q, idx + q.length);
-      }
-      searchMatchCounts.set(m, { query: q, count });
-      return n + count;
-    }, 0);
-  }, [searchMessages, searchQuery]);
+  const matchCount = useMemo(
+    () => countMessageMatches(searchMessages, searchQuery),
+    [searchMessages, searchQuery],
+  );
 
   const sessionTitleForTop = activeSessionSummary?.title ?? null;
   const profileChoiceGenerationsRef = useRef(new Map<string, number>());
@@ -2434,12 +2442,15 @@ function App() {
     if (!sourceSessionId || busy || summaryHandoffsRef.current.has(bucket)) return;
     const clientMessageId = crypto.randomUUID();
     const sourceTitle = sessionTitleForTop?.trim();
+    const port = workbenchClient();
+    const connection = port?.hello;
     summaryHandoffsRef.current.add(bucket);
     void send(t("chat.contextPackage.summaryPrompt"), { clientMessageId, suppressGoal: true })
       .then(async () => {
-        // The run settles one render before its last message is folded.
-        let turn = handoffSummaryFromTurn([], clientMessageId);
-        for (let attempt = 0; attempt < 60 && turn.status === "pending"; attempt += 1) {
+        let turn = port
+          ? await readSummary(port, connection, activeProjectId, sourceSessionId, clientMessageId)
+          : handoffSummaryFromTurn([], clientMessageId);
+        for (let attempt = 0; !port && attempt < 60 && turn.status === "pending"; attempt += 1) {
           turn = handoffSummaryFromTurn(
             transcriptsRef.current[bucket]?.messages ?? [],
             clientMessageId,
@@ -2667,8 +2678,18 @@ function App() {
               transcriptHistory.displayMessages === undefined
             }
             onSelectContext={requestContextSelection}
-            activity={sessionChromeVisible && !cloudSelected ? liveActivity : undefined}
-            tasks={sessionChromeVisible && !cloudSelected ? latestTasks : null}
+            activity={
+              sessionChromeVisible && !cloudSelected
+                ? (feed.overview?.activity ?? liveActivity)
+                : undefined
+            }
+            tasks={
+              sessionChromeVisible && !cloudSelected
+                ? feed.overview
+                  ? feed.overview.tasks
+                  : latestTasks
+                : null
+            }
             activeGoal={sessionChromeVisible && !cloudSelected ? state.activeGoal : null}
             onUpdateGoal={handleUpdateGoal}
             onGoalPausedChange={handleGoalPausedChange}
@@ -2772,7 +2793,7 @@ function App() {
                     value={searchQuery}
                     onChange={setSearchQuery}
                     onClose={() => setSearchOpen(false)}
-                    matchCount={matchCount}
+                    matchCount={feed.overview?.matches ?? matchCount}
                   />
                 ) : null
               }
@@ -3053,10 +3074,19 @@ function App() {
               ) : (
                 <>
                   <ChatView
-                    messages={state.messages}
+                    sessionFeed={feed.render?.(busy ? undefined : runController.retryInput)}
+                    messages={
+                      feed.render
+                        ? state.messages.filter(
+                            (m) =>
+                              m.kind === "ask_user" && feed.actionable("question", m.requestId),
+                          )
+                        : state.messages
+                    }
                     displayMessages={transcriptHistory.displayMessages}
                     pageHistory={activeSessionId !== null}
-                    composerDisabled={externalHandoffPending || transcriptHistory.outputRecoveryPending}
+                    composerDisabled={feed.offline || externalHandoffPending}
+                    recoveryPending={recovery.outputRecoveryPending}
                     deliveryEpoch={runController.deliveryEpoch}
                     outputHistoryRecovery={
                       <NativeOutputHistoryRecoveryController
@@ -3066,7 +3096,7 @@ function App() {
                           activeEngineSessionId,
                           sessionUiAuthority.workspaceRoot,
                         ])}
-                        history={transcriptHistory}
+                        history={recovery}
                         controller={runController}
                         busy={busy}
                       />
@@ -3100,7 +3130,7 @@ function App() {
                         cwd: sessionUiAuthority.workspaceRoot,
                         available:
                           sessionUiAuthority.configurationAvailable &&
-                          !transcriptHistory.outputRecoveryPending,
+                          !recovery.outputRecoveryPending,
                         busy:
                           busyKeys.has(activeBucketRef.current) ||
                           busySinceRef.current.has(activeBucketRef.current),
@@ -3192,17 +3222,27 @@ function App() {
                     anchors={anchors}
                     onRemoveAnchor={removeAnchor}
                     onClearAnchors={clearAnchors}
-                    onAskUserAnswer={handleAskUserAnswer}
+                    onAskUserAnswer={(id, ...args) =>
+                      feed.actionable("question", id)
+                        ? handleAskUserAnswer(id, ...args)
+                        : Promise.resolve()
+                    }
                     onExtendGoal={extendGoal}
                     onAttachImagePath={(p) => void attachImageByPath(p)}
                     onPrepareAttachmentSession={prepareAttachmentSession}
                     onBeginAttachmentSelection={beginAttachmentSelection}
                     imageDetail={imageDetail}
-                    pendingApproval={visibleApproval}
+                    pendingApproval={
+                      visibleApproval && feed.actionable("approval", visibleApproval.requestId)
+                        ? visibleApproval
+                        : null
+                    }
                     onApprovalDecide={
                       visibleApproval
                         ? (decision, reason, scope, pathScope) =>
-                            decideEnvelope(visibleApproval, decision, reason, scope, pathScope)
+                            feed.actionable("approval", visibleApproval.requestId)
+                              ? decideEnvelope(visibleApproval, decision, reason, scope, pathScope)
+                              : Promise.resolve()
                         : undefined
                     }
                     permissionMode={permissionMode}

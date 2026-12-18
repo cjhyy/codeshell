@@ -1,3 +1,4 @@
+import { loadSessionIndex, renameSessionLocal } from "../transcripts";
 import { workbenchClient } from "../session-connection";
 import {
   useSyncExternalStore,
@@ -171,9 +172,7 @@ export function useSessionModelReconcile(
       if (bridge) {
         if (!client || !hello || client.hello !== hello)
           throw Error("Desktop Session disconnected");
-        // A live items subscription replaces agent/streamEvent on the Host.
-        // Until the main chat renders items, read the authorized row without
-        // taking that stream or changing another consumer's current view.
+        // Recheck the effective choice after a run without retiring the live feed.
         const reader = client.inspect(engineSessionId, projectId ?? bridge.unassignedProject);
         close = reader.close;
         try {
@@ -192,7 +191,26 @@ export function useSessionModelReconcile(
           await reader.view.refresh();
         }
         if (client.hello !== hello) throw Error("Desktop Session changed");
-        return reader.view.state.session?.effective.model ?? null;
+        const session = reader.view.state.session;
+        if (isCurrent() && session?.titleSource === "generated") {
+          const alias = loadSessionIndex(projectId).sessions.find(
+            (row) => (row.engineSessionId ?? row.id) === engineSessionId,
+          );
+          if (alias && !alias.titleManual && alias.title !== session.title)
+            renameSessionLocal(projectId, alias.id, session.title);
+        }
+        const view = client.current;
+        const failure = view?.state.error;
+        if (
+          isCurrent() &&
+          client.selectedSessionId === engineSessionId &&
+          failure &&
+          typeof failure === "object" &&
+          "code" in failure &&
+          failure.code === -32012
+        )
+          void view?.refresh().catch(() => {});
+        return session?.effective.model ?? null;
       }
       const { sessions } = await window.codeshell.listDiskSessions({
         limit: 1,
