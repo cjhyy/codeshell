@@ -8,10 +8,13 @@
 
 ### 影响正常使用
 
+- **B-36**　OpenAI 直连选 GPT‑5.6 / GPT‑6.x 一带工具就报 400（2026-12-18 实测）。这些模型在 `/v1/chat/completions` 上默认开思考，带工具时必须显式传 `reasoning_effort: "none"`，不传也报同样的错；6.3 Astra、6.2 Astra/Sol、6.1 Sol、6 Astra 不接受 `none`，只能走 `/v1/responses`。所以 `llm/providers/openai.ts` 的去掉参数后自动重试无效，`capabilities/rules.ts` 的 `noEffortWithTools` 也一样无效：它只是不发这个参数（且正则只匹配到 5.x）。内置 `openai` 模板全走 chat 接口，没有 Responses 模板。本机临时做法：用户目录建 `openai-responses` 模板（`protocol: "openai-responses"`），12 个连接改指过去，实测带工具往返全通。修法：内置加 Responses 模板，或者按模型自动改走 Responses；同时把这条 400 认定为不可自动纠正。验收：真实 Key 用 5.6 和 6.x 各跑一轮工具往返。
 - **B-01**　快聊已完成却只显示用户消息（待运行确认）。`qchat-` 和临时会话在 `core/src/session/output-coverage-state.ts` 被当成不存在，`SessionSnapshotStore` 随即报 unavailable，`worker-output.ts` 把创建气泡、最终回复和结束事件整帧丢掉；增量能过，所以只剩用户消息。没有覆盖 `qchat-` 流的测试。
 - **B-02**　后台唤醒后审批卡能看到、提交却报 `-32010`（待运行确认）。`agent/approve` 只认会话的属主窗口，而后台唤醒的那一轮不认领属主；审批请求又广播给所有窗口，所以谁都能看到卡、谁都交不了。验收：冷启动恢复、切换窗口和重试，只有获授权窗口能提交，同一请求只执行一次。
 - **B-03**　撤权错误没有任何日志。`desktop-host/server.ts` 的 `detach()`、`revoke()` 和异常分支都静默返回 `-32010`，不记方法名也不记原因；这个错误码还有四处别的来源。先补这条，B-02 和 Q-01 才查得动。
 - **B-04**　Codex 长会话无法续跑。`thread/resume` 只带线程和配置，默认回传全部历史（184 轮约 25 MiB），超过 app-server 客户端 16 MiB 的单行上限，报 `-32003`。加 `excludeTurns: true` 后约 77 KiB；仓库里目前没有这个参数。验收：长历史线程能恢复并开始下一轮，不另建线程。
+- **B-37**　桌面新建会话后第一次发送，先闪一下空的新聊天页（欢迎页或加载圈），过一会儿才出现消息；用 Codex / Claude Code 外部运行时的时候这段空白能有好几秒（12-18 查明，回归自 12-14 的 `0f076e42e`）。根因：`renderer/app/useRunController.ts` 的 `sendTurn` 先用 `ensureActiveSession()` 同步切到新会话（这时它是空的），用户消息（`projectInput()`）却要等 `flushSessionPersistence()` 写完会话目录、运行时启动之后，在 `publishInput()` 里才显示；外部运行时要等 `start()` 完到 `send` 才显示。12-18 用户定：像微信和 Codex 那样，先显示消息，发失败了消息留在原处标"未发送"并可重发，不再把文字退回输入框。Codex（ChatGPT.app 26.1215）的顺序是：先把用户消息写进新对话的本地数据，再调 `onOptimisticTurnStarted` 跳过去，最后 `startCompletionStream`。修法：① `projectInput()` 提到落盘和启动之前，和切换会话放在同一次渲染里；② 用户消息加"未发送"状态，旁边显示红色感叹号和"重新发送"，重发沿用原来的 `clientMessageId`，不出现重复消息；③ 会话目录没写成功、发送前模型选择失效（`routeRevoked`）、启动失败（`startupFailed`）、还没真正发出去就点了停止（`pendingLaunch.cancelled`，现在这种情况消息直接丢了），这几种都改成消息标未发送，不再退回输入框或排队区，免得一条消息出现两份；回答 Goal 提问时没发出去，照样恢复 Goal 提问，消息另外标未发送；已经发出去、之后运行报错或结果未知，以及恢复状态下暂存的消息，都保持现在的处理不变。限制："未发送"只存在本机界面快照里，主进程会话记录里没有，所以在未发送状态下重启应用，这条可能就不见了，要等 session-v2 改造才能留住。验收：首次发送时还没落盘，消息就已经显示、不出现欢迎页；上面几种没发出去的情况都留下未发送消息，输入框和排队区里不重复；重发后不出现重复消息；跑 desktop 分片测试和类型检查。
+- **B-39**　原生直连模型（OpenAI、OpenRouter 等，非 Codex / Claude Code）的会话，一轮结束后模型标签常变成"选择模型"，提示"正在读取此会话的模型"或"无法确定此会话的模型，请重新选择"，过一会儿又恢复（12-18 会话 `s-mxsn34iq-c94feb89` 反馈，用的是 `openai-gpt-6.3-astra`）。根因：会话的 `state.json` 里没有 `modelConnectionId`，只有 `model`/`provider`；而桌面从 12-14 的 `0f076e42e` 起只认 `modelConnectionId`（`desktop/src/shared/external-runtime-models.ts` 的 `persistedWorkbenchModelKey`，缺了就返回 null），`renderer/app/useSessionModelReconcile.ts` 读盘后把 override 改成 `SESSION_MODEL_RESELECT`。字段丢失在 core：桌面切模型走 `agent/configure` → `engine.switchModel()`，里面 `configuredModels.clear()` 把连接 ID 清掉；每轮开跑写盘用 `modelConnectionId: this.configuredModels.id`（`engine.ts` 约 1753 行），经 `session-manager.ts` 的 `...actualModel` 覆盖，于是每轮都把它写成 undefined。桌面发送不带 `configuredModel`（只有手机、宠物带），所以桌面原生会话从来存不下这个字段；12-18 抽查最近 40 个会话全都没有。Codex / Claude Code 走另一套判断，不受影响，所以之前没暴露。session-v2 分支（到 `step6-desktop` 2282e1070）这三处都没改。没查清的：为什么恰好在一轮结束时触发重新读盘、为什么过一会儿又自己好了。修法（倾向 A）：A. core 里 `switchModel` 切到连接时把该 key 记为会话绑定的连接，写盘时 `modelConnectionId` 为空不覆盖旧值；B. 只改桌面，`agent/run` 带上 `configuredModel`（core 冲掉字段的问题还在）。已丢字段的旧会话：下次手动选模型发送后补上，或读盘时按 provider + model 唯一匹配回填。另：同会话 07:21、07:45 从 Claude Code 切回原生时 `agent/configure` 报 `-32010 Desktop Host authority was revoked`（外部运行时正好在退出），是另一个小问题。验收：原生模型会话连跑多轮、切走再切回、重启应用后，模型标签都不掉成"选择模型"，`state.json` 里保留 `modelConnectionId`。
 
 ### 会删文件或丢数据
 
@@ -37,6 +40,30 @@
 ### 小项（各自独立，S）
 
 - **B-30**　桌面端从 Goal 打开的后台任务弹窗会挡住进度面板（12-17 截图反馈）。点击「查看 Codex 进度」打开右侧面板后，应自动关闭原弹窗并移除遮罩，无需再点右上角的 ×。
+- **B-31**　聊天里点裸文件名会打开会话根目录下的同名文件，或者直接打开根目录（12-17 会话 `s-mxr66oi8-f6dba592` 反馈）。模型把 `.agent-runs/third-party-apps/README.md` 简写成 `README.md`、`accounts.md`。`renderer/markdown/remarkPathLinks.ts` 的 `BARE_FILENAME` 把它们识别成链接，`main/shell/open-local.ts` 的 `openPath` 再按会话 cwd（仓库根）解析：`README.md` 打开的是仓库根目录的 README，`accounts.md` 在根目录下不存在，就在 Finder 里打开根目录。修法：裸文件名先在本会话改动或提到过的文件里找唯一匹配，找不到或不唯一就不做成链接，至少不要回落到打开根目录。
+- **B-32**　从桌面启动的 Claude Code 会话永远不能看浏览器截图，`browser_observe(vision/image)` 返回"当前模型不支持视觉输入"。`coding/src/external-runtimes/session-factory.ts:357` 要求协商出 `toolResultImages`，而 `claude-code/runtime.ts:586` 只认 Claude Code init 消息里的 `capabilities.toolResultImages`。真实的 `claude` 二进制里没有这个字段（12-17 本机核过），`claudeStreamJsonAdapter.intrinsicCapabilities` 也没写这一项。模型表里 `sonnet/opus/haiku` 标了 `supportsVision: true` 也没用。
+- **B-33**　电脑操控只带 `element_token` 不带 `pid` 的点击，被报成 `computer_input_refused (app-permission)`。12-18 复查会话 `s-mxr66oi8-f6dba592`：14 次被拒全部没带 pid，其中 `click`/`set_value` 只带 token 10 次，`clipboard_read` 2 次，无参 `get_desktop_state` 2 次；同会话带 `pid` 的操作全部成功。另有 4 个会话也出现，各 2–5 次。`input-gate-policy.ts` 的 `applicationTarget()` 没有 pid 就返回 `undefined`，`cua-activity-proxy.ts:785-806` 里 `undefined !== null` 照样进授权分支，`stillAllowed` 为空，就按 app-permission 拒绝。
+  - **为什么频繁**：驱动给 `click` 的 schema 写着 `pid: "Optional with element_token (it carries the pid)"`，还推荐先用 element_token。模型照说明省掉 pid，正好撞上代理的要求，两边规则互相矛盾。带不带 pid 全看模型当次怎么写，所以看起来时好时坏。拒绝文案又写着 "could not authorize ... Stop and report this result"，模型以为权限被关，停下来让用户去查设置，每次都要人介入。剪贴板和桌面截图不属于任何应用，开了应用授权后必拒。
+  - **根因来历**：`9f272cc1d`（12-02）上线"逐个应用授权"，当时判断不出应用的操作（含剪贴板、桌面截图，见 `input-gate-policy.ts:317`）一律拒绝，在逐个批准的设计下合理。同天 `e2eb7cf1a` 改成"打开电脑操控即全部同意"（`app-grants.ts` 类注释），删了逐个批准，却没删"判断不出应用就拒绝"。现在 `authorize()` 实际只做 4 项检查：① 本轮还在跑；② 黑名单（终端、钥匙串、密码管理器、系统登录框）；③ 不操控 CodeShell 自己；④ 同一应用一次只一个操作。只有 ②③④ 需要知道目标应用，代理却把 4 项绑在一起，拿不到应用就连 ① 都不查直接拒。`e2eb7cf1a` 也修过一次同类 app-permission 误报，这是第二次。
+  - **修法（和 B-38 一起做，同一分支）**：
+    1. **拆开检查**：所有调用都查 ①；能确定目标应用时再加查 ②③④。`ApplicationGrants.authorize()` 允许不传目标应用（只查活跃轮次和 pending）；代理里 `target === undefined` 不再直接拒。
+    2. **token 反查 pid，和驱动说明对齐**：不能用现成的 `tracker.elementWindowId()`，它的元素位置 15 秒过期（`cua-activity.ts` 的 `GEOMETRY_TTL_MS = 15_000`），模型读完界面常常要想十几秒才点，会经常查不到。改为代理自己维护"快照 id → pid/window_id"表（有容量上限，按快照计不按时间计；observer 关闭也保留），数据来自每次 `get_window_state` 返回里的 `snapshot_id=… pid=…`，token 前缀就是快照 id。查到的 pid **写进真正转发给驱动的参数**，不只用于授权判断：万一代理查错，驱动会因 token 和 pid 对不上而报错，不会出现"按 A 应用授权、实际操作 B 应用"。前提：实测固定版本驱动遇到 pid 与 token 不匹配时确实报错（本地没有驱动源码）。查不到时拒绝原因改成新的 `target-unresolved`："无法从 token 确定目标应用，请带 pid 重试"。
+    3. **改提示文案**：除 `user-stop`、`session-cancelled` 外，其他拒绝原因的说明去掉 "Stop and report"，改成告诉模型下一步怎么做。
+    4. **不改**：`run_steps` 里仍不允许混入剪贴板、桌面截图步骤，批处理必须绑定同一个应用。
+  - **验收**：`cua-activity-proxy.test.ts` 补用例：只带 token 的 click/set_value 放行，且转发参数里带上了 pid；token 查不到时报 `target-unresolved`；token 指向黑名单应用时仍拒绝；轮次结束后任何调用都拒绝。再用真实驱动重放本会话里被拒的几类调用。按 CODESHELL.md，从最新 `origin/main` 开 worktree 和任务分支来做。
+- **B-38**　开了应用授权后，桌面级电脑操控调用（`clipboard_read`、`scope: "desktop"`、无目标的 `get_desktop_state`）必定被报成 `computer_input_refused (app-permission)`（会话 `s-mxr66oi8-f6dba592`：12-17 共 4 次；12-18 16:47 用户明确要求"读下剪贴板"，又被拒 2 次）。这些调用不属于任何应用，`applicationTarget()` 返回 `undefined`，按应用授权永远过不了。`clipboard_read` 的 schema 只有 `include_text`、`session`（`additionalProperties: false`），连 pid 都传不了，所以 B-33 的对齐修法救不了它。现在开了应用授权，剪贴板就等于完全不能用：点"复制"拿 Secret 这类流程只能让用户手动粘贴回来。根因同 B-33 的"根因来历"。
+  - **修法（随 B-33 第 1 步"拆开检查"一起做）**：
+    1. **剪贴板**：`clipboard_read`/`clipboard_write` 只查"本轮还在跑"，不再要求目标应用，也不加单独的设置开关。防读到密码：`clipboard_read` 的返回本来就列出剪贴板上的类型，代理检查到 `org.nspasteboard.ConcealedType` 或 `org.nspasteboard.TransientType`（1Password 等密码管理器写入时带的业界约定标记）时，把文本去掉，换成"剪贴板内容被密码管理器标记为隐藏"。不需要改驱动。
+    2. **桌面截图 `get_desktop_state` / `scope: "desktop"` 的读取**：只查"本轮还在跑"后放开。单窗口截图本来就允许，多出来的风险只是可能拍到黑名单应用的窗口；以后可以用 `list_windows` 拿到黑名单应用的窗口位置，在截图上涂黑。
+  - **验收**：剪贴板读写在轮次内放行、轮次外拒绝；带隐藏标记的剪贴板内容不返回文本；桌面截图在轮次内放行。
+- **B-40**　电脑操控的受保护内容现在没有任何放开的办法，用户想用时只能手动拷贝（12-18 用户定）。受保护内容包括：带隐藏标记的剪贴板内容（B-38）、`app-grants.ts` 的 `forbidden` 黑名单应用（终端、钥匙串、1Password/Bitwarden/KeePassXC、系统登录框 SecurityAgent/LocalAuthentication 等）、CodeShell 自身（`isControlHostApplication`/`selfBlocked`）。12-18 用户定：**全部都能由用户放开，没有"始终不开放"的内容**；默认仍然拦，放不放由用户决定。分三档，依赖 B-33/B-38 先做完：
+  1. **默认**：B-33/B-38 修完后，普通剪贴板和普通应用在本轮内直接放行，网页"复制"按钮拿 Secret 这类流程不再需要人工。受保护内容默认仍拦。
+  2. **当场确认**：碰到受保护内容不再直接拒绝，在 CodeShell 里弹确认卡片，模型的调用挂起等待：〔允许这一次〕〔本会话内都允许〕〔拒绝〕。"本会话内都允许"在会话结束时失效。卡片写清是什么内容或哪个应用（如"读取 1Password 标记为隐藏的剪贴板内容""操控 Terminal"）。代理要支持"等审批"而不是立即返回拒绝，等待期间受用户叫停、任务取消、超时约束；超时或拒绝时返回明确原因，文案不写 Stop。
+  3. **设置里长期放开**：电脑操控设置加"允许读取密码管理器隐藏的剪贴板内容"，以及"允许操控的受保护应用"，按应用逐个勾选，覆盖黑名单里的每一项和 CodeShell 自身。默认全关。
+  - **用户需知道的风险**（在设置项和确认卡片上写明，不作为禁止的理由）：放开 CodeShell 自身后，AI 能点 CodeShell 自己的审批按钮，等于可以自己批准自己，第 2 档的确认卡片也会失去作用；放开系统登录框后，AI 能输入或点击系统密码框、指纹框。这两项的设置说明要比其他项更醒目。
+  - **验收**：三档各自生效；"允许这一次"只放行一次调用；"本会话内都允许"在会话结束后失效；设置开关关掉后立即恢复拦截；放开 CodeShell 自身的开关在设置里有醒目的风险说明。
+- **B-34**　内置浏览器后台标签页里，只要页面上有一个敏感输入框（密码、`one-time-code`），每次快照都会把整页暂停（`main/browser-driver/background-runtime.ts:419` → `pauseTarget`）。结果是 `resume_control` 之后一拍快照又被暂停，同页的普通输入框（如"全名"）也填不了。面板标签只拦敏感输入框本身（`This field requires human input`），两边粒度不一致；应统一成只拦敏感输入框。
+- **B-35**　monday.com 等站点把内置浏览器判成"不支持的浏览器"。`main/browser-host/index.ts:145` 只有在调用方传了 `userAgent` 时才设置，而目前没有任何调用方传，所以用的是带 Electron 标记的默认 UA。
 
 ### 根因未定，先查再定
 
@@ -45,6 +72,7 @@
 - **Q-03**　worker 输出静默约 300 秒后集中爆发。
 - **Q-04**　性能，三处结构都还在，先测量再决定：快聊用完整模式复制父会话，长会话下首轮输入很大；外部模型每轮都先读历史、生成交接文本，再判断能否复用实例；桌宠气泡的入口静态加载整个工作台。
 - **Q-05**　电脑操控三条（12-10 会话复盘，需要真机）：Chrome 新标签页是扩展页时，往地址栏写值被驱动以"无法证明控件属于目标窗口"拒绝，操控说明里还没有"改用 ⌘L 再输入并回车"的指引；等待控件时角色与控件类型不符会白等 10 秒，应立刻失败并说明原因；后台点网页链接时应优先选链接元素。后两条的判断在外部驱动里，仓库内看不到。
+- **Q-06**　外部会话把浏览器交给用户、用户交还之后，没有自动进入下一轮（12-17 会话 `s-mxr66oi8-f6dba592`）。handoff 任务在 06:53:50 正常完成：`background-job-history` 里 `status: completed`，属主是主进程，主日志有 `background_work.finished`。但直到用户 45 秒后手动发消息，都没有新一轮，transcript 里也没有注入的结果。本机所有会话都从没出现过 "The user returned the browser" 的注入，这条路径可能从没走通过。`external-runtime-lifecycle.ts` 里 `maybeWakeForBackgroundWork` 和 `BackgroundContinuationController.canContinue` 的几个闸门（`sessions.has`、`lifecycle.active/faulted`、Goal 状态、`backgroundWakePaused`）跳过时都不写日志。先补日志再复现。
 
 ## 二、Roadmap
 
