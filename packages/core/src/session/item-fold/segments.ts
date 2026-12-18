@@ -54,3 +54,27 @@ export function segmentId(
   if (keys.length > foldStateLimits.replayedIds) keys.shift();
   return id;
 }
+
+/**
+ * The turn ended before its output was delivered. Its open segments are
+ * finished for display, but they stay addressable so late output of the same
+ * request continues at the original offset or corrects it in place. They are
+ * not yet marked replayed: only a later boundary seals them. The request keeps
+ * just its text items, which is all a late message or tombstone consults.
+ */
+export function holdSegments(c: FoldContext, turnId: string, scope: FoldScope): void {
+  for (const key of ["reasoning", "text"] as const) {
+    const open = scope[key];
+    if (!open || open.done) continue;
+    open.done = true;
+    c.patch(turnId, open.itemId, {
+      status: "completed",
+      ...(c.at !== undefined ? { completedAt: c.at } : {}),
+    });
+  }
+  const request = scope.request;
+  if (request)
+    request.items = request.items
+      .filter((item) => item.type === "agentMessage" || item.type === "reasoning")
+      .slice(-foldStateLimits.replayedIds);
+}

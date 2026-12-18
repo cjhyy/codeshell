@@ -449,6 +449,17 @@ function settleMessage(
   const { scope, turnId } = target;
   const id = segmentId(c, target, stable, "agentMessage");
   if (id !== undefined && c.replayed(turnId, id)) return;
+  // Late output of another request never corrects what an ended turn holds.
+  if (
+    target.turn?.closed &&
+    !target.parent &&
+    event.messageId !== undefined &&
+    scope.request?.messageId !== undefined &&
+    scope.request.messageId !== event.messageId
+  ) {
+    c.closeSegments(turnId, scope);
+    delete scope.request;
+  }
   const request = scope.request;
   const own =
     request && (event.messageId === undefined || request.messageId === event.messageId)
@@ -786,7 +797,14 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   const ended = count(event.completedAt) ?? c.at;
   const endedAt = ended !== undefined ? { completedAt: ended } : {};
   const replyId = terminalSegment(turn.scope, event.text);
-  closeScope(c, turnId, turn.scope, ended);
+  // A stop can overtake the output of the request it interrupts. Unless the
+  // terminal settled the reply, that request's late output still reaches its
+  // own segments. Without a request identity there is nothing to match.
+  const hold =
+    status === "interrupted" && !event.text && turn.scope.request !== undefined
+      ? (true as const)
+      : undefined;
+  closeScope(c, turnId, turn.scope, ended, hold);
   // Foreground sub-agents end with their turn; backgrounded ones keep running.
   for (const agent of Object.values(c.state.agents)) {
     if (agent.turnId !== turnId || agent.done || agent.background) continue;
