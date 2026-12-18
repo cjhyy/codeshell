@@ -1229,3 +1229,49 @@ test("a same-stream reset refills visible expanded summaries with deferred tool 
   expect(w.requests("items/list").map((p) => p.deferOutput)).toEqual([true, true]);
   expect(w.requests("items/read")).toHaveLength(0);
 });
+test("a narrower project scope drops open, cached and pending work without blocking a later grant", async () => {
+  const w = new Wire(),
+    c = await setup(w, true);
+  const project = (id: string) => (id.startsWith("q") ? "q" : "p");
+  w.handlers["sessions/open"] = (p) => ({
+    ...opened,
+    session: { ...row, sessionId: p.sessionId, projectId: project(p.sessionId) },
+  });
+  w.handlers["sessions/list"] = (p) => ({
+    hostId: "h",
+    projectId: p.projectId,
+    directoryVersion: 1,
+    sessions: [{ ...row, sessionId: p.projectId === "q" ? "q1" : "s", projectId: p.projectId }],
+  });
+  w.handlers["sessions/getInputReceipt"] = () => accepted;
+  const both = await c.directory(["p", "q"]);
+  await c.open("s");
+  await c.open("q1");
+  const late = deferred<unknown>();
+  w.handlers["sessions/open"] = (p) =>
+    p.sessionId === "s3"
+      ? late.promise
+      : { ...opened, session: { ...row, sessionId: p.sessionId, projectId: project(p.sessionId) } };
+  const pendingOpen = c.watch("s3");
+  await tick();
+  const opens = w.requests("sessions/open").length;
+
+  c.retainProjects(["q"]);
+  expect(c.current?.state.session?.sessionId).toBe("q1");
+  expect(both.rows("p")).toEqual([]);
+  expect(both.rows("q")).toEqual([]);
+  expect(w.requests("sessions/unsubscribeDirectory").length).toBe(1);
+  late.resolve({ ...opened, session: { ...row, sessionId: "s3", projectId: "p" } });
+  await expect(pendingOpen).rejects.toThrow();
+  await expect(c.getInputReceipt(key)).rejects.toThrow();
+  await expect(c.directory(["p"])).rejects.toThrow();
+  expect(c.isRevoked("s")).toBe(false);
+  expect((await c.directory(["q"])).rows("q").map((r) => r.sessionId)).toEqual(["q1"]);
+
+  // Back in scope: read again from the Host, not from the purged cache.
+  c.retainProjects(["p", "q"]);
+  await c.open("s");
+  expect(w.requests("sessions/open").length).toBe(opens + 1);
+  expect(c.current?.state.session?.projectId).toBe("p");
+  await expect(c.getInputReceipt(key)).resolves.toMatchObject({ status: "accepted" });
+});
