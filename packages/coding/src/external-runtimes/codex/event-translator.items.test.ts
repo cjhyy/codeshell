@@ -475,3 +475,90 @@ describe("Codex command output", () => {
     expect(emit("item/agentMessage/delta", { itemId: "m", delta: "ok" })).toHaveLength(1);
   });
 });
+
+describe("Codex command settlement", () => {
+  const settled = (id: string, exitCode: number | null, extra: Record<string, unknown> = {}) =>
+    command(id, {
+      status: exitCode === 0 ? "completed" : "failed",
+      exitCode,
+      durationMs: 12,
+      aggregatedOutput: "output",
+      ...extra,
+    });
+
+  test.each([0, 2])("exit code %i and duration stay out of the arguments", (exitCode) => {
+    const { emit } = start();
+    const events = [
+      ...emit("item/started", { item: command("c", { exitCode: null, durationMs: null }) }),
+      ...emit("item/completed", { item: settled("c", exitCode) }),
+    ];
+    expect(events.map((event) => event.type)).toEqual(["tool_use_start", "tool_result"]);
+    expect(events[0]).toMatchObject({
+      toolCall: { args: { command: "printf out", cwd: "/work" } },
+    });
+    const result = events[1]!.type === "tool_result" ? events[1]!.result : undefined;
+    expect(result?.result).toBe("output");
+    expect(result?.isError === true).toBe(exitCode !== 0);
+    if (exitCode) expect(result?.error).toBe("Command exited with code 2.");
+    const [row] = fold(events).items;
+    expect(row.args.value).toEqual({ command: "printf out", cwd: "/work" });
+    expect(row.status).toBe(exitCode === 0 ? "completed" : "failed");
+  });
+
+  test("an argument that only settles at completion is still reported once", () => {
+    const { emit } = start();
+    const events = [
+      ...emit("item/started", { item: command("c") }),
+      ...emit("item/completed", { item: settled("c", 0, { command: "printf changed" }) }),
+    ];
+    expect(events.filter((event) => event.type === "tool_use_args_delta")).toEqual([
+      {
+        type: "tool_use_args_delta",
+        toolCallId: "c",
+        args: { command: "printf changed", cwd: "/work" },
+        itemSource: source("c"),
+      },
+    ]);
+    expect(fold(events).items[0].args.value.command).toBe("printf changed");
+  });
+
+  test.each([true, false])(
+    "a completed command stays completed when its start is replayed (seen start: %p)",
+    (seenStart) => {
+      const { chunks, emit } = start();
+      const events: StreamEvent[] = [];
+      if (seenStart) {
+        events.push(...emit("item/started", { item: command("c") }));
+        emit(OUTPUT, { itemId: "c", delta: "out" });
+      }
+      events.push(...emit("item/completed", { item: settled("c", 0) }));
+      const before = chunks.length;
+      const replayed = emit("item/started", { item: command("c") });
+      emit(OUTPUT, { itemId: "c", delta: "late" });
+      events.push(...emit("item/started", { item: command("next") }));
+      emit(OUTPUT, { itemId: "next", delta: "fresh" });
+      expect(replayed).toEqual([]);
+      expect(chunks.slice(before)).toEqual([
+        { threadId: THREAD, turnId: TURN, itemId: "next", offset: 0, delta: "fresh" },
+      ]);
+      expect(fold([...events, ...replayed]).items.map((row) => [row.itemId, row.status])).toEqual([
+        ["c", "completed"],
+        ["next", "inProgress"],
+      ]);
+    },
+  );
+
+  test("the next turn may reuse a completed command id", () => {
+    const { chunks, translator } = start("turn-1");
+    const emit = (turnId: string, method: string, fields: Record<string, unknown> = {}) =>
+      translator.translate({ method, params: { threadId: THREAD, turnId, ...fields } });
+    emit("turn-1", "item/completed", { item: settled("c", 0) });
+    emit("turn-1", "turn/completed", { turn: { id: "turn-1", status: "completed" } });
+    emit("turn-2", "turn/started", { turn: { id: "turn-2" } });
+    expect(emit("turn-2", "item/started", { item: command("c") })).toHaveLength(1);
+    emit("turn-2", OUTPUT, { itemId: "c", delta: "again" });
+    expect(chunks).toEqual([
+      { threadId: THREAD, turnId: "turn-2", itemId: "c", offset: 0, delta: "again" },
+    ]);
+  });
+});

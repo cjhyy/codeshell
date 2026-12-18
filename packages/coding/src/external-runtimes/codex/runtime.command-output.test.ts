@@ -49,11 +49,32 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
-function server(): string {
+/**
+ * Settles "a" (start carries a null exit code, completion carries the real one
+ * and a duration), then replays its start and output, then completes "b"
+ * without ever starting it and replays that start too.
+ */
+const REPLAY = SERVER.replace(
+  /note\("item\/started", \{ item: cmd\("a"\) \}\);[\s\S]*?send\(\{ method: "turn\/completed"/,
+  `note("item/started", { item: cmd("a", { exitCode: null, durationMs: null }) });
+  note("item/commandExecution/outputDelta", { itemId: "a", delta: "🚲" });
+  note("item/completed", { item: cmd("a", { status: "failed", aggregatedOutput: "🚲", exitCode: 2, durationMs: 10 }) });
+  note("item/started", { item: cmd("a", { exitCode: null, durationMs: null }) });
+  note("item/commandExecution/outputDelta", { itemId: "a", delta: "after" });
+  note("item/completed", { item: cmd("b", { status: "completed", aggregatedOutput: "x", exitCode: 0, durationMs: 3 }) });
+  note("item/started", { item: cmd("b") });
+  note("item/commandExecution/outputDelta", { itemId: "b", delta: "late" });
+  note("item/started", { item: cmd("c") });
+  note("item/commandExecution/outputDelta", { itemId: "c", delta: "next" });
+  note("item/completed", { item: cmd("c", { status: "completed", aggregatedOutput: "next", exitCode: 0 }) });
+  send({ method: "turn/completed"`,
+);
+
+function server(source = SERVER): string {
   const dir = mkdtempSync(join(tmpdir(), "codeshell-codex-output-"));
   dirs.push(dir);
   const file = join(dir, "server.mjs");
-  writeFileSync(file, SERVER);
+  writeFileSync(file, source);
   return file;
 }
 
@@ -150,4 +171,57 @@ test("the session factory passes the hook to the Codex runtime it composes", asy
   ).done;
   expect(chunks).toEqual(EXPECTED);
   checkEvents(events);
+});
+
+test("a replayed start never reopens a command the CLI already settled", async () => {
+  expect(REPLAY).not.toBe(SERVER);
+  const chunks: CodexCommandOutputChunk[] = [];
+  const events: StreamEvent[] = [];
+  const runtime = new CodexRuntime(
+    {
+      cwd: process.cwd(),
+      businessSessionId: "sess-output-replay",
+      bridge,
+      client: { command: process.execPath, args: [server(REPLAY)] },
+    },
+    {
+      onEvent: (event) => events.push(event),
+      onCommandOutput: (chunk) => chunks.push({ ...chunk }),
+    },
+  );
+  closers.push(runtime);
+  await runtime.start();
+  await (
+    await runtime.send({ text: "go" })
+  ).done;
+  expect(chunks).toEqual([
+    { threadId: "t-fake", turnId: "cli-turn-7", itemId: "a", offset: 0, delta: "🚲" },
+    { threadId: "t-fake", turnId: "cli-turn-7", itemId: "c", offset: 0, delta: "next" },
+  ]);
+  const tools = events.filter((event) => event.type.startsWith("tool_"));
+  expect(
+    tools.map((event) => [
+      event.type,
+      event.type === "tool_use_start"
+        ? event.toolCall.id
+        : event.type === "tool_result"
+          ? event.result.id
+          : event.type,
+    ]),
+  ).toEqual([
+    ["tool_use_start", "a"],
+    ["tool_result", "a"],
+    ["tool_result", "b"],
+    ["tool_use_start", "c"],
+    ["tool_result", "c"],
+  ]);
+  expect(tools[0]).toMatchObject({ toolCall: { args: { command: "run" } } });
+  expect(JSON.stringify(tools[0])).not.toMatch(/exitCode|durationMs/);
+  const failed = tools[1]!.type === "tool_result" ? tools[1]!.result : undefined;
+  expect(failed).toMatchObject({
+    result: "🚲",
+    isError: true,
+    error: "Command exited with code 2.",
+  });
+  expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
 });

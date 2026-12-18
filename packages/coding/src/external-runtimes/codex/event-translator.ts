@@ -51,6 +51,8 @@ const TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
 
 /** Open command streams remembered per translator; a turn rarely has more. */
 const MAX_COMMAND_STREAMS = 64;
+/** Tool items settled in the active turn; the oldest is forgotten first. */
+const MAX_SETTLED_TOOLS = 256;
 
 /**
  * One `item/commandExecution/outputDelta` piece of a visible, still-running
@@ -114,6 +116,8 @@ const ITEM_OUTPUT_KEYS = new Set([
   "status",
   "startedAtMs",
   "completedAtMs",
+  "exitCode",
+  "durationMs",
 ]);
 
 function toolArgsOf(item: Record<string, unknown>): Record<string, unknown> {
@@ -194,6 +198,11 @@ export class CodexEventTranslator {
   private readonly settledMessages = new Set<string>();
   /** Visible commands that started in the active turn and have not completed. */
   private readonly commandStreams = new Map<string, { turnId: string; offset: number }>();
+  /**
+   * Tool items already settled by `item/completed` in the active turn. A start
+   * the CLI replays after completion must not reopen the item or its output.
+   */
+  private readonly settledTools = new Set<string>();
   private readonly onCommandOutput?: (chunk: CodexCommandOutputChunk) => void;
 
   constructor(options: CodexEventTranslatorOptions) {
@@ -294,6 +303,16 @@ export class CodexEventTranslator {
     this.agentText.clear();
     this.settledMessages.clear();
     this.commandStreams.clear();
+    this.settledTools.clear();
+  }
+
+  private settleTool(id: string): void {
+    this.settledTools.delete(id);
+    this.settledTools.add(id);
+    if (this.settledTools.size > MAX_SETTLED_TOOLS) {
+      const oldest = this.settledTools.values().next().value;
+      if (oldest !== undefined) this.settledTools.delete(oldest);
+    }
   }
 
   private onTurnStarted(params: Record<string, unknown>): StreamEvent[] {
@@ -547,6 +566,7 @@ export class CodexEventTranslator {
     if (!item || !id || !type) return [];
     if (!TOOL_ITEM_TYPES.has(type)) return [];
     if (this.isCodeshellHostTool(item)) return [];
+    if (this.settledTools.has(id)) return [];
     const args = toolArgsOf(item);
     this.openedToolArgs.set(id, JSON.stringify(args));
     if (type === "commandExecution") this.trackCommand(params, id);
@@ -576,6 +596,7 @@ export class CodexEventTranslator {
     if (!TOOL_ITEM_TYPES.has(type)) return [];
     if (this.isCodeshellHostTool(item)) return [];
     if (type === "commandExecution") this.commandStreams.delete(id);
+    this.settleTool(id);
     const rawOutput =
       item.aggregatedOutput ?? item.output ?? item.text ?? item.result ?? item.changes;
     let output: string | undefined;
