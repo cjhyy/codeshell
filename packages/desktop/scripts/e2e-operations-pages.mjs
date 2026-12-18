@@ -202,17 +202,52 @@ async function seedMetadata() {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, fn);
     };
-    globalThis.__workbenchFixtureReads.set("sessions/history", () => {
-      if (fixture.sessionsFail) throw new Error("synthetic session list failure");
-      return Object.keys(fixture.titles).map((id, index) => ({
-        id,
-        file: `/fixture/${id}.jsonl`,
-        size: 3200 + index * 1840,
-        createdAt: now - 86_400_000,
-        updatedAt: now - index * 3_600_000,
-      }));
+    const reads = globalThis.__workbenchFixtureReads;
+    let directoryVersion = 1;
+    const entry = (hostId, sessionId) => ({
+      hostId,
+      sessionId,
+      projectId: "fixture",
+      kind: "work",
+      source: { runtime: "native", origin: "desktop" },
+      title: fixture.titles[sessionId],
+      titleSource: "custom",
+      createdAt: now - 86_400_000,
+      lastActivityAt: now - Object.keys(fixture.titles).indexOf(sessionId) * 3_600_000,
+      runState: "idle",
+      settings: {},
+      effective: {},
+      pendingQuestions: 0,
+      pendingApprovals: 0,
     });
-    globalThis.__workbenchFixtureReads.set("activity/titles", () => ({ ...fixture.titles }));
+    reads.set("session-v2/projects/list", ({ hostId }) => ({
+      hostId,
+      projects: [{ projectId: "fixture", name: "Synthetic" }],
+    }));
+    reads.set("session-v2/sessions/list", ({ hostId, projectId, includeArchived }) => {
+      if (fixture.sessionsFail || projectId !== "fixture" || !includeArchived)
+        throw Error("synthetic session list failure");
+      return {
+        hostId,
+        projectId,
+        directoryVersion,
+        sessions: Object.keys(fixture.titles).map((id) => entry(hostId, id)),
+      };
+    });
+    reads.set(
+      "session-v2/sessions/updateMeta",
+      ({ hostId, sessionId, customTitle, operationId }) => {
+        fixture.renameCalls++;
+        if (!Object.hasOwn(fixture.titles, sessionId)) throw Error("Unexpected rename");
+        if (fixture.renameCalls === 1) {
+          fixture.operationId = operationId;
+          throw Error("synthetic rename failure");
+        }
+        if (fixture.operationId !== operationId) throw Error("Retry changed operation");
+        fixture.titles[sessionId] = customTitle;
+        return { session: entry(hostId, sessionId), directoryVersion: ++directoryVersion };
+      },
+    );
     globalThis.__workbenchFixtureReads.set("activity/logTail", ({ bucket, lines: limit }) => {
       if (limit !== 500) throw new Error("Unexpected log preview limit");
       if (fixture.logsFail) throw new Error("synthetic log read failure");
@@ -226,12 +261,6 @@ async function seedMetadata() {
       if (bucket === "engine") return ["[info] 任务引擎已就绪。", "[info] 等待下一条任务。"];
       if (bucket === "ui-ink") return [];
       throw new Error("Unknown fixture log source");
-    });
-    replace("sessions:rename", (_event, id, title) => {
-      fixture.renameCalls += 1;
-      if (!Object.hasOwn(fixture.titles, id)) throw new Error("Unexpected non-fixture rename");
-      if (fixture.renameCalls === 1) throw new Error("synthetic rename failure");
-      fixture.titles[id] = title;
     });
     replace("sessions:delete", (_event, id) => {
       fixture.deleteCalls += 1;
@@ -305,7 +334,10 @@ async function checkSessions() {
     "Composing Enter does not rename a session",
   );
   await input.press("Enter");
-  await row.getByRole("alert").filter({ hasText: "synthetic rename failure" }).waitFor();
+  await row
+    .getByRole("alert")
+    .filter({ hasText: "标题未保存，草稿已保留：Desktop Session request failed" })
+    .waitFor();
   assert((await input.inputValue()) === "已整理的工作进度", "Failed rename preserves the draft");
   assert(
     await input.evaluate((node) => node === document.activeElement),
@@ -331,7 +363,15 @@ async function checkSessions() {
         (session) => session.id === "ui-local-daily",
       )?.title,
   );
-  assert(localTitle === "已整理的工作进度", "History rename updates the sidebar's mapped local ID");
+  assert(
+    localTitle === "工作进度与计划",
+    "The loaded sidebar changes without writing a second title registry",
+  );
+  assert(
+    (await app.evaluate(() => globalThis.__operationsFixture.titles["ui-history-daily"])) ===
+      "已整理的工作进度",
+    "The Host has the renamed title",
+  );
   await row.getByRole("button", { name: "删除会话：已整理的工作进度", exact: true }).click();
   await row.getByRole("button", { name: "取消", exact: true }).click();
   assert(
@@ -389,7 +429,10 @@ async function checkSessions() {
     globalThis.__operationsFixture.sessionsFail = true;
   });
   await page.getByRole("button", { name: "刷新", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "synthetic session list failure" }).waitFor();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "无法读取会话: Desktop Session request failed" })
+    .waitFor();
   assert(
     (await list.getByRole("listitem").count()) === 3,
     "Failed refresh retains readable sessions",
@@ -400,7 +443,7 @@ async function checkSessions() {
   await page.getByRole("button", { name: "重试", exact: true }).first().click();
   await page
     .getByRole("alert")
-    .filter({ hasText: "synthetic session list failure" })
+    .filter({ hasText: "无法读取会话: Desktop Session request failed" })
     .waitFor({ state: "hidden" });
   // Clear the synthetic delete warning by navigating away and reloading this view.
   await navigate("执行观测", "执行观测");
@@ -558,7 +601,7 @@ async function checkApprovals() {
   const allowed = await records.filter({ hasText: legacyCommand }).innerText();
   const denied = await records.filter({ hasText: legacyReason }).innerText();
   for (const [text, expected] of [
-    // checkSessions renamed this session; the page names it as the catalog does now.
+    // checkSessions renamed this session; the page uses the updated in-memory sidebar projection.
     [allowed, ["已批准", "本机", "旧记录", "Bash", "已整理的工作进度", "打开会话"]],
     [denied, ["已拒绝", "本机", "旧记录", "Write", legacyPath, "会话已删除或不在本机"]],
   ])

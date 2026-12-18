@@ -3,6 +3,12 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  seedHistory,
+  recordRequests,
+  exercise,
+  chromiumHistory,
+} from "./history-page-acceptance.mjs";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import {
   assert,
@@ -10,6 +16,7 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
+  seedOfflinePluginBootstrap,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,26 +41,13 @@ async function navigate(label, heading) {
 
 try {
   const sessionDir = join(isolated.codeShellHome, "sessions", sessionId);
-  await mkdir(sessionDir, { recursive: true });
+  await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  await seedHistory(isolated, sessionId, title, objective, summary);
   await writeFile(
     join(isolated.codeShellHome, "settings.json"),
     JSON.stringify({ autoUpdates: false }),
   );
   const now = Date.now();
-  await writeFile(
-    join(sessionDir, "state.json"),
-    JSON.stringify({
-      sessionId,
-      title,
-      cwd: isolated.home,
-      origin: "desktop",
-      kind: "work",
-      parentSessionId: null,
-      status: "completed",
-      startedAt: now - 1000,
-      archivedAt: now,
-    }),
-  );
   const clientMessageId = "activity-file-input";
   const events = [
     {
@@ -199,11 +193,20 @@ try {
     inputState: "not-recorded",
     outputState: "not-recorded",
   });
+  const { prepareConfinedElectronFixture } = await import("./confined-electron-fixture.mjs");
+  const fixture = await prepareConfinedElectronFixture({
+    appDir,
+    isolated,
+    origin: "http://127.0.0.1:9",
+    guardModule: new URL("./runtime-cost-gui-guard.mjs", import.meta.url).href,
+  });
+  fixture.env.CODESHELL_COST_GUI_GUARD_LOG = join(isolated.home, "cost-gui-guard.jsonl");
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
     userDataDir: isolated.userDataDir,
-    env: { CODE_SHELL_TEST_HOME: isolated.codeShellHome },
+    mainEntry: fixture.mainEntry,
+    env: fixture.env,
   });
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
@@ -221,11 +224,8 @@ try {
     window.dispatchEvent(new window.Event("codeshell:language-changed"));
   });
 
-  const sessions = await win.evaluate(() => window.codeshell.listSessions());
-  assert(
-    sessions.some((item) => item.id === sessionId && item.title === title),
-    "IPC reads state.json title",
-  );
+  const evidence = process.argv[2] || join(isolated.home, "history-evidence");
+  await recordRequests(app, win);
   const runs = await win.evaluate(async () => ({
     legacy: await window.codeshell.listRuns(),
     activity: await window.codeshell.listRuns({ includeSessions: true }),
@@ -242,7 +242,11 @@ try {
     "Opt-in run IPC reads the archived Session receipt",
   );
 
+  await app.evaluate(() => {
+    globalThis.historyRequests.length = 0;
+  });
   await navigate("会话管理", "会话管理");
+  await exercise(app, win, evidence, "electron", title, objective);
   await win
     .locator("[data-sessions-page]")
     .getByRole("heading", { name: title, exact: true })
@@ -257,13 +261,16 @@ try {
   await win.getByRole("button", { name: "返回会话历史", exact: true }).click();
   for (const id of ["activity-legacy", "activity-export"]) {
     await historyPage.getByRole("searchbox").fill(id);
-    await historyPage.getByRole("button", { name: "查看记录", exact: true }).click();
-    await win.getByText("只读历史记录", { exact: true }).waitFor();
-    await win.getByText(objective, { exact: true }).waitFor();
-    await win.getByRole("button", { name: "返回会话历史", exact: true }).click();
+    await historyPage.getByRole("heading", { name: "暂无匹配的会话" }).waitFor();
+    assert(
+      (await historyPage.getByRole("listitem").count()) === 0,
+      "Unregistered files are not imported",
+    );
   }
   await historyPage.getByRole("searchbox").fill("");
   await navigate("执行观测", "执行观测");
+  if (process.argv[3])
+    await chromiumHistory(app, win, process.argv[3], evidence, "chromium", title, objective);
   const tracePage = win.locator("[data-model-traces-page]");
   const lifecycle = tracePage.locator(".cs-execution-history");
   await lifecycle.getByRole("button", { name: "执行生命周期" }).click();
