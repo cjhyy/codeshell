@@ -1491,3 +1491,207 @@ test("image continuation keeps the prefix, checks each page and drops retired re
   expect(c.current).toBeUndefined();
   c.dispose();
 });
+
+test("a manual history reader neither selects nor retires a workbench watch, even for the same id", async () => {
+  const wire = new Wire(),
+    client = await setup(wire);
+  const main = await client.open("s"),
+    peer = await client.watch("peer");
+  const inspector = client.inspect("s", "p");
+  await inspector.view.refresh();
+  expect(inspector.view).not.toBe(main);
+  expect(inspector.view.state.turns).toHaveLength(1);
+  wire.handlers["sessions/changes"] = () => {
+    throw error(-32012);
+  };
+  await expect(inspector.view.refresh()).rejects.toThrow("rpc");
+  expect(inspector.view.state.turns).toHaveLength(1);
+  inspector.close();
+  expect(inspector.view.state.turns).toEqual([]);
+  expect(client.current).toBe(main);
+  expect(peer.state.session?.sessionId).toBe("peer");
+  expect(wire.sub).toBe(2);
+  expect(wire.requests("sessions/unsubscribe")).toHaveLength(0);
+  expect(wire.timers.size).toBe(0);
+  const again = client.inspect("s", "p");
+  await again.view.refresh();
+  client.revoke("s");
+  expect(again.view.state.turns).toEqual([]);
+  client.dispose();
+});
+
+test("two global readers share a single Host subscription, independently page and release", async () => {
+  const wire = new Wire(),
+    client = await setup(wire);
+  const first = await client.directory(["p"], { global: true });
+  let active = 0,
+    peak = 0;
+  wire.handlers["sessions/list"] = async ({ projectId, cursor, limit, includeArchived }) => {
+    expect(limit).toBe(64);
+    expect(includeArchived).toBe(true);
+    peak = Math.max(peak, ++active);
+    await tick();
+    active--;
+    return {
+      hostId: "h",
+      projectId,
+      directoryVersion: 1,
+      sessions: [{ ...row, projectId, sessionId: projectId + (cursor ?? "") }],
+      nextCursor: cursor ? undefined : "next",
+    };
+  };
+  const ids = Array.from({ length: 12 }, (_, i) => "p" + i);
+  const second = await client.directory(ids, {
+    global: true,
+    complete: true,
+    includeArchived: true,
+    limit: 64,
+  });
+  expect(peak).toBeLessThanOrEqual(4);
+  expect(second.rows("p11")).toHaveLength(2);
+  expect(wire.directory).toBe(1);
+  second.close();
+  wire.send(
+    "session/upserted",
+    { directoryVersion: 2, session: { ...row, title: "updated" } },
+    1,
+    "dir1",
+    "d",
+  );
+  expect(first.rows("p")[0].title).toBe("updated");
+  expect(wire.requests("sessions/unsubscribeDirectory")).toHaveLength(0);
+  first.close();
+  expect(wire.requests("sessions/unsubscribeDirectory")).toHaveLength(1);
+});
+
+test("a manual reader fences old pages across an incarnation reset, a failed reopen and a disconnect", async () => {
+  const w = new Wire(),
+    client = await setup(w);
+  w.handlers["sessions/open"] = () => ({ ...opened, backwardsCursor: "more" });
+  const { view } = client.inspect("s", "p");
+  await view.refresh();
+  const delayed = deferred<{ data: SessionTurn[] }>();
+  w.handlers["turns/list"] = () => delayed.promise;
+  const late = view.older().then(
+    () => false,
+    () => true,
+  );
+  w.handlers["sessions/changes"] = () => {
+    throw error(-32021);
+  };
+  w.handlers["sessions/open"] = () => {
+    throw error(-32012);
+  };
+  await expect(view.refresh()).rejects.toThrow();
+  expect(view.state.turns).toEqual([]);
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    incarnation: "new",
+    turns: [{ ...turn, turnId: "new" }],
+  });
+  await view.refresh();
+  delayed.resolve({ data: [turn] });
+  expect(await late).toBe(true);
+  expect(view.state.turns.map((t) => t.turnId)).toEqual(["new"]);
+  w.receiver.disconnected();
+  expect(view.state.turns).toEqual([]);
+  await expect(view.refresh()).rejects.toThrow();
+  client.dispose();
+});
+
+test("complete directories bound expired and cyclic cursors without replacing readable rows", async () => {
+  const w = new Wire(),
+    client = await setup(w);
+  const d = await client.directory(["p"], { complete: true });
+  let expires = true;
+  w.handlers["sessions/list"] = ({ cursor }) => {
+    if (cursor && expires) {
+      expires = false;
+      throw error(-32021);
+    }
+    return {
+      hostId: "h",
+      projectId: "p",
+      directoryVersion: 2,
+      sessions: [{ ...row, title: "incomplete" }],
+      nextCursor: "again",
+    };
+  };
+  await expect(d.refresh()).rejects.toThrow("Invalid directory cursor");
+  expect(w.requests("sessions/list").length).toBe(5);
+  expect(d.rows("p")).toEqual([row]);
+  client.dispose();
+});
+
+test("same-scope consumers recover together from a stream gap and cancel the last pending offer", async () => {
+  const w = new Wire(),
+    client = await setup(w);
+  const left = await client.directory(["p"]);
+  const right = await client.directory(["p"], { includeArchived: true });
+  w.send("session/removed", { hostId: "h", sessionId: "s", directoryVersion: 3 }, 2, "dir1", "d");
+  await tick();
+  expect(w.directory).toBe(2);
+  w.send(
+    "session/upserted",
+    { session: { ...row, title: "current" }, directoryVersion: 4 },
+    1,
+    "dir2",
+    "d",
+  );
+  for (const d of [left, right]) {
+    expect(d.rows("p")[0].title).toBe("current");
+    d.close();
+  }
+  const pending = deferred<object>();
+  w.handlers["sessions/subscribeDirectory"] = () => pending.promise;
+  const next = client.createDirectory(["p"]);
+  const refreshing = next.refresh();
+  await tick();
+  next.close();
+  pending.resolve({ subscriptionId: "late", epoch: "d", directoryVersion: 4 });
+  await expect(refreshing).rejects.toThrow();
+  expect(w.requests("sessions/unsubscribeDirectory").map((p) => p.subscriptionId)).toEqual([
+    "dir1",
+    "dir2",
+    "late",
+  ]);
+  client.dispose();
+});
+
+test("manual refresh without changes retains the last page only for temporary failures", async () => {
+  const w = new Wire();
+  w.methods = w.methods.filter((m) => m !== "sessions/changes");
+  const client = await setup(w);
+  const { view } = client.inspect("s", "p");
+  await view.refresh();
+  const previous = view.state.turns;
+  expect(previous.map((t) => t.turnId)).toEqual(["t"]);
+  w.handlers["sessions/open"] = () => {
+    throw error(-32012);
+  };
+  await expect(view.refresh()).rejects.toThrow();
+  expect(view.state.turns).toEqual(previous);
+  w.handlers["sessions/open"] = () => {
+    throw error(-32010);
+  };
+  await expect(view.refresh()).rejects.toThrow();
+  expect(view.state.turns).toEqual([]);
+  client.dispose();
+});
+
+test("a minimal refresh cannot carry inspected turns into a different project or child session", async () => {
+  for (const change of [{ projectId: "another" }, { parentSessionId: "parent" }]) {
+    const w = new Wire(),
+      client = await setup(w);
+    const current = await client.open("other");
+    const reader = client.inspect("s", "p");
+    await reader.view.refresh();
+    expect(reader.view.state.turns).toHaveLength(1);
+    w.handlers["sessions/open"] = () => ({ ...opened, session: { ...row, ...change } });
+    await expect(reader.view.refresh()).rejects.toThrow();
+    expect(reader.view.state.turns).toEqual([]);
+    expect(client.current).toBe(current);
+    reader.close();
+    client.dispose();
+  }
+});

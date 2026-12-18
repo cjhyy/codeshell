@@ -29,7 +29,7 @@ type Detail = SessionV3Result<"session-v2/items/read">;
 type Address = { turnId: string; itemId: string };
 type Owner = {
   options: ClientOptions;
-  inputs: Inputs;
+  inputs?: Inputs;
   connection(): Connection;
   foreground(): boolean;
   authorize(row: Opened["session"]): void;
@@ -118,10 +118,11 @@ export class Session {
     readonly id: string,
     private owner: Owner,
     history?: History,
+    private readonly inspectionProject?: string,
   ) {
     this.history = history;
     this.previousIncarnation = history?.incarnation;
-    this.project = history?.session.projectId;
+    this.project = history?.session.projectId ?? inspectionProject;
     this.mobile = owner.options.profile === "mobile";
   }
   private project?: string;
@@ -168,11 +169,12 @@ export class Session {
       hasOlder: !!h?.edges.desc,
       hasNewer: !!h?.edges.asc,
       evicted: !!h?.evicted,
-      optimistic: this.closed ? [] : this.owner.inputs.visible(this.id, view.items),
+      optimistic: this.closed ? [] : (this.owner.inputs?.visible(this.id, view.items) ?? []),
       suppressed: new Map(this.overlay.suppressed),
     };
   }
   action(card: SessionItem) {
+    if (this.inspectionProject) return;
     const binding = this.cards.get(card);
     if (
       !binding ||
@@ -325,7 +327,7 @@ export class Session {
         check(this.current(gen));
         try {
           if (!this.history || reopen || !c.has("session-v2/sessions/changes")) {
-            await this.open(c, gen, expanding);
+            await this.open(c, gen, expanding, !!this.inspectionProject && !reopen);
             opened = true;
           } else if (!(await this.recover(c, gen))) {
             reopen = true;
@@ -336,7 +338,9 @@ export class Session {
             await this.readPending(c, gen);
             check(this.current(gen));
           }
-          if (push) await this.subscribe(c, gen);
+          if (this.inspectionProject) {
+            if (!opened) await this.readPending(c, gen);
+          } else if (push) await this.subscribe(c, gen);
           else {
             this.polling = true;
             if (!opened && this.owner.foreground()) await this.readPending(c, gen);
@@ -360,10 +364,10 @@ export class Session {
       throw err;
     }
   }
-  private async open(c: Connection, gen: number, expanding?: string) {
+  private async open(c: Connection, gen: number, expanding?: string, retain = false) {
     const old = this.history;
     // An expired stream is not a fallback if the new open fails.
-    this.history = undefined;
+    if (!retain) this.history = undefined;
     this.pending = undefined;
     this.owner.changed();
     check(this.current(gen));
@@ -382,6 +386,7 @@ export class Session {
         answer.session.sessionId === this.id &&
         answer.session.hostId === c.hostId,
     );
+    this.checkInspection(answer.session);
     this.owner.authorize(answer.session);
     this.project = answer.session.projectId;
     const raced = opening.row;
@@ -420,7 +425,7 @@ export class Session {
     this.owner.observed(row);
     this.previousIncarnation = h.incarnation;
     this.pending = this.owner.foreground() ? answer.pending : undefined;
-    this.owner.inputs.observe(this.id, [...h.items.values()]);
+    this.owner.inputs?.observe(this.id, [...h.items.values()]);
     this.owner.changed();
     if (h.anchor && !h.turns.has(h.anchor.turnId))
       await this.restoreAnchor(c, h, gen, old?.origins.get(h.anchor.turnId));
@@ -475,6 +480,15 @@ export class Session {
       await this.navigate("desc", c, h, () => check(this.current(gen)));
     }
   }
+  private checkInspection(row: Opened["session"]) {
+    if (
+      this.inspectionProject &&
+      (row.projectId !== this.inspectionProject || row.parentSessionId !== undefined)
+    ) {
+      this.history = undefined;
+      throw Error("Session outside inspection scope");
+    }
+  }
   private async readPending(c: Connection, gen: number) {
     const prior = this.history!.session;
     const accept = this.owner.pendingRead(this.history!);
@@ -486,6 +500,7 @@ export class Session {
         answer.session.hostId === c.hostId &&
         answer.session.sessionId === this.id,
     );
+    this.checkInspection(answer.session);
     if (answer.incarnation !== this.history?.incarnation)
       throw Object.assign(Error("Stream changed"), { code: -32021 });
     this.staleRow = false;
@@ -545,7 +560,7 @@ export class Session {
       check(typeof page.next === "number" && page.next >= h.watermark, "Invalid changes watermark");
       h.apply(batch, this.full);
       h.watermark = page.next;
-      this.owner.inputs.observe(this.id, batch.items);
+      this.owner.inputs?.observe(this.id, batch.items);
       return true;
     }
   }
@@ -658,7 +673,7 @@ export class Session {
           this.restart(false, true);
           return;
         }
-        this.owner.inputs.observe(this.id, items);
+        this.owner.inputs?.observe(this.id, items);
         this.owner.resumeRow(h, true);
         if (!this.busy) this.restarts = 0;
         break;
@@ -701,7 +716,7 @@ export class Session {
     this.checkpoint();
     check(this.expanded.has(turnId) || this.expanded.size < 100, "Too many expanded turns");
     this.expanded.add(turnId);
-    if (this.mobile && this.owner.connection().push() && !this.limited) {
+    if (!this.inspectionProject && this.mobile && this.owner.connection().push() && !this.limited) {
       const ready = this.start(false, turnId);
       const gen = this.generation;
       await ready;
@@ -712,6 +727,7 @@ export class Session {
   async collapse(turnId: string) {
     if (
       this.expanded.delete(turnId) &&
+      !this.inspectionProject &&
       this.mobile &&
       this.owner.connection().push() &&
       !this.limited
@@ -788,7 +804,7 @@ export class Session {
           request,
           dir,
         );
-        this.owner.inputs.observe(
+        this.owner.inputs?.observe(
           this.id,
           page.data.flatMap((t) => t.items ?? []),
         );
@@ -829,7 +845,7 @@ export class Session {
         // splice disconnected ranges or silently displace a pinned anchor.
         h.ingest(page, request, dir, "seek");
       }
-      this.owner.inputs.observe(
+      this.owner.inputs?.observe(
         this.id,
         page.data.flatMap((t) => t.items ?? []),
       );
@@ -865,7 +881,7 @@ export class Session {
       h.putItem(item, deferOutput ? 2 : 3);
     }
     h.trim(options.turnId);
-    this.owner.inputs.observe(this.id, page.data);
+    this.owner.inputs?.observe(this.id, page.data);
     this.owner.changed();
     return page;
   }
@@ -955,7 +971,7 @@ export class Session {
         h.putItem(i, 4);
       }
       h.trim(options.turnId);
-      this.owner.inputs.observe(this.id, answer.data);
+      this.owner.inputs?.observe(this.id, answer.data);
       this.owner.changed();
       return answer;
     });

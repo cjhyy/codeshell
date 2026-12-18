@@ -71,6 +71,11 @@ export function bytes(value: string) {
 
 type Identity = { subscriptionId: string; epoch: string };
 type Listener = (notice: Notice) => void;
+type DirectoryOffer = {
+  ready: Promise<SessionV3Result<"session-v2/sessions/subscribeDirectory">>;
+  close(): void;
+  flush(): void;
+};
 /** Hold early deliveries only for the duration of this offer. The wire schema
  * has no epoch on params. An adapter may additionally know the envelope epoch. */
 export class Connection {
@@ -105,6 +110,49 @@ export class Connection {
   }
   deliver(n: Notice) {
     for (const listener of [...this.listeners]) listener(n);
+  }
+  // The Host replaces a watch of the same scope. Keep a single sequence
+  // checker and fan out only validated deliveries, including early notices.
+  private channels = new Map<
+    string | undefined,
+    {
+      offer: DirectoryOffer;
+      readers: Map<Listener, () => void>;
+    }
+  >();
+  directory(projectId: string | undefined, receive: Listener, gap: () => void): DirectoryOffer {
+    let channel = this.channels.get(projectId);
+    if (!channel) {
+      const readers = new Map<Listener, () => void>();
+      const offer = this.offer(
+        true,
+        () =>
+          this.rpc("session-v2/sessions/subscribeDirectory", {
+            hostId: this.hostId,
+            ...(projectId !== undefined && { projectId }),
+          }),
+        (event) => {
+          for (const reader of [...readers.keys()]) if (readers.has(reader)) reader(event);
+        },
+        () => {
+          this.channels.delete(projectId);
+          offer.close();
+          for (const restart of [...readers.values()]) restart();
+        },
+      );
+      channel = { offer, readers };
+      this.channels.set(projectId, channel);
+    }
+    const { offer, readers } = channel;
+    readers.set(receive, gap);
+    return {
+      ...offer,
+      close: () => {
+        if (!readers.delete(receive) || readers.size) return;
+        if (this.channels.get(projectId) === channel) this.channels.delete(projectId);
+        offer.close();
+      },
+    };
   }
   offer<T extends Identity>(
     directory: boolean,
