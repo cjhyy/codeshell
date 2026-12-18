@@ -703,6 +703,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         title: entry.title,
         show: false,
         backgroundThrottling: false,
+        useChromiumUserAgent: true,
         humanOperating: () => entry.humanOperating === true,
         onUnattendedPopup: entry.unattended
           ? () => {
