@@ -1,11 +1,73 @@
+// Passed as data to the self-contained frame functions. Match HTML tokens,
+// never the label, placeholder, accessible name or user-entered value.
+export const manualFieldSelector = [
+  'input[type="password" i]',
+  ...[
+    "current-password",
+    "new-password",
+    "one-time-code",
+    "cc-name",
+    "cc-given-name",
+    "cc-additional-name",
+    "cc-family-name",
+    "cc-number",
+    "cc-exp",
+    "cc-exp-month",
+    "cc-exp-year",
+    "cc-csc",
+    "cc-type",
+  ].map((token) => `[autocomplete~="${token}" i]`),
+].join(",");
+
+/** Runs in the target frame immediately before physical input. */
+export function inspectInputTarget(
+  target: Element | null,
+  selector: string,
+  mode: "target" | "focus" | "pointer",
+  ...protectedNodes: Element[]
+) {
+  const manual = (el: Element) =>
+    protectedNodes.includes(el) ||
+    !!el.closest(selector) ||
+    !!el.closest("label")?.control?.matches(selector);
+  if (target) {
+    if (!target.isConnected || target.ownerDocument !== document) return "stale";
+    if (manual(target)) return "manual";
+  }
+  if (mode === "focus") {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active && manual(active)) return "manual";
+    // An unscoped key must not enter a child document with unknown focus.
+    if (!active || (target ? active !== target : active.matches("iframe,frame"))) return "lost";
+  }
+  if (mode === "pointer" && target) {
+    const rect = target.getBoundingClientRect();
+    const x = (Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2;
+    const y = (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2;
+    let hit = document.elementFromPoint(x, y);
+    while (hit?.shadowRoot) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    if (hit && manual(hit)) return "manual";
+    if (!hit || (!target.contains(hit) && hit.getRootNode() === target.getRootNode()))
+      return "lost";
+  }
+  return true;
+}
+
 /** These functions run in the target frame. Keep them self-contained. */
 export function collectPageNodes({
   mode,
+  selector: manualSelector,
   cap,
   mediaLimits,
   seenMedia = [],
 }: {
   mode: "interactive" | "media";
+  selector: string;
   cap: number;
   mediaLimits?: Record<"link" | "image" | "video", number>;
   seenMedia?: string[];
@@ -46,6 +108,15 @@ export function collectPageNodes({
       : "a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable],[role],[tabindex],canvas";
   const clean = (text: string | null | undefined) =>
     (text ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const safeText = (node: Element | null, omitControls = false) => {
+    if (!node || node.closest(manualSelector)) return "";
+    const exclude = omitControls ? `input,textarea,select,${manualSelector}` : manualSelector;
+    if (omitControls && node.matches(exclude)) return "";
+    if (!node.querySelector(exclude)) return node.textContent ?? "";
+    const copy = node.cloneNode(true) as Element;
+    copy.querySelectorAll(exclude).forEach((field) => field.remove());
+    return copy.textContent ?? "";
+  };
   const visit = (root: Document | ShadowRoot) => {
     for (const element of root.querySelectorAll("*")) {
       if (nodes.length >= cap) {
@@ -54,6 +125,7 @@ export function collectPageNodes({
       }
       if (element.matches(selector)) {
         if (mode === "media") {
+          if (element.closest(manualSelector)) continue;
           const kind =
             element instanceof HTMLAnchorElement
               ? "link"
@@ -92,7 +164,7 @@ export function collectPageNodes({
               kind,
               url,
               role: kind,
-              name: clean(element instanceof HTMLImageElement ? element.alt : element.textContent),
+              name: clean(element instanceof HTMLImageElement ? element.alt : safeText(element)),
             });
           }
         } else {
@@ -142,22 +214,12 @@ export function collectPageNodes({
                         ? "canvas"
                         : "button");
             const sensitive =
-              input?.type === "password" ||
-              /(?:^|\s)(?:current-password|new-password|one-time-code|cc-number|cc-csc)(?:\s|$)/i.test(
-                element.getAttribute("autocomplete") ?? "",
-              );
-            // A wrapping label can contain a textarea's original value as text,
-            // even after its live value changes. Omit controls from label text.
-            const labelText = (label: Element | null) => {
-              if (!label || !sensitive) return label?.textContent ?? "";
-              const copy = label.cloneNode(true) as Element;
-              copy.querySelectorAll("input,textarea,select").forEach((control) => control.remove());
-              return copy.matches("input,textarea,select") ? "" : (copy.textContent ?? "");
-            };
+              !!element.closest(manualSelector) ||
+              !!element.closest("label")?.control?.matches(manualSelector);
             const labelled = element
               .getAttribute("aria-labelledby")
               ?.split(/\s+/)
-              .map((id) => labelText(root.getElementById(id)))
+              .map((id) => safeText(root.getElementById(id), sensitive))
               .join(" ");
             const form =
               element instanceof HTMLInputElement ||
@@ -168,10 +230,16 @@ export function collectPageNodes({
             const name = clean(
               element.getAttribute("aria-label") ||
                 labelled ||
-                (form?.labels ? Array.from(form.labels).map(labelText).join(" ") : "") ||
+                (form?.labels
+                  ? Array.from(form.labels, (label) => safeText(label, sensitive)).join(" ")
+                  : "") ||
                 element.getAttribute("placeholder") ||
                 element.getAttribute("title") ||
-                (sensitive ? "" : (element as HTMLElement).innerText || element.textContent),
+                (sensitive
+                  ? ""
+                  : element.querySelector(manualSelector)
+                    ? safeText(element)
+                    : (element as HTMLElement).innerText || element.textContent),
             );
             nodes.push(element);
             metadata.push({
@@ -190,7 +258,7 @@ export function collectPageNodes({
 }
 
 /** Cross-origin frame contents are read through their own Puppeteer Frame. */
-export function readFrameText(): string {
+export function readFrameText(manualSelector: string): string {
   const roots: Array<Document | ShadowRoot> = [document];
   const text: string[] = [];
   for (let index = 0; index < roots.length; index++) {
@@ -199,10 +267,11 @@ export function readFrameText(): string {
       root instanceof Document
         ? (root.querySelector("main,article,[role=main]") ?? root.body)
         : root;
-    if (content) {
+    if (content && !(content instanceof Element && content.closest(manualSelector))) {
       // A detached clone avoids modifying the actual page or copying input values.
       const clone = document.createElement("div");
       for (const child of content.childNodes) clone.appendChild(child.cloneNode(true));
+      clone.querySelectorAll(manualSelector).forEach((field) => field.remove());
       clone.querySelectorAll("p,div,li,br,h1,h2,h3,h4,h5,h6,tr,section").forEach((node) => {
         node.before("\n");
         node.after("\n");
@@ -213,7 +282,7 @@ export function readFrameText(): string {
       text.push(clone.textContent ?? "");
     }
     for (const element of root.querySelectorAll("*")) {
-      if (element.shadowRoot) roots.push(element.shadowRoot);
+      if (element.shadowRoot && !element.closest(manualSelector)) roots.push(element.shadowRoot);
     }
   }
   return text.join("\n");
