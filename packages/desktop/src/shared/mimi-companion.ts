@@ -170,7 +170,7 @@ export interface MimiCompanionApi {
  * Which character plays the moving form. Sprite characters share the stage
  * model and the move set (see the character pack guideline).
  */
-export const MIMI_APPEARANCES = ["mimi-sprite", "shiro-sprite", "maki-sprite"] as const;
+export const MIMI_APPEARANCES = ["mimi-sprite", "shiro-sprite", "maki-sprite", "ikun-sprite"] as const;
 export type MimiAppearance = (typeof MIMI_APPEARANCES)[number];
 export const MIMI_DEFAULT_APPEARANCE: MimiAppearance = "mimi-sprite";
 

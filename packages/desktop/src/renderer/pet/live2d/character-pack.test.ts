@@ -378,5 +378,6 @@ describe("pose library", () => {
       expect(CHARACTER_RENDERERS[appearance]?.id).toBe(appearance);
     }
     expect(spriteCharacter("maki-sprite").name).toBe("Maki");
+    expect(spriteCharacter("ikun-sprite").name).toBe("iKun");
   });
 });

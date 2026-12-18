@@ -29,6 +29,12 @@ export const CHARACTER_RENDERERS: Record<MimiCompanionState["appearance"], Chara
     Actor: SpriteActor,
     effects: SPRITE_EFFECTS,
   },
+  "ikun-sprite": {
+    id: "ikun-sprite",
+    label: "iKun 动画集",
+    Actor: SpriteActor,
+    effects: SPRITE_EFFECTS,
+  },
   "shiro-sprite": {
     id: "shiro-sprite",
     label: "Shiro 姿势集",

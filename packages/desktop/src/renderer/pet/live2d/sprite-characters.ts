@@ -1,3 +1,4 @@
+import ikunAtlas from "../../assets/ikun/spritesheet-v2.webp";
 import mimiAtlas from "../../assets/mimi-papillon/spritesheet-v2.webp";
 import mimiPerformerAtlas from "../../assets/mimi-papillon/performer-v1.webp";
 import shiroAtlas from "../../assets/shiro/spritesheet-v2.webp";
@@ -49,6 +50,7 @@ export interface SpriteCharacter {
 }
 
 export const SPRITE_CHARACTERS = {
+  "ikun-sprite": { name: "iKun", atlas: ikunAtlas },
   "mimi-sprite": {
     name: "Mimi",
     atlas: mimiAtlas,

@@ -22,6 +22,7 @@ const CHARACTER_LABELS: Record<MimiAppearance, TranslationKey> = {
   "mimi-sprite": "pet.settings.characterMimi",
   "shiro-sprite": "pet.settings.characterShiro",
   "maki-sprite": "pet.settings.characterMaki",
+  "ikun-sprite": "pet.settings.characterIkun",
 };
 
 /** A row of mutually exclusive choices drawn as buttons (character, mode). */
