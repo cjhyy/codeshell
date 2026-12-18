@@ -36,6 +36,7 @@ const isolated = {
 };
 const {
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   findCodeShellWindow,
   captureRendererErrors,
   verifyElectronMainIdentity,
@@ -139,31 +140,40 @@ async function verifyRecoveredAnswer(seed) {
   assert.equal(expected.length, seed.answer.chars);
   assert.equal(hash(expected), seed.answer.sha256, "IPC retains every original answer byte");
 
-  // Completed large messages deliberately show one bounded source page. Read
-  // every page through the actual controls instead of expecting hidden tail DOM.
-  const pager = win.locator('[data-message-kind="assistant"] [data-paged-text]').first();
-  await pager
-    .getByRole("status")
-    .filter({ hasText: /^Page 1$/ })
-    .waitFor();
-  assert.equal(
-    await pager.getByRole("button", { name: "Previous page", exact: true }).isDisabled(),
-    true,
-  );
-  const next = pager.getByRole("button", { name: "Next page", exact: true });
+  // The v3 reader pages byte ranges. Each range is also paged into
+  // bounded Markdown source views. Exercise both sets of controls.
+  const item = win.locator('[data-session-feed] [data-item-type="agentMessage"]').first();
+  const range = item.locator('[data-range="text"]');
+  const pager = item.locator("[data-paged-text]").first();
   const pages = [];
-  for (;;) {
-    const text = await pager.locator("pre").textContent();
-    assert.ok(text && text.length <= 32 * 1024, "each visible page has bounded complete text");
-    pages.push(text);
-    if (await next.isDisabled()) break;
-    assert.ok(pages.length < 64, "pagination reaches the end of the owned answer");
-    await next.click();
-    await pager
-      .getByRole("status")
-      .filter({ hasText: new RegExp(`^Page ${pages.length + 1}$`) })
-      .waitFor();
+  let offset = 0;
+  while (offset < expected.length) {
+    const position = expected.slice(offset, offset + 1200);
+    await range.click();
+    // The first projection can have the same prefix as the full range.
+    await item.locator('[aria-busy="false"]').first().waitFor();
+    await pager.locator("pre").filter({ hasText: position }).waitFor();
+    const previous = pager.getByRole("button", { name: "Previous page", exact: true });
+    const next = pager.getByRole("button", { name: "Next page", exact: true });
+    await pager.getByRole("status").filter({ hasText: "Page 1" }).waitFor();
+    assert.equal(await previous.isDisabled(), true);
+    let index = 1;
+    for (;;) {
+      const text = await pager.locator("pre").textContent();
+      assert.ok(text && text.length <= 32 * 1024, "each visible page has bounded complete text");
+      assert.equal(hash(text), hash(expected.slice(offset, offset + text.length)));
+      pages.push(text);
+      offset += text.length;
+      if (await next.isDisabled()) break;
+      assert.ok(pages.length < 64, "pagination reaches the end of the owned answer");
+      await next.click();
+      await pager
+        .getByRole("status")
+        .filter({ hasText: "Page " + ++index })
+        .waitFor();
+    }
   }
+  assert.equal(await range.count(), 0);
   assert.ok(pages.length > 1, "the fixture exercises real large-message pagination");
   assert.equal(pages.join(""), expected, "all UI pages retain the complete IPC answer in order");
   await pager.getByText(/OWNED ANSWER 1199/).waitFor();
@@ -171,6 +181,8 @@ async function verifyRecoveredAnswer(seed) {
 }
 try {
   await seedRecords();
+  // A late no-project prompt must not cover the recovery review after hydration.
+  await seedViewOnlyWorkbench(isolated);
   const seed = await json(join(isolated.home, "recovery-seed.json"));
   await step("launch real guarded Main/preload/renderer", async () => {
     app = await launchCodeShellElectron({
@@ -289,6 +301,25 @@ try {
           source.sha256,
           "backup bytes match the accepted receipt",
         );
+      // Recovery also promises a valid legacy checkpoint. Audit it
+      // independently after comparing the actual v3 UI to every source byte.
+      const audited = await win.evaluate(async (id) => {
+        let after, through;
+        for (let pages = 1; pages <= 64; pages++) {
+          const page = await window.codeshell.getSessionOutputJournal(id, { after, through });
+          if (
+            page.status !== "ok" ||
+            !page.historicalGap ||
+            page.next === after ||
+            (through && through !== page.through)
+          )
+            throw Error("Invalid recovery page");
+          if (page.complete) return pages;
+          after = page.next;
+          through = page.through;
+        }
+        throw Error("Unbounded recovery checkpoint");
+      }, seed.id);
       const operations = await rows(join(isolated.home, "recovery-operations.jsonl"));
       const afterApply = operations.slice(
         operations.findIndex((item) => item.operation === "sessions:outputRecoveryApply") + 1,
@@ -296,6 +327,7 @@ try {
       const recoveredPages = afterApply.filter(
         (item) => item.operation === "sessions:outputJournal",
       ).length;
+      assert.equal(recoveredPages, audited);
       assert.ok(recoveredPages >= 2, "fresh checkpoint must complete multiple real journal pages");
       const oldRead = await win.evaluate(
         ({ id, cursor }) => window.codeshell.getSessionOutputJournal(id, { after: cursor }),

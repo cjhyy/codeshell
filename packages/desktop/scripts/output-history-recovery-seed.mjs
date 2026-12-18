@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionManager } from "../../core/dist/session/session-manager.js";
 import { SessionOutputJournal } from "../../core/dist/session/output-journal.js";
 import { SessionOutputCoverageStore } from "../../core/dist/session/output-coverage-state.js";
@@ -34,6 +36,18 @@ if (process.argv.includes("--append-after-checkpoint")) {
   manager.updateSessionState(id, { status: "completed" });
 } else {
   const bundle = manager.create(cwd, "fixture", "codex", id, null, "desktop");
+  const registry = new SessionV2Directory(join(root, "session-v2"), sessionsRoot, cwd);
+  try {
+    assert.ok(
+      registry.register({
+        projectId: unassignedSessionProject,
+        sessionId: id,
+        createdAt: bundle.state.startedAt,
+      }),
+    );
+  } finally {
+    registry.close();
+  }
   const base = bundle.transcript.getEvents()[0].id;
   const user = bundle.transcript.appendMessage("user", "OWNED ORIGINAL QUESTION", {
     clientMessageId: "owned-original-input",
