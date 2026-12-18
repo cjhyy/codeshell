@@ -271,6 +271,7 @@ export function createDesktopHost(
       }
     },
     confirmRecoveryHold: supervisor.confirmRecoveryHold.bind(supervisor),
+    outputRecoveryRegistration: supervisor.outputRecoveryRegistration.bind(supervisor),
     generationSignal: supervisor.generationSignal.bind(supervisor),
     async workbenchTerminal(
       event: Pick<IpcMainEvent, "sender" | "senderFrame">,

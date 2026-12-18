@@ -99,6 +99,17 @@ export function registerDesktopOutputHistoryHost(deps: {
   historyWindows: () => BrowserWindow[];
   archive?: Parameters<typeof registerActivityHistoryIpc>[2];
   confirmRecoveryHold: (sessionId: string, token: string) => Promise<() => void>;
+  outputRecoveryRegistration: (
+    request:
+      | { action: "pending"; sessionId: string }
+      | {
+          action: "prepare" | "settle";
+          sessionId: string;
+          token: string;
+          projectId: string | null;
+          planId?: string;
+        },
+  ) => Promise<unknown>;
   activityHost: Parameters<typeof registerActivityHistoryIpc>[3];
   bridge: () => AgentBridge | null;
   external: () => ExternalRuntimeControl | null;
@@ -106,10 +117,31 @@ export function registerDesktopOutputHistoryHost(deps: {
   registerCleanup?: (cleanup: () => Promise<void>) => void;
 }): SessionOutputHistoryRecovery {
   const desktop = createDesktopOutputRecoveryAuthorizer(deps);
+  // The Host checks the same token it confirmed for the held fence.
+  const held = new Map<string, string>();
   const service = new SessionOutputHistoryRecovery({
     bridge: deps.bridge,
     external: deps.external,
-    acquireFence: (sessionId) => acquireHostedOutputHistoryRecovery(sessionId, deps.confirmRecoveryHold),
+    acquireFence: (sessionId) =>
+      acquireHostedOutputHistoryRecovery(sessionId, async (id, token) => {
+        const release = await deps.confirmRecoveryHold(id, token);
+        held.set(id, token);
+        return () => {
+          if (held.get(id) === token) held.delete(id);
+          release();
+        };
+      }),
+    registration: {
+      pending: async (sessionId) =>
+        (await deps.outputRecoveryRegistration({ action: "pending", sessionId })) === true,
+      async change(action, sessionId, projectId, planId) {
+        const token = held.get(sessionId);
+        if (!token) throw Error("Output recovery fence is not held");
+        return String(
+          await deps.outputRecoveryRegistration({ action, sessionId, token, projectId, planId }),
+        );
+      },
+    },
     authorize: (sessionId, caller) =>
       caller.kind === "desktop"
         ? desktop(sessionId, caller)

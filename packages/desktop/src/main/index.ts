@@ -1272,6 +1272,7 @@ taskInboxDisposers.push(mobileShell.attachTaskInbox(taskInboxService));
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
   confirmRecoveryHold: desktopHost.confirmRecoveryHold,
+  outputRecoveryRegistration: desktopHost.outputRecoveryRegistration,
   activityHost: desktopHost,
   ipcMain,
   windows: () => [...mainWindows],

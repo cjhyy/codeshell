@@ -335,6 +335,27 @@ export class DesktopHostSupervisor {
     }
   }
 
+  /**
+   * The directory side of one fenced output-history recovery. Prepare and
+   * settle are bound to the hold this supervisor confirmed for that token.
+   */
+  async outputRecoveryRegistration(
+    request:
+      | { action: "pending"; sessionId: string }
+      | {
+          action: "prepare" | "settle";
+          sessionId: string;
+          token: string;
+          projectId: string | null;
+          planId?: string;
+        },
+  ): Promise<unknown> {
+    if (request.action !== "pending" && this.recoveryHolds.get(request.sessionId) !== request.token)
+      throw Error("Output recovery fence is not held");
+    await this.waitUntilReady();
+    return this.request("host/outputRecoveryRegistration", { ...request });
+  }
+
   async waitUntilReady(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     if (this.stopped) throw new Error("Desktop Host is unavailable");

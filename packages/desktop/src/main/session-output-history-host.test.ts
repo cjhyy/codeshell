@@ -188,6 +188,7 @@ test.each(["workspace", "session"] as const)(
     let mobileAuthorizations = 0;
     const shared = registerDesktopOutputHistoryHost({
       confirmRecoveryHold: async () => () => {},
+      outputRecoveryRegistration: () => Promise.reject(new Error("planning must not register")),
       ipcMain: {
         handle: (name, handler) => {
           handlers.set(name, handler as any);

@@ -143,6 +143,17 @@ await serveSessionIndexWorker({
           );
         case "session-v2/registeredProject":
           return { projectId: sessionV2.registeredProject(payload as string) ?? null };
+        // Only the Host's fenced output-history recovery sends these three.
+        case "session-v2/prepareRecoveryRebind":
+          return sessionV2.prepareRecoveryRebind(
+            ...(payload as Parameters<SessionV2Directory["prepareRecoveryRebind"]>),
+          );
+        case "session-v2/settleRecoveryRebind":
+          return sessionV2.settleRecoveryRebind(
+            ...(payload as Parameters<SessionV2Directory["settleRecoveryRebind"]>),
+          );
+        case "session-v2/recoveryRebindPending":
+          return sessionV2.recoveryRebindPending(payload as string);
         case "session-v2/historyIdentity":
           return sessionV2.historyIdentity(
             ...(payload as Parameters<SessionV2Directory["historyIdentity"]>),

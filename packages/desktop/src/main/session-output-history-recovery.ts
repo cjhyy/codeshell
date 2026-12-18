@@ -43,6 +43,8 @@ export class SessionOutputHistoryRecovery {
   private readonly evidenceFiles = new Map<string, OutputHistoryRecoveryEvidence[]>();
   private readonly recovery: OutputHistoryRecovery;
   private readonly pendingRetirement = new Map<string, () => void>();
+  /** Prepared registrations whose settle is still owed under the held fence. */
+  private readonly pendingRegistration = new Map<string, string | null>();
   constructor(
     private readonly deps: {
       acquireFence?: (sessionId: string) => Promise<() => void>;
@@ -56,6 +58,19 @@ export class SessionOutputHistoryRecovery {
       retire: (sessionId: string) => void | Promise<void>;
       /** Only for synthetic tests; production always checks the actual registries. */
       assertBackgroundIdle?: (sessionId: string) => void;
+      /**
+       * The Session v2 registration of this exact recovery. Prepare and
+       * settle run only while this service holds the Session's write fence.
+       */
+      registration?: {
+        pending(sessionId: string): Promise<boolean>;
+        change(
+          action: "prepare" | "settle",
+          sessionId: string,
+          projectId: string | null,
+          planId?: string,
+        ): Promise<string>;
+      };
     },
   ) {
     this.recovery = new OutputHistoryRecovery(() => sessionsRoot(), {
@@ -92,6 +107,20 @@ export class SessionOutputHistoryRecovery {
     };
   }
   private async retire(sessionId: string): Promise<boolean> {
+    // The registration moves first, so reopened views find the new identity.
+    if (this.pendingRegistration.has(sessionId)) {
+      try {
+        const result = await this.deps.registration!.change(
+          "settle",
+          sessionId,
+          this.pendingRegistration.get(sessionId)!,
+        );
+        if (result !== "rebound") return false;
+        this.pendingRegistration.delete(sessionId);
+      } catch {
+        return false;
+      }
+    }
     let complete = true;
     try {
       await this.deps.bridge()?.resetOutputHistoryRecovery(sessionId);
@@ -108,13 +137,49 @@ export class SessionOutputHistoryRecovery {
     this.pendingRetirement.delete(sessionId);
     return true;
   }
+  /**
+   * A checkpoint published before this process lost its in-memory recovery
+   * (Main restart) still owes the registration change prepared for it. Only
+   * finishes that durable preparation, under the same authorization and a
+   * newly held write fence; it never prepares, registers or accepts anything.
+   */
+  private async finishRegistration(
+    sessionId: string,
+    authorized: OutputHistoryRecoveryAuthorization,
+  ): Promise<void> {
+    const registration = this.deps.registration;
+    if (!registration || this.pendingRetirement.has(sessionId)) return;
+    if (!(await registration.pending(sessionId))) return;
+    authorized.assertCurrent();
+    await this.assertIdle(sessionId, authorized.ownerWebContentsId);
+    authorized.assertCurrent();
+    const release = this.deps.acquireFence
+      ? await this.deps.acquireFence(sessionId)
+      : acquireOutputHistoryRecovery(sessionId);
+    try {
+      authorized.assertCurrent();
+      await this.assertIdle(sessionId, authorized.ownerWebContentsId);
+      authorized.assertCurrent();
+      const result = await registration.change("settle", sessionId, authorized.projectId);
+      authorized.assertCurrent();
+      if (result === "rebound") await this.deps.retire(sessionId);
+    } finally {
+      release();
+    }
+  }
   // Recovery state is not part of a v3 chat page. Return flags only, under
   // the same caller and physical workspace checks as a recovery review.
   async status(sessionId: string, caller: OutputHistoryRecoveryCaller) {
     const authorized = await this.deps.authorize(sessionId, caller);
     authorized.assertCurrent();
-    const state = new SessionManager().readSessionState(sessionId);
+    let state = new SessionManager().readSessionState(sessionId);
     authorized.assertCurrent();
+    if (state?.outputHistoryRecovery?.historicalGap === true) {
+      await this.finishRegistration(sessionId, authorized).catch(() => {});
+      authorized.assertCurrent();
+      state = new SessionManager().readSessionState(sessionId);
+      authorized.assertCurrent();
+    }
     return {
       projectId: authorized.projectId,
       incomplete:
@@ -186,12 +251,16 @@ export class SessionOutputHistoryRecovery {
       const authority = this.authority(sessionId, authorized);
       const validated = this.recovery.validate(sessionId, input, authority);
       if (validated) {
-        if (
-          validated.status === "applied" &&
-          this.pendingRetirement.has(sessionId) &&
-          !(await this.retire(sessionId))
-        )
-          return { status: "blocked", sessionId, reason: "storage_error" };
+        if (validated.status === "applied") {
+          if (this.pendingRetirement.has(sessionId)) {
+            if (!(await this.retire(sessionId)))
+              return { status: "blocked", sessionId, reason: "storage_error" };
+          } else {
+            await this.finishRegistration(sessionId, authorized);
+            if (await this.deps.registration?.pending(sessionId))
+              return { status: "blocked", sessionId, reason: "storage_error" };
+          }
+        }
         return validated;
       }
       release = this.deps.acquireFence
@@ -208,6 +277,20 @@ export class SessionOutputHistoryRecovery {
       authority.assertCurrent();
       await this.assertIdle(sessionId, authorized.ownerWebContentsId);
       authorized.assertCurrent();
+      // A registered Session records which registration this plan replaces
+      // before Core can publish it. A stale or foreign registration stops here.
+      if (this.deps.registration) {
+        const prepared = await this.deps.registration.change(
+          "prepare",
+          sessionId,
+          authorized.projectId,
+          input.planId,
+        );
+        authority.assertCurrent();
+        if (prepared === "prepared") this.pendingRegistration.set(sessionId, authorized.projectId);
+        else if (prepared !== "unregistered")
+          return { status: "blocked", sessionId, reason: "unavailable" };
+      }
       let result: OutputHistoryRecoveryResult,
         committedStorageError = false;
       try {
@@ -237,6 +320,12 @@ export class SessionOutputHistoryRecovery {
         release = undefined;
         if (!(await this.retire(sessionId)))
           return { status: "blocked", sessionId, reason: "storage_error" };
+      } else if (this.pendingRegistration.has(sessionId)) {
+        // Nothing was published: discard the preparation, keep the registration.
+        this.pendingRegistration.delete(sessionId);
+        await this.deps
+          .registration!.change("settle", sessionId, authorized.projectId)
+          .catch(() => {});
       }
       if (committedStorageError) return { status: "blocked", sessionId, reason: "storage_error" };
       return result;
@@ -244,6 +333,8 @@ export class SessionOutputHistoryRecovery {
       return { status: "blocked", sessionId, reason: "busy" };
     } finally {
       this.evidenceFiles.delete(sessionId);
+      // Only a retained fence can still settle a preparation in this process.
+      if (!this.pendingRetirement.has(sessionId)) this.pendingRegistration.delete(sessionId);
       release?.();
     }
   }

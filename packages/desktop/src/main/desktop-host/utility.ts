@@ -573,6 +573,37 @@ const directoryService = new SessionDirectoryService({
   async repair(ids) { await index.projectDirectory?.(ids); },
   changed(id) { void index.changed(id).catch(() => {}); },
 });
+/**
+ * Private Main pipe only. Prepare and settle require the output-history write
+ * fence Main holds for this exact recovery; no client supplies these fields.
+ */
+async function outputRecoveryRegistration(params: unknown) {
+  const { action, sessionId, token, projectId, planId } = (params ?? {}) as Record<string, unknown>;
+  if (typeof sessionId !== "string") throw new Error("Invalid output recovery registration");
+  const db = await storage;
+  if (action === "pending")
+    return (await db.request<boolean>("session-v2/recoveryRebindPending", sessionId)) === true;
+  if (
+    typeof token !== "string" ||
+    !historyFence.owns(sessionId, token) ||
+    (projectId !== null && typeof projectId !== "string")
+  )
+    throw new Error("Output recovery fence is not held");
+  const project = projectId ?? unassignedSessionProject;
+  if (action === "prepare") {
+    if (typeof planId !== "string") throw new Error("Invalid output recovery registration");
+    return db.request("session-v2/prepareRecoveryRebind", [sessionId, project, planId]);
+  }
+  if (action !== "settle") throw new Error("Invalid output recovery registration");
+  const result = await db.request<string>("session-v2/settleRecoveryRebind", [sessionId, project]);
+  if (!historyFence.owns(sessionId, token)) throw new Error("Output recovery fence is not held");
+  if (result === "rebound") {
+    // Old views, cursors and live state all belong to the replaced identity.
+    sessionReads.liveSource?.invalidate(sessionId);
+    directoryService.announce(await sessionReadHostId(), project, sessionId);
+  }
+  return result;
+}
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
@@ -907,6 +938,16 @@ parent.on("message", ({ data, ports }) => {
     const { sessionId, token } = data.params ?? {};
     parent.postMessage({ jsonrpc: "2.0", id: data.id, result: typeof sessionId === "string" &&
       typeof token === "string" && historyFence.owns(sessionId, token) });
+    return;
+  }
+  if (!ports.length && isRpcRequest(data) && data.method === "host/outputRecoveryRegistration") {
+    void outputRecoveryRegistration(data.params).then(
+      (result) => parent.postMessage({ jsonrpc: "2.0", id: data.id, result }),
+      (error) => parent.postMessage({ jsonrpc: "2.0", id: data.id, error: {
+        code: -32603,
+        message: error instanceof Error ? error.message : "Output recovery registration failed",
+      } }),
+    );
     return;
   }
   if (!ports.length && isDesktopHostControl(data) && data.type === "runtime-path") {
