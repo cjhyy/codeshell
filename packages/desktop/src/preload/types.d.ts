@@ -1644,6 +1644,7 @@ export interface CodeshellApi
     active?: boolean;
   }): void;
   revokeBuiltInBrowserFromRuntime(sessionId: string): Promise<BrowserRuntimeHandoffStatus>;
+  browserActivityTitle(sessionId: string, ids: string[]): Promise<string | null>;
   browserActivity(
     sessionId: string,
     ids: string[],

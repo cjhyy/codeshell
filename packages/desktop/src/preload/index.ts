@@ -680,6 +680,10 @@ if (desktopHost) {
   ipcRenderer.send(DesktopHostIpc.connect);
 }
 
+function browserActivity(sessionId: string, ids: string[], view: "title" | "page") {
+  return ipcRenderer.invoke("browser-runtime:activity", sessionId, ids, view);
+}
+
 contextBridge.exposeInMainWorld("codeshell", {
   ...(desktopHost && {
     sessionV3: desktopHost.sessionV3,
@@ -1827,8 +1831,9 @@ contextBridge.exposeInMainWorld("codeshell", {
   }) => ipcRenderer.send("browser:guest-attached", payload),
   revokeBuiltInBrowserFromRuntime: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
-  browserActivity: (sessionId: string, ids: string[]) =>
-    ipcRenderer.invoke("browser-runtime:activity", sessionId, ids),
+  browserActivity: (sessionId: string, ids: string[]) => browserActivity(sessionId, ids, "page"),
+  browserActivityTitle: (sessionId: string, ids: string[]) =>
+    browserActivity(sessionId, ids, "title"),
   browserTakeover: (
     sessionId: string,
     id: string,
