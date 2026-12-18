@@ -138,6 +138,7 @@ async function fixture(extraSessions: string[] = []) {
     root,
     workerDataRoot,
     historyDirectory,
+    historyFile: join(historyDirectory, "history-2.sqlite"),
     projectId,
     sessions,
     at,
@@ -404,7 +405,8 @@ test("已登记会话经业务线程读取，追加、双连接续页、缺项�
   );
   for (const cursor of ["bad", page.nextCursor])
     assert.equal((await f.ask(turns, { ...f.at, cursor })).error?.code, -32602);
-  assert.ok(existsSync(join(f.historyDirectory, "history-1.sqlite")));
+  assert.ok(existsSync(f.historyFile));
+  assert.equal(existsSync(join(f.historyDirectory, "history-1.sqlite")), false);
   // 水位仍能证明曾发布过，不能用刚读过的索引回包。
   const park = (name: string) => renameSync(join(f.root, sessionId, name), join(f.dir, name));
   park("output-journal.jsonl");
@@ -490,7 +492,7 @@ test("严格参数和登记拒绝伪造范围、错项目、错根、草稿与�
   f.move();
   assert.equal((await f.ask("session-v2/sessions/open", f.at)).error?.code, -32010);
   assert.equal((await f.ask(items, f.at)).error?.code, -32010);
-  assert.equal(existsSync(join(f.historyDirectory, "history-1.sqlite")), false);
+  assert.equal(existsSync(f.historyFile), false);
   assert.equal(f.server.bridge.hasChild(), false);
 });
 
@@ -780,7 +782,7 @@ test("未接入历史读取的同步调用方只公布原能力，不触发存�
     assert.ok(answer && "error" in answer);
     assert.equal(answer.error.code, -32601);
   }
-  assert.equal(existsSync(join(f.historyDirectory, "history-1.sqlite")), false);
+  assert.equal(existsSync(f.historyFile), false);
 });
 
 test("Hub 双 socket 对齐完整目录，越权、幂等冲突、退订、降级和重连", async () => {
@@ -1131,5 +1133,8 @@ test("Hub WS concurrent subscriptions announce exactly the committed evictions",
   const offers = await Promise.all(inputs.slice(4).map((input) => f.ask(sub, input)));
   await f.ask("session-v2/sessions/unsubscribe", { hostId: f.hostId, subscriptionId: "absent" });
   assert.deepEqual(dropped, ids.slice(0, 2));
-  assert.deepEqual(offers.map((x) => f.sessionV3[sub].result.parse(x.result).evicted), dropped);
+  assert.deepEqual(
+    offers.map((x) => f.sessionV3[sub].result.parse(x.result).evicted),
+    dropped,
+  );
 });

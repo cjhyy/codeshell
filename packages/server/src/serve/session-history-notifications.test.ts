@@ -60,7 +60,8 @@ test("零订阅的 Hub 只投影带游标的输出，两个独立数据根各自
               params: { sessionId, event },
             }),
           );
-        const file = join(dataDir, "session-v2", "history-2.sqlite");
+        const historyPath = join("session-v2", "history-2.sqlite");
+        const file = join(dataDir, historyPath);
         try {
           expect(server.tabCount()).toBe(0);
           emit("live", { type: "session_user_message", text: "未提交" });
@@ -80,7 +81,7 @@ test("零订阅的 Hub 只投影带游标的输出，两个独立数据根各自
         } finally {
           await server.close();
         }
-        expect(existsSync(join(workerDataRoot, "session-v2", "history-1.sqlite"))).toBe(false);
+        expect(existsSync(join(workerDataRoot, historyPath))).toBe(false);
         expect(existsSync(file)).toBe(true);
         const db = sqliteDriver()!(file, true);
         try {
