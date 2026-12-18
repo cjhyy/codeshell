@@ -17,7 +17,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function fakeClaude(body: string): string {
+function fakeClaude(body: string, { init = true, result = "" } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "codeshell-claude-items-"));
   dirs.push(dir);
   const command = join(dir, "claude.mjs");
@@ -28,9 +28,9 @@ const send = (record) => console.log(JSON.stringify({ session_id: "root", ...rec
 let n = 0;
 const frame = (type, fields, parent = null) =>
   send({ type: "stream_event", uuid: "frame-" + ++n, parent_tool_use_id: parent, event: { type, ...fields } });
-send({ type: "system", subtype: "init" });
+${init ? 'send({ type: "system", subtype: "init" });' : ""}
 ${body}
-send({ type: "result", subtype: "success" });
+send({ type: "result", subtype: "success"${result ? `, result: ${JSON.stringify(result)}` : ""} });
 `,
   );
   chmodSync(command, 0o755);
@@ -64,7 +64,11 @@ const at = (blockIndex: number) => ({
   blockIndex,
 });
 
-async function run(resume: boolean): Promise<StreamEvent[]> {
+async function run(
+  resume: boolean,
+  body = MESSAGE,
+  options: Parameters<typeof fakeClaude>[1] = {},
+): Promise<StreamEvent[]> {
   const runtime = new ClaudeCodeRuntime({
     cwd: process.cwd(),
     businessSessionId: "sess-claude-items",
@@ -75,7 +79,7 @@ async function run(resume: boolean): Promise<StreamEvent[]> {
       close: async () => {},
     },
     exposedToolNames: [],
-    command: fakeClaude(MESSAGE),
+    command: fakeClaude(body, options),
     ...(resume ? { resumeRuntimeSessionId: "root" } : {}),
   });
   runtimes.push(runtime);
@@ -115,4 +119,72 @@ test.each([
     },
   ]);
   expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
+});
+
+/**
+ * Two complete records without an API id (one replayed), then a raw message
+ * with a tool call and a thinking block between its two text blocks.
+ */
+const RECORDS = `
+const record = (uuid, content) =>
+  send({ type: "assistant", uuid, parent_tool_use_id: null, message: { role: "assistant", content } });
+record("rec-1", [{ type: "thinking", thinking: "t" }, { type: "text", text: "same" }]);
+record("rec-2", [{ type: "text", text: "same" }]);
+record("rec-1", [{ type: "thinking", thinking: "t" }, { type: "text", text: "same" }]);
+frame("message_start", { message: { id: "msg-2" } });
+frame("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+frame("content_block_delta", { index: 0, delta: { type: "text_delta", text: "one" } });
+frame("content_block_stop", { index: 0 });
+frame("content_block_start", { index: 1, content_block: { type: "tool_use", id: "read-2", name: "Read", input: {} } });
+frame("content_block_stop", { index: 1 });
+frame("content_block_start", { index: 2, content_block: { type: "thinking", thinking: "" } });
+frame("content_block_stop", { index: 2 });
+frame("content_block_start", { index: 3, content_block: { type: "text", text: "" } });
+frame("content_block_delta", { index: 3, delta: { type: "text_delta", text: "two" } });
+frame("content_block_stop", { index: 3 });
+frame("message_stop", {});
+`;
+
+/** Only raw frames: two text blocks of one message around a tool call. */
+const RAW_ONLY = `
+frame("message_start", { message: { id: "msg-3" } });
+frame("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+frame("content_block_delta", { index: 0, delta: { type: "text_delta", text: "one" } });
+frame("content_block_stop", { index: 0 });
+frame("content_block_start", { index: 1, content_block: { type: "tool_use", id: "read-3", name: "Read", input: {} } });
+frame("content_block_stop", { index: 1 });
+frame("content_block_start", { index: 2, content_block: { type: "text", text: "" } });
+frame("content_block_delta", { index: 2, delta: { type: "text_delta", text: "two" } });
+frame("content_block_stop", { index: 2 });
+frame("message_stop", {});
+`;
+
+const texts = (events: StreamEvent[]) =>
+  events.flatMap((event) =>
+    event.type === "text_delta"
+      ? [[event.text, event.itemSource?.itemId, event.itemSource?.blockIndex]]
+      : [],
+  );
+
+test.each([
+  ["init", true],
+  ["the final result", false],
+])("a resume confirmed by %s keeps record and block identity", async (_, init) => {
+  const options = { init: init as boolean, result: "sameoneother" };
+  const records = await run(true, RECORDS, options);
+  expect(texts(records)).toEqual([
+    ["same", "rec-1", 1],
+    ["same", "rec-2", 0],
+    ["one", "msg-2", 0],
+    ["two", "msg-2", 3],
+  ]);
+  expect(records.filter((event) => event.type === "turn_complete")).toEqual([
+    { type: "turn_complete", reason: "completed" },
+  ]);
+  const raw = await run(true, RAW_ONLY, { ...options, result: "onetwo" });
+  expect(texts(raw)).toEqual([
+    ["one", "msg-3", 0],
+    ["two", "msg-3", 2],
+  ]);
+  expect(raw.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
 });

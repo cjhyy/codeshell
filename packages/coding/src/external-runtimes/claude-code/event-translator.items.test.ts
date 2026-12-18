@@ -446,6 +446,81 @@ describe("Claude resume text identity", () => {
     expect(resume.hasPublished).toBe(true);
   });
 
+  test("complete records without an API id are separate messages keyed by their uuid", () => {
+    const resume = new ClaudeResumeText();
+    const record = (uuid: string, content: Record<string, unknown>[]) =>
+      resume.observe({ type: "assistant", uuid, message: { role: "assistant", content } });
+    const text = { type: "text", text: "same" };
+    expect(record("one", [text])).toBe(true);
+    expect(record("two", [text])).toBe(true);
+    expect(record("one", [text])).toBe(false);
+    record("three", [{ type: "thinking", thinking: "t" }, text]);
+    record("four", [{ type: "tool_use", id: "t", name: "Read" }, text, text]);
+    expect(take(resume, true)).toEqual([
+      ["same", source("one", 0)],
+      ["same", source("two", 0)],
+      ["same", source("three", 1)],
+      ["same", source("four", 1)],
+      ["same", source("four", 2)],
+    ]);
+  });
+
+  test("a record without an id never takes over an identified or raw message", () => {
+    const resume = new ClaudeResumeText();
+    const frame = (uuid: string, event: Record<string, unknown>) =>
+      resume.observe({ type: "stream_event", uuid, event });
+    resume.observe({
+      type: "assistant",
+      uuid: "rec",
+      message: { content: [{ type: "text", text: "first" }] },
+    });
+    frame("f1", { type: "message_start", message: { id: "m" } });
+    frame("f2", { type: "content_block_start", index: 0, content_block: { type: "text" } });
+    frame("f3", {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text: "ra" },
+    });
+    resume.observe({
+      type: "assistant",
+      uuid: "env",
+      message: { content: [{ type: "text", text: "raw" }] },
+    });
+    frame("f4", { type: "content_block_stop", index: 0 });
+    frame("f5", { type: "message_stop" });
+    resume.observe({
+      type: "assistant",
+      uuid: "rec-2",
+      message: { id: "msg-n", content: [{ type: "text", text: "named" }] },
+    });
+    expect(take(resume, true)).toEqual([
+      ["first", source("rec", 0)],
+      ["raw", source("m", 0)],
+      ["named", source("msg-n", 0)],
+    ]);
+  });
+
+  test("a result never collapses several raw blocks into one unidentified piece", () => {
+    for (const id of ["m", undefined]) {
+      const resume = new ClaudeResumeText();
+      let n = 0;
+      const frame = (event: Record<string, unknown>) =>
+        resume.observe({ type: "stream_event", uuid: `f${++n}`, event });
+      frame({ type: "message_start", message: id ? { id } : {} });
+      for (const [index, text] of ["one", "two"].entries()) {
+        frame({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
+        frame({ type: "content_block_delta", index, delta: { type: "text_delta", text } });
+        frame({ type: "content_block_stop", index });
+      }
+      frame({ type: "message_stop" });
+      expect(take(resume, true, "onetwo")).toEqual([
+        ["one", id ? source(id, 0) : undefined],
+        ["two", id ? source(id, 1) : undefined],
+      ]);
+      expect(resume.incomplete).toBe(false);
+    }
+  });
+
   test("a lost buffer releases nothing and reports incomplete", () => {
     const resume = new ClaudeResumeText();
     const frame = (uuid: string, event: Record<string, unknown>) =>

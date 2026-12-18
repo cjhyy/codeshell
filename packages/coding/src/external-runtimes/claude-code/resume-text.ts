@@ -32,9 +32,13 @@ interface Block {
 }
 
 interface Message {
+  /** Release order of this message within the process; never leaves the buffer. */
+  serial: number;
   id?: string;
   /** The uuid of a complete record that carried no API message id. */
   recordId?: string;
+  /** Raw stream frames reached this message. */
+  raw: boolean;
   blocks: Map<number, Block>;
   open?: number;
   next: number;
@@ -53,11 +57,17 @@ function blockText(block: unknown): string {
   return type === "text" && typeof text === "string" ? text : "";
 }
 
+/** A released piece plus the block it came from, which anonymous text lacks. */
+interface PendingPiece extends ClaudeResumePiece {
+  slot: string;
+}
+
 export class ClaudeResumeText {
   private readonly seenFrames = new Set<string>();
   private readonly closedMessages = new Set<string>();
   private current?: Message;
-  private pending: ClaudeResumePiece[] = [];
+  private messages = 0;
+  private pending: PendingPiece[] = [];
   private chars = 0;
   private fragments = 0;
   private lost = false;
@@ -106,7 +116,13 @@ export class ClaudeResumeText {
     }
     if (uuid) this.seenFrames.add(uuid);
 
+    // A complete record without an API id that no raw message is waiting for
+    // is a message of its own, identified by its uuid. Nothing else joins it.
+    const standalone =
+      assistant && !id && uuid !== undefined && !(this.current?.raw && !this.current.complete);
     if (
+      standalone ||
+      this.current?.recordId !== undefined ||
       (start && this.current && (!id || this.current.id)) ||
       (assistant && id && this.current?.id && this.current.id !== id)
     )
@@ -114,6 +130,9 @@ export class ClaudeResumeText {
     if (this.lost) return true;
 
     const message: Message = (this.current ??= {
+      serial: ++this.messages,
+      ...(standalone ? { recordId: uuid } : {}),
+      raw: false,
       blocks: new Map(),
       next: 0,
       complete: false,
@@ -121,10 +140,17 @@ export class ClaudeResumeText {
       unframedEnvelopes: 0,
     });
     message.id ??= id;
+    if (!assistant) message.raw = true;
     if (assistant) {
-      if (content.length === 1 && message.open !== undefined) {
+      if (!standalone && content.length === 1 && message.open !== undefined) {
         this.completeBlock(this.block(message, message.open), content[0]);
-      } else if (content.length === 1 && uuid && !message.complete && !message.stopped) {
+      } else if (
+        !standalone &&
+        content.length === 1 &&
+        uuid &&
+        !message.complete &&
+        !message.stopped
+      ) {
         // A CLI may deliver standalone block envelopes without raw frames.
         // Their UUIDs distinguish even identical siblings with a shared ID.
         this.completeBlock(this.block(message, message.unframedEnvelopes++), content[0]);
@@ -185,27 +211,21 @@ export class ClaudeResumeText {
     else if (this.current) this.drain(this.current, false);
     const pieces = this.pending;
     this.pending = [];
-    if (rawOnly && resultText && pieces.length) {
-      // The result replaces the raw fragments; it is theirs only if they share one block.
-      const keys = new Set(pieces.map((piece) => JSON.stringify(piece.itemSource ?? null)));
-      const [first] = pieces;
+    const [first] = pieces;
+    if (rawOnly && resultText && first && pieces.every((piece) => piece.slot === first.slot)) {
+      // The result replaces the fragments of one block and keeps that block's
+      // identity. Fragments of several blocks keep their own identities.
       this.published = true;
-      return [
-        {
-          text: resultText,
-          ...(keys.size === 1 && first!.itemSource ? { itemSource: first!.itemSource } : {}),
-        },
-      ];
+      return [{ text: resultText, ...(first.itemSource ? { itemSource: first.itemSource } : {}) }];
     }
-    const merged: ClaudeResumePiece[] = [];
+    const merged: PendingPiece[] = [];
     for (const piece of pieces) {
       const last = merged.at(-1);
-      if (last && JSON.stringify(last.itemSource) === JSON.stringify(piece.itemSource))
-        last.text += piece.text;
+      if (last && last.slot === piece.slot) last.text += piece.text;
       else merged.push({ ...piece });
     }
     this.published ||= merged.length > 0;
-    return merged;
+    return merged.map(({ text, itemSource }) => ({ text, ...(itemSource ? { itemSource } : {}) }));
   }
 
   private block(message: Message, index: number): Block {
@@ -251,6 +271,7 @@ export class ClaudeResumeText {
       if (block.text.length > block.emitted) {
         const id = message.id ?? message.recordId;
         this.pending.push({
+          slot: `${message.serial}:${message.next}`,
           text: block.text.slice(block.emitted),
           ...(id ? { itemSource: externalItemSource(id, message.next) } : {}),
         });
