@@ -1032,6 +1032,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         open: true,
         revealFile: {
           path: detail.path!,
+          ...(detail.line ? { line: detail.line } : {}),
           cwd: detail.cwd ?? null,
           nonce,
           consumed: false,
