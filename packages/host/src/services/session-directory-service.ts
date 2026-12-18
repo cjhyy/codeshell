@@ -108,6 +108,12 @@ export class SessionDirectoryService {
     },
   ) {}
 
+  /** A trusted Host change outside `run`, such as a recovered registration. */
+  announce(hostId: string, projectId: string, sessionId: string) {
+    for (const notify of listeners.get(hostId) ?? []) notify(projectId);
+    this.deps.changed?.(sessionId);
+  }
+
   async snapshot(authority: DirectoryAuthority, projectId?: string): Promise<DirectorySnapshot> {
     return (await this.run(authority, projectId)) as DirectorySnapshot;
   }

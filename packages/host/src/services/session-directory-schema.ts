@@ -93,6 +93,11 @@ const TABLES = `
     PRIMARY KEY (sessionId, incarnation, principal, method, operationId)
   );
   CREATE INDEX IF NOT EXISTS directory_receipt_age ON directory_writes(createdAt);
+  -- An explicitly accepted history checkpoint, prepared under its write fence
+  -- while this registration still matched. Settled only by the same recovery.
+  CREATE TABLE IF NOT EXISTS directory_recovery_rebinds (
+    sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, planId TEXT NOT NULL
+  );
 `;
 
 /** Create what is missing and return the Host's stable id. Run inside one transaction. */

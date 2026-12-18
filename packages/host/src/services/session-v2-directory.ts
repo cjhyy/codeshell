@@ -1,4 +1,5 @@
 import { DirectoryArchives } from "./session-directory-archive.js";
+import { recoveredEpoch } from "./session-directory-recovery.js";
 import { SessionDirectoryQuery } from "./session-directory-query.js";
 import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
 import type { MobileActivity } from "@cjhyy/code-shell-core/session-v2";
@@ -494,6 +495,117 @@ export class SessionV2Directory {
     )
       return false;
     return this.register({ sessionId, projectId, createdAt: current.state.startedAt });
+  }
+
+  /**
+   * Trusted output-history recovery only, while its write fence is held and
+   * before Core publishes the accepted checkpoint. Records that this exact
+   * registration, still matching the Session on disk, expects that plan.
+   */
+  prepareRecoveryRebind(
+    sessionId: string,
+    projectId: string,
+    planId: string,
+  ): "prepared" | "unregistered" | "refused" {
+    if (!SESSION_ID.test(sessionId) || typeof planId !== "string" || !planId) return "refused";
+    return this.db.transaction(() => {
+      const row = this.db.get<Registration>(
+        "SELECT * FROM registered_sessions WHERE sessionId=?",
+        [sessionId],
+      );
+      if (!row) return this.draft(sessionId) ? "refused" : "unregistered";
+      if (row.projectId !== projectId || !this.current(row) || this.archives.pending(sessionId))
+        return "refused";
+      this.db.run("INSERT OR REPLACE INTO directory_recovery_rebinds VALUES (?, ?, ?)", [
+        sessionId,
+        row.incarnation,
+        planId,
+      ]);
+      return "prepared";
+    });
+  }
+
+  /** Whether a prepared recovery still awaits its registration change. */
+  recoveryRebindPending(sessionId: string): boolean {
+    if (!SESSION_ID.test(sessionId)) return false;
+    return !!this.db.get("SELECT 1 FROM directory_recovery_rebinds WHERE sessionId=?", [
+      sessionId,
+    ]);
+  }
+
+  /**
+   * Same fence as prepare. Moves the registration and everything bound to its
+   * identity to the checkpoint Core published for the prepared plan, proven by
+   * the checkpoint's own receipt chain back to the identity recorded at
+   * prepare. Without a published checkpoint for that plan, discards the
+   * preparation and keeps the registration. Never registers a Session.
+   */
+  settleRecoveryRebind(
+    sessionId: string,
+    projectId: string,
+  ): "rebound" | "unchanged" | "unregistered" | "refused" {
+    if (!SESSION_ID.test(sessionId)) return "refused";
+    return this.db.transaction(() => {
+      const row = this.db.get<Registration>(
+        "SELECT * FROM registered_sessions WHERE sessionId=?",
+        [sessionId],
+      );
+      const pending = this.db.get<{ incarnation: string; planId: string }>(
+        "SELECT incarnation, planId FROM directory_recovery_rebinds WHERE sessionId=?",
+        [sessionId],
+      );
+      if (!row) return pending || this.draft(sessionId) ? "refused" : "unregistered";
+      if (row.projectId !== projectId || this.archives.pending(sessionId)) return "refused";
+      const discard = () =>
+        this.db.run("DELETE FROM directory_recovery_rebinds WHERE sessionId=?", [sessionId]);
+      const current = this.readSession(sessionId);
+      if (!current) return "refused";
+      if (row.incarnation === current.incarnation) {
+        if (!this.current(row) || (pending && pending.incarnation !== row.incarnation))
+          return "refused";
+        // The prepared plan was never published: the registration stays.
+        if (pending) {
+          discard();
+          return "unchanged";
+        }
+        // A repeated settle after this registration already moved.
+        return recoveredEpoch(this.root, sessionId, current.state, row.incarnation)
+          ? "rebound"
+          : "unchanged";
+      }
+      if (!pending || pending.incarnation !== row.incarnation) return "refused";
+      const epoch = recoveredEpoch(this.root, sessionId, current.state, current.incarnation);
+      if (
+        !epoch ||
+        epoch.planId !== pending.planId ||
+        epoch.before !== row.incarnation ||
+        this.project(epoch.previous) !== row.projectId ||
+        this.rootId(epoch.previous) !== this.rootId(current.state) ||
+        this.project(current.state) !== row.projectId ||
+        current.state.startedAt !== row.createdAt
+      )
+        return "refused";
+      const next = current.incarnation;
+      for (const table of [
+        "registered_sessions",
+        "session_sources",
+        "session_creation_receipts",
+        "session_title_attempts",
+        "session_inputs",
+        "directory_writes",
+      ])
+        this.db.run(`UPDATE ${table} SET incarnation=? WHERE sessionId=? AND incarnation=?`, [
+          next,
+          sessionId,
+          row.incarnation,
+        ]);
+      // Activity and order are materialized from the old journal; rebuild them.
+      this.db.run("DELETE FROM directory_activity WHERE sessionId=?", [sessionId]);
+      discard();
+      advanceProjectVersion(this.db, row.projectId, sessionId);
+      if (!this.current({ ...row, incarnation: next })) throw Error("Recovered Session changed");
+      return "rebound";
+    });
   }
 
   registeredProject(sessionId: string): string | undefined {
