@@ -6,7 +6,15 @@ import {
 
 /** Moves a character pack can add on top of the base atlas. Each is bound to
  * a surface the stage model put the character on (see stage-model). */
-export const PACK_MOVES = ["sit-type", "kick", "poke", "lie-wait"] as const;
+export const PACK_MOVES = [
+  "sit-type",
+  "kick",
+  "poke",
+  "lie-wait",
+  "typing",
+  "scroll",
+  "drag",
+] as const;
 export type PackMoveName = (typeof PACK_MOVES)[number];
 
 export interface PackMove {
@@ -82,6 +90,12 @@ export function packMove(
   if (!cueActive)
     return state.perch === "title-bar" && pack.moves["lie-wait"] ? "lie-wait" : undefined;
   const action = state.activity.action;
+  if (
+    pack.moves.typing &&
+    (action === "type" || action === "key" || (action === "click" && state.element === "text"))
+  )
+    return "typing";
+  if ((action === "scroll" || action === "drag") && pack.moves[action]) return action;
   let move: PackMoveName | undefined;
   if (state.perch === "on-field" && (action === "type" || action === "key" || action === "click"))
     move = "sit-type";
