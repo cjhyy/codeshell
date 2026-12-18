@@ -382,7 +382,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 2 | **索引和读接口**：`history-1.sqlite`、投影器、`open` / `turns/list` / `items/list` / `items/read` | `packages/host/src/services/`、存储 worker | 追加一半时读、日志被换、索引文件删掉重建、65MB 会话首页耗时，各有测试 · 完成 · [#850](https://github.com/cjhyy/codeshell/pull/850) |
 | 3 | **目录补齐**：外部运行时、无项目、自动化会话登记；`session_settings`、`session_meta`、`updateSettings`、`updateMeta`、目录订阅；发送路径由主进程填权限和模型；外部运行时生成标题 | `host-worker.ts`、外部运行时启动路径、`agent-run-metadata.ts` | 12-15 方案的第 1–3 步原样并入 · 完成 · [#851](https://github.com/cjhyy/codeshell/pull/851)、[#852](https://github.com/cjhyy/codeshell/pull/852)、[#853](https://github.com/cjhyy/codeshell/pull/853)、[#856](https://github.com/cjhyy/codeshell/pull/856)、[#857](https://github.com/cjhyy/codeshell/pull/857) |
 | 4 | **实时**：`subscribe`、条目通知、`sessions/changes` 对账、中继限频 | `desktop-host/`、`mobile-remote/` | 断线、积压触发 resync、Host 重启换 `epoch` 三种情况下，客户端最终状态和直接读历史一致 · 完成 · [#858](https://github.com/cjhyy/codeshell/pull/858) |
-| 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 |
+| 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 · 完成 · [#859](https://github.com/cjhyy/codeshell/pull/859) |
 | 6 | **桌面迁移** | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
 | 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） |
 | 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 |
@@ -532,7 +532,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
   工具名以实现时仓内的实际名字为准；原则是只按工具定义的声明和固定的名字表，不解析输出内容。
 
-- **命令输出的边界**：原生 Bash 在写日志前已经头尾截断到 10 万字符，也不产生流式输出（`bash.ts:260`）。所以原生会话的 `commandExecution` 这次只有工具记下的那部分输出，没有实时输出增量；Codex app-server 有命令输出增量，但现在的转换器（`codex/event-translator.ts:190` 起的分支）没有处理 `item/commandExecution/outputDelta`，第 8 步要补上这个分支才有实时输出。给原生命令补完整输出和流式输出是生产侧的另一件事，不在这次范围。
+- **命令输出的边界**：原生 Bash 在写日志前已经头尾截断到 10 万字符，也不产生流式输出（`bash.ts:260`）。所以原生会话的 `commandExecution` 这次只有工具记下的那部分输出，没有实时输出增量；Codex app-server 有命令输出增量，但现在的转换器（`codex/event-translator.ts:190` 起的分支）没有处理 `item/commandExecution/outputDelta`，第 8 步要补上这个分支。转换器只接受当前线程、当前轮内已经开始且尚未结束的可见命令，按命令独立计算 UTF-16 偏移。运行时通过私有回调提供片段，Host 校验绑定并把 CLI 轮号映射到本次会话的运行标识后送进 `SessionLiveSource.commandOutput`。完成帧仍按工具结果写日志，增量不拼到助手文字或工具参数里。给原生命令补完整输出和流式输出是生产侧的另一件事，不在这次范围。
 - **子代理**：不依赖子会话的日志（§10）。父会话日志里带 `agentId` 的事件折成 `parentItemId = 子代理条目 id` 的子条目。
   - **挂到哪一轮**：先按 `agentId` 找到它原来的 `subAgent` 条目，挂在那一条所在的轮下；找不到才用最近一轮兜底。后台子代理跑到父会话的下一轮时，内容仍然归在发起它的那一轮。
   - 子条目的 id 带上所属的 `agentId`，不同子代理里相同的工具调用 id 不会撞。
@@ -597,8 +597,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - **只读观察是第四种数据来源**（第二轮评审指出，代码核实成立）。在外部终端里启动、CodeShell 只观察的会话不启动房间代理（`room-manager.ts` 的 `openLinkedSession`），内容来自跟踪 CLI 自己写的 transcript / rollout 文件（`cc-room/transcript-subscriptions.ts` → `ingestTranscriptMessages`），手机走单独的 `ccRoom.subscribeTranscript`。这条路不经过 `sessionRoomOutput`，上一条覆盖不到。做法：
   - 文件跟踪器把读到的记录转成同一种流事件，写进这个房间对应会话的输出日志；跟踪位置沿用现有的检查点（`transcript-checkpoints.ts`）。
   - 四种来源汇到同一处：原生引擎事件、外部运行时事件、房间代理事件、外部 CLI 文件跟踪 → 流事件 → 日志 → `fold` → 索引。
-  - **观察切到接管时不重复**：条目 id 一律取 CLI 自己的标识（Codex 的 item id、Claude Code 的消息 uuid 和 `tool_use` id），不用我们这边的序号。同一条内容不管从文件来还是从代理来，id 相同，按 id 覆盖。接管后文件跟踪停掉，由代理事件接着写；接管前文件里已有而代理会重放的部分靠 id 覆盖吸收。
+  - **观察切到接管时不重复**：条目 id 一律取 CLI 自己的标识（Codex 的 item id、Claude Code 的消息标识和 `tool_use` id），不用我们这边的序号。同一条内容不管从文件来还是从代理来，id 相同，按 id 覆盖。接管后文件跟踪停掉，由代理事件接着写；接管前文件里已有而代理会重放的部分靠 id 覆盖吸收。
   - 一个 CLI 消息含多个内容块时，文字和思考使用消息标识加原始块序号（`itemSource.blockIndex`）区分。文件跟踪、流式增量、完整消息使用一致的序号，不能在过滤块后重新编号。工具仍使用 `tool_use` id。
+  - Claude 的 `stream_event.uuid` 标识一帧，同一消息的相邻帧可以不同。流式路径从 `message_start.message.id` 取得消息标识，完整消息和文件记录用同一个 `message.id`。缺少消息 id 的完整记录才用消息自身的 uuid。恢复时逐块交付已核实的新增文字，保留块序号和消息归属。工具参数片段和结束帧按消息、原始块序号找到对应的 `tool_use`，不能取最近打开的工具。
   - 删除清单加上：`ccRoom.subscribeTranscript` / `unsubscribeTranscript`、`TranscriptSubscriptionManager` 面向界面的订阅部分（文件跟踪本身保留，改成只写日志）。
 - 房间里超过 64 KiB 的结果：原始日志还在时用 `items/read` 取全文；日志那一段被淘汰后只剩归档里的 64 KiB（§4.2）。这是长期保留策略，对房间和普通会话相同。
 - 「只读观察 / 已接管 / 被别的 Codex 占着」是会话级状态，放在 `sessions/open` 的会话记录和 `session/status` 里。接管、发送这些和读无关的 `room.*` 命令这次不动。
@@ -1014,3 +1015,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §7、§13.5 在 `a20e5b919` 上复验。设置和整行各自核对版本，改名、置顶和模型设置的两组测试共覆盖 144 种回执顺序，均与各组最终提交的值一致。首屏与同一会话的目录行冲突时只补读一轮 `notLoaded` 核实会话记录，保留原来的水位、历史和等待方。原 20 项探针均通过。另复现推送连接尚未取得目录行时，写回执已到，核实期间切走再切回或刷新同一会话，会话视图仍持有旧标题。会话订阅和 `changes` 都不提供标题。复用历史时须让当前视图完成未决的记录核实，已退役视图的回包不得改变当前授权。
 
 §7、§13.5 在 `9af5e48ab` 上复验。切回会话时先显示缓存历史。若写入成功后会话记录仍待核实，复用这份历史的当前视图会在订阅同步后独立核实一次，也可在旧读取先完成时提前核实。核实异步完成，`open` 返回时可能仍在进行。旧视图的回包和拒权不影响新视图，当前撤权继续生效。没有推送时复用前台读取等待方的请求。原 20 项探针、144 种回执顺序、8 个切换和同步场景、129 项客户端回归均通过。再次双向遍历 337 轮并回放 42 组输入，Chromium 与 Hermes 的恢复结果均与 Host 直读一致。
+
+**12-19 第 8 步外部运行时的生产入口核对（`c468f6305`）。**
+
+§13.3、§13.5 核对 Codex 转换器和 `session-live-command.ts`。在基线中只有测试调用 `SessionLiveSource.commandOutput`。用两个交错命令复现实时片段缺失，补入带类型的开始事件并将片段交给 Host 后，含补充平面字符的两段偏移正确。工具类型按 Core 现有声明表给出，完成帧单独到达也要保留类型。
+
+§13.6 用合成通知经实际转换器、`OutputDeltaJournal` 和折叠检查点复现相邻 Codex 条目合并及接管时重复显示。相同来源条目标识的对照可正常去重。Claude 直接流丢失块序号，`ClaudeResumeText.take` 拼接多块，`claudeTranscriptEvents` 也未保留消息和块的身份。交错两个工具块时，按最后打开的工具收集参数会同时丢失两组参数。第 8 步在转换、恢复和文件跟踪入口保留结构化标识。
