@@ -65,6 +65,8 @@ export interface ClaudeRuntimeOptions {
   /** Extra args, inserted before the runtime's own. */
   extraArgs?: readonly string[];
   model?: string;
+  /** Exact model IDs trusted by the built-in adapter for MCP image results. */
+  builtinVisionModels?: readonly string[];
   resumeRuntimeSessionId?: string;
   initialContext?: string;
   /**
@@ -243,6 +245,8 @@ export class ClaudeCodeRuntime {
   ): Promise<ClaudeTurnHandle> {
     if (this.closed) throw new Error("ClaudeCodeRuntime is closed");
     if (this.active || this.preparing) throw new Error("a turn is already running");
+    // Clear the last process's grants before even preparing the next input.
+    this.negotiatedCapabilities = undefined;
     this.preparing = true;
     let message: Awaited<ReturnType<typeof buildClaudeUserMessage>>;
     try {
@@ -295,7 +299,6 @@ export class ClaudeCodeRuntime {
     // Each print process must establish its own identity and optional capabilities.
     this.resuming = resumeId !== undefined;
     this.resumeConfirmed = false;
-    this.negotiatedCapabilities = undefined;
     const args = [
       "-p",
       "--input-format",
@@ -583,20 +586,29 @@ export class ClaudeCodeRuntime {
         if (resumeText && !resumeText.observe(message)) return { events: [] };
         if (message.type === "system" && message.subtype === "init") {
           const declared = message.capabilities as Record<string, unknown> | undefined;
-          if (declared && typeof declared === "object") {
-            this.negotiatedCapabilities = {
-              ...this.negotiatedCapabilities,
-              ...(typeof declared.toolResultImages === "boolean" && {
-                toolResultImages:
-                  declared.toolResultImages &&
-                  this.negotiatedCapabilities?.toolResultImages !== false,
-              }),
-              ...(typeof declared.releaseIdle === "boolean" && {
-                releaseIdle:
-                  declared.releaseIdle && this.negotiatedCapabilities?.releaseIdle !== false,
-              }),
-            };
-          }
+          const previous = this.negotiatedCapabilities;
+          let images = declared?.toolResultImages;
+          // --model aliases can resolve to versioned IDs. For a CLI-selected
+          // default use only this root init, never a previous or assistant model.
+          if (
+            images === undefined &&
+            (declared === undefined ||
+              (declared && typeof declared === "object" && !Array.isArray(declared))) &&
+            typeof message.session_id === "string" &&
+            message.session_id.trim() &&
+            (!this.claudeSessionId || message.session_id === this.claudeSessionId) &&
+            this.options.builtinVisionModels?.includes(this.options.model ?? message.model)
+          )
+            images = true;
+          this.negotiatedCapabilities = {
+            ...previous,
+            ...(typeof images === "boolean" && {
+              toolResultImages: images && previous?.toolResultImages !== false,
+            }),
+            ...(typeof declared?.releaseIdle === "boolean" && {
+              releaseIdle: declared.releaseIdle && previous?.releaseIdle !== false,
+            }),
+          };
         }
 
         const model =
