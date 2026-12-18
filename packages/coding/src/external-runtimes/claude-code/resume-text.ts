@@ -5,7 +5,20 @@
  * the outer CLI UUID identifies a replay of a frame. Claude normally sends a
  * singleton assistant envelope while its block is open. Some streams send
  * the whole content array after the raw message instead.
+ *
+ * Released text keeps its identity: the message's API id and the block's
+ * original index, the same pair the direct stream and a transcript record
+ * use. A complete record without an API id is identified by its own uuid; a
+ * frame uuid never is, and nothing is invented when neither exists.
  */
+import { externalItemSource } from "../shared/item-source.js";
+
+/** Newly verified text of one content block, in release order. */
+export interface ClaudeResumePiece {
+  text: string;
+  itemSource?: ReturnType<typeof externalItemSource>;
+}
+
 const MAX_TEXT_CHARS = 4 * 1024 * 1024;
 const MAX_FRAGMENTS = 4096;
 
@@ -20,6 +33,8 @@ interface Block {
 
 interface Message {
   id?: string;
+  /** The uuid of a complete record that carried no API message id. */
+  recordId?: string;
   blocks: Map<number, Block>;
   open?: number;
   next: number;
@@ -42,7 +57,7 @@ export class ClaudeResumeText {
   private readonly seenFrames = new Set<string>();
   private readonly closedMessages = new Set<string>();
   private current?: Message;
-  private pending: string[] = [];
+  private pending: ClaudeResumePiece[] = [];
   private chars = 0;
   private fragments = 0;
   private lost = false;
@@ -121,6 +136,8 @@ export class ClaudeResumeText {
           return true;
         }
         this.fragments += content.length;
+        if (!message.id && uuid && ![...message.blocks.values()].some((block) => block.emitted))
+          message.recordId ??= uuid;
         for (const [index, block] of message.blocks) {
           if (index >= content.length) this.completeBlock(block, undefined);
         }
@@ -155,7 +172,7 @@ export class ClaudeResumeText {
   }
 
   /** Emit each recoverable prefix once. A result can settle unframed legacy deltas. */
-  take(final = false, resultText?: string): string {
+  take(final = false, resultText?: string): ClaudeResumePiece[] {
     // A success result can replace a lone, still-private raw fragment. Keep
     // canonical envelopes and earlier model messages in their original order.
     const rawOnly =
@@ -166,10 +183,29 @@ export class ClaudeResumeText {
       ![...this.current.blocks.values()].some((block) => block.complete && block.text);
     if (final) this.finishMessage();
     else if (this.current) this.drain(this.current, false);
-    const text = rawOnly && this.pending.length ? resultText : this.pending.join("");
+    const pieces = this.pending;
     this.pending = [];
-    this.published ||= !!text;
-    return text;
+    if (rawOnly && resultText && pieces.length) {
+      // The result replaces the raw fragments; it is theirs only if they share one block.
+      const keys = new Set(pieces.map((piece) => JSON.stringify(piece.itemSource ?? null)));
+      const [first] = pieces;
+      this.published = true;
+      return [
+        {
+          text: resultText,
+          ...(keys.size === 1 && first!.itemSource ? { itemSource: first!.itemSource } : {}),
+        },
+      ];
+    }
+    const merged: ClaudeResumePiece[] = [];
+    for (const piece of pieces) {
+      const last = merged.at(-1);
+      if (last && JSON.stringify(last.itemSource) === JSON.stringify(piece.itemSource))
+        last.text += piece.text;
+      else merged.push({ ...piece });
+    }
+    this.published ||= merged.length > 0;
+    return merged;
   }
 
   private block(message: Message, index: number): Block {
@@ -213,7 +249,11 @@ export class ClaudeResumeText {
       if (!block) break;
       if (!final && !block.started && !block.complete) break;
       if (block.text.length > block.emitted) {
-        this.pending.push(block.text.slice(block.emitted));
+        const id = message.id ?? message.recordId;
+        this.pending.push({
+          text: block.text.slice(block.emitted),
+          ...(id ? { itemSource: externalItemSource(id, message.next) } : {}),
+        });
         block.emitted = block.text.length;
       }
       // A raw block stop alone cannot prove that all of its text arrived.

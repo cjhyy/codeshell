@@ -403,11 +403,11 @@ export class ClaudeCodeRuntime {
       const terminal = events[terminalIndex];
       if (terminal?.type === "turn_complete") {
         if (resumeText && this.resumeConfirmed && !notificationOnly) {
-          const text = resumeText.take(
+          for (const piece of resumeText.take(
             true,
             terminal.reason === "completed" ? resultText : undefined,
-          );
-          if (text) publish({ type: "text_delta", text });
+          ))
+            publish({ type: "text_delta", ...piece });
           if (terminal.reason === "completed") {
             // The root result can substitute for missing text only before any
             // assistant output has been delivered. It often covers only the
@@ -444,10 +444,8 @@ export class ClaudeCodeRuntime {
         if (event.type === "text_delta" && (!root || resumeText)) continue;
         publish(event);
       }
-      if (resumeText && this.resumeConfirmed) {
-        const text = resumeText.take();
-        if (text) publish({ type: "text_delta", text });
-      }
+      if (resumeText && this.resumeConfirmed)
+        for (const piece of resumeText.take()) publish({ type: "text_delta", ...piece });
     });
 
     child.stderr.setEncoding("utf8");
