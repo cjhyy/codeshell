@@ -108,9 +108,7 @@ export function foldEvent(state: FoldState, input: FoldInput): FoldOp[] {
   if (IGNORED.has(event.type)) return [];
   const c = new FoldContext(state, event, input.ordinal);
   if (event.type === "background_agent_completed" && event.browserWork) {
-    const { kind, id } = event.browserWork;
-    if (event.agentId === "browser-" + kind + "-" + id)
-      settleBrowser(c, event.browserWork, event.status);
+    settleBrowser(c, event.browserWork, event.agentId, event.status);
     return c.finish();
   }
   if ("agentId" in event && event.agentId) state.childBoundary = input.ordinal;
@@ -180,7 +178,12 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
       const tools = (event.toolCallIds ?? []).map((id) => target.scope.tools[id]);
       if (
         tools.some(
-          (tool) => !tool?.settled || tool.hidden || tool.withheld || tool.type === "question",
+          (tool) =>
+            !tool?.settled ||
+            tool.hidden ||
+            tool.withheld ||
+            tool.handoff ||
+            tool.type === "question",
         )
       )
         return;
@@ -621,7 +624,7 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
       ? (tool?.uiVisibility ?? visible(result.uiVisibility))
       : undefined;
   const metadata =
-    uiVisibility && !fields.withheld && (!tool || tool.browser)
+    uiVisibility && !fields.withheld && !tool?.declined && (!tool || tool.browser)
       ? journalActivity(result.toolName, result.browser, fields.isError)
       : undefined;
   const browser =
@@ -646,6 +649,9 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
     return;
   }
   if (!tool) {
+    // A browser receipt without a start is also a step boundary. Otherwise
+    // later reply deltas would be appended to the pre-handoff narration.
+    if (browser) c.closeSegments(turnId, scope);
     // A result whose start was never seen: one finished item.
     const type = result.presentation ?? fallbackPresentation(result.toolName);
     tool = scope.tools[result.id] = { itemId, type, settled: true };
@@ -679,6 +685,16 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
       ...(outcome?.status === "answered" ? { answer: boundedText(outcome.answer) } : {}),
       ...ended,
     });
+  }
+  // The model-facing handoff receipt includes the page address and title.
+  // History retains only its structured identity and outcome. Presentation
+  // must ask the current Host for any title, even after settlement.
+  if (browser?.takeover) {
+    tool.handoff = true;
+    delete fields.result;
+    delete fields.error;
+    delete fields.images;
+    delete fields.imageCount;
   }
   if (browser) trackBrowser(c, { turnId, itemId, browser });
   if (fields.withheld && (tool.browser || uiVisibility)) {
