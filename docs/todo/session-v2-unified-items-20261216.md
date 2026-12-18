@@ -87,7 +87,7 @@
 
 ### 4.1 索引文件
 
-`<home>/session-v2/history-1.sqlite`，和现有的 `directory.sqlite` 分开。文件名带版本号：投影规则变了就换文件名，旧文件直接删，从「归档 + 日志」重建。由当前 Host 已有的存储 worker 独占读写，不引入新的跨进程写者。桌面和直连、经中继的手机共用 `task-storage-worker.ts`。独立 Hub 复用 `createSessionIndex` 的业务存储线程 `session-index-worker.ts`，用启动配置传入 Hub 的 `session-v2` 目录。两端都从这个线程调用 Host 共用的投影和读取实现。
+`<home>/session-v2/history-2.sqlite`，和现有的 `directory.sqlite` 分开。投影规则变化时更换文件名。新库从归档和已发布日志重建，不读写或迁移旧索引。旧索引可以单独删除。由当前 Host 已有的存储 worker 独占读写，不引入新的跨进程写者。桌面和直连、经中继的手机共用 `task-storage-worker.ts`。独立 Hub 复用 `createSessionIndex` 的业务存储线程 `session-index-worker.ts`，用启动配置传入 Hub 的 `session-v2` 目录。两端都从这个线程调用 Host 共用的投影和读取实现。
 
 ```sql
 CREATE TABLE turns (
@@ -96,7 +96,7 @@ CREATE TABLE turns (
   endOrdinal INTEGER,                  -- 结束帧的序号；进行中为 NULL
   updatedOrdinal INTEGER NOT NULL,     -- 这一轮自身字段最后一次变化的序号
   status TEXT NOT NULL,                -- inProgress / completed / interrupted / failed
-  reason TEXT, completionKind TEXT, error TEXT,
+  reason TEXT, completionKind TEXT, error TEXT,  -- reason 为空或存放含 reason 和可选 modelStop 的 JSON 对象
   startedAt INTEGER, completedAt INTEGER, durationMs INTEGER,
   trigger TEXT, wakeWorkIds TEXT,      -- 后台唤醒时的工作 id 数组（JSON）
   firstUserItemId TEXT, finalAgentItemId TEXT,
@@ -151,7 +151,7 @@ CREATE INDEX removed_changes ON removed_items(sessionId, removedOrdinal, turnId,
 - **只投影到已发布的位置。** 由 `state.json` 的 `outputJournalHead` 固定水位文件身份和初始位置。用 `readPublishedOutputHead` 读取该文件里已发布的 `sequence`、`offset` 和 `hash`，只处理到这个完整事件边界。投影沿用现有读取的全部校验：分段清单、哈希链、完整事件边界（一个事件被拆成多个分片时，分片齐了才算）。
 - **续投**：从 `projection_state` 记的位置开始，只读新增的完整记录，每批一个事务并同时推进位置和 `foldState`。校验只在投影时做一次，读索引时不再读日志。若已分批写入，最后却没能验证到冻结的发布水位，不能从这次未通过校验的位置继续，也不能据此向客户端回包。源文件恢复后重新投影受影响的会话。正常投影和 SQLite 写事务失败仍按已提交的有效批次续投。
 - **触发**：Host 收到带 `outputCursor` 的事件时通知存储 worker 续投；任何读请求进来也先续投到当前已发布位置再查库。
-- **历史库故障单独处理**。存储线程按需打开 `history-1.sqlite`。在历史命令内部处理该库的打开、读写和关闭错误，向调用方报告历史暂不可用，保留重试机会，不回传未验证的数据。`state.sqlite` 的读写和原有故障处理保持独立。
+- **历史库故障单独处理**。存储线程按需打开 `history-2.sqlite`。在历史命令内部处理该库的打开、读写和关闭错误，向调用方报告历史暂不可用，保留重试机会，不回传未验证的数据。`state.sqlite` 的读写和原有故障处理保持独立。
 - **不依赖写者是谁**：投影只按位置读文件，不用给引擎 worker、Host 发布者、外部运行时记录器各加钩子。
 - **尚未发布输出也要核对登记**。日志流返回 `absent` 时，带上按本次会话状态核实的 `coverageIdentity`。带登记身份的投影须先比对，一致才能按空会话处理。身份不同或无法核实时拒绝读取，保留已有索引行。该身份仅供内部校验。
 - **进行中的条目也入库**：日志里每秒合并落一次增量，投影把它折成 `status: inProgress` 的条目。断线重连能拿到已经写出的那部分。
@@ -1062,3 +1062,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §13.3 用真实 `TurnDiffTracker` 在临时目录捕获两个文件。首个文件名含制表符时，生产方仍给出两条记录，折叠在第一条停止，后一个普通文件的短补丁和超过 64 KiB 的补丁末段均返回 `missing`。换成普通文件名后均可读取。单条无法展示的路径不能遮掉后续合法文件，按原记录和精确路径核对差异，不能因筛选而错位。
 
 §5.2、§13.2 经日志写入和 SQLite 投影，普通消息从字节偏移 69,000 处可读，目标四个字段、交接摘要及同步、异步回答的同一读取均被拒为参数错误。`run-finalize.ts` 已给出拒答和过滤的结构化原因，原桌面按原因展示，但完整和摘要两种 v3 读取各自都无法区分普通完成、拒答和过滤。下一段按上述字段补齐受控读取和展示。
+
+**第 6 步，长字段复验与历史索引版本**
+
+§5.2、§13.2、§13.3 主审复跑 22 项探针和 18 项新增回归，全部通过。单条异常路径不再遮掉后续合法补丁。目标的四个长字段、交接摘要和问题回答都能按原日志位置续读。同步和异步回答按问题身份核对，保留用户原文。拒答和过滤保留已生成的部分回复，轮状态仍为 `completed`。
+
+§4.1、§4.2 核实 `session-history-store.ts` 将运行结束原因和可选的模型停止原因一同写入 `turns.reason`，列清单不变，索引文件升为 `history-2.sqlite`。主审复跑 Host 相关测试 11 项通过。Hub 两个测试文件 15 项通过、1 项失败，失败处仍要求旧库存在。另有三处检查旧库不存在，无法验证新库的访问边界。四处都应检查当前版本，同时保留授权、目录隔离和按需建库的原断言。
