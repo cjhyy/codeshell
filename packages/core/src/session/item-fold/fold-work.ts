@@ -387,7 +387,7 @@ function workStarted(c: FoldContext, event: Of<"background_work_started">): void
         turnId,
         itemId,
         updatedOrdinal: c.ordinal,
-        clear: ["result", "error", "isError", "completedAt", "unfinished", "withheld"],
+        clear: ["images", "result", "error", "isError", "completedAt", "unfinished", "withheld"],
         ...(receiptFrom ? { receiptFrom } : {}),
         fields: {
           workId,

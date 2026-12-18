@@ -76,6 +76,9 @@ export const sessionItemLimits = {
   itemsReadMax: 100,
   pageBytes: 1024 * 1024,
   readRangeBytes: 256 * 1024,
+  toolImages: 12,
+  /** Upper bound for one encoded image: the entire journal event budget. */
+  toolImageBytes: 16 * 1024 * 1024,
   attachmentsPerMessage: 12,
   attachmentBytes: 20 * 1024 * 1024,
   changesBudgetEntries: 500,

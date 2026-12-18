@@ -201,7 +201,26 @@ const rangeField = z.enum([
   "waitingForUser",
   "transferSummary",
   "answer",
+  "image",
 ]);
+
+const imageAddress = {
+  imageIndex: count.max(limits.toolImages - 1).optional(),
+  updatedOrdinal: v3Ordinal.positive().optional(),
+};
+function addressed({
+  field,
+  imageIndex,
+  updatedOrdinal,
+}: {
+  field: string;
+  imageIndex?: number;
+  updatedOrdinal?: number;
+}) {
+  return field === "image"
+    ? imageIndex !== undefined && updatedOrdinal !== undefined
+    : imageIndex === undefined && updatedOrdinal === undefined;
+}
 
 export const sessionV3Methods = {
   "session-v2/sessions/list": {
@@ -276,40 +295,64 @@ export const sessionV3Methods = {
         /** One slice of one large field, read back from the journal. */
         range: z
           .strictObject({
+            ...imageAddress,
             field: rangeField,
             /** For `diff`: which file. */
             path: z.string().min(1).max(4096).optional(),
             offset: count.describe("UTF-8 byte offset"),
             length: z.number().int().min(1).max(limits.readRangeBytes),
           })
+          .refine(addressed)
+          .refine((r) => (r.field === "diff") === (r.path !== undefined))
           .optional(),
       })
       .refine(({ filePage, range, itemIds }) => !filePage || (!range && itemIds.length === 1))
-      .refine(({ range, itemIds }) => !range || itemIds.length === 1)
-      .refine(({ range }) => !range || (range.field === "diff") === (range.path !== undefined)),
-    result: z.strictObject({
-      data: z.array(sessionItem).max(limits.itemsReadMax),
-      missing: z.array(v3Id).max(limits.itemsReadMax),
-      range: z
-        .discriminatedUnion("status", [
-          z
-            .strictObject({
-              status: z.literal("ok"),
-              field: rangeField,
-              offset: count,
-              text: byteString(limits.readRangeBytes),
-              totalLength: count,
-              end: z.boolean(),
-            })
-            .refine(({ offset, text, totalLength, end }) => {
-              const through = offset + utf8Length(text);
-              return end ? through === totalLength : through < totalLength;
-            }),
-          /** The journal segment was retired; only the indexed 64 KiB remains. */
-          z.strictObject({ status: z.enum(["archived", "withheld", "missing"]) }),
-        ])
-        .optional(),
-    }),
+      .refine(({ range, itemIds }) => !range || itemIds.length === 1),
+    result: z
+      .strictObject({
+        data: z.array(sessionItem).max(limits.itemsReadMax),
+        missing: z.array(v3Id).max(limits.itemsReadMax),
+        range: z
+          .discriminatedUnion("status", [
+            z
+              .strictObject({
+                status: z.literal("ok"),
+                ...imageAddress,
+                field: rangeField,
+                offset: count,
+                text: byteString(limits.readRangeBytes),
+                totalLength: count,
+                end: z.boolean(),
+              })
+              .refine(addressed)
+              .refine(({ field, offset, text, totalLength, end }) => {
+                if (
+                  field === "image" &&
+                  (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) ||
+                    (!text && !end) ||
+                    (text.includes("=") && offset + text.indexOf("=") < totalLength - 2))
+                )
+                  return false;
+                const through = offset + utf8Length(text);
+                return end ? through === totalLength : through < totalLength;
+              }),
+            /** The journal segment was retired; only the indexed 64 KiB remains. */
+            z.strictObject({ status: z.enum(["archived", "withheld", "missing"]) }),
+          ])
+          .optional(),
+      })
+      .refine(({ data, missing, range }) => {
+        if (range?.status !== "ok" || range.field !== "image") return true;
+        const item = data[0];
+        return (
+          data.length === 1 &&
+          !missing.length &&
+          item !== undefined &&
+          "images" in item &&
+          item.updatedOrdinal === range.updatedOrdinal &&
+          item.images?.[range.imageIndex!]?.totalLength === range.totalLength
+        );
+      }),
   },
   "session-v2/sessions/changes": {
     params: z.strictObject({

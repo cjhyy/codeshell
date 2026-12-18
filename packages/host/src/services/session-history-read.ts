@@ -28,10 +28,12 @@ const RANGE_KEY_BYTES = Buffer.byteLength(',"range":');
 
 // 仅在缩减单条时预留范围头和一个完整字符。控制字符转义最多占 6 字节，
 // end:false 比 true 多一个字节。实际读取时把所有剩余空间交给范围读取器。
-function rangeReserve({ field, offset }: HistoryRange): number {
+function rangeReserve({ field, offset, imageIndex, updatedOrdinal }: HistoryRange): number {
   return historyJsonBytes({
     status: "ok",
     field,
+    imageIndex,
+    updatedOrdinal,
     offset,
     totalLength: Number.MAX_SAFE_INTEGER,
     text: "\0",

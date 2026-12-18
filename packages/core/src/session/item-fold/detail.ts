@@ -4,6 +4,7 @@ import type { ToolResult } from "../../types.js";
 import { itemHistoryAttachments } from "../history-attachments.js";
 import { boundedText, serializeArguments } from "./apply.js";
 import type { FoldEvent } from "./events.js";
+import { repeatsImage, toolImages } from "./tool-images.js";
 import type { LargeText } from "./types.js";
 
 type Of<T extends FoldEvent["type"]> = Extract<FoldEvent, { type: T }>;
@@ -56,7 +57,16 @@ export function displayedResult(result: ToolResult) {
   const shown =
     result.displayResult ?? result.transcriptResult ?? (withheld ? undefined : result.result);
   const error = withheld ? undefined : result.error;
-  return { withheld, shown, error };
+  function display(text: string | undefined) {
+    if (
+      text &&
+      Array.isArray(result.contentBlocks) &&
+      result.contentBlocks.some((block) => repeatsImage(text, block))
+    )
+      return;
+    return text;
+  }
+  return { withheld, shown: display(shown), error: display(error) };
 }
 
 /** Ownership has already been decided by the applied operation. Select only
@@ -68,6 +78,7 @@ export function historyDetailField(
     | "text"
     | "args"
     | "command"
+    | "image"
     | "result"
     | "error"
     | "action"
@@ -158,6 +169,27 @@ export function historyDetailField(
       if (event.result.uiVisibility === "hidden") return;
       const { withheld, shown, error } = displayedResult(event.result);
       if (withheld) return;
+      if (field === "image") {
+        if (
+          !("images" in item) ||
+          item.withheld ||
+          block === undefined ||
+          item.toolCallId !== event.result.id ||
+          item.source.agentId !== event.agentId ||
+          (!event.agentId && event.runId !== undefined && event.runId !== item.turnId)
+        )
+          return;
+        const expected = item.images?.[block];
+        if (!expected) return;
+        let index = 0;
+        for (const image of toolImages(event.result)) {
+          if (index++ !== block) continue;
+          if (expected.mediaType === image.mediaType && expected.totalLength === image.data.length)
+            return image.data;
+          return;
+        }
+        return;
+      }
       if (
         field === "answer" &&
         item.type === "question" &&

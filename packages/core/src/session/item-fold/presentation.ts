@@ -9,6 +9,7 @@
 import type { ContentBlock, ToolResult } from "../../types.js";
 import { SENSITIVE_TOOL_RESULT_PLACEHOLDER } from "../../utils/sensitive-result.js";
 import type { FoldEvent, SessionItemEventMetadata } from "./events.js";
+import { repeatsImage } from "./tool-images.js";
 import type { ToolPresentation } from "./limits.js";
 
 const CLAUDE_CODE_TOOLS: ReadonlyMap<string, ToolPresentation> = new Map([
@@ -96,6 +97,7 @@ function mirrorsContent(value: string, blocks: ContentBlock[] | undefined): bool
         value === block.text ||
         value === block.content ||
         value === block.source?.data ||
+        repeatsImage(value, block) ||
         value === block.reasoningContent
       )
         return true;

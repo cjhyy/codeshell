@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { historyBlockIndex, type ArchivedFoldOp } from "@cjhyy/code-shell-core/internal";
+import {
+  historyBlockIndex,
+  type OutputStreamPosition,
+  type ArchivedFoldOp,
+} from "@cjhyy/code-shell-core/internal";
 import {
   sessionItemLimits,
   type ItemPatch,
@@ -14,7 +18,9 @@ type Field = HistoryRange["field"];
 /** Physical records (after, through]. Only the first event may overlap the
  * previous stream. Skip is in UTF-16 units, exactly like appendItem.offset. */
 type Run = [after: number, through: number, skip: number];
-export type FieldSource = { at: number; block?: number } | { prefix: number; runs: Run[] };
+export type FieldSource =
+  | { at: number; block?: number; from?: OutputStreamPosition }
+  | { prefix: number; runs: Run[] };
 export type DetailSources = Partial<Record<Field, FieldSource | "archived">>;
 
 /** The journal chain authenticates events, not which of two co-located
@@ -75,7 +81,7 @@ function appendSource(
  * a receipt transfer. Use the surviving field, including clear/override order. */
 export function updateDetailSources(
   op: ItemOp,
-  start: number,
+  from: OutputStreamPosition,
   previous: SessionItem | undefined,
   current: SessionItem,
   prior?: DetailSources,
@@ -90,12 +96,17 @@ export function updateDetailSources(
       before!.text!,
       after.text!,
       op,
-      start,
+      from.sequence,
     );
     if (source) sources.text = source;
     else delete sources.text;
   } else {
     const fields = op.op === "upsertItem" ? after : op.fields;
+    if (op.op === "upsertItem" || before?.images !== after.images || after.withheld) {
+      delete sources.image;
+      if (after.images && !after.withheld && fields.images === after.images)
+        sources.image = { at: current.updatedOrdinal, from };
+    }
     for (const field of [
       "text",
       "args",

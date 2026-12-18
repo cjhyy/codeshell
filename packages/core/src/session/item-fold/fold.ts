@@ -11,6 +11,7 @@ import type { SessionItemOf } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
 import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
 import { trackReply, terminalSegment, segmentId } from "./segments.js";
+import { imageMetadata } from "./tool-images.js";
 import { turnDiff } from "./turn-files.js";
 import { utf8Prefix } from "./utf8.js";
 import { boundedArguments, boundedText } from "./apply.js";
@@ -502,6 +503,8 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
     delete scope.tools[toolCall.id];
     work.itemId = itemId;
   } else if (known) return;
+  if (scope.revokedTools)
+    scope.revokedTools = scope.revokedTools.filter((id) => id !== toolCall.id);
   if (toolCall.uiVisibility === "hidden") {
     scope.tools[toolCall.id] = { itemId, type: "toolCall", hidden: true, suppressed: true };
     return;
@@ -543,9 +546,13 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
 /** Never reads the body of a withheld or sensitive result, whatever the event still holds. */
 function resultFields(
   result: ToolResult,
-): Pick<SessionItemOf<"toolCall">, "result" | "error" | "isError" | "withheld" | "sandbox"> {
+): Pick<
+  SessionItemOf<"toolCall">,
+  "result" | "error" | "isError" | "withheld" | "sandbox" | "images"
+> {
   const { withheld, shown, error } = displayedResult(result);
   return {
+    ...imageMetadata(result),
     ...(shown !== undefined ? { result: boundedText(shown) } : {}),
     ...(error !== undefined ? { error: boundedText(error) } : {}),
     ...(result.isError || error !== undefined ? { isError: true } : {}),
@@ -561,7 +568,11 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   const itemId = c.childId(target, result.id);
   if (c.replayed(turnId, itemId)) return;
   let tool: OpenTool | undefined = scope.tools[result.id];
-  if (tool?.settled || tool?.workId || tool?.suppressed) return;
+  if (tool?.settled || tool?.workId || tool?.suppressed || scope.revokedTools?.includes(result.id))
+    return;
+  // A forgotten run cannot complete a same-id tool in the fallback turn.
+  const fallback = !target.parent && event.runId !== undefined && event.runId !== turnId;
+  if (fallback && tool) return;
   if (result.uiVisibility === "hidden") {
     if (tool && !tool.hidden) c.remove(turnId, target.parent, [tool]);
     scope.tools[result.id] = {
@@ -575,6 +586,8 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   }
   if (tool) tool.settled = true;
   const fields = resultFields(result);
+  // Keep the existing standalone late receipt, without a cross-turn image address.
+  if (fallback) delete fields.images;
   const failed = fields.isError === true;
   const ended = c.at !== undefined ? { completedAt: c.at } : {};
   if (tool?.hidden || (!tool && isHidden(result))) {
@@ -652,6 +665,7 @@ function tombstone(c: FoldContext, event: Of<"tombstone">): void {
   const tool = scope.tools[event.messageId];
   if (!tool || tool.settled || tool.workId) return;
   delete scope.tools[event.messageId];
+  remember((scope.revokedTools ??= []), event.messageId, foldStateLimits.replayedIds);
   if (scope.request)
     scope.request.items = scope.request.items.filter((item) => item.itemId !== tool.itemId);
   if (!tool.hidden) c.remove(turnId, target.parent, [tool]);

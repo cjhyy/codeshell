@@ -359,7 +359,7 @@ export class HistoryBatch {
           if (!span) continue;
           const sources = updateDetailSources(
             op,
-            span.from.sequence,
+            span.from,
             before[index],
             now,
             meta.detailFrom?.sources,

@@ -170,6 +170,44 @@ function answer(command: ReadCommand, reply: unknown): { result: unknown } | Fai
       return INTERNAL;
     return { result };
   }
+  if (command.read === "items/read") {
+    const schema = sessionV3["session-v2/items/read"];
+    const request = schema.params.safeParse(command.params);
+    const parsed = schema.result.safeParse(result);
+    if (!request.success || !parsed.success) return INTERNAL;
+    const { range, turnId, itemIds } = request.data;
+    const { range: part, data, missing } = parsed.data;
+    if (range?.field === "image") {
+      if (
+        !part ||
+        typeof prepareSessionHistoryRead(command) !== "function" ||
+        historyJsonBytes(result) !== bytes
+      )
+        return INTERNAL;
+      if (!data.length)
+        return part.status === "missing" && missing.length === 1 && missing[0] === itemIds[0]
+          ? { result }
+          : INTERNAL;
+      const item = data[0]!;
+      if (
+        data.length !== 1 ||
+        missing.length ||
+        item.turnId !== turnId ||
+        item.itemId !== itemIds[0] ||
+        item.updatedOrdinal !== range.updatedOrdinal
+      )
+        return INTERNAL;
+      if (
+        part.status === "ok" &&
+        (part.field !== "image" ||
+          part.imageIndex !== range.imageIndex ||
+          part.offset !== range.offset ||
+          part.text.length > range.length)
+      )
+        return INTERNAL;
+    } else if (part?.status === "ok" && part.field === "image") return INTERNAL;
+    return { result };
+  }
   return sessionV3[`session-v2/${command.read}`].result.safeParse(result).success
     ? { result }
     : INTERNAL;

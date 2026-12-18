@@ -100,6 +100,7 @@ export interface FoldScope {
   lastReply?: { itemId: string; length: number; first: number; second: number };
   requestsSeen?: string[];
   approvalsSeen?: string[];
+  revokedTools?: string[];
   segmentKeys?: { id: string; type: "reasoning" | "agentMessage" }[];
   text?: OpenText;
   reasoning?: OpenText;

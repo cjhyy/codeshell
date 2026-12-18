@@ -44,10 +44,15 @@ interface SelectedField {
 
 function select(
   item: SessionItem,
-  { field, path }: HistoryRange,
+  { field, path, imageIndex }: HistoryRange,
 ): SelectedField | "missing" | "withheld" {
   const fields = item as ItemPatch;
   if ((field === "result" || field === "error") && fields.withheld) return "withheld";
+  if (field === "image") {
+    if (fields.withheld) return "withheld";
+    const image = fields.images?.[imageIndex!];
+    return image ? { totalLength: image.totalLength } : "missing";
+  }
   if (field === "diff") {
     if (item.type !== "fileChange" || !item.files || !path) return "missing";
     const file = item.files.find((file) => file.path === path);
@@ -96,7 +101,13 @@ function selector(
       if (!valid) return;
       if ("at" in source) {
         if (through.sequence !== source.at) return;
-        const text = historyDetailField(event, item, range.field, source.block, range.path);
+        const text = historyDetailField(
+          event,
+          item,
+          range.field,
+          range.imageIndex ?? source.block,
+          range.path,
+        );
         if (typeof text !== "string") valid = false;
         else window.append(text);
         next++;
@@ -178,6 +189,8 @@ export function readSessionHistoryRange(
     const item = JSON.parse(row.json) as SessionItem;
     if (item.itemId !== itemId || item.turnId !== turnId || item.updatedOrdinal > head.sequence)
       return damaged();
+    if (range.field === "image" && range.updatedOrdinal !== item.updatedOrdinal)
+      return invalidRange();
     const field = select(item, range);
     if (typeof field === "string") return unavailableField(field, budget);
     const window = new HistoryRangeWindow(range);
@@ -204,7 +217,17 @@ export function readSessionHistoryRange(
     const after = "at" in source ? source.at - 1 : source.runs[0]![0];
     if (after < start.sequence) return damaged();
     if (after < floor.sequence) return unavailableField("archived", budget);
-    const position = start.sequence < floor.sequence ? floor : start;
+    // Image continuations start at the exact result boundary, even when
+    // several physical records or a rotation separate it from the launch.
+    const position =
+      range.field === "image"
+        ? "at" in source && source.from
+        : start.sequence < floor.sequence
+          ? floor
+          : start;
+    if (!position || position.sequence < start.sequence || position.sequence > after)
+      return damaged();
+    if (position.sequence < floor.sequence) return unavailableField("archived", budget);
     const reader = selector(source, item, range, field, window);
     if (!reader) return damaged();
     const read = readPublishedOutputStream(

@@ -103,6 +103,17 @@ const tool = {
   isError: z.boolean().optional(),
   /** The body was removed before it reached the journal; there is nothing more to read. */
   withheld: flag,
+  images: z
+    .array(
+      z.strictObject({
+        mediaType: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
+        /** UTF-8 bytes in the original Base64 text. */
+        totalLength: count.positive().max(limits.toolImageBytes).multipleOf(4),
+      }),
+    )
+    .min(1)
+    .max(limits.toolImages)
+    .optional(),
   summary: line.optional(),
   sandbox: z
     .strictObject({
@@ -162,7 +173,7 @@ const goalQuestion = z.strictObject({
     .optional(),
 });
 
-export const sessionItem = z.discriminatedUnion("type", [
+const itemShape = z.discriminatedUnion("type", [
   z.strictObject({
     ...base,
     type: z.literal("userMessage"),
@@ -416,6 +427,11 @@ export const sessionItem = z.discriminatedUnion("type", [
     text: largeText,
   }),
 ]);
+export const sessionItem = itemShape.refine(
+  (item) =>
+    !("images" in item && item.images) ||
+    (!!item.toolCallId && !item.withheld && (item.type !== "fileChange" || item.scope === "tool")),
+);
 export type SessionItem = z.infer<typeof sessionItem>;
 export type SessionItemOf<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 
