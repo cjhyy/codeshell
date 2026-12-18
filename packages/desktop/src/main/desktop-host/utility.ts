@@ -205,9 +205,25 @@ const operations = nativeOperations(storage, () => server);
 const titles = new SessionTitles(async (input) =>
   (await storage).request<boolean>("session-v2/generatedTitle", input),
 );
-const creation = new SessionCreation(async (input) =>
-  (await storage).request("session-v2/commitCreation", input),
-);
+const creation = new SessionCreation(async (input) => {
+  const result = await (
+    await storage
+  ).request<
+    ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["commitCreation"]>
+  >("session-v2/commitCreation", input);
+  // session_started precedes the directory transaction. Only its commit
+  // can wake an authorized workbench waiting to open a native draft.
+  if (
+    result &&
+    result !== "conflict" &&
+    input.source.origin === "desktop" &&
+    input.source.runtime === "native"
+  )
+    server?.notifySession(input.sessionId, "host/workSessionRegistered", {
+      sessionId: input.sessionId,
+    });
+  return result;
+});
 const confirmRuntime = async (event: RuntimeConfirmation) =>
   (await storage).request("session-v2/confirmRuntime", event);
 const automation = new HostAutomationRuns(

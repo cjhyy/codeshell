@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { captureWorkbenchPort } from "../session-connection";
+import { restoreGoalReply, reportRunResult } from "./workbenchResult";
+import {
+  readRetry,
+  answerGoal,
+  stageWorkbenchInput,
+  workbenchOptions,
+  markSent,
+  readHandoff,
+} from "./workbenchInput";
+import { captureWorkbenchPort, workbenchClient } from "../session-connection";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
@@ -62,7 +71,6 @@ import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload
 import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models";
-import { sessionProfileRunFields } from "../sessionProfileChoice";
 import {
   buildExternalRuntimeHandoff,
   forgetExternalRuntimeSession,
@@ -223,7 +231,12 @@ export function useRunController({
       }
     }
   }, [approvalQueue, setApproval, approvalBucketsRef]);
-  const pendingLaunchesRef = useRef(new Map<string, { cancelled: boolean; followUps: Set<string> }>());
+  const pendingLaunchesRef = useRef(
+    new Map<
+      string,
+      { cancelled: boolean; followUps: Set<string>; cancel?: () => void; discard?: () => void }
+    >(),
+  );
   const launchVersionsRef = useRef(new Map<string, symbol>());
   const stopping = useRef(new Map<string, { launch?: symbol; startedAt?: number; relay: boolean }>());
   // A refused interrupt leaves the draft queued for the next turn. It must
@@ -274,16 +287,17 @@ export function useRunController({
     heldRecoveryInputsRef.current = { ...previous, [bucket]: [...held, ...fresh] };
     setHeldRecoveryInputs(heldRecoveryInputsRef.current);
   };
-  const beginOutputHistoryRecovery = (bucket = activeBucket): void => {
+  const beginOutputHistoryRecovery = (bucket = activeBucket, held?: UserMessage[]): void => {
     if (!cachedRecoveryIntentsRef.current.has(bucket)) {
       cachedRecoveryIntentsRef.current.set(
         bucket,
-        (transcriptsRef.current[bucket]?.messages ?? []).filter(
-          (message): message is UserMessage =>
-            message.kind === "user" &&
-            !!message.clientMessageId &&
-            (!message.injected || !!message.steerId),
-        ),
+        held ??
+          (transcriptsRef.current[bucket]?.messages ?? []).filter(
+            (message): message is UserMessage =>
+              message.kind === "user" &&
+              !!message.clientMessageId &&
+              (!message.injected || !!message.steerId),
+          ),
       );
     }
     stopping.current.delete(bucket);
@@ -296,7 +310,10 @@ export function useRunController({
     const engineId = resolveEngineSessionIdForBucket(bucket);
     launchVersionsRef.current.delete(bucket);
     const pending = pendingLaunchesRef.current.get(bucket);
-    if (pending) pending.cancelled = true;
+    if (pending) {
+      pending.cancelled = true;
+      pending.discard?.();
+    }
     pendingLaunchesRef.current.delete(bucket);
     const inputs = new Map(
       (queuedInputs[bucket] ?? []).map((item) => [item.clientMessageId, item]),
@@ -346,10 +363,15 @@ export function useRunController({
   };
   const finishOutputHistoryRecovery = (bucket = activeBucket): void => {
     if (!recoveryBlocksRef.current.has(bucket)) return;
+    const client = workbenchClient();
     const confirmed = new Set(
-      (transcriptsRef.current[bucket]?.messages ?? []).flatMap((message) =>
-        message.kind === "user" && message.clientMessageId ? [message.clientMessageId] : [],
-      ),
+      client
+        ? client.current?.state.items.flatMap((item) =>
+            item.type === "userMessage" && item.clientMessageId ? [item.clientMessageId] : [],
+          )
+        : (transcriptsRef.current[bucket]?.messages ?? []).flatMap((message) =>
+            message.kind === "user" && message.clientMessageId ? [message.clientMessageId] : [],
+          ),
     );
     holdInputs(
       bucket,
@@ -477,15 +499,36 @@ export function useRunController({
       options.continueGoal &&
       sessionId &&
       !options.attachments?.length &&
-      answerRunningGoal
+      typeof answerRunningGoal === "function"
     ) {
-      if (await answerRunningGoal(sessionId, key, text, options.clientMessageId)) return;
-      if (!stillConfirmed()) {
-        options.onUnsent?.(bucket);
-        throw new Error(t("misc.app.reselectSessionModel"));
-      }
-      // The provider finished before the click arrived. The ordinary resume path
-      // validates the same question again before starting the parked Goal.
+      const clientMessageId = options.clientMessageId ?? newQueuedId();
+      const handled = await answerGoal({
+        sessionId,
+        projectId: parsePanelBucket(bucket).projectId,
+        clientMessageId,
+        external: !!parseExternalRuntimeModelKey(route.key),
+        answerRunningGoal,
+        stillConfirmed,
+        invalid: () => options.onUnsent?.(bucket),
+        payload: {
+          text,
+          displayText: options.displayText ?? text,
+          goalEnabled: false,
+          continueGoal: true,
+          goalReplyKey: key,
+          suppressGoal: options.suppressGoal,
+          attachments: options.attachments,
+        },
+      });
+      if (handled === true) return;
+      if (handled === false) throw new Error(t("misc.app.reselectSessionModel"));
+      return sendTurn(
+        text,
+        { ...options, clientMessageId },
+        route.key,
+        stillConfirmed,
+        handled.pending,
+      );
     }
     return sendTurn(text, options, route.key, stillConfirmed);
   };
@@ -501,10 +544,16 @@ export function useRunController({
       suppressGoal?: boolean;
       continueGoal?: boolean;
       goalReplyKey?: string;
-      onUnsent?: (bucket: string, clientMessageId?: string, hasQueuedFollowUps?: boolean) => boolean | void;
+      goalEnabled?: boolean;
+      onUnsent?: (
+        bucket: string,
+        clientMessageId?: string,
+        hasQueuedFollowUps?: boolean,
+      ) => boolean | void;
     },
     sendModelKey: string | null,
     stillConfirmed: (bucket?: string) => boolean,
+    answer?: ReturnType<typeof stageWorkbenchInput>,
   ): Promise<void> => {
     // createSession updates the local projection immediately; Main must
     // acknowledge its durable directory entry before either runtime starts.
@@ -528,6 +577,7 @@ export function useRunController({
     const sid = targetSessionId ?? ensureActiveSession(targetProjectId);
     const bucket = bucketKey(targetProjectId, sid);
     if (recoveryBlocksRef.current.has(bucket)) {
+      answer?.discard();
       holdInputs(bucket, [
         {
           id: newQueuedId(),
@@ -542,7 +592,6 @@ export function useRunController({
     }
 
     const launchVersion = Symbol();
-    launchVersionsRef.current.set(bucket, launchVersion);
     const ownsCurrentLaunch = () => launchVersionsRef.current.get(bucket) === launchVersion;
     const projectBucketSegment = projectBucketSegmentFor(targetProjectId);
     const targetProject = projects.find((project) => project.id === targetProjectId) ?? null;
@@ -557,7 +606,8 @@ export function useRunController({
     const sendPermissionMode = permissionOverrides[overrideBucket] ?? defaultPermissionMode;
     // Answering an existing goal must not consume the ordinary composer's
     // "make this message a new goal" toggle or replace the current objective.
-    const sendGoalEnabled = !sendOpts.continueGoal && (goalOverrides[overrideBucket] ?? false);
+    const sendGoalEnabled =
+      !sendOpts.continueGoal && (sendOpts.goalEnabled ?? goalOverrides[overrideBucket] ?? false);
     const clientMessageId = sendOpts.clientMessageId ?? newQueuedId();
     const goalBeforeSend =
       transcriptsRef.current[bucket]?.activeGoal ??
@@ -574,44 +624,16 @@ export function useRunController({
           !!run.runId &&
           !previousRunIds.has(run.runId),
       );
-    const restoreUnsentGoalReply = (): boolean => {
-      if (
-        !sendOpts.continueGoal ||
-        !ownsCurrentLaunch() ||
-        !(goalBeforeSend?.waitingForUser || goalBeforeSend?.openQuestion)
-      )
-        return false;
-      const current = transcriptsRef.current[bucket];
-      const goal = current?.activeGoal;
-      if (
-        !goal ||
-        !goal.goalId ||
-        goal.goalId !== goalBeforeSend.goalId ||
-        goal.revision !== goalBeforeSend.revision ||
-        goal.objective !== goalBeforeSend.objective ||
-        goal.paused ||
-        goal.waitingForUser ||
-        goal.openQuestion ||
-        goal.round !== goalBeforeSend.round ||
-        Object.values(current.streamRuns ?? {}).some(
-          (run) => run.clientMessageId === clientMessageId,
-        )
-      )
-        return false;
-      dispatch({
-        type: "goal_reconcile",
+    const restoreUnsentGoalReply = () =>
+      restoreGoalReply(
+        sendOpts.continueGoal,
+        ownsCurrentLaunch,
+        goalBeforeSend,
+        transcriptsRef,
         bucket,
-        expected: { goalId: goal.goalId, revision: goal.revision },
-        goal: {
-          ...goal,
-          waitingForUser: goalBeforeSend.waitingForUser,
-          waitingDetail: goalBeforeSend.waitingDetail,
-          openQuestion: goalBeforeSend.openQuestion,
-          openDetail: goalBeforeSend.openDetail,
-        },
-      });
-      return true;
-    };
+        clientMessageId,
+        dispatch,
+      );
     const displayText = sendOpts.displayText ?? text;
     const inFlightItem: RecoveryHeldInput = {
       id: clientMessageId,
@@ -656,6 +678,26 @@ export function useRunController({
     // persisted a provider id from session_started as engineSessionId.
     const engineSessionId = resolveRunSessionId(sid, summary?.engineSessionId, !!externalRuntime);
 
+    const staged =
+      answer ??
+      (port &&
+        stageWorkbenchInput(
+          port,
+          targetProjectId,
+          engineSessionId,
+          clientMessageId,
+          !!externalRuntime,
+          {
+            text,
+            displayText,
+            attachments: sendOpts.attachments,
+            continueGoal: sendOpts.continueGoal,
+            suppressGoal: sendOpts.suppressGoal,
+            goalReplyKey: sendOpts.goalReplyKey,
+            goalEnabled: sendGoalEnabled,
+          },
+        ));
+    launchVersionsRef.current.set(bucket, launchVersion);
     window.codeshell.log("send", {
       textLen: text.length,
       repo: targetProject?.name ?? null,
@@ -677,9 +719,6 @@ export function useRunController({
     // overwrite with the engine-generated id for legacy sessions).
     engineToBucketRef.current.set(engineSessionId, bucket);
 
-    // Touch session: bump updatedAt + adopt first user prompt as title,
-    // and persist engineSessionId so future sends in this UI session
-    // pass the same value (and the engine resumes the right convo).
     // Queue persistence outside React's updater: React can defer or replay an
     // updater, which would otherwise let the run start before the write exists.
     const touched = touchSession(
@@ -691,82 +730,21 @@ export function useRunController({
     const needsBinding = summary?.engineSessionId !== engineSessionId;
     setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: touched }));
 
-    const opts: NonNullable<Parameters<typeof window.codeshell.run>[1]> & {
-      permissionMode?: ReturnType<typeof toCorePermissionMode>;
-    } = {
-      sessionId: engineSessionId,
+    const opts = workbenchOptions({
+      engineSessionId,
       bucket,
-      browserPartition: browserPartitionForBucket(bucket),
       clientMessageId,
-      ...sessionProfileRunFields(summary),
-      ...(sendEffort ? { effort: sendEffort } : {}),
-      // Standing team brief travels with every run, exactly like the profile
-      // binding: a planned Session has no engine state yet, and the brief must
-      // still be in the prompt on the very first turn.
-      ...(summary?.sessionBrief ? { sessionBrief: summary.sessionBrief } : {}),
-    };
-    if (targetProject) {
-      const projectSessions =
-        sessionIndices[projectBucketSegment]?.sessions ??
-        loadSessionIndex(targetProjectId).sessions;
-      const sessionMessageTargets = projectSessions
-        .filter((candidate) => !candidate.archived)
-        .map((candidate) => ({
-          sessionId: candidate.engineSessionId ?? candidate.id,
-          title: candidate.title,
-          workspaceRoot: targetProject.path,
-          ...(candidate.workspaceProfile ? { workspaceProfile: candidate.workspaceProfile } : {}),
-        }));
-      // A newly-solidified draft may not be present in the React snapshot yet.
-      // Include it so a target Session can immediately message the source back.
-      if (!sessionMessageTargets.some((candidate) => candidate.sessionId === engineSessionId)) {
-        sessionMessageTargets.push({
-          sessionId: engineSessionId,
-          title: summary?.title || titleFromWire(displayText),
-          workspaceRoot: targetProject.path,
-          ...(summary?.workspaceProfile ? { workspaceProfile: summary.workspaceProfile } : {}),
-        });
-      }
-      if (sessionMessageTargets.length > 0) {
-        opts.sessionMessageTargets = sessionMessageTargets;
-      }
-    }
-    window.codeshell.registerBrowserSessionBucket({
-      sessionId: engineSessionId,
-      bucket,
-      partition: browserPartitionForBucket(bucket),
+      summary,
+      sendEffort,
+      targetProject,
+      sessions: sessionIndices[projectBucketSegment]?.sessions,
+      noRepoCwd: noRepoCwdRef.current,
+      text,
+      displayText,
+      sendPermissionMode,
+      sendGoalEnabled,
+      sendOpts,
     });
-    if (sendOpts.attachments && sendOpts.attachments.length > 0) {
-      opts.attachments = sendOpts.attachments;
-    }
-    if (sendPermissionMode !== null) {
-      opts.permissionMode = toCorePermissionMode(sendPermissionMode);
-    }
-    // Pass cwd explicitly in BOTH cases: a real project → its path; no-repo chat →
-    // the no-repo sandbox. Never leave cwd undefined — the long-lived worker
-    // would otherwise default to a stale project (see noRepoCwdRef). Falls back
-    // to undefined only if the one-time fetch hasn't resolved yet, in which case
-    // the core-side stdio worker still defaults to noRepoDir() (defense #2).
-    if (targetProject) {
-      opts.cwd = targetProject.path;
-      opts.projectId = targetProject.id;
-    } else if (noRepoCwdRef.current) opts.cwd = noRepoCwdRef.current;
-    // Goal mode: this send's prompt IS the goal — the engine runs
-    // loop-until-done. Goal text == prompt text (reuses the composer input).
-    // Persistent goal (CC /goal): the toggle means "make THIS message a goal".
-    // Once sent, core persists it on the session and later bare sends inherit it
-    // — so we auto-disable the toggle after establishing the goal. Otherwise a
-    // toggle left on would make every follow-up REPLACE the goal with its own
-    // text (one active goal per session), which is never what the user wants.
-    // The active goal stays visible in the TopBar popover; clear it there.
-    if (!sendOpts.suppressGoal && sendGoalEnabled && text.trim()) {
-      opts.goal = text;
-    }
-    if (sendOpts.suppressGoal) opts.disableGoal = true;
-
-    // The resolved key selects both the runtime and the model passed to it.
-    // Do not re-read a window override after choosing the transport.
-    // The service owns persistent Goal state and emits the canonical projection.
     // Pass a new objective only for an explicit Goal send; ordinary follow-ups
     // inherit there instead of replacing the goal with a renderer snapshot.
     const hasActiveGoal =
@@ -786,10 +764,19 @@ export function useRunController({
     let routeRevoked = false;
     let inputSubmitted = false;
     let startupFailed = false;
-    const pendingLaunch = { cancelled: false, followUps: new Set<string>() };
+    const pendingLaunch = {
+      cancelled: false,
+      followUps: new Set<string>(),
+      discard: staged?.discard,
+      cancel: () => {
+        staged?.unsent();
+        restoreUnsentGoalReply();
+      },
+    };
     const verifyTarget = () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) throw new Error("Launch cancelled");
       port?.verify();
+      staged?.verify();
       const current = workbenchModelRoute(bucket);
       // The visible Session's pending external handoff outranks both pins
       // below: its transcript is not ready, so nothing is sent to it yet.
@@ -813,33 +800,29 @@ export function useRunController({
         clientMessageId,
       });
     };
+    let retireRegistration: (() => void) | undefined;
+    let registered = false;
+    const bind = () => {
+      if (!needsBinding || registered) return;
+      registered = true;
+      const bound = bindEngineSession(targetProjectId, sid, engineSessionId);
+      setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: bound }));
+    };
     const publishInput = () => {
       pendingLaunchesRef.current.delete(bucket);
       markDesktopModelChoiceSent(bucket, sendModelKey);
       // Until the first submission, a materialized draft has no Host
       // transcript. Binding earlier starts a handoff read for a nonexistent
       // Session, which can block the very submission that creates it.
-      if (needsBinding) {
-        const bound = bindEngineSession(targetProjectId, sid, engineSessionId);
-        setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: bound }));
-      }
+      if (port && firstRun && !externalRuntime)
+        retireRegistration = port.onRegistered(engineSessionId, bind);
+      else bind();
       if (opts.goal) setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
       inFlightItem.manualReviewOnly = "unconfirmed";
-      projectInput();
-      if (opts.cwd && opts.attachments && opts.attachments.length > 0) {
-        void window.codeshell
-          .markAttachmentsSent({
-            cwd: opts.cwd,
-            sessionId: engineSessionId,
-            attachments: opts.attachments,
-          })
-          .catch((err) => {
-            window.codeshell.log("attachments.mark_sent_failed", {
-              bucket,
-              error: String((err as Error)?.message ?? err),
-            });
-          });
-      }
+      if (staged)
+        staged.posted((!!externalRuntime || !firstRun) && !opts.goal && !sendOpts.goalReplyKey);
+      else projectInput();
+      markSent(bucket, engineSessionId, opts);
       playThemeSound("send");
       inputSubmitted = true;
     };
@@ -856,7 +839,7 @@ export function useRunController({
     pendingLaunchesRef.current.set(bucket, pendingLaunch);
     // Only this conversation (and the directory) must be durable before it
     // starts; other conversations' snapshot writes never delay a send.
-    const startRun = flushSessionPersistence({ bucket }).then(async () => {
+    const startRun = flushSessionPersistence({ bucket, inlineFailure: !!staged }).then(async () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return null;
       directorySaved = true;
       verifyTarget();
@@ -889,11 +872,15 @@ export function useRunController({
             goalReplyKey: sendOpts.goalReplyKey,
             ...(opts.goal !== undefined ? { goal: opts.goal } : {}),
             ...(opts.disableGoal !== undefined ? { disableGoal: opts.disableGoal } : {}),
-            initialContext: buildExternalRuntimeHandoff(
-              transcriptsRef.current[bucket]?.messages ??
-                (bucket === activeBucket ? state.messages : []),
-              clientMessageId,
-            ),
+            initialContext: port
+              ? firstRun
+                ? undefined
+                : await readHandoff(port, targetProjectId, engineSessionId, clientMessageId)
+              : buildExternalRuntimeHandoff(
+                  transcriptsRef.current[bucket]?.messages ??
+                    (bucket === activeBucket ? state.messages : []),
+                  clientMessageId,
+                ),
             sessionContextKey,
             // Main pins and resolves the Profile; its role text no longer rides
             // in renderer-built instructions.
@@ -905,6 +892,10 @@ export function useRunController({
                 return window.codeshell.externalRuntime.start(payload);
               },
               send: (payload) => {
+                // A successful external start has already registered the
+                // conversation, including when Stop arrived during startup.
+                port?.verify();
+                if (port && pendingLaunch.cancelled) bind();
                 verifyTarget();
                 publishInput();
                 return window.codeshell.externalRuntime.send(
@@ -928,7 +919,18 @@ export function useRunController({
     return startRun
       .then((r) => {
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;
+        if (staged && !inputSubmitted) throw new Error("Launch not submitted");
         if (routeRevoked) throw new Error(t("misc.app.reselectSessionModel"));
+        if (staged) {
+          if (
+            r?.reason === "external_runtime_error" &&
+            readRunDelivery(r.text, clientMessageId) === "not_sent"
+          )
+            throw Error(r.text);
+          if (r?.reason === "external_runtime_error" || r?.reason === "replay_incomplete")
+            staged.unknown();
+          else staged.accepted();
+        }
         if (pendingLaunchesRef.current.get(bucket) === pendingLaunch) {
           if (!inputSubmitted && r && "startupFailed" in r && r.startupFailed === true) {
             startupFailed = true;
@@ -949,58 +951,23 @@ export function useRunController({
           bucket,
           result: r as unknown as Record<string, unknown>,
         });
-        // Surface early-return failures that never produced a stream. Some
-        // RunResult reasons (image_error, model_error, prompt_too_long) are
-        // returned by the engine BEFORE any turn starts — no turn_start, no
-        // assistant_message, no turn_complete reaches the stream. Without
-        // this branch the only trace is `r.text` in the log: busy clears,
-        // nothing renders, and it reads as "卡住 / 没反应" (the deepseek-
-        // vision rejection bug). Render the engine's human-readable message
-        // as a turn_end(error) line in the stream + an error toast.
-        const result = r as {
-          reason?: string;
-          text?: string;
-          streamed?: boolean;
-          profileSwitch?: "changed" | "legacy";
-        } | null;
-        const reason = result?.reason;
-        // The runtime started a fresh thread because this Session's persona
-        // basis moved. Say so in THIS run's bucket, once per message.
-        if (result?.profileSwitch) {
-          dispatch({
-            type: "system_notice",
-            bucket,
-            id: `profile-switch:${clientMessageId}`,
-            text: t(
-              result.profileSwitch === "legacy"
-                ? "digitalHumans.sessionBinding.runtimeLegacy"
-                : "digitalHumans.sessionBinding.runtimeSwitched",
-            ),
-          });
-        }
-        // `external_runtime_error` belongs here for exactly the reason above: a
-        // runtime that failed to spawn or is not logged in produces NO stream at
-        // all, so without this branch busy clears, nothing renders, and it reads
-        // as "卡住 / 没反应" — same symptom, but with a cause the user can act on
-        // ("codex not found", "not logged in").
-        if (
-          reason === "image_error" ||
-          (reason === "model_error" && result?.streamed !== true) ||
-          reason === "prompt_too_long" ||
-          reason === "input_rejected" ||
-          reason === "external_runtime_error"
-        ) {
-          const detail = result?.text?.replace(/^ERROR:\s*/, "") || t("misc.app.requestRejected");
-          if (sendOpts.continueGoal) throw new Error(detail);
-          dispatch({ type: "turn_end", bucket, reason: "error", detail });
-          toast({ message: detail, variant: "error" });
-          playThemeSound("error");
-        }
+        reportRunResult(r, bucket, clientMessageId, sendOpts.continueGoal, dispatch, t, toast);
       })
       .catch(async (err) => {
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;
         if (pendingLaunchesRef.current.get(bucket) === pendingLaunch) {
           pendingLaunchesRef.current.delete(bucket);
+        }
+        if (staged) {
+          const unsent = !inputSubmitted || readRunDelivery(err, clientMessageId) === "not_sent";
+          if (unsent) {
+            staged.unsent();
+            restoreUnsentGoalReply();
+          } else staged.unknown();
+          setBusyForKey(bucket, false);
+          if (runningBucketRef.current === bucket) runningBucketRef.current = null;
+          if (unsent && sendOpts.continueGoal) throw err;
+          return;
         }
         // Put the confirmed unsent head back before the queue can observe idle.
         if (routeRevoked || startupFailed || (port && directorySaved && !inputSubmitted))
@@ -1050,7 +1017,33 @@ export function useRunController({
         toast({ message: detail, variant: "error" });
         if ((startupFailed && sendOpts.continueGoal) || restoreUnsentGoalReply()) throw err;
       })
-      .finally(() => inFlightInputsRef.current.delete(launchVersion));
+      .finally(() => {
+        retireRegistration?.();
+        inFlightInputsRef.current.delete(launchVersion);
+      });
+  };
+
+  const resending = useRef(new Set<string>());
+  const retryInput = (clientMessageId: string) => {
+    if (resending.current.has(clientMessageId)) return;
+    if (
+      !activeSessionId ||
+      busySinceRef.current.has(activeBucket) ||
+      pendingLaunchesRef.current.has(activeBucket) ||
+      compactingBucketsRef.current.has(activeBucket) ||
+      recoveryBlocksRef.current.has(activeBucket) ||
+      modelErrorFor(activeBucket)
+    )
+      return;
+    const sessionId = resolveEngineSessionIdForBucket(activeBucket);
+    if (!sessionId) return;
+    const payload = readRetry(activeProjectId, sessionId, clientMessageId, state.activeGoal);
+    if (!payload) return;
+    const { text, ...options } = payload;
+    resending.current.add(clientMessageId);
+    void submitInput(text, { ...options, clientMessageId, bucket: activeBucket })
+      .catch(() => {})
+      .finally(() => resending.current.delete(clientMessageId));
   };
 
   const sendQuickChat = (
@@ -1260,7 +1253,7 @@ export function useRunController({
       });
       return;
     }
-    if (!item) return;
+    if (!item || injectedSteerIdsRef.current.has(item.id)) return;
     // The turn ended (busy→false). If this entry was already auto-steered into
     // the engine but the turn finished BEFORE consuming it (no steer_injected),
     // the entry is stranded in steerQueueBySid and would be eaten by the next
@@ -1631,6 +1624,7 @@ export function useRunController({
       // Neither runtime has received this input. Its final pre-send check
       // observes cancelled, so no Session-wide cancellation is needed.
       pendingLaunch.cancelled = true;
+      pendingLaunch.cancel?.();
       pendingLaunchesRef.current.delete(bucket);
       launchVersionsRef.current.delete(bucket);
       setBusyForKey(bucket, false);
@@ -1975,6 +1969,7 @@ export function useRunController({
     confirmHeldRecoveryInputs,
     heldRecoveryInputs: heldRecoveryInputs[activeBucket] ?? [],
     send,
+    retryInput,
     sendQuickChat,
     queueInput,
     releaseModelBlockedQueue,

@@ -27,26 +27,61 @@ function Bubble({ children, label }: { children: React.ReactNode; label?: string
     </div>
   );
 }
-export function Optimistic({ entry }: { entry: OptimisticInput }) {
+export function Optimistic({
+  entry,
+  onRetry,
+}: {
+  entry: OptimisticInput;
+  onRetry?: (id: string) => void;
+}) {
   const { t } = useT();
   const { task, text, attachments } = entry.input;
-  const body = typeof task === "string" ? task : typeof text === "string" ? text : "";
+  const body =
+    typeof entry.input.displayText === "string"
+      ? entry.input.displayText
+      : typeof task === "string"
+        ? task
+        : typeof text === "string"
+          ? text
+          : "";
   const status =
     entry.status === "accepted" ? "accepted" : entry.status === "sending" ? "sending" : "unknown";
   return (
-    <div data-optimistic={entry.status}>
-      <Bubble label={t(`sessionItems.${status}`)}>
+    <div data-optimistic={entry.status} data-input-id={entry.clientMessageId}>
+      <Bubble label={entry.status === "unsent" ? undefined : t(`sessionItems.${status}`)}>
         {body}
         {Array.isArray(attachments) &&
           attachments.map((file, i) =>
             file &&
             typeof file === "object" &&
             !Array.isArray(file) &&
-            typeof file.name === "string" ? (
-              <p key={i}>{file.name}</p>
+            (typeof file.name === "string" || typeof file.originalName === "string") ? (
+              <p key={i}>{String(file.name ?? file.originalName)}</p>
             ) : null,
           )}
       </Bubble>
+      {entry.status === "unsent" && (
+        <div
+          className="flex items-center justify-end gap-2 px-4 text-xs text-destructive"
+          role="status"
+        >
+          <span
+            aria-hidden
+            className="rounded-full bg-destructive px-1.5 font-bold text-destructive-foreground"
+          >
+            !
+          </span>
+          {t("sessionItems.unsent")}
+          <button
+            type="button"
+            disabled={!onRetry}
+            className="rounded px-2 py-1 underline focus-visible:ring-2 disabled:opacity-60"
+            onClick={() => onRetry?.(entry.clientMessageId)}
+          >
+            {t("sessionItems.resend")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

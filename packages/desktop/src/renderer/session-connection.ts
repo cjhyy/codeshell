@@ -31,6 +31,7 @@ class DesktopSessions {
   private attempt = connectionAttempt();
   private receiver?: Receiver;
   private detach?: () => void;
+  readonly registrations = new Map<string, () => void>();
   private users = 0;
   private disposed = false;
 
@@ -85,10 +86,21 @@ class DesktopSessions {
         .then(attempt.resolve, attempt.reject);
       return;
     }
+    if (event.type === "registered") {
+      this.registrations.get(event.sessionId)?.();
+      this.registrations.delete(event.sessionId);
+      return;
+    }
     if (event.type === "notice") {
+      if (event.notice.method === "session-v2/accessRevoked") {
+        const id = event.notice.params.sessionId;
+        if (id) this.registrations.delete(id);
+        else this.registrations.clear();
+      }
       this.receiver?.notice(event.notice);
       return;
     }
+    this.registrations.clear();
     this.attempt.reject(new Error("Desktop Session disconnected"));
     this.attempt = connectionAttempt();
     if (event.type === "unbound") this.client.unbind();
@@ -158,6 +170,15 @@ export function captureWorkbenchPort() {
   };
   return {
     verify,
+    client: owner.client,
+    hostId: hello.hostId,
+    onRegistered(id: string, bind: () => void) {
+      verify();
+      owner.registrations.set(id, bind);
+      return () => {
+        if (owner.registrations.get(id) === bind) owner.registrations.delete(id);
+      };
+    },
     async configure(sessionId: string, projectId: string | null, patch: SessionSettingsPatch) {
       verify();
       const reader = owner.client.inspect(sessionId, projectId ?? bridge.unassignedProject);

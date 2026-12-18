@@ -55,7 +55,13 @@ export function SessionMessages({
   inspection,
   actions = none,
   sendEpoch,
+  target,
+  trailing,
+  onRetry,
 }: {
+  target?: { sessionId: string; projectId: string };
+  trailing?: React.ReactNode;
+  onRetry?: (id: string) => void;
   client: SessionClient;
   inspection?: SessionView;
   actions?: SessionMessageActions;
@@ -85,6 +91,52 @@ export function SessionMessages({
     store.get,
     store.get,
   );
+  if (target && !inspection) {
+    const same =
+      state?.session?.sessionId === target.sessionId &&
+      state.session.projectId === target.projectId &&
+      state.session.kind === "work" &&
+      !state.session.parentSessionId &&
+      state.session.source.origin !== "cli-room";
+    if (!same) {
+      const entries = client.localInputs(target.sessionId, target.projectId);
+      if (entries.length)
+        return (
+          <div className="flex-1 overflow-y-auto">
+            <div className="mx-auto max-w-4xl py-4">
+              {client.selectedSessionId === target.sessionId &&
+                state?.phase === "failed" &&
+                hello &&
+                view && (
+                  <button
+                    className={linkClass}
+                    type="button"
+                    onClick={() => {
+                      if (!store.retired && client.current === view && client.hello === hello)
+                        void view.refresh().catch(() => {});
+                    }}
+                  >
+                    {t("sessionItems.retry")}
+                  </button>
+                )}
+              {entries.map((entry) => (
+                <Optimistic
+                  key={entry.clientMessageId}
+                  entry={entry}
+                  onRetry={hello ? onRetry : undefined}
+                />
+              ))}
+            </div>
+          </div>
+        );
+      if (!view || !state || state.session)
+        return (
+          <div role="status" className="flex-1 p-5 text-center">
+            {t(hello ? "sessionItems.failed" : "sessionItems.offline")}
+          </div>
+        );
+    }
+  }
   if (!view || !state) return null;
   const session = state.session;
   const phase = state.phase;
@@ -137,7 +189,12 @@ export function SessionMessages({
         browserReady: !!hello && phase === "ready" && !state.syncing,
       }}
     >
-      <Feed state={state} sendEpoch={sendEpoch}>
+      <Feed
+        state={state}
+        sendEpoch={sendEpoch}
+        trailing={trailing}
+        onRetry={active() ? onRetry : undefined}
+      >
         {!hello ? (
           <p role="status" className="p-2 text-center text-muted-foreground">
             {t("sessionItems.offline")}
@@ -163,7 +220,11 @@ function Feed({
   state,
   children,
   sendEpoch,
+  trailing,
+  onRetry,
 }: {
+  trailing?: React.ReactNode;
+  onRetry?: (id: string) => void;
   state: SessionState;
   children: React.ReactNode;
   sendEpoch?: number;
@@ -283,8 +344,9 @@ function Feed({
             ))}
             {state.hasNewer && edge("newer")}
             {state.optimistic.map((entry) => (
-              <Optimistic key={entry.clientMessageId} entry={entry} />
+              <Optimistic key={entry.clientMessageId} entry={entry} onRetry={onRetry} />
             ))}
+            {trailing}
           </div>
         </div>
         {showJump && !state.hasNewer && !following && (

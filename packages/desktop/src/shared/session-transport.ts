@@ -22,6 +22,7 @@ export type DesktopSessionEvent =
       request: SessionRequest;
       retireSession(sessionId: string): void;
     }
+  | { type: "registered"; sessionId: string }
   | { type: "notice"; notice: Parameters<Receiver["notice"]>[0] }
   | { type: "disconnected" | "unbound" | "unavailable" };
 export interface DesktopSessionBridge {

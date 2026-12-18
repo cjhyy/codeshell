@@ -1,3 +1,4 @@
+import { readRunDelivery } from "../shared/agent-delivery.js";
 import { afterEach, expect, test } from "bun:test";
 import {
   sessionHostInitialize,
@@ -1343,3 +1344,34 @@ test("a replacement advertising v2 cannot inherit a workbench draft or accept it
   expect(q.requests(submit)).toHaveLength(0);
   expect(creations).toBe(0);
 });
+
+test.each(["native", "external"] as const)(
+  "workbench preflight preserves confirmed non-delivery across the %s context bridge",
+  async (channel) => {
+    const { host, install, attach, attempts } = setup();
+    const root = install();
+    const p = await attach({ [receipt]: () => pause });
+    await root.ready();
+    const body = channel === "native" ? { task: "sample" } : { text: "sample" };
+    const pending = host
+      .submitWorkInput(
+        channel,
+        {
+          ...body,
+          sessionId: key.sessionId,
+          projectId: key.projectId,
+          clientMessageId: key.inputId,
+        },
+        async () => {
+          throw Error("Unexpected creation");
+        },
+      )
+      .catch((e) => e);
+    await until(() => p.requests(receipt).length === 1);
+    p.fail(p.requests(receipt)[0]!, -32012);
+    const error = await pending;
+    expect(p.requests(submit)).toHaveLength(0);
+    expect(await attempts.get(JSON.stringify([key.sessionId, key.inputId]))).toBeUndefined();
+    expect(readRunDelivery(new Error(error.message), key.inputId)).toBe("not_sent");
+  },
+);

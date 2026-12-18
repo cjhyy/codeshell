@@ -1,3 +1,4 @@
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 /**
  * Running one turn on an external Agent Runtime (Codex / Claude Code).
  *
@@ -153,6 +154,27 @@ export function buildExternalRuntimeHandoff(
       ? [`${SUMMARY_PREFIX}${message.contextTransfer.summary}`.slice(0, MAX_HANDOFF_CHARS / 2)]
       : [],
   );
+  return formatHandoff(lines, summaries);
+}
+
+export function buildItemHandoff(items: readonly SessionItem[], inputId: string) {
+  const lines: string[] = [],
+    summaries: string[] = [];
+  for (const item of items) {
+    if (item.parentItemId) continue;
+    if (item.type === "contextCompaction" && item.transferSummary?.text)
+      summaries.push((SUMMARY_PREFIX + item.transferSummary.text).slice(0, MAX_HANDOFF_CHARS / 2));
+    if (item.type === "userMessage" && item.clientMessageId !== inputId)
+      lines.push("USER: " + item.text.text);
+    if (item.type === "agentMessage") lines.push("ASSISTANT: " + item.text.text);
+    if (item.type === "notice") lines.push("SYSTEM NOTE: " + item.text.text);
+    if ("toolName" in item && item.toolName && "result" in item && item.result?.text)
+      lines.push("TOOL " + item.toolName + ": " + item.result.text);
+  }
+  return formatHandoff(lines, summaries);
+}
+
+function formatHandoff(lines: string[], summaries: string[]) {
   if (lines.length === 0 && summaries.length === 0) return undefined;
   const selected: string[] = [];
   let used = summaries.reduce((total, summary) => total + summary.length, 0);

@@ -27,7 +27,12 @@ function mainSendErrorBranch(): string {
   const start = controllerSource.indexOf("return startRun");
   expect(start).toBeGreaterThan(-1);
   const end = controllerSource.indexOf("const sendQuickChat", start);
-  return controllerSource.slice(start, end > start ? end : undefined);
+  const branch = controllerSource.slice(start, end > start ? end : undefined);
+  expect(branch).toContain("reportRunResult(r, bucket, clientMessageId,");
+  const helper = readFileSync(new URL("./app/workbenchResult.ts", import.meta.url), "utf8");
+  const handler = helper.indexOf("export function reportRunResult(");
+  expect(handler).toBeGreaterThan(-1);
+  return helper.slice(handler);
 }
 
 describe("external runtime failures surface to the user", () => {

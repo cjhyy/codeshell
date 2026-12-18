@@ -309,6 +309,25 @@ export class DesktopHostClient {
       }
       if (
         this.status === "ready" &&
+        this.sessionPort &&
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        data.method === "host/workSessionRegistered" &&
+        "params" in data &&
+        data.params &&
+        typeof data.params === "object" &&
+        "sessionId" in data.params &&
+        isDesktopSessionId(data.params.sessionId)
+      ) {
+        this.sessionReceiver?.({ type: "registered", sessionId: data.params.sessionId });
+        return;
+      }
+      if (
+        this.status === "ready" &&
         data &&
         typeof data === "object" &&
         "jsonrpc" in data &&
@@ -813,7 +832,11 @@ export class DesktopHostClient {
           inputId: clientMessageId,
         }
       : binding
-        ? await binding.workKey(sessionId, clientMessageId)
+        ? await binding.workKey(sessionId, clientMessageId).catch((error) => {
+            // Only Error.message crosses the context bridge. No command
+            // has left this preflight and there was no prior reservation.
+            throw new SessionInputNotSent(error);
+          })
         : await this.workInputKey(sessionId, clientMessageId).catch((error) => {
             throw inputError(error, "not_sent");
           });
@@ -838,7 +861,10 @@ export class DesktopHostClient {
       input: JSON.parse(JSON.stringify(payload)),
     });
     const result = binding
-      ? await binding.run("session-v2/sessions/submitInput", input, prior)
+      ? await binding.run("session-v2/sessions/submitInput", input, prior).catch((error) => {
+          if (error?.delivery === "not_sent" && !prior) throw new SessionInputNotSent(error);
+          throw error;
+        })
       : await deliverSessionInput(
           this.sessionInputs,
           prior,

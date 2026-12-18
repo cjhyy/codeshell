@@ -142,7 +142,7 @@ type TranscriptOperation = {
 
 type FlushPhase = "events" | "snapshots";
 /** One conversation, as `<project bucket segment>::<sessionId>`. */
-export type FlushScope = { bucket: string };
+export type FlushScope = { bucket: string; inlineFailure?: boolean };
 type FlushListener = (scope?: FlushScope) => void;
 
 function operationBuckets(operation: TranscriptOperation): string[] {
@@ -375,6 +375,7 @@ export class SessionPersistence {
     }
   };
 
+  private inlineFailures = new WeakSet<SessionCatalogPatch>();
   private scheduleCatalogWrite(): void {
     if (!this.initialized || this.catalogWrite || !this.pending.length) return;
     const write = async () => {
@@ -388,7 +389,10 @@ export class SessionPersistence {
     this.catalogWrite = write().finally(() => {
       this.catalogWrite = undefined;
     });
-    void this.catalogWrite.catch(this.reportError);
+    void this.catalogWrite.catch((error) => {
+      const failed = this.pending[0];
+      if (!failed || !this.inlineFailures.delete(failed)) this.reportError(error);
+    });
   }
 
   getTranscript(projectKey: string, sessionId: string): string | null {
@@ -617,6 +621,16 @@ export class SessionPersistence {
    * one write already crossing IPC. The directory catalog is always drained.
    */
   async flush(scope?: FlushScope): Promise<void> {
+    if (scope?.inlineFailure) {
+      // Only a send that owns this exact edit reports its failure at the bubble.
+      for (const patch of this.pending)
+        if (
+          !patch.deletedSessionIds &&
+          patch.upserts?.length === 1 &&
+          patch.projectKey + "::" + patch.upserts[0]!.id === scope.bucket
+        )
+          this.inlineFailures.add(patch);
+    }
     await this.initialize();
     // Event coalescers must commit to React before snapshot readers serialize,
     // irrespective of the order in which the owning hooks mounted.

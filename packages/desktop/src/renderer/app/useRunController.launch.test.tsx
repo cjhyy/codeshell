@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { historyBridge } from "../../../scripts/history-page-fixture";
+import { installDesktopSessions } from "../session-connection";
+import { SESSION_INPUT_NOT_POSTED } from "../../shared/agent-delivery";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { INITIAL_STATE } from "../types";
@@ -27,6 +30,14 @@ afterEach(async () => {
 });
 
 test.each([
+  "feed-stop",
+  "feed-route",
+  "feed-start",
+  "feed-post",
+  "feed-unknown",
+  "feed-goal",
+  "feed-running-goal",
+  "feed-replace",
   "before-submit",
   "terminal-before-stop",
   "late-stop",
@@ -145,6 +156,165 @@ test.each([
       approvalBucketsRef: { current: new Map() },
     },
   };
+  if (settlement.startsWith("feed-")) {
+    const reads: string[] = [];
+    const host = historyBridge({
+      rows: () => [],
+      read(method) {
+        reads.push(method);
+      },
+    });
+    if (settlement === "feed-start") Object.assign(index.sessions[0]!, { pendingFirstRun: true });
+    const live = settlement === "feed-running-goal";
+    const choices: string[] = [];
+    const attempts: Array<{ clientMessageId: string; attachments?: unknown }> = [];
+    const start = deferred();
+    const run = (_text: string, opts: { clientMessageId: string; attachments?: unknown }) => {
+      attempts.push(opts);
+      return attempts.length === 1 ? first.promise : second.promise;
+    };
+    Object.assign(window.codeshell, {
+      sessionV3: host.bridge,
+      run,
+      markAttachmentsSent: async () => {},
+      externalRuntime: {
+        answerRunningGoal: async (_session: string, _key: string, _text: string, id: string) => {
+          choices.push(id);
+          return false;
+        },
+        start: () => start.promise,
+        send: (opts: any) => run(opts.text, opts),
+      },
+    });
+    const root = installDesktopSessions(
+      host.bridge,
+      Object.assign(new EventTarget(), { hidden: false }),
+    );
+    await root.ready();
+    const current = () => root.client.localInputs("session", host.bridge.unassignedProject);
+    let valid = true;
+    const external = settlement === "feed-start";
+    params.preferences.workbenchModelRoute = () =>
+      valid ? { key: external ? "codex/gpt-5.6" : "fixture-native" } : { reason: "reselect" };
+    const goal = {
+      goalId: "g",
+      objective: "objective",
+      waitingForUser: "which?",
+      revision: 1,
+      round: 1,
+      paused: false,
+      setAtMs: 1,
+    };
+    if (settlement === "feed-goal" || live) {
+      params.transcript.state = { ...INITIAL_STATE, activeGoal: goal };
+      params.transcript.transcriptsRef.current[bucket] = params.transcript.state;
+    }
+    const hook = await renderHook(() => useRunController(params));
+    cleanup = async () => {
+      await hook.unmount();
+      root.dispose();
+    };
+    const attachments = live
+      ? []
+      : [
+          {
+            id: "a",
+            sessionId: "session",
+            kind: "file" as const,
+            origin: "picker" as const,
+            path: "a",
+            absPath: "a",
+            size: 8,
+            sha256: "digest",
+            createdAt: 1,
+            originalName: "sample.txt",
+          },
+        ];
+    let restored = 0;
+    const onUnsent = () => {
+      restored++;
+    };
+    const options = {
+      attachments,
+      displayText: "visible",
+      onUnsent,
+      continueGoal: settlement === "feed-goal" || live,
+      goalReplyKey: live ? JSON.stringify(["g", 1, "which?"]) : undefined,
+    };
+    let id = "";
+    await act(async () => {
+      const launch = hook.result.current.send("wire", options).catch(() => {});
+      expect(current()).toHaveLength(1);
+      id = current()[0]!.clientMessageId;
+      expect(current()[0]?.input).toMatchObject({
+        text: "wire",
+        displayText: "visible",
+        attachments,
+      });
+      expect(root.client.localInputs("other", host.bridge.unassignedProject)).toEqual([]);
+      expect(attempts).toHaveLength(0);
+      if (settlement === "feed-route" || live) valid = false;
+      if (settlement === "feed-replace") {
+        host.send({ type: "disconnected" });
+        host.ready();
+      }
+      if (settlement === "feed-stop") hook.result.current.stop();
+      if (settlement === "feed-goal") {
+        params.transcript.transcriptsRef.current[bucket] = {
+          ...INITIAL_STATE,
+          activeGoal: { ...goal, waitingForUser: undefined },
+        };
+        valid = false;
+      }
+      await flushMicrotasks();
+      if (external) {
+        expect(current()[0]?.status).toBe("sending");
+        start.resolve({ ok: false, text: "failed" });
+      }
+      if (settlement === "feed-post" || settlement === "feed-unknown")
+        first.reject(Error(settlement === "feed-post" ? SESSION_INPUT_NOT_POSTED : "unknown"));
+      await launch;
+      await flushMicrotasks();
+    });
+    expect(busy).toBe(false);
+    expect(restored).toBe(0);
+    expect(params.runtime.queuedInputs).toEqual({});
+    expect(actions.some((action: any) => action.type === "user_message")).toBe(false);
+    if (settlement === "feed-unknown") {
+      expect(current()[0]?.status).toBe("unknown");
+      hook.result.current.retryInput(id);
+      expect(attempts).toHaveLength(1);
+      expect(reads).toContain("session-v2/sessions/getInputReceipt");
+      return;
+    }
+    if (settlement === "feed-goal")
+      expect(params.transcript.transcriptsRef.current[bucket]?.activeGoal?.waitingForUser).toBe(
+        "which?",
+      );
+    expect(current()[0]?.status).toBe("unsent");
+    expect(attempts.length).toBe(settlement === "feed-post" ? 1 : 0);
+    valid = true;
+    if (external)
+      Object.assign(window.codeshell.externalRuntime, { start: async () => ({ ok: true }) });
+    await act(async () => {
+      hook.result.current.retryInput(id);
+      hook.result.current.retryInput(id);
+      await flushMicrotasks();
+      first.resolve({ ok: true });
+      second.resolve({ ok: true });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await flushMicrotasks();
+    });
+    if (live) expect(choices).toEqual([id, id]);
+    expect(attempts).toHaveLength(settlement === "feed-post" ? 2 : 1);
+    expect(attempts.at(-1)).toMatchObject({
+      clientMessageId: id,
+      ...(live ? {} : { attachments }),
+    });
+    expect(current()).toHaveLength(1);
+    expect(current()[0]?.status).toBe("accepted");
+    return;
+  }
   const hook = await renderHook(() => useRunController(params));
   cleanup = hook.unmount;
   let oldRun!: Promise<void>;
