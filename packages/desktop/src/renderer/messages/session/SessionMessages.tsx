@@ -116,7 +116,15 @@ export function SessionMessages({
   return (
     <SessionScope.Provider
       key={key}
-      value={{ identity, view, actions, active, status: state.status, replies }}
+      value={{
+        identity,
+        view,
+        actions,
+        active,
+        status: state.status,
+        replies,
+        browserReady: !!hello && phase === "ready" && !state.syncing,
+      }}
     >
       <Feed state={state} sendEpoch={sendEpoch}>
         {!hello ? (

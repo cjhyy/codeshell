@@ -13,6 +13,7 @@ type Target<T extends SessionItem["type"]> = Identity & { item: SessionItemOf<T>
 type Waiter = { request: NonNullable<ReturnType<SessionView["action"]>> };
 type UserAttachment = NonNullable<SessionItemOf<"userMessage">["attachments"]>[number];
 export interface SessionMessageActions {
+  browser?: import("./browserActions").BrowserPeer;
   onAttachment?(target: Target<"userMessage"> & { attachment: UserAttachment }): void;
   onQuestion?(target: Target<"question"> & Waiter): void;
   onApproval?(target: Target<"approval"> & Waiter): void;
@@ -27,6 +28,7 @@ export type Scope = {
   identity: Identity;
   actions: SessionMessageActions;
   active: () => boolean;
+  browserReady?: boolean;
   status?: SessionState["status"];
   replies: ReadonlySet<string>;
 };

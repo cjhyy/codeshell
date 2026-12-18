@@ -1,3 +1,5 @@
+import { BrowserActivity } from "./BrowserActivity";
+import { browserStep, browserGroups } from "./browserGroups";
 import React, { useId, useState } from "react";
 import { ChevronRight, LoaderCircle } from "lucide-react";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
@@ -16,7 +18,7 @@ function background(item: SessionItem) {
   );
 }
 function operation(item: SessionItem) {
-  if (background(item)) return;
+  if (background(item) || browserStep(item)) return;
   switch (item.type) {
     case "commandExecution":
     case "fileRead":
@@ -69,6 +71,7 @@ export function Turn({
   const final =
     turn.finalAgentItemId ??
     (!live ? reversed.find((i) => i.type === "agentMessage" && i.text.text)?.itemId : undefined);
+  const tasks = browserGroups(items, final);
   const process = (i: SessionItem) =>
     !!operation(i) ||
     i.type === "reasoning" ||
@@ -79,7 +82,12 @@ export function Turn({
   // Only group neighbouring operations. An injected user message or a
   // decision stays in its original position even when the process is closed.
   const parts: SessionItem[][] = [];
-  for (const item of items) {
+  for (const task of tasks) {
+    const item = task[0]!;
+    if (browserStep(item)) {
+      parts.push(task);
+      continue;
+    }
     const lastPart = parts[parts.length - 1];
     if (show && process(item) && lastPart && process(lastPart[0]!)) lastPart.push(item);
     else parts.push([item]);
@@ -104,6 +112,12 @@ export function Turn({
         )}
         {parts.map((part, index) => {
           const item = part[0]!;
+          if (browserStep(item))
+            return (
+              <BrowserActivity key={itemKey(item)} items={part}>
+                {(row) => <Item item={row} childRows={childRows} />}
+              </BrowserActivity>
+            );
           if (!show || !process(item))
             return <Item key={itemKey(item)} item={item} childRows={childRows} />;
           const header = controlled[0] === region(index);

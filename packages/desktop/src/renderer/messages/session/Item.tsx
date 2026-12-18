@@ -1,3 +1,5 @@
+import { BrowserActivity } from "./BrowserActivity";
+import { browserStep, browserGroups } from "./browserGroups";
 import React from "react";
 import { Paperclip, ShieldQuestion, MessageCircleQuestion, Target, Archive } from "lucide-react";
 import type { SessionItem, SessionItemOf, ToolArguments } from "@cjhyy/code-shell-core/session-v2";
@@ -332,9 +334,16 @@ function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
       const children = childRows.get(JSON.stringify([item.turnId, item.itemId])) ?? [];
       return (
         <SubAgent item={item}>
-          {children.map((child) => (
-            <Item key={itemKey(child)} item={child} childRows={childRows} />
-          ))}
+          {browserGroups(children).map((group) => {
+            const child = group[0]!;
+            return browserStep(child) ? (
+              <BrowserActivity key={itemKey(child)} items={group}>
+                {(row) => <Item item={row} childRows={childRows} />}
+              </BrowserActivity>
+            ) : (
+              <Item key={itemKey(child)} item={child} childRows={childRows} />
+            );
+          })}
           {item.childCount > children.length && (
             <ItemPages turnId={item.turnId} parentItemId={item.itemId} />
           )}
