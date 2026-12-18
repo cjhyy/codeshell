@@ -52,6 +52,7 @@ export function browserGroups(items: SessionItem[], final?: string) {
       !item.parentItemId &&
       !item.source.agentId &&
       item.itemId !== final &&
+      !(item.type === "agentMessage" && item.final) &&
       (item.type === "agentMessage" || item.type === "reasoning")
     ) {
       notes.push(item);

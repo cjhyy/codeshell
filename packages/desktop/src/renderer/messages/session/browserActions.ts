@@ -2,6 +2,7 @@ import type { BrowserActivityPage, BrowserTakeoverReceipt } from "@cjhyy/code-sh
 
 export type BrowserPeer = {
   hostId: string;
+  title?(sessionId: string, ids: string[]): Promise<string | null>;
   page(sessionId: string, ids: string[]): Promise<BrowserActivityPage | null>;
   takeover(
     sessionId: string,
@@ -14,6 +15,7 @@ export type BrowserPeer = {
 export function desktopBrowserActions(hostId: string): BrowserPeer {
   return {
     hostId,
+    title: async (sessionId, ids) => window.codeshell.browserActivityTitle(sessionId, ids),
     page: (sessionId, ids) => window.codeshell.browserActivity(sessionId, ids),
     takeover: (sessionId, id, action) => window.codeshell.browserTakeover(sessionId, id, action),
   };

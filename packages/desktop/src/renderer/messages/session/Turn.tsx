@@ -71,7 +71,9 @@ export function Turn({
   const final =
     turn.finalAgentItemId ??
     (!live ? reversed.find((i) => i.type === "agentMessage" && i.text.text)?.itemId : undefined);
-  const tasks = browserGroups(items, final);
+  // The process fallback can keep a trailing reply visible, but only the
+  // actual final item may break an otherwise continuous browser task.
+  const tasks = browserGroups(items, turn.finalAgentItemId);
   const process = (i: SessionItem) =>
     !!operation(i) ||
     i.type === "reasoning" ||

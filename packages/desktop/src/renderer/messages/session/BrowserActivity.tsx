@@ -24,12 +24,41 @@ function useOwner() {
   return { peer, sessionId: identity.sessionId, current };
 }
 
-function Preview({ steps }: { steps: Step[] }) {
+function displayTitle(value: unknown) {
+  if (typeof value !== "string" || value.length > 512) return;
+  const title = value.trim();
+  if (!title || URL.canParse(title)) return;
+  return title;
+}
+
+function usePage(steps: Step[], open: boolean) {
   const { peer, sessionId, current } = useOwner();
-  const [thumbnail, set] = useState<string>();
+  const [title, setTitle] = useState<string>();
+  const [thumbnail, setThumbnail] = useState<string>();
+  const key = JSON.stringify(steps.map(version));
+  const permission = useRef(0);
   useLayoutEffect(() => {
-    set(undefined);
-    if (!peer || !current(...steps)) return;
+    setTitle(undefined);
+    if (!peer?.title || !steps.length || !current(...steps)) return;
+    const request = ++permission.current;
+    void peer
+      .title(
+        sessionId,
+        steps.map((s) => s.toolCallId),
+      )
+      .then(
+        (value) => {
+          if (request === permission.current && current(...steps)) setTitle(displayTitle(value));
+        },
+        () => {},
+      );
+    return () => {
+      permission.current++;
+    };
+  }, [key, peer, sessionId]);
+  useLayoutEffect(() => {
+    setThumbnail(undefined);
+    if (!peer || !open || !steps.length || !current(...steps)) return;
     let live = true;
     void peer
       .page(
@@ -39,56 +68,46 @@ function Preview({ steps }: { steps: Step[] }) {
       .then(
         (page) => {
           if (live && current(...steps) && page?.thumbnail && page.thumbnail.length <= 32000)
-            set(page.thumbnail);
+            setThumbnail(page.thumbnail);
         },
-        () => {},
+        () => {
+          if (live) {
+            permission.current++;
+            setTitle(undefined);
+          }
+        },
       );
     return () => {
       live = false;
     };
-  }, [peer, sessionId]);
-  return thumbnail ? (
-    <img
-      data-browser-preview=""
-      alt=""
-      className="mx-auto max-h-48 max-w-full rounded-md"
-      src={"data:image/jpeg;base64," + thumbnail}
-    />
-  ) : null;
+  }, [key, open, peer, sessionId]);
+  return { title, thumbnail };
 }
 
 type Receipt = NonNullable<Step["browser"]["takeover"]>;
-function Handoff({
-  step,
-  heading,
-}: {
-  step: Step;
-  heading: React.RefObject<HTMLButtonElement | null>;
-}) {
-  const receipt = step.browser.takeover!;
+function useHandoff(step: Step | undefined, heading: React.RefObject<HTMLButtonElement | null>) {
   const { peer, sessionId, current } = useOwner();
   const { t, lang } = useT();
-  const [state, set] = useState<Receipt["state"] | undefined>(
-    receipt.state === "waiting" ? undefined : receipt.state,
-  );
+  const receipt = step?.browser.takeover;
+  const key = step && JSON.stringify(version(step));
+  const [verified, set] = useState<{ state: Receipt["state"]; title?: string }>();
   const actions = useRef<HTMLDivElement>(null);
   const execute = useRef<(action: "open" | "return" | "cancel") => void>(undefined);
   const [pending, setPending] = useState(false);
   useLayoutEffect(() => {
     setPending(false);
-    set(receipt.state === "waiting" ? undefined : receipt.state);
-    if (receipt.state !== "waiting" || !peer || !current(step)) return;
+    set(undefined);
+    if (!step || !receipt || !peer || !current(step)) return;
     let live = true,
       revision = 0,
       busy = false;
     let timer: ReturnType<typeof setTimeout>;
     const valid = () => live && current(step);
-    function settle(next: typeof state) {
+    function restoreFocus() {
       if (actions.current?.contains(document.activeElement))
         heading.current?.focus({ preventScroll: true });
-      set(next);
     }
-    async function read(action: "status" | "open" | "return" | "cancel") {
+    const read = async (action: "status" | "open" | "return" | "cancel") => {
       if (!valid() || busy) return;
       clearTimeout(timer);
       const sequence = ++revision;
@@ -97,28 +116,32 @@ function Handoff({
         setPending(true);
       }
       try {
-        const result = await peer!.takeover(sessionId, receipt.id, action);
+        const result = await peer.takeover(sessionId, receipt.id, action);
         if (!valid() || revision !== sequence) return;
         if (
           !result ||
           result.id !== receipt.id ||
           result.reason !== receipt.reason ||
-          !["waiting", "returned", "cancelled"].includes(result.state)
+          !["waiting", "returned", "cancelled"].includes(result.state) ||
+          (receipt.state !== "waiting" && result.state !== receipt.state)
         ) {
-          settle(undefined);
+          restoreFocus();
+          set(undefined);
           execute.current = undefined;
           return;
         }
+        const title = displayTitle(result.title);
+        set((previous) => ({ state: result.state, title: previous?.title ?? title }));
         if (result.state !== "waiting") {
-          settle(result.state);
+          restoreFocus();
           execute.current = undefined;
           return;
         }
-        set("waiting");
         execute.current = (a) => void read(a);
       } catch {
         if (!valid() || revision !== sequence) return;
-        settle(undefined);
+        restoreFocus();
+        set(undefined);
         execute.current = undefined;
       } finally {
         if (valid() && revision === sequence) {
@@ -127,47 +150,56 @@ function Handoff({
         }
       }
       if (valid() && revision === sequence) timer = setTimeout(() => void read("status"), 1200);
-    }
+    };
     void read("status");
     return () => {
       live = false;
       // The journal can settle the receipt before the IPC reply.
-      if (actions.current?.contains(document.activeElement))
-        heading.current?.focus({ preventScroll: true });
+      restoreFocus();
       clearTimeout(timer);
       execute.current = undefined;
     };
-  }, [peer, sessionId, step.updatedOrdinal, receipt.id]);
+  }, [peer, sessionId, key]);
+  if (!receipt) return;
+  const state = receipt.state === "waiting" ? verified?.state : receipt.state;
   const waiting = state === "waiting" && !!peer;
-  return (
-    <div
-      data-handoff={waiting ? "waiting" : (state ?? "inactive")}
-      className="flex flex-wrap items-center gap-2 px-3 pb-2"
-    >
-      <span role="status" className="min-w-0 [overflow-wrap:anywhere]">
-        {t(`chat.browserHandoff.${receipt.reason}`)} ·{" "}
+  const open =
+    receipt.reason === "login"
+      ? "openLogin"
+      : receipt.reason === "verification"
+        ? "openVerification"
+        : "open";
+  const labels = { open, return: "finish", cancel: "cancel" } as const;
+  return {
+    title: verified?.title,
+    settled: state === "returned" || state === "cancelled",
+    status: (
+      <span
+        role="status"
+        data-handoff={state ?? "inactive"}
+        className="shrink-0 text-muted-foreground"
+      >
         {state ? t(`chat.browserHandoff.${state}`) : lang === "zh" ? "当前不可操作" : "Unavailable"}
       </span>
-      {waiting && (
-        <div className="flex flex-wrap gap-1" ref={actions}>
-          {(["open", "cancel", "return"] as const).map((action) => (
-            <button
-              key={action}
-              type="button"
-              data-handoff-action={action}
-              aria-disabled={pending}
-              className={linkClass}
-              onClick={() => execute.current?.(action)}
-            >
-              {t(
-                `chat.browserHandoff.${action === "return" ? "finish" : action === "open" ? (receipt.reason === "login" ? "openLogin" : receipt.reason === "verification" ? "openVerification" : "open") : "cancel"}`,
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+    ),
+    buttons: waiting && (
+      <div className="flex flex-wrap items-center gap-2 px-3 pb-2" ref={actions}>
+        <span>{t(`chat.browserHandoff.${receipt.reason}`)}</span>
+        {(["open", "return", "cancel"] as const).map((action) => (
+          <button
+            type="button"
+            key={action}
+            data-handoff-action={action}
+            aria-disabled={pending}
+            className={linkClass}
+            onClick={() => execute.current?.(action)}
+          >
+            {t(`chat.browserHandoff.${labels[action]}`)}
+          </button>
+        ))}
+      </div>
+    ),
+  };
 }
 
 function label(step: Step, zh: boolean) {
@@ -232,6 +264,7 @@ function label(step: Step, zh: boolean) {
 }
 const version = (s: Step) => [
   itemKey(s),
+  s.toolCallId,
   s.ordinal,
   s.updatedOrdinal,
   s.browser.operation,
@@ -268,6 +301,9 @@ export function BrowserActivity({
       : steps
           .filter((i) => i.status === "completed" && !i.parentItemId && i.toolCallId.length <= 256)
           .slice(-32);
+  const page = usePage(previews, open);
+  const transfer = useHandoff(hand, heading);
+  const title = transfer?.title ?? (!hand ? page.title : undefined);
   const important = steps.filter(
     (i) =>
       i.uiVisibility === "full" ||
@@ -290,20 +326,19 @@ export function BrowserActivity({
         onClick={(e) => anchor(e.currentTarget, () => toggle(!open))}
       >
         <Globe size={15} className="shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 font-medium">
-          {t(hand ? "chat.browserHandoff.title" : "chat.browserActivity.title")} · {steps.length}
+        <span className="min-w-0 flex-1 truncate font-medium">
+          {title || t(hand ? "chat.browserHandoff.title" : "chat.browserActivity.title")} ·{" "}
+          {steps.length}
         </span>
-        {!hand?.browser.takeover && (
+        {transfer?.status ?? (
           <span className={failed ? "text-status-err" : "text-muted-foreground"}>
             {t(`chat.browserActivity.${failed ? "failed" : running ? "running" : "completed"}`)}
           </span>
         )}
         <ChevronRight size={14} className={open ? "rotate-90" : ""} />
       </button>
-      {hand?.browser.takeover && (
-        <Handoff key={JSON.stringify(version(hand))} step={hand} heading={heading} />
-      )}
-      {!open && important.length > 0 && (
+      {transfer?.buttons}
+      {!open && (!transfer?.settled || failed) && important.length > 0 && (
         <div className="flex flex-wrap gap-2 px-3 pb-2 text-muted-foreground">
           {important.map((step) => (
             <span
@@ -319,8 +354,13 @@ export function BrowserActivity({
       <div id={id} hidden={!open} className="min-w-0 space-y-2 px-3 pb-2">
         {open && (
           <>
-            {!!previews.length && (
-              <Preview key={JSON.stringify(previews.map(version))} steps={previews} />
+            {!!previews.length && page.thumbnail && (
+              <img
+                data-browser-preview=""
+                alt=""
+                className="mx-auto max-h-48 max-w-full rounded-md"
+                src={"data:image/jpeg;base64," + page.thumbnail}
+              />
             )}
             {items.map((item) => (
               <div key={itemKey(item)}>
@@ -329,7 +369,11 @@ export function BrowserActivity({
                     {label(item, lang === "zh")}
                   </p>
                 )}
-                {children(item)}
+                {children(
+                  browserStep(item) && item.browser.takeover
+                    ? { ...item, result: undefined, summary: undefined }
+                    : item,
+                )}
               </div>
             ))}
           </>
