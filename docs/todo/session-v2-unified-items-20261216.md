@@ -532,7 +532,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
   工具名以实现时仓内的实际名字为准；原则是只按工具定义的声明和固定的名字表，不解析输出内容。
 
-- **命令输出的边界**：原生 Bash 在写日志前已经头尾截断到 10 万字符，也不产生流式输出（`bash.ts:260`）。所以原生会话的 `commandExecution` 这次只有工具记下的那部分输出，没有实时输出增量；Codex app-server 有命令输出增量，但现在的转换器（`codex/event-translator.ts:190` 起的分支）没有处理 `item/commandExecution/outputDelta`，第 8 步要补上这个分支。转换器只接受当前线程、当前轮内已经开始且尚未结束的可见命令，按命令独立计算 UTF-16 偏移。运行时通过私有回调提供片段，Host 校验绑定并把 CLI 轮号映射到本次会话的运行标识后送进 `SessionLiveSource.commandOutput`。完成帧仍按工具结果写日志，增量不拼到助手文字或工具参数里。给原生命令补完整输出和流式输出是生产侧的另一件事，不在这次范围。
+- **命令输出的边界**：原生 Bash 在写日志前已经头尾截断到 10 万字符，也不产生流式输出（`bash.ts:260`）。所以原生会话的 `commandExecution` 这次只有工具记下的那部分输出，没有实时输出增量；Codex app-server 有命令输出增量，但现在的转换器（`codex/event-translator.ts:190` 起的分支）没有处理 `item/commandExecution/outputDelta`，第 8 步要补上这个分支。转换器只接受当前线程、当前轮内已经开始且尚未结束的可见命令，按命令独立计算 UTF-16 偏移。运行时通过私有回调提供片段，Host 校验绑定并把 CLI 轮号映射到本次会话的运行标识后送进 `SessionLiveSource.commandOutput`。完成帧仍按工具结果写日志，增量不拼到助手文字或工具参数里。同一轮内，完成后重放的开始帧不能重开输出流。退出码和耗时属于执行结果，不能据此改写输入参数。给原生命令补完整输出和流式输出是生产侧的另一件事，不在这次范围。
 - **子代理**：不依赖子会话的日志（§10）。父会话日志里带 `agentId` 的事件折成 `parentItemId = 子代理条目 id` 的子条目。
   - **挂到哪一轮**：先按 `agentId` 找到它原来的 `subAgent` 条目，挂在那一条所在的轮下；找不到才用最近一轮兜底。后台子代理跑到父会话的下一轮时，内容仍然归在发起它的那一轮。
   - 子条目的 id 带上所属的 `agentId`，不同子代理里相同的工具调用 id 不会撞。
@@ -599,7 +599,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
   - 四种来源汇到同一处：原生引擎事件、外部运行时事件、房间代理事件、外部 CLI 文件跟踪 → 流事件 → 日志 → `fold` → 索引。
   - **观察切到接管时不重复**：条目 id 一律取 CLI 自己的标识（Codex 的 item id、Claude Code 的消息标识和 `tool_use` id），不用我们这边的序号。同一条内容不管从文件来还是从代理来，id 相同，按 id 覆盖。接管后文件跟踪停掉，由代理事件接着写；接管前文件里已有而代理会重放的部分靠 id 覆盖吸收。
   - 一个 CLI 消息含多个内容块时，文字和思考使用消息标识加原始块序号（`itemSource.blockIndex`）区分。文件跟踪、流式增量、完整消息使用一致的序号，不能在过滤块后重新编号。工具仍使用 `tool_use` id。
-  - Claude 的 `stream_event.uuid` 标识一帧，同一消息的相邻帧可以不同。流式路径从 `message_start.message.id` 取得消息标识，完整消息和文件记录用同一个 `message.id`。缺少消息 id 的完整记录才用消息自身的 uuid。恢复时逐块交付已核实的新增文字，保留块序号和消息归属。工具参数片段和结束帧按消息、原始块序号找到对应的 `tool_use`，不能取最近打开的工具。
+  - Claude 的 `stream_event.uuid` 标识一帧，同一消息的相邻帧可以不同。流式路径从 `message_start.message.id` 取得消息标识，完整消息和文件记录用同一个 `message.id`。缺少消息 id 的完整记录才用消息自身的 uuid。恢复时逐块交付已核实的新增文字，保留块序号和消息归属。没有消息标识的独立完整记录按各自的 uuid 区分，即便只含一个块。续轮在收到最终结果时才确认，也要保留已知的多个块，不能用一段没有归属的结果取代它们。工具参数片段和结束帧按消息、原始块序号找到对应的 `tool_use`，不能取最近打开的工具。
   - 删除清单加上：`ccRoom.subscribeTranscript` / `unsubscribeTranscript`、`TranscriptSubscriptionManager` 面向界面的订阅部分（文件跟踪本身保留，改成只写日志）。
 - 房间里超过 64 KiB 的结果：原始日志还在时用 `items/read` 取全文；日志那一段被淘汰后只剩归档里的 64 KiB（§4.2）。这是长期保留策略，对房间和普通会话相同。
 - 「只读观察 / 已接管 / 被别的 Codex 占着」是会话级状态，放在 `sessions/open` 的会话记录和 `session/status` 里。接管、发送这些和读无关的 `room.*` 命令这次不动。
@@ -1021,3 +1021,5 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §13.3、§13.5 核对 Codex 转换器和 `session-live-command.ts`。在基线中只有测试调用 `SessionLiveSource.commandOutput`。用两个交错命令复现实时片段缺失，补入带类型的开始事件并将片段交给 Host 后，含补充平面字符的两段偏移正确。工具类型按 Core 现有声明表给出，完成帧单独到达也要保留类型。
 
 §13.6 用合成通知经实际转换器、`OutputDeltaJournal` 和折叠检查点复现相邻 Codex 条目合并及接管时重复显示。相同来源条目标识的对照可正常去重。Claude 直接流丢失块序号，`ClaudeResumeText.take` 拼接多块，`claudeTranscriptEvents` 也未保留消息和块的身份。交错两个工具块时，按最后打开的工具收集参数会同时丢失两组参数。第 8 步在转换、恢复和文件跟踪入口保留结构化标识。
+
+§13.3、§13.6 在 `f9ce5a8c8` 复核。原有十项转换对照通过。另用模拟 CLI 走实际运行时，Codex 已完成的命令收到重复开始帧后又从零偏移转发迟到输出。折叠检查中，正常退出和非零退出都会把退出码和耗时写入参数。Claude 续轮收到两条无消息标识、各有独立 uuid 的完整记录时，单块记录丢失归属，多块记录只交付第一条。用结果帧确认续轮时，已区分的两个原始文字块也被合为一段。先确认再送这两个块的对照通过。补充两处验收条件。
