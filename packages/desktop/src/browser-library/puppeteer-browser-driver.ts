@@ -33,7 +33,12 @@ import type {
   KeyInput,
   Page,
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
-import { collectPageNodes, readFrameText } from "./dom-observation.js";
+import {
+  collectPageNodes,
+  inspectInputTarget,
+  manualFieldSelector,
+  readFrameText,
+} from "./dom-observation.js";
 import { observeScrollProgress } from "./scroll-observation.js";
 import { createPuppeteerInspector } from "./browser-inspector.js";
 import {
@@ -88,13 +93,13 @@ export interface PuppeteerBrowserDriverOptions {
 }
 
 interface RefRecord {
+  sensitive?: boolean;
   handle: ElementHandle<Element>;
   documentId: string;
   frame: Frame;
 }
 
 interface TextState {
-  text: string;
   scroll: BrowserScrollState;
   contentSignature: string;
   wheelPoint?: { x: number; y: number };
@@ -257,6 +262,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           role: metadata.role,
           name: metadata.name,
           sensitive: metadata.sensitive,
+          requiresHumanInput: metadata.sensitive,
           value: metadata.value,
         }));
         return {
@@ -267,9 +273,6 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           elements,
           identity: this.options.identity,
           ...(collected.warnings.length ? { warnings: collected.warnings } : {}),
-          ...(elements.some((element) => element.sensitive)
-            ? { needsHuman: "this page requires sign-in or another sensitive input" }
-            : {}),
         };
       } catch (error) {
         this.releaseRefs();
@@ -288,7 +291,9 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   click(ref: string): Promise<BrowserResult> {
-    return this.options.saveDownload ? this.clickForDownload(ref, false) : this.actOnRef(ref, (handle) => handle.click());
+    return this.options.saveDownload
+      ? this.clickForDownload(ref, false)
+      : this.actOnRef(ref, (handle) => handle.click(), "pointer");
   }
 
   upload(ref: string): Promise<BrowserResult> {
@@ -320,6 +325,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       await this.options.beforeInput?.(signal);
       this.checkDocument(before);
       signal.throwIfAborted();
+      await this.checkInput(handle, signal, before);
       await input.uploadFile(path);
     });
   }
@@ -340,13 +346,22 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           : undefined;
       });
       signal.throwIfAborted();
-      transfer = await save(() => handle.click(), signal, href, required);
+      const documentId = this.documentId();
+      transfer = await save(
+        async () => {
+          await this.checkInput(handle, signal, documentId, "pointer");
+          await handle.click();
+        },
+        signal,
+        href,
+        required,
+      );
     });
     return result.ok && transfer ? { ...result, ...transfer } : result;
   }
 
   hover(ref: string): Promise<BrowserResult> {
-    return this.actOnRef(ref, (handle) => handle.hover());
+    return this.actOnRef(ref, (handle) => handle.hover(), "pointer");
   }
 
   type(ref: string, text: string): Promise<BrowserResult> {
@@ -391,18 +406,13 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
           ["date", "datetime-local", "month", "time", "week"].includes(element.type),
       );
       await this.options.beforeInput?.(signal);
-      this.checkDocument(documentId);
-      signal.throwIfAborted();
+      await this.checkInput(handle, signal, documentId);
       await handle.focus();
       if (this.options.onTextTarget) {
         await this.options.onTextTarget(handle).catch(() => undefined);
         await this.options.beforeInput?.(signal);
-        this.checkDocument(documentId);
-        signal.throwIfAborted();
-        if (!(await handle.evaluate((element) => element.matches(":focus, :focus-within"))))
-          throw new Error("The text field lost focus before input");
       }
-      signal.throwIfAborted();
+      await this.checkInput(handle, signal, documentId, "focus");
       if (nativeInput) {
         if (!replace) throw new Error("This control requires a whole field value");
         this.checkActive();
@@ -417,13 +427,15 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         }, text);
         return;
       }
-      if (replace)
+      if (replace) {
         await handle.evaluate((element) => {
           if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
             element.select();
           else element.ownerDocument.getSelection()?.selectAllChildren(element);
         });
-      this.checkActive();
+        // Selection handlers can move focus or change the field kind.
+        await this.checkInput(handle, signal, documentId, "focus");
+      }
       // Keyboard supplies trusted editing events, including for contenteditable.
       if (text) await this.page.keyboard.sendCharacter(text);
       else if (replace) await this.page.keyboard.press("Backspace");
@@ -431,7 +443,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   }
 
   selectOption(ref: string, value: string): Promise<BrowserResult> {
-    return this.actOnRef(ref, async (handle) => {
+    return this.actOnRef(ref, async (handle, signal) => {
+      const documentId = this.documentId();
       const selected = await handle.evaluate((element, desired) => {
         if (!(element instanceof HTMLSelectElement))
           throw new Error("ref is not a native select element");
@@ -440,17 +453,19 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         )?.value;
       }, value);
       if (selected === undefined) throw new Error(`no option matched ${JSON.stringify(value)}`);
+      await this.checkInput(handle, signal, documentId);
       await handle.select(selected);
     });
   }
 
   pressKey(key: string, ref?: string): Promise<BrowserResult> {
     return ref
-      ? this.actOnRef(ref, async (handle) => {
+      ? this.actOnRef(ref, async (handle, signal) => {
+          const documentId = this.documentId();
           await handle.focus();
-          await this.keySequence(key);
+          await this.keySequence(key, signal, documentId, handle);
         })
-      : this.resultAction(() => this.keySequence(key));
+      : this.resultAction((signal) => this.keySequence(key, signal, this.documentId()));
   }
 
   navigate(url: string): Promise<BrowserResult> {
@@ -606,7 +621,9 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       try {
         this.checkActive();
         const state = await observeWithin(this.textState(), MAIN_FRAME_BUDGET_MS, "page state");
-        const content = await this.observeFrames((frame) => frame.evaluate(readFrameText));
+        const content = await this.observeFrames((frame) =>
+          frame.evaluate(readFrameText, manualFieldSelector),
+        );
         const text = normalizePageText(content.values.join("\n"));
         const title = await this.title();
         this.checkDocument(documentId);
@@ -757,6 +774,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       const documentId = this.documentId();
       try {
         this.checkActive();
+        if (Array.from(this.refs.values()).some((record) => record.sensitive))
+          return { ok: false, ref, detail: "Screenshots are unavailable for sensitive fields." };
         const image = await observeWithin(
           (async () => this.capture(ref ? (await this.resolve(ref)).handle : undefined))(),
           4_000,
@@ -829,6 +848,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
   private actOnRef(
     ref: string,
     action: (handle: ElementHandle<Element>, signal: AbortSignal) => Promise<unknown>,
+    mode: "target" | "pointer" = "target",
   ): Promise<BrowserResult> {
     return this.enqueue(async (scope) => {
       const before = this.documentId();
@@ -838,9 +858,8 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         record = await this.resolve(ref);
         await this.ready(record.handle, scope.signal);
         await this.options.beforeInput?.(scope.signal);
-        this.checkDocument(before);
         // Readiness can take seconds. Recheck right before submitting input.
-        scope.check();
+        await this.checkInput(record.handle, scope.signal, before, mode);
         await action(record.handle, scope.signal);
         this.checkActive();
         return this.success(before);
@@ -853,7 +872,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     });
   }
 
-  private resultAction(action: () => Promise<unknown>): Promise<BrowserResult> {
+  private resultAction(action: (signal: AbortSignal) => Promise<unknown>): Promise<BrowserResult> {
     return this.enqueue(async (scope) => {
       const before = this.documentId();
       try {
@@ -861,7 +880,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         await this.options.beforeInput?.(scope.signal);
         this.checkDocument(before);
         scope.check();
-        await action();
+        await action(scope.signal);
         this.checkActive();
         return this.success(before);
       } catch (error) {
@@ -915,7 +934,48 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     await stable.dispose();
   }
 
-  private async keySequence(combination: string): Promise<void> {
+  private async checkInput(
+    handle: ElementHandle<Element> | null,
+    signal: AbortSignal,
+    documentId: string,
+    mode: "target" | "focus" | "pointer" = "target",
+  ): Promise<void> {
+    this.checkDocument(documentId);
+    signal.throwIfAborted();
+    const frame = handle?.frame ?? this.page.mainFrame();
+    // A child may retain its own activeElement after focus moved to a parent.
+    if (mode === "focus" && frame.parentFrame()) {
+      const owner = await frame.frameElement();
+      if (!owner) throw new DriverError("BLOCKED", "Cannot verify the focused frame.");
+      try {
+        await this.checkInput(owner, signal, documentId, "focus");
+      } finally {
+        await owner.dispose();
+      }
+    }
+    const protectedNodes =
+      mode === "target"
+        ? []
+        : Array.from(this.refs.values())
+            .filter((record) => record.frame === frame && record.sensitive)
+            .map((record) => record.handle);
+    const state = handle
+      ? await handle.evaluate(inspectInputTarget, manualFieldSelector, mode, ...protectedNodes)
+      : await frame.evaluate(inspectInputTarget, null, manualFieldSelector, mode, ...protectedNodes);
+    this.checkDocument(documentId);
+    signal.throwIfAborted();
+    if (state === "manual")
+      throw new DriverError("NEEDS_HUMAN", "This field requires human input.");
+    if (state === "stale") throw new DriverError("STALE_SNAPSHOT", "The referenced field changed.");
+    if (state !== true) throw new DriverError("BLOCKED", "Cannot verify the input target.");
+  }
+
+  private async keySequence(
+    combination: string,
+    signal: AbortSignal,
+    documentId: string,
+    handle: ElementHandle<Element> | null = null,
+  ): Promise<void> {
     const isMac = await this.page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
     const aliases: Record<string, string> = {
       ControlOrMeta: isMac ? "Meta" : "Control",
@@ -937,11 +997,11 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
     const pressed: KeyInput[] = [];
     try {
       for (const modifier of keys.slice(0, -1)) {
-        this.checkActive();
+        await this.checkInput(handle, signal, documentId, "focus");
         await this.page.keyboard.down(modifier);
         pressed.push(modifier);
       }
-      this.checkActive();
+      await this.checkInput(handle, signal, documentId, "focus");
       await this.page.keyboard.press(main, command ? { commands: [command] } : undefined);
     } finally {
       for (const modifier of pressed.reverse())
@@ -964,6 +1024,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
       async (frame) => {
         if (output.length >= cap) return [];
         const result = await frame.evaluateHandle(collectPageNodes, {
+          selector: manualFieldSelector,
           mode,
           cap: cap - output.length,
           mediaLimits: mode === "media" ? mediaLimits : undefined,
@@ -1016,7 +1077,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         output.truncated ||= "truncated" in items && Boolean(items.truncated);
         for (const { handle, metadata } of items) {
           const ref = `${prefix}:e${output.length + 1}`;
-          this.refs.set(ref, { handle, documentId, frame });
+          this.refs.set(ref, { handle, documentId, frame, sensitive: metadata.sensitive });
           output.push({ ref, metadata });
           if (metadata.kind) {
             mediaLimits[metadata.kind]--;
@@ -1127,6 +1188,7 @@ export class PuppeteerBrowserDriver implements BrowserBridge {
         `unknown or detached ref ${ref}; take a new snapshot`,
       );
     }
+    if (record.sensitive) throw new DriverError("NEEDS_HUMAN", "This field requires human input.");
     return record;
   }
 
