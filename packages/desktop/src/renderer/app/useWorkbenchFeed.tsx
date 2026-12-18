@@ -156,6 +156,9 @@ export function useWorkbenchFeed(controls: Controls) {
     let alive = true;
     let goalRead = 0;
     let previous = "";
+    // The Goal read is merged per connection and view: a new connection that
+    // resumed this Session rereads once even if no turn or status changed.
+    let read: { connection: object; view: object; key: string } | undefined;
     let running: string | undefined;
     let title: string | undefined;
     const update = () => {
@@ -202,13 +205,17 @@ export function useWorkbenchFeed(controls: Controls) {
         goal?.updatedOrdinal,
         state.status?.runState,
       ]);
+      if (read?.connection !== connection || read.view !== view || read.key !== key) {
+        read = { connection, view: view!, key };
+        const check = ++goalRead;
+        reconcileGoal(
+          c,
+          () =>
+            alive && check === goalRead && client.hello === connection && client.current === view,
+        );
+      }
       if (previous === key) return;
       previous = key;
-      const check = ++goalRead;
-      reconcileGoal(
-        c,
-        () => alive && check === goalRead && client.hello === connection && client.current === view,
-      );
       const runState = state.status?.runState ?? state.session.runState;
       if (
         turn?.status === "inProgress" ||
