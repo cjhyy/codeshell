@@ -1,4 +1,5 @@
 /* global window */
+import { loadReaderDocument } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -218,9 +219,10 @@ export async function exercise(app, page, directory, name, title, objective) {
   }
 }
 
-// After the Electron route unmounts, relay the same sandbox preload to a
+// Relay a fresh document with the production sandbox preload to a
 // standalone Chromium page. The only exposed native capability is Session v3.
 export async function chromiumHistory(app, win, executablePath, ...args) {
+  await loadReaderDocument(win);
   const desktop = join(import.meta.dirname, "..");
   const bundle = await build({
     stdin: {

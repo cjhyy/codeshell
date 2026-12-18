@@ -269,8 +269,6 @@ try {
   }
   await historyPage.getByRole("searchbox").fill("");
   await navigate("执行观测", "执行观测");
-  if (process.argv[3])
-    await chromiumHistory(app, win, process.argv[3], evidence, "chromium", title, objective);
   const tracePage = win.locator("[data-model-traces-page]");
   const lifecycle = tracePage.locator(".cs-execution-history");
   await lifecycle.getByRole("button", { name: "执行生命周期" }).click();
@@ -377,6 +375,8 @@ try {
   await win.getByRole("tab", { name: "桌面应用", exact: true }).click();
   await win.getByRole("searchbox", { name: "搜索日志内容…", exact: true }).fill(marker);
   await win.getByRole("tabpanel").getByText(marker, { exact: true }).waitFor();
+  if (process.argv[3])
+    await chromiumHistory(app, win, process.argv[3], evidence, "chromium", title, objective);
   assert(errors.length === 0, "No renderer exceptions");
   console.log(
     "PASS: real sessions group and filter Host-derived call types, preserve Prompt snapshots and standalone Panel media inputs through production IPC",

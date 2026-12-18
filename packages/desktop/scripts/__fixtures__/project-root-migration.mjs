@@ -1,4 +1,5 @@
 /* global window */
+import { createWorkbenchDraft } from "../workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -82,7 +83,7 @@ export async function verifyRootMigrations({
     /main root for sessions/,
   );
   assert.equal((await moveSession(second, "root")).mainRoot, mount);
-  const liveId = "host-resident-root-migration";
+  const liveId = await createWorkbenchDraft(first, projectId);
   const { run, errors } = await first.evaluate(async ({ cwd, projectId, liveId }) => {
     const errors = [];
     const stop = window.codeshell.onStreamEvent(({ sessionId, event }) => {

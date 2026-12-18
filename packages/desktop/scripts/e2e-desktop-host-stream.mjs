@@ -1,5 +1,6 @@
 /* Real workbench, utility, stdio worker, journal and approval authority. */
 /* global document, window */
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,9 +21,6 @@ const isolated = await makeIsolatedElectronHome("codeshell-host-agent-e2e-");
 const textTurn = "codeshell direct stream fixture";
 const questionTurn = "codeshell restored question fixture";
 const questionLabel = "Keep the fixture running?";
-const textSession = "host-stream-session";
-const questionSession = "host-question-session";
-const manualSession = "host-manual-approval-session";
 const manualCommand = "touch host-manual-approval.txt";
 const expectedText = "The plain streaming smoke response completed.";
 let providerReached = false;
@@ -182,6 +180,7 @@ try {
     });
   win = await findCodeShellWindow(app);
   await observe();
+  const textSession = await createWorkbenchDraft(win);
   await run(textTurn, textSession, cwd);
   const custody = await fixture.assertWorker(app);
   assert(custody.workerCreated);
@@ -293,14 +292,14 @@ try {
     "Journal covered the snapshot tail",
   );
   providerPhase = "question";
-  await app.evaluate(({ ipcMain }) => {
+  const questionSession = await createWorkbenchDraft(win);
+  await app.evaluate(({ ipcMain }, id) => {
     globalThis.__legacyAgentCommands = [];
     ipcMain.prependListener("agent:msg", (_event, line) => {
       const msg = JSON.parse(line);
-      if (msg.params?.sessionId === "host-question-session")
-        globalThis.__legacyAgentCommands.push(msg.method);
+      if (msg.params?.sessionId === id) globalThis.__legacyAgentCommands.push(msg.method);
     });
-  });
+  }, questionSession);
   await run(questionTurn, questionSession, cwd);
   await fixture.assertWorker(app);
   let initialApproval;
@@ -418,6 +417,7 @@ try {
     delete window.__agentProbe.result;
     delete window.__agentProbe.error;
   });
+  const manualSession = await createWorkbenchDraft(win);
   await run("Run the manual approval fixture.", manualSession, cwd, { permissionMode: "default" });
   let manualApproval;
   await waitFor(async () => {
@@ -493,8 +493,7 @@ try {
     "PASS: a person's approval on the approvals page is recorded by the Host and shown; a positional answer is not",
   );
   providerPhase = "worker-crash";
-  const broken = "host-worker-crash-in-flight";
-  const repaired = "host-worker-after-crash";
+  const broken = await createWorkbenchDraft(win);
   await win.evaluate(() => {
     delete window.__agentProbe.result;
     delete window.__agentProbe.error;
@@ -537,6 +536,7 @@ try {
     delete window.__agentProbe.result;
     delete window.__agentProbe.error;
   });
+  const repaired = await createWorkbenchDraft(win);
   await run("Verify the replacement worker.", repaired, cwd);
   let replacement;
   await waitFor(

@@ -1,4 +1,5 @@
 /* global document, window, localStorage */
+import { createWorkbenchDraft, loadReaderDocument } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -55,11 +56,8 @@ const nativeFrames = async (receipt) =>
     .filter(
       ({ inputId, sessionId }) => inputId === receipt.inputId && sessionId === receipt.sessionId,
     );
-const sessionId = "session-v2-rn-sample";
 const projectId = "session-v2-sample-project";
 const secondaryProjectId = "session-v2-control-project";
-const sessionB = "session-v2-rn-B";
-const sessionC = "session-v2-rn-C";
 const legacyId = "session-v2-rn-legacy";
 const lateText = "A late reply must stay hidden";
 const prompts = [
@@ -504,6 +502,9 @@ ${legacyChatGuard}
     home: isolated.home,
     executable: createRequire(import.meta.url)("electron"),
   });
+  const sessionId = await createWorkbenchDraft(desk, projectId);
+  const sessionB = await createWorkbenchDraft(desk, projectId);
+  const sessionC = await createWorkbenchDraft(desk, secondaryProjectId);
   const run = async (index, sid = sessionId, root = cwd, project = projectId) => {
     await desk.evaluate(
       ({ prompt, cwd, projectId, sessionId, index }) => {
@@ -525,6 +526,7 @@ ${legacyChatGuard}
   const pairing = await desk.evaluate(() => window.codeshell.mobileRemote.start({ mode: "lan" }));
   const pairUrl = new URL(pairing.pairingUrl);
   assert.equal(pairUrl.hostname, "127.0.0.1");
+  await loadReaderDocument(desk);
   const desktopHello = await desk.evaluate(() => window.codeshell.sessionV2.initialize());
   const scope = { hostId: desktopHello.hostId, projectId, sessionId };
   const readDesktop = () =>
@@ -2045,6 +2047,7 @@ ${legacyChatGuard}
   fixture = await buildFixture(restartReceipts);
   desktop = await launchDesktop();
   desk = await findCodeShellWindow(desktop);
+  await loadReaderDocument(desk);
   const reopenedMain = await verifyElectronMainIdentity(desktop, {
     home: isolated.home,
     executable: createRequire(import.meta.url)("electron"),

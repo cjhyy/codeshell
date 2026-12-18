@@ -1,4 +1,5 @@
 /* global window */
+import { createWorkbenchDraft, loadReaderDocument } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -30,8 +31,6 @@ const { home, codeShellHome } = isolated;
 const cwd = join(home, "workspace");
 const projectId = "project-fixture";
 const mainRootId = "root";
-const controlId = "control-session";
-const deferredId = "deferred-registration";
 const legacyId = "legacy-session";
 const dbPath = join(codeShellHome, "session-v2", "directory.sqlite");
 const sessions = sessionsRoot(codeShellHome);
@@ -77,12 +76,11 @@ async function launch(receiptDirectory) {
   );
   const page = await findCodeShellWindow(app);
   await page.waitForFunction(() => typeof window.codeshell?.sessionV2?.initialize === "function");
-  const { hostId } = await page.evaluate(() => window.codeshell.sessionV2.initialize());
   const identity = await verifyElectronMainIdentity(app, {
     home,
     executable: createRequire(import.meta.url)("electron"),
   });
-  return { fixture, page, hostId, pid: identity.pid };
+  return { fixture, page, pid: identity.pid };
 }
 
 async function seededJson(path, value) {
@@ -334,7 +332,7 @@ try {
   manager.saveStateOrUpdateFields(legacy.state, { project: { projectId, mainRootId } });
 
   const first = await launch(home);
-  const { hostId } = first;
+  const controlId = await createWorkbenchDraft(first.page, projectId);
   await trust(first.page, "trusted");
   observeDirectory();
   const empty = { directoryVersion: 0, rows: [], events: [] };
@@ -344,6 +342,8 @@ try {
     run(first.page, controlId, "control-first"),
   ]);
   assert.equal(firstRun, "completed");
+  await loadReaderDocument(first.page);
+  const { hostId } = await first.page.evaluate(() => window.codeshell.sessionV2.initialize());
   const controlOutput = await output(first.page, hostId, controlId);
   assert.equal(controlOutput.journal.status, "ok");
   assert.equal(controlOutput.journal.complete, true);
@@ -421,6 +421,8 @@ try {
   await waitForProjection(controlId, 2);
   const before = await directorySnapshot(first.page, hostId);
   assertRun(initial, before, controlId);
+  await first.page.reload();
+  const deferredId = await createWorkbenchDraft(first.page, projectId);
   const lock = new DatabaseSync(dbPath);
   let created;
   try {
@@ -445,6 +447,11 @@ try {
   }
   console.log("Write lock blocked registration while the first Run persisted its creation receipt");
 
+  await loadReaderDocument(first.page);
+  assert.equal(
+    (await first.page.evaluate(() => window.codeshell.sessionV2.initialize())).hostId,
+    hostId,
+  );
   assert.deepEqual(await directorySnapshot(first.page, hostId), before);
   await app.close();
   assert.deepEqual(persistedDirectory(), before);
@@ -453,7 +460,8 @@ try {
   await mkdir(restartReceipts);
   const reopened = await launch(restartReceipts);
   const { page } = reopened;
-  assert.equal(reopened.hostId, hostId);
+  await loadReaderDocument(page);
+  assert.equal((await page.evaluate(() => window.codeshell.sessionV2.initialize())).hostId, hostId);
   assert.notEqual(first.pid, reopened.pid);
   assert.deepEqual(await directorySnapshot(page, hostId), before);
   assert.deepEqual(await getReceipt(page, operation), raceReceipt);
@@ -577,6 +585,47 @@ try {
   await assertDenied(page, "readOutput", { hostId, projectId, sessionId: deferredId });
   await assertDenied(page, "readItem", item.detail);
   console.log("After trust revocation, the workbench rejected directory, output and item reads");
+
+  // Return from the isolated v2 conformance document to a production
+  // workbench. start must publish a new external session before either send.
+  await trust(page, "trusted");
+  await page.reload();
+  const newId = await createWorkbenchDraft(page, projectId);
+  const target = await page.evaluate(
+    async ({ sessionId, cwd }) => {
+      const start = await window.codeshell.externalRuntime.start({
+        sessionId,
+        cwd,
+        modelKey: "claude-code/sonnet",
+      });
+      return start.submissionTarget;
+    },
+    { sessionId: newId, cwd },
+  );
+  assert.ok(target);
+  assert.equal(
+    persistedDirectory().rows.filter(
+      (row) => row.sessionId === newId && row.projectId === projectId,
+    ).length,
+    1,
+  );
+  const baseline = (await cli.invocations()).length;
+  for (const inputId of ["first-external", "next-external"]) {
+    const result = await page.evaluate(
+      (payload) => window.codeshell.externalRuntime.send(payload),
+      {
+        sessionId: newId,
+        projectId,
+        submissionTarget: target,
+        text: inputId,
+        clientMessageId: inputId,
+      },
+    );
+    assert.ok(result.ok);
+    assert.equal((await transcriptRows({ sessionId: newId, inputId })).length, 1);
+  }
+  assert.equal((await cli.invocations()).length, baseline + 2);
+  console.log("PASS: v3 external start registered before two distinct workbench inputs");
   console.log(
     JSON.stringify({
       mainPids: [first.pid, reopened.pid],

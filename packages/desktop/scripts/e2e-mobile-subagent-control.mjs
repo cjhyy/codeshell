@@ -1,4 +1,5 @@
 /* global window */
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, writeFile, realpath } from "node:fs/promises";
@@ -16,7 +17,6 @@ import { startMockProviderServer } from "./mock-provider-server.mjs";
 
 const appDir = fileURLToPath(new URL("../", import.meta.url));
 const isolated = await makeIsolatedElectronHome("codeshell-mobile-child-");
-const parent = "reading-group";
 const projectId = "library";
 let application, socket, provider;
 const firstChild = Promise.withResolvers();
@@ -171,6 +171,7 @@ try {
   });
   await receive("pair.ok");
   phase = "starting the live reader";
+  const parent = await createWorkbenchDraft(page, projectId);
   await page.evaluate(
     ({ parent, projectId, cwd }) => {
       window.childFixtureRun = window.codeshell.run("GROUP_PARENT_READING", {
