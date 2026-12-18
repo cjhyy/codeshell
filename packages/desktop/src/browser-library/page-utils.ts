@@ -1,3 +1,5 @@
+import { manualFieldSelector } from "./dom-observation.js";
+
 /** Default cap for extracted page text (chars). */
 export const CONTENT_CHAR_CAP = 12_000;
 /** Hard ceiling for one text chunk even if a caller requests more. */
@@ -84,7 +86,16 @@ export const READ_PAGE_STATE_EXPRESSION = `(() => {
     if (depth > 8) return;
     const win = doc.defaultView;
     if (!win) return;
-    texts.push(doc.body?.innerText || '');
+    // The wheel detector must not send raw form text back as a progress marker.
+    const body = doc.body;
+    const manual = ${JSON.stringify(manualFieldSelector)};
+    if (body && !body.matches(manual)) {
+      if (body.querySelector(manual)) {
+        const copy = body.cloneNode(true);
+        copy.querySelectorAll(manual).forEach(field => field.remove());
+        texts.push(copy.textContent);
+      } else texts.push(body.innerText);
+    }
     const root = doc.scrollingElement || doc.documentElement;
     const add = (el, kind, rect, known, scale = 1) => {
       let left = Math.max(clip.left, offsetX + rect.left);
@@ -160,7 +171,10 @@ export const READ_PAGE_STATE_EXPRESSION = `(() => {
   candidates.sort((a, b) => b.score - a.score);
   const selected = candidates[0];
   const text = texts.join('\\n');
-  return { text, textLength: text.length, scroll: selected?.scroll,
+  let signature = 0;
+  for (let i = Math.max(0, text.length - 256); i < text.length; i++)
+    signature = (Math.imul(signature, 31) + text.charCodeAt(i)) | 0;
+  return { scroll: selected?.scroll,
     wheelPoint: selected?.wheelPoint,
-    contentSignature: text.length + ':' + text.slice(-256) };
+    contentSignature: text.length + ':' + signature };
 })()`;

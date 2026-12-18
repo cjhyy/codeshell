@@ -3,7 +3,11 @@ import { constants } from "node:fs";
 import { lstat, open, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { WebContents } from "electron";
-import { sessionsRoot, type BrowserActivityPage } from "@cjhyy/code-shell-core";
+import {
+  sessionsRoot,
+  type BrowserElement,
+  type BrowserActivityPage,
+} from "@cjhyy/code-shell-core";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserActionRequest } from "../browser-driver/automation-host.js";
 
@@ -70,6 +74,9 @@ export async function readBrowserActivity(sessionId: string, toolCallIds: readon
   return { title: page.title, url: page.url, thumbnail } satisfies BrowserActivityPage;
 }
 
+// Click and scroll replies have no elements. Keep suppressing their previews
+// until this target has supplied a fresh, complete observation.
+const privateTargets = new WeakSet<WebContents>();
 const previewActions = new Set([
   "navigate",
   "snapshot",
@@ -88,23 +95,30 @@ export function recordBrowserActivity(
   isCurrent: () => boolean,
 ): Promise<void> | undefined {
   const { activityId } = request;
-  if (
-    !validToolId(activityId) ||
-    !contents ||
-    contents.isDestroyed() ||
-    !previewActions.has(request.action) ||
-    active.has(sessionId) ||
-    active.size >= 16
-  )
-    return;
+  if (!contents || contents.isDestroyed() || !previewActions.has(request.action)) return;
   const result = JSON.parse(resultJson);
   if (!result || typeof result !== "object") return;
   if (
-    result.ok === false ||
-    (result.detail && request.action === "snapshot") ||
     result.needsHuman ||
     result.takeover ||
-    result.elements?.some((element: { sensitive?: boolean }) => element.sensitive)
+    result.elements?.some((field: BrowserElement) => field.sensitive || field.requiresHumanInput)
+  ) {
+    privateTargets.add(contents);
+    return;
+  }
+  if (result.ok === false || (result.detail && request.action === "snapshot")) return;
+  if (
+    request.action === "snapshot" &&
+    !result.dialog &&
+    !result.warnings?.length &&
+    Array.isArray(result.elements)
+  )
+    privateTargets.delete(contents);
+  if (
+    privateTargets.has(contents) ||
+    !validToolId(activityId) ||
+    active.has(sessionId) ||
+    active.size >= 16
   )
     return;
   const original = contents.getURL();
@@ -124,6 +138,7 @@ export function recordBrowserActivity(
     const { path } = binding;
     const entries = await readEntries(path).catch(() => []);
     const next: Entry = { toolCallId: activityId, title, url: href };
+    if (privateTargets.has(contents)) return;
     const now = Date.now();
     if (now - (lastCapture.get(sessionId) ?? 0) >= 850) {
       if (lastCapture.size >= 128) lastCapture.delete(lastCapture.keys().next().value!);
@@ -146,7 +161,13 @@ export function recordBrowserActivity(
         if (jpeg.length <= maxThumbnail) next.thumbnail = jpeg;
       }
     }
-    if (!isCurrent() || contents.isDestroyed() || contents.getURL() !== original) return;
+    if (
+      privateTargets.has(contents) ||
+      !isCurrent() ||
+      contents.isDestroyed() ||
+      contents.getURL() !== original
+    )
+      return;
     const file = join(path, fileName);
     const temporary = join(path, `.${fileName}.${randomUUID()}`);
     try {
@@ -162,6 +183,7 @@ export function recordBrowserActivity(
       if (
         latest?.dev === binding.dev &&
         latest.ino === binding.ino &&
+        !privateTargets.has(contents) &&
         isCurrent() &&
         !contents.isDestroyed() &&
         contents.getURL() === original
