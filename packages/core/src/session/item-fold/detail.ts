@@ -4,7 +4,7 @@ import type { ToolResult } from "../../types.js";
 import { itemHistoryAttachments } from "../history-attachments.js";
 import { boundedText, serializeArguments } from "./apply.js";
 import type { FoldEvent } from "./events.js";
-import { repeatsImage, toolImages } from "./tool-images.js";
+import { repeatsImage, selectToolImage } from "./tool-images.js";
 import type { LargeText } from "./types.js";
 
 type Of<T extends FoldEvent["type"]> = Extract<FoldEvent, { type: T }>;
@@ -79,6 +79,7 @@ export function historyDetailField(
     | "args"
     | "command"
     | "image"
+    | "imagePage"
     | "result"
     | "error"
     | "action"
@@ -91,7 +92,7 @@ export function historyDetailField(
     | "answer",
   block?: number,
   path?: string,
-): string | undefined {
+) {
   switch (event.type) {
     case "goal_set":
     case "goal_updated":
@@ -169,7 +170,7 @@ export function historyDetailField(
       if (event.result.uiVisibility === "hidden") return;
       const { withheld, shown, error } = displayedResult(event.result);
       if (withheld) return;
-      if (field === "image") {
+      if (field === "image" || field === "imagePage") {
         if (
           !("images" in item) ||
           item.withheld ||
@@ -179,16 +180,14 @@ export function historyDetailField(
           (!event.agentId && event.runId !== undefined && event.runId !== item.turnId)
         )
           return;
-        const expected = item.images?.[block];
-        if (!expected) return;
-        let index = 0;
-        for (const image of toolImages(event.result)) {
-          if (index++ !== block) continue;
-          if (expected.mediaType === image.mediaType && expected.totalLength === image.data.length)
-            return image.data;
-          return;
-        }
-        return;
+        if (!item.images || !item.imageCount) return;
+        return selectToolImage(
+          event.result,
+          item.images,
+          item.imageCount,
+          block,
+          field === "imagePage",
+        );
       }
       if (
         field === "answer" &&

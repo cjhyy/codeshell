@@ -69,6 +69,7 @@ test("filter malformed, nested, external and non-raster sources independently", 
   for (const input of [{}, null, [{ type: "text", text: "image" }], blocks.slice(0, 11)])
     expect(project([result(input)])).not.toHaveProperty("images");
   expect(project([result(Array(64).fill(image()))])).toMatchObject({
+    imageCount: 64,
     images: Array(sessionItemLimits.toolImages).fill(expected),
   });
 });
@@ -117,5 +118,7 @@ test("an undone launch ignores a late result until a new start; work takeover cl
     toolCallId: "shot",
     background: true,
   };
-  expect(project([start, result([image()]), work])).not.toHaveProperty("images");
+  const taken = project([start, result([image()]), work]);
+  expect(taken).not.toHaveProperty("images");
+  expect(taken).not.toHaveProperty("imageCount");
 });

@@ -93,6 +93,17 @@ const worktree = z.strictObject({
   disposition: z.enum(["kept", "detached", "discarded"]).optional(),
 });
 
+export const toolImagePage = z
+  .array(
+    z.strictObject({
+      mediaType: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
+      /** UTF-8 bytes in the original Base64 text. */
+      totalLength: count.positive().max(limits.toolImageBytes).multipleOf(4),
+    }),
+  )
+  .min(1)
+  .max(limits.toolImages);
+
 const tool = {
   /** Absent only for background work whose launching call was never recorded. */
   toolCallId: v3Id.optional(),
@@ -103,17 +114,8 @@ const tool = {
   isError: z.boolean().optional(),
   /** The body was removed before it reached the journal; there is nothing more to read. */
   withheld: flag,
-  images: z
-    .array(
-      z.strictObject({
-        mediaType: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
-        /** UTF-8 bytes in the original Base64 text. */
-        totalLength: count.positive().max(limits.toolImageBytes).multipleOf(4),
-      }),
-    )
-    .min(1)
-    .max(limits.toolImages)
-    .optional(),
+  images: toolImagePage.optional(),
+  imageCount: count.positive().optional(),
   summary: line.optional(),
   sandbox: z
     .strictObject({
@@ -427,11 +429,17 @@ const itemShape = z.discriminatedUnion("type", [
     text: largeText,
   }),
 ]);
-export const sessionItem = itemShape.refine(
-  (item) =>
-    !("images" in item && item.images) ||
-    (!!item.toolCallId && !item.withheld && (item.type !== "fileChange" || item.scope === "tool")),
-);
+export const sessionItem = itemShape.refine((item) => {
+  if (!("images" in item && item.images))
+    return !("imageCount" in item && item.imageCount !== undefined);
+  return (
+    !!item.toolCallId &&
+    !item.withheld &&
+    (item.type !== "fileChange" || item.scope === "tool") &&
+    item.imageCount !== undefined &&
+    item.images.length === Math.min(item.imageCount, limits.toolImages)
+  );
+});
 export type SessionItem = z.infer<typeof sessionItem>;
 export type SessionItemOf<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 

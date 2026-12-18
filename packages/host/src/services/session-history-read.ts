@@ -50,7 +50,7 @@ export function readSessionHistoryItems(
 ): HistoryRead<ItemsRead> {
   const parsed = sessionV3["session-v2/items/read"].params.safeParse(params);
   if (!parsed.success) return { status: "invalid", reason: "params" };
-  const { hostId, sessionId, turnId, itemIds, range, filePage } = parsed.data;
+  const { hostId, sessionId, turnId, itemIds, range, filePage, imagePage } = parsed.data;
   const envelope = historyEnvelopeBytes(context);
   if (envelope === undefined) return { status: "invalid", reason: "context" };
   if (hostId !== context.hostId) return { status: "invalid", reason: "address" };
@@ -59,7 +59,8 @@ export function readSessionHistoryItems(
 
   const query = (db: StorageDatabase, projection: Projection): HistoryRead<ItemsRead> => {
     const result: ItemsRead = { data: [], missing: [] };
-    let bytes = EMPTY_BYTES + (range ? RANGE_KEY_BYTES : 0);
+    let bytes =
+      EMPTY_BYTES + (range ? RANGE_KEY_BYTES : imagePage ? Buffer.byteLength(',"imagePage":') : 0);
     const itemBudget = resultBytes - bytes - (range ? rangeReserve(range) : 0);
     const cache = new Map<string, { item?: SessionItem; bytes: number }>();
     for (const itemId of itemIds) {
@@ -118,7 +119,7 @@ export function readSessionHistoryItems(
       if (bytes > resultBytes) return { status: "tooLarge", turnId };
     }
 
-    if (range) {
+    if (range || imagePage) {
       const itemId = itemIds[0]!;
       const part = readSessionHistoryRange(
         db,
@@ -126,7 +127,7 @@ export function readSessionHistoryItems(
         projection,
         turnId,
         itemId,
-        range,
+        range ?? { field: "image", imagePage: imagePage! },
         resultBytes - bytes,
       );
       switch (part.status) {
@@ -140,7 +141,11 @@ export function readSessionHistoryItems(
         case "unavailable":
           return { status: "sourceFailed", cause: part.status };
       }
-      result.range = part;
+      if (part.status === "ok") {
+        if ("images" in part) result.imagePage = part;
+        else result.range = part;
+      } else if (imagePage) result.imagePage = part;
+      else result.range = part;
       bytes += historyJsonBytes(part);
       if (bytes > resultBytes) return { status: "tooLarge", turnId, itemId };
     }

@@ -9,6 +9,8 @@ import {
   sessionV3Methods,
   type ItemPatch,
   type SessionItem,
+  type SessionV3Params,
+  type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionHistoryProjection } from "./session-history-index.js";
 import type { HistoryDetailStart, HistoryPosition } from "./session-history-store.js";
@@ -37,21 +39,28 @@ function same(a: HistoryPosition, b: HistoryPosition): boolean {
   return a.sequence === b.sequence && a.offset === b.offset && a.hash === b.hash;
 }
 
+type ImagePage = NonNullable<SessionV3Params<"session-v2/items/read">["imagePage"]>;
+type PageResult = NonNullable<SessionV3Result<"session-v2/items/read">["imagePage"]>;
+type Selection = HistoryRange | { field: "image"; imagePage: ImagePage };
+
 interface SelectedField {
+  images?: ItemPatch["images"];
   text?: string;
   totalLength?: number;
 }
 
-function select(
-  item: SessionItem,
-  { field, path, imageIndex }: HistoryRange,
-): SelectedField | "missing" | "withheld" {
+function select(item: SessionItem, selection: Selection): SelectedField | "missing" | "withheld" {
   const fields = item as ItemPatch;
+  if ("imagePage" in selection) {
+    if (fields.withheld) return "withheld";
+    return fields.images ? {} : "missing";
+  }
+  const { field, path, imageIndex } = selection;
   if ((field === "result" || field === "error") && fields.withheld) return "withheld";
   if (field === "image") {
     if (fields.withheld) return "withheld";
-    const image = fields.images?.[imageIndex!];
-    return image ? { totalLength: image.totalLength } : "missing";
+    if (!fields.imageCount || imageIndex! >= fields.imageCount) return "missing";
+    return { totalLength: fields.images?.[imageIndex!]?.totalLength };
   }
   if (field === "diff") {
     if (item.type !== "fileChange" || !item.files || !path) return "missing";
@@ -79,14 +88,15 @@ function select(
 function selector(
   source: FieldSource,
   item: SessionItem,
-  range: HistoryRange,
+  range: Selection,
   field: SelectedField,
-  window: HistoryRangeWindow,
+  window?: HistoryRangeWindow,
 ) {
   let valid = true;
   let next = 0;
   if ("runs" in source) {
     if (
+      !window ||
       range.field !== "text" ||
       (item.type !== "agentMessage" && item.type !== "reasoning") ||
       !Number.isSafeInteger(source.prefix) ||
@@ -101,6 +111,13 @@ function selector(
       if (!valid) return;
       if ("at" in source) {
         if (through.sequence !== source.at) return;
+        if ("imagePage" in range) {
+          const images = historyDetailField(event, item, "imagePage", range.imagePage.offset);
+          if (!Array.isArray(images) || !images.length) valid = false;
+          else field.images = images;
+          next++;
+          return;
+        }
         const text = historyDetailField(
           event,
           item,
@@ -108,7 +125,7 @@ function selector(
           range.imageIndex ?? source.block,
           range.path,
         );
-        if (typeof text !== "string") valid = false;
+        if (!window || typeof text !== "string") valid = false;
         else window.append(text);
         next++;
         return;
@@ -117,6 +134,7 @@ function selector(
       if (!run || through.sequence <= run[0]) return;
       const skip = from.sequence === run[0] ? run[2] : 0;
       if (
+        !window ||
         from.sequence < run[0] ||
         through.sequence > run[1] ||
         event.type !== (item.type === "reasoning" ? "thinking_delta" : "text_delta") ||
@@ -142,26 +160,40 @@ interface DetailRow {
 
 /**
  * Call immediately after a successful project in the owning storage worker.
- * The budget is the remaining bytes for JSON.stringify(result.range), after
+ * The budget is the remaining bytes for the serialized range or image page, after
  * the caller reserves its envelope, data and missing. Only v3 statuses belong
  * on the wire. Other statuses are internal failures for the caller to handle.
  */
+export function readSessionHistoryRange<R extends Selection>(
+  db: StorageDatabase,
+  sessionsRoot: string,
+  projection: CurrentProjection,
+  turnId: string,
+  itemId: string,
+  range: R,
+  budget?: number,
+): R extends HistoryRange
+  ? HistoryRangeResult
+  : PageResult | Extract<HistoryRangeResult, { reason: string }>;
 export function readSessionHistoryRange(
   db: StorageDatabase,
   sessionsRoot: string,
   projection: CurrentProjection,
   turnId: string,
   itemId: string,
-  range: HistoryRange,
+  range: Selection,
   budget: number = sessionItemLimits.pageBytes,
-): HistoryRangeResult {
-  if (
-    !range ||
-    !sessionV3Methods["session-v2/items/read"].params.shape.range.safeParse(range).success ||
-    (range.field === "diff") !== (range.path !== undefined) ||
-    !Number.isSafeInteger(budget)
-  )
-    return invalidRange();
+): HistoryRangeResult | PageResult {
+  const shape = sessionV3Methods["session-v2/items/read"].params.shape;
+  if (!range || !Number.isSafeInteger(budget)) return invalidRange();
+  if ("imagePage" in range) {
+    if (
+      range.field !== "image" ||
+      !range.imagePage ||
+      !shape.imagePage.safeParse(range.imagePage).success
+    )
+      return invalidRange();
+  } else if (!shape.range.safeParse(range).success) return invalidRange();
   const { sessionId, incarnation, head, floor } = projection;
   if (
     projection.status !== "ok" ||
@@ -189,12 +221,18 @@ export function readSessionHistoryRange(
     const item = JSON.parse(row.json) as SessionItem;
     if (item.itemId !== itemId || item.turnId !== turnId || item.updatedOrdinal > head.sequence)
       return damaged();
-    if (range.field === "image" && range.updatedOrdinal !== item.updatedOrdinal)
+    const page = "imagePage" in range ? range.imagePage : undefined;
+    if (
+      range.field === "image" &&
+      ("imagePage" in range ? range.imagePage : range).updatedOrdinal !== item.updatedOrdinal
+    )
+      return invalidRange();
+    if (page && "imageCount" in item && item.imageCount && page.offset >= item.imageCount)
       return invalidRange();
     const field = select(item, range);
     if (typeof field === "string") return unavailableField(field, budget);
-    const window = new HistoryRangeWindow(range);
-    if (field.text !== undefined) {
+    const window = "imagePage" in range ? undefined : new HistoryRangeWindow(range);
+    if (window && field.text !== undefined) {
       window.append(field.text);
       return window.finish(budget);
     }
@@ -247,7 +285,12 @@ export function readSessionHistoryRange(
       !reader.complete()
     )
       return damaged();
-    return window.finish(budget, field.totalLength);
+    if (window) return window.finish(budget, field.totalLength);
+    if (!page || !field.images) return damaged();
+    const result = { status: "ok" as const, ...page, images: field.images };
+    return Buffer.byteLength(JSON.stringify(result)) <= budget
+      ? result
+      : { status: "tooLarge", reason: "Image descriptors exceed reply budget" };
   } catch {
     // Corrupt private positions or malformed payloads are never client errors.
     return damaged();

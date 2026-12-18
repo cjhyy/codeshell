@@ -16,6 +16,7 @@ import {
   sessionItem,
   sessionTurn,
   toolArguments,
+  toolImagePage,
   v3Id,
   v3Ordinal,
 } from "./session-v3-items.js";
@@ -204,8 +205,13 @@ const rangeField = z.enum([
   "image",
 ]);
 
+// Only whole descriptor pages can precede a continuation.
+const imagePageAddress = {
+  offset: count.positive().multipleOf(limits.toolImages),
+  updatedOrdinal: v3Ordinal.positive(),
+};
 const imageAddress = {
-  imageIndex: count.max(limits.toolImages - 1).optional(),
+  imageIndex: count.optional(),
   updatedOrdinal: v3Ordinal.positive().optional(),
 };
 function addressed({
@@ -290,6 +296,8 @@ export const sessionV3Methods = {
         ...address,
         turnId: v3Id,
         itemIds: z.array(v3Id).min(1).max(limits.itemsReadMax),
+        /** Continue just the descriptors. Image ranges always use absolute indices. */
+        imagePage: z.strictObject(imagePageAddress).optional(),
         /** Continue this revision's file evidence without splicing different captures. */
         filePage: z.strictObject({ offset: count, updatedOrdinal: v3Ordinal }).optional(),
         /** One slice of one large field, read back from the journal. */
@@ -306,12 +314,22 @@ export const sessionV3Methods = {
           .refine((r) => (r.field === "diff") === (r.path !== undefined))
           .optional(),
       })
+      .refine(
+        ({ imagePage, filePage, range, itemIds }) =>
+          !imagePage || (!filePage && !range && itemIds.length === 1),
+      )
       .refine(({ filePage, range, itemIds }) => !filePage || (!range && itemIds.length === 1))
       .refine(({ range, itemIds }) => !range || itemIds.length === 1),
     result: z
       .strictObject({
         data: z.array(sessionItem).max(limits.itemsReadMax),
         missing: z.array(v3Id).max(limits.itemsReadMax),
+        imagePage: z
+          .discriminatedUnion("status", [
+            z.strictObject({ status: z.literal("ok"), ...imagePageAddress, images: toolImagePage }),
+            z.strictObject({ status: z.enum(["archived", "withheld", "missing"]) }),
+          ])
+          .optional(),
         range: z
           .discriminatedUnion("status", [
             z
@@ -341,7 +359,21 @@ export const sessionV3Methods = {
           ])
           .optional(),
       })
-      .refine(({ data, missing, range }) => {
+      .refine(({ data, missing, range, imagePage }) => {
+        if (imagePage) {
+          if (range || data.length + missing.length !== 1) return false;
+          const item = data[0];
+          if (!item) return imagePage.status === "missing";
+          if ("withheld" in item && item.withheld) return imagePage.status === "withheld";
+          if (!("images" in item && item.images && item.imageCount))
+            return imagePage.status === "missing";
+          return imagePage.status === "archived"
+            ? item.imageCount > limits.toolImages
+            : imagePage.status === "ok" &&
+                item.updatedOrdinal === imagePage.updatedOrdinal &&
+                imagePage.images.length ===
+                  Math.min(limits.toolImages, item.imageCount - imagePage.offset);
+        }
         if (range?.status !== "ok" || range.field !== "image") return true;
         const item = data[0];
         return (
@@ -350,7 +382,13 @@ export const sessionV3Methods = {
           item !== undefined &&
           "images" in item &&
           item.updatedOrdinal === range.updatedOrdinal &&
-          item.images?.[range.imageIndex!]?.totalLength === range.totalLength
+          item.imageCount !== undefined &&
+          range.imageIndex! < item.imageCount &&
+          (range.imageIndex! < limits.toolImages
+            ? item.images?.[range.imageIndex!]?.totalLength === range.totalLength
+            : range.totalLength > 0 &&
+              range.totalLength <= limits.toolImageBytes &&
+              range.totalLength % 4 === 0)
         );
       }),
   },

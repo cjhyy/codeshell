@@ -56,7 +56,7 @@ export function repeatsImage(text: string, block: ContentBlock) {
 
 // The filtered index is stable because projection and verified reads walk
 // the same top-level blocks in the same immutable journal event.
-export function* toolImages(result: ToolResult) {
+function* toolImages(result: ToolResult) {
   if (
     result.withheld ||
     result.sensitive ||
@@ -64,20 +64,47 @@ export function* toolImages(result: ToolResult) {
     !Array.isArray(result.contentBlocks)
   )
     return;
-  let count = 0;
   for (const block of result.contentBlocks) {
     if (block?.type !== "image" || block.source?.type !== "base64") continue;
     const { media_type: mediaType, data } = block.source;
     if (!raster(data, mediaType)) continue;
     yield { mediaType, data };
-    if (++count === sessionItemLimits.toolImages) return;
   }
 }
 
+const pageSize = sessionItemLimits.toolImages;
+
 export function imageMetadata(result: ToolResult) {
-  const images = Array.from(toolImages(result), ({ mediaType, data }) => ({
-    mediaType,
-    totalLength: data.length,
-  }));
-  return images.length ? { images } : {};
+  const images: Image[] = [];
+  let imageCount = 0;
+  for (const { mediaType, data } of toolImages(result)) {
+    if (imageCount++ < pageSize) images.push({ mediaType, totalLength: data.length });
+  }
+  return imageCount ? { images, imageCount } : {};
+}
+
+// Verify the indexed prefix and total against the effective event. Retain
+// only the requested page or a reference to the selected encoded block.
+export function selectToolImage(
+  result: ToolResult,
+  first: Image[],
+  total: number,
+  offset: number,
+  page: boolean,
+) {
+  const images: Image[] = [];
+  let selected: string | undefined;
+  let index = 0;
+  for (const { mediaType, data } of toolImages(result)) {
+    if (index < pageSize) {
+      const expected = first[index];
+      if (expected?.mediaType !== mediaType || expected.totalLength !== data.length) return;
+    }
+    if (page && index >= offset && images.length < pageSize)
+      images.push({ mediaType, totalLength: data.length });
+    if (!page && index === offset) selected = data;
+    index++;
+  }
+  if (index !== total || first.length !== Math.min(pageSize, total) || offset >= total) return;
+  return page ? images : selected;
 }

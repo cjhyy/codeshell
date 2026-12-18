@@ -548,7 +548,7 @@ function resultFields(
   result: ToolResult,
 ): Pick<
   SessionItemOf<"toolCall">,
-  "result" | "error" | "isError" | "withheld" | "sandbox" | "images"
+  "result" | "error" | "isError" | "withheld" | "sandbox" | "images" | "imageCount"
 > {
   const { withheld, shown, error } = displayedResult(result);
   return {
@@ -587,7 +587,10 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   if (tool) tool.settled = true;
   const fields = resultFields(result);
   // Keep the existing standalone late receipt, without a cross-turn image address.
-  if (fallback) delete fields.images;
+  if (fallback) {
+    delete fields.images;
+    delete fields.imageCount;
+  }
   const failed = fields.isError === true;
   const ended = c.at !== undefined ? { completedAt: c.at } : {};
   if (tool?.hidden || (!tool && isHidden(result))) {
