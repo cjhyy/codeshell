@@ -51,8 +51,6 @@ const TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
 
 /** Open command streams remembered per translator; a turn rarely has more. */
 const MAX_COMMAND_STREAMS = 64;
-/** Tool items settled in the active turn; the oldest is forgotten first. */
-const MAX_SETTLED_TOOLS = 256;
 
 /**
  * One `item/commandExecution/outputDelta` piece of a visible, still-running
@@ -199,8 +197,11 @@ export class CodexEventTranslator {
   /** Visible commands that started in the active turn and have not completed. */
   private readonly commandStreams = new Map<string, { turnId: string; offset: number }>();
   /**
-   * Tool items already settled by `item/completed` in the active turn. A start
-   * the CLI replays after completion must not reopen the item or its output.
+   * Every tool item settled by `item/completed` in the active turn, by id only.
+   * A start the CLI replays after completion, however late in the turn, must
+   * not reopen the item or take an output slot. Exact for the whole turn: its
+   * memory is the total length of the distinct ids settled in this turn, and
+   * it is released with the rest of the turn state, never carried over.
    */
   private readonly settledTools = new Set<string>();
   private readonly onCommandOutput?: (chunk: CodexCommandOutputChunk) => void;
@@ -286,12 +287,26 @@ export class CodexEventTranslator {
     return this.activeTurnId !== undefined && turnId !== this.activeTurnId;
   }
 
-  private remember(turnId: string): void {
+  private tombstone(turnId: string): void {
     this.finishedTurns.add(turnId);
     if (this.finishedTurns.size > MAX_TOMBSTONES) {
       const oldest = this.finishedTurns.values().next().value;
       if (oldest !== undefined) this.finishedTurns.delete(oldest);
     }
+  }
+
+  /**
+   * A terminal that names a turn other than the live one. It finishes that
+   * turn only: the live turn keeps its ownership, streams and settled items.
+   */
+  private endsOtherTurn(turnId: string | undefined): boolean {
+    if (!turnId || this.activeTurnId === undefined || turnId === this.activeTurnId) return false;
+    this.tombstone(turnId);
+    return true;
+  }
+
+  private remember(turnId: string): void {
+    this.tombstone(turnId);
     // A tool item opened but never completed (interrupt, crash) would otherwise
     // keep its entry forever on this long-lived translator.
     this.openedToolArgs.clear();
@@ -304,15 +319,6 @@ export class CodexEventTranslator {
     this.settledMessages.clear();
     this.commandStreams.clear();
     this.settledTools.clear();
-  }
-
-  private settleTool(id: string): void {
-    this.settledTools.delete(id);
-    this.settledTools.add(id);
-    if (this.settledTools.size > MAX_SETTLED_TOOLS) {
-      const oldest = this.settledTools.values().next().value;
-      if (oldest !== undefined) this.settledTools.delete(oldest);
-    }
   }
 
   private onTurnStarted(params: Record<string, unknown>): StreamEvent[] {
@@ -338,6 +344,7 @@ export class CodexEventTranslator {
     const turnId = str(turn?.id) ?? str(params.turnId);
     // Duplicate delivery is expected; only the first completion closes the turn.
     if (turnId && this.finishedTurns.has(turnId)) return [];
+    if (this.endsOtherTurn(turnId)) return [];
     if (turnId) this.remember(turnId);
     this.activeTurnId = undefined;
     const reason = terminalReasonFor(str(turn?.status));
@@ -361,6 +368,7 @@ export class CodexEventTranslator {
     if (params.willRetry === true) return [];
     const turnId = str(params.turnId);
     if (turnId && this.finishedTurns.has(turnId)) return [];
+    if (this.endsOtherTurn(turnId)) return [];
     if (turnId) this.remember(turnId);
     this.activeTurnId = undefined;
     const error = asRecord(params.error);
@@ -596,7 +604,7 @@ export class CodexEventTranslator {
     if (!TOOL_ITEM_TYPES.has(type)) return [];
     if (this.isCodeshellHostTool(item)) return [];
     if (type === "commandExecution") this.commandStreams.delete(id);
-    this.settleTool(id);
+    this.settledTools.add(id);
     const rawOutput =
       item.aggregatedOutput ?? item.output ?? item.text ?? item.result ?? item.changes;
     let output: string | undefined;

@@ -225,3 +225,217 @@ test("a replayed start never reopens a command the CLI already settled", async (
   });
   expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
 });
+
+/**
+ * A scripted app-server that runs `BODY` for every `turn/start` (turn ids
+ * `cli-turn-7`, `cli-turn-8`, ...). `process.argv[2]` is a comma-separated mode
+ * list: `early` sends `turn/started` before the response; the other modes add
+ * notifications that name a different turn of the same thread.
+ */
+function scripted(body: string): string {
+  return `
+import { createInterface } from "node:readline";
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const thread = "t-fake";
+const mode = new Set((process.argv[2] ?? "").split(","));
+let turns = 0;
+const cmd = (id, extra = {}) => ({ id, type: "commandExecution", command: "run", status: "inProgress", ...extra });
+createInterface({ input: process.stdin }).on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.method === "initialize") return send({ id: m.id, result: {} });
+  if (m.method === "thread/start") return send({ id: m.id, result: { thread: { id: thread } } });
+  if (m.method === "turn/interrupt") return send({ id: m.id, result: {} });
+  if (m.method === "thread/backgroundTerminals/list") return send({ id: m.id, result: { data: [] } });
+  if (m.method !== "turn/start") return;
+  const turn = "cli-turn-" + (7 + turns++);
+  const note = (method, params) => send({ method, params: { threadId: thread, turnId: turn, ...params } });
+  const frame = (method, params) => send({ method, params: { threadId: thread, ...params } });
+  const start = (id, extra) => note("item/started", { item: cmd(id, extra) });
+  const out = (itemId, delta) => note("item/commandExecution/outputDelta", { itemId, delta });
+  const finish = (id, extra = {}) => note("item/completed", { item: cmd(id, { status: "completed", exitCode: 0, durationMs: 1, ...extra }) });
+  const started = () => send({ method: "turn/started", params: { threadId: thread, turn: { id: turn } } });
+  if (mode.has("early")) started();
+  send({ id: m.id, result: { turn: { id: turn } } });
+  if (!mode.has("early")) started();
+  ${body}
+  send({ method: "turn/completed", params: { threadId: thread, turn: { id: turn, status: "completed" } } });
+});
+`;
+}
+
+/** 320 settled commands, far replays, 64 concurrent live commands and edge cases. */
+const LONG_TURN = scripted(`
+  for (let j = 0; j < 320; j++) { start("old-" + j); finish("old-" + j, { aggregatedOutput: "old" }); }
+  finish("ghost", { aggregatedOutput: "ghost" });
+  const replays = [...Array(64).keys(), 150, 257, 319];
+  for (const j of replays) { start("old-" + j); out("old-" + j, "late"); }
+  start("ghost"); out("ghost", "late");
+  for (let j = 0; j < 65; j++) { start("live-" + j); out("live-" + j, "L"); }
+  for (let j = 0; j < 65; j++) finish("live-" + j, { aggregatedOutput: "L" });
+  for (const j of replays) { start("old-" + j); out("old-" + j, "late"); }
+  start("x"); start("y", { exitCode: null, durationMs: null });
+  out("x", "a"); out("y", "b"); start("x"); out("x", "c");
+  finish("y", { status: "failed", exitCode: 2, durationMs: 5, aggregatedOutput: "b" });
+  out("y", "late");
+  finish("x", { aggregatedOutput: "ac", command: "run --settled" });
+  out("x", "late");
+  start("quiet"); finish("quiet");
+`);
+
+/** One command whose two output pieces surround notifications of another turn. */
+const OTHER_TURN = scripted(`
+  const prev = "earlier-turn";
+  start("new");
+  out("new", "new");
+  if (mode.has("completed")) frame("turn/completed", { turn: { id: prev, status: "completed" } });
+  if (mode.has("interrupted")) frame("turn/completed", { turn: { id: prev, status: "interrupted" } });
+  if (mode.has("error")) frame("error", { turnId: prev, willRetry: false, error: { message: "prior" } });
+  if (mode.has("started")) frame("turn/started", { turn: { id: prev } });
+  if (mode.has("item")) frame("item/completed", { turnId: prev, item: cmd("new", { status: "completed", aggregatedOutput: "stale" }) });
+  if (mode.has("retry")) note("error", { willRetry: true, error: { message: "retry" } });
+  start("new");
+  out("new", "-done");
+  finish("new", { aggregatedOutput: "new-done" });
+`);
+
+function runtimeFor(
+  source: string,
+  mode: string,
+  hooks: ConstructorParameters<typeof CodexRuntime>[1],
+  experimentalApi?: boolean,
+): CodexRuntime {
+  const runtime = new CodexRuntime(
+    {
+      cwd: process.cwd(),
+      businessSessionId: "sess-output-scripted",
+      bridge,
+      ...(experimentalApi === undefined ? {} : { experimentalApi }),
+      client: { command: process.execPath, args: [server(source), mode] },
+    },
+    hooks,
+  );
+  closers.push(runtime);
+  return runtime;
+}
+
+const toolIds = (events: StreamEvent[], type: "tool_use_start" | "tool_result") =>
+  events.flatMap((event) =>
+    event.type === type
+      ? [event.type === "tool_use_start" ? event.toolCall.id : event.result.id]
+      : [],
+  );
+
+test("a long turn tracks every settled command exactly and keeps 64 live streams", async () => {
+  const chunks: CodexCommandOutputChunk[] = [];
+  const events: StreamEvent[] = [];
+  const runtime = runtimeFor(LONG_TURN, "", {
+    onEvent: (event) => events.push(event),
+    onCommandOutput: (chunk) => chunks.push({ ...chunk }),
+  });
+  await runtime.start();
+  await (
+    await runtime.send({ text: "go" })
+  ).done;
+  const live = Array.from({ length: 64 }, (_, j) => ["live-" + j, 0, "L"]);
+  expect(chunks.map((chunk) => [chunk.itemId, chunk.offset, chunk.delta])).toEqual([
+    ...live,
+    ["x", 0, "a"],
+    ["y", 0, "b"],
+    ["x", 1, "c"],
+  ]);
+  expect(new Set(chunks.map((chunk) => chunk.turnId))).toEqual(new Set(["cli-turn-7"]));
+  const olds = Array.from({ length: 320 }, (_, j) => "old-" + j);
+  const lives = Array.from({ length: 65 }, (_, j) => "live-" + j);
+  // A repeated start of the active "x" is forwarded as before; its offset continues.
+  expect(toolIds(events, "tool_use_start")).toEqual([...olds, ...lives, "x", "y", "x", "quiet"]);
+  expect(toolIds(events, "tool_result")).toEqual([...olds, "ghost", ...lives, "y", "x", "quiet"]);
+  const byId = (id: string) =>
+    events.flatMap((event) =>
+      event.type === "tool_result" && event.result.id === id ? [event.result] : [],
+    );
+  const startOf = events.find(
+    (event) => event.type === "tool_use_start" && event.toolCall.id === "y",
+  );
+  expect(startOf).toMatchObject({ toolCall: { args: { command: "run" } } });
+  expect(JSON.stringify(startOf)).not.toMatch(/exitCode|durationMs/);
+  expect(byId("y")).toEqual([
+    expect.objectContaining({ result: "b", isError: true, error: "Command exited with code 2." }),
+  ]);
+  expect(byId("x")).toEqual([expect.objectContaining({ result: "ac" })]);
+  expect(
+    events.filter((event) => event.type === "tool_use_args_delta" && event.toolCallId === "x"),
+  ).toEqual([expect.objectContaining({ args: { command: "run --settled" } })]);
+  expect(
+    events.filter((event) => event.type === "tool_use_args_delta" && event.toolCallId !== "x"),
+  ).toEqual([]);
+  expect(byId("quiet")).toEqual([
+    { id: "quiet", toolName: "commandExecution", presentation: "commandExecution" },
+  ]);
+  expect(events.filter((event) => event.type === "turn_complete")).toEqual([
+    { type: "turn_complete", reason: "completed" },
+  ]);
+});
+
+const OTHERS = ["retry", "item", "completed", "interrupted", "error", "started"];
+const ORDER_MODES = ["clean", "early", ...OTHERS, ...OTHERS.map((mode) => `early,${mode}`)];
+
+test.each(
+  [false, undefined].flatMap((experimentalApi) =>
+    ORDER_MODES.map((mode) => [mode, experimentalApi] as const),
+  ),
+)(
+  "the bound turn ignores other-turn notifications (%s, experimental api %p)",
+  async (label, experimentalApi) => {
+    const mode = label === "clean" ? "" : label;
+    const log: string[] = [];
+    const chunks: CodexCommandOutputChunk[] = [];
+    const runtime = runtimeFor(
+      OTHER_TURN,
+      mode,
+      {
+        onNotification: (method, params) => {
+          const turn = (params as { turn?: { id?: string } })?.turn;
+          if (method === "turn/completed") log.push(`notify:${turn?.id}`);
+        },
+        onCommandOutput: (chunk) => chunks.push({ ...chunk }),
+      },
+      experimentalApi,
+    );
+    await runtime.start();
+    for (const turnId of ["cli-turn-7", "cli-turn-8"]) {
+      const events: StreamEvent[] = [];
+      const handle = await runtime.send({ text: "go" }, (event) => {
+        events.push(event);
+        if (event.type === "turn_complete") log.push(`complete:${event.reason}`);
+      });
+      await handle.done;
+      log.push(`done:${turnId}`);
+      expect(handle.turnId).toBe(turnId);
+      expect(
+        chunks.splice(0).map((chunk) => [chunk.turnId, chunk.itemId, chunk.offset, chunk.delta]),
+      ).toEqual([
+        [turnId, "new", 0, "new"],
+        [turnId, "new", 3, "-done"],
+      ]);
+      expect(toolIds(events, "tool_result")).toEqual(["new"]);
+      expect(
+        events.flatMap((event) => (event.type === "tool_result" ? [event.result.result] : [])),
+      ).toEqual(["new-done"]);
+      expect(events.filter((event) => event.type === "stream_request_start")).toHaveLength(1);
+      expect(events.filter((event) => event.type === "error")).toEqual([]);
+      expect(events.filter((event) => event.type === "turn_complete")).toEqual([
+        { type: "turn_complete", reason: "completed" },
+      ]);
+      expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
+    }
+    const own = log.filter((entry) => !entry.startsWith("notify:earlier"));
+    expect(own).toEqual([
+      "notify:cli-turn-7",
+      "complete:completed",
+      "done:cli-turn-7",
+      "notify:cli-turn-8",
+      "complete:completed",
+      "done:cli-turn-8",
+    ]);
+  },
+);

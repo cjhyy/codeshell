@@ -562,3 +562,108 @@ describe("Codex command settlement", () => {
     ]);
   });
 });
+
+describe("Codex settled commands within one long turn", () => {
+  test("every command settled in the turn stays closed, however far back", () => {
+    const { chunks, emit } = start();
+    const ids = Array.from({ length: 600 }, (_, j) => `job-${j}`);
+    for (const id of ids) {
+      emit("item/started", { item: command(id) });
+      emit("item/completed", { item: command(id, { status: "completed", exitCode: 0 }) });
+    }
+    for (const id of ["job-0", "job-1", "job-256", "job-300", "job-599"]) {
+      expect(emit("item/started", { item: command(id) })).toEqual([]);
+      emit(OUTPUT, { itemId: id, delta: "late" });
+    }
+    expect(emit("item/started", { item: command("fresh") })).toHaveLength(1);
+    emit(OUTPUT, { itemId: "fresh", delta: "new" });
+    expect(chunks).toEqual([
+      { threadId: THREAD, turnId: TURN, itemId: "fresh", offset: 0, delta: "new" },
+    ]);
+  });
+
+  test("replays never take one of the 64 live stream slots", () => {
+    const { chunks, emit } = start();
+    for (let j = 0; j < 320; j++) {
+      emit("item/started", { item: command(`old-${j}`) });
+      emit("item/completed", { item: command(`old-${j}`, { status: "completed" }) });
+    }
+    for (let j = 0; j < 64; j++) {
+      emit("item/started", { item: command(`old-${j}`) });
+      emit(OUTPUT, { itemId: `old-${j}`, delta: "late" });
+    }
+    for (let j = 0; j < 65; j++) {
+      emit("item/started", { item: command(`live-${j}`) });
+      emit(OUTPUT, { itemId: `live-${j}`, delta: "L" });
+    }
+    expect(chunks.map((chunk) => chunk.itemId)).toEqual(
+      Array.from({ length: 64 }, (_, j) => `live-${j}`),
+    );
+    emit("item/completed", { item: command("live-0", { status: "completed" }) });
+    emit("item/started", { item: command("live-65") });
+    emit(OUTPUT, { itemId: "live-65", delta: "L" });
+    expect(chunks.at(-1)?.itemId).toBe("live-65");
+  });
+});
+
+describe("Codex terminals that name another turn", () => {
+  test.each([
+    ["completed", "turn/completed", { turn: { id: "earlier", status: "completed" } }],
+    ["interrupted", "turn/completed", { turn: { id: "earlier", status: "interrupted" } }],
+    ["error", "error", { turnId: "earlier", willRetry: false, error: { message: "prior" } }],
+  ] as const)("a %s terminal of another turn leaves the live turn intact", (_, method, fields) => {
+    const { chunks, emit, translator } = start();
+    emit("item/started", { item: command("done") });
+    emit("item/completed", { item: command("done", { status: "completed" }) });
+    emit("item/started", { item: command("a") });
+    emit(OUTPUT, { itemId: "a", delta: "one" });
+    expect(translator.translate({ method, params: { threadId: THREAD, ...fields } })).toEqual([]);
+    expect(emit("item/started", { item: command("done") })).toEqual([]);
+    emit(OUTPUT, { itemId: "a", delta: "two" });
+    expect(chunks.map((chunk) => [chunk.offset, chunk.delta])).toEqual([
+      [0, "one"],
+      [3, "two"],
+    ]);
+    expect(emit("turn/completed", { turn: { id: TURN, status: "completed" } })).toEqual([
+      { type: "turn_complete", reason: "completed" },
+    ]);
+    // The other turn was tombstoned: its own late start cannot reactivate it.
+    expect(
+      translator.translate({
+        method: "turn/started",
+        params: { threadId: THREAD, turn: { id: "earlier" } },
+      }),
+    ).toEqual([]);
+  });
+
+  test("a terminal without a turn id still ends the live turn", () => {
+    const { chunks, emit, translator } = start();
+    emit("item/started", { item: command("a") });
+    expect(
+      translator.translate({
+        method: "turn/completed",
+        params: { threadId: THREAD, turn: { status: "completed" } },
+      }),
+    ).toEqual([{ type: "turn_complete", reason: "completed" }]);
+    emit(OUTPUT, { itemId: "a", delta: "late" });
+    expect(chunks).toEqual([]);
+  });
+
+  test("the next turn started on the same translator is still accepted", () => {
+    const { chunks, translator } = start();
+    const next = translator.translate({
+      method: "turn/started",
+      params: { threadId: THREAD, turn: { id: "turn-next" } },
+    });
+    expect(next.map((event) => event.type)).toEqual(["stream_request_start"]);
+    translator.translate({
+      method: "item/started",
+      params: { threadId: THREAD, turnId: "turn-next", item: command("a") },
+    });
+    translator.translate({
+      method: OUTPUT,
+      params: { threadId: THREAD, turnId: "turn-next", itemId: "a", delta: "x" },
+    });
+    expect(chunks.map((chunk) => chunk.turnId)).toEqual(["turn-next"]);
+  });
+});

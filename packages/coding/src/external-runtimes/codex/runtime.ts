@@ -271,6 +271,21 @@ function notificationTurnId(params: unknown): string | undefined {
   return typeof record.turnId === "string" && record.turnId ? record.turnId : undefined;
 }
 
+/**
+ * True when a notification of this thread names, by structure, a turn other
+ * than `boundTurnId`. Both the nested `turn.id` and `params.turnId` count;
+ * a notification without either names no turn.
+ */
+function namesOtherTurn(params: unknown, threadId: string, boundTurnId: string): boolean {
+  const record = objectOf(params);
+  if (!record) return false;
+  if (typeof record.threadId === "string" && record.threadId !== threadId) return false;
+  const nested = objectOf(record.turn)?.id;
+  return [nested, record.turnId].some(
+    (turnId) => typeof turnId === "string" && turnId !== "" && turnId !== boundTurnId,
+  );
+}
+
 export class CodexRuntime {
   negotiatedCapabilities?: RuntimeCapabilities;
   readonly kind = "codex" as const;
@@ -804,6 +819,12 @@ export class CodexRuntime {
         });
     }
     if (this.activeTurn?.completed) return;
+    // Once this turn's id is bound, a notification of this thread that names
+    // another turn cannot start, end or reset it. An unbound turn (its
+    // `turn/start` unanswered and no `turn/started` yet) still takes its id
+    // from the first `turn/started`, as before.
+    const bound = this.activeTurn?.id;
+    if (bound && this.threadId && namesOtherTurn(params, this.threadId, bound)) return;
     const events = this.translator?.translate({ method, params }) ?? [];
     for (const event of events) {
       // A fresh turn announced while ours has no id yet IS ours: the translator
