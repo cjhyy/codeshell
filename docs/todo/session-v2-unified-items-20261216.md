@@ -1207,3 +1207,34 @@ CI 第 81 片“Desktop application state hooks”在 `513745549` 之后偶发�
 §13.3 在上述对照中，读到完成条目后再登记，重新打开能看到独立入口，原游标的增量没有该更新。把测试登记点提前到子引擎结束且父日志尚未发布 `agent_end` 时，六组都可读到子日志，父条目都仍在运行。三组普通子会话均在原游标的完成条目收到入口。以此确定登记时序，生产接线还需覆盖后台结束、续用和取消。
 
 §13.1 桌面工作台接通预览后，在隔离 Electron 中交替打开两条会话的同名图片，三次都读到了各自的原件。普通文件复用图片保存接口时，工作台拒绝了比 10 MiB 多一个字节的文件。Host 能读取 20 MiB 原件，图片导出逻辑却拒绝该大小，还给无扩展名和扩展名为 `.parquet` 的样本追加了 `.png`。用模拟保存对话框延迟返回成功，在切换会话、切回原会话、重连、撤权和再次点击后均看到了旧操作的成功提示。普通文件按登记的附件保存，单独验证文件名、大小和回执归属。
+
+**第 6 步，剩余清单（`5682a8fd2` 起点）**
+
+§7、§9 在 `5682a8fd2` 上逐文件核对桌面非测试代码。已切换的部分：工作台主聊天在有 v3 连接时由 `useWorkbenchFeed` 渲染 `SessionMessages`，会话历史页、历史附件、长请求撤销和原生子会话关联已接入共享客户端。旧折叠仍有以下使用方，按会话种类和用途列出。
+
+一、主聊天（原生、外部运行时、无项目、自动化会话，均已登记）。`ChatView` 在没有 `sessionFeed` 时仍渲染 `MessageStream`。即使有 `sessionFeed`，App 仍从旧桶状态读取：提问停靠区（`state.messages` 中可回答的提问）、Goal 状态（`activeGoal`，七处读取和三处乐观更新）、思考提示（`streamingAssistantId` 和最后一条消息）、欢迎页判断（`messages.length`）、顶栏活动和任务（`summarizeLiveActivity`、`task_list`）、搜索计数、新建项目对话框的上下文、交接摘要（无工作台端口时）、上下文用量与缓存提示（`promptTokens`、`singleTurn*`、`cumulative*`）、停止和续发的围栏（`streamRuns`、`activeStreamRunKey`）。`useTranscriptBuckets` 的三段式加载（本地缓存、`sessions:outputJournal` 或 `sessions:transcriptPage`、主进程快照重放）和 `goalGet` 对账、`useIdleTranscriptEviction`、`NativeOutputHistoryRecovery`、`useWorkbenchRecovery` 的持久化草稿、`runDeliveryReconcile` 和 `workbenchResult` 的本地提示、`useHostSubscriptions` 按桶合并流事件和提问投影、`questionCards`、`switchActiveModel` 的用量清零都仍写入或读取旧桶。
+
+二、快聊（侧边会话，`qchat-*`）。`usePanelBuckets`、`SessionPanelDock`、`QuickChatPanelHost`、`appUtils.quickChatLiveTurnActive` 全部基于旧桶和 `MessageStream`。
+
+三、子会话详情。`SubagentSessionDetail` 通过 `getSessionTranscript` 读子会话原始记录，经 `foldTranscriptIncremental` 折叠后交给 `MessageStream`。工作台没有传入 `onChild`，子会话入口目前不显示。
+
+四、云端项目。`runtime/cloudHistory.ts` 和 `CloudProjectRuntime.ts` 用 `applyTranscriptStreamEvent` 折叠云端服务的事件流和日志，`CloudProjectWorkspace` 经 `ChatView` 渲染 `MessageStream`。
+
+五、CLI 房间的桌面视图。`CCConversationView` 仍走 `room.history` 和房间事件，不经旧折叠，但也未接入 v3。
+
+六、Mimi。`PetStateProvider` 私有一份 `transcriptsReducer` 只折叠当前轮的流事件，供 `petChatDraft` 和 `describePetChatActivity` 使用。聊天历史由 Mimi 自己的接口提供，Mimi 会话不登记（§6）。这是实时通知，不是读历史。
+
+七、会话索引与覆盖。`transcripts.ts` 的 `codeshell.sessionIndex.*`、`codeshell.transcript.*`、`codeshell.overrides.permission/model/goal` 以及主进程 `session-catalog.json` 和 `sessionCatalog:*Transcript` 转录缓存（`session-transcript-cache*.ts`、Host 路由 `transcripts/read|write|delete`）。侧栏、导航、审批页、自动化、任务收件箱、设置的归档列表等约 40 个文件经 `loadSessionIndex` 使用本地索引，桶键用本地会话标识。
+
+八、自动化。`automation/foldTranscript.ts`、`mergeTranscripts.ts`、`hydrateOrder.ts` 和上下文包创建（App 的 `getSessionTranscriptPage` 加 `foldTranscript`）。
+
+九、测试。直接调用旧折叠的 12 个测试文件（§9 的 11 个加上后来的 `useWorkbenchFeed.goal.test.tsx`）共 354 个 `test`/`it`，含参数展开的场景约 484 个；使用 `transcriptsReducer` 的另有 19 个文件；`sessions:outputJournal`/`sessions:transcriptPage` 的使用方另有主进程 6 个测试、仓库根 2 个集成测试和 9 个桌面 e2e 脚本。桌面 IPC 没有按通道计的路由预算，相关契约只有 `preload/ipc-contract.test.ts` 的注册对应检查。
+
+与方案冲突、需要先定的四处（每处都有不止一种合理改法，未自行选择）：
+
+1. 快聊不能从 v3 读取。快聊会话是 `ephemeral`，Host 目录 `readSession` 和桌面 `authority` 都明确排除，§6 的表里没有快聊。可选：登记为不进列表的会话种类后走 v3；或保留快聊专用的本地折叠，旧折叠因此不能整体删除；或快聊只显示当前轮，不再保留历史。
+2. 云端项目没有 v3 传输。§7 的桌面删除清单未提云端运行时，云端服务的协议在服务端重设计中。可选：云端服务提供 v3 读口后再切；或保留云端专用折叠，旧折叠因此不能整体删除。
+3. CLI 房间的流事件在第 8 步才写进会话日志（§13.6，§13.7 末条「纯观察房间留到第 8 步」）。现在把房间视图切到 v3 会显示空历史。可选：第 6 步内先做房间写日志；或房间视图随第 8 步切换。
+4. 上下文用量没有 v3 来源。`usage_update` 在 `item-fold` 中被忽略，`turn.usage` 是整轮合计，不等于最近一次请求的上下文占用，`session/status` 也没有用量字段。可选：在 `session/status` 和轮上增加最近一次请求的用量；或保留只读实时用量通知，不随历史恢复；或重新打开会话时不显示用量直到下一次请求。主聊天去掉三段式加载后，重新打开的会话靠的是第 2 种以外的来源，所以这一处决定之前，主聊天的旧桶和三段式加载不能删除。
+
+不受上述四处影响、本次按批执行的部分：Mimi 改为本地的当前轮累积（理由见六）；子会话详情改读父会话 `subAgent` 条目的子条目（§13.12 原生子代理一条），子会话入口只在 Host 核实关联后给出 `childSessionId` 时显示；主聊天的提问停靠区、Goal 状态、思考提示、欢迎页、顶栏活动、搜索计数和停止围栏改由共享客户端的条目、轮和状态提供；旧场景测试逐文件搬成夹具到界面的测试并附对照表。会话索引改用目录（七）和自动化（八）依赖桶键改造，排在主聊天之后。
