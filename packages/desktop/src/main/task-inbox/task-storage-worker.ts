@@ -1,4 +1,5 @@
 import { codeShellHome } from "@cjhyy/code-shell-core";
+import { stat } from "node:fs/promises";
 import { SessionV2Directory, type SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { isApprovalLogCommand, runApprovalLog } from "../../host/composition/approval-log.js";
@@ -105,6 +106,14 @@ await serveSessionIndexWorker({
     return tasks.close?.(ctx);
   },
   async handle(ctx, command, payload) {
+    // Go through the serial business queue. A direct MessagePort pong can
+    // still succeed while every command is waiting on an unresolved write.
+    if (command === "host/health") {
+      // Exercise asynchronous I/O as well. Any completion proves progress,
+      // including a missing sessions directory on a fresh installation.
+      await stat(ctx.sessionsRoot).catch(() => undefined);
+      return true;
+    }
     if (command.startsWith("session-v2/")) {
       sessionV2 ??= new SessionV2Directory(
         join(codeShellHome(), "session-v2"), ctx.sessionsRoot, join(codeShellHome(), "no-repo"),

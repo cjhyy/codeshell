@@ -78,6 +78,7 @@ import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
 import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
+import { setTimeout as delay } from "node:timers/promises";
 import { SessionTranscriptCache } from "../session-transcript-cache.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import { RunKeyClient } from "./run-key-client.js";
@@ -715,6 +716,25 @@ parent.on("message", ({ data, ports }) => {
     for (const port of ports) port.close();
     return;
   }
+  if (!ports.length && isDesktopHostControl(data) && data.type === "health-check") {
+    // Electron's parent pipe may still answer when Node timers or the worker
+    // queue have stopped. Never use the business admission slots for this probe.
+    const report = (stage: "timer" | "storage" | "done" | "unavailable") => {
+      if (!stopping)
+        parent.postMessage({ type: "health", id: data.id, stage, ...business.health() });
+    };
+    report("timer");
+    void delay(1)
+      .then(async () => {
+        report("storage");
+        return (await storage).request<boolean>("host/health");
+      })
+      .then(
+        (ok) => report(ok ? "done" : "unavailable"),
+        () => report("unavailable"),
+      );
+    return;
+  }
   if (!ports.length && isDesktopHostControl(data) && data.type === "output-recovery-fence") {
     if (data.held) historyFence.hold(data.sessionId, data.token);
     else historyFence.release(data.sessionId, data.token);
@@ -1050,7 +1070,7 @@ parent.on("message", ({ data, ports }) => {
     return;
   }
   if (data?.type === "withdraw-business" && typeof data.id === "string") {
-    business.revoke(data.id);
+    business.revoke(data.id, data.timedOut === true);
     return;
   }
   if (isRpcRequest(data) && data.method === "host/business" && typeof data.id === "string") {
