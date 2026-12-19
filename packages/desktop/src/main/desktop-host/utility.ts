@@ -126,6 +126,8 @@ import { ExternalProjectTrust } from "../../host/composition/external-project-tr
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { HostOutput } from "./host-output.js";
 import { sessionHistoryAttachmentOperation } from "./session-history-attachment-operation.js";
+import { desktopSessionAttachment } from "./session-history-desktop-attachment.js";
+import { desktopAttachmentSaves } from "./session-history-desktop-attachment-save.js";
 import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
@@ -827,6 +829,7 @@ const business = new HostBusinessCalls({
   ...mediaProtocol.methods,
   ...activities.operations,
   ...attachmentOperations,
+  ...desktopAttachmentSaves(() => server),
   "automation/command": (cmd, grant) => scheduler.command(cmd, grant.permit, grant.signal),
   ...runtimeCatalog,
   "external-runtime/settings": externalRuntimeSettingsOperation(
@@ -1165,6 +1168,7 @@ parent.on("message", ({ data, ports }) => {
         ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
         ...pluginEdits.methods,
+        desktopSessionAttachment(sessionReads, (command) => index.readHistory(command)),
         ...approvalLogWorkbench(storage, reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {

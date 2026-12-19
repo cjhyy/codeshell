@@ -33,6 +33,7 @@ import { goalQuestionOf } from "./goalClock";
 import { ModelPill, type ModelOption } from "./chat/ModelPill";
 import { WorkspaceRuntimeVersionControls } from "./chat/WorkspaceRuntimeVersionControls";
 import { Lightbox, type LightboxItem } from "./chat/Lightbox";
+import { useHistoryAttachment } from "./messages/session/useHistoryAttachment";
 import { QueuedInputCard, type QueuedInputPreview } from "./chat/QueuedInputCard";
 import { ContextRing } from "./chat/ContextRing";
 import { ProjectPicker } from "./chat/ProjectPicker";
@@ -600,6 +601,7 @@ export function ChatView({
   // Lightbox for staged attachment thumbnails (click to zoom). Mirrors
   // MessageStream's gallery zoom.
   const [zoomed, setZoomed] = useState<{ items: LightboxItem[]; index: number } | null>(null);
+  const historyAttachment = useHistoryAttachment();
   const setDraft = useCallback<Props["onDraftChange"]>(
     (next) => {
       cancelCaretRestore();
@@ -2103,6 +2105,7 @@ export function ChatView({
             {chatLinkResources}
           </>,
           {
+            onAttachment: historyAttachment.onAttachment,
             onApproval: pendingApproval
               ? ({ request }) => {
                   if (request.requestId !== pendingApproval.requestId) return;
@@ -2973,6 +2976,7 @@ export function ChatView({
           )}
         </div>
       </div>
+      {sessionFeed && historyAttachment.view}
       {zoomed && (
         <Lightbox
           items={zoomed.items}

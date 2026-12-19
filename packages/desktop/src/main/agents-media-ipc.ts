@@ -6,6 +6,10 @@ import type { NativeMediaProtocol } from "./hosted-media-protocol.js";
 import type { AgentDefinition } from "@cjhyy/code-shell-core";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration.js";
 import { rejectUnexpectedRendererKeys } from "./renderer-configuration-helpers.js";
+import {
+  sessionAttachmentSaves,
+  type SessionAttachmentSaveDeps,
+} from "./session-attachment-save.js";
 
 type AgentOptions = { scope?: "user" | "project"; target?: RendererConfigurationTarget };
 function agentTarget(opts?: AgentOptions) {
@@ -21,7 +25,10 @@ function agentTarget(opts?: AgentOptions) {
 }
 
 export interface AgentsMediaIpcDeps {
-  host: { callBusiness: CallShellBusiness; documentSignal(event: IpcMainInvokeEvent): AbortSignal };
+  host: {
+    callBusiness: CallShellBusiness;
+    documentSignal(event: IpcMainInvokeEvent): AbortSignal;
+  } & SessionAttachmentSaveDeps["host"];
   mainWindows: Set<BrowserWindow>;
   mediaPreviewService: NativeMediaProtocol;
 }
@@ -98,6 +105,23 @@ export function registerAgentsMediaIpc(deps: AgentsMediaIpcDeps) {
       return result.filePath;
     },
   );
+  // A registered session original: the Host writes it to the path picked here.
+  const attachments = sessionAttachmentSaves({
+    host: deps.host,
+    showSaveDialog(sender, defaultPath) {
+      const win = BrowserWindow.fromWebContents(sender);
+      return win
+        ? dialog.showSaveDialog(win, { defaultPath })
+        : dialog.showSaveDialog({ defaultPath });
+    },
+  });
+  // One channel, three fixed steps; anything else is refused.
+  ipcMain.handle("sessionAttachments:save", (e, step: unknown, value: unknown) => {
+    if (step === "pick") return attachments.pick(e, value);
+    if (step === "commit") return attachments.commit(e, value);
+    if (step === "release") return attachments.release(e, value);
+    throw new Error("Unknown attachment save step");
+  });
   ipcMain.handle("agents:save", (event, definition: AgentDefinition, opts?: AgentOptions) =>
     deps.host.callBusiness(
       "agents/save",

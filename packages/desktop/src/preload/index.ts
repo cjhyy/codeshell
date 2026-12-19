@@ -111,6 +111,7 @@ import type {
 } from "./types";
 import { createNativePluginsApi } from "./native-plugins-api";
 import { forwardAgentSideEffectEvent } from "./agent-side-effect-events";
+import { sessionAttachmentSaveBridge } from "./session-attachment-save";
 type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
 
 /** One background shell as surfaced to the dock panel (TODO 3.2). Mirrors core
@@ -1056,6 +1057,7 @@ contextBridge.exposeInMainWorld("codeshell", {
    */
   saveImage: (src: string, opts?: { name?: string; mime?: string }) =>
     ipcRenderer.invoke("images:save", src, opts) as Promise<string | null>,
+  sessionAttachmentSave: sessionAttachmentSaveBridge(ipcRenderer),
   undoFiles: (cwd: string, paths: string[]) => ipcRenderer.invoke("files:undo", cwd, paths),
   turnUndoState: (sessionId: string) => ipcRenderer.invoke("files:turnUndoState", sessionId),
   undoTurn: (sessionId: string) => ipcRenderer.invoke("files:undoTurn", sessionId),
