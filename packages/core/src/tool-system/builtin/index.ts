@@ -504,6 +504,8 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...bashToolDef,
+      // A background command settles this same item when it exits (§13.12).
+      presentation: "commandExecution",
       source: "builtin",
       permissionDefault: "ask",
       isReadOnly: false,

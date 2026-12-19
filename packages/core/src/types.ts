@@ -1057,7 +1057,14 @@ type StreamEventPayload =
   | { type: "tombstone"; messageId: string; agentId?: string }
   | Extract<
       SessionItemEvent,
-      { type: "approval_requested" | "approval_resolved" | "question_closed" }
+      {
+        type:
+          | "approval_requested"
+          | "approval_resolved"
+          | "question_closed"
+          | "background_work_started"
+          | "background_work_updated";
+      }
     >
   | ProtocolStreamObservation
   | { type: "task_update"; tasks: TaskInfo[]; agentId?: string }
@@ -1229,6 +1236,11 @@ type StreamEventPayload =
       sandboxBlocked?: number;
       /** Isolated worktree the work ran in, and what happened to it. */
       worktree?: BackgroundWorktree;
+      /**
+       * Closes a foreground DriveAgent's start/completion pair. The caller got
+       * the answer as its tool result, so this is a journal record, not a wake.
+       */
+      foreground?: true;
       /** When the bg agent finished (Date.now() value). */
       enqueuedAt: number;
     };

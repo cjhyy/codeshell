@@ -158,6 +158,8 @@ export interface SpawnBackgroundOptions {
   waitForExit?: boolean;
   observeOnly?: boolean;
   servicePort?: number;
+  /** Client id of the user turn that launched it; the completion returns there. */
+  originClientMessageId?: string;
 }
 
 export type SpawnResult = { ok: true; shellId: string } | { ok: false; error: string };
@@ -194,6 +196,7 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   portScanBuf: string;
   waitForExit: boolean;
   observeOnly?: boolean;
+  originClientMessageId?: string;
   stdioClosed?: boolean;
   killSettled?: boolean;
   waitOutcome?: BackgroundWaitSnapshot["status"];
@@ -481,6 +484,7 @@ export class BackgroundShellManager {
       portScanBuf: "",
       waitForExit: opts.waitForExit === true,
       observeOnly: opts.observeOnly === true,
+      ...(opts.originClientMessageId ? { originClientMessageId: opts.originClientMessageId } : {}),
       ...(opts.servicePort !== undefined
         ? { readiness: { ref: `tcp1.${randomUUID()}`, port: opts.servicePort } }
         : {}),
@@ -635,6 +639,7 @@ export class BackgroundShellManager {
         cwd: sh.cwd,
         ...(sh.exitCode !== null ? { exitCode: sh.exitCode } : {}),
         ...(sh.signal !== null ? { signal: sh.signal } : {}),
+        ...(sh.originClientMessageId ? { originClientMessageId: sh.originClientMessageId } : {}),
         error:
           ok || cancelled
             ? undefined

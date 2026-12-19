@@ -559,6 +559,8 @@ function applyStreamEventToTurn(
     case "error":
       return applyErrorEvent(state, event);
     case "background_agent_completed":
+      // A foreground DriveAgent's record: its tool card already holds the answer.
+      if (event.foreground) return state;
       return applyBackgroundAgentCompleted(state, event, now);
     default:
       return state; // unknown / unhandled events — ignore

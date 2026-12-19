@@ -566,6 +566,51 @@ test("DriveAgent is one external sub-agent item, foreground or background", () =
   });
 });
 
+test("a foreground DriveAgent handed off to the background stays one running item", () => {
+  const started = (background: boolean): FoldEvent => ({
+    type: "background_work_started",
+    workId: "work-1",
+    toolCallId: "call-1",
+    workKind: "cc",
+    description: "placeholder",
+    background,
+    cli: "codex",
+    runId: R1,
+  });
+  const launched = [
+    start(),
+    user("drive", R1, { clientMessageId: "client-1" }),
+    call("call-1", "DriveAgent", { presentation: "subAgent" }),
+    started(false),
+    started(true),
+    result("call-1", "DriveAgent"),
+    done(),
+  ];
+  const running = project(launched);
+  expect(outline(running.snapshot)[0]).toEqual([
+    R1,
+    "completed",
+    ["userMessage:client-1:completed", "subAgent:work-1:inProgress"],
+  ]);
+  expect(item(running.snapshot, R1, "work-1").background).toBe(true);
+  expect(listTurns(running.snapshot)[0]!.stats.backgroundRunning).toBe(1);
+  const settled = project([
+    ...launched,
+    start(R2),
+    finished("work-1", {
+      workKind: "cc",
+      finalText: "late result",
+      originClientMessageId: "client-1",
+    }),
+    done(R2),
+  ]);
+  expect(item(settled.snapshot, R1, "work-1")).toMatchObject({
+    status: "completed",
+    result: { text: "late result" },
+  });
+  expect(listTurns(settled.snapshot)[0]!.stats.backgroundRunning).toBe(0);
+});
+
 test("work in an isolated worktree keeps its changes apart and records the outcome", () => {
   const { snapshot } = project([
     start(),

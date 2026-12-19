@@ -300,7 +300,10 @@ function workStarted(c: FoldContext, event: Of<"background_work_started">): void
   const { state } = c;
   const { workId, toolCallId, background } = event;
   const prior = state.works[workId];
-  if (prior && !prior.unbound) return;
+  if (prior && !prior.unbound) {
+    if (background && prior.foreground && !prior.done) handOff(c, prior);
+    return;
+  }
   const target = launcher(c, event);
   const { turnId, scope } = target;
   const tool = scope.tools[toolCallId];
@@ -424,6 +427,14 @@ function workStarted(c: FoldContext, event: Of<"background_work_started">): void
     childCount: 0,
     ...metadata,
   });
+}
+
+/** A foreground run that outlived its wait keeps its item and becomes background work. */
+function handOff(c: FoldContext, work: FoldWork): void {
+  delete work.foreground;
+  work.counted = true;
+  c.background(work.turnId, 1);
+  c.patch(work.turnId, work.itemId, { background: true });
 }
 
 /** The scope that holds the launching tool call: the turn's own, or a sub-agent's. */

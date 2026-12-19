@@ -64,6 +64,8 @@ const visible = new Set([
   "agent_start",
   "agent_end",
   "background_agent_completed",
+  "background_work_started",
+  "background_work_updated",
   "context_compact",
   "error",
   "steer_injected",
