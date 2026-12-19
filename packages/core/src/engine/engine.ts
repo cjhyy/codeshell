@@ -1711,6 +1711,7 @@ export class Engine {
       options,
       cwd,
       workspaceContext,
+      authoritativeWorkspaceContext,
       runPermissionMode,
       runPlanMode,
       profile,
@@ -2689,6 +2690,7 @@ export class Engine {
     options: EngineRunOptions | undefined;
     cwd: string;
     workspaceContext: import("../workspace/workspace-context.js").WorkspaceContext;
+    authoritativeWorkspaceContext: boolean;
     runPermissionMode: NonNullable<EngineConfig["permissionMode"]>;
     runPlanMode: boolean;
     profile: RunBehaviorProfile | undefined;
@@ -2740,6 +2742,7 @@ export class Engine {
       presetName: this.preset.name,
       cwd,
       workspaceContext,
+      ...(args.authoritativeWorkspaceContext && { projectWorkspaceContext: workspaceContext }),
       permissionMode: runPermissionMode,
       modelPool: this.modelPool,
       subAgentWorktree: this.composition.engine.sessionWorkspaces[0]?.value.subAgentWorktree,

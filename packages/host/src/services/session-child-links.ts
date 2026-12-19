@@ -55,7 +55,8 @@ type LinkRow = {
   rootId: string;
   cwd: string;
 };
-type Child = { state: SessionState; incarnation: string; cwd: string };
+/** `cwd` is the child's execution root; `launch` the parent root it must have started from. */
+type Child = { state: SessionState; incarnation: string; cwd: string; launch: string };
 
 const AT = "sessionId=? AND incarnation=? AND turnId=? AND itemId=?";
 const id = (value: unknown): value is string =>
@@ -114,21 +115,53 @@ function childOf(root: string, childSessionId: string, parentSessionId: string):
     return;
   }
   if ("status" in head || !head.incarnation) return;
-  const cwd = realpath(state.cwd);
-  return cwd ? { state, incarnation: head.coverage, cwd } : undefined;
+  const roots = workspaceOf(state);
+  return roots && { state, incarnation: head.coverage, ...roots };
 }
 
-/** 与父会话同一工作区，或是它自己记录的、建在父工作区仓库上的工作树。 */
-function sameWorkspace(child: Child, parentCwd: string) {
-  if (child.cwd === parentCwd) return true;
-  const tree = child.state.subAgentContinuation?.worktree;
-  return (
-    !!tree &&
-    typeof tree.root === "string" &&
-    typeof tree.repositoryRoot === "string" &&
-    realpath(tree.root) === child.cwd &&
-    realpath(tree.repositoryRoot) === parentCwd
-  );
+/**
+ * 普通子在父会话目录里执行。工作树子的状态里 cwd 是仓库主根、执行根是子工作树，
+ * 发起工作区取 Core 在创建时经 Git 核实并记下的父目录：不执行 Git，也不按路径前缀推断。
+ * 没有记下发起工作区的工作树子不能证明归属。
+ */
+function workspaceOf(state: SessionState): Pick<Child, "cwd" | "launch"> | undefined {
+  const cwd = realpath(state.cwd);
+  const tree = state.subAgentContinuation?.worktree;
+  if (!cwd || !tree) return cwd ? { cwd, launch: cwd } : undefined;
+  if (
+    typeof tree.root !== "string" ||
+    typeof tree.repositoryRoot !== "string" ||
+    typeof tree.parentWorkspaceRoot !== "string" ||
+    state.workspace?.kind !== "worktree" ||
+    typeof state.workspace.root !== "string"
+  )
+    return;
+  const root = realpath(tree.root);
+  const launch = realpath(tree.parentWorkspaceRoot);
+  if (
+    !root ||
+    !launch ||
+    realpath(tree.repositoryRoot) !== cwd ||
+    realpath(state.workspace.root) !== root ||
+    root === cwd ||
+    root === launch
+  )
+    return;
+  return { cwd: root, launch };
+}
+
+/** 父会话当前的主根目录，只读有界的 state。 */
+function parentCwdOf(root: string, parentSessionId: string) {
+  try {
+    const state = JSON.parse(
+      readSessionListStateSync(root, parentSessionId, STATE_BYTES),
+    ) as SessionState;
+    return state?.sessionId === parentSessionId && typeof state.cwd === "string"
+      ? realpath(state.cwd)
+      : undefined;
+  } catch {
+    return;
+  }
 }
 
 /** 在调用方的目录事务里登记。重复登记同一关联幂等，同一条目换子会话或子会话换了身份都拒绝。 */
@@ -148,7 +181,7 @@ export function recordChildLink(
     !parentCwd ||
     projectOf(child.state) !== parent.projectId ||
     rootOf(child.state) !== rootOf(parent.state) ||
-    !sameWorkspace(child, parentCwd)
+    child.launch !== parentCwd
   )
     return "refused";
   const row: LinkRow = {
@@ -204,6 +237,7 @@ export function verifiedChildLink(
       child.incarnation !== row.childIncarnation ||
       child.state.startedAt !== row.childCreatedAt ||
       child.cwd !== row.cwd ||
+      child.launch !== parentCwdOf(root, parentSessionId) ||
       projectOf(child.state) !== row.projectId ||
       rootOf(child.state) !== row.rootId
     )

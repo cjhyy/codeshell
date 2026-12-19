@@ -91,7 +91,7 @@ function fixture(
       origin?: string;
       project?: { projectId: string; mainRootId: string } | null;
       cwd?: string;
-      worktree?: { root: string; repositoryRoot: string };
+      worktree?: { root: string; repositoryRoot: string; parentWorkspaceRoot?: string };
       publish?: boolean;
     } = {},
   ) {
@@ -385,12 +385,187 @@ test("Core's delivery copy is never trusted, only the verified link", async () =
 test("a worktree child links only when its own recorded worktree belongs to the parent's workspace", async () => {
   const f = fixture();
   const tree = join(f.dir, "worktrees", "child");
-  f.child("tree-child", { worktree: { root: tree, repositoryRoot: f.cwd } });
+  f.child("tree-child", {
+    worktree: { root: tree, repositoryRoot: f.cwd, parentWorkspaceRoot: f.cwd },
+  });
   const outside = join(f.dir, "worktrees", "outside");
-  f.child("outside-child", { worktree: { root: outside, repositoryRoot: join(f.dir, "other") } });
+  const other = join(f.dir, "other");
+  mkdirSync(other);
+  f.child("outside-child", {
+    worktree: { root: outside, repositoryRoot: other, parentWorkspaceRoot: other },
+  });
   expect(f.link("outside-child")).toBe("refused");
   expect(f.link("tree-child")).toBe("linked");
   expect(await f.views()).toEqual(f.exposedAs("tree-child"));
+});
+
+const tree = (dir: string, name: string) => join(dir, "trees", name);
+
+test("a worktree child links from a repository root, subdirectory or other worktree by its recorded origin", async () => {
+  for (const layout of ["root", "subdir", "linked"] as const) {
+    const f = fixture();
+    // 父会话目录固定；仓库主根是它本身、它的上级或旁边另一棵树。Host 不按路径前缀推断。
+    const repositoryRoot =
+      layout === "root" ? f.cwd : layout === "subdir" ? f.dir : join(f.dir, "main");
+    mkdirSync(repositoryRoot, { recursive: true });
+    const root = tree(f.dir, layout);
+    const state = f.child("tree-child", {
+      worktree: { root, repositoryRoot, parentWorkspaceRoot: f.cwd },
+    });
+    // 真实状态语义：cwd 是仓库主根，执行根是子工作树。
+    expect(state.cwd).toBe(repositoryRoot);
+    expect(state.workspace).toMatchObject({ kind: "worktree", root });
+    expect(f.link("tree-child")).toBe("linked");
+    expect(f.verify("tree-child")).toBe(f.coverage("tree-child"));
+    expect(await f.views()).toEqual(f.exposedAs("tree-child"));
+  }
+});
+
+test("a worktree child is refused unless its origin, repository and execution root agree", async () => {
+  const cases: Record<string, (f: ReturnType<typeof fixture>, main: string) => void> = {
+    // 没有记录发起工作区：仓库主根恰好等于父目录也不算。
+    unrecorded: (f) =>
+      f.child("c", { worktree: { root: tree(f.dir, "c"), repositoryRoot: f.cwd } }),
+    // 发起工作区是父目录的上级或下级：不靠前缀认定。
+    above: (f, main) =>
+      f.child("c", {
+        worktree: { root: tree(f.dir, "c"), repositoryRoot: main, parentWorkspaceRoot: f.dir },
+      }),
+    below: (f, main) => {
+      mkdirSync(join(f.cwd, "nested"));
+      f.child("c", {
+        worktree: {
+          root: tree(f.dir, "c"),
+          repositoryRoot: main,
+          parentWorkspaceRoot: join(f.cwd, "nested"),
+        },
+      });
+    },
+    // 执行根是仓库主根或父目录本身。
+    "tree-is-repository": (f, main) =>
+      f.child("c", { worktree: { root: main, repositoryRoot: main, parentWorkspaceRoot: f.cwd } }),
+    "tree-is-parent": (f, main) =>
+      f.child("c", { worktree: { root: f.cwd, repositoryRoot: main, parentWorkspaceRoot: f.cwd } }),
+    // 没有项目绑定，或主根标识不同。
+    unbound: (f, main) =>
+      f.child("c", {
+        project: null,
+        worktree: { root: tree(f.dir, "c"), repositoryRoot: main, parentWorkspaceRoot: f.cwd },
+      }),
+    "other-root": (f, main) =>
+      f.child("c", {
+        project: { projectId, mainRootId: "root-b" },
+        worktree: { root: tree(f.dir, "c"), repositoryRoot: main, parentWorkspaceRoot: f.cwd },
+      }),
+  };
+  for (const [name, make] of Object.entries(cases)) {
+    const f = fixture();
+    const main = join(f.dir, "main");
+    mkdirSync(main);
+    make(f, main);
+    expect([name, f.link("c")]).toEqual([name, "refused"]);
+    expect([name, f.verify("c")]).toEqual([name, null]);
+    expect(await f.views()).toEqual(f.hidden);
+  }
+});
+
+test("a worktree child's state must keep the repository as cwd and the worktree as execution root", async () => {
+  const edits: Record<string, (state: any, f: ReturnType<typeof fixture>) => unknown> = {
+    // 旧规则下 cwd 等于父目录就放行；工作树子的 cwd 必须是它记录的仓库主根。
+    "cwd-is-parent": (state, f) => ({ ...state, cwd: f.cwd }),
+    "workspace-elsewhere": (state, f) => ({
+      ...state,
+      workspace: { ...state.workspace, root: tree(f.dir, "other") },
+    }),
+    "workspace-main": (state) => ({ ...state, workspace: { root: state.cwd, kind: "main" } }),
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    const f = fixture();
+    const main = join(f.dir, "main");
+    mkdirSync(main);
+    mkdirSync(tree(f.dir, "other"), { recursive: true });
+    f.child("c", {
+      worktree: { root: tree(f.dir, "c"), repositoryRoot: main, parentWorkspaceRoot: f.cwd },
+    });
+    const file = join(f.sessions, "c", "state.json");
+    writeFileSync(file, JSON.stringify(edit(f.manager.readSessionState("c"), f)));
+    expect([name, f.link("c")]).toEqual([name, "refused"]);
+    expect(await f.views()).toEqual(f.hidden);
+  }
+});
+
+test("a linked worktree child loses its entry once its record, its identity or the grant changes", async () => {
+  const changes = ["origin", "workspace", "replaced", "grant"] as const;
+  for (const change of changes) {
+    const f = fixture();
+    const main = join(f.dir, "main");
+    mkdirSync(main);
+    const record = { root: tree(f.dir, "c"), repositoryRoot: main, parentWorkspaceRoot: f.cwd };
+    const first = f.child("c", { worktree: record });
+    // 父会话有多个根：按父端授权范围登记，子会话仍只记主根。
+    expect(f.link("c", { access: { rootIds: [rootId, "docs"] } })).toBe("linked");
+    expect(f.verify("c")).toBe(f.coverage("c"));
+    expect(await f.views()).toEqual(f.exposedAs("c"));
+    const file = join(f.sessions, "c", "state.json");
+    const state = f.manager.readSessionState("c")!;
+    const worktree = (over: object) => ({
+      ...state,
+      subAgentContinuation: {
+        ...state.subAgentContinuation,
+        worktree: { ...state.subAgentContinuation!.worktree, ...over },
+      },
+    });
+    const other = tree(f.dir, "other");
+    mkdirSync(other, { recursive: true });
+    if (change === "origin")
+      writeFileSync(file, JSON.stringify(worktree({ parentWorkspaceRoot: main })));
+    if (change === "workspace")
+      writeFileSync(
+        file,
+        JSON.stringify({
+          ...worktree({ root: other }),
+          workspace: { ...state.workspace, root: other },
+        }),
+      );
+    if (change === "replaced") {
+      rmSync(join(f.sessions, "c"), { recursive: true });
+      await Bun.sleep(2);
+      expect(f.child("c", { worktree: record }).startedAt).not.toBe(first.startedAt);
+      expect(f.link("c")).toBe("conflict");
+    }
+    if (change === "grant") {
+      // 失去父会话的根授权：独立入口复核不通过，父会话里的条目原样可读。
+      const ref = { hostId: f.hostId, projectId, sessionId: parentId, turnId, itemId: f.agentId };
+      expect(
+        f.directory.childHistoryIdentity({ ...ref, childSessionId: "c" }, ["docs"], f.cwd),
+      ).toBeNull();
+      expect(
+        f.directory.childHistoryIdentity({ ...ref, childSessionId: "c" }, [rootId, "docs"], f.cwd),
+      ).toBe(f.coverage("c"));
+      continue;
+    }
+    expect([change, f.verify("c")]).toEqual([change, null]);
+    expect(await f.views()).toEqual(f.hidden);
+  }
+});
+
+test("an ordinary child must run in the parent's own directory", async () => {
+  const f = fixture();
+  const elsewhere = join(f.dir, "elsewhere");
+  f.child("in-place");
+  f.child("moved", { cwd: elsewhere });
+  // 普通子不带工作树记录，自称工作树也不改变判断。
+  f.child("claims-tree", { cwd: elsewhere });
+  const file = join(f.sessions, "claims-tree", "state.json");
+  const state = f.manager.readSessionState("claims-tree")!;
+  writeFileSync(
+    file,
+    JSON.stringify({ ...state, workspace: { root: elsewhere, kind: "worktree" } }),
+  );
+  expect(f.link("moved")).toBe("refused");
+  expect(f.link("claims-tree")).toBe("refused");
+  expect(f.link("in-place")).toBe("linked");
+  expect(await f.views()).toEqual(f.exposedAs("in-place"));
 });
 
 test("linking is idempotent, conflicts are refused, and the link survives reopening", async () => {

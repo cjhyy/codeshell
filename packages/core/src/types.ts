@@ -47,7 +47,11 @@ export interface SubAgentContinuation {
   mcpAllowlist?: string[];
   appendSystemPrompt?: string;
   readOnlySession: boolean;
-  worktree?: SubAgentWorktree;
+  /**
+   * `parentWorkspaceRoot` is the real parent workspace root the spawner created
+   * the worktree from and Git-verified it against; absent on older records.
+   */
+  worktree?: SubAgentWorktree & { parentWorkspaceRoot?: string };
 }
 
 // ─── Content & Messages ───────────────────────────────────────────

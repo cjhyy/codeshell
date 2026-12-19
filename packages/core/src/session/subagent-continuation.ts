@@ -71,7 +71,10 @@ export function parseSubAgentContinuation(
       typeof worktree.branch !== "string" ||
       !worktree.branch.trim() ||
       typeof worktree.baseRef !== "string" ||
-      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(worktree.baseRef)
+      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(worktree.baseRef) ||
+      (worktree.parentWorkspaceRoot !== undefined &&
+        (typeof worktree.parentWorkspaceRoot !== "string" ||
+          !isAbsolute(worktree.parentWorkspaceRoot)))
     ) {
       return undefined;
     }
@@ -80,6 +83,9 @@ export function parseSubAgentContinuation(
       repositoryRoot: worktree.repositoryRoot,
       branch: worktree.branch,
       baseRef: worktree.baseRef,
+      ...(worktree.parentWorkspaceRoot !== undefined && {
+        parentWorkspaceRoot: worktree.parentWorkspaceRoot,
+      }),
     };
   }
   return result;
