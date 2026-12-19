@@ -57,6 +57,7 @@ import {
   type PageStart,
 } from "./session-history-queries.js";
 import { historyTurnOf } from "./session-history-store.js";
+import { withChildLink, type ChildLinks } from "./session-child-links.js";
 
 export interface HistoryReadContext {
   /** This Host. A request addressed to another one is refused. */
@@ -73,6 +74,11 @@ export interface HistoryReadContext {
    * 实际预留为它与 1024 中的较大者；省略时预留 1024。
    */
   historyEnvelopeBytes?: number;
+  /**
+   * 这个父会话已核实的子会话关联，只来自存储线程。省略时任何条目都不带
+   * `childSessionId`。
+   */
+  childLinks?: ChildLinks;
 }
 
 export type HistoryOpenContext = HistoryReadContext & HistoryOpenInput;
@@ -213,6 +219,7 @@ export class SessionHistoryPages {
         view,
         room: budget - envelope - fixed,
         continuationBytes: OPEN_CURSOR_BYTES,
+        links: context.childLinks,
       });
       if ("status" in page) return page;
       const last = page.data.at(-1);
@@ -254,6 +261,7 @@ export class SessionHistoryPages {
         limit: limit ?? limits.turnsPageDefault,
         view: itemsView ?? "summary",
         ...listRoom(envelope),
+        links: context.childLinks,
       });
       if ("status" in page) return page;
       return this.listed(scope, current, direction, page, turnPosition);
@@ -293,7 +301,10 @@ export class SessionHistoryPages {
           more = true;
           break;
         }
-        const stored = turnFileSummary(readItem(db, key.rowid), true);
+        const stored = turnFileSummary(
+          withChildLink(readItem(db, key.rowid), context.childLinks),
+          true,
+        );
         const fitted = fitHistoryItem(deferOutput ? deferHistoryItemOutput(stored) : stored, room);
         const size = (fitted?.bytes ?? room) + (data.length ? 1 : 0);
         if (data.length && bytes + size > room) {
@@ -410,6 +421,7 @@ export class SessionHistoryPages {
       room: number;
       emptyRoom?: number;
       continuationBytes?: number;
+      links?: ChildLinks;
     },
   ): { data: SessionTurn[]; bytes: number; more: boolean } | HistoryReadFailure {
     const { direction, start, limit, view, continuationBytes = 0 } = options;
@@ -434,9 +446,10 @@ export class SessionHistoryPages {
       next = rows.next();
       const separator = data.length ? 1 : 0;
       const room = options.room - bytes - separator - (next.done ? 0 : continuationBytes);
-      let turn = turnIn(db, sessionId, row, view, room);
+      let turn = turnIn(db, sessionId, row, view, room, options.links);
       if (!turn && data.length) return { data, bytes, more: true };
-      for (const smaller of SMALLER_VIEWS[view]) turn ??= turnIn(db, sessionId, row, smaller, room);
+      for (const smaller of SMALLER_VIEWS[view])
+        turn ??= turnIn(db, sessionId, row, smaller, room, options.links);
       if (!turn) return { status: "tooLarge", turnId: row.turnId as string };
       data.push(turn.value);
       bytes += turn.bytes + separator;
@@ -463,6 +476,7 @@ function turnIn(
   row: Parameters<typeof historyTurnOf>[0],
   view: ItemsView,
   room: number,
+  links?: ChildLinks,
 ): Sized<SessionTurn> | undefined {
   const turn = historyTurnOf(row);
   const bare: SessionTurn = { ...turn, itemsView: view };
@@ -472,7 +486,7 @@ function turnIn(
   if (left < 0) return;
   const list =
     view === "full"
-      ? topLevelItems(db, sessionId, turn.turnId, left)
+      ? topLevelItems(db, sessionId, turn.turnId, left, links)
       : summaryItems(db, sessionId, turn, left);
   return list && { value: { ...bare, items: list.items }, bytes: bytes + LIST_BYTES + list.bytes };
 }
@@ -483,6 +497,7 @@ function topLevelItems(
   sessionId: string,
   turnId: string,
   room: number,
+  links?: ChildLinks,
 ): SizedList | undefined {
   const items: SessionItem[] = [];
   let bytes = 0;
@@ -494,7 +509,7 @@ function topLevelItems(
     ITEM_CHUNK,
   )) {
     if (items.length === limits.itemsPageMax) return;
-    const original = readItem(db, key.rowid);
+    const original = withChildLink(readItem(db, key.rowid), links);
     if (
       original.type === "fileChange" &&
       !hasEvidence(original) &&

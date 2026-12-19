@@ -33,6 +33,10 @@ import {
 } from "./session-history-pages.js";
 import { readSessionHistoryItems } from "./session-history-read.js";
 import type { HistoryAttachmentFile } from "./session-history-store.js";
+import type { ChildLinks } from "./session-child-links.js";
+
+/** 存储线程为一次读取给出的、父会话在这个登记身份下已核实的子会话关联。 */
+export type HistoryChildLinks = (sessionId: string, coverage: string) => ChildLinks;
 
 /** 上游为这一次读取核实过的事实。 */
 export interface SessionHistoryReadTrust {
@@ -124,6 +128,7 @@ const text = (value: unknown): value is string => typeof value === "string" && v
 export function prepareSessionHistoryRead(
   command: unknown,
   registration?: HistoryRegistration,
+  childLinks?: HistoryChildLinks,
 ): Reply | ((pages: SessionHistoryPages, index: SessionHistoryIndex, root: string) => Reply) {
   const { read, params, context } = (command ?? {}) as Partial<SessionHistoryReadCommand>;
   if (typeof read !== "string" || !READS.includes(read) || !context || typeof context !== "object")
@@ -138,6 +143,8 @@ export function prepareSessionHistoryRead(
     access,
     expectedCoverageIdentity: identity,
     historyEnvelopeBytes: context.historyEnvelopeBytes,
+    // 只由存储线程自己给出，命令里同名的字段不会被采用。
+    childLinks: childLinks?.(sessionId, identity),
   };
 
   if (read === "attachment") {

@@ -1,4 +1,10 @@
 import { DirectoryArchives } from "./session-directory-archive.js";
+import {
+  recordChildLink,
+  verifiedChildLink,
+  type ChildLinkRequest,
+  type ChildLinkResult,
+} from "./session-child-links.js";
 import { recoveredEpoch } from "./session-directory-recovery.js";
 import { SessionDirectoryQuery } from "./session-directory-query.js";
 import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
@@ -1157,6 +1163,54 @@ export class SessionV2Directory {
     if (!Array.isArray(rootIds) || !rootIds.length) return null;
     const row = this.lookup(scope);
     return row && this.current(row, rootIds, cwd) ? row.incarnation : null;
+  }
+
+  /**
+   * Trusted run lifecycle only, never a read or a client parameter: links a
+   * native child Session with its own published journal to one subAgent item
+   * of its admitted parent (`session-child-links.ts`). The child stays
+   * unregistered, so it is never listed, drafted, written or sent input.
+   */
+  linkChildSession(
+    link: ChildLinkRequest & { hostId: string; projectId: string },
+    access: { rootIds: readonly string[]; cwd?: string },
+  ): ChildLinkResult {
+    return this.db.transaction(() => {
+      const row = this.admitted(link.hostId, link.sessionId, access.rootIds, access.cwd);
+      const state =
+        row?.projectId === link.projectId &&
+        !this.archives.pending(link.sessionId) &&
+        this.current(row, access.rootIds, access.cwd);
+      if (!row || !state) return "refused";
+      const parent = { incarnation: row.incarnation, projectId: row.projectId, state };
+      return recordChildLink(this.db, this.root, link, parent);
+    });
+  }
+
+  /**
+   * Re-check right before a child is opened from its parent's subAgent item,
+   * under the caller's current grant. The child's coverage identity for a
+   * read-only history context, or null. Host-internal: not a response field.
+   */
+  childHistoryIdentity(
+    scope: ChildLinkRequest & { hostId: string; projectId: string },
+    rootIds: readonly string[],
+    cwd?: string,
+  ): string | null {
+    const row = scope && this.admitted(scope.hostId, scope.sessionId, rootIds, cwd);
+    if (!row || row.projectId !== scope.projectId) return null;
+    const { turnId, itemId, childSessionId } = scope;
+    const link = verifiedChildLink(
+      this.db,
+      this.root,
+      row.sessionId,
+      row.incarnation,
+      turnId,
+      itemId,
+    );
+    return link?.childSessionId === childSessionId && rootIds.includes(link.rootId)
+      ? link.incarnation
+      : null;
   }
 
   item(

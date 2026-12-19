@@ -98,6 +98,16 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS directory_recovery_rebinds (
     sessionId TEXT PRIMARY KEY, incarnation TEXT NOT NULL, planId TEXT NOT NULL
   );
+  -- A native child Session reachable only from one subAgent item of its parent,
+  -- under the parent's registration identity. Written by the trusted run
+  -- lifecycle, never by a read. The child has no registered_sessions row.
+  CREATE TABLE IF NOT EXISTS session_child_links (
+    sessionId TEXT NOT NULL, incarnation TEXT NOT NULL, turnId TEXT NOT NULL,
+    itemId TEXT NOT NULL, childSessionId TEXT NOT NULL, childIncarnation TEXT NOT NULL,
+    childCreatedAt INTEGER NOT NULL, projectId TEXT NOT NULL, rootId TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    PRIMARY KEY (sessionId, incarnation, turnId, itemId)
+  );
 `;
 
 /** Create what is missing and return the Host's stable id. Run inside one transaction. */

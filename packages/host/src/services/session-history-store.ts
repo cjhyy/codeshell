@@ -170,8 +170,20 @@ export function historyTurnOf(row: Row): TurnRow {
   return turn as unknown as TurnRow;
 }
 
-/** The public item. Its private columns (`detail*`, `attachmentRefs`) are not part of it. */
+/**
+ * The public item. Its private columns (`detail*`, `attachmentRefs`) are not
+ * part of it, nor is Core's delivery copy of a child Session id: a reader adds
+ * only a verified link (`session-child-links.ts`).
+ */
 export function historyItemOf(row: Row): SessionItem {
+  const { childSessionId: _, ...item } = storedHistoryItemOf(row) as SessionItem & {
+    childSessionId?: string;
+  };
+  return item as SessionItem;
+}
+
+/** The item exactly as folded, for the projection's own scratch state. */
+function storedHistoryItemOf(row: Row): SessionItem {
   const { parentItemId: _, ...rest } = JSON.parse(row.json as string) as SessionItem;
   if (rest.turnId !== row.turnId || rest.itemId !== row.itemId)
     throw new Error("Damaged Session history item address");
@@ -301,7 +313,7 @@ export class HistoryBatch {
     )
       throw new Error("Damaged Session history field selector");
     this.items.set(id, meta);
-    if (row) (this.scratch.items[turnId] ??= {})[itemId] = historyItemOf(row);
+    if (row) (this.scratch.items[turnId] ??= {})[itemId] = storedHistoryItemOf(row);
     const gone = this.db.get<Row>(`SELECT removedOrdinal FROM removed_items ${AT}`, at);
     if (gone)
       this.scratch.removed.push({ turnId, itemId, removedOrdinal: gone.removedOrdinal as number });

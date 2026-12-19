@@ -205,7 +205,7 @@ export interface SubAgentSpawner {
   prepareWorktree?(
     agentId: string,
     signal?: AbortSignal,
-  ): Promise<import("../types.js").SubAgentWorktree>;
+  ): Promise<NonNullable<import("../types.js").SubAgentContinuation["worktree"]>>;
   /** Remove a prepared worktree the child never ran in; resolves true when removed. */
   discardUnusedWorktree?(worktree: import("../types.js").SubAgentWorktree): Promise<boolean>;
   /**
