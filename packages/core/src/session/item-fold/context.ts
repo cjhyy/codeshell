@@ -16,6 +16,7 @@ import type {
   FoldState,
   FoldTurn,
   ItemPatch,
+  ItemPosition,
   OpenText,
   TurnPatch,
   TurnRow,
@@ -187,6 +188,15 @@ export class FoldContext {
     if (counted) this.count(turnId, parent, item.type, 1);
   }
 
+  /** Where the next item this event places goes, as `nextInFrame` will number it. */
+  position(): ItemPosition {
+    const frame = this.state.frame;
+    return {
+      ordinal: this.ordinal,
+      ordinalInFrame: this.ordinal > frame.ordinal ? 0 : frame.next,
+    };
+  }
+
   /** Counts every item this frame creates. An earlier ordinal never restarts it. */
   private nextInFrame(): number {
     const frame = this.state.frame;
@@ -216,12 +226,7 @@ export class FoldContext {
     for (const item of items) this.count(turnId, parent, item.type, -1);
   }
 
-  private count(
-    turnId: string,
-    parent: FoldParent | undefined,
-    type: SessionItemType,
-    by: 1 | -1,
-  ): void {
+  count(turnId: string, parent: FoldParent | undefined, type: SessionItemType, by: number): void {
     if (parent) {
       parent.agent.childCount += by;
       this.patch(parent.agent.turnId, parent.agent.itemId, { childCount: parent.agent.childCount });

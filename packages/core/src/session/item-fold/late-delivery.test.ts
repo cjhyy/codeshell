@@ -288,15 +288,20 @@ test("late output leaves status, usage, end ordinal and final reply of the turn 
     expect(after[key]).toEqual(before[key]);
 });
 
-test("held state is bounded: text items only, and released with its turn", () => {
-  const many: Ev[] = [];
-  for (let i = 0; i < 20; i++)
-    many.push({ type: "tool_use_start", toolCall: { id: "t" + i, toolName: "Read", args: {} } });
-  const { state } = run([d("x"), ...many, d("y"), stop], false);
-  const held = state.turns.a!.scope.request!;
-  expect(held.items.every((i) => i.type === "agentMessage" || i.type === "reasoning")).toBe(true);
-  expect(held.items.length).toBeLessThanOrEqual(foldStateLimits.replayedIds);
-  expect(JSON.stringify(state)).not.toContain('"x"');
+test("held state is bounded: a fixed-size request, released with its turn", () => {
+  const heldSize = (tools: number) => {
+    const many: Ev[] = [];
+    for (let i = 0; i < tools; i++)
+      many.push(
+        { type: "tool_use_start", toolCall: { id: "t" + i, toolName: "Read", args: {} } },
+        d("y"),
+      );
+    const { state } = run([d("x"), ...many, stop], false);
+    expect(JSON.stringify(state)).not.toContain('"x"');
+    return JSON.stringify(state.turns.a!.scope.request).length;
+  };
+  // Digits of the counters may grow; no list of items or tools does.
+  expect(heldSize(600) - heldSize(1)).toBeLessThan(16);
   const events: Ev[] = [];
   for (let n = 0; n < foldStateLimits.closedTurns + 4; n++)
     events.push(
