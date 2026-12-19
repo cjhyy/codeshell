@@ -10,7 +10,15 @@
 import type { SessionItemOf } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
 import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
-import { trackReply, terminalSegment, segmentId } from "./segments.js";
+import {
+  ownAnswers,
+  placeText,
+  revokeRequest,
+  segmentId,
+  startRequest,
+  terminalSegment,
+  trackReply,
+} from "./segments.js";
 import { activity, journalActivity } from "./browser.js";
 import { trackBrowser, settleBrowser } from "./browser-work.js";
 import { imageMetadata } from "./tool-images.js";
@@ -143,11 +151,7 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
         remember(seen, event.messageId, foldStateLimits.replayedIds);
       }
       c.closeSegments(target.turnId, target.scope);
-      target.scope.request = {
-        ...(event.messageId !== undefined ? { messageId: event.messageId } : {}),
-        items: [],
-      };
-      return;
+      return startRequest(c, target.scope, event.messageId);
     }
     case "text_delta":
       return textDelta(c, targetFor(c, event), "agentMessage", event.text);
@@ -398,7 +402,7 @@ function textDelta(
       type,
       text: { text: "" },
     });
-    scope.request?.items.push({ itemId, type });
+    placeText(scope, itemId, type, external === undefined);
   } else if (open.channel !== c.channel) {
     // A takeover replays from offset zero. Preserve any already published
     // suffix until the new stream catches up, even across arbitrary chunks.
@@ -449,14 +453,21 @@ function settleMessage(
   const { scope, turnId } = target;
   const id = segmentId(c, target, stable, "agentMessage");
   if (id !== undefined && c.replayed(turnId, id)) return;
-  const request = scope.request;
-  const own =
-    request && (event.messageId === undefined || request.messageId === event.messageId)
-      ? request.items.filter((item) => item.type === "agentMessage")
-      : [];
+  // Late output of another request never corrects what an ended turn holds.
+  if (
+    target.turn?.closed &&
+    !target.parent &&
+    event.messageId !== undefined &&
+    scope.request?.messageId !== undefined &&
+    scope.request.messageId !== event.messageId
+  ) {
+    c.closeSegments(turnId, scope);
+    delete scope.request;
+  }
+  const own = ownAnswers(scope, event.messageId);
   // A full provider message can span tools. It cannot replace any single
   // streamed segment in that case, or reopen a pre-tool segment as final.
-  if (id === undefined && (own.length > 1 || (own.length && !scope.replyId))) {
+  if (id === undefined && (own.count > 1 || (own.count && !scope.replyId))) {
     c.closeText(turnId, scope, "text");
     return;
   }
@@ -473,17 +484,18 @@ function settleMessage(
   }
   c.closeText(turnId, scope, "text");
   if (final === undefined) return;
-  if (own.length === 1 && id === undefined && scope.replyId === own[0]!.itemId) {
-    trackReply(scope, scope.replyId, final);
-    return c.patch(turnId, scope.replyId, { text: assistantText(final, block) });
+  const reply = scope.replyId;
+  if (own.count === 1 && id === undefined && reply !== undefined && reply === own.first) {
+    trackReply(scope, reply, final);
+    return c.patch(turnId, reply, { text: assistantText(final, block) });
   }
   const itemId = id ?? c.derivedId(target, "agentMessage");
   c.add(turnId, target.parent, itemId, "completed", {
     type: "agentMessage",
     text: assistantText(final, block),
   });
+  placeText(scope, itemId, "agentMessage", id === undefined);
   trackReply(scope, itemId, final);
-  request?.items.push({ itemId, type: "agentMessage" });
   if (id !== undefined) c.seen(turnId, id);
 }
 
@@ -543,7 +555,6 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
     type: presentation,
     ...(known?.workId ? { workId: known.workId } : {}),
   };
-  scope.request?.items.push({ itemId, type: presentation });
   const tool = { toolCallId: toolCall.id, toolName: toolCall.toolName.slice(0, 256) };
   if (presentation === "question")
     return c.add(turnId, target.parent, itemId, "inProgress", {
@@ -725,23 +736,11 @@ const isHidden = (result: ToolResult) =>
 function tombstone(c: FoldContext, event: Of<"tombstone">): void {
   const target = targetFor(c, event);
   const { scope, turnId } = target;
-  if (scope.request?.messageId === event.messageId) {
-    const revoked = scope.request.items.filter(
-      (item) => item.type === "agentMessage" || item.type === "reasoning",
-    );
-    scope.request.items = scope.request.items.filter((item) => !revoked.includes(item));
-    for (const key of ["text", "reasoning"] as const)
-      if (revoked.some((item) => item.itemId === scope[key]?.itemId)) delete scope[key];
-    if (revoked.some((item) => item.itemId === scope.lastReply?.itemId)) delete scope.lastReply;
-    if (revoked.some((item) => item.itemId === scope.replyId)) delete scope.replyId;
-    return c.remove(turnId, target.parent, revoked);
-  }
+  if (scope.request && scope.request.messageId === event.messageId) return revokeRequest(c, target);
   const tool = scope.tools[event.messageId];
   if (!tool || tool.settled || tool.workId) return;
   delete scope.tools[event.messageId];
   remember((scope.revokedTools ??= []), event.messageId, foldStateLimits.replayedIds);
-  if (scope.request)
-    scope.request.items = scope.request.items.filter((item) => item.itemId !== tool.itemId);
   if (!tool.hidden) c.remove(turnId, target.parent, [tool]);
 }
 
@@ -786,7 +785,14 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   const ended = count(event.completedAt) ?? c.at;
   const endedAt = ended !== undefined ? { completedAt: ended } : {};
   const replyId = terminalSegment(turn.scope, event.text);
-  closeScope(c, turnId, turn.scope, ended);
+  // A stop can overtake the output of the request it interrupts. Unless the
+  // terminal settled the reply, that request's late output still reaches its
+  // own segments. Without a request identity there is nothing to match.
+  const hold =
+    status === "interrupted" && !event.text && turn.scope.request !== undefined
+      ? (true as const)
+      : undefined;
+  closeScope(c, turnId, turn.scope, ended, hold);
   // Foreground sub-agents end with their turn; backgrounded ones keep running.
   for (const agent of Object.values(c.state.agents)) {
     if (agent.turnId !== turnId || agent.done || agent.background) continue;

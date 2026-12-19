@@ -28,6 +28,7 @@ import {
 } from "@cjhyy/code-shell-core/internal/storage";
 import {
   createFoldSnapshot,
+  removedItemIds,
   type FoldSnapshot,
   type SessionItem,
   type TurnRow,
@@ -307,6 +308,29 @@ export class HistoryBatch {
     return meta;
   }
 
+  /** Loads what a removal reaches, so the shared rule picks the same items here. */
+  private removalTargets(op: Extract<ArchivedFoldOp, { op: "removeItems" }>): string[] {
+    const { turnId, since } = op;
+    for (const itemId of op.itemIds) this.loadItem(turnId, itemId);
+    if (since) {
+      const rows = this.db.all<Row>(
+        `SELECT itemId FROM items WHERE sessionId = ? AND turnId = ? AND parentItemId IS ?
+           AND type IN ('agentMessage', 'reasoning')
+           AND (ordinal > ? OR (ordinal = ? AND ordinalInFrame >= ?))`,
+        [
+          this.sessionId,
+          turnId,
+          since.parentItemId ?? null,
+          since.ordinal,
+          since.ordinal,
+          since.ordinalInFrame,
+        ],
+      );
+      for (const row of rows) this.loadItem(turnId, row.itemId as string);
+    }
+    return removedItemIds(this.scratch.items[turnId], op);
+  }
+
   /**
    * The operations of one event. `span` is where that event lies in the
    * journal; archived operations have none and leave no detail range.
@@ -335,7 +359,7 @@ export class HistoryBatch {
         op.op === "upsertItem"
           ? [op.item.itemId]
           : op.op === "removeItems"
-            ? op.itemIds
+            ? this.removalTargets(op)
             : [op.itemId];
       const targets = itemIds.map((itemId) => this.loadItem(turnId, itemId));
       const receipt =

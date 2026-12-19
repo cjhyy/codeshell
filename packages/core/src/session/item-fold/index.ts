@@ -20,6 +20,7 @@ export {
   boundedText,
   listChildren,
   listTurns,
+  removedItemIds,
   summarizeTurn,
 } from "./apply.js";
 export {
@@ -58,4 +59,12 @@ export type {
   TurnUsage,
   WorktreeDisposition,
 } from "./events.js";
-export type { FoldOp, FoldSnapshot, FoldState, ItemPatch, TurnPatch, TurnRow } from "./types.js";
+export type {
+  FoldOp,
+  FoldSnapshot,
+  FoldState,
+  ItemPatch,
+  ItemPosition,
+  TurnPatch,
+  TurnRow,
+} from "./types.js";

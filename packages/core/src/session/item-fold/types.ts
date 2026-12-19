@@ -66,7 +66,48 @@ export type FoldOp =
       offset: number;
       delta: string;
     }
-  | { op: "removeItems"; turnId: string; itemIds: string[]; ordinal: number };
+  | {
+      op: "removeItems";
+      turnId: string;
+      itemIds: string[];
+      ordinal: number;
+      /**
+       * Also every text and reasoning item of one layer of the turn (the top
+       * level, or the children of `parentItemId`) first placed at or after this
+       * position. A revoked request names its items this way when some of them
+       * carry a producer's own id. Resolve it with `removedItemIds`.
+       */
+      since?: ItemPosition & { parentItemId?: string };
+    };
+
+/** Where an item was first placed: `ordinal`, then `ordinalInFrame`. */
+export interface ItemPosition {
+  ordinal: number;
+  ordinalInFrame: number;
+}
+
+type TextKinds = { agentMessage: number; reasoning: number };
+
+/**
+ * The model request in flight in one scope, in a fixed size. Its text and
+ * reasoning are exactly the items this scope placed since `from`: a new
+ * request is a segment boundary, and nothing else places text in a scope.
+ */
+export interface ModelRequest {
+  messageId?: string;
+  /** Position of the first item it may place. */
+  from: ItemPosition;
+  /** The scope's derived-id counters at `from`: its native items are named from here on. */
+  base: TextKinds;
+  /** Its text and reasoning items still shown, for the turn's counts. */
+  shown: TextKinds;
+  /** Its first answer item, when it has one. */
+  first?: string;
+  /** Some of its items have a producer's own id, so only `from` reaches them. */
+  unnamed?: true;
+  /** The reply fingerprint has moved to one of its items. */
+  replied?: true;
+}
 
 export interface OpenText {
   itemId: string;
@@ -109,7 +150,7 @@ export interface FoldScope {
   text?: OpenText;
   reasoning?: OpenText;
   /** The model request in flight: what a tombstone for its message id revokes. */
-  request?: { messageId?: string; items: { itemId: string; type: SessionItemType }[] };
+  request?: ModelRequest;
   tools: Record<string, OpenTool>;
   todo?: true;
 }

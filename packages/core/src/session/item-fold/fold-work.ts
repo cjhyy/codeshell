@@ -1,5 +1,6 @@
 /** Sub-agents, background work, approvals and question closure. */
 import { updateChanges } from "./changes.js";
+import { holdSegments } from "./segments.js";
 import { boundedText } from "./apply.js";
 import { admit, remember, FoldContext, newScope, statNames, type FoldTarget } from "./context.js";
 import type { BackgroundWorktree, FoldEvent } from "./events.js";
@@ -232,10 +233,15 @@ export function closeScope(
   turnId: string,
   scope: FoldScope,
   completedAt?: number,
+  /** A top-level turn without terminal text keeps its segments for late delivery. */
+  hold?: true,
 ): void {
-  c.closeSegments(turnId, scope);
-  delete scope.request;
-  delete scope.lastReply;
+  if (hold) holdSegments(c, turnId, scope);
+  else {
+    c.closeSegments(turnId, scope);
+    delete scope.request;
+    delete scope.lastReply;
+  }
   for (const tool of Object.values(scope.tools)) {
     if (tool.workId) {
       const work = c.state.works[tool.workId];
