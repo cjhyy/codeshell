@@ -1,5 +1,4 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { ChatItem } from "../src/lib/streamReducer.js";
 
 const PAGE_SIZE = 80;
 interface WindowState {
@@ -10,14 +9,14 @@ interface WindowState {
 
 /** Limit initial DOM work, keeping the complete recovered transcript in its
  * controller. Once chosen, the boundary stays fixed while live items arrive. */
-export function useTranscriptWindow({
+export function useTranscriptWindow<Item extends { id: string }>({
   items,
   scope,
   loading,
   listRef,
   pauseFollowing,
 }: {
-  items: ChatItem[];
+  items: readonly Item[];
   scope: string;
   loading: boolean;
   listRef: RefObject<HTMLDivElement | null>;

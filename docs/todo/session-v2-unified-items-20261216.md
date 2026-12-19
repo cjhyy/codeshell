@@ -360,7 +360,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 端 | 换成 | 删掉 |
 |---|---|---|
 | 桌面渲染层 | 用客户端包的存储；现有消息组件改成按条目类型画 | `messages-reducer/`、`renderer/types.ts` 的 `applyStreamEvent`、`streamCoalescer.ts`、`outputJournalRecovery.ts`、`useTranscriptBuckets.ts` 里的三段式加载、`transcript-cache/`、IPC `sessions:outputJournal` / `sessions:transcriptPage`、localStorage 里的会话索引和权限/模型覆盖 |
-| 网页 Hub | 同上 | `serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
+| 网页 Hub | 主聊天目录和会话共用当前 WebSocket 上的 v3 客户端。重连后重新协商，按原水位对账 | 主聊天目录的 `readManagedSessions` 调用、`serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
 | 手机 | 同上；`WorkSessionTranscript` 和 `ChatItemView` 合成一套按类型画的组件，命令画终端块、改动画 diff、子代理可点进去 | `mobileSessionReads.ts` 的轮询和追帧、`mobileOutputClient.ts` 的旧历史接口（`session.history*`、`session.outputJournal`、`session.stream`）、`MobileHistoryItem` |
 | CLI 房间界面 | 就是普通会话界面，加「只读观察 / 接管」的状态条 | `CCConversationView` 的 `roomMsgToEvent` / `ccHistoryToEvents` |
 
@@ -1030,3 +1030,13 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §7、§13.5 在手机重连时分别暂缓目录和历史回包。另一项先返回繁忙时，`SessionClient.resume` 的 `Promise.all` 提前失败，手机端据握手结果发布就绪状态。推送和轮询各复现两种顺序。两项都成功的对照均等待恢复结束。输入回执核对已经等到各自请求结束。补充 §7 的就绪条件，不改变忙时保留已授权内容的规则。
 
 §7、§13.11 在 `5f2a80369` 核对手机实际入口。`useRemoteApp` 仍用 `MobileSessionReads` 打开会话，未登记时可走旧历史。已登记会话读取失败时，`WorkSessionTranscript` 的错误分支直接返回文字，无法触发另一分支的重试。另用通过 v3 校验的合成目录行单测 `listedWorkSessions`。原生、Codex 和 Claude Code 各验选择值与生效值相同、仅有生效值两种情况，六次都丢了模型。仅旧列表有的会话也混入结果。无模型、同编号旧模型、拒绝访问和版本不符四项对照通过。B-15、B-16 需在手机生产入口切换后再验收。
+
+**12-19 第 7 步网页 Hub 接入前核对（`c468f6305`）。**
+
+§7、§13.1 用已登记的合成会话连接独立 Hub。网页主聊天在首连和重连时都用 HTTP 读取目录，选中会话后只申请版本 2，随后调用 `session-v2/resolve` 和 `serve/sessionOutputPage`。断线期间追加的一轮在重连后可见。另用模拟传输复现握手返回 `-32601` 时网页会回退到 `agent/query` 的 `session_detail`。迁移时主聊天的目录、正文和恢复路径都要切换，协商失败不得再读旧记录。
+
+同一回环场景下，共享客户端两次都协商到版本 3，重连时从水位 4 调用 `sessions/changes` 补到 8。按轮次序号排列后，两轮共四个条目的标识、类型、更新序号和正文均与重新 `sessions/open` 一致。两次独立复验结果相同。此项只验证接入前的读取链路，网页切换后还需重跑。
+
+§7、§13.1 首发也依赖旧的 `resolve`。用 Hub 的 SQLite 输入登记和模拟写入器延迟写入用户消息，网页和共享客户端重连后都能按原标识核对回执，均只派发一次。用 v3 时从当前连接的 `projects/list` 取得项目标识，首发不需要预先登记草稿。明确拒绝时，网页保留原草稿。
+
+§13.1 用隔离浏览器打开独立 Hub 提供的网页构建产物。合成用户条目带有附件及展示正文，旧网页显示了模型输入，未显示附件名。按条目标识请求则能读回完全相同的附件字节。迁移验收要同时核对页面正文、附件入口及实际请求的五个标识，不能只查服务端读取结果。
