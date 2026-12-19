@@ -1159,3 +1159,11 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 §7 用模拟桌面桥接入真实共享客户端和工作台。首次 `goalGet` 在途时断线，同一会话重连后已重新订阅，旧回复被丢弃。但 `useWorkbenchFeed` 的去重条件没有区分连接，原轮次和状态未变时没有重新读取。流中三种回包顺序和已完成轮均复现。加入一条改变状态字段的通知后会重新读取。
 
 §7、§13.1、§13.3 组件测试显式传入附件和子会话的操作回调。工作台只传入提问、审批、浏览器及文件审查操作。合成图片在工作台显示了文件名，未生成打开按钮。子会话入口尚需验证自己的日志和登记，不能仅凭交付事件里的子会话标识显示入口。
+
+**第 6 步，第 81 片偶发失败**
+
+CI 第 81 片“Desktop application state hooks”在 `513745549` 之后偶发失败，失败的总是 `SessionPanelDock.browser.test.tsx`，但每次的用例不同。每份失败日志都先有一条未处理错误：`usePanelBuckets.ts:404` 报 `window.codeshell.log is not a function`。随后的“Cannot update an unmounted root”和 WEBVIEW 数量为 0 都是连带结果：Bun 把未处理错误记在当时运行的用例上，提前判失败并执行清理，用例主体仍在继续渲染。
+
+根因在 `usePanelBuckets.approvals.test.tsx` 夹具。夹具里的快聊会话已经没有面板标签，`usePanelBuckets` 按设计请 Main 删除这个会话。但桥接桩没有 `cleanupQuickChatSession`，`cleanupQuickChatWithRetry` 每次都失败，并按 100 毫秒、200 毫秒用真实定时器重试。用例结束后，重试链仍跨过后面十几个测试文件，持续约 0.7 秒。最终的 `.catch` 调用的是届时那份测试的 `window.codeshell.log`。落在有 `log` 的文件时没有报错；落在 SessionPanelDock 时，它的桩没有 `log`，就会抛出错误。插桩日志确认整片只有这一次清理，调用栈来自 `usePanelBuckets.ts` 的失效会话清理 effect。`513745549` 没有改动这段代码，只是给两者之间的 `useRunController.launch.test.tsx` 增加了用例，使重试结束的时间移进 SessionPanelDock。当前 HEAD 又多了 `useWorkbenchFeed.goal.test.tsx`，落点移到 `usePanelAppCatalog.test.tsx`，所以本机连跑 6 次都没有复现。确定性复现方法：在 SessionPanelDock 第一条用例开头临时等待 1 秒，再按顺序只跑这两份文件，修复前必定报同样的错误，修复后通过。
+
+产品代码不改。卸载后继续删除快聊会话是有意设计，删除只调用 Main 接口和记录日志，不更新 React 状态；生产环境的 `log` 始终存在。修法是在夹具桩里补上 `cleanupQuickChatSession`，并断言被关闭的快聊恰好请求删除一次，参数为会话标识和创建随机数。这样删除请求在该用例内首次就会完成，不再留下跨文件的定时器。没有新增 `mock.module`，也没有改动重试、超时或跳过设置。修复后第 81 片连跑 20 次，失败和未处理错误均为 0。修复前的当前 HEAD 本机也连续 6 次未复现，因此修复是否有效以上述确定性复现为准。desktop 第 24–45、66–88 片和契约及预算检查均已通过。第 80 片要先把 TMPDIR 规范为 realpath，否则 macOS 的 `/var` 软链会使桩 CLI 路径校验失败，这与本修复无关。
