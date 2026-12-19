@@ -1732,6 +1732,7 @@ export interface CodeshellApi
    * saved absolute path, or null if the user cancelled.
    */
   saveImage(src: string, opts?: { name?: string; mime?: string }): Promise<string | null>;
+  sessionAttachmentSave: import("../shared/session-attachment-save.js").SessionAttachmentSaveBridge;
   /**
    * Revert working-tree edits to the given relative paths. Tracked
    * files are restored from HEAD; untracked files are deleted from

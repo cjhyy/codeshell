@@ -1,4 +1,8 @@
-import type { DesktopSessionBridge, DesktopSessionEvent } from "../shared/session-transport.js";
+import {
+  desktopSessionAttachmentMethod,
+  type DesktopSessionBridge,
+  type DesktopSessionEvent,
+} from "../shared/session-transport.js";
 import type { Notice } from "@cjhyy/code-shell-session-client";
 import { DesktopSessionPort, SessionInputScopes } from "./session-port.js";
 import { deliverSessionInput, SessionInputNotSent } from "./session-input-delivery.js";
@@ -531,6 +535,13 @@ export class DesktopHostClient {
       this.sessionInputs,
       scopes,
       this.deniedSessions,
+      this.methods.has(desktopSessionAttachmentMethod)
+        ? (params) => {
+            if (this.port !== port)
+              throw rpcError(DesktopHostErrors.revoked, "Session port retired");
+            return this.request(port, desktopSessionAttachmentMethod, params);
+          }
+        : undefined,
     ));
   }
 
@@ -561,8 +572,15 @@ export class DesktopHostClient {
         receive({ type: "unavailable" });
         return;
       }
-      const { request, retireSession } = this.bindSessions(this.port, generation, scopes);
-      receive({ type: "ready", frameGeneration: generation, request, retireSession });
+      const binding = this.bindSessions(this.port, generation, scopes);
+      const { request, retireSession, readAttachment } = binding;
+      receive({
+        type: "ready",
+        frameGeneration: generation,
+        request,
+        retireSession,
+        ...(this.methods.has(desktopSessionAttachmentMethod) && { readAttachment }),
+      });
     };
     const stop = () => {
       if (this.sessionReceiver !== receive) return;

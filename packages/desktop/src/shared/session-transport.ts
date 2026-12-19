@@ -1,4 +1,5 @@
 import type {
+  SessionAttachmentParamsV3,
   SessionV3Method,
   SessionV3Params,
   SessionV3Result,
@@ -15,12 +16,25 @@ export type SessionRequest = <M extends SessionV3Method>(
   method: M,
   params: SessionV3Params<M>,
 ) => Promise<SessionReply<M>>;
+// Desktop-only original read on the bound v3 port: one Item's attachment,
+// addressed by its five public ids. Never a path, leaf or digest.
+export const desktopSessionAttachmentMethod = "sessions/readAttachment";
+/** One reply frame: the existing per-attachment cap, never counted as history. */
+export const desktopSessionAttachmentBytes = 20 * 1024 * 1024;
+export type SessionAttachmentReply =
+  | { status: "ok"; name: string; mime: string; bytes: Uint8Array }
+  | { status: "missing" | "unavailable" | "denied" };
+export type ReadSessionAttachment = (
+  address: SessionAttachmentParamsV3,
+) => Promise<SessionAttachmentReply>;
 export type DesktopSessionEvent =
   | {
       type: "ready";
       frameGeneration: number;
       request: SessionRequest;
       retireSession(sessionId: string): void;
+      /** Present only when this port's Host offers the read. */
+      readAttachment?: ReadSessionAttachment;
     }
   | { type: "registered"; sessionId: string }
   | { type: "notice"; notice: Parameters<Receiver["notice"]>[0] }

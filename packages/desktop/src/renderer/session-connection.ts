@@ -4,8 +4,16 @@ import {
   type Receiver,
   type SessionTransport,
 } from "@cjhyy/code-shell-session-client";
-import type { SessionSettingsPatch } from "@cjhyy/code-shell-core/session-v2";
-import type { DesktopSessionBridge, DesktopSessionEvent } from "../shared/session-transport.js";
+import type {
+  SessionAttachmentParamsV3,
+  SessionSettingsPatch,
+} from "@cjhyy/code-shell-core/session-v2";
+import type {
+  DesktopSessionBridge,
+  DesktopSessionEvent,
+  ReadSessionAttachment,
+  SessionAttachmentReply,
+} from "../shared/session-transport.js";
 
 type Page = Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> &
   Partial<Pick<Document, "defaultView">>;
@@ -32,6 +40,9 @@ class DesktopSessions {
   private receiver?: Receiver;
   private detach?: () => void;
   readonly registrations = new Map<string, () => void>();
+  // Bound to the port of the latest ready event. Its hello is the only
+  // connection identity allowed to use it (see readWorkbenchAttachment).
+  attachments?: ReadSessionAttachment;
   private users = 0;
   private disposed = false;
 
@@ -78,6 +89,7 @@ class DesktopSessions {
   private receive = (event: DesktopSessionEvent) => {
     if (this.disposed) return;
     if (event.type === "ready") {
+      this.attachments = event.readAttachment;
       const attempt = this.attempt;
       // The frame generation comes from Main. A replacement port in the
       // same document can resume; a new access domain must discard snapshots.
@@ -101,6 +113,7 @@ class DesktopSessions {
       return;
     }
     this.registrations.clear();
+    this.attachments = undefined;
     this.attempt.reject(new Error("Desktop Session disconnected"));
     this.attempt = connectionAttempt();
     if (event.type === "unbound") this.client.unbind();
@@ -156,6 +169,26 @@ export function installDesktopSessions(bridge = window.codeshell.sessionV3, page
 export function workbenchClient() {
   const bridge = window.codeshell.sessionV3;
   return bridge && installed.get(bridge)?.client;
+}
+
+function attachmentReader(hello: Hello | undefined, bridge = window.codeshell.sessionV3) {
+  const owner = bridge && installed.get(bridge);
+  return hello && owner?.client.hello === hello ? owner.attachments : undefined;
+}
+
+/** Whether this connection's own port can read an Item attachment. */
+export function workbenchAttachmentsAvailable(hello: Hello | undefined) {
+  return !!attachmentReader(hello);
+}
+
+/** Read one Item original only through the port that issued `hello`. */
+export function readWorkbenchAttachment(
+  hello: Hello,
+  address: SessionAttachmentParamsV3,
+  bridge = window.codeshell.sessionV3,
+): Promise<SessionAttachmentReply> {
+  const read = attachmentReader(hello, bridge);
+  return read ? read(address) : Promise.resolve({ status: "unavailable" });
 }
 
 /** Pin a launch across persistence, model setup and external/start. */

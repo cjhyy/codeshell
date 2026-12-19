@@ -2,6 +2,7 @@ import {
   SessionNegotiation,
   unassignedSessionProject,
   isSessionHistoryReadMethod,
+  sessionAttachmentParamsV3,
   sessionV3,
   type SessionDirectoryEntry,
   type SessionInput,
@@ -11,7 +12,12 @@ import {
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { Hello, Notice } from "@cjhyy/code-shell-session-client";
-import type { SessionRequest, SessionReply } from "../shared/session-transport.js";
+import {
+  desktopSessionAttachmentBytes,
+  type SessionAttachmentReply,
+  type SessionRequest,
+  type SessionReply,
+} from "../shared/session-transport.js";
 import { DesktopHostErrors, type DesktopHostDelivery } from "../shared/desktop-host-protocol.js";
 import { isOrdinaryWorkInput } from "../main/desktop-host/work-input-fields.js";
 import type { SessionInputAttempts } from "./session-input-attempts.js";
@@ -60,6 +66,34 @@ export type SessionExchange = (
   params: Record<string, unknown>,
   check: Check,
 ) => Promise<unknown>;
+
+// Accept only the exact public reply. Anything else, including a private
+// field or a frame past the per-attachment cap, is withheld from the page.
+function attachmentReply(value: unknown): SessionAttachmentReply {
+  const failed = { status: "unavailable" } as const;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return failed;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v).sort().join();
+  if (
+    keys === "status" &&
+    (v.status === "missing" || v.status === "denied" || v.status === "unavailable")
+  )
+    return { status: v.status };
+  if (
+    keys !== "bytes,mime,name,status" ||
+    v.status !== "ok" ||
+    !(v.bytes instanceof Uint8Array) ||
+    v.bytes.byteLength > desktopSessionAttachmentBytes ||
+    typeof v.name !== "string" ||
+    !v.name ||
+    v.name.length > 1024 ||
+    typeof v.mime !== "string" ||
+    !v.mime ||
+    v.mime.length > 256
+  )
+    return failed;
+  return { status: "ok", name: v.name, mime: v.mime, bytes: v.bytes };
+}
 
 function errorCode(e: unknown) {
   return e &&
@@ -184,7 +218,44 @@ export class DesktopSessionPort {
     private readonly attempts: SessionInputAttempts,
     private readonly scopes: SessionInputScopes,
     private readonly denied: Set<string>,
+    private readonly sendAttachment?: (params: Record<string, unknown>) => Promise<unknown>,
   ) {}
+
+  // Originals leave the shared read slots to history. A page can hold at
+  // most two on this port; a later click supersedes in the renderer.
+  private attachmentReads = 0;
+  readonly readAttachment = async (address: unknown): Promise<SessionAttachmentReply> => {
+    const parsed = sessionAttachmentParamsV3.safeParse(address);
+    const hello = this.hello;
+    if (
+      !parsed.success ||
+      this.closed ||
+      !hello ||
+      !this.sendAttachment ||
+      !this.negotiation.readGrant("session-v2/items/read") ||
+      this.attachmentReads >= 2
+    )
+      return { status: "unavailable" };
+    const p = parsed.data;
+    if (p.hostId !== hello.hostId || this.denied.has(p.sessionId)) return { status: "denied" };
+    const read: Watch = { sessionId: p.sessionId };
+    const check = () => {
+      if (this.closed || hello !== this.hello || read.retired) throw unavailable();
+      if (this.denied.has(p.sessionId)) throw revoked();
+    };
+    this.attachmentReads++;
+    this.reading.add(read);
+    try {
+      const reply = await this.sendAttachment(p);
+      check();
+      return attachmentReply(reply);
+    } catch (e) {
+      return { status: errorCode(e) === DesktopHostErrors.revoked ? "denied" : "unavailable" };
+    } finally {
+      this.attachmentReads--;
+      this.reading.delete(read);
+    }
+  };
 
   private async exchange(method: SessionV3Method, params: Record<string, unknown>, check: Check) {
     try {

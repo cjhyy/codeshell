@@ -292,6 +292,9 @@ export function createDesktopHost(
       return result;
     },
     documentSignal,
+    workbenchIdentity(event: Pick<IpcMainEvent, "sender" | "senderFrame">) {
+      return workbenches.identity(event);
+    },
     workbenchDocumentSignal(identity: DesktopHostIdentity) {
       return documentSignal(workbenches.assertIdentity(identity));
     },
