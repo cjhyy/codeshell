@@ -32,6 +32,8 @@ export const WECHAT_PROTOCOL_VERSION = "2.4.6";
 export const WECHAT_DEFAULT_BOT_AGENT = "CodeShellChat/0.7.1";
 
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000;
+const MAX_LONG_POLL_TIMEOUT_MS = 90_000;
+const GET_UPDATES = "ilink/bot/getupdates";
 const DEFAULT_MESSAGE_AGE_MS = 5 * 60_000;
 const DEFAULT_RATE_LIMIT_RETRIES = 2;
 const DEFAULT_RATE_LIMIT_RETRY_BASE_MS = 500;
@@ -310,7 +312,7 @@ export class WechatAdapter implements ChannelAdapter {
           const requestedCursor = this.state.cursor ?? "";
           const retryingHeldBatch = this.heldCursor === requestedCursor;
           const response = await this.post<GetUpdatesResponse>(
-            "ilink/bot/getupdates",
+            GET_UPDATES,
             {
               get_updates_buf: this.state.cursor ?? "",
               base_info: this.baseInfo(),
@@ -320,7 +322,7 @@ export class WechatAdapter implements ChannelAdapter {
           );
           retryMs = 1_000;
           if (response.longpolling_timeout_ms && response.longpolling_timeout_ms > 0) {
-            nextTimeoutMs = response.longpolling_timeout_ms;
+            nextTimeoutMs = Math.min(response.longpolling_timeout_ms, MAX_LONG_POLL_TIMEOUT_MS);
           }
           const errorCode = response.errcode || response.ret;
           if (errorCode && errorCode !== 0) {
@@ -1362,51 +1364,69 @@ class WechatCdnUploadClientError extends Error {
 }
 
 async function requestWechatJson<T>(options: WechatRequestOptions): Promise<T> {
+  options.signal?.throwIfAborted();
   const controller = new AbortController();
   let timedOut = false;
+  let interruptPoll: ((reason: unknown) => void) | undefined;
+  const abort = () => {
+    controller.abort();
+    interruptPoll?.(controller.signal.reason);
+  };
   const timeout = setTimeout(() => {
     timedOut = true;
-    controller.abort();
+    abort();
   }, options.timeoutMs);
-  const abort = () => controller.abort();
   options.signal?.addEventListener("abort", abort, { once: true });
   try {
-    const response = await options.fetchFn(
-      new URL(options.endpoint, `${options.baseUrl.replace(/\/$/, "")}/`),
-      {
-        method: options.method,
-        headers: buildWechatHeaders({
-          token: options.token,
-          protocolVersion: options.protocolVersion,
-          commonOnly: options.commonHeadersOnly,
-        }),
-        ...(options.method === "POST" ? { body: JSON.stringify(options.body ?? {}) } : {}),
-        signal: controller.signal,
-        // An automatic redirect could forward the bearer token away from the
-        // already-validated API origin. iLink expresses regional redirects in
-        // its JSON protocol, so HTTP redirects are never required here.
-        redirect: "manual",
-      },
-    );
-    if (!response.ok) throw new WechatHttpError(response.status);
-    try {
-      const parsed: unknown = await response.json();
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("微信 API 返回的 JSON 不是对象");
-      }
-      return parsed as T;
-    } catch (error) {
-      if (error instanceof Error && error.message === "微信 API 返回的 JSON 不是对象") {
-        throw error;
-      }
-      throw new Error("微信 API 返回了无效 JSON", { cause: error });
+    // Some transports ignore abort while connecting or reading the body. Only
+    // the read-only poll can safely be abandoned and retried from the last
+    // committed cursor. A late result must never reach the inbound handler.
+    if (options.endpoint === GET_UPDATES) {
+      const interrupted = new Promise<never>((_, reject) => {
+        interruptPoll = reject;
+      });
+      return await Promise.race([fetchWechatJson<T>(options, controller.signal), interrupted]);
     }
+    return await fetchWechatJson<T>(options, controller.signal);
   } catch (error) {
     if (timedOut) throw new WechatRequestTimeoutError("微信 API 请求超时", { cause: error });
     throw error;
   } finally {
     clearTimeout(timeout);
     options.signal?.removeEventListener("abort", abort);
+  }
+}
+
+async function fetchWechatJson<T>(options: WechatRequestOptions, signal: AbortSignal): Promise<T> {
+  const response = await options.fetchFn(
+    new URL(options.endpoint, `${options.baseUrl.replace(/\/$/, "")}/`),
+    {
+      method: options.method,
+      headers: buildWechatHeaders({
+        token: options.token,
+        protocolVersion: options.protocolVersion,
+        commonOnly: options.commonHeadersOnly,
+      }),
+      ...(options.method === "POST" ? { body: JSON.stringify(options.body ?? {}) } : {}),
+      signal,
+      // An automatic redirect could forward the bearer token away from the
+      // already-validated API origin. iLink expresses regional redirects in
+      // its JSON protocol, so HTTP redirects are never required here.
+      redirect: "manual",
+    },
+  );
+  if (!response.ok) throw new WechatHttpError(response.status);
+  try {
+    const parsed: unknown = await response.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("微信 API 返回的 JSON 不是对象");
+    }
+    return parsed as T;
+  } catch (error) {
+    if (error instanceof Error && error.message === "微信 API 返回的 JSON 不是对象") {
+      throw error;
+    }
+    throw new Error("微信 API 返回了无效 JSON", { cause: error });
   }
 }
 
