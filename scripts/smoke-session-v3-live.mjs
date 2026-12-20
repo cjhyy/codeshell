@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createBunTestEnvironment } from "./bun-test-completion.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
@@ -21,6 +21,13 @@ const mode = process.argv[2];
 if (!["--live", "--check"].includes(mode) || process.argv.length !== 3 || process.env.CI) {
   throw Error("手动使用 node scripts/smoke-session-v3-live.mjs --check 或 --live（付费）");
 }
+
+// An overridden TMPDIR may point at the checkout, including an ignored
+// directory. Refuse it before reading any configuration or creating a HOME.
+const temp = realpathSync(tmpdir());
+const fromRepo = relative(realpathSync(repo), temp);
+if (!isAbsolute(fromRepo) && fromRepo !== ".." && !fromRepo.startsWith(".." + sep))
+  throw Error("临时 HOME 必须位于工作树之外，请将 TMPDIR 指向系统临时目录。");
 
 const load = (file) => JSON.parse(readFileSync(file, "utf8"));
 function save(file, data) {
@@ -122,14 +129,14 @@ try {
     if (compiled.status !== 0) throw Error("编译失败 " + entry);
   }
   for (const kind of ["native", "codex", "claude-code", "room"]) {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "codeshell-v3-live-")));
+    const root = realpathSync(mkdtempSync(join(temp, "codeshell-v3-live-")));
     let result = "配置不可用";
     try {
       chmodSync(root, 0o700);
       const env = createBunTestEnvironment(process.env, root);
       delete env.CODE_SHELL_TEST_HOME;
       delete env.NODE_ENV;
-      env.TMPDIR = root;
+      env.TMPDIR = env.TEMP = env.TMP = root;
       const cwd = join(root, "workspace");
       mkdirSync(cwd, { mode: 0o700 });
       configure(kind, env);
@@ -143,6 +150,12 @@ try {
         timeout: 180_000,
         killSignal: "SIGTERM",
       });
+      // A user interruption must not trigger the next paid case.
+      if (child.signal === "SIGINT" || child.signal === "SIGHUP") {
+        console.log(kind, "已中断");
+        process.exitCode = 1;
+        break;
+      }
       const status = child.output?.[3]?.trim().split("\n").at(-1);
       const ok = mode === "--check" ? "准备就绪" : "通过";
       if (child.status === 0 && status === ok) {
