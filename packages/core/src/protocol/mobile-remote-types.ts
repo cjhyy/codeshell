@@ -5,7 +5,21 @@
  * package — this file must stay pure types (no runtime code).
  */
 import type { PermissionMode as CorePermissionMode } from "../types.js";
-export type * from "./mobile-history-view-types.js";
+
+/** Attachment summary shown on a phone conversation row (also stored on CLI room messages). */
+export interface MobileHistoryAttachment {
+  name: string;
+  mime?: string;
+  size: number;
+  path?: string;
+  absPath?: string;
+  attachmentId?: string;
+  offset?: number;
+  roomSeq?: number;
+  width?: number;
+  height?: number;
+  preview?: "thumbnail" | "original" | "file" | "unavailable";
+}
 
 /** Permission modes supported by the mobile remote wire protocol. */
 export type MobileRemotePermissionMode = Extract<
@@ -543,9 +557,7 @@ export interface CcTranscriptSnapshot {
     text?: string;
     summary?: string;
     reason?: "thread_occupied";
-    attachments?: Array<
-      import("./mobile-history-view-types.js").MobileHistoryAttachment & { path: string }
-    >;
+    attachments?: Array<MobileHistoryAttachment & { path: string }>;
   }[];
 }
 
