@@ -192,7 +192,7 @@ describe("a CLI room's stream lands in its Session journal", () => {
     const { events, snapshot } = foldJournal(sessionId);
     expect(JSON.stringify(events)).not.toContain(SECRET);
     const [turn] = listTurns(snapshot);
-    expect(turn).toMatchObject({ status: "completed" });
+    expect(turn).toMatchObject({ status: "completed", finalAgentItemId: "reply" });
     const items = turn!.items as Array<Record<string, any>>;
     expect(items.map((item) => `${item.type}:${item.itemId}`)).toEqual([
       "userMessage:client-1",
@@ -229,6 +229,37 @@ describe("a CLI room's stream lands in its Session journal", () => {
       events.find((event) => event.type === "tool_result" && event.result.id === "patch")
         ?.itemSource,
     ).toEqual({ channel: "roomAgent", itemId: "patch" });
+  });
+
+  test("only the last reply block is final and its complete deltas survive a bounded terminal", () => {
+    const { sessionId } = roomSession();
+    const journal = new RoomSessionJournal({ root: sessionsRoot(), sessionId, publish() {} });
+    const turn = journal.turn({ text: "read" });
+    const source = { channel: "externalRuntime" as const, itemId: "reply" };
+    turn.observe({ type: "text_delta", itemSource: { ...source, blockIndex: 0 }, text: "first" });
+    turn.observe({ type: "turn_complete", reason: "completed", agentId: "child" });
+    const text = "a".repeat(32767) + "🤖 done";
+    turn.observe({ type: "text_delta", itemSource: { ...source, blockIndex: 1 }, text });
+    turn.finish("completed");
+    const { events, snapshot } = foldJournal(sessionId);
+    expect(events.at(-1)).toMatchObject({ text: "a".repeat(32767) + "…", textTruncated: true });
+    const [result] = listTurns(snapshot);
+    expect(result!.finalAgentItemId).toBe("reply:block:1");
+    expect(result!.items.at(-1)).toMatchObject({ text: { text }, final: true });
+  });
+
+  test("tool commentary and interrupted output are not final answers", () => {
+    const { sessionId } = roomSession();
+    const journal = new RoomSessionJournal({ root: sessionsRoot(), sessionId, publish() {} });
+    const first = journal.turn({ text: "read" });
+    first.observe({ type: "text_delta", text: "looking" });
+    first.observe({ type: "tool_use_start", toolCall: { id: "t", toolName: "Read", args: {} } });
+    first.finish("completed");
+    const second = journal.turn({ text: "again" });
+    second.observe({ type: "text_delta", text: "partial" });
+    second.finish("aborted_streaming");
+    const { snapshot } = foldJournal(sessionId);
+    expect(listTurns(snapshot).map((t) => t.finalAgentItemId)).toEqual([undefined, undefined]);
   });
 
   test("an input the provider never took leaves no turn in the journal", async () => {

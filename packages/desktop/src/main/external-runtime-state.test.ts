@@ -28,8 +28,8 @@ import {
 } from "../../../host/src/services/session-history-pages.fixture.js";
 import { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
+import { EXTERNAL_TERMINAL_TEXT_MAX } from "../shared/external-terminal-text.js";
 import {
-  EXTERNAL_TERMINAL_TEXT_MAX,
   ExternalRuntimeSessionRecorder,
   readExternalRuntimeBinding,
   removeExternalRuntimeBinding,

@@ -35,6 +35,7 @@ import {
   isEphemeralSessionState,
   type HistoryAttachmentInput,
 } from "@cjhyy/code-shell-core/internal";
+import { boundedTerminalText } from "../shared/external-terminal-text.js";
 import type { ExternalMemorySnapshot } from "./external-runtime-memory.js";
 import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
 import {
@@ -78,18 +79,6 @@ export type { ExternalRuntimeTurnOutcome } from "./external-runtime-receipt.js";
 
 /** Bounded inline receipt payload. Larger output remains addressable by its logical run. */
 const MAX_RECEIPT_PAYLOAD_BYTES = 256 * 1024;
-
-/** UTF-16 units of a final answer an external run's `turn_complete.text` carries. */
-export const EXTERNAL_TERMINAL_TEXT_MAX = 32 * 1024;
-
-function boundedTerminalText(text: string): string {
-  if (text.length <= EXTERNAL_TERMINAL_TEXT_MAX) return text;
-  let end = EXTERNAL_TERMINAL_TEXT_MAX;
-  // Never end on half a surrogate pair.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${text.slice(0, end)}…`;
-}
 
 export { findExternalSubmissionReceipt } from "./external-runtime-receipt.js";
 
@@ -1192,10 +1181,7 @@ export class ExternalRuntimeSessionRecorder {
    */
   private completedText(reason: TerminalReason): { text?: string; textTruncated?: true } {
     if (reason !== "completed" || this.lastError || !this.replyText.trim()) return {};
-    const text = boundedTerminalText(this.replyText);
-    return this.replyText.length > EXTERNAL_TERMINAL_TEXT_MAX
-      ? { text, textTruncated: true }
-      : { text };
+    return boundedTerminalText(this.replyText);
   }
 
   firstAnswer(runId: string) {

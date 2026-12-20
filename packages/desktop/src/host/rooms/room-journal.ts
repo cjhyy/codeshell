@@ -6,6 +6,11 @@ import {
   SessionOutputJournal,
 } from "@cjhyy/code-shell-core/internal";
 
+import {
+  boundedTerminalText,
+  EXTERNAL_TERMINAL_TEXT_MAX,
+} from "../../shared/external-terminal-text.js";
+
 /** Where a CLI room's output came from: its own driver, or the CLI's transcript file. */
 export type RoomOutputChannel = "roomAgent" | "fileTracker";
 
@@ -35,6 +40,7 @@ export class RoomSessionJournal {
   private readonly driven = new Map<string, true>();
   /** Prompts the room driver sent; the CLI echoes them into its transcript. */
   private readonly prompts: { text: string; at: number }[] = [];
+  private readonly replies = { roomAgent: new RoomReply(), fileTracker: new RoomReply() };
   private follower?: RoomTranscriptJournal;
 
   constructor(private readonly options: RoomJournalOptions) {}
@@ -79,7 +85,7 @@ export class RoomSessionJournal {
 
   write(raw: StreamEvent, channel: RoomOutputChannel): void {
     if (this.broken) return;
-    const event = this.prepare(raw, channel);
+    const event = this.prepare(this.replies[channel].observe(raw), channel);
     const key = channel === "roomAgent" ? itemKey(event) : undefined;
     if (key !== undefined) {
       this.driven.delete(key);
@@ -154,7 +160,7 @@ export class RoomJournalTurn {
     // The room opens this run itself; a provider's own start would open another.
     if (this.ended || event.type === "session_started") return;
     this.open();
-    if (event.type === "turn_complete") this.ended = true;
+    if (event.type === "turn_complete" && event.agentId === undefined) this.ended = true;
     this.journal.write({ ...event, runId: this.runId }, "roomAgent");
   }
 
@@ -198,7 +204,7 @@ export class RoomTranscriptJournal {
         if (this.journal.echoed(event.text)) continue;
         this.close();
         this.open(event);
-      } else if (event.type === "turn_complete") {
+      } else if (event.type === "turn_complete" && event.agentId === undefined) {
         if (this.runId === undefined) continue;
         this.journal.write({ ...event, runId: this.runId }, "fileTracker");
         this.runId = undefined;
@@ -249,4 +255,40 @@ function itemKey(event: StreamEvent): string | undefined {
   return source.blockIndex === undefined
     ? source.itemId
     : `${source.itemId}:block:${source.blockIndex}`;
+}
+
+/** CLI terminals normally carry only a reason. Mark just the last top-level
+ * message block after the last tool, preserving the full journaled deltas. */
+class RoomReply {
+  private key?: string;
+  private text = "";
+
+  observe(event: StreamEvent): StreamEvent {
+    if ("agentId" in event && event.agentId !== undefined) return event;
+    switch (event.type) {
+      case "session_started":
+      case "stream_request_start":
+      case "tool_use_start":
+      case "tool_result":
+      case "error":
+        this.text = "";
+        break;
+      case "text_delta": {
+        const key = itemKey(event);
+        if (key !== this.key) this.text = "";
+        this.key = key;
+        const remaining = EXTERNAL_TERMINAL_TEXT_MAX + 1 - this.text.length;
+        if (remaining > 0) this.text += event.text.slice(0, remaining);
+        break;
+      }
+      case "turn_complete": {
+        const text = this.text;
+        this.text = "";
+        if (event.reason === "completed" && event.text === undefined && text.trim())
+          return { ...event, ...boundedTerminalText(text) };
+        break;
+      }
+    }
+    return event;
+  }
 }

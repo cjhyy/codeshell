@@ -141,7 +141,7 @@ describe("an observed CLI's transcript lands in the room Session journal", () =>
 
     const { events, turns, items } = fold(sessionId);
     expect(turns).toHaveLength(1);
-    expect(turns[0]).toMatchObject({ status: "completed" });
+    expect(turns[0]).toMatchObject({ status: "completed", finalAgentItemId: "msg_2:block:0" });
     expect(items.map((item) => `${item.type}:${item.itemId}`)).toEqual([
       "userMessage:prompt-1",
       "reasoning:msg_1:block:0",
@@ -196,7 +196,7 @@ describe("an observed CLI's transcript lands in the room Session journal", () =>
 
     const { turns, items } = fold(sessionId);
     expect(turns).toHaveLength(1);
-    expect(turns[0]).toMatchObject({ status: "completed" });
+    expect(turns[0]).toMatchObject({ status: "completed", finalAgentItemId: "msg_c" });
     const tool = items.find((item) => item.itemId === "call_1");
     expect(tool).toMatchObject({ status: "completed", args: { value: { cmd: "rows" } } });
     expect(tool!.result).toMatchObject({ text: output });
