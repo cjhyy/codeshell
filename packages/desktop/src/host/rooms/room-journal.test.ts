@@ -164,7 +164,6 @@ describe("a CLI room's stream lands in its Session journal", () => {
     const journal = new RoomSessionJournal({
       root: sessionsRoot(),
       sessionId,
-      channel: "roomAgent",
       publish: (event) => published.push(event),
       failed: (error) => {
         throw error;
@@ -237,7 +236,6 @@ describe("a CLI room's stream lands in its Session journal", () => {
     const journal = new RoomSessionJournal({
       root: sessionsRoot(),
       sessionId,
-      channel: "roomAgent",
       publish: () => {},
     });
     const agent = new CodexSessionRoomAgent(

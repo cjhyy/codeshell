@@ -13,7 +13,7 @@ import type { RoomHistoryRequest } from "@cjhyy/code-shell-host/external-rooms";
 import type { PrivateHostPeer } from "../native-peer.js";
 import { roomPhoneActions } from "./phone.js";
 import { createOwnedRooms } from "./runtime.js";
-import { RoomSessionJournal, type RoomOutputChannel } from "./room-journal.js";
+import { RoomSessionJournal } from "./room-journal.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import { desktopCodexThreadWriter } from "../composition/codex-thread-writer.js";
 import { workbenchRoomActions, type WorkbenchRoomCall } from "./workbench.js";
@@ -42,14 +42,22 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
   const observations = new RoomObservers();
   const documents = new WeakSet<AbortSignal>();
   const currentSignal = () => running.getStore()?.signal ?? life.signal;
-  const roomJournal = (roomId: string, channel: RoomOutputChannel) =>
-    new RoomSessionJournal({
-      root: sessionsRoot(),
-      sessionId: "room-" + roomId,
-      channel,
-      publish: (event) => sources.output?.("room-" + roomId, event),
-      failed: (error) => console.warn("[Rooms] Session output unavailable", error),
-    });
+  // One writer per room Session: its driver and its transcript follower share it.
+  const journals = new Map<string, RoomSessionJournal>();
+  const roomJournal = (roomId: string) => {
+    let journal = journals.get(roomId);
+    if (!journal)
+      journals.set(
+        roomId,
+        (journal = new RoomSessionJournal({
+          root: sessionsRoot(),
+          sessionId: "room-" + roomId,
+          publish: (event) => sources.output?.("room-" + roomId, event),
+          failed: (error) => console.warn("[Rooms] Session output unavailable", error),
+        })),
+      );
+    return journal;
+  };
   const owned = createOwnedRooms({
     directory: join(data, "mobile-remote"),
     sessions: sessionsRoot(),
@@ -77,7 +85,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     },
     codexRoomLaunch: sources.codexRoomLaunch,
     claudeRoomLaunch: sources.claudeRoomLaunch,
-    ...(sources.output && { journal: (room, channel) => roomJournal(room.id, channel) }),
+    ...(sources.output && { journal: roomJournal }),
     codexThreadWriter: desktopCodexThreadWriter,
     launchRoomProcess: sources.launchRoomProcess,
     externalRuntimeModels: sources.models,

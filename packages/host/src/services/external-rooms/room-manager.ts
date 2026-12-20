@@ -900,8 +900,10 @@ export class RoomManager extends RoomHistoryReader {
 
   /** Persist normalized transcript-tail messages through the same seq/history/
    * broadcast path as resident-agent output. */
-  ingestTranscriptMessages(id: string, messages: Omit<RoomMessage, "seq" | "ts">[]): void {
-    if (!messages.length || this.turnStreams.has(id)) return;
+  /** False while the room's own driver runs a turn: that output is the driver's. */
+  ingestTranscriptMessages(id: string, messages: Omit<RoomMessage, "seq" | "ts">[]): boolean {
+    if (this.turnStreams.has(id)) return false;
+    if (!messages.length) return true;
     if (!this.transcriptFollowedRooms.has(id) || !this.getRoom(id))
       throw new Error("transcript room is not active");
     let sources = this.transcriptSources.get(id);
@@ -940,6 +942,7 @@ export class RoomManager extends RoomHistoryReader {
       }
       if (source) sources.add(source);
     }
+    return true;
   }
 
   /** Monotonic per-room state revision; see `revisions`. */
