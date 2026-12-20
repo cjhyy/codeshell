@@ -1,142 +1,24 @@
-import { join } from "node:path";
-import { findCodexRolloutFile, codexRolloutLines } from "./codex-rollout-file.js";
-export { findCodexRolloutFile } from "./codex-rollout-file.js";
-import { homedir } from "node:os";
-import type { historyWindow, HistoryMessage, SessionTailEvent } from "./session-history.js";
+import type { SessionTailEvent } from "./session-history.js";
 import { codexUserText } from "./codex-user-text.js";
 
-/**
- * Read the last `limit` user/assistant messages from a codex CLI session,
- * returning the SAME shape as the claude-side `readRecentHistory` so the room
- * UI stays CLI-blind.
- *
- * Codex storage differs from claude fundamentally (see `codex-session-discovery`):
- * rollouts live under `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, keyed by
- * DATE not cwd, with the thread id inside the file's `session_meta` first line.
- * So we first locate the rollout file whose `session_meta` matches both
- * `threadId` and `cwd`, then parse its event stream:
- *
- *   - {type:"response_item", payload:{type:"message", role:"user"|"assistant",
- *        content:[{type:"input_text"|"output_text", text}]}}  → message text
- *   - {type:"response_item", payload:{type:"function_call", name, arguments}}   → tool
- *   - {type:"response_item", payload:{type:"custom_tool_call", name, input}}    → tool
- *
- * `developer`-role messages and host-injected plugin/AGENTS/environment user
- * parts are skipped, while real input parts beside them remain visible.
- */
-/** Read recent Codex CLI history for the coding host. */
-export function readCodexRecentHistory(
-  cwd: string,
-  threadId: string,
-  limit: number,
-  codexHome = join(homedir(), ".codex"),
-  before?: number,
-): ReturnType<typeof historyWindow> {
-  const empty = { messages: [] as HistoryMessage[], hasMore: false, totalCount: 0, startIndex: 0 };
-  const file = findCodexRolloutFile(codexHome, cwd, threadId);
-  if (!file) return empty;
-  try {
-    return codexHistoryWindow(codexRolloutLines(file, cwd, threadId), limit, before);
-  } catch {
-    return empty;
-  }
-}
-
-/** Parse a bounded/raw Codex rollout snapshot. Shared with the desktop tail
- * follower so its initial history and EOF cursor are atomic. */
-export function parseCodexRecentHistory(
-  raw: string,
-  limit: number,
-  before?: number,
-): ReturnType<typeof historyWindow> {
-  return codexHistoryWindow(raw.split("\n"), limit, before);
-}
-
-function* codexMessages(lines: Iterable<string>): Generator<HistoryMessage> {
-  let last: HistoryMessage | undefined;
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    let d: unknown;
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const message = codexHistoryMessage(d);
-    if (!message) continue;
-    if (message.text) {
-      if (last) yield last;
-      last = message;
-    } else if (last && last.role === "assistant") {
-      // Attach the tool to the preceding assistant turn; otherwise start one.
-      (last.tools ??= []).push(...message.tools!);
-    } else {
-      if (last) yield last;
-      last = message;
-    }
-  }
-
-  if (last) yield last;
-}
-
-/** The history message one already-parsed Codex rollout record contributes:
- * a text message, or a tool-only assistant message the caller merges into a
- * preceding assistant turn (as `parseCodexRecentHistory` does). */
-export function codexHistoryMessage(record: unknown): HistoryMessage | undefined {
-  const d = record as any;
-  if (d?.type !== "response_item") return undefined;
-  const p = d.payload;
-  if (!p) return undefined;
-  const timestamp = typeof d.timestamp === "string" ? Date.parse(d.timestamp) : NaN;
-  const time = Number.isFinite(timestamp) ? { ts: timestamp } : {};
-  if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-    const t = (p.role === "user" ? codexUserText(p.content) : textOf(p.content)).trim();
-    return t ? { role: p.role, text: t, ...time } : undefined;
-  }
-  if (p.type === "function_call" || p.type === "custom_tool_call") {
-    const tool = {
-      name: typeof p.name === "string" ? p.name : "tool",
-      summary: summaryOf(p),
-      args: argsOf(p),
-    };
-    return { role: "assistant", text: "", tools: [tool], ...time };
-  }
-  return undefined;
-}
-
-function codexHistoryWindow(
-  lines: Iterable<string>,
-  limit: number,
-  before?: number,
-): ReturnType<typeof historyWindow> {
-  const size = limit > 0 ? limit : 20;
-  const capacity = Math.ceil(size);
-  const available = Math.trunc(before ?? Infinity);
-  const retained: HistoryMessage[] = [];
-  let totalCount = 0;
-  let offset = 0;
-  for (const message of codexMessages(lines)) {
-    if (totalCount++ < available) {
-      retained.push(message);
-      // Remove old messages in batches instead of moving a full page on every line.
-      if (retained.length > 2 * capacity) {
-        offset += retained.splice(0, retained.length - capacity).length;
+/** Discovery counts a run of tool calls with the preceding assistant reply. */
+export function countCodexMessages(raw: string): number {
+  let count = 0;
+  let lastAssistant = false;
+  for (const line of raw.split("\n")) {
+    for (const event of parseCodexTranscriptLine(line)) {
+      if (event.type === "tool") {
+        if (!lastAssistant) count++;
+        lastAssistant = true;
+      } else if (event.type === "user" || event.type === "assistant") {
+        count++;
+        lastAssistant = event.type === "assistant";
       }
     }
   }
-  const end = before === undefined ? totalCount : Math.max(0, Math.min(before, totalCount));
-  const startIndex = Math.max(0, end - size);
-  return {
-    messages: retained.slice(Math.trunc(startIndex) - offset),
-    hasMore: startIndex > 0,
-    totalCount,
-    startIndex,
-  };
+  return count;
 }
 
-/** Parse one newly-appended Codex rollout JSONL line. `response_item` is the
- * authoritative rendered stream; parallel `event_msg.agent_message` records
- * are deliberately ignored to avoid duplicate assistant bubbles. */
 export function parseCodexTranscriptLine(line: string): SessionTailEvent[] {
   let d: unknown;
   try {
@@ -148,7 +30,7 @@ export function parseCodexTranscriptLine(line: string): SessionTailEvent[] {
 }
 
 /** `parseCodexTranscriptLine` for a record the caller already parsed. */
-export function codexTranscriptEvents(record: unknown): SessionTailEvent[] {
+function codexTranscriptEvents(record: unknown): SessionTailEvent[] {
   const d = record as any;
   if (d?.type === "event_msg" && d.payload?.type === "task_complete") {
     return [{ type: "turn_end", reason: "completed" }];

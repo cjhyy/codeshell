@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readCodexRecentHistory } from "@cjhyy/code-shell-capability-coding/orchestration";
+import { findCodexRolloutFile } from "@cjhyy/code-shell-capability-coding/orchestration";
 import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import type { TaskInboxBackgroundEntry } from "../task-inbox/task-inbox-sources.js";
 import { requireRendererLinkedSessionPath } from "../renderer-project-path.js";
@@ -139,10 +139,9 @@ describe("DriveAgent transcript observation authority", () => {
     expect(linked.status).toBe("observing");
     expect(starts).toBe(0);
     expect(manager.open(linked.roomId)).toEqual({ status: "observing" });
-    const cwd = linked.cwd;
-    expect(readCodexRecentHistory(cwd, "thread-1", 20, codexHome).messages).toEqual([
-      { role: "assistant", text: "Fixing the Linux CI failure" },
-    ]);
+    expect(findCodexRolloutFile(codexHome, linked.cwd, "thread-1")).toBe(
+      join(sessions, "rollout-thread-1.jsonl"),
+    );
     // The writable takeover IPC retains this gate, with no observation fallback.
     await expect(requireRendererLinkedSessionPath(f.cwd, pathOptions)).rejects.toThrow(
       "not registered",
