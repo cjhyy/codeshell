@@ -189,6 +189,8 @@ try {
   // A late no-project prompt must not cover the recovery review after hydration.
   await seedViewOnlyWorkbench(isolated);
   const seed = await json(join(isolated.home, "recovery-seed.json"));
+  const cachePath = join(isolated.codeShellHome, "desktop", "transcript-cache", seed.cacheName);
+  const cacheHash = hash(await readFile(cachePath));
   await step("launch real guarded Main/preload/renderer", async () => {
     app = await launchCodeShellElectron({
       appDir,
@@ -219,6 +221,19 @@ try {
       localStorage.setItem("codeshell.uiLanguage", "en");
       window.dispatchEvent(new window.Event("codeshell:language-changed"));
     });
+    if (confirmedBeforeLaunch) {
+      // A prepared rebind is deliberately hidden from ordinary directory
+      // reads. Finish the already accepted recovery through the guarded
+      // status request before a fresh workbench enumerates the session.
+      const status = await win.evaluate(
+        (id) => window.codeshell.getSessionOutputRecoveryStatus(id),
+        seed.id,
+      );
+      assert.equal(status.incomplete, false);
+      await win.reload();
+    }
+    // Directory registration does not select a session in a fresh window.
+    await win.getByText("Owned history recovery", { exact: true }).first().click();
   });
   const rendererErrors = captureRendererErrors(win);
   const recovery = win.locator("[data-native-output-recovery]");
@@ -261,10 +276,12 @@ try {
         .getByText("This conversation has a known history gap", { exact: true })
         .waitFor();
       await verifyRecoveredAnswer(seed);
-      await recovery
-        .locator("li")
-        .filter({ hasText: "OWNED UNCERTAIN INPUT DO NOT AUTO SEND" })
-        .waitFor();
+      // Only inputs held in this window are eligible for review. An abandoned
+      // renderer cache cannot supply a resendable input or an attachment.
+      assert.equal(
+        await win.getByText("OWNED UNCERTAIN INPUT DO NOT AUTO SEND", { exact: true }).count(),
+        0,
+      );
       assert.equal(
         await win.locator("textarea:visible").first().inputValue(),
         "OWNED DRAFT PRESERVED WITHOUT SEND",
@@ -276,10 +293,11 @@ try {
       assert.equal(
         await recovery
           .getByRole("button", { name: "History checked — resend held inputs", exact: true })
-          .isDisabled(),
-        true,
+          .count(),
+        0,
       );
-      await recovery.getByText(/held-attachment.txt/).waitFor();
+      assert.equal(await recovery.getByText("held-attachment.txt").count(), 0);
+      assert.equal(hash(await readFile(cachePath)), cacheHash);
       const state = await json(join(seed.directory, "state.json"));
       assert.equal(state.sessionId, seed.id);
       assert.equal(state.outputCoverage.unpaired, false);
@@ -296,6 +314,7 @@ try {
       const receipt = await json(join(archive, "receipt.json"));
       assert.equal(receipt.historicalGap, true);
       assert.equal(receipt.sessionId, seed.id);
+      assert.ok(receipt.source.every((item) => item.sha256 !== cacheHash));
       for (const [name, expected] of Object.entries(seed.hashes))
         assert.ok(
           receipt.source.some(

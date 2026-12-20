@@ -31,6 +31,23 @@ for (const [id, title] of [
   journal.append({ type: "session_started", sessionId: id, promptTokens: 0 });
   journal.append({ type: "stream_request_start", turnNumber: 1, messageId: `answer-${id}` });
   journal.append({ type: "text_delta", text: `OWNED DURABLE OUTPUT ${id}` });
+  if (id === target) {
+    const toolName = "AskUserQuestionAsync";
+    const call = "owned-background-question";
+    journal.append({
+      type: "tool_use_start",
+      toolCall: { id: call, toolName, presentation: "question", args: {} },
+    });
+    journal.append({
+      type: "tool_result",
+      result: {
+        id: call,
+        toolName,
+        result: "Awaiting a synthetic decision",
+        question: { status: "asked", requestId: "synthetic-confirmation-request" },
+      },
+    });
+  }
   journal.append({ type: "turn_complete", reason: "completed" });
   bundle.transcript.appendMessage("assistant", `OWNED DURABLE OUTPUT ${id}`);
   bundle.transcript.appendTurnBoundary();

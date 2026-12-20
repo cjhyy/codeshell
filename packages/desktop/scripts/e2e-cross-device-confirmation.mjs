@@ -36,8 +36,12 @@ const isolated = {
   userDataDir: join(environment.HOME, "electron-user-data"),
 };
 const { prepareConfinedElectronFixture } = await import("./confined-electron-fixture.mjs");
-const { launchCodeShellElectron, findCodeShellWindow, captureRendererErrors } =
-  await import("./electron-harness.mjs");
+const {
+  launchCodeShellElectron,
+  findCodeShellWindow,
+  captureRendererErrors,
+  seedViewOnlyWorkbench,
+} = await import("./electron-harness.mjs");
 const fixture = await prepareConfinedElectronFixture({
   appDir,
   isolated,
@@ -94,6 +98,7 @@ try {
     seeded.once("exit", (code, signal) => done({ code, signal }));
   });
   assert.deepEqual(seedExit, { code: 0, signal: null });
+  await seedViewOnlyWorkbench(isolated);
 
   await step("launch isolated production Main/preload/renderer", async () => {
     app = await launchCodeShellElectron({
@@ -119,6 +124,7 @@ try {
       localStorage.setItem("codeshell.uiLanguage", "en");
       window.dispatchEvent(new Event("codeshell:language-changed"));
     });
+    await win.getByText("Synthetic confirmation home", { exact: true }).first().click();
     await win.getByText(`OWNED DURABLE OUTPUT ${home}`, { exact: true }).waitFor();
   });
   const envelope = {
