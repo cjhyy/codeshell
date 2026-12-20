@@ -183,7 +183,7 @@ export async function handleCcRoomEvent(
     }
     if (event.type === "ccRoom.respondApproval") {
       ctx.assertCurrent?.();
-      if (!ctx.approvalBridge.respond(event.roomId, event.requestId, event.decision)) {
+      if (!ctx.approvalBridge.respond(event.roomId, event.requestId, event.decision, "mobile")) {
         throw new Error("审批已过期或已处理。");
       }
       return;

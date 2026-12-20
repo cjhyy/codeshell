@@ -14,7 +14,7 @@ import { publishRoomEnded } from "./lifecycle.js";
 import { CodexSessionRoomAgent, type CodexRoomLaunch } from "./codex-session-agent.js";
 import { ClaudeSessionRoomAgent, type ClaudeRoomLaunch } from "./claude-session-agent.js";
 import type { RoomSessionJournal } from "./room-journal.js";
-import { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
+import { roomApprovalBridge } from "./room-approvals.js";
 import { assertExternalSessionIdle } from "../../main/cc-room/background-work-ipc.js";
 import { resolveLinkedSessionFromDisk } from "../../main/cc-room/linked-session-resolver.js";
 import { RoomTranscriptTracker } from "../../main/cc-room/transcript-tracker.js";
@@ -51,16 +51,13 @@ export function createOwnedRooms(
     codexRoomLaunch?: CodexRoomLaunch;
     claudeRoomLaunch?: ClaudeRoomLaunch;
     codexThreadWriter?: (room?: { directory: string; identities: string[] }) => CodexThreadWriter;
+    decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
     /** The room Session writer. */
     journal?: (roomId: string) => RoomSessionJournal;
   },
 ) {
   const { emit } = options;
-  const approvals = new ApprovalBridge({
-    onPush: (roomId, req) => emit({ type: "ccRoom.approvalRequest", roomId, req }),
-    onResolve: (roomId, requestId, decision) =>
-      emit({ type: "ccRoom.approvalResolved", roomId, requestId, decision }),
-  });
+  const { approvals, pendingApproval } = roomApprovalBridge(options);
   const processDirectory = join(options.directory, "room-processes");
   const ownerKeys = (room: Readonly<RoomMeta>) => [
     "room:" + room.id,
@@ -201,5 +198,15 @@ export function createOwnedRooms(
     const room = manager.getRoom(id);
     if (room) emit({ type: "room.changed", room: publicRoom(room) });
   }
-  return { manager, modes, approvals, transcripts, publicRoom, changed, opened, checkWriter };
+  return {
+    manager,
+    modes,
+    approvals,
+    pendingApproval,
+    transcripts,
+    publicRoom,
+    changed,
+    opened,
+    checkWriter,
+  };
 }

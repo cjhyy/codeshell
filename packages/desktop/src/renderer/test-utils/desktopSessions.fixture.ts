@@ -70,6 +70,7 @@ export async function desktopSessions(
   };
   return {
     h,
+    notify,
     client: shell.client,
     errors,
     hold(method: keyof typeof sessionV3) {

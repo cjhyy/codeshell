@@ -52,8 +52,5 @@ export function createSessionTranscriptApi(
       host && desktopHostRoutes.diskSessions === "host"
         ? (opts: DiskSessionListOptions = {}) => host.listDiskSessions(opts, readIpc)
         : readIpc,
-    /** Long-disconnect fallback after the live snapshot has evicted older events. */
-    getSessionRawEvents: (sessionId: string, sinceId?: string) =>
-      ipc.invoke("sessions:rawEvents", sessionId, sinceId),
   };
 }

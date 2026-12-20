@@ -16,6 +16,7 @@ import {
   tick,
   turnOf,
 } from "../../../test-utils/v3Host.fixture";
+import { roomApprovals } from "../../../test-utils/roomApprovals.fixture";
 import { desktopSessions } from "../../../test-utils/desktopSessions.fixture";
 import { delta, done, tool, user, type Frame } from "../../../../../scripts/session-items-fixture";
 import { CCConversationView } from "../../../cc-room/CCConversationView";
@@ -32,31 +33,20 @@ const agent = (agentId: string): Frame => ({
 
 async function mount(
   sessions: Record<string, Frame[]>,
-  options: { selected?: string; snapshot?: Record<string, unknown> } = {},
+  options: { selected?: string; missed?: string } = {},
 ) {
-  const lifecycle: string[] = [];
-  const off = () => undefined;
-  const listeners: Record<string, (event: any) => void> = {};
+  const forms = roomApprovals();
   const d = await desktopSessions(sessions, {
-    ccRoom: {
-      onApprovalRequest: (cb: (event: any) => void) => ((listeners.approval = cb), off),
-      onApprovalResolved: (cb: (event: any) => void) => ((listeners.resolved = cb), off),
-      subscribeTranscript: async (...args: unknown[]) => {
-        lifecycle.push("subscribe:" + args.join(","));
-        return {
-          active: true,
-          messages: [{ role: "assistant", text: "snapshot-text-not-rendered" }],
-          roomCursor: 0,
-          ...options.snapshot,
-        };
-      },
-      unsubscribeTranscript: async (roomId: string) => {
-        lifecycle.push("unsubscribe:" + roomId);
-      },
-      send: async () => true,
-      respondApproval: async () => true,
-    },
+    ccRoom: { approval: forms.read, send: async () => true, respondApproval: async () => true },
   });
+  const listeners = forms.install(d);
+  if (options.missed)
+    listeners.approval({
+      roomId: "r1",
+      requestId: options.missed,
+      toolName: "Bash",
+      input: { command: "pwd" },
+    });
   const el = document.createElement("div");
   const root = createRoot(el);
   let shown = true;
@@ -89,7 +79,6 @@ async function mount(
   return {
     ...d,
     el,
-    lifecycle,
     listeners,
     find,
     text: () => content(el),
@@ -112,7 +101,7 @@ async function mount(
   };
 }
 
-test("room history renders from the room Session only, never the follower snapshot", async () => {
+test("room history uses one subscription to the room Session", async () => {
   const m = await mount({
     [MAIN]: exchange("m1", "main ask", "main answer"),
     [ROOM]: exchange("r1", "room ask", "room answer"),
@@ -121,9 +110,8 @@ test("room history renders from the room Session only, never the follower snapsh
   expect(m.text()).toContain("room ask");
   expect(m.text()).toContain("room answer");
   expect(m.text()).not.toContain("main answer");
-  expect(m.text()).not.toContain("snapshot-text-not-rendered");
   // A bound room still starts the transcript follower while it is shown.
-  expect(m.lifecycle).toEqual(["subscribe:r1,/repo,thread-1,codex,50"]);
+  expect(m.h.count("session-v2/sessions/subscribe", ROOM)).toBe(1);
   // Watching the room never changes the main chat's selection.
   expect(m.client.selectedSessionId).toBe(MAIN);
   expect(m.find("data-cc-room-send")[0]).toBeDefined();
@@ -177,7 +165,6 @@ test("unmounting or hiding the room releases its watch but never the main chat's
   });
   await m.rerender({ active: false });
   expect(m.released(ROOM)).toBe(1);
-  expect(m.lifecycle).toEqual(["subscribe:r1,/repo,thread-1,codex,50", "unsubscribe:r1"]);
   expect(m.text()).not.toContain("room answer");
   await m.rerender({ active: true });
   // Showing it again reads the same history once, never a duplicate.
@@ -208,13 +195,11 @@ test("a room that is the main chat's selected Session stays open after unmountin
   expect(m.client.selectedSessionId).toBe(ROOM);
 });
 
-test("approval cards trail the room history and missed ones come back from the follower", async () => {
+test("approval cards trail the room history and open restores missed ones before status adds a live request", async () => {
   const m = await mount(
     { [MAIN]: [], [ROOM]: exchange("r1", "room ask", "room answer") },
     {
-      snapshot: {
-        approvals: [{ requestId: "missed", toolName: "Bash", input: { command: "pwd" } }],
-      },
+      missed: "missed",
     },
   );
   await act(async () => {

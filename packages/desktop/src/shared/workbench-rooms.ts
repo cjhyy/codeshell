@@ -27,20 +27,21 @@ export interface RoomTranscriptTarget {
   kind: RoomKind;
 }
 
-export type RoomTranscriptSubscribe = RoomTranscriptTarget & {
-  roomId: string;
-  limit?: number;
-  recoverySource?: RoomTranscriptSource;
-};
-
 export type WorkbenchRoomCreate = {
   cwd: string;
   name?: string;
   kind?: "claude-code" | "codex";
   permissionMode?: MobilePermissionMode;
 };
-type PreloadRoom = import("../preload/types.js").CodeshellApi["ccRoom"];
+export type RoomApprovalForm = Extract<
+  import("@cjhyy/code-shell-core").MobileServerEvent,
+  { type: "ccRoom.approvalRequest" }
+>["req"];
 export interface WorkbenchRoomReads {
+  "rooms/approval": {
+    params: { roomId: string; turnId: string; requestId: string };
+    result: RoomApprovalForm | null;
+  };
   "rooms/list": { params: Record<string, never>; result: RoomPublic[] };
   "rooms/settings": { params: { roomId: string }; result: CcRoomSettingsState };
 }
@@ -54,7 +55,7 @@ export interface WorkbenchRoomEdits {
   "rooms/end": { input: { roomId: string }; result: void };
   "rooms/send": { input: { roomId: string; text: string }; result: boolean };
   "rooms/respond": {
-    input: { roomId: string; requestId: string; decision: unknown };
+    input: { roomId: string; requestId: string; turnId: string; decision: unknown };
     result: boolean;
   };
   "rooms/openSession": {
@@ -77,11 +78,6 @@ export interface WorkbenchRoomEdits {
       cwd: string;
     };
   };
-  "rooms/subscribeTranscript": {
-    input: RoomTranscriptSubscribe;
-    result: Awaited<ReturnType<PreloadRoom["subscribeTranscript"]>>;
-  };
-  "rooms/unsubscribeTranscript": { input: { roomId: string }; result: void };
   "rooms/takeOverLinkedSession": {
     input: { roomId: string; sessionId: string; cwd: string; kind: RoomKind };
     result: {

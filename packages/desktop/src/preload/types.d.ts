@@ -44,7 +44,6 @@ import type {
   PanelAppSourceInput,
   PanelAppPreview,
   PanelAppUpdateCheck,
-  MobileServerEvent,
   RunResult,
   NativePluginReview,
   PluginApprovalSummary,
@@ -88,13 +87,11 @@ import type { PetApi } from "./pet-api";
 import type {
   StreamEventEnvelope,
   SessionSnapshot,
-  RawTranscriptEvent,
 } from "./session-stream-types";
 export type {
   StreamEventEnvelope,
   SnapshotEntry,
   SessionSnapshot,
-  RawTranscriptEvent,
 } from "./session-stream-types";
 
 import type { ApprovalLogApi } from "./approval-log-api";
@@ -1854,7 +1851,6 @@ export interface CodeshellApi
     nextCursor: string | null;
   }>;
   subscribeSession(sessionId: string, sinceSeq?: number): Promise<SessionSnapshot>;
-  getSessionRawEvents(sessionId: string, sinceId?: string): Promise<RawTranscriptEvent[]>;
   deleteRun(runId: string): Promise<void>;
   listAutomations(): Promise<AutomationSummary[]>;
   getAutomation(id: string): Promise<AutomationSummary | null>;
@@ -2575,44 +2571,9 @@ export interface CodeshellApi
       cwd: string;
     }>;
     send(roomId: string, text: string): Promise<boolean>;
-    respondApproval(roomId: string, requestId: string, decision: unknown): Promise<boolean>;
-    /** Atomically load the initial external-CLI transcript snapshot and start
-     * tailing new JSONL lines into the room Session and the phones' room stream. */
-    subscribeTranscript(
-      roomId: string,
-      cwd: string,
-      sessionId: string,
-      kind: "claude-code" | "codex",
-      limit: number,
-    ): Promise<{
-      active: boolean;
-      messages: Extract<MobileServerEvent, { type: "ccRoom.transcriptSubscribed" }>["messages"];
-      hasMore: boolean;
-      totalCount: number;
-      roomCursor: number;
-      roomActivity?: Extract<
-        MobileServerEvent,
-        { type: "ccRoom.transcriptSubscribed" }
-      >["roomActivity"];
-      /** CLI approvals the room is still waiting on (a remounted view missed their push). */
-      approvals?: Array<Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]>;
-    }>;
-    unsubscribeTranscript(roomId: string): Promise<void>;
+    respondApproval(roomId: string, turnId: string, requestId: string, decision: unknown): Promise<boolean>;
+    approval(roomId:string,turnId:string,requestId:string):Promise<import("../shared/workbench-rooms.js").RoomApprovalForm|null>;
     closeSession(roomId: string): Promise<void>;
-    onApprovalRequest(
-      cb: (req: {
-        roomId: string;
-        requestId: string;
-        toolName: string;
-        displayName?: string;
-        input: unknown;
-        description?: string;
-        askUser?: Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
-      }) => void,
-    ): () => void;
-    onApprovalResolved(
-      cb: (p: { roomId: string; requestId: string; decision: unknown }) => void,
-    ): () => void;
   };
 
   /** Local provider discovery and explicit, provider-specific quota queries. */

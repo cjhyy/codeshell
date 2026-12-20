@@ -101,16 +101,29 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
         throw new InvalidParams("Invalid room message");
       return action(rooms, context, { op: "send", roomId: roomId(params), text: params.text });
     }),
-    route("rooms/respond", ["roomId", "requestId", "decision"], (rooms, params, context) => {
-      if (!isRoomApprovalDecision(params.decision))
-        throw new InvalidParams("Invalid room approval choice");
-      return action(rooms, context, {
-        op: "respond",
+    route("rooms/approval", ["roomId", "requestId", "turnId"], (rooms, params, context) =>
+      action(rooms, context, {
+        op: "approval",
         roomId: roomId(params),
         requestId: textArgument(params.requestId),
-        decision: params.decision as ApprovalDecision,
-      });
-    }),
+        turnId: textArgument(params.turnId),
+      }),
+    ),
+    route(
+      "rooms/respond",
+      ["roomId", "turnId", "requestId", "decision"],
+      (rooms, params, context) => {
+        if (!isRoomApprovalDecision(params.decision))
+          throw new InvalidParams("Invalid room approval choice");
+        return action(rooms, context, {
+          op: "respond",
+          turnId: textArgument(params.turnId),
+          roomId: roomId(params),
+          requestId: textArgument(params.requestId),
+          decision: params.decision as ApprovalDecision,
+        });
+      },
+    ),
     route(
       "rooms/openSession",
       ["sessionId", "cwd", "mode", "kind", "settings"],

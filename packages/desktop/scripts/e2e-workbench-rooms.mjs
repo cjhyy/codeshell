@@ -110,7 +110,7 @@ try {
         );
       const send = await rooms.send(id, "observe-only");
       const ccSend = await ccRoom.send(id, "observe-only");
-      const denied = await ccRoom.respondApproval(id, "absent", {
+      const denied = await ccRoom.respondApproval(id, "missing-turn", "absent", {
         behavior: "deny",
         message: "fixture",
       });

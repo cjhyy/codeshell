@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { cleanup, exchange, tick, turnOf } from "../test-utils/v3Host.fixture";
+import { roomApprovals } from "../test-utils/roomApprovals.fixture";
 import { desktopSessions } from "../test-utils/desktopSessions.fixture";
 import { delta, done, user, type Frame } from "../../../scripts/session-items-fixture";
 import { useCcRoomSettings } from "./useCcRoomSettings";
@@ -279,8 +280,7 @@ async function installRoomApi(
   overrides: Record<string, unknown> = {},
   sessions: Record<string, Frame[]> = {},
 ) {
-  const receive: Record<string, (...args: any[]) => void> = {};
-  const off = () => undefined;
+  const forms = roomApprovals();
   const rooms = [
     "room",
     "next-room",
@@ -294,23 +294,14 @@ async function installRoomApi(
     { ...Object.fromEntries(rooms.map((id) => ["room-" + id, []])), ...sessions },
     {
       ccRoom: {
-        onApprovalRequest: (cb: (...args: any[]) => void) => {
-          receive.approval = cb;
-          return off;
-        },
-        onApprovalResolved: (cb: (...args: any[]) => void) => {
-          receive.resolved = cb;
-          return off;
-        },
-        subscribeTranscript: async () => ({ active: true, messages: [], roomCursor: 0 }),
-        unsubscribeTranscript: async () => undefined,
+        approval: forms.read,
         send: async () => true,
         respondApproval: async () => true,
         ...overrides,
       },
     },
   );
-  return Object.assign(receive, { host });
+  return { ...forms.install(host), host };
 }
 
 /** Unmount before the Session connection and window.codeshell are restored. */
@@ -328,14 +319,8 @@ const enter = { key: "Enter", shiftKey: false, preventDefault() {} };
 
 describe("CCConversationView latest progress", () => {
   async function renderProgress() {
-    const subscriptions: unknown[][] = [];
     const api = await installRoomApi(
-      {
-        subscribeTranscript: async (...args: unknown[]) => {
-          subscriptions.push(args);
-          return { active: true, messages: [], roomCursor: 0 };
-        },
-      },
+      {},
       { "room-progress-room": exchange("r1", "Earlier question", "Latest progress") },
     );
     const container = document.createElement("div");
@@ -405,7 +390,11 @@ describe("CCConversationView latest progress", () => {
         return scroller;
       },
       remeasure: () => (scroller = measure()),
-      subscriptions,
+      get subscriptions() {
+        return api.host.h.calls
+          .filter((c) => c.method === "session-v2/sessions/subscribe")
+          .map((c) => c.params.sessionId);
+      },
       render,
       append,
       scrollEarlier,
@@ -414,9 +403,7 @@ describe("CCConversationView latest progress", () => {
 
   test("follows appended room turns only while reading latest; the jump button returns", async () => {
     const view = await renderProgress();
-    expect(view.subscriptions).toEqual([
-      ["progress-room", "/repo", "progress-session", "codex", 50],
-    ]);
+    expect(view.subscriptions).toEqual(["room-progress-room"]);
     expect(renderedText(view.container)).toContain("Latest progress");
     await view.append();
     expect(view.scroller.scrollTop).toBe(1750);
@@ -469,17 +456,9 @@ describe("CCConversationView latest progress", () => {
 
 describe("CCConversationView transcript ownership", () => {
   test("switching foreground rooms unsubscribes A, subscribes B, then resubscribes A", async () => {
-    const lifecycle: string[] = [];
-    await installRoomApi({
-      subscribeTranscript: async (roomId: string) => {
-        lifecycle.push(`subscribe:${roomId}`);
-        return { active: true, messages: [], roomCursor: 0 };
-      },
-      unsubscribeTranscript: async (roomId: string) => {
-        lifecycle.push(`unsubscribe:${roomId}`);
-      },
-    });
-
+    const { host } = await installRoomApi();
+    const subscriptions = (id: string) =>
+      host.h.count("session-v2/sessions/subscribe", "room-" + id);
     const container = document.createElement("div");
     root = newRoot(container);
 
@@ -510,19 +489,14 @@ describe("CCConversationView transcript ownership", () => {
     };
 
     await renderForeground("room-a");
-    expect(lifecycle).toEqual(["subscribe:room-a"]);
-
+    expect(subscriptions("room-a")).toBe(1);
+    expect(subscriptions("room-b")).toBe(0);
     await renderForeground("room-b");
-    expect(lifecycle).toEqual(["subscribe:room-a", "unsubscribe:room-a", "subscribe:room-b"]);
-
+    expect(host.released("room-room-a")).toBe(1);
+    expect(subscriptions("room-b")).toBe(1);
     await renderForeground("room-a");
-    expect(lifecycle).toEqual([
-      "subscribe:room-a",
-      "unsubscribe:room-a",
-      "subscribe:room-b",
-      "unsubscribe:room-b",
-      "subscribe:room-a",
-    ]);
+    expect(host.released("room-room-b")).toBe(1);
+    expect(subscriptions("room-a")).toBe(2);
   });
 
   test("observing tails history but disables the composer until explicit takeover", async () => {
@@ -889,13 +863,20 @@ describe("CCConversationView composer and approvals", () => {
       await flushMicrotasks();
     });
     expect(responses).toBe(2);
+    expect(findElementByProp(container, "data-cc-room-approval")).toBeDefined();
+    await act(async () => receive.resolved({ roomId: "room", requestId: "same-request" }));
     expect(findElementByProp(container, "data-cc-room-approval")).toBeUndefined();
   });
 
   test("a multi-question clarification collects every answer before responding once", async () => {
     const decisions: unknown[] = [];
     const receive = await installRoomApi({
-      respondApproval: async (_roomId: string, _requestId: string, decision: unknown) => {
+      respondApproval: async (
+        _roomId: string,
+        _turnId: string,
+        _requestId: string,
+        decision: unknown,
+      ) => {
         decisions.push(decision);
         return true;
       },
@@ -942,16 +923,31 @@ describe("CCConversationView composer and approvals", () => {
   });
 
   test("a remounted view restores approvals the room is still waiting on", async () => {
-    await installRoomApi({
-      subscribeTranscript: async () => ({
-        active: true,
-        messages: [],
-        roomCursor: 0,
-        approvals: [{ requestId: "missed", toolName: "Bash", input: { command: "pwd" } }],
-      }),
+    const receive = await installRoomApi();
+    receive.approval({
+      roomId: "room",
+      requestId: "missed",
+      toolName: "Bash",
+      input: { command: "pwd" },
     });
     const container = await mount();
     const card = findElementByProp(container, "data-cc-room-approval");
     expect(reactPropsOf(card)["data-cc-room-approval"]).toBe("missed");
+  });
+
+  test("a late control form cannot revive a withdrawn approval", async () => {
+    let release!: (value: unknown) => void;
+    const receive = await installRoomApi({
+      approval: () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    });
+    const container = await mount();
+    const form = { roomId: "room", requestId: "withdrawn", toolName: "Bash", input: {} };
+    await act(async () => receive.approval(form));
+    await act(async () => receive.resolved(form));
+    await act(async () => release(form));
+    expect(findElementByProp(container, "data-cc-room-approval")).toBeUndefined();
   });
 });

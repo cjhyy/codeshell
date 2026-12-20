@@ -16,6 +16,7 @@ import { desktopCodexThreadWriter } from "../composition/codex-thread-writer.js"
 import { workbenchRoomActions, type WorkbenchRoomCall } from "./workbench.js";
 
 export interface RoomHostSources {
+  decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
   beforeTurn?(sessionId: string): Promise<void>;
   creation?: Pick<
     import("../../main/desktop-host/session-creation.js").SessionCreation,
@@ -57,6 +58,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
   };
   const owned = createOwnedRooms({
     directory: join(data, "mobile-remote"),
+    decisions: sources.decisions,
     sessions: sessionsRoot(),
     createAgent: sources.createAgent,
     async ready() {

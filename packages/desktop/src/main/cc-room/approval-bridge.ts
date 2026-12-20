@@ -39,6 +39,8 @@ export interface ApprovalRequestPayload {
   };
 }
 
+export type ResolutionSource = "desktop" | "mobile" | "timeout" | "host";
+
 interface Pending {
   roomId: string;
   resolve: (d: ApprovalDecision) => void;
@@ -54,7 +56,12 @@ export interface ApprovalBridgeOptions {
   onPush: (roomId: string, req: ApprovalRequestPayload & { requestId: string }) => void;
   /** Fired whenever a parked request is decided (user response OR timeout
    *  auto-deny), so every transport can clear its stale approval card. */
-  onResolve?: (roomId: string, requestId: string, decision: ApprovalDecision) => void;
+  onResolve?: (
+    roomId: string,
+    requestId: string,
+    decision: ApprovalDecision,
+    source: ResolutionSource,
+  ) => void;
 }
 
 /** Bridges claude's control_request:can_use_tool to a remote/UI decision.
@@ -103,7 +110,7 @@ export class ApprovalBridge {
       const timer = setTimeout(() => {
         if (this.pending.delete(k)) {
           const decision: ApprovalDecision = { behavior: "deny", message: "approval timed out" };
-          this.publishResolution(roomId, requestId, decision);
+          this.publishResolution(roomId, requestId, decision, "timeout");
           resolve(decision);
         }
       }, this.timeoutMs);
@@ -124,13 +131,18 @@ export class ApprovalBridge {
     });
   }
 
-  respond(roomId: string, requestId: string, decision: ApprovalDecision): boolean {
+  respond(
+    roomId: string,
+    requestId: string,
+    decision: ApprovalDecision,
+    source: ResolutionSource = "host",
+  ): boolean {
     const k = this.key(roomId, requestId);
     const p = this.pending.get(k);
     if (!p) return false;
     clearTimeout(p.timer);
     this.pending.delete(k);
-    this.publishResolution(roomId, requestId, decision);
+    this.publishResolution(roomId, requestId, decision, source);
     p.resolve(decision);
     return true;
   }
@@ -178,9 +190,14 @@ export class ApprovalBridge {
     return cancelled;
   }
 
-  private publishResolution(roomId: string, requestId: string, decision: ApprovalDecision): void {
+  private publishResolution(
+    roomId: string,
+    requestId: string,
+    decision: ApprovalDecision,
+    source: ResolutionSource = "host",
+  ): void {
     try {
-      this.opts.onResolve?.(roomId, requestId, decision);
+      this.opts.onResolve?.(roomId, requestId, decision, source);
     } catch {
       // UI transport failures must never strand the control-response promise.
     }

@@ -27,7 +27,8 @@ export type WorkbenchRoomCall =
     }
   | { op: "open" | "close" | "end" | "settings"; roomId: string }
   | { op: "send"; roomId: string; text: string }
-  | { op: "respond"; roomId: string; requestId: string; decision: ApprovalDecision }
+  | { op: "approval"; roomId: string; requestId: string; turnId: string }
+  | { op: "respond"; turnId: string; roomId: string; requestId: string; decision: ApprovalDecision }
   | {
       op: "openSession";
       sessionId: string;
@@ -120,9 +121,18 @@ export function workbenchRoomActions(
           await rooms.opened(result.roomId, result.status);
           return result;
         }
+        case "approval": {
+          if (!rooms.pendingApproval(call.roomId, call.turnId, call.requestId)) return null;
+          return (
+            rooms.approvals
+              .pendingRequests(call.roomId)
+              .find((req) => req.requestId === call.requestId && !req.purpose) ?? null
+          );
+        }
         case "respond":
           if (!isRoomApprovalDecision(call.decision)) throw Error("Invalid room approval choice");
-          return rooms.approvals.respond(call.roomId, call.requestId, call.decision);
+          if (!rooms.pendingApproval(call.roomId, call.turnId, call.requestId)) return false;
+          return rooms.approvals.respond(call.roomId, call.requestId, call.decision, "desktop");
         case "linked": {
           const open = (id: string, cwd: string, kind: RoomMeta["kind"]) => {
             doc.assertCurrent();

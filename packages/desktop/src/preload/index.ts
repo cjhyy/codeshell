@@ -92,7 +92,7 @@ import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
 import type { ExternalRuntimeModelEntry } from "../shared/external-runtime-models";
 import type { PanelAppWindowTarget } from "../shared/panel-apps";
-import type { GoalConfig, MobileServerEvent, RunResult } from "@cjhyy/code-shell-core";
+import type { GoalConfig, RunResult } from "@cjhyy/code-shell-core";
 import type {
   CodeshellApi,
   RpcResponse,
@@ -112,7 +112,6 @@ import { createNativePluginsApi } from "./native-plugins-api";
 import { forwardAgentSideEffectEvent } from "./agent-side-effect-events";
 import { createSessionBridgeApi } from "./session-bridge-api";
 import { sessionAttachmentSaveBridge } from "./session-attachment-save";
-type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
 
 /** One background shell as surfaced to the dock panel (TODO 3.2). Mirrors core
  *  BgShell's public shape; renderer-local since the renderer can't import core. */
@@ -627,9 +626,6 @@ function externalModels(
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
 const workbenchRooms = createWorkbenchRooms(desktopHost);
-ipcRenderer.on("ccRoom:transcriptEnded", (_event, roomId: unknown) => {
-  if (typeof roomId === "string") workbenchRooms.forgetTranscript(roomId);
-});
 function writeWorkbench<K extends WorkbenchEdit>(
   method: K,
   input: WorkbenchEdits[K]["input"],
@@ -673,7 +669,6 @@ if (desktopHost) {
       return;
     }
     documentGeneration = frameGeneration;
-    workbenchRooms.setDocumentGeneration(frameGeneration);
     void desktopHost.attach(port, frameGeneration);
   });
   ipcRenderer.on(DesktopHostIpc.status, (_event, status: unknown) => {
@@ -1891,42 +1886,6 @@ contextBridge.exposeInMainWorld("codeshell", {
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
     ...workbenchRooms.ccRoom,
-    onApprovalRequest: (
-      cb: (req: {
-        roomId: string;
-        requestId: string;
-        toolName: string;
-        displayName?: string;
-        input: unknown;
-        description?: string;
-        askUser?: CcAskUser;
-      }) => void,
-    ): (() => void) => {
-      const h = (
-        _e: IpcRendererEvent,
-        req: {
-          roomId: string;
-          requestId: string;
-          toolName: string;
-          displayName?: string;
-          input: unknown;
-          description?: string;
-          askUser?: CcAskUser;
-        },
-      ) => cb(req);
-      ipcRenderer.on("ccRoom:approvalRequest", h);
-      return () => ipcRenderer.removeListener("ccRoom:approvalRequest", h);
-    },
-    onApprovalResolved: (
-      cb: (p: { roomId: string; requestId: string; decision: unknown }) => void,
-    ): (() => void) => {
-      const h = (
-        _e: IpcRendererEvent,
-        p: { roomId: string; requestId: string; decision: unknown },
-      ) => cb(p);
-      ipcRenderer.on("ccRoom:approvalResolved", h);
-      return () => ipcRenderer.removeListener("ccRoom:approvalResolved", h);
-    },
     onRoomState: (
       cb: Parameters<NonNullable<CodeshellApi["ccRoom"]["onRoomState"]>>[0],
     ): (() => void) => {

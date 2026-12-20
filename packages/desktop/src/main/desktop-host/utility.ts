@@ -1034,6 +1034,7 @@ parent.on("message", ({ data, ports }) => {
       creation,
       titles,
       read: roomReads.read,
+      decisions: liveDecisions.decisions,
       models: () =>
         runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
       async beforeTurn(sessionId) {

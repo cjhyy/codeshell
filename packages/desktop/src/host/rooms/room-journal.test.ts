@@ -27,6 +27,8 @@ import type {
   RoomTurnContext,
 } from "@cjhyy/code-shell-host/external-rooms";
 import { CodexSessionRoomAgent } from "./codex-session-agent.js";
+import { SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
+import { roomApprovalBridge } from "./room-approvals.js";
 import { RoomSessionJournal } from "./room-journal.js";
 
 const THREAD = "thread-room";
@@ -158,6 +160,55 @@ function foldJournal(sessionId: string) {
 }
 
 describe("a CLI room's stream lands in its Session journal", () => {
+  test("a live CLI approval belongs to its run and leaves no raw form in history", async () => {
+    const { room, sessionId } = roomSession();
+    const journal = new RoomSessionJournal({ root: sessionsRoot(), sessionId, publish() {} });
+    const decisions = new SessionLiveDecisions({ publish: () => true });
+    const { approvals, pendingApproval } = roomApprovalBridge({
+      emit() {},
+      decisions,
+      journal: () => journal,
+    });
+    const turn = journal.turn({ text: "run" });
+    const form = { toolName: "Run", input: { command: SECRET } };
+    const answer = approvals.request(room.id, "allow", form);
+    expect(decisions.snapshot(sessionId).waiters).toMatchObject([
+      { requestId: "allow", runId: turn.runId, recorded: true },
+    ]);
+    expect(pendingApproval(room.id, "other", "allow")).toBeFalsy();
+    expect(pendingApproval(room.id, turn.runId, "allow")).toBe(true);
+    const [waiting] = listTurns(foldJournal(sessionId).snapshot);
+    expect(waiting?.turnId).toBe(turn.runId);
+    expect(waiting?.items).toContainEqual(
+      expect.objectContaining({ type: "approval", status: "waiting", requestId: "allow" }),
+    );
+    expect(approvals.respond(room.id, "allow", { behavior: "allow" }, "desktop")).toBe(true);
+    expect(await answer).toEqual({ behavior: "allow" });
+    expect(pendingApproval(room.id, turn.runId, "allow")).toBeFalsy();
+    const pending = approvals.request(room.id, "cancel", form);
+    approvals.cancelRoom(room.id);
+    expect((await pending).behavior).toBe("deny");
+    turn.finish("completed");
+    expect(decisions.snapshot(sessionId).waiters).toEqual([]);
+    const { events } = foldJournal(sessionId);
+    expect(JSON.stringify(events)).not.toContain(SECRET);
+    expect(events.filter((e) => e.type === "approval_resolved")).toMatchObject([
+      {
+        runId: turn.runId,
+        requestId: "allow",
+        decision: "approved",
+        decidedBy: { kind: "user", surface: "desktop" },
+      },
+      {
+        runId: turn.runId,
+        requestId: "cancel",
+        decision: "cancelled",
+        decidedBy: { kind: "host" },
+      },
+    ]);
+    expect((await approvals.request(room.id, "late", form)).behavior).toBe("deny");
+  });
+
   test("Codex room: per-file diffs, the complete result and a hidden sensitive result", async () => {
     const { room, sessionId } = roomSession();
     const published: StreamEvent[] = [];

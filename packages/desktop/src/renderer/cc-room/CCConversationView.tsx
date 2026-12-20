@@ -22,7 +22,7 @@ import {
 } from "../chat/localFilePaths";
 import { SessionMessages } from "../messages/session/SessionMessages";
 import { useWatchedSession } from "../app/useWatchedSession";
-import { CcAskUserQuestions, type CcAskUserQuestion } from "./CcAskUserQuestions";
+import { CcAskUserQuestions } from "./CcAskUserQuestions";
 import { useCcRoomSettings } from "./useCcRoomSettings";
 import type { MobilePermissionMode } from "../../shared/mobile-remote";
 
@@ -36,18 +36,10 @@ import type { MobilePermissionMode } from "../../shared/mobile-remote";
  * dropped file paths, pending approval cards and settings. Sends, takeover,
  * settings and approvals talk to `window.codeshell.ccRoom.*`.
  */
-interface ApprovalReq {
+type ApprovalReq = import("../../shared/workbench-rooms").RoomApprovalForm & {
   roomId: string;
-  requestId: string;
-  toolName: string;
-  displayName?: string;
-  input: unknown;
-  description?: string;
-  /** AskUserQuestion only: parsed by main, so the card renders a choice list.
-   *  The chosen label is sent back as the decision's `answer` (or `answers`
-   *  when `questions` lists several); main bakes it into the CLI's `answers`. */
-  askUser?: CcAskUserQuestion & { questions?: CcAskUserQuestion[] };
-}
+  turnId: string;
+};
 
 export function CCConversationView({
   roomId,
@@ -82,9 +74,7 @@ export function CCConversationView({
   /** Which external CLI drives this room ("Claude Code" | "Codex") — labels the
    *  header + composer so a Codex room isn't mislabeled "Claude Code". */
   cliLabel?: string;
-  /** PanelArea keeps inactive tabs mounted. Only the visible tab watches the
-   * room Session and owns a main-process transcript subscription; switching
-   * tabs tears both down. */
+  /** Only the visible tab watches the room Session. The Host owns file tracking. */
   active?: boolean;
   /** Observe-only linked rooms tail transcript history but cannot send until
    * the user explicitly takes over the exact external session. */
@@ -101,7 +91,6 @@ export function CCConversationView({
   const toast = useToast();
   const feedbackRef = useRef({ t, toast });
   feedbackRef.current = { t, toast };
-  const [pending, setPending] = useState<ApprovalReq[]>([]);
   const [input, setInput] = useState("");
   const [localFilePaths, setLocalFilePaths] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -124,6 +113,15 @@ export function CCConversationView({
       return state.turns.at(-1)?.status === "inProgress" ? "running" : "idle";
     },
   );
+  const pending = useSyncExternalStore(
+    useCallback((notify: () => void) => client?.observe(notify) ?? (() => {}), [client]),
+    () => {
+      const state = active ? view?.state : undefined;
+      return state?.session?.sessionId === "room-" + roomId && state.phase !== "failed"
+        ? state.pending?.approvals
+        : undefined;
+    },
+  );
   const historyLoading = history === "loading";
   const historyFailed = history === "failed";
   const settings = useCcRoomSettings({
@@ -143,7 +141,7 @@ export function CCConversationView({
         ? "正在读取会话记录…"
         : sending
           ? "正在发送消息，完成后可调整。"
-          : pending.length || resolvingApprovals.size
+          : pending?.length || resolvingApprovals.size
             ? "先处理待确认的操作，再调整设置。"
             : history === "running"
               ? "任务完成或停止后可调整模型和权限。"
@@ -157,7 +155,6 @@ export function CCConversationView({
   useEffect(() => {
     setInput("");
     setLocalFilePaths([]);
-    setPending([]);
     setSending(false);
     setTakingOver(false);
     setResolvingApprovals(new Set());
@@ -167,53 +164,6 @@ export function CCConversationView({
       approvalRequestsRef.current.clear();
     };
   }, [roomId, sessionId, cwd, cliKind]);
-
-  // Approval delivery is independent of the history. PanelArea keeps
-  // inactive tabs mounted, so retain these lightweight listeners and do not
-  // miss a prompt merely because the user glanced at another panel.
-  useEffect(() => {
-    const offRequest = window.codeshell.ccRoom.onApprovalRequest((req) => {
-      if (req.roomId === roomId) {
-        setPending((current) =>
-          current.some((item) => item.requestId === req.requestId) ? current : [...current, req],
-        );
-      }
-    });
-    const offResolved = window.codeshell.ccRoom.onApprovalResolved(({ roomId: rid, requestId }) => {
-      if (rid !== roomId) return;
-      setPending((current) => current.filter((item) => item.requestId !== requestId));
-    });
-    return () => {
-      offRequest();
-      offResolved();
-    };
-  }, [roomId]);
-
-  // A bound room's subscription starts the main-process transcript follower,
-  // which writes the observed CLI records into the room Session's journal.
-  // Its snapshot is not rendered; only approvals this view missed while
-  // unmounted are restored (pushed once, the CLI is still waiting for them).
-  useEffect(() => {
-    if (!active || !sessionId || !cwd) return;
-    let cancelled = false;
-    window.codeshell.ccRoom
-      .subscribeTranscript(roomId, cwd, sessionId, cliKind, 50)
-      .then((snapshot) => {
-        if (cancelled) return;
-        const missed = (snapshot.approvals ?? []).map((req) => ({ ...req, roomId }));
-        if (missed.length)
-          setPending((current) => [
-            ...current,
-            ...missed.filter((req) => !current.some((item) => item.requestId === req.requestId)),
-          ]);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      // The window may already be disconnected during teardown.
-      void window.codeshell.ccRoom.unsubscribeTranscript(roomId).catch(() => undefined);
-    };
-  }, [active, roomId, cwd, sessionId, cliKind]);
 
   const send = useCallback(async () => {
     const text = buildMessageWithLocalFilePaths(
@@ -330,14 +280,24 @@ export function CCConversationView({
           }
         | { behavior: "deny"; message: string },
     ) => {
-      if (req.roomId !== roomId || approvalRequestsRef.current.has(req.requestId)) return;
+      if (
+        req.roomId !== roomId ||
+        approvalRequestsRef.current.has(req.requestId) ||
+        !view?.state.pending?.approvals.some(
+          (p) => p.requestId === req.requestId && p.turnId === req.turnId,
+        )
+      )
+        return;
       const request = {};
       approvalRequestsRef.current.set(req.requestId, request);
       setResolvingApprovals((current) => new Set([...current, req.requestId]));
       try {
-        await window.codeshell.ccRoom.respondApproval(req.roomId, req.requestId, decision);
-        if (approvalRequestsRef.current.get(req.requestId) !== request) return;
-        setPending((p) => p.filter((r) => r.requestId !== req.requestId));
+        await window.codeshell.ccRoom.respondApproval(
+          req.roomId,
+          req.turnId,
+          req.requestId,
+          decision,
+        );
       } catch (error) {
         if (approvalRequestsRef.current.get(req.requestId) !== request) return;
         feedbackRef.current.toast({
@@ -357,15 +317,17 @@ export function CCConversationView({
         }
       }
     },
-    [roomId],
+    [roomId, view],
   );
 
-  const approvals = pending.length ? (
+  const approvals = pending?.length ? (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4">
       {pending.map((req) => (
-        <CcApprovalCard
-          key={req.requestId}
-          req={req}
+        <RoomApproval
+          key={JSON.stringify([roomId, req.turnId, req.itemId, req.requestId])}
+          roomId={roomId}
+          turnId={req.turnId}
+          requestId={req.requestId}
           resolving={resolvingApprovals.has(req.requestId)}
           onResolve={resolve}
         />
@@ -445,7 +407,7 @@ export function CCConversationView({
                 className="mx-auto mb-4 flex w-full max-w-3xl items-center gap-2 px-4 text-sm text-destructive"
               >
                 <span className="min-w-0 flex-1">
-                  {t("panels.room.historyFailed", {
+                  {t("panels.room.loadFailed", {
                     error:
                       room.failure instanceof Error ? room.failure.message : String(room.failure),
                   })}
@@ -603,6 +565,51 @@ export function CCConversationView({
 }
 
 // ── approval card (allow/deny + AskUserQuestion options) ─────────────────────
+// Only a current open/status address mounts this control. A late form reply
+// cannot restore a withdrawn request, even when another room reuses its id.
+function RoomApproval({
+  roomId,
+  turnId,
+  requestId,
+  ...props
+}: {
+  roomId: string;
+  turnId: string;
+  requestId: string;
+} & Omit<React.ComponentProps<typeof CcApprovalCard>, "req">) {
+  const [req, setReq] = useState<ApprovalReq>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  const { t } = useT();
+  useEffect(() => {
+    let current = true;
+    void window.codeshell.ccRoom.approval(roomId, turnId, requestId).then(
+      (form) => {
+        if (current && form?.requestId === requestId) setReq({ ...form, roomId, turnId });
+      },
+      () => {
+        if (current) setFailed(true);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [roomId, turnId, requestId, attempt]);
+  if (failed)
+    return (
+      <Button
+        type="button"
+        onClick={() => {
+          setFailed(false);
+          retry((n) => n + 1);
+        }}
+      >
+        {t("panels.room.retryHistory")}
+      </Button>
+    );
+  return req ? <CcApprovalCard {...props} req={req} /> : null;
+}
+
 function CcApprovalCard({
   req,
   resolving,

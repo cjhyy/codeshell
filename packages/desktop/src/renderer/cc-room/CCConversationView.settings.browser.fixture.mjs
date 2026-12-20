@@ -36,7 +36,7 @@ import {saveUILanguage} from './uiLanguage';
 import {installDesktopSessions} from './session-connection';
 import {sessionHostInitialize,sessionHistoryReadMethods} from '@cjhyy/code-shell-core/session-v2';
 const long='verylongownedidentifier'.repeat(24),noop=()=>{};
-const listeners={state:new Set(),approval:new Set(),resolved:new Set()};
+const listeners={state:new Set()};
 const listen=(name,cb)=>{listeners[name].add(cb);return()=>listeners[name].delete(cb)};
 const emit=(name,event)=>{for(const listener of listeners[name])listener(event)};
 let authority={roomId:'owned-room',sessionId:'owned-session-'+long,cwd:'/owned/'+long,kind:'codex',
@@ -51,18 +51,18 @@ const roomRow={session:{hostId:'host',projectId:'p',sessionId:'room-owned-room',
 const host={
   initialize:p=>sessionHostInitialize(3,'host',p,sessionHistoryReadMethods,{push:true},true),
   'session-v2/sessions/open':()=>roomRow,
-  'session-v2/sessions/subscribe':()=>({subscriptionId:'owned-sub',epoch:'epoch',watermark:0}),
+  'session-v2/sessions/subscribe':()=>{n=0;return {subscriptionId:'owned-sub',epoch:'epoch',watermark:0}},
   'session-v2/sessions/unsubscribe':()=>({}),
   'session-v2/sessions/changes':({since})=>({turns:[],items:[],removed:[],next:since,more:false,reset:false}),
 };
 const historyReads=new Set(['session-v2/sessions/open','session-v2/sessions/changes','session-v2/sessions/subscribe']);
-const sessionV3={listen(receive){queueMicrotask(()=>receive({type:'ready',frameGeneration:1,retireSession:noop,
+let publish,n=0;
+const sessionV3={listen(receive){publish=receive;queueMicrotask(()=>receive({type:'ready',frameGeneration:1,retireSession:noop,
   async request(method,params){
     if(window.fixture.holdHistory&&historyReads.has(method))await new Promise(resolve=>historyHolds.push(resolve));
     if(!host[method])return{ok:false,code:-32601};
     return{ok:true,result:host[method](params)};
   }}));return noop}};
-const snapshot=()=>({active:true,messages:[{role:'assistant',text:'Owned native CLI snapshot (not rendered)'}],roomCursor:0});
 const readSettings=async()=>window.fixture.holdSettings?new Promise(resolve=>settingsHolds.push(resolve)):{...authority};
 window.codeshell={log:noop,sessionV3,externalRuntime:{models:async()=>{window.fixture.modelReads++;return[
   {key:'codex/owned-a',kind:'codex',provider:'codex',label:'Codex Owned A'},
@@ -71,9 +71,7 @@ window.codeshell={log:noop,sessionV3,externalRuntime:{models:async()=>{window.fi
 ]}},ccRoom:{
   settingsState:readSettings,
   onRoomState:cb=>listen('state',cb),
-  onApprovalRequest:cb=>listen('approval',cb),onApprovalResolved:cb=>listen('resolved',cb),
-  subscribeTranscript:async()=>snapshot(),
-  unsubscribeTranscript:async()=>{},
+  approval:async()=>({requestId:'owned-approval',toolName:'Bash',description:'Owned command',input:{command:'owned command'}}),
   openSession:(session,cwd,mode,kind,settings)=>{window.fixture.opens.push({session,cwd,mode,kind,settings});
     return new Promise((resolve,reject)=>{pendingSettings={resolve,reject,mode,settings}})},
   send:(_room,text)=>{window.fixture.sends.push(text);return new Promise(resolve=>{pendingSend=resolve})},
@@ -90,9 +88,11 @@ window.fixture.acceptSettings=()=>{const pending=pendingSettings;pendingSettings
   pending.resolve({roomId:authority.roomId,status:'running',permissionMode:authority.permissionMode,modelKey:authority.modelKey})};
 window.fixture.rejectSettings=()=>{const pending=pendingSettings;pendingSettings=undefined;pending.reject(Error('Owned setting change rejected'))};
 window.fixture.finishSend=accepted=>pendingSend(accepted);
-window.fixture.approval=active=>emit(active?'approval':'resolved',active
-  ?{roomId:'owned-room',requestId:'owned-approval',toolName:'Bash',description:'Owned command',input:{command:'owned command'}}
-  :{roomId:'owned-room',requestId:'owned-approval'});
+window.fixture.approval=active=>{
+  roomRow.pending={questions:[],approvals:active?[{requestId:'owned-approval',turnId:'r1',itemId:'a1'}]:[]};
+  publish({type:'notice',notice:{method:'session-v2/session/status',epoch:'epoch',params:{
+    subscriptionId:'owned-sub',n:++n,status:{sessionId:'room-owned-room',runState:'idle',pending:roomRow.pending}}}});
+};
 window.fixture.oldHost=()=>{window.codeshell.ccRoom.settingsState=undefined};
 function Fixture(){const [props,setProps]=React.useState({observing:false,active:true});
   window.fixture.patch=patch=>setProps(current=>({...current,...patch}));

@@ -957,6 +957,7 @@ test("Room routes reject private authority fields and revoke a pending action wi
   port.request(3, "rooms/send", { roomId, text: "message", owner: 6 });
   port.request(4, "rooms/respond", {
     roomId,
+    turnId: "turn",
     requestId: "approval",
     decision: { behavior: "other" },
   });

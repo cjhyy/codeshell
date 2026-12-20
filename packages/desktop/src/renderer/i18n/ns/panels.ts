@@ -171,7 +171,7 @@ export const panels = {
         takeOverFailed: "无法接管外部会话：{error}",
         sendFailed: "消息未发送；会话当前不可写，请刷新或重新接管。",
         sendFailedWithReason: "消息未发送：{error}",
-        historyFailed: "读取会话记录失败：{error}",
+        loadFailed: "读取会话记录失败：{error}",
         retryHistory: "重新读取",
         approvalFailed: "提交审批失败，请重试：{error}",
         ownerSessionUnavailable: "无法定位此任务所属的会话",
@@ -643,7 +643,7 @@ export const panels = {
         sendFailed:
           "Message was not sent; the session is not writable. Refresh or take over again.",
         sendFailedWithReason: "Message was not sent: {error}",
-        historyFailed: "Could not load conversation history: {error}",
+        loadFailed: "Could not load conversation history: {error}",
         retryHistory: "Retry loading",
         approvalFailed: "Could not submit approval. Try again: {error}",
         ownerSessionUnavailable: "The session that owns this task could not be located",

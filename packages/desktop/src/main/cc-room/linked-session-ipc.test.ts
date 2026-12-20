@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
-import { workbenchRoomMethods } from "../../host/rooms/workbench-methods.js";
 import { openLinkedSessionFromIpc, takeOverLinkedSessionFromIpc } from "./linked-session-ipc.js";
 import { openRoomSettings, roomSettingsState } from "./room-settings-ipc.js";
 

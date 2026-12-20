@@ -36,6 +36,7 @@ export interface RoomJournalOptions {
  */
 export class RoomSessionJournal {
   private deltas?: OutputDeltaJournal;
+  private driver?: RoomJournalTurn;
   private broken = false;
   private readonly producer = { kind: "host" as const, id: randomUUID() };
   /** CLI item ids the room driver journaled; the follower never repeats them. */
@@ -107,7 +108,24 @@ export class RoomSessionJournal {
     // The driver takes over: an observed turn left open ends here.
     this.restore();
     this.follower?.close();
-    return new RoomJournalTurn(this, input);
+    return (this.driver = new RoomJournalTurn(this, input));
+  }
+
+  release(turn: RoomJournalTurn) {
+    if (this.driver === turn) this.driver = undefined;
+  }
+
+  /** A native permission prompt may be the first output of an accepted turn. */
+  requestApproval(requestId: string, toolName: string, action: string) {
+    const turn = this.driver;
+    if (!turn || this.broken) return;
+    turn.observe({ type: "approval_requested", requestId, toolName, action });
+    return this.broken ? undefined : turn.runId;
+  }
+
+  resolveApproval(event: Extract<StreamEvent, { type: "approval_resolved" }>) {
+    this.write(event, "roomAgent");
+    return !this.broken;
   }
 
   /** The writer for what the CLI's own transcript file shows. */
@@ -212,18 +230,24 @@ export class RoomJournalTurn {
     },
   ) {}
 
+  private end() {
+    this.ended = true;
+    this.journal.release(this);
+  }
+
   observe(event: StreamEvent): void {
     // The room opens this run itself; a provider's own start would open another.
     if (this.ended || event.type === "session_started") return;
     this.open();
-    if (event.type === "turn_complete" && event.agentId === undefined) this.ended = true;
+    if (event.type === "turn_complete" && event.agentId === undefined) this.end();
     this.journal.write({ ...event, runId: this.runId }, "roomAgent");
   }
 
   /** Close a run the provider never ended, so the turn does not stay open. */
   finish(reason: Extract<StreamEvent, { type: "turn_complete" }>["reason"]): void {
-    if (this.ended || !this.opened) return;
-    this.ended = true;
+    if (this.ended) return;
+    this.end();
+    if (!this.opened) return;
     this.journal.write({ type: "turn_complete", reason, runId: this.runId }, "roomAgent");
   }
 

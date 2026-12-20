@@ -43,14 +43,6 @@ export function bindNativeRooms(
             "approval",
             JSON.stringify([event.roomId, event.req.requestId]),
           );
-          publishToWindows("ccRoom:approvalRequest", { roomId: event.roomId, ...event.req });
-          break;
-        case "ccRoom.approvalResolved":
-          publishToWindows("ccRoom:approvalResolved", {
-            roomId: event.roomId,
-            requestId: event.requestId,
-            decision: event.decision,
-          });
           break;
       }
       remote.broadcast(event);
