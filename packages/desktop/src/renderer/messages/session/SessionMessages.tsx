@@ -325,6 +325,7 @@ function Feed({
           tabIndex={0}
           aria-label={t("sessionItems.history")}
           data-session-feed=""
+          data-session-id={state.session?.sessionId}
           aria-busy={state.syncing}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
           onScroll={remember}

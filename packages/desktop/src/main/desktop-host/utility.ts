@@ -1,5 +1,5 @@
 import { bindMobileLive } from "./mobile-session-live.js";
-import { releaseDirectoryWorkspace } from "./session-directory.js";
+import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchContext } from "./workbench-directory.js";
@@ -176,6 +176,7 @@ const storage = openStateStorage(sessionsRoot(), {
   workerPorts: [schedulerPorts.port2, taskRefreshPorts.port2],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
+  readerConfig: { historyDirectory, unassignedRoot: join(codeShellHome(), "no-repo") },
 });
 async function archiveState(id: string) {
   const state = await (await storage).request<ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>>("session-v2/archiveState", id);
@@ -468,9 +469,10 @@ const watchSessionTrust = (path: string) => {
 async function captureSessionWorkspace(
   { projectId, sessionId }: { projectId: string; sessionId: string },
   requireUnarchived = false,
+  directoryRead = false,
 ) {
   try {
-    const session = await mobileSessionCommandAuthority(sessionId, requireUnarchived);
+    const session = await mobileSessionCommandAuthority(sessionId, requireUnarchived, directoryRead);
     if ((session.projectId ?? unassignedSessionProject) !== projectId) throw new HostRevokedError();
     return {
       cwd: session.cwd,
@@ -554,14 +556,7 @@ async function releaseLiveWorkspace(id: string) {
   await worker?.releaseWorkspace(id);
 }
 const directoryService = new SessionDirectoryService({
-  hostId: sessionReadHostId,
-  async project(id) {
-    const answer = await (await storage).request<{ projectId: string | null }>("session-v2/registeredProject", id);
-    return answer?.projectId ?? null;
-  },
-  async request(command) {
-    return (await storage).request("session-v2/directory", command);
-  },
+  ...directoryStorage(storage, sessionReadHostId),
   async repair(ids) { await index.projectDirectory?.(ids); },
   changed(id) { void index.changed(id).catch(() => {}); },
 });

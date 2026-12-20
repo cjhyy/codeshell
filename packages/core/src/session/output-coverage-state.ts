@@ -8,7 +8,6 @@ import {
   lstatSync,
   openSync,
   readSync,
-  realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -18,6 +17,7 @@ import { lockSync } from "../utils/lockfile.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
 import { isProcessLocalSessionState } from "./session-state-shape.js";
 import {
+  canonicalOutputRoot,
   validateOutputJournalBinding,
   type OutputJournalBinding,
 } from "./output-journal-binding.js";
@@ -66,7 +66,7 @@ export function outputCoverageIncarnation(
     !Number.isFinite(startedAt)
   )
     throw failed();
-  const canonicalRoot = realpathSync(root);
+  const canonicalRoot = canonicalOutputRoot(root);
   // Read callers can supply the already bounded state snapshot. The public
   // three-argument form must also honor a durable admission after a restart.
   let binding = admittedBinding;
@@ -120,7 +120,7 @@ export function outputCoverageIncarnation(
 function location(root: string, sessionId: string) {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(sessionId) || sessionId.includes(".."))
     throw failed();
-  const canonicalRoot = realpathSync(root);
+  const canonicalRoot = canonicalOutputRoot(root);
   const directory = join(canonicalRoot, sessionId);
   const stat = lstatSync(directory, { bigint: true });
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw failed();

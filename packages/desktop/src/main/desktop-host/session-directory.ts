@@ -1,3 +1,4 @@
+import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
@@ -6,6 +7,8 @@ import {
   directoryModels,
   sessionSettingDefaults,
   type DirectoryAuthority,
+  type DirectoryAnswer,
+  type DirectoryCommand,
   type DirectoryView,
   type SessionDirectoryService,
 } from "@cjhyy/code-shell-host/session-v2";
@@ -14,6 +17,12 @@ import { releaseSessionWorkspaceForUi } from "../session-workspace-service.js";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { settingsFileLayer } from "./session-run-admission.js";
 import type { SessionReadAuthority } from "./session-v2-methods.js";
+
+// The mounted root is validated separately and rechecked after storage.
+function samePath(left: string, right: string) {
+  const actual = realpathSync.native(left);
+  return left === right || actual === realpathSync.native(right);
+}
 
 export interface DesktopDirectory {
   service: SessionDirectoryService;
@@ -81,9 +90,9 @@ export function desktopDirectoryAuthority(
         bound = await ctx.capture({ sessionId, projectId });
         if (
           !bound.mainRoot ||
-          realpathSync(mainRoot) !== realpathSync(root.path) ||
-          realpathSync(bound.mainRoot) !== realpathSync(root.path) ||
-          realpathSync(bound.cwd) !== realpathSync(cwd) ||
+          !samePath(mainRoot, root.path) ||
+          !samePath(bound.mainRoot, root.path) ||
+          !samePath(bound.cwd, cwd) ||
           (bound.rootId ?? unassignedSessionProject) !== rootId
         )
           return;
@@ -124,6 +133,36 @@ export function desktopDirectoryAuthority(
       ctx.assertCurrent();
       if (directory.live(view.sessionId).running) throw Error("Session is running");
       await releaseDirectoryWorkspace(view.sessionId, directory.releaseLiveWorkspace);
+    },
+  };
+}
+
+// Reads of committed pages don't have to wait behind business writes to
+// state.sqlite. The directory writer still owns changes and signed cursors.
+export function directoryStorage(
+  storage: Promise<StateStorage>,
+  sessionReadHostId: () => Promise<string>,
+) {
+  return {
+    hostId: async () =>
+      (await (await storage).query<string>("session-v2/committedPage", null)) ??
+      sessionReadHostId(),
+    async project(id: string) {
+      const answer = await (
+        await storage
+      ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
+      return answer?.projectId ?? null;
+    },
+    async request(command: DirectoryCommand) {
+      const db = await storage;
+      if (
+        command.kind === "inventory" ||
+        (command.kind === "snapshot" && command.list && command.completeInventory)
+      ) {
+        const page = await db.query<DirectoryAnswer>("session-v2/committedPage", command);
+        if (page) return page;
+      }
+      return db.request<DirectoryAnswer>("session-v2/directory", command);
     },
   };
 }

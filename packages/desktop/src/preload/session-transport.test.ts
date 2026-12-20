@@ -131,6 +131,24 @@ function capture(host: DesktopHostClient) {
   return { send, events, off };
 }
 
+test("a directory sample shares the installed reader without renegotiating or replacing a watch", async () => {
+  const { host, attach, install } = setup();
+  const port = await attach();
+  const read = () => host.sessionV3.listProject(scope.projectId, 20);
+  expect(await read()).toBeUndefined();
+  const owner = install();
+  await owner.ready();
+  await owner.client.open(scope.sessionId);
+  const before = port.calls.length;
+  expect((await read())?.sessions).toEqual([opened.session]);
+  expect(port.calls.slice(before)).toEqual([
+    expect.objectContaining({
+      method: list,
+      params: { hostId, projectId: scope.projectId, limit: 20 },
+    }),
+  ]);
+});
+
 test("only an installed reader negotiates, once, after the port hello, with no v2 downgrade", async () => {
   const { host, install, attach } = setup();
   const p = await attach();

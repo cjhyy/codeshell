@@ -151,6 +151,9 @@ export function historyBridge(options: {
   }
   const bridge: DesktopSessionBridge = {
     unassignedProject: unassignedSessionProject,
+    async listProject() {
+      throw Error("Unexpected direct directory read");
+    },
     createDraftId() {
       throw Error("Unexpected draft");
     },

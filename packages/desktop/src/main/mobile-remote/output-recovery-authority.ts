@@ -1,7 +1,7 @@
 import { sessionArchiveTime } from "../session-archive-authority.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
+import { SessionManager, sessionsRoot, codeShellHome } from "@cjhyy/code-shell-core";
 import { isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { getProjectStore } from "../project-store.js";
 import { assertDesktopSessionId } from "../session-validation.js";
@@ -45,8 +45,12 @@ export function mobileNewSessionAuthority(cwd: string, projectId?: string | null
 }
 
 /** Re-resolve mounted project authority for every page; no worker or runtime is started. */
-export async function mobileSessionCommandAuthority(sessionId: string, requireUnarchived = false) {
-  return sessionAuthority(sessionId, false, requireUnarchived);
+export async function mobileSessionCommandAuthority(
+  sessionId: string,
+  requireUnarchived = false,
+  directoryRead = false,
+) {
+  return sessionAuthority(sessionId, false, requireUnarchived, directoryRead);
 }
 
 /**
@@ -58,7 +62,12 @@ export async function mobileSessionReadAuthority(sessionId: string) {
   return sessionAuthority(sessionId, true);
 }
 
-async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUnarchived = false) {
+async function sessionAuthority(
+  sessionId: string,
+  readsMimi: boolean,
+  requireUnarchived = false,
+  directoryRead = false,
+) {
   // Commands and Desktop v3 reads admit a Quick Chat, the one ephemeral Session
   // the directory holds; the phone's read-only variant still refuses it.
   const refused = (state: { kind?: string; ephemeral?: boolean } | undefined) =>
@@ -71,7 +80,66 @@ async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUn
   const state = manager.readSessionState(sessionId);
   if (!state || state.parentSessionId || refused(state) || state.outputRecoveryIncomplete)
     throw new Error("Session recovery unavailable");
-  const authority = await getSessionWorkspaceAuthorityForUi(sessionId);
+  // The Host-owned main workspace has no project or worktree to look up.
+  // Recheck its live identity and binding across the storage read. Never use
+  // this for commands, linked roots, or a user-selected workspace.
+  const ownedRoot = join(codeShellHome(), "no-repo");
+  const local = (row: typeof state) =>
+    row &&
+    row.sessionId === sessionId &&
+    row.kind === "work" &&
+    !row.ephemeral &&
+    !row.parentSessionId &&
+    !row.outputRecoveryIncomplete &&
+    !row.project &&
+    row.cwd === ownedRoot &&
+    (!row.workspace ||
+      (row.workspace.kind === "main" &&
+        row.workspace.root === ownedRoot &&
+        !row.workspace.worktree));
+  if (directoryRead && !requireUnarchived && local(state)) {
+    const root = lstatSync(ownedRoot);
+    if (!root.isDirectory() || root.isSymbolicLink()) throw Error("Invalid owned root");
+    const stamp = JSON.stringify([
+      directory.dev,
+      directory.ino,
+      state.startedAt,
+      root.dev,
+      root.ino,
+      state.workspace,
+    ]);
+    return {
+      cwd: ownedRoot,
+      mainRoot: ownedRoot,
+      rootId: null,
+      projectId: null,
+      stamp,
+      assertCurrent() {
+        const now = manager.readSessionState(sessionId);
+        const dir = lstatSync(join(sessionsRoot(), sessionId));
+        const mounted = lstatSync(ownedRoot);
+        if (
+          !dir.isDirectory() ||
+          dir.isSymbolicLink() ||
+          !mounted.isDirectory() ||
+          mounted.isSymbolicLink() ||
+          !now ||
+          !local(now) ||
+          stamp !==
+            JSON.stringify([
+              dir.dev,
+              dir.ino,
+              now.startedAt,
+              mounted.dev,
+              mounted.ino,
+              now.workspace,
+            ])
+        )
+          throw Error("Directory workspace changed");
+      },
+    };
+  }
+  const authority = await getSessionWorkspaceAuthorityForUi(sessionId, { directoryRead });
   if (authority.rootStatus !== "ok") throw new Error("Session project unavailable");
   // Bind the state resolved after asynchronous project probes, while rejecting
   // Session replacement across the await.
@@ -146,7 +214,8 @@ async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUn
     const session = lstatSync(join(sessionsRoot(), sessionId));
     const currentRoot = lstatSync(authority.mainRoot);
     const currentExecutionRoot = lstatSync(authority.workspace.root);
-    const mounted = getProjectStore().isNoRepoCwd(authority.mainRoot)
+    const currentNoRepo = getProjectStore().isNoRepoCwd(authority.mainRoot);
+    const mounted = currentNoRepo
       ? undefined
       : getProjectStore().resolveExactRootSync(authority.mainRoot);
     if (
@@ -173,7 +242,7 @@ async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUn
         now.workspace,
         manager.getSessionWorkspace(sessionId),
       ]) !== sessionAuthority ||
-      getProjectStore().isNoRepoCwd(authority.mainRoot) !== noRepo ||
+      currentNoRepo !== noRepo ||
       (!noRepo &&
         (!mounted ||
           mounted.project.id !== registered?.project.id ||

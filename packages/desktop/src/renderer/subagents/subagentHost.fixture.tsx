@@ -97,6 +97,9 @@ export async function subagentHost(
   let emit!: (event: DesktopSessionEvent) => void;
   const bridge: DesktopSessionBridge = {
     unassignedProject: "none",
+    async listProject() {
+      throw Error("Unexpected direct directory read");
+    },
     createDraftId() {
       throw Error("Unexpected draft");
     },

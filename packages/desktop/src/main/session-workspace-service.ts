@@ -52,6 +52,8 @@ export interface SessionWorkspaceAuthority {
 }
 
 export interface SessionWorkspaceAuthorityOptions {
+  /** Directory metadata needs the current mount and workspace, never Git usability. */
+  directoryRead?: boolean;
   /** Main-only grant; the IPC caller must own a live Host reservation. */
   getHostWorkspace?: () => { mainRoot: string; cwd: string } | undefined;
 }
@@ -216,17 +218,19 @@ async function mainRootFor(sm: SessionManager, sessionId: string): Promise<strin
 async function mainRootAuthorityFor(
   sm: SessionManager,
   sessionId: string,
+  directoryRead = false,
 ): Promise<Omit<SessionWorkspaceAuthority, "workspace">> {
   const fromSession = sm.readSessionMainRoot(sessionId);
   if (!fromSession) {
     throw new Error("session exists but has no valid state — cannot resolve workspace root");
   }
-  return rootAuthorityFor(fromSession, sm.readSessionProjectBinding(sessionId));
+  return rootAuthorityFor(fromSession, sm.readSessionProjectBinding(sessionId), directoryRead);
 }
 
 async function rootAuthorityFor(
   fromSession: string,
   binding?: SessionProjectBinding,
+  directoryRead = false,
 ): Promise<Omit<SessionWorkspaceAuthority, "workspace">> {
   // Probe Git usability, but preserve the persisted spelling. On macOS Git may
   // canonicalize /var to /private/var; rewriting that into Session state breaks
@@ -270,7 +274,7 @@ async function rootAuthorityFor(
         rootStatusMessage: `Session root status ${validation.status}: ${validation.message}`,
       };
     }
-    await findMainWorktreeRootIfUsable(root.path);
+    if (!directoryRead) await findMainWorktreeRootIfUsable(root.path);
     return {
       projectId: binding.projectId,
       mainRootId: root.id,
@@ -304,7 +308,7 @@ async function rootAuthorityFor(
       rootStatusMessage: `Session root status dir_missing: directory is missing: ${fromSession}`,
     };
   }
-  await findMainWorktreeRootIfUsable(fromSession);
+  if (!directoryRead) await findMainWorktreeRootIfUsable(fromSession);
   return {
     projectId: null,
     mainRootId: null,
@@ -454,7 +458,7 @@ export async function getSessionWorkspaceAuthorityForUi(
     }
   }
   requireKnownSession(sm, sessionId);
-  const authority = await mainRootAuthorityFor(sm, sessionId);
+  const authority = await mainRootAuthorityFor(sm, sessionId, options.directoryRead);
   return {
     workspace: currentWorkspaceFor(sm, sessionId, authority.mainRoot),
     ...authority,

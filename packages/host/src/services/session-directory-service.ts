@@ -1,7 +1,4 @@
-import {
-  configuredTextModelSnapshot,
-  readConfiguredTextModelSource,
-} from "@cjhyy/code-shell-core/internal";
+import { unavailableDirectoryModels } from "@cjhyy/code-shell-core/internal";
 import {
   sessionV3,
   sessionAccessRevoked,
@@ -54,19 +51,10 @@ export function directoryModels(
   models: (string | null | undefined)[],
   external?: (key: string) => boolean,
 ) {
-  const unavailable: string[] = [];
-  let source: ReturnType<typeof readConfiguredTextModelSource> | undefined;
-  for (const model of new Set(models)) {
-    if (!model) continue;
-    try {
-      if (external?.(model)) continue;
-      source ??= readConfiguredTextModelSource(mainRoot);
-      configuredTextModelSnapshot(model, source);
-    } catch {
-      unavailable.push(model);
-    }
-  }
-  return unavailable;
+  const keys = [...new Set(models)].filter(
+    (model): model is string => !!model && !external?.(model),
+  );
+  return unavailableDirectoryModels(mainRoot, keys);
 }
 
 export const directoryMethods = {
@@ -98,6 +86,15 @@ export function observeDirectory(hostId: string, listener: (projectId: string) =
 
 /** Shared admission and completion checks for direct and worker-backed Hosts. */
 export class SessionDirectoryService {
+  // Just the most recent complete inventory. Never reuse authority, results,
+  // credentials or visible rows. The worker verifies membership in its read
+  // transaction, and a miss simply starts with a new inventory.
+  private previous?: {
+    scope: string;
+    project: string;
+    inventory: Extract<DirectoryAnswer, { kind: "inventory" }>;
+  };
+
   constructor(
     private readonly deps: {
       hostId(): Promise<string>;
@@ -166,17 +163,25 @@ export class SessionDirectoryService {
     let repaired = false;
     let retried = false;
     let registration: string | undefined;
+    let previous = list && !list.cursor ? this.previous : undefined;
     try {
       for (;;) {
         authority.assertCurrent();
         const { ids: projects, scope } = await authority.projects(projectId);
         if (projectId !== undefined && !projects.includes(projectId)) throw denied();
         const selected = focus ? [projectId!] : projects;
-        const inventory = await this.deps.request({
-          kind: "inventory",
-          projects: selected,
-          sessionId: focus?.sessionId ?? change?.input.sessionId,
-        });
+        const hint =
+          previous && previous.scope === scope && previous.project === projectId
+            ? previous.inventory
+            : undefined;
+        previous = undefined;
+        const inventory =
+          hint ??
+          (await this.deps.request({
+            kind: "inventory",
+            projects: selected,
+            sessionId: focus?.sessionId ?? change?.input.sessionId,
+          }));
         if (inventory?.kind !== "inventory") throw busy();
         const views: DirectoryView[] = [];
         const guards: (() => void)[] = [];
@@ -226,6 +231,7 @@ export class SessionDirectoryService {
                 list,
                 single: focus?.sessionId,
                 versions: inventory.versions,
+                ...(hint && { completeInventory: true }),
               },
         );
         if (result?.kind === "release") token = result.token;
@@ -238,9 +244,14 @@ export class SessionDirectoryService {
           case "dirty":
             if (repaired) throw busy();
             repaired = true;
+            if (hint) previous = this.previous;
             await this.deps.repair(result.ids);
             continue;
           case "changed":
+            if (hint) {
+              this.previous = undefined;
+              continue;
+            }
             if (!list?.cursor && !retried) {
               retried = true;
               continue;
@@ -257,6 +268,13 @@ export class SessionDirectoryService {
           case "snapshot":
             return result.snapshot;
           case "result":
+            if (
+              list &&
+              !list.cursor &&
+              views.length === inventory.rows.length &&
+              views.length <= 64
+            )
+              this.previous = { scope, project: list.projectId, inventory };
             token = undefined;
             if (change && projectId !== undefined) {
               for (const notify of listeners.get(change.input.hostId) ?? []) notify(projectId);

@@ -165,6 +165,7 @@ export class DesktopHostClient {
         throw new Error("Native Session creation unavailable");
       return this.sessionPort.createDraftId(projectId);
     },
+    listProject: async (projectId, limit) => this.sessionPort?.listProject(projectId, limit),
     listen: (receive) => this.listenSessions(receive),
   };
   private readonly methods = new Set<string>();

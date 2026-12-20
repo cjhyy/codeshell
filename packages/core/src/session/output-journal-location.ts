@@ -1,5 +1,5 @@
 /** Session directory admission and the journal header proof shared by every output reader. */
-import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { readDescriptorInto } from "../utils/bounded-file.js";
 import { isOutputJournalRepairPending } from "./output-journal-repair.js";
@@ -7,6 +7,7 @@ import type { OutputHeadPin } from "./output-journal-head.js";
 import type { OutputStoragePin } from "./output-journal-storage.js";
 import {
   outputJournalAnchorName,
+  canonicalOutputRoot,
   validateOutputJournalBinding,
   type OutputJournalBinding,
 } from "./output-journal-binding.js";
@@ -79,7 +80,7 @@ function readBounded(fd: number, path: string, size: number): string {
 }
 export function sessionLocation(root: string, sessionId: string) {
   if (!SAFE_ID.test(sessionId) || sessionId.includes("..")) invalid("Invalid Session id");
-  const canonicalRoot = realpathSync(root);
+  const canonicalRoot = canonicalOutputRoot(root);
   const directory = join(canonicalRoot, sessionId);
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink()) invalid("Invalid Session directory");

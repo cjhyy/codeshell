@@ -160,15 +160,22 @@ export class SessionV2Directory {
     private readonly root: string,
     private readonly unassignedRoot?: string,
     private readonly now: () => number = Date.now,
-    private readonly offline?: { historyDirectory?: string },
+    private readonly offline?: { historyDirectory?: string; readOnly?: boolean },
   ) {
     const open = sqliteDriver();
     if (!open) throw new Error("Session v2 requires SQLite");
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const db = open(join(directory, "directory.sqlite"));
+    if (!offline?.readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const db = open(join(directory, "directory.sqlite"), offline?.readOnly);
     try {
-      db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
-      this.hostId = db.transaction(() => prepareDirectorySchema(db));
+      if (offline?.readOnly) {
+        db.exec("PRAGMA query_only=1; PRAGMA busy_timeout=0");
+        const row = db.get<{ hostId: string }>("SELECT hostId FROM directory_meta");
+        if (!row?.hostId) throw Error("Directory is not ready");
+        this.hostId = row.hostId;
+      } else {
+        db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
+        this.hostId = db.transaction(() => prepareDirectorySchema(db));
+      }
     } catch (error) {
       db.close();
       throw error;
@@ -187,7 +194,7 @@ export class SessionV2Directory {
     if (this.closed) return;
     this.closed = true;
     try {
-      this.archives.close();
+      if (!this.offline?.readOnly) this.archives.close();
     } finally {
       this.db.close();
     }
@@ -1425,7 +1432,9 @@ export class SessionV2Directory {
     if (state.project?.projectId) return state.project.projectId;
     if (state.project || !this.unassignedRoot) return;
     try {
-      if (realpathSync(state.cwd) === realpathSync(this.unassignedRoot)) return unassignedSessionProject;
+      const actual = realpathSync.native(state.cwd);
+      if (state.cwd === this.unassignedRoot || actual === realpathSync.native(this.unassignedRoot))
+        return unassignedSessionProject;
     } catch {
       return;
     }

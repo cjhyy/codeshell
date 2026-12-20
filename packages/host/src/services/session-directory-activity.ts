@@ -92,6 +92,7 @@ export function directorySummary(
   root: string,
   sessionId: string,
   coverage: string,
+  readOnly = false,
 ): DirectoryActivity | "damaged" | "busy" | "dirty" {
   const head = publishedHead(root, sessionId);
   if ("status" in head) return head.status === "damaged" ? "damaged" : "busy";
@@ -120,6 +121,7 @@ export function directorySummary(
   if (head.incarnation) return "dirty";
   // Only Core's explicit absent result proves that there has never been output.
   if (prior?.coverage === coverage && prior.incarnation) return "damaged";
+  if (readOnly) return "dirty";
   db.run("INSERT OR REPLACE INTO directory_activity VALUES(?,?,?,0,'',NULL,NULL)", [
     sessionId,
     coverage,

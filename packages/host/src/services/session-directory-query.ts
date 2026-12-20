@@ -66,6 +66,7 @@ export type DirectoryCommand =
       views: DirectoryView[];
       scope: string;
       list?: List;
+      completeInventory?: boolean;
       single?: string;
     }
   | { kind: "cancel"; token: string }
@@ -95,7 +96,8 @@ export type DirectoryAnswer =
 
 function sameRoot(left: string, right: string) {
   try {
-    return realpathSync(left) === realpathSync(right);
+    const actual = realpathSync.native(left);
+    return left === right || actual === realpathSync.native(right);
   } catch {
     return false;
   }
@@ -245,14 +247,15 @@ export class SessionDirectoryQuery {
     });
   }
 
-  private materialize(row: SessionDirectoryEntry) {
+  private materialize(row: SessionDirectoryEntry, readOnly: boolean) {
     const { sessionId, projectId, lastActivityAt } = row;
     const digest = hash(row);
     const before = this.db.get<{ digest: string }>(
       "SELECT digest FROM directory_order WHERE sessionId=?",
       [sessionId],
     );
-    if (before?.digest === digest) return;
+    if (before?.digest === digest) return true;
+    if (readOnly) return false;
     if (before) advanceProjectVersion(this.db, projectId);
     this.db.run("INSERT OR REPLACE INTO directory_order VALUES(?,?,?,?,?)", [
       sessionId,
@@ -261,25 +264,55 @@ export class SessionDirectoryQuery {
       lastActivityAt,
       digest,
     ]);
+    return true;
   }
 
-  private snapshot({
-    views,
-    projects,
-    scope,
-    list,
-    single,
-    versions: expected,
-  }: Extract<DirectoryCommand, { kind: "snapshot" }>): DirectoryAnswer {
+  private snapshot(
+    {
+      views,
+      projects,
+      scope,
+      list,
+      single,
+      versions: expected,
+      completeInventory,
+    }: Extract<DirectoryCommand, { kind: "snapshot" }>,
+    readOnly = false,
+  ): DirectoryAnswer {
     // A single read rechecks the selected registration and row below.
-    if (!single && projects.some((id) => expected[id] !== projectVersion(this.db, id)))
+    if (
+      !single &&
+      !completeInventory &&
+      projects.some((id) => expected[id] !== projectVersion(this.db, id))
+    )
+      return { kind: "changed" };
+    // A repeated page may bring the previous set of lookup keys. It is safe
+    // only when it still covers every registration, with no hidden rows. The
+    // regular state, incarnation, model and history checks still run below.
+    if (
+      completeInventory &&
+      (!list ||
+        list.cursor ||
+        projects.length !== 1 ||
+        new Set(views.map((v) => v.sessionId)).size !== views.length ||
+        this.db.get<{ n: number }>("SELECT count(*) n FROM registered_sessions WHERE projectId=?", [
+          list.projectId,
+        ])?.n !== views.length)
+    )
       return { kind: "changed" };
     const visible = new Map<string, SessionDirectoryEntry>();
     const dirty: string[] = [];
     for (const view of views) {
       const state = this.state(view);
-      if (!state || !projects.includes(view.projectId)) return { kind: "changed" };
-      const activity = directorySummary(this.db, this.root, view.sessionId, view.incarnation);
+      if (!state || (!single && state.ephemeral) || !projects.includes(view.projectId))
+        return { kind: "changed" };
+      const activity = directorySummary(
+        this.db,
+        this.root,
+        view.sessionId,
+        view.incarnation,
+        readOnly,
+      );
       if (activity === "damaged" && single) return { kind: "busy" };
       if (activity === "damaged") continue;
       if (activity === "busy") return { kind: "busy" };
@@ -288,7 +321,7 @@ export class SessionDirectoryQuery {
         continue;
       }
       const entry = this.entry(view, state, activity);
-      this.materialize(entry);
+      if (!this.materialize(entry, readOnly)) return { kind: "changed" };
       if (single) {
         if (single !== entry.sessionId || views.length !== 1) return { kind: "denied" };
         return {
@@ -446,6 +479,55 @@ export class SessionDirectoryQuery {
     return { kind: "result", result };
   }
 
+  private inventory(command: Extract<DirectoryCommand, { kind: "inventory" }>): DirectoryAnswer {
+    const rows: DirectoryCandidate[] = [];
+    for (const project of command.projects) {
+      const query = command.sessionId ? " AND sessionId=?" : "";
+      for (const row of this.db.all<Registration>(
+        "SELECT * FROM registered_sessions WHERE projectId=?" + query + " ORDER BY sessionId",
+        command.sessionId ? [project, command.sessionId] : [project],
+      )) {
+        const candidate = this.candidate(row, !command.sessionId);
+        if (candidate) rows.push(candidate);
+      }
+    }
+    const versions = Object.fromEntries(
+      command.projects.map((id) => [id, projectVersion(this.db, id)]),
+    );
+    return { kind: "inventory", rows, versions };
+  }
+
+  /** A complete page with the exact committed order can use the WAL reader.
+   * The writer owns all repairs, new order rows, and signed pagination cursors. */
+  readPage(command: DirectoryCommand) {
+    if (
+      command.kind !== "inventory" &&
+      (command.kind !== "snapshot" ||
+        !command.list ||
+        command.list.cursor ||
+        command.single ||
+        !command.completeInventory ||
+        command.views.length > (command.list.limit ?? 64))
+    )
+      return null;
+    this.db.exec("BEGIN DEFERRED");
+    try {
+      if (command.kind === "inventory") return this.inventory(command);
+      const answer = this.snapshot(command, true);
+      if (answer.kind === "dirty") return answer;
+      if (
+        answer.kind !== "result" ||
+        !answer.result ||
+        typeof answer.result !== "object" ||
+        "nextCursor" in answer.result
+      )
+        return null;
+      return answer;
+    } finally {
+      this.db.exec("ROLLBACK");
+    }
+  }
+
   run(command: DirectoryCommand): DirectoryAnswer {
     if (command.kind === "cancel") {
       this.archives.cancel(command.token);
@@ -460,21 +542,7 @@ export class SessionDirectoryQuery {
     const reply = this.db.transaction((): DirectoryAnswer => {
       if (command.kind === "write") return this.write(command);
       if (command.kind === "snapshot") return this.snapshot(command);
-      const rows: DirectoryCandidate[] = [];
-      for (const project of command.projects) {
-        const query = command.sessionId ? " AND sessionId=?" : "";
-        for (const row of this.db.all<Registration>(
-          "SELECT * FROM registered_sessions WHERE projectId=?" + query + " ORDER BY sessionId",
-          command.sessionId ? [project, command.sessionId] : [project],
-        )) {
-          const candidate = this.candidate(row, !command.sessionId);
-          if (candidate) rows.push(candidate);
-        }
-      }
-      const versions = Object.fromEntries(
-        command.projects.map((id) => [id, projectVersion(this.db, id)]),
-      );
-      return { kind: "inventory", rows, versions };
+      return this.inventory(command);
     });
     if (
       command.kind === "write" &&

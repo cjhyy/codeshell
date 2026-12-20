@@ -88,10 +88,16 @@ function fixture() {
     },
     async release() {},
   };
+  let inventories = 0;
+  let command: import("./session-directory-query.js").DirectoryCommand | undefined;
   const service = new SessionDirectoryService({
     hostId: async () => hostId,
     project: async (id) => store.registeredProject(id) ?? null,
-    request: async (cmd) => store.directory.run(cmd),
+    request: async (cmd) => {
+      command = cmd;
+      if (cmd.kind === "inventory") inventories++;
+      return store.directory.run(cmd);
+    },
     repair: async (ids) => {
       state.repairs += ids.length;
       for (const id of ids) worker.project(id);
@@ -197,6 +203,12 @@ function fixture() {
     settings,
     start,
     watch,
+    get command() {
+      return command!;
+    },
+    get inventories() {
+      return inventories;
+    },
     get store() {
       return store;
     },
@@ -218,6 +230,30 @@ function fixture() {
     },
   };
 }
+
+test("重复读页只复用候选键，仍按当前登记、可见性、设置及运行状态重新取行", async () => {
+  const f = fixture();
+  f.register("a");
+  await f.list({});
+  const before = f.inventories;
+  f.state.pendingQuestions = 2;
+  f.config.permission = "acceptEdits";
+  const next = await f.list({});
+  expect(next.sessions[0]).toMatchObject({
+    sessionId: "a",
+    pendingQuestions: 2,
+    effective: { permission: "acceptEdits" },
+  });
+  expect(f.inventories).toBe(before);
+  f.hidden.add("a");
+  expect((await f.list({})).sessions).toEqual([]);
+  f.hidden.clear();
+  expect((await f.list({})).sessions).toHaveLength(1);
+  f.register("b");
+  expect((await f.list({})).sessions).toHaveLength(2);
+  f.state.revoked = true;
+  await expect(f.list({})).rejects.toThrow("revoked");
+});
 
 test("列表按可见项定页界，并列按 id，置顶组内按活动，游标绑定访问域、版本和筛选", async () => {
   const f = fixture();
@@ -1021,4 +1057,27 @@ test("Goal 状态不进入全局目录，只有单会话读取提供未回答的
   ).toBeUndefined();
   expect(activeGoalStatus(undefined)).toBeNull();
   expect(JSON.stringify(await f.list())).not.toContain("private-goal-objective");
+});
+
+test("the storage reader serves only a complete committed page and rejects changed membership or defaults", async () => {
+  const f = fixture();
+  f.register("one");
+  await f.list();
+  const expected = await f.list();
+  const reader = new SessionV2Directory(f.path, f.sessions, undefined, Date.now, {
+    readOnly: true,
+  });
+  cleanups.push(() => reader.close());
+  const cmd = f.command;
+  expect(reader.hostId).toEqual(f.hostId);
+  expect(reader.directory.readPage(cmd)).toMatchObject({ kind: "result", result: expected });
+  if (cmd.kind !== "snapshot") throw Error("expected snapshot");
+  expect(
+    reader.directory.readPage({
+      ...cmd,
+      views: cmd.views.map((view) => ({ ...view, pendingQuestions: 2 })),
+    }),
+  ).toBeNull();
+  f.register("two");
+  expect(reader.directory.readPage(cmd)).toBeNull();
 });

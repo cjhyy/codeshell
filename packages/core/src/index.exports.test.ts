@@ -25,6 +25,7 @@ const expectedRuntimeExportsByPartition = {
   pluginAuthoring: [],
   externalFileProvenance: ["sanitizeExternalChangedFilesProvenance", "sanitizeGitBlobRef"],
   configuredTextModels: [
+    "unavailableDirectoryModels",
     "configuredTextModelSnapshot",
     "readConfiguredTextModelSource",
     "resolveConfiguredTextModel",

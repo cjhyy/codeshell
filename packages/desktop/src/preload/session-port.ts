@@ -271,6 +271,13 @@ export class DesktopSessionPort {
     }
   }
 
+  // A one-page read shares the workbench handshake. It never installs a
+  // receiver or changes which history/directory subscriptions are active.
+  listProject(projectId: string, limit: number) {
+    if (!this.hello) return;
+    return this.run("session-v2/sessions/list", { hostId: this.hello.hostId, projectId, limit });
+  }
+
   // Native workbench drafts have a local id before agent/run. Issue the
   // id here so neither an arbitrary target nor a failed open can claim creation.
   private drafts = new Map<string, string>();

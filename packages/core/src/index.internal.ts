@@ -51,6 +51,7 @@ export {
 } from "./session/output-coverage-state.js";
 
 export {
+  unavailableDirectoryModels,
   configuredTextModelSnapshot,
   readConfiguredTextModelSource,
   resolveConfiguredTextModel,
