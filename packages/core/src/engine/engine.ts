@@ -928,11 +928,10 @@ export class Engine {
             };
           }
         }
-      } else if (this.config.llm.apiKey) {
-        // Auto-populate pool from the configured API key when no
-        // modelConnections[] are configured. This lets users who only have an
-        // env/seed API key still use /model to switch between the provider's
-        // available models.
+      } else if (this.config.llm.apiKey && this.config.settingsScope !== "isolated") {
+        // Isolated hosts supply the complete model configuration. Guessing a
+        // provider from a shared key prefix can send that key to a different
+        // endpoint. Only interactive settings scopes need seed-key discovery.
         this.autoPopulatePool(this.config.llm.apiKey, this.config.llm.baseUrl);
       }
 
