@@ -172,19 +172,7 @@ describe("a CLI room's stream lands in its Session journal", () => {
     const { delivery, roomEvents } = await runRoomTurn(room, journal);
     expect(delivery).toBe("accepted");
 
-    // The room view is unchanged: it still gets the files and the full body.
-    const roomFiles = roomEvents.find(
-      (event) => event.type === "tool_result" && event.id === "patch",
-    );
-    expect(roomFiles).toMatchObject({
-      detail: { files: [{ path: "src/a.ts" }, { path: "src/new.ts" }] },
-    });
-    expect(
-      roomEvents.find((event) => event.type === "tool_result" && event.id === "secret"),
-    ).toMatchObject({
-      summary: "结果已隐藏",
-    });
-
+    expect(roomEvents.map((event) => event.type)).toEqual(["turn_end"]);
     // Every durable event went live with its journal cursor.
     const durable = published.filter((event) => event.type !== "text_delta");
     expect(durable.every((event) => typeof event.outputCursor === "string")).toBe(true);

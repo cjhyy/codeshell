@@ -57,11 +57,7 @@ export function workbenchRoomActions(
 ) {
   const access = new DriveAgentTranscriptAccess(list, paths.readLocal);
   return {
-    forgetRoom(roomId: string) {
-      access.forgetRoom(roomId);
-    },
     release(key: string) {
-      access.forgetSender(key);
       rooms.modes.cancelRequester(key);
     },
     async run(call: WorkbenchRoomCall, doc: RoomDocument) {
@@ -137,7 +133,6 @@ export function workbenchRoomActions(
             doc.assertCurrent();
             if (call.source === undefined) throw error;
             const result = await access.open(
-              doc.key,
               call.source,
               { externalSessionId: call.sessionId, cwd: call.cwd, kind: call.kind },
               (target) => open(target.externalSessionId, target.cwd, target.kind),

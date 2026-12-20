@@ -1,18 +1,12 @@
 import { join } from "node:path";
 import { CC_COST_GUARD_PROMPT } from "@cjhyy/code-shell-capability-coding/orchestration";
 import {
-  CodexRoomAgent,
-  ResidentAgentProcess,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
-import {
   assertRoomProcessAvailable,
   roomProcessLauncher,
-  roomProcessTransport,
   RoomManager,
   RoomStateChangedError,
   type CodexThreadWriter,
   type RoomMeta,
-  type RoomProcessLauncher,
 } from "@cjhyy/code-shell-host/external-rooms";
 import type { MobileServerEvent, RoomPublic } from "@cjhyy/code-shell-core";
 import { claudeProcessOwner } from "../composition/claude-session-writer.js";
@@ -24,7 +18,6 @@ import { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { assertExternalSessionIdle } from "../../main/cc-room/background-work-ipc.js";
 import { resolveLinkedSessionFromDisk } from "../../main/cc-room/linked-session-resolver.js";
 import { RoomTranscriptTracker } from "../../main/cc-room/transcript-tracker.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { createRoomModeAuthority } from "./mode.js";
 
 type AgentFactory = ConstructorParameters<typeof RoomManager>[0]["createAgent"];
@@ -37,7 +30,6 @@ export type RoomRuntimeEvent =
       MobileServerEvent,
       {
         type:
-          | "room.message"
           | "room.list.ok"
           | "room.closed"
           | "ccRoom.approvalRequest"
@@ -52,19 +44,18 @@ export function createOwnedRooms(
     directory: string;
     sessions: string;
     emit(event: RoomRuntimeEvent): void;
-    createAgent?: AgentFactory;
+    createAgent?: (
+      room: RoomMeta,
+      emit: Parameters<AgentFactory>[1],
+      confirmThread: (id: string) => void,
+    ) => ReturnType<AgentFactory>;
     beforeTurn?: ConstructorParameters<typeof RoomManager>[0]["beforeTurn"];
     onRoomCreated?: ConstructorParameters<typeof RoomManager>[0]["onRoomCreated"];
     onTurnAccepted?: ConstructorParameters<typeof RoomManager>[0]["onTurnAccepted"];
     codexRoomLaunch?: CodexRoomLaunch;
-    /**
-     * The production Claude Code room driver. Without it (tests and fixtures
-     * only) a room keeps the previous resident stdio process.
-     */
     claudeRoomLaunch?: ClaudeRoomLaunch;
     codexThreadWriter?: (room?: { directory: string; identities: string[] }) => CodexThreadWriter;
-    launchRoomProcess?: (directory: string, owners: string[]) => RoomProcessLauncher;
-    /** The room Session's output journal; without it only room messages are kept. */
+    /** The room Session writer. */
     journal?: (roomId: string) => RoomSessionJournal;
   },
 ) {
@@ -114,7 +105,7 @@ export function createOwnedRooms(
       ) throw new RoomStateChangedError();
       return target;
     };
-    const launch = options.launchRoomProcess ?? roomProcessLauncher;
+    const launch = roomProcessLauncher;
     if (room.kind === "claude-code" && options.claudeRoomLaunch)
       return new ClaudeSessionRoomAgent(
         room,
@@ -133,43 +124,7 @@ export function createOwnedRooms(
         undefined,
         options.journal?.(room.id),
       );
-    const process = roomProcessTransport((command, args, spawnOptions) => {
-      const thread = args.at(-3) === "resume" ? args.at(-2) : undefined;
-      return launch(processDirectory, ownerKeys(currentRoom(thread)))(command, args, spawnOptions);
-    });
-    const agentOptions = {
-      process,
-      cwd: room.cwd,
-      permissionMode: room.permissionMode,
-      model: parseExternalRuntimeModelKey(room.modelKey)?.model,
-      onEvent,
-    };
-    return room.kind === "codex"
-      ? new CodexRoomAgent({
-          ...agentOptions,
-          command: "codex",
-          resumeThreadId: room.claudeSessionId,
-          codexThreadWriter: createWriter && !options.launchRoomProcess ? () => {
-            const writer = createWriter({
-              directory: processDirectory,
-              identities: ["room:" + room.id, sharedRoomClaim],
-            });
-            return {
-              ...writer,
-              launch(command, args, spawnOptions, thread) {
-                assertRoomProcessAvailable(processDirectory, ownerKeys(currentRoom(thread)));
-                return writer.launch(command, args, spawnOptions, thread);
-              },
-            };
-          } : undefined,
-          onThreadId: (id) => manager.setRoomSessionId(room.id, id),
-        })
-      : new ResidentAgentProcess({
-          ...agentOptions,
-          command: "claude",
-          resumeSessionId: room.claudeSessionId,
-          appendSystemPrompt: CC_COST_GUARD_PROMPT,
-        });
+    throw Error("Room runtime unavailable");
   };
   const manager: RoomManager = new RoomManager({
     rootDir: join(options.directory, "rooms"),
@@ -191,8 +146,10 @@ export function createOwnedRooms(
     },
     onRoomClosed: (roomId) => { transcripts.endRoom(roomId); modes.revoke(roomId); },
     onRoomStateChanged: (roomId) => changed(roomId),
-    createAgent: options.createAgent ?? createAgent,
-    onMessage: (roomId, msg) => emit({ type: "room.message", roomId, msg }),
+    createAgent: options.createAgent
+      ? (room, emit) =>
+          options.createAgent!(room, emit, (id) => manager.setRoomSessionId(room.id, id))
+      : createAgent,
     onApprovalRequest: (roomId, event) => {
       const { toolName, displayName, input, description, askUser } = event;
       void approvals

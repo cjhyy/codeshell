@@ -91,7 +91,7 @@ export type PhoneApp = Pick<
     >
   > & {
     loading: Pick<RemoteApp["loading"], "sessions" | "sessionHistory"> &
-      Partial<Pick<RemoteApp["loading"], "rooms" | "roomHistory" | "ccSessions">>;
+      Partial<Pick<RemoteApp["loading"], "rooms" | "roomOpening" | "ccSessions">>;
   };
 
 interface DemoRoom {

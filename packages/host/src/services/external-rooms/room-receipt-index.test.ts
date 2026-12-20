@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RoomManager } from "./room-manager.js";
-import { scanRoomHistoryAsync } from "./room-history.js";
+import { scanLegacyInputs } from "./room-files.js";
 
 test("startup imports old receipts asynchronously once and new receipts survive restart", async () => {
   const root = fs.mkdtempSync(join(tmpdir(), "room-receipt-index-"));
@@ -12,7 +12,6 @@ test("startup imports old receipts asynchronously once and new receipts survive 
   const open = () =>
     new RoomManager({
       rootDir: root,
-      onMessage() {},
       createAgent: () => {
         let running = false;
         return {
@@ -108,7 +107,7 @@ test("asynchronous receipt snapshots reject concurrent history mutation and malf
   try {
     fs.writeFileSync(file, raw);
     await expect(
-      scanRoomHistoryAsync(
+      scanLegacyInputs(
         file,
         (value: any) => value,
         (message) => {
@@ -117,7 +116,7 @@ test("asynchronous receipt snapshots reject concurrent history mutation and malf
       ),
     ).rejects.toThrow("changed");
     fs.writeFileSync(file, raw + '{"partial":');
-    await expect(scanRoomHistoryAsync(file, (value: any) => value)).rejects.toThrow("incomplete");
+    await expect(scanLegacyInputs(file, (value: any) => value)).rejects.toThrow("incomplete");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -152,7 +151,6 @@ test("imports only legacy user receipts, rolls back conflicts and retries after 
   const open = () =>
     new RoomManager({
       rootDir,
-      onMessage() {},
       createAgent() {
         throw Error("unexpected start");
       },

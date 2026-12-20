@@ -1,7 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
-import { scanRoomHistoryAsync } from "./room-history.js";
+import { scanLegacyInputs } from "./room-files.js";
 import type { RoomInputReceipt } from "./room-manager.js";
 
 function receiptKey(room: string, receipt: RoomInputReceipt) {
@@ -52,7 +52,7 @@ export class RoomInputStore {
         const path = legacyFile(room);
         const receipts: RoomInputReceipt[] = [];
         if (existsSync(path)) {
-          await scanRoomHistoryAsync(path, (value) => {
+          await scanLegacyInputs(path, (value) => {
             const row = value as RoomInputReceipt & { seq: number; from: string };
             if (!row || !Number.isSafeInteger(row.seq)) return;
             if (

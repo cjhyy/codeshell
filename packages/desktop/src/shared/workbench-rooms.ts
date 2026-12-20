@@ -1,12 +1,8 @@
 import type {
-  MobileServerEvent,
   RoomPublic,
 } from "@cjhyy/code-shell-core";
 import type {
-  RoomHistoryPage,
-  RoomHistoryRequest,
   RoomKind,
-  RoomMessage,
 } from "@cjhyy/code-shell-host/external-rooms";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type {
@@ -47,13 +43,23 @@ export type WorkbenchRoomCreate = {
   kind?: "claude-code" | "codex";
   permissionMode?: MobilePermissionMode;
 };
+type PreloadRoom = import("../preload/types.js").CodeshellApi["ccRoom"];
+export interface WorkbenchCliHistory {
+  "ccRoom/history": {
+    params: { kind: RoomKind; cwd: string; sessionId: string; limit: number };
+    result: Awaited<ReturnType<PreloadRoom["readHistory"]>>;
+  };
+}
 export interface WorkbenchRoomReads {
   "rooms/list": { params: Record<string, never>; result: RoomPublic[] };
   "rooms/settings": { params: { roomId: string }; result: CcRoomSettingsState };
-  "rooms/messages": { params: { roomId: string; sinceSeq?: number }; result: RoomMessage[] };
+  "rooms/messages": {
+    params: { roomId: string; sinceSeq?: number };
+    result: import("../preload/types.js").RoomMessageWire[];
+  };
   "rooms/historyPage": {
-    params: { roomId: string; request: RoomHistoryRequest };
-    result: RoomHistoryPage<RoomMessage>;
+    params: { roomId: string; request: Parameters<PreloadRoom["roomHistoryPage"]>[1] };
+    result: Awaited<ReturnType<PreloadRoom["roomHistoryPage"]>>;
   };
 }
 export interface WorkbenchRoomEdits {
@@ -91,14 +97,7 @@ export interface WorkbenchRoomEdits {
   };
   "rooms/subscribeTranscript": {
     input: RoomTranscriptSubscribe;
-    result: {
-      active: boolean;
-      messages: Extract<MobileServerEvent, { type: "ccRoom.transcriptSubscribed" }>["messages"];
-      hasMore: boolean;
-      totalCount: number;
-      roomCursor: number;
-      approvals?: Array<Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]>;
-    };
+    result: Awaited<ReturnType<PreloadRoom["subscribeTranscript"]>>;
   };
   "rooms/unsubscribeTranscript": { input: { roomId: string }; result: void };
   "rooms/takeOverLinkedSession": {
@@ -121,8 +120,6 @@ export function isWorkbenchRoomEdit(name: string): name is keyof WorkbenchRoomEd
     name === "rooms/respond" ||
     name === "rooms/openSession" ||
     name === "rooms/openLinkedSession" ||
-    name === "rooms/subscribeTranscript" ||
-    name === "rooms/unsubscribeTranscript" ||
     name === "rooms/takeOverLinkedSession"
   );
 }

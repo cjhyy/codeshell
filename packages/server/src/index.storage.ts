@@ -20,4 +20,3 @@ export {
   serveSessionIndexMaintenance,
 } from "./session-index-host.js";
 export { sessionIndexReads } from "./session-index-reads.js";
-export { RoomHistoryReader } from "@cjhyy/code-shell-host/external-rooms/history";

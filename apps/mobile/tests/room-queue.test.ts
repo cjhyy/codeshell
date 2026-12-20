@@ -75,7 +75,7 @@ test("stop, failed, uncertain and dispatching inputs use the Host's original res
     false,
   );
   expect(
-    roomQueueView({ ...app(), loading: { ...app().loading, roomHistory: true } }, "room-a")
+    roomQueueView({ ...app(), loading: { ...app().loading, roomOpening: true } }, "room-a")
       ?.canControl,
   ).toBe(false);
   expect(

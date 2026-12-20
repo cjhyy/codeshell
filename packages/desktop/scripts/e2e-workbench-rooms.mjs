@@ -77,6 +77,10 @@ try {
     }),
   );
   await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+  await win.evaluate(
+    ({ sessionId, cwd }) => window.codeshell.ccRoom.openLinkedSession(sessionId, cwd, "codex"),
+    { sessionId, cwd },
+  );
   await app.evaluate(({ dialog }) => {
     globalThis.__roomDialogs = [];
     dialog.showMessageBox = async (owner, options) => {
@@ -110,10 +114,6 @@ try {
         behavior: "deny",
         message: "fixture",
       });
-      const recent = await rooms.history(id, 1);
-      const ccRecent = await ccRoom.roomHistory(id, 2);
-      const first = await ccRoom.roomHistoryPage(id, { sinceSeq: 0, limit: 2 });
-      const last = await ccRoom.roomHistoryPage(id, { cursor: first.nextCursor, limit: 2 });
       const settings = await ccRoom.settingsState(id);
       const created = await rooms.create({
         cwd,
@@ -132,10 +132,6 @@ try {
         send,
         ccSend,
         denied,
-        recent,
-        ccRecent,
-        first,
-        last,
         settings,
         created,
         list,
@@ -156,23 +152,6 @@ try {
   assert.equal(result.send, false);
   assert.equal(result.ccSend, false);
   assert.equal(result.denied, false);
-  assert.deepEqual(
-    result.recent.map((m) => m.seq),
-    [2, 3],
-  );
-  assert.deepEqual(
-    result.ccRecent.map((m) => m.seq),
-    [3],
-  );
-  assert.deepEqual(
-    [...result.first.messages, ...result.last.messages].map((m) => m.seq),
-    [1, 2, 3],
-  );
-  assert.ok(
-    result.first.nextCursor &&
-      result.last.complete &&
-      result.first.snapshotId === result.last.snapshotId,
-  );
   assert.ok(
     result.settings.observing &&
       result.list.some((room) => room.id === id && room.observing && !room.open) &&
@@ -186,20 +165,11 @@ try {
   const linked = await win.evaluate(
     async ({ cwd, sessionId }) => {
       const { ccRoom } = window.codeshell;
-      const linked = await ccRoom.openLinkedSession(sessionId, cwd, "codex");
-      const subscription = await ccRoom.subscribeTranscript(
-        linked.roomId,
-        cwd,
-        sessionId,
-        "codex",
-        50,
-      );
-      return { ...linked, subscription };
+      return ccRoom.openLinkedSession(sessionId, cwd, "codex");
     },
     { cwd, sessionId },
   );
   assert.equal(linked.status, "observing");
-  assert.equal(linked.subscription.active, true);
   const originalHost = await app.evaluate(({ app }) => {
     const hosts = app
       .getAppMetrics()
@@ -228,6 +198,10 @@ try {
       .join(""),
   );
   await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+  await win.evaluate(
+    ({ sessionId, cwd }) => window.codeshell.ccRoom.openLinkedSession(sessionId, cwd, "codex"),
+    { sessionId, cwd },
+  );
   await win.evaluate(
     () =>
       new Promise((resolve, reject) => {
@@ -259,7 +233,7 @@ try {
   assert.deepEqual(await restored.jsonValue(), ["observed-reply"]);
   await win.evaluate(async (roomId) => {
     window.__stopReader();
-    await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
+    await window.codeshell.ccRoom.closeSession(roomId);
   }, linked.roomId);
   const replacement = await app.evaluate(
     ({ app }) =>

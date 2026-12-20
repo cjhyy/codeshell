@@ -18,7 +18,7 @@ import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
-import { sessionRoomOutput } from "../../host/rooms/session-room-shared.js";
+import { observeRoomTurn } from "../../host/rooms/session-room-shared.js";
 import { SessionCreation, SessionCreationConflict, type Creation } from "./session-creation.js";
 import { backgroundHostAction } from "../run-admission-client.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
@@ -721,9 +721,7 @@ test("direct and planned room creation and observation share the registration ho
       isRunning: () => true,
       async submitTurn(_input, ctx) {
         ctx.handoff();
-        const output = sessionRoomOutput(ctx, () => {
-          throw Error("unexpected tool result");
-        });
+        const output = observeRoomTurn(ctx);
         output.observe({ type: "text_delta", text: "child", agentId: "child" } as never);
         output.observe({ type: "text_delta", text: "最终回答" });
         output.observe({ type: "turn_complete", reason: "completed" });

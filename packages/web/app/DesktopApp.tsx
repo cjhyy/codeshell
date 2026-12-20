@@ -1018,7 +1018,7 @@ export function useDesktopController(
         !sessionFeed.optimistic?.length
       : !app.chat.items.length) &&
     !app.loading.sessionHistory &&
-    !app.loading.roomHistory
+    !app.loading.roomOpening
       ? "新对话"
       : "") ||
     app.chat.title ||
@@ -1282,7 +1282,7 @@ export function useDesktopController(
     sendBlockedReason: cliSettingsPending ? "正在应用 CLI 设置，输入内容会保留。" : undefined,
     loading:
       app.loading.sessionHistory ||
-      app.loading.roomHistory ||
+      app.loading.roomOpening ||
       Boolean(pendingCreate.current) ||
       Boolean(emptyReplacement),
     historyHasEarlier: app.historyHasEarlier,

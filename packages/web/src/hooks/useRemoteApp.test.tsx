@@ -425,7 +425,7 @@ describe("useRemoteApp session switching recovery", () => {
       host.answers[openMethod] = (p) => p.sessionId === "room-first" ? undefined :
         v3Opened(v3Row(p.sessionId, {origin:"cli-room",runtime:"claude-code"}));
       await open("first");
-      expect(hook.result.current.loading.roomHistory).toBe(true);
+      expect(hook.result.current.loading.roomOpening).toBe(true);
       const held = host.pending(openMethod)[0]!;
       expect(held.params.sessionId).toBe("room-first");
       await open("second");
@@ -433,8 +433,11 @@ describe("useRemoteApp session switching recovery", () => {
         host.reply(held, v3Opened(v3Row("room-first")));
         await host.drain(settle);
       });
-      expect(hook.result.current.workSessionRead.selection).toMatchObject({sessionId:"room-second",phase:"ready"});
-      expect(hook.result.current.loading.roomHistory).toBe(false);
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({
+        sessionId: "room-second",
+        phase: "ready",
+      });
+      expect(hook.result.current.loading.roomOpening).toBe(false);
       expect(sent().some((event) => event.type === "session.select")).toBe(false);
       await act(async () => { hook.result.current.leaveRoom(); await settle(); });
       expect(hook.result.current.workSessionRead.selection).toBeUndefined();
@@ -460,7 +463,7 @@ describe("useRemoteApp session switching recovery", () => {
       expect(hook.result.current.activeSessionId).toBe("native");
       expect(hook.result.current.conversationRevision).toBe(revision);
       expect(hook.result.current.loading.sessionHistory).toBe(false);
-      expect(hook.result.current.loading.roomHistory).toBe(false);
+      expect(hook.result.current.loading.roomOpening).toBe(false);
       expect(sent()).toHaveLength(requests);
       expect(hook.result.current.notice).toBeTruthy();
     } finally {

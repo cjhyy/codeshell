@@ -3,7 +3,6 @@ import type {
   MobileUploadService,
   RemoteHostManager,
 } from "@cjhyy/code-shell-server/mobile-remote";
-import type { RoomHistoryAccess } from "../../shared/room-history.js";
 import { createTaskInboxBackgroundHost } from "../task-inbox/task-inbox-background-host.js";
 import { confirmOnDesktop } from "../cc-room/room-mode-ipc.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
@@ -30,10 +29,6 @@ export function bindNativeRooms(
     listBackground: createTaskInboxBackgroundHost({ worker: getBridge, hosted: hostedBackground })
       .list,
     projects,
-    transcriptEnded(roomId) {
-      for (const window of windows)
-        if (!window.isDestroyed()) window.webContents.send("ccRoom:transcriptEnded", roomId);
-    },
     publish(event) {
       const publishToWindows = (channel: string, data: unknown) => {
         for (const window of windows)
@@ -43,12 +38,6 @@ export function bindNativeRooms(
         case "room.changed":
           publishToWindows("ccRoom:roomState", event.room);
           return;
-        case "room.recovery":
-          publishToWindows("ccRoom:transcriptRecovery", {
-            roomId: event.roomId,
-            message: event.message,
-          });
-          break;
         case "ccRoom.approvalRequest":
           remote.notifyPairedPhones(
             "approval",
@@ -67,19 +56,5 @@ export function bindNativeRooms(
       remote.broadcast(event);
     },
   });
-  const roomHistory: RoomHistoryAccess = {
-    getMessages: async (roomId, sinceSeq = 0) =>
-      host.callBusiness("rooms/messages", {
-        rootIdentity: await hostedRooms.root(),
-        roomId,
-        sinceSeq,
-      }),
-    getHistoryPage: async (roomId, request = {}) =>
-      host.callBusiness("rooms/historyPage", {
-        rootIdentity: await hostedRooms.root(),
-        roomId,
-        request,
-      }),
-  };
-  return { hostedRooms, roomHistory };
+  return { hostedRooms };
 }

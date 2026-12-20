@@ -12,13 +12,11 @@ export type RoomAgentEvent =
   // `prompt`). `summary` is a lossy one-field preview for compact lists; `input`
   // is what the tool card expands to so the real parameters are visible.
   | { type: "tool"; id?: string; tool: string; summary: string; input?: Record<string, unknown> }
-  // `detail` is the full public result, kept before `summary` was shortened.
   | {
       type: "tool_result";
       id?: string;
       summary: string;
       isError: boolean;
-      detail?: import("./room-item-detail.js").RoomToolDetailInput;
     }
   | { type: "turn_end"; reason: string }
   | { type: "error"; error: string }

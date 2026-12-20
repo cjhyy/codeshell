@@ -62,7 +62,7 @@ export function PhoneConversation({
   const kind = roomId ? "room" : "session";
   const state = selection?.session;
   const writerDiagnostic = (state?.status?.link ?? state?.session?.link) === "occupied";
-  const loadingHistory = roomId ? app.loading.roomHistory || !room : app.loading.sessionHistory;
+  const loadingHistory = roomId ? app.loading.roomOpening || !room : app.loading.sessionHistory;
   const writable = !roomId || (!!room && !room.observing && !app.ccModeRequest);
   const online = app.status === "online";
   const blocked = app.roomWriter?.writer === "occupied" || (writerDiagnostic && !app.roomWriter);

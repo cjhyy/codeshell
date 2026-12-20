@@ -11,7 +11,6 @@ import type { GitOperations } from "./git-operations.js";
 import type { LabFileOperations } from "./optimization-lab-project.js";
 import type { PendingApprovalOperations } from "./pending-approvals.js";
 import type { ApprovalLogOperations } from "./approval-log.js";
-import type { RoomHistoryOperations } from "./room-history.js";
 import type { MarketplaceOperations, PluginPackageOperations } from "./plugin-library.js";
 import type { ProfileLibraryOperations } from "./profile-library.js";
 import type { ConfiguredMcpProbe } from "./configured-mcp-probe.js";
@@ -58,7 +57,6 @@ export interface ShellBusinessOperations
     PendingApprovalOperations,
     LabFileOperations,
     ConfiguredMcpProbe,
-    RoomHistoryOperations,
     SkillOperations,
     MediaProtocolOperations,
     AttachmentOperations,

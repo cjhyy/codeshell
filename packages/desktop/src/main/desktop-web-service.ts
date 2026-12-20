@@ -49,7 +49,6 @@ export function deploymentRemoteLink(
 export function createDesktopWebService(options: {
   mimi?: DesktopWebApiOptions["mimi"];
   usage?: DesktopWebApiOptions["usage"];
-  roomAttachment?: DesktopWebApiOptions["roomAttachment"];
   sessionAttachment?: DesktopWebApiOptions["sessionAttachment"];
   sessionAttachmentV3?: DesktopWebApiOptions["sessionAttachmentV3"];
   sessionAttachmentThumbnail?: DesktopWebApiOptions["sessionAttachmentThumbnail"];
@@ -96,7 +95,6 @@ export function createDesktopWebService(options: {
     devices: options.devices,
     mimi: options.mimi,
     usage: options.usage,
-    roomAttachment: options.roomAttachment,
     sessionAttachment: options.sessionAttachment,
     sessionAttachmentV3: options.sessionAttachmentV3,
     sessionAttachmentThumbnail: options.sessionAttachmentThumbnail,

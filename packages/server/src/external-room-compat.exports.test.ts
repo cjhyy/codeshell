@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import * as coding from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
 import {
-  RoomHistoryReader,
   RoomManager,
   roomProcessLauncher,
 } from "@cjhyy/code-shell-host/external-rooms";
@@ -40,7 +39,6 @@ test("shares Server room wrappers and Host room services across both Server entr
   for (const entry of [root, mobileRemote]) {
     expect(entry.CodexRoomAgent).toBe(compat.CodexRoomAgent);
     expect(entry.ResidentAgentProcess).toBe(compat.ResidentAgentProcess);
-    expect(entry.RoomHistoryReader).toBe(RoomHistoryReader);
     expect(entry.RoomManager).toBe(RoomManager);
     expect(entry.roomProcessLauncher).toBe(roomProcessLauncher);
   }

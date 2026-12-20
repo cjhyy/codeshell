@@ -15,7 +15,6 @@ function phone(authorize: RoomPhoneEffects["authorize"]) {
     uploads: {} as never,
     settle: async () => {},
     projects: async () => {},
-    history: {} as never,
     read: async () => ({}) as never,
   });
   return { actions, sent, cancelled };
@@ -97,7 +96,6 @@ test("a view open starts tracking before the phone can open its v3 session", asy
     uploads: {} as never,
     settle: async () => {},
     projects: async () => {},
-    history: {} as never,
     read: async () => ({}) as never,
   });
   const open = {
@@ -171,7 +169,6 @@ for (const kind of ["claude-code", "codex"] as const) {
         uploads: {} as never,
         settle: async () => {},
         projects: async () => {},
-        history: {} as never,
         read: async () => ({}) as never,
       });
       const run = async (params = {}) => {
@@ -224,6 +221,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
     async () => {
       const sent: MobileServerEvent[] = [];
       let attempts = 0;
+      let boundary!: (id: string, reason: string) => void;
       let terminal = false;
       const room = {
         id: "room",
@@ -234,7 +232,9 @@ for (const result of ["delivered", "absent", "unknown"]) {
       };
       const rooms = {
         manager: {
-          setHostTurnHooks() {},
+          setHostTurnHooks(hooks: any) {
+            boundary = hooks.onBoundary;
+          },
           getRoom: () => room,
           effectiveMode: () => room.permissionMode,
           assertInputOwnership() {},
@@ -258,7 +258,6 @@ for (const result of ["delivered", "absent", "unknown"]) {
         uploads: {} as never,
         settle: async () => {},
         projects: async () => {},
-        history: {} as never,
         read: async () => ({}) as never,
       });
       const signal = new AbortController().signal;
@@ -284,7 +283,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
         await actions.handle(input, signal);
         expect(sent.at(-1)).toMatchObject({ type: "room.error", uncertain: true });
         terminal = true;
-        actions.observed(room.id, { from: "agent", type: "turn_end", reason: "completed" });
+        boundary(room.id, "completed");
         for (let i = 0; i < 30 && state()?.entries[0]?.status === "uncertain"; i++)
           await Bun.sleep(5);
         expect(state().entries.map((e) => e.status)).toEqual(

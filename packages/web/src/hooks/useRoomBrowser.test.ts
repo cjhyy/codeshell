@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import {
   ROOM_BROWSER_LIST_TIMEOUT_MS,
@@ -45,7 +45,7 @@ const room = (id: string, extra: Record<string, unknown> = {}) =>
 function setup(options: { online?: boolean } = {}) {
   const timers = new FakeTimers();
   const sent: MobileClientEvent[] = [];
-  let online = options.online ?? true;
+  const online = options.online ?? true;
   const model = new RoomBrowserModel((event) => {
     if (!online) return false;
     sent.push(event);

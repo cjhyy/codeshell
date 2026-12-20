@@ -947,12 +947,6 @@ test("Room routes reject private authority fields and revoke a pending action wi
       accepted.push(call.op);
       return false;
     },
-    history: {
-      getMessages: async () => [],
-      getHistoryPage: async () => {
-        throw Error("unexpected unvalidated page");
-      },
-    },
   };
   const server = new DesktopHostServer("test", new Map(workbenchRoomMethods(() => rooms)));
   const port = connect(server, frame(5));
@@ -969,7 +963,8 @@ test("Room routes reject private authority fields and revoke a pending action wi
   port.request(6, "rooms/close", { roomId, flow: "untrusted" });
   port.request(7, "rooms/end", { roomId: "../other" });
   await tick();
-  for (const id of [1, 2, 3, 4, 6, 7]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
+  for (const id of [1, 2]) expect(port.responses(id)[0]?.error?.code).toBe(-32601);
+  for (const id of [3, 4, 6, 7]) expect(port.responses(id)[0]?.error?.code).toBe(-32602);
   port.request(5, "rooms/send", { roomId, text: "pending" });
   const signal = await entered.promise;
   connect(server, frame(5, 2));
@@ -993,12 +988,6 @@ test("linked Room takeover uses only the current authenticated workbench documen
       document.assertCurrent();
       accepted.push({ sessionId: call.sessionId, owner: document.id });
       return { roomId: call.roomId, status: "running", mode: "default", cwd: call.cwd };
-    },
-    history: {
-      getMessages: async () => [],
-      getHistoryPage: async () => {
-        throw Error("unexpected history request");
-      },
     },
   };
   const server = new DesktopHostServer("test", new Map(workbenchRoomMethods(() => rooms)));

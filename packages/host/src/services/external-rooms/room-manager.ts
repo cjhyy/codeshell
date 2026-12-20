@@ -3,29 +3,21 @@ import {
   chmodSync,
   closeSync,
   existsSync,
-  fchmodSync,
-  fstatSync,
   fsyncSync,
-  lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   realpathSync,
   readdirSync,
   renameSync,
-  appendFileSync,
   rmSync,
 } from "node:fs";
 import {
   assertStagedSync,
   discardStagedSync,
-  scanRoomHistory,
-
   stagedIdentity,
   writeFlushClose,
   type StagedIdentity,
-} from "./room-history.js";
-export type { RoomHistoryPage, RoomHistoryRequest } from "./room-history.js";
+} from "./room-files.js";
 import { randomUUID } from "node:crypto";
 import {
   assertRoomInputAvailable,
@@ -33,30 +25,19 @@ import {
   UncertainRoomInput,
 } from "./room-input-reservation.js";
 import { resolve } from "node:path";
-import type { MobileRoomAttachmentParams } from "@cjhyy/code-shell-core/session-v2";
-import { previewKind, readSessionAttachment } from "../session-attachment.js";
-import { historyAttachmentInput, type InputAttachmentMeta } from "@cjhyy/code-shell-core/internal";
+import { type InputAttachmentMeta } from "@cjhyy/code-shell-core/internal";
 import type { RoomAgentEvent } from "./room-agent-event.js";
 import {
-  roomAttachmentScope,
-  RoomHistoryReader,
+  RoomMetadata,
   isValidRoomId,
   defaultRoomName,
   parseRoomMeta,
-  parseRoomMessage,
   readBoundedUtf8File,
   validRoomModelKey,
   MAX_ROOM_META_BYTES,
-  MAX_ROOM_MESSAGE_BYTES,
-} from "./room-history-reader.js";
-export { RoomHistoryReader, isValidRoomId } from "./room-history-reader.js";
+} from "./room-metadata.js";
+export { RoomMetadata, isValidRoomId } from "./room-metadata.js";
 import { createRoomModelTrace } from "./room-model-tracing.js";
-import {
-  RoomItemDetails,
-  type RoomItemDetailIo,
-  type RoomItemDetailRef,
-  type RoomItemDetailRequest,
-} from "./room-item-detail.js";
 import { RoomWriterOccupiedError } from "./room-process-owner.js";
 import { roomInputReceipt } from "./room-input-receipts.js";
 import {
@@ -296,38 +277,6 @@ function canonicalDirectory(path: string): string {
   }
 }
 
-export interface RoomMessage {
-  seq: number;
-  ts: number;
-  from: "user" | "agent" | "system";
-  type: string;
-  text?: string;
-  tool?: string;
-  summary?: string;
-  reason?: string;
-  isError?: boolean;
-  /** claude's tool_use block id — present on `tool` (the start) and
-   *  `tool_result` (the matching result) so the UI can pair them by id rather
-   *  than guessing "the last open tool". Absent on legacy messages. */
-  toolId?: string;
-  /** Full structured tool_use input (e.g. a sub-agent's `prompt`) on `tool`
-   *  messages. `summary` is a lossy one-field preview; `args` is what the tool
-   *  card expands to so the real parameters are visible. Absent on legacy
-   *  messages that predate args persistence. */
-  args?: Record<string, unknown>;
-  /** `tool_result` only: where the full public result is kept (never the body itself). */
-  detail?: RoomItemDetailRef;
-  /** Durable external transcript provenance, scoped to its actual file incarnation. */
-  transcriptSource?: string;
-  attachments?: Array<
-    import("@cjhyy/code-shell-core").MobileHistoryAttachment & { path: string; sha256?: string }
-  >;
-  attachmentScope?: string;
-  /** Exact mobile intent receipt, durable alongside its accepted user turn. */
-  clientMessageId?: string;
-  clientDeviceId?: string;
-  clientIntentHash?: string;
-}
 export interface RoomInputReceipt {
   clientMessageId: string;
   clientDeviceId: string;
@@ -342,28 +291,6 @@ export interface RoomAttachment extends Partial<InputAttachmentMeta> {
 
 const ROOM_ATTACHMENT_START = "<codeshell-image-attachments>";
 const ROOM_ATTACHMENT_END = "</codeshell-image-attachments>";
-
-function roomAttachmentSummary(
-  attachments: RoomAttachment[],
-  roomId: string,
-): NonNullable<RoomMessage["attachments"]> {
-  const stored = historyAttachmentInput(attachments as InputAttachmentMeta[], roomId, "");
-  return attachments.map((attachment) => {
-    const file = stored?.files.find((candidate) => candidate.attachmentId === attachment.id);
-    return {
-      name: attachment.originalName ?? attachment.relPath ?? attachment.path,
-      mime: attachment.mime,
-      size: attachment.size,
-      path: attachment.relPath ?? attachment.path,
-      ...(file && {
-        attachmentId: file.attachmentId,
-        sha256: file.sha256,
-        preview: previewKind(file),
-        ...(file.width && file.height && { width: file.width, height: file.height }),
-      }),
-    };
-  });
-}
 
 export function roomTurnText(text: string, attachments: RoomAttachment[]): string {
   if (attachments.length === 0) return text;
@@ -435,8 +362,6 @@ export interface RoomManagerOptions {
     runId: string,
     assertCurrent: () => void,
   ): ((answer: string) => void) | undefined;
-  /** Tests replace the item-detail filesystem effects. */
-  itemDetailIo?: RoomItemDetailIo;
   /** Explicit Host-owned model history target; never derived from room/client input. */
   modelTracing?: {
     storageDir: string;
@@ -467,8 +392,6 @@ export interface RoomManagerOptions {
    * start, or a retired process finally proven gone. Hosts republish the
    * room's authoritative state to every view. */
   onRoomStateChanged?: (roomId: string) => void;
-  /** Called whenever a room gains a new persisted message (push to phone). */
-  onMessage: (roomId: string, msg: RoomMessage) => void;
   /** Called when a room's resident agent requests tool-use approval. For
    *  AskUserQuestion, `askUser` carries the parsed prompt + options so the UI
    *  renders a choice card; the user's pick is routed back via respondApproval's
@@ -490,13 +413,7 @@ export interface RoomManagerOptions {
   now?: () => number;
 }
 
-/**
- * Owns room lifecycle and the on-disk message log (the authoritative source).
- * A room's resident agent is started on open() and its normalized events are
- * appended to messages.jsonl and mirrored via onMessage. seq is monotonic per
- * room so the phone can sync incrementally.
- */
-export class RoomManager extends RoomHistoryReader {
+export class RoomManager extends RoomMetadata {
   private agents = new Map<string, RoomAgent>();
   /** Permission mode each live agent was spawned with. The mode is a spawn-time
    * CLI argument, so room metadata alone cannot prove what a process runs. */
@@ -519,10 +436,6 @@ export class RoomManager extends RoomHistoryReader {
    * granted for one state cannot be applied to another. */
   private revisions = new Map<string, number>();
   private modelTraces = new Map<string, ReturnType<typeof createRoomModelTrace>>();
-  /** Rooms whose visible output is currently sourced from the external CLI's
-   * transcript tail. While present, the resident agent's stdout mirror is
-   * suppressed so the same CLI output is not pushed twice. */
-  private transcriptFollowedRooms = new Set<string>();
   /** Pending AskUserQuestion control requests, keyed by `${roomId}:${requestId}`.
    *  Holds the raw tool input so respondApproval can bake the user's answer into
    *  the `answers` record the CLI expects. Cleared on response. */
@@ -530,11 +443,6 @@ export class RoomManager extends RoomHistoryReader {
   /** Original server-observed tool inputs for ordinary approvals. The response
    * client may approve or deny, but must not replace the command/path it saw. */
   private pendingApprovalInputs = new Map<string, unknown>();
-  /** User turns are echoed immediately for responsive room UX. When a
-   * transcript follower later sees the same CLI-written user line, this queue
-   * suppresses that duplicate. */
-  private readonly transcriptSources = new Map<string, Set<string>>();
-  private pendingTranscriptUserEchoes = new Map<string, Array<{ text: string; ts: number }>>();
   /**
    * Rooms whose agent events must be buffered instead of handled immediately.
    *
@@ -552,26 +460,15 @@ export class RoomManager extends RoomHistoryReader {
   }>();
   /** The scoped stream owns live output for this connection, including after acceptance. */
   private readonly turnStreams = new Map<string, RoomTurnEvents>();
-  private readonly codexInput = new WeakMap<RoomAgent, Pick<RoomMessage, "seq" | "clientMessageId">>();
-  /**
-   * Last assigned message seq per room, so appends do not re-read the whole
-   * JSONL. Seeded lazily from disk on the first append after startup; dropped
-   * when the room's messages are deleted so the next append re-derives it.
-   */
-  private readonly messageStampByRoom = new Map<string, string>();
-  private messageStamp(id: string): string {
-    const stat = lstatSync(this.msgPath(id));
-    return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
-  }
-  private lastSeqByRoom = new Map<string, number>();
+  private readonly codexInput = new WeakSet<RoomAgent>();
   /** Throttled lastActiveAt bookkeeping — see touchLastActive. */
   private pendingLastActive = new Map<string, number>();
   private lastActiveWrittenAt = new Map<string, number>();
   private now: () => number;
-  private readonly failedWrites = new Set<string>();
   private readonly inputs: RoomInputStore;
   private hostTurnHooks: {
     hasPendingTurns?: (roomId: string) => boolean;
+    onBoundary?: (roomId: string, reason?: string) => void;
     beforeClose?: (roomId: string) => void;
   } = {};
 
@@ -589,12 +486,14 @@ export class RoomManager extends RoomHistoryReader {
     }
   }
 
-  private readonly itemDetails: RoomItemDetails;
   constructor(private readonly opts: RoomManagerOptions) {
     mkdirSync(opts.rootDir, { recursive: true, mode: 0o700 });
     super(opts.rootDir);
-    this.itemDetails = new RoomItemDetails((id) => this.roomDir(id), opts.itemDetailIo);
-    this.inputs = new RoomInputStore(opts.rootDir, this.listRooms().map((room) => room.id), (id) => this.msgPath(id));
+    this.inputs = new RoomInputStore(
+      opts.rootDir,
+      readdirSync(opts.rootDir).filter(isValidRoomId),
+      (id) => this.legacyInputsPath(id),
+    );
     this.now = opts.now ?? (() => Date.now());
     if (process.platform !== "win32") chmodSync(opts.rootDir, 0o700);
   }
@@ -625,49 +524,6 @@ export class RoomManager extends RoomHistoryReader {
     } finally {
       // Preserve the original metadata persistence error.
       if (!published) discardStagedSync(temporary, identity);
-    }
-  }
-
-  // The Server history entry only projects metadata. The room owner supplies the byte reader.
-  readHistoryAttachment(ref: Omit<MobileRoomAttachmentParams, "hostId">, signal: AbortSignal) {
-    return this.withHistoryAttachment(readSessionAttachment, ref, signal);
-  }
-
-  private appendRoomMessage(id: string, msg: RoomMessage): void {
-    const target = this.msgPath(id);
-    let serialized = JSON.stringify(msg);
-    if (Buffer.byteLength(serialized, "utf8") > MAX_ROOM_MESSAGE_BYTES) {
-      throw new Error("room message exceeds the size limit");
-    }
-    const created = !existsSync(target);
-    const fd = openSync(target, "a+", 0o600);
-    try {
-      if (process.platform !== "win32") fchmodSync(fd, 0o600);
-      const size = fstatSync(fd).size;
-      let prefix = "";
-      if (size > 0) {
-        const lastByte = Buffer.allocUnsafe(1);
-        readSync(fd, lastByte, 0, 1, size - 1);
-        if (lastByte[0] !== 0x0a) prefix = "\n";
-      }
-      if (msg.attachments?.some((file) => file.attachmentId)) {
-        const room = this.getRoom(id);
-        if (!room) throw new RoomStateChangedError();
-        msg.attachmentScope = roomAttachmentScope(room);
-        for (const file of msg.attachments)
-          if (file.attachmentId) file.offset = size + prefix.length;
-        serialized = JSON.stringify(msg);
-        if (Buffer.byteLength(serialized) > MAX_ROOM_MESSAGE_BYTES)
-          throw new Error("room message exceeds the size limit");
-      }
-      appendFileSync(fd, `${prefix}${serialized}\n`, "utf-8");
-      fsyncSync(fd);
-      if (created) syncRoomDirectory(this.roomDir(id));
-    } catch (error) {
-      this.failedWrites.add(id);
-      throw error;
-    } finally {
-      closeSync(fd);
     }
   }
 
@@ -730,14 +586,6 @@ export class RoomManager extends RoomHistoryReader {
     mkdirSync(this.roomDir(id), { recursive: true, mode: 0o700 });
     syncRoomDirectory(this.opts.rootDir);
     this.writeRoomMeta(id, meta);
-    // Audit anchor: the first line records how the room was opened (cwd +
-    // permission mode), so messages.jsonl is self-describing for "what could
-    // this room do" forensics.
-    this.append(id, {
-      from: "system",
-      type: "room_created",
-      text: `cwd=${meta.cwd} permission=${meta.permissionMode}`,
-    });
     this.opts.onRoomCreated?.(meta);
     return meta;
   }
@@ -760,68 +608,6 @@ export class RoomManager extends RoomHistoryReader {
     return rooms.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
   }
 
-  private nextSeq(id: string): number {
-    // Scan the file ONCE per room, then keep the counter in memory.
-    //
-    // This used to call getMessages(id, 0) on every append — a full synchronous
-    // read + JSON.parse of the entire messages.jsonl just to learn the last seq.
-    // Appending N messages therefore cost O(N²) parsing, all of it on the remote
-    // host's event loop: a long-lived room progressively slowed down new
-    // messages, heartbeats and every other WebSocket client. (Measured: ~32s to
-    // write 2,000 short messages.)
-    if (this.failedWrites.has(id))
-      throw new Error("room persistence failed; reopen after inspecting its history");
-    const cached = this.lastSeqByRoom.get(id);
-    if (cached !== undefined) {
-      if (this.messageStampByRoom.get(id) !== this.messageStamp(id)) {
-        this.failedWrites.add(id);
-        throw new Error("room history changed outside this writer; inspect it before reopening");
-      }
-      const next = cached + 1;
-      this.lastSeqByRoom.set(id, next);
-      return next;
-    }
-    const path = this.msgPath(id);
-    const next = existsSync(path) ? scanRoomHistory(path, parseRoomMessage) + 1 : 1;
-    this.lastSeqByRoom.set(id, next);
-    return next;
-  }
-
-  /** One bounded chunk of a tool result body, scoped to this room and its tool call. */
-  readItemDetail(roomId: string, request: RoomItemDetailRequest) {
-    if (!this.getRoom(roomId)) throw new RoomStateChangedError();
-    return this.itemDetails.read(roomId, request);
-  }
-
-  private append(id: string, partial: Omit<RoomMessage, "seq" | "ts">): RoomMessage {
-    const ts = this.now();
-    const previousCachedSeq = this.lastSeqByRoom.get(id);
-    const seq = this.nextSeq(id);
-    const msg: RoomMessage = { seq, ts, ...partial };
-    try {
-      this.appendRoomMessage(id, msg);
-      const stamp = this.messageStamp(id);
-      this.messageStampByRoom.set(id, stamp);
-    } catch (error) {
-      // Sequence assignment is a commit effect, not an attempt counter. A
-      // failed serialization/write must not leave a phantom gap in memory.
-      if (this.lastSeqByRoom.get(id) === seq) {
-        if (previousCachedSeq === undefined) this.lastSeqByRoom.delete(id);
-        else this.lastSeqByRoom.set(id, previousCachedSeq);
-      }
-      throw error;
-    }
-    // Touch lastActiveAt so idle-based pruning measures real activity, not just
-    // creation time — a room chatted with daily should never be reaped.
-    this.touchLastActive(id, ts);
-    try {
-      this.opts.onMessage(id, msg);
-    } catch {
-      // Persistence is authoritative. A broken live-push subscriber must not
-      // make the caller retry a message that is already safely on disk.
-    }
-    return msg;
-  }
 
   /**
    * Refresh the room's `lastActiveAt`, throttled.
@@ -859,79 +645,6 @@ export class RoomManager extends RoomHistoryReader {
     const meta = this.getRoom(id);
     if (!meta || meta.claudeSessionId === sessionId) return;
     this.writeRoomMeta(id, { ...meta, claudeSessionId: sessionId });
-  }
-
-  latestSeq(id: string): number {
-    if (this.failedWrites.has(id)) throw new Error("room persistence failed");
-    const cached = this.lastSeqByRoom.get(id);
-    if (cached !== undefined) return cached;
-    const path = this.msgPath(id);
-    return existsSync(path) ? scanRoomHistory(path, parseRoomMessage) : 0;
-  }
-
-  hasTranscriptHistory(id: string): boolean {
-    let found = false;
-    const file = this.msgPath(id);
-    if (existsSync(file))
-      scanRoomHistory(file, parseRoomMessage, (message) => {
-        if (message.transcriptSource) found = true;
-      });
-    return found;
-  }
-
-  beginTranscriptFollow(id: string): void {
-    if (this.getRoom(id)) this.transcriptFollowedRooms.add(id);
-  }
-
-  endTranscriptFollow(id: string): void {
-    this.transcriptFollowedRooms.delete(id);
-  }
-
-  /** Persist normalized transcript-tail messages through the same seq/history/
-   * broadcast path as resident-agent output. */
-  /** False while the room's own driver runs a turn: that output is the driver's. */
-  ingestTranscriptMessages(id: string, messages: Omit<RoomMessage, "seq" | "ts">[]): boolean {
-    if (this.turnStreams.has(id)) return false;
-    if (!messages.length) return true;
-    if (!this.transcriptFollowedRooms.has(id) || !this.getRoom(id))
-      throw new Error("transcript room is not active");
-    let sources = this.transcriptSources.get(id);
-    if (!sources) {
-      sources = new Set<string>();
-      const path = this.msgPath(id);
-      if (existsSync(path))
-        scanRoomHistory(path, parseRoomMessage, (message) => {
-          if (message.transcriptSource) sources!.add(message.transcriptSource);
-        });
-      this.transcriptSources.set(id, sources);
-    }
-    for (const message of messages) {
-      const source = message.transcriptSource;
-      if (
-        source !== undefined &&
-        (typeof source !== "string" ||
-          source.length > 200 ||
-          !/^[0-9a-f-]{36}:[0-9]+:[0-9]+$/.test(source))
-      )
-        throw new Error("invalid transcript source coordinate");
-      if (source && sources.has(source)) continue;
-      if (message.from === "user" && typeof message.text === "string") {
-        const text = stripRoomAttachmentBlock(message.text);
-        const pending = this.pendingTranscriptUserEchoes.get(id);
-        const cutoff = this.now() - 60_000;
-        while (pending?.length && pending[0]!.ts < cutoff) pending.shift();
-        const matched = pending?.[0]?.text === text;
-        if (matched) pending!.shift();
-        if (pending?.length === 0) this.pendingTranscriptUserEchoes.delete(id);
-        if (!matched) this.append(id, { ...message, text });
-        else if (source)
-          this.append(id, { from: "system", type: "transcript_echo", transcriptSource: source });
-      } else {
-        this.append(id, message);
-      }
-      if (source) sources.add(source);
-    }
-    return true;
   }
 
   /** Monotonic per-room state revision; see `revisions`. */
@@ -1011,6 +724,7 @@ export class RoomManager extends RoomHistoryReader {
    */
   setHostTurnHooks(hooks: {
     hasPendingTurns?: (roomId: string) => boolean;
+    onBoundary?: (roomId: string, reason?: string) => void;
     beforeClose?: (roomId: string) => void;
   }): void {
     this.hostTurnHooks = hooks;
@@ -1386,7 +1100,6 @@ export class RoomManager extends RoomHistoryReader {
         this.turnCounts.delete(id);
         this.modelTraces.get(id)?.finish("cancelled");
         this.modelTraces.delete(id);
-        this.pendingTranscriptUserEchoes.delete(id);
         oldProcessGone = await this.settleRetiring(id);
         if (!oldProcessGone)
           throw new Error(
@@ -1754,8 +1467,6 @@ export class RoomManager extends RoomHistoryReader {
       this.occupied.add(id);
     else if (event.type === "text" || event.type === "exit") this.occupied.delete(id);
     if (agent && (event.type === "turn_end" || event.type === "exit")) this.codexInput.delete(agent);
-    // Turn accounting must see every event, including the turn_end that the
-    // transcript-follow filter below hides from the stdout mirror.
     if (event.type === "turn_end" || (!scoped && event.type === "error" && agent && this.codexInput.has(agent))) {
       const remaining = (this.turnCounts.get(id) ?? 0) - 1;
       if (remaining > 0) this.turnCounts.set(id, remaining);
@@ -1767,70 +1478,16 @@ export class RoomManager extends RoomHistoryReader {
     const trace = this.modelTraces.get(id);
     trace?.observe(event);
     if (trace?.ended) this.modelTraces.delete(id);
-    if (
-      !scoped &&
-      this.transcriptFollowedRooms.has(id) &&
-      (event.type === "text" ||
-        event.type === "tool" ||
-        event.type === "tool_result" ||
-        event.type === "turn_end")
-    ) {
-      return;
-    }
+    this.touchLastActive(id, this.now());
     switch (event.type) {
-      case "status":
-        this.append(id, { from: "system", type: "status", text: event.text });
-        break;
-      case "text":
-        this.append(id, { from: "agent", type: "text", text: event.text });
-        break;
-      case "tool":
-        this.append(id, {
-          from: "agent",
-          type: "tool",
-          tool: event.tool,
-          summary: event.summary,
-          toolId: event.id,
-          args: event.input,
-        });
-        break;
-      case "tool_result": {
-        const detail =
-          event.detail && this.itemDetails.record(id, event.id, event.detail, event.summary);
-        this.append(id, {
-          from: "agent",
-          type: "tool_result",
-          summary: event.summary,
-          isError: event.isError,
-          toolId: event.id,
-          ...(detail ? { detail } : {}),
-        });
-        break;
-      }
       case "turn_end":
-        this.append(id, { from: "agent", type: "turn_end", reason: event.reason });
+        this.hostTurnHooks.onBoundary?.(id, event.reason);
         break;
-      case "error": {
-        const input = agent && this.codexInput.get(agent);
+      case "error":
         if (agent && !scoped) this.codexInput.delete(agent);
-        if ("reason" in event && event.reason === "thread_occupied") {
-          const inputId = input?.clientMessageId;
-          const safeInputId = inputId && /^[a-zA-Z0-9_-]{1,128}$/.test(inputId) ? inputId : undefined;
-          const reference = input
-            ? `
-输入 #${input.seq}${safeInputId ? ` · ${safeInputId}` : ""}`
-            : "";
-          this.append(id, {
-            from: "system",
-            type: "error",
-            reason: event.reason,
-            text: event.error,
-            // Only the original user row carries receipt fields.
-            summary: event.diagnostic.slice(0, 240) + reference,
-          });
-        } else this.append(id, { from: "system", type: "error", text: event.error });
+        if ("reason" in event && event.reason === "thread_occupied")
+          this.hostTurnHooks.onBoundary?.(id, event.reason);
         break;
-      }
       case "approval_request": {
         // Skill routes through can_use_tool only to deliver its args (nothing to
         // ask the user), and emits the request even under bypassPermissions —
@@ -1853,12 +1510,6 @@ export class RoomManager extends RoomHistoryReader {
             const questions = askUserQuestions(event.input);
             const askUser = questions.length > 1 ? { ...prompt, questions } : prompt;
             this.pendingAskUser.set(`${id}:${event.requestId}`, event.input);
-            this.append(id, {
-              from: "agent",
-              type: "approval",
-              tool: event.toolName,
-              summary: askUser.question,
-            });
             this.opts.onApprovalRequest?.(id, { ...event, askUser });
             break;
           }
@@ -1873,34 +1524,15 @@ export class RoomManager extends RoomHistoryReader {
         // reacting to it (e.g. a Host scheduler) must already see the room busy.
         const approvalKey = `${id}:${event.requestId}`;
         this.pendingApprovalInputs.set(approvalKey, event.input);
-        try {
-          this.append(id, {
-            from: "agent",
-            type: "approval",
-            tool: event.toolName,
-            summary: event.description ?? "",
-          });
-        } catch (error) {
-          this.pendingApprovalInputs.delete(approvalKey);
-          throw error;
-        }
         this.opts.onApprovalRequest?.(id, event);
         break;
       }
       case "exit":
         this.agents.delete(id);
         this.clearPendingApprovals(id);
-        // Let the transcript follower synchronously drain final file bytes
-        // before appending the terminal marker. Otherwise an exit that beats
-        // watchFile's poll can drop the last assistant line or place it after
-        // agent_exit in the room stream.
         this.opts.onRoomEnded?.(id);
         this.turnStreams.delete(id);
-        this.append(id, {
-          from: "system",
-          type: "agent_exit",
-          reason: String(event.code ?? event.signal ?? ""),
-        });
+        this.hostTurnHooks.onBoundary?.(id, "exit");
         break;
     }
   }
@@ -2042,6 +1674,29 @@ export class RoomManager extends RoomHistoryReader {
         this.setRoomSessionId(id, thread);
         threadId = thread;
       },
+      trace: (event) => {
+        if (
+          !this.opts.modelTracing ||
+          !release ||
+          controller.signal.aborted ||
+          this.turnStreams.get(id) !== events
+        )
+          return;
+        if (event.type === "text_delta") events.emit({ type: "text", text: event.text });
+        if (event.type === "tool_use_start" && event.toolCall.uiVisibility !== "hidden") {
+          const { id, toolName, args } = event.toolCall;
+          events.emit({ type: "tool", id, tool: toolName, summary: toolName, input: args });
+        }
+        if (event.type === "tool_result" && event.result.uiVisibility !== "hidden") {
+          const result = event.result;
+          events.emit({
+            type: "tool_result",
+            id: result.id,
+            isError: !!result.isError,
+            summary: result.sensitive ? "" : String(result.result).slice(0, 400),
+          });
+        }
+      },
       emit: (event) => {
         if (release && !controller.signal.aborted && this.turnStreams.get(id) === events)
           events.emit(event);
@@ -2069,9 +1724,9 @@ export class RoomManager extends RoomHistoryReader {
         }
         if (delivery !== "accepted" || !release || !matches()) throw new UncertainRoomInput();
         try {
-          if (this.agents.get(id) === agent) this.turnCounts.set(id, (this.turnCounts.get(id) ?? 0) + 1);
-          this.recordAcceptedInput(id, meta, agent, displayText, displayText,
-            roomAttachmentSummary(files, id), [], inputReceipt, true);
+          if (this.agents.get(id) === agent)
+            this.turnCounts.set(id, (this.turnCounts.get(id) ?? 0) + 1);
+          this.recordAcceptedInput(id, meta, agent, displayText, [], inputReceipt);
           release();
           committed = true;
           // matches() held above: this is still the generation that took the input.
@@ -2132,7 +1787,6 @@ export class RoomManager extends RoomHistoryReader {
     attachments: RoomAttachment[],
     receipt?: RoomInputReceipt,
   ): boolean {
-    const summaries = roomAttachmentSummary(attachments, id);
     const agentText = roomTurnText(displayText, attachments);
     // A resident may emit synchronously from send. Let its user row lead the reply.
     const finish = receipt
@@ -2170,7 +1824,7 @@ export class RoomManager extends RoomHistoryReader {
     // settles exactly this input.
     if (this.agents.get(id) === agent) this.turnCounts.set(id, (this.turnCounts.get(id) ?? 0) + 1);
     try {
-      this.recordAcceptedInput(id, meta, agent, agentText, displayText, summaries, buffered, receipt);
+      this.recordAcceptedInput(id, meta, agent, agentText, buffered, receipt);
       finish?.();
     } catch (error) {
       // The CLI already has this input. Reporting a plain failure would invite
@@ -2185,11 +1839,8 @@ export class RoomManager extends RoomHistoryReader {
     meta: RoomMeta,
     agent: RoomAgent,
     agentText: string,
-    displayText: string,
-    summaries: NonNullable<RoomMessage["attachments"]>,
     buffered: RoomAgentEvent[],
     receipt?: RoomInputReceipt,
-    scoped = false,
   ): void {
     if (this.opts.modelTracing && this.agents.get(id) === agent) {
       try {
@@ -2211,24 +1862,9 @@ export class RoomManager extends RoomHistoryReader {
     }
 
     if (receipt) this.inputs.accept(id, receipt);
-    const user = this.append(id, {
-      from: "user",
-      type: "text",
-      text: displayText,
-      ...(receipt ?? {}),
-      ...(summaries.length ? { attachments: summaries } : {}),
-    });
-    if (meta.kind === "codex") this.codexInput.set(agent, {
-      seq: user.seq,
-      clientMessageId: user.clientMessageId,
-    });
-    if (!scoped && this.transcriptFollowedRooms.has(id)) {
-      const pending = this.pendingTranscriptUserEchoes.get(id) ?? [];
-      pending.push({ text: displayText, ts: this.now() });
-      this.pendingTranscriptUserEchoes.set(id, pending);
-    }
-    // Replay whatever the agent produced synchronously, now correctly ordered
-    // after the user turn.
+    this.occupied.delete(id);
+    this.touchLastActive(id, this.now());
+    if (meta.kind === "codex") this.codexInput.add(agent);
     for (const event of buffered) this.onAgentEvent(id, event);
   }
 
@@ -2265,7 +1901,6 @@ export class RoomManager extends RoomHistoryReader {
       if (!agent || this.agents.get(id) === agent) this.agents.delete(id);
       this.turnCounts.delete(id);
       this.clearPendingApprovals(id);
-      this.pendingTranscriptUserEchoes.delete(id);
       this.deferredEmitRooms.delete(id);
       this.deferredEmits.delete(id);
       this.opts.onRoomEnded?.(id);
@@ -2282,7 +1917,7 @@ export class RoomManager extends RoomHistoryReader {
   }
 
   closeAll(): void {
-    const ids = new Set([...this.agents.keys(), ...this.transcriptFollowedRooms]);
+    const ids = new Set(this.agents.keys());
     let firstError: unknown;
     for (const turn of this.pendingTurns.values()) turn.controller.abort();
     for (const trace of this.modelTraces.values()) trace.finish("cancelled");
@@ -2299,7 +1934,6 @@ export class RoomManager extends RoomHistoryReader {
     this.turnCounts.clear();
     this.pendingAskUser.clear();
     this.pendingApprovalInputs.clear();
-    this.pendingTranscriptUserEchoes.clear();
     this.deferredEmitRooms.clear();
     this.deferredEmits.clear();
     for (const id of ids) {
@@ -2309,7 +1943,6 @@ export class RoomManager extends RoomHistoryReader {
         firstError ??= error;
       }
     }
-    this.transcriptFollowedRooms.clear();
     this.turnStreams.clear();
     this.inputs.close();
     if (firstError) throw firstError;
@@ -2343,11 +1976,9 @@ export class RoomManager extends RoomHistoryReader {
       if (meta.lastActiveAt > cutoff) continue;
       if (this.isOpen(meta.id) || this.transitions.has(meta.id) || this.pendingTurns.has(meta.id))
         continue; // never reap a live session
+      if (existsSync(this.legacyInputsPath(meta.id))) continue;
       rmSync(this.roomDir(meta.id), { recursive: true, force: true });
       this.agents.delete(meta.id);
-      // Drop the cached seq with the files, so a room id that somehow comes back
-      // re-derives its counter from disk instead of continuing a dead sequence.
-      this.lastSeqByRoom.delete(meta.id);
 
       removed.push(meta.id);
     }

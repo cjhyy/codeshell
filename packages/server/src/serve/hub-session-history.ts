@@ -282,7 +282,6 @@ export function createHubSessionHistory(options: Options) {
   const download = createSessionAttachmentHttp(
     undefined,
     undefined,
-    undefined,
     async (_id, params, signal) => {
       const login = attachmentLogin.getStore();
       return login ? attachment(params, signal, login) : { status: "denied" };

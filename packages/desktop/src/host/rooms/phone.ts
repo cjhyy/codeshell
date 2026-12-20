@@ -36,7 +36,6 @@ export interface RoomPhoneEffects {
   };
   settle: MobileRoomContext["settleMobileUploadClaims"];
   projects: MobileRoomContext["sendProjectList"];
-  history: NonNullable<MobileRoomContext["roomHistory"]>;
   read: MobileCcRoomContext["readCcRoom"];
 }
 import { ComposerProposals, type ComposerRequest } from "../../main/mobile-remote/composer-mode.js";
@@ -62,7 +61,6 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       if ((await requireRendererProjectPath(cwd)) !== cwd) throw Error("Room project changed");
     },
     roomModes: rooms.modes,
-    roomHistory: effects.history,
     roomToPublic: rooms.publicRoom,
     sendProjectList: effects.projects,
     uploads: effects.uploads,
@@ -262,6 +260,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
   }
   rooms.manager.setHostTurnHooks({
     hasPendingTurns: (roomId) => queue.hasPendingTurns({ kind: "room", roomId }),
+    onBoundary: (roomId, reason) => queue.roomTurnEnded(roomId, reason),
     beforeClose: (roomId) => queue.pauseForStop({ kind: "room", roomId }),
   });
   return {
@@ -297,7 +296,6 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         const requestId =
           event.type === "room.create" ||
           event.type === "room.check" ||
-          event.type === "room.itemDetail" ||
           event.type === "ccRoom.openSession" ||
           event.type === "ccRoom.takeOver"
             ? event.requestId
@@ -477,7 +475,6 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     presence: (online: string[]) => {
       devices = online;
     },
-    observed: (roomId: string, message: unknown) => queue.observeRoomMessage(roomId, message),
     left(viewer: string) {
       proposals.revoke(viewer);
       viewers.delete(viewer);

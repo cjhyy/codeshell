@@ -335,7 +335,7 @@ function remoteApp(patch: Partial<RemoteApp> = {}): RemoteApp {
       sessionHistory: false,
       rooms: false,
       projects: false,
-      roomHistory: false,
+      roomOpening: false,
       ccSessions: false,
     },
     logout: noop,

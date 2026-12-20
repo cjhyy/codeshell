@@ -43,7 +43,6 @@ function fixture(captureContent = true) {
       emit = onEvent;
       return agent;
     },
-    onMessage: () => {},
   });
   const room = manager.createRoom({ cwd: root });
   return {

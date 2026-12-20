@@ -1,12 +1,12 @@
 import { expect, mock, test } from "bun:test";
 
-test("only paired clients receive room messages, desktop still receives room state", async () => {
+test("only paired clients receive room lifecycle events, desktop still receives room state", async () => {
   mock.module("../cc-room/room-mode-ipc.js", () => ({ confirmOnDesktop: () => {} }));
   const { bindNativeRooms } = await import("./native-rooms.js").finally(() => mock.restore());
   const broadcasts: unknown[] = [];
   const sent: unknown[] = [];
   const room = { id: "r" };
-  const message = { type: "room.message", roomId: room.id, msg: { seq: 1 } };
+  const message = { type: "room.closed", roomId: room.id };
   const host = {
     remote: {
       createRooms({ publish }: { publish(event: unknown): void }) {

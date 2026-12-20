@@ -744,7 +744,6 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
       agents.push(agent);
       return agent;
     },
-    onMessage: (roomId, msg) => hostRef.current?.observeRoomMessage(roomId, msg),
   });
   const room = manager.createRoom({
     cwd,
@@ -807,6 +806,7 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
   let host = createHost();
   hostRef.current = host;
   manager.setHostTurnHooks({
+    onBoundary: (id, reason) => hostRef.current?.roomTurnEnded(id, reason),
     hasPendingTurns: (roomId) => host.hasPendingTurns({ kind: "room", roomId }),
     beforeClose: (roomId) => host.pauseForStop({ kind: "room", roomId }),
   });
@@ -817,7 +817,6 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
       createAgent: () => {
         throw new Error("receipt lookup must not start a CLI");
       },
-      onMessage() {},
     });
     host = createHost(reader);
     hostRef.current = host;
@@ -844,10 +843,9 @@ function roomHarness(kind: "claude-code" | "codex", assertAvailable?: () => void
   });
   const target: MobileTurnQueueTarget = { kind: "room", roomId: room.id };
   const userLines = () =>
-    manager
-      .getMessages(room.id, 0)
-      .filter((message) => message.from === "user")
-      .map((message) => message.text);
+    agents.flatMap((agent) =>
+      agent.sent.map((text) => text.split("\n<codeshell-image-attachments>")[0]),
+    );
   sockets.connect("phone-tab", "phone");
   return {
     sockets,
@@ -875,7 +873,6 @@ test("background wait preserves the queued room input until the real turn bounda
   await h.deliver(h.send("next"));
   const before = h.host.queue.snapshot(h.target);
   expect(before.entries).toHaveLength(1);
-  h.host.observeRoomMessage(h.room.id, { from: "system", type: "status", text: "waiting" });
   await h.host.queue.pumpAll();
   await h.settle();
   expect(h.host.queue.snapshot(h.target)).toEqual(before);
@@ -1013,14 +1010,14 @@ for (const kind of ["claude-code", "codex"] as const) {
       await h.deliver(h.send("busy"));
       await h.deliver(h.send("once"));
       h.agents[0]!.finish();
-      const internal = h.manager as unknown as { append: (...args: unknown[]) => unknown };
-      const original = internal.append.bind(h.manager);
-      internal.append = () => {
+      const internal = (h.manager as any).inputs;
+      const original = internal.accept.bind(internal);
+      internal.accept = () => {
         throw new Error("disk full");
       };
       await h.host.queue.pumpAll();
       await h.settle();
-      internal.append = original;
+      internal.accept = original;
       const state = h.host.queue.snapshot(h.target);
       expect(h.agents[0]?.sent).toEqual(["busy", "once"]);
       expect(state.paused).toBe("uncertain");
@@ -1346,12 +1343,7 @@ test("a refusal after handoff keeps the original receipt and stops automatic que
   await h.host.queue.pumpAll();
   expect(h.agents[0]!.sent).toEqual(["handed-off"]);
   expect(h.host.queue.snapshot(h.target).paused).toBe("stopped");
-  expect(h.manager.getMessages(h.room.id).filter((row) => row.type === "error")).toEqual([
-    expect.objectContaining({
-      reason: "thread_occupied",
-      summary: expect.stringContaining("cm-handed-off"),
-    }),
-  ]);
+  expect(h.manager.isThreadOccupied(h.room.id)).toBe(true);
   h.restartQueue();
   await h.deliver(submitted);
   expect(h.userLines()).toEqual(["handed-off"]);
@@ -1490,11 +1482,7 @@ test("an accepted room turn with an unknown terminal pauses successors without c
   const occupied = h.send("accepted");
   await h.deliver(occupied);
   await h.deliver(h.send("next"));
-  h.host.observeRoomMessage(h.room.id, {
-    from: "agent",
-    type: "turn_end",
-    reason: "replay_incomplete",
-  });
+  h.host.roomTurnEnded(h.room.id, "replay_incomplete");
   h.agents[0]!.finish();
   await h.host.queue.pumpAll();
   expect(h.userLines()).toEqual(["accepted"]);

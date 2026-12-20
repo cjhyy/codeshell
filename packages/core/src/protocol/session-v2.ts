@@ -183,19 +183,6 @@ const outputPosition = {
   through: cursor.optional(),
 };
 const attachmentId = z.string().regex(/^att_[0-9a-f]{16}_[0-9a-f-]{36}$/);
-export const mobileRoomAttachmentParams = z.strictObject({
-  hostId: id,
-  roomId: z
-    .string()
-    .regex(/^room_[a-z0-9]+_[a-z0-9]+$/)
-    .max(128),
-  thread: z.string().max(4096),
-  workspace: z.string().min(1).max(4096),
-  seq: z.coerce.number().int().positive(),
-  offset: z.coerce.number().int().nonnegative(),
-  attachmentId,
-});
-export type MobileRoomAttachmentParams = z.infer<typeof mobileRoomAttachmentParams>;
 
 export const sessionAttachmentParams = z.strictObject({
   ...scope,

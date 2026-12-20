@@ -25,10 +25,6 @@
     "./external-rooms": {
       "types": "./dist/index.external-rooms.d.ts",
       "import": "./dist/index.external-rooms.js"
-    },
-    "./external-rooms/history": {
-      "types": "./dist/index.external-room-history.d.ts",
-      "import": "./dist/index.external-room-history.js"
     }
   },
   "files": [

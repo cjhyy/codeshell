@@ -440,9 +440,6 @@ export class DesktopHostSupervisor {
     const timeout = longRunning
       ? 0
       : method === "ccRoom/sessions" ||
-          method === "ccRoom/history" ||
-          method === "rooms/historyPage" ||
-          method === "rooms/messages" ||
           // Reads the end of every session touched in the last two weeks.
           method === "focus/digests"
         ? 120_000

@@ -112,7 +112,7 @@ export interface RemoteApp {
      *  bound CC session. No user-facing room list consumes this. */
     rooms: boolean;
     projects: boolean;
-    roomHistory: boolean;
+    roomOpening: boolean;
     ccSessions: boolean;
   };
   notice?: string;

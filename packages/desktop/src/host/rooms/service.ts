@@ -3,12 +3,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type { ClaimedMobileUpload } from "@cjhyy/code-shell-server/mobile-remote";
-import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
 import type { AuthenticatedRoomPhoneEvent } from "./phone-contracts.js";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
 import type { ReadCcRoom } from "../../shared/cc-room-reads.js";
 import type { DesktopHostIdentity } from "../../shared/desktop-host-protocol.js";
-import type { RoomHistoryRequest } from "@cjhyy/code-shell-host/external-rooms";
 import type { PrivateHostPeer } from "../native-peer.js";
 import { roomPhoneActions } from "./phone.js";
 import { createOwnedRooms } from "./runtime.js";
@@ -24,8 +22,6 @@ export interface RoomHostSources {
   createAgent?: Parameters<typeof createOwnedRooms>[0]["createAgent"];
   codexRoomLaunch?: Parameters<typeof createOwnedRooms>[0]["codexRoomLaunch"];
   claudeRoomLaunch?: Parameters<typeof createOwnedRooms>[0]["claudeRoomLaunch"];
-  launchRoomProcess?: Parameters<typeof createOwnedRooms>[0]["launchRoomProcess"];
-  history: Pick<ActivityHistoryWorker, "roomHistory">;
   read: (signal: AbortSignal) => ReadCcRoom;
   models(): Promise<ExternalRuntimeModelEntry[]>;
   /** Live publication of a room Session's journaled output. */
@@ -89,7 +85,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     claudeRoomLaunch: sources.claudeRoomLaunch,
     ...(sources.output && { journal: roomJournal }),
     codexThreadWriter: desktopCodexThreadWriter,
-    launchRoomProcess: sources.launchRoomProcess,
     externalRuntimeModels: sources.models,
     confirm(approval, _requester, signal) {
       const view = running.getStore()?.workbench;
@@ -102,10 +97,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       );
     },
     emit(event) {
-      if (event.type === "room.closed") {
-        desktop.forgetRoom(event.roomId);
-      }
-      if (event.type === "room.message") phone.observed(event.roomId, event.msg);
       peer().notify("rooms/event", event);
     },
   });
@@ -117,20 +108,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         await scope.creation;
       }
     });
-  const history = {
-    getMessages: (roomId: string, sinceSeq = 0) =>
-      sources.history.roomHistory("rooms/messages", {
-        rootIdentity: owned.manager.rootIdentity,
-        roomId,
-        sinceSeq,
-      }),
-    getHistoryPage: (roomId: string, request: RoomHistoryRequest = {}) =>
-      sources.history.roomHistory("rooms/historyPage", {
-        rootIdentity: owned.manager.rootIdentity,
-        roomId,
-        request,
-      }),
-  };
   const desktop = workbenchRoomActions(owned, () => {
     const view = running.getStore()?.workbench;
     if (view?.action.op !== "linked")
@@ -153,7 +130,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
       await Promise.all(claims.map((c) => upload(action, device, c.uploadId, c.claimId)));
     },
     projects: (device) => peer().call("rooms/projects", { device }, currentSignal()),
-    history,
     read: (method, input) => sources.read(currentSignal())(method, input),
   });
   try {
@@ -162,7 +138,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     /* A locked room is retained. */
   }
   return {
-    history,
     directoryState(id: string) {
       const room = owned.manager.getRoom(id);
       if (!room) return;
@@ -211,12 +186,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         return command({ signal: active }, () =>
           phone.handle(raw as AuthenticatedRoomPhoneEvent, active),
         );
-      if (method === "rooms/attachment")
-        return owned.manager.readHistoryAttachment(
-          raw as import("@cjhyy/code-shell-core/session-v2").MobileRoomAttachmentParams, active,
-        );
       if (method === "rooms/catalog") return owned.manager.listRooms().map(owned.publicRoom);
-      if (method === "rooms/root") return owned.manager.rootIdentity;
       throw Error("Unknown room action");
     },
     notice(method: string, key: unknown) {

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { MobileServerEvent, RoomPublic } from "@cjhyy/code-shell-core";
 import type { RoomManager, RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
-import type { RoomHistoryAccess } from "../../shared/room-history.js";
 import type { RoomModeAuthority } from "../../main/cc-room/room-mode-authority.js";
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { markAttachmentsSent } from "@cjhyy/code-shell-server/storage";
@@ -18,13 +17,11 @@ import {
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { dlog } from "../../main/desktop-logger.js";
 import type { AuthenticatedRoomPhoneEvent, RoomPhoneTransport } from "./phone-contracts.js";
-import { replyRoomItemDetail } from "./phone-item-detail.js";
 
 export interface MobileRoomContext {
   opened?(id:string,status:string):Promise<void>;
   roomManager: RoomManager;
   roomModes?: RoomModeAuthority;
-  roomHistory?: RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "pendingToolIdsByRoom">;
   roomToPublic(room: RoomMeta): RoomPublic;
   sendProjectList(deviceId?: string): Promise<void>;
@@ -140,51 +137,6 @@ export async function handleRoomEvent(
       ctx.roomManager.close(event.roomId);
       return;
     }
-    if (event.type === "room.itemDetail") {
-      await replyRoomItemDetail(ctx.roomManager, event, ctx.authorizeSubmit, reply);
-      return;
-    }
-    if (event.type === "room.history" && event.page) {
-      const { messages, ...page } = await (ctx.roomHistory ?? ctx.roomManager).getHistoryPage(
-        event.roomId,
-        {
-          sinceSeq: event.sinceSeq,
-          cursor: event.cursor,
-          limit: event.limit,
-        },
-      );
-      reply({
-        type: "room.history.ok",
-        roomId: event.roomId,
-        messages,
-        latestSeq: page.throughSeq,
-        page,
-        requestId: event.requestId,
-      });
-      return;
-    }
-    if (event.type === "room.history") {
-      const messages = await (ctx.roomHistory ?? ctx.roomManager).getMessages(
-        event.roomId,
-        event.sinceSeq ?? 0,
-      );
-      if (
-        event.viewerId &&
-        event.deviceId &&
-        !ctx.remote.hasAuthenticatedViewer(event.viewerId, event.deviceId)
-      )
-        return;
-      const latestSeq = messages.length
-        ? messages[messages.length - 1]!.seq
-        : (event.sinceSeq ?? 0);
-      ctx.remote.broadcast({
-        type: "room.history.ok",
-        roomId: event.roomId,
-        messages,
-        latestSeq,
-      });
-      return;
-    }
     if (event.type === "room.send") {
       const clientMessageId =
         event.clientMessageId?.trim() ||
@@ -221,7 +173,7 @@ export async function handleRoomEvent(
           const materialized = await materializeMobileAttachments({
             deviceId: event.deviceId ?? "",
             cwd: room.cwd,
-            sessionId: room.id,
+            sessionId: "room-" + room.id,
             attachments: event.attachments,
             uploads: ctx.uploads,
           });
@@ -256,7 +208,7 @@ export async function handleRoomEvent(
             if ((error as { code?: unknown } | null)?.code === ROOM_INPUT_ACCEPTED) {
               // The CLI holds this input (and its staged images); only recording
               // failed. Never report it as rejected: a retry would run it twice.
-              await markAttachmentsSent(room.cwd, room.id, materialized.metas).catch(
+              await markAttachmentsSent(room.cwd, "room-" + room.id, materialized.metas).catch(
                 () => undefined,
               );
               await ctx
@@ -278,11 +230,12 @@ export async function handleRoomEvent(
             );
             return false;
           }
-          await markAttachmentsSent(room.cwd, room.id, materialized.metas).catch((error) =>
-            dlog("main", "mobile.room_attachment.mark_sent_failed", {
-              error: String(error),
-              roomId: room.id,
-            }),
+          await markAttachmentsSent(room.cwd, "room-" + room.id, materialized.metas).catch(
+            (error) =>
+              dlog("main", "mobile.room_attachment.mark_sent_failed", {
+                error: String(error),
+                roomId: room.id,
+              }),
           );
           // A lost spool acknowledgement cannot turn an accepted input into a refusal.
           await ctx
@@ -340,12 +293,7 @@ export async function handleRoomEvent(
     reply({
       type: "room.error",
       ...("roomId" in event ? { roomId: event.roomId } : {}),
-      ...((event.type === "room.history" ||
-        event.type === "room.create" ||
-        event.type === "room.itemDetail") &&
-      event.requestId
-        ? { requestId: event.requestId }
-        : {}),
+      ...(event.type === "room.create" && event.requestId ? { requestId: event.requestId } : {}),
       message: err instanceof Error ? err.message : String(err),
       ...("clientMessageId" in event && typeof event.clientMessageId === "string"
         ? { clientMessageId: event.clientMessageId }

@@ -470,7 +470,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     sessionHistory: false,
     rooms: false,
     projects: false,
-    roomHistory: false,
+    roomOpening: false,
     ccSessions: false,
   });
 
@@ -658,7 +658,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const workReadPhase = workRead.selection?.phase;
   useEffect(() => {
     if (!workReadPhase || workReadPhase === "loading") return;
-    setLoadingKey(activeRoomId ? "roomHistory" : "sessionHistory", false);
+    setLoadingKey(activeRoomId ? "roomOpening" : "sessionHistory", false);
   }, [workReadPhase, activeRoomId, setLoadingKey]);
 
   const reloadHistory = useCallback(() => {
@@ -688,7 +688,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     creationPermissionEchoRef.current = null;
     conversationRevisionRef.current += 1;
     setLoadingKey("sessionHistory", false);
-    setLoadingKey("roomHistory", false);
+    setLoadingKey("roomOpening", false);
   }, [sessionReads, retireUnusedSession, setLoadingKey]);
 
   const {
@@ -792,7 +792,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         boundSessionRef.current = undefined;
         setApprovals([]);
         setLoadingKey("sessionHistory", false);
-        setLoadingKey("roomHistory", true);
+        setLoadingKey("roomOpening", true);
         dispatchChat({ kind: "reset" });
         void sessionReads.select("room-" + roomId, () => {}, () => true);
       };
@@ -1127,7 +1127,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (event.status === "missing") {
             notifyLocal(setNotice, "mobile.notice.roomMissing");
             setActiveRoomId(undefined);
-            setLoadingKey("roomHistory", false);
+            setLoadingKey("roomOpening", false);
           }
           break;
         case "room.closed":
@@ -1232,7 +1232,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             sessionHistory: false,
             rooms: false,
             projects: false,
-            roomHistory: false,
+            roomOpening: false,
             ccSessions: false,
           });
           break;
@@ -1614,7 +1614,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setLoadingKey("sessions", false);
     approvalBadges.disconnect(); // offline, nothing proves what still waits
     setLoadingKey("sessionHistory", false);
-    setLoadingKey("roomHistory", false);
+    setLoadingKey("roomOpening", false);
     submittingAsyncApprovalsRef.current.clear();
     submittedApprovalsRef.current.clear();
     // An offline tab may miss another device's resolution. Only the Host's
@@ -1834,7 +1834,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       ccHistoryCwdRef.current = undefined;
       setActiveRoomId(undefined);
       setApprovals([]);
-      setLoadingKey("roomHistory", false);
+      setLoadingKey("roomOpening", false);
       setLoadingKey("sessionHistory", true);
       dispatchChat({ kind: "reset" });
       activeRoomIdRef.current = undefined;
@@ -1862,7 +1862,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       failSessionCreation();
       retireUnusedSession();
       setLoadingKey("sessionHistory", false);
-      setLoadingKey("roomHistory", false);
+      setLoadingKey("roomOpening", false);
       const project = projectsRef.current.find(
         (candidate) => candidate.id === projectIdOrCwd || candidate.path === projectIdOrCwd,
       );
@@ -2061,7 +2061,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       setActiveSessionCwd(nextCwd === undefined ? undefined : (nextCwd ?? null));
       setApprovals([]);
       setLoadingKey("sessionHistory", false);
-      setLoadingKey("roomHistory", false);
+      setLoadingKey("roomOpening", false);
       dispatchChat({ kind: "reset" });
       return true;
     },
@@ -2187,7 +2187,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     // replays them when the room is opened again.
     approvalsRef.current = approvalsRef.current.filter((approval) => !approval.roomId);
     setApprovals((prev) => prev.filter((approval) => !approval.roomId));
-    setLoadingKey("roomHistory", false);
+    setLoadingKey("roomOpening", false);
     setLoadingKey("sessionHistory", false);
     dispatchChat({ kind: "reset" });
   }, [setLoadingKey, sessionReads]);

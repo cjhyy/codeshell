@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import {
+  historyAttachmentInput,
+  type InputAttachmentMeta,
   isStreamDelta,
   readOutputJournal,
   OutputDeltaJournal,
@@ -95,7 +97,11 @@ export class RoomSessionJournal {
   }
 
   /** One provider turn, opened by the user's message. */
-  turn(input: { text: string; clientMessageId?: string }): RoomJournalTurn {
+  turn(input: {
+    text: string;
+    clientMessageId?: string;
+    attachments?: readonly import("@cjhyy/code-shell-host/external-rooms").RoomAttachment[];
+  }): RoomJournalTurn {
     // The driver takes over: an observed turn left open ends here.
     this.restore();
     this.follower?.close();
@@ -200,7 +206,11 @@ export class RoomJournalTurn {
 
   constructor(
     private readonly journal: RoomSessionJournal,
-    private readonly input: { text: string; clientMessageId?: string },
+    private readonly input: {
+      text: string;
+      clientMessageId?: string;
+      attachments?: readonly import("@cjhyy/code-shell-host/external-rooms").RoomAttachment[];
+    },
   ) {}
 
   observe(event: StreamEvent): void {
@@ -213,8 +223,7 @@ export class RoomJournalTurn {
 
   /** Close a run the provider never ended, so the turn does not stay open. */
   finish(reason: Extract<StreamEvent, { type: "turn_complete" }>["reason"]): void {
-    if (this.ended) return;
-    this.open();
+    if (this.ended || !this.opened) return;
     this.ended = true;
     this.journal.write({ type: "turn_complete", reason, runId: this.runId }, "roomAgent");
   }
@@ -228,7 +237,21 @@ export class RoomJournalTurn {
     const runId = this.runId;
     const started = { type: "session_started" as const, promptTokens: 0, runId, ...origin };
     this.journal.write({ ...started, sessionId: this.journal.sessionId }, "roomAgent");
-    this.journal.write({ type: "session_user_message", text, runId, ...origin }, "roomAgent");
+    const historyAttachments = historyAttachmentInput(
+      this.input.attachments as readonly InputAttachmentMeta[] | undefined,
+      this.journal.sessionId,
+      text,
+    );
+    this.journal.write(
+      {
+        type: "session_user_message",
+        text,
+        runId,
+        ...origin,
+        ...(historyAttachments && { historyAttachments }),
+      },
+      "roomAgent",
+    );
   }
 }
 

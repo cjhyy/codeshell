@@ -256,7 +256,6 @@ const historyWorker = new ActivityHistoryWorker(
   {
     petDir: join(dirname(process.argv[2]), "pet"),
     sessionsDir: sessionsRoot(),
-    roomsDir: join(process.argv[2], "..", "mobile-remote", "rooms"),
   },
   (options) =>
     new Worker(new URL("./activity-history-worker.mjs", import.meta.url), { workerData: options }),
@@ -795,8 +794,6 @@ const business = new HostBusinessCalls({
   ...mimiChat.methods(),
   ...followUps.methods,
   ...projection.methods,
-  "rooms/messages": (p) => historyWorker.roomHistory("rooms/messages", p),
-  "rooms/historyPage": (p) => historyWorker.roomHistory("rooms/historyPage", p),
   ...gitOperations(),
   "files/turnHistory": (input, grant) => historyWorker.turnHistory(input, grant.permit),
   ...labFiles,
@@ -1027,7 +1024,6 @@ parent.on("message", ({ data, ports }) => {
     !remote
   ) {
     remote = bindRemoteServices(electronPrivatePort(ports[0]), join(process.argv[2], ".."), {
-      history: historyWorker,
       creation,
       titles,
       read: roomReads.read,
