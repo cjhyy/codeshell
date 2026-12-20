@@ -235,6 +235,10 @@ class AsyncAgentRegistry {
     return true;
   }
 
+  acceptsDirection(agentId: string): boolean {
+    return !this.closedDirectionIntake.has(agentId);
+  }
+
   closeDirectionIntake(agentId: string, lease: ChildWriterLease): boolean {
     const entry = this.agents.get(agentId);
     const held = this.writerLeases.get(lease.childSessionId);
@@ -249,6 +253,7 @@ class AsyncAgentRegistry {
       return false;
     }
     this.closedDirectionIntake.add(agentId);
+    this.notify();
     return true;
   }
 

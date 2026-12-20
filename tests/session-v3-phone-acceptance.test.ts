@@ -166,6 +166,23 @@ test("the phone's first page and live summary carry no tool detail until a turn 
   await settle();
   // The first page: everything the Host sent before the live turn.
   const firstPage = structuredClone(socket.frames);
+  const controls = () => reads.getSnapshot().selection?.session?.pending?.subagents;
+  const grant = {
+    itemId: "agent",
+    parentSessionId: sessionId,
+    childSessionId: "child",
+    attempt: crypto.randomUUID(),
+    canGuide: true,
+    canStop: true,
+  };
+  methods.liveSource!.updateSubagents({ sessionId, subagents: [grant] });
+  await until(() => controls()?.[0]?.attempt === grant.attempt, "live child control");
+  expect(controls()).toEqual([grant]);
+  methods.liveSource!.updateSubagents({ sessionId, subagents: [] });
+  await until(() => !controls()?.length, "finished child has no control");
+  expect(JSON.stringify(reads.getSnapshot().selection?.session?.items)).not.toContain(
+    grant.attempt,
+  );
   expect(
     socket.requests.find((r) => r.method === "session-v2/sessions/subscribe")?.params,
   ).toMatchObject({ view: "summary" });

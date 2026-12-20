@@ -2,6 +2,8 @@ import { CommandTails, type CommandChunk } from "./session-live-command.js";
 import {
   foldEvent,
   sessionStatus,
+  sessionSubagentControls,
+  type SessionSubagentControl,
   sessionItemLimits as limits,
   type FoldEvent,
   type SessionItem,
@@ -32,6 +34,18 @@ type Listener = (immediate: boolean, command?: CommandChunk | "revoked" | "gap")
 /** The journal publishes an uncommitted suffix and then a cursor covering
  * that suffix. Keep only the current suffix, never a second event history. */
 export class SessionLiveSource {
+  private controls = new Map<string, SessionSubagentControl[]>();
+  subagents = (id: string) => this.controls.get(id);
+  updateSubagents(value: unknown) {
+    if (!value || typeof value !== "object") return;
+    const { sessionId, subagents } = value as Record<string, unknown>;
+    const id = sessionStatus.shape.sessionId.safeParse(sessionId);
+    if (!id.success) return;
+    const entries = sessionSubagentControls.safeParse(subagents);
+    if (entries.success && entries.data.length) this.controls.set(id.data, entries.data);
+    else this.controls.delete(id.data);
+    this.invalidate(id.data);
+  }
   private sessions = new Map<string, Pending>();
   private listeners = new Map<string, Set<Listener>>();
   private ensure(id: string) {
@@ -63,6 +77,9 @@ export class SessionLiveSource {
     this.invalidate(sessionId);
   }
   workerExited() {
+    const active = [...this.controls.keys()];
+    this.controls.clear();
+    for (const id of active) this.invalidate(id);
     for (const [id, tail] of this.sessions) {
       tail.runtime = {};
       tail.events = [];
@@ -71,6 +88,8 @@ export class SessionLiveSource {
     }
   }
   revoke(id?: string) {
+    if (id === undefined) this.controls.clear();
+    else this.controls.delete(id);
     for (const [key, listeners] of this.listeners)
       if (id === undefined || key === id) listeners.forEach((wake) => wake(true, "revoked"));
     if (id === undefined) this.sessions.clear();
