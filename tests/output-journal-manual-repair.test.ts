@@ -71,7 +71,9 @@ afterEach(() => {
 });
 const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 function fixture() {
-  const parent = fs.mkdtempSync(join(tmpdir(), "codeshell-manual-repair-"));
+  // The recovery writer uses canonical paths. Fault injection compares the
+  // exact target, including on macOS where /var points to /private/var.
+  const parent = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "codeshell-manual-repair-")));
   roots.push(parent);
   const root = join(parent, "sessions");
   fs.mkdirSync(root, { mode: 0o700 });
