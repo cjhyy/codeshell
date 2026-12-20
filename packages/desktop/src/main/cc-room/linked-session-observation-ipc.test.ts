@@ -29,10 +29,8 @@ async function fixture() {
   const calls = {
     open: [] as unknown[][],
     takeover: [] as unknown[][],
-    subscribe: [] as unknown[],
-    unsubscribe: [] as unknown[][],
-    unsubscribeSender: [] as string[],
-    end: [] as string[],
+    tracked: [] as Array<[string, string]>,
+    released: [] as string[],
     close: [] as string[],
   };
   let registered = false;
@@ -55,22 +53,16 @@ async function fixture() {
         },
         close: (roomId) => {
           calls.close.push(roomId);
-          actions.forgetRoom(roomId);
         },
       },
-      transcripts: {
-        subscribe: (request) => {
-          calls.subscribe.push(request);
-          return { active: true, messages: [], hasMore: false, totalCount: 0, roomCursor: 7 };
-        },
-        unsubscribe: (...args) => void calls.unsubscribe.push(args),
-        unsubscribeSubscriber: (id) => void calls.unsubscribeSender.push(id),
-        endRoom: (roomId) => void calls.end.push(roomId),
+      opened: async (roomId: string, status: string) => {
+        calls.tracked.push([roomId, status]);
       },
-      matches: (roomId: string, path: string, sessionId: string, kind: string) =>
-        roomId === "room-1" && path === cwd && sessionId === "thread-1" && kind === "codex",
-      approvals: { pendingRequests: () => [{ requestId: "approval-1" }] },
-      modes: { cancelRequester() {} },
+      modes: {
+        cancelRequester(key: string) {
+          calls.released.push(key);
+        },
+      },
       changed() {},
     } as unknown as Parameters<typeof workbenchRoomActions>[0],
     () => list(),
@@ -108,8 +100,6 @@ async function fixture() {
     setLocal: (value: TaskInboxBackgroundEntry[]) => (local = value),
     setRequirePath: (value: typeof requirePath) => (requirePath = value),
     open: (caller = owner) => invoke({ op: "linked", ...target, source }, caller),
-    subscribe: (caller = owner, room = roomId) =>
-      invoke({ op: "subscribe", roomId: room, ...target, limit: 20 }, caller),
     takeOver: () => invoke({ op: "takeOver", roomId, ...target }),
   };
 }
@@ -122,68 +112,57 @@ describe("linked session observation in Host", () => {
       throw new Error("Worker is busy");
     });
     await expect(f.open()).resolves.toMatchObject({ status: "observing" });
-    await expect(f.subscribe()).resolves.toMatchObject({ active: true });
+    expect(f.calls.tracked).toEqual([["room-1", "observing"]]);
     await expect(f.takeOver()).rejects.toThrow("not registered");
     expect(f.calls.takeover).toEqual([]);
   });
 
-  test("preserves project-authorized open, transcript snapshots and explicit takeover", async () => {
+  test("a project open starts tracking and an explicit takeover checks the project again", async () => {
     const f = await fixture();
     f.setRegistered(true);
     f.setList(async () => {
       throw new Error("project sessions do not need a delegation lookup");
     });
     await f.open();
-    expect(await f.subscribe()).toMatchObject({
-      roomCursor: 7,
-      approvals: [{ requestId: "approval-1" }],
-    });
-    expect(f.calls.subscribe).toEqual([
-      {
-        subscriberId: "desktop:10",
-        roomId: "room-1",
-        cwd: f.cwd,
-        sessionId: "thread-1",
-        kind: "codex",
-        limit: 20,
-      },
-    ]);
+    expect(f.calls.tracked).toEqual([["room-1", "observing"]]);
     await f.takeOver();
     expect(f.calls.takeover).toHaveLength(1);
-    await f.invoke({ op: "unsubscribe", roomId: "room-1" });
-    expect(f.calls.unsubscribe).toEqual([["desktop:10", "room-1"]]);
-    f.owner.destroy();
-    expect(f.calls.unsubscribeSender).toEqual(["desktop:10"]);
+    f.setRegistered(false);
+    await expect(f.takeOver()).rejects.toThrow("not registered");
+    expect(f.calls.takeover).toHaveLength(1);
   });
 
-  test("allows exact delegated observations but keeps takeover behind the project gate", async () => {
+  test("a delegated observation requires an exact CLI tuple and grants no takeover", async () => {
     const f = await fixture();
-    await expect(f.open()).resolves.toMatchObject({ status: "observing" });
-    await f.subscribe();
+    await f.open();
     await expect(f.takeOver()).rejects.toThrow("not registered");
     expect(f.calls.takeover).toEqual([]);
-    await expect(f.subscribe(f.owner, "room-other")).rejects.toThrow();
-    expect(f.calls.subscribe).toHaveLength(1);
+    await expect(
+      f.invoke({ op: "linked", sessionId: "other", kind: "codex", cwd: f.cwd, source: f.source }),
+    ).rejects.toThrow();
+    expect(f.calls.tracked).toEqual([["room-1", "observing"]]);
   });
 
-  test("another document cannot subscribe using a delegation it did not open", async () => {
+  test("releasing a document cancels its requests but the room remains open", async () => {
     const f = await fixture();
-    const outsider = f.document(11, "desktop:11");
     await f.open();
-    await expect(f.subscribe(outsider)).rejects.toThrow("no matching observation");
-    expect(f.calls.subscribe).toEqual([]);
+    f.owner.destroy();
+    expect(f.calls.released).toEqual(["desktop:10"]);
+    expect(f.calls.close).toEqual([]);
+    expect(f.calls.tracked).toHaveLength(1);
   });
 
-  test("room closure revokes observations and ends CC transcript followers", async () => {
+  test("close and end both close the Host room and a reopen needs fresh authority", async () => {
     const f = await fixture();
     for (const op of ["close", "end"] as const) {
+      f.setList(async () => [f.job]);
       await f.open();
-      await f.subscribe();
       await f.invoke({ op, roomId: "room-1" });
-      await expect(f.subscribe()).rejects.toThrow("no matching observation");
+      f.setList(async () => []);
+      await expect(f.open()).rejects.toThrow();
     }
     expect(f.calls.close).toEqual(["room-1", "room-1"]);
-    expect(f.calls.end).toEqual(["room-1"]);
+    expect(f.calls.tracked).toHaveLength(2);
   });
 
   test("a delayed open cannot retain a grant after its window was destroyed", async () => {
@@ -200,52 +179,32 @@ describe("linked session observation in Host", () => {
     f.owner.destroy();
     release([f.job]);
     await expect(opening).rejects.toThrow("window was closed");
-    expect(f.calls.unsubscribeSender).toEqual(["desktop:10"]);
-    const replacement = f.document(10, "desktop:10:replacement");
-    await expect(f.subscribe(replacement)).rejects.toThrow("no matching observation");
-    expect(f.calls.subscribe).toEqual([]);
+    expect(f.calls.released).toEqual(["desktop:10"]);
+    expect(f.calls.open).toEqual([]);
+    expect(f.calls.tracked).toEqual([]);
   });
 
-  test("a subscription awaiting authorization cannot restart a destroyed window's watcher", async () => {
+  test("a delayed project authorization cannot start a watcher after window destruction", async () => {
     const f = await fixture();
-    await f.open();
-    await f.subscribe();
     let release!: (cwd: string) => void;
     f.setRequirePath(() => new Promise((resolve) => (release = resolve)));
-    const subscribing = f.subscribe();
+    const opening = f.open();
     f.owner.destroy();
     release(f.cwd);
-    await expect(subscribing).rejects.toThrow("window was closed");
-    expect(f.calls.subscribe).toHaveLength(1);
-    expect(f.calls.unsubscribeSender).toEqual(["desktop:10"]);
+    await expect(opening).rejects.toThrow("window was closed");
+    expect(f.calls.tracked).toEqual([]);
   });
-});
 
-test("direct recovery revalidates the delegate and existing room without opening a new room", async () => {
-  const f = await fixture();
-  const document = { id: 12, key: "replacement-port", assertCurrent() {} };
-  const request = {
-    op: "subscribe",
-    roomId: "room-1",
-    cwd: f.cwd,
-    sessionId: "thread-1",
-    kind: "codex",
-    limit: 20,
-    recoverySource: f.source,
-  } as const;
-  await expect(f.actions.run({ ...request, roomId: "room-other" }, document)).rejects.toThrow(
-    "recovery does not match",
-  );
-  await expect(f.actions.run(request, document)).resolves.toMatchObject({
-    active: true,
-    roomCursor: 7,
+  test("a replacement window must revalidate the delegation on reopen", async () => {
+    const f = await fixture();
+    await f.open();
+    f.owner.destroy();
+    const replacement = f.document(10, "desktop:10:replacement");
+    f.setList(async () => []);
+    await expect(f.open(replacement)).rejects.toThrow();
+    expect(f.calls.tracked).toHaveLength(1);
+    f.setList(async () => [f.job]);
+    await f.open(replacement);
+    expect(f.calls.tracked).toHaveLength(2);
   });
-  f.actions.release(document.key);
-  f.setList(async () => []);
-  await expect(f.actions.run(request, document)).rejects.toThrow(
-    "does not match the requested job",
-  );
-  expect(f.calls.open).toEqual([]);
-  expect(f.calls.subscribe).toHaveLength(1);
-  expect(f.calls.unsubscribeSender).toEqual([document.key]);
 });
