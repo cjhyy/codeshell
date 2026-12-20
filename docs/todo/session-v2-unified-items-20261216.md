@@ -422,7 +422,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） · [#872](https://github.com/cjhyy/codeshell/pull/872) |
 | 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 · [#871](https://github.com/cjhyy/codeshell/pull/871) |
 | 8.5 | **迁移脚本**（§6.1） | `scripts/`、`packages/host` 导出的登记和投影函数 | 拿本机真实旧会话目录的副本跑：dry-run 清单正确；apply 后能打开、能继续发消息；重跑不重复；迁不了的有明确原因 |
-| 9 | **删除旧层 + 验收** | 各处 | §7 的删除清单清零；全仓契约和预算测试；真机：电脑和 iPhone 同时开同一个会话，发图、跑长命令、断网重连、往上翻旧消息 · 删除完成，契约、预算和全部单测分片通过 · 电脑与 iPhone 联测、隔离真模型试跑待验 · PR　|
+| 9 | **删除旧层 + 验收** | 各处 | §7 的删除清单清零；全仓契约和预算测试；真机：电脑和 iPhone 同时开同一个会话，发图、跑长命令、断网重连、往上翻旧消息 · 删除完成，契约、预算和全部单测分片通过 · 电脑与 iPhone 联测、隔离真模型试跑待验 · [#876](https://github.com/cjhyy/codeshell/pull/876) |
 
 ### 9.1 第 1 步的验收
 
