@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
-import { sessionReadMethods, sessionVersion } from "@cjhyy/code-shell-core/session-v2";
+import {
+  sessionHistoryReadMethods,
+  sessionHostInitialize,
+} from "@cjhyy/code-shell-core/session-v2";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
 import { SessionApprovalBadges, useSessionApprovalBadges } from "./useSessionApprovalBadges";
@@ -114,9 +117,17 @@ const workRow = (sessionId: string, host = hostId) => ({
   hostId: host,
   projectId,
   sessionId,
+  kind: "work",
+  source: { runtime: "native", origin: "desktop" },
   title: sessionId,
-  source: "native",
+  titleSource: "custom",
   createdAt: 10,
+  lastActivityAt: 10,
+  runState: "idle",
+  settings: {},
+  effective: {},
+  pendingQuestions: 0,
+  pendingApprovals: 0,
 });
 const request = (
   sessionId: string,
@@ -166,34 +177,60 @@ async function mount() {
       });
       await settle();
     });
-  /** Answers the v2 directory reads so `workRows` become listed rows. */
-  const directory = async (workRows: ReturnType<typeof workRow>[], host = hostId) => {
-    const v2Reply = (method: string, result: unknown) =>
-      ws.message({ type: "session.v2.reply", requestId: v2(method).at(-1).requestId, result });
+  /**
+   * Answers the Session v3 handshake and every directory read it leads to, so
+   * `workRows` become listed rows. A resumed connection may ask for the known
+   * project's sessions before the project list, so pending reads are answered
+   * in whatever order the client sent them.
+   */
+  const directory = async (
+    workRows: ReturnType<typeof workRow>[],
+    host = hostId,
+    /** Reread the directory on the established handshake instead of answering it. */
+    reread = false,
+  ) => {
+    const answered = new Set<string>();
+    const reply = (event: { requestId: string }, result: unknown) => {
+      answered.add(event.requestId);
+      ws.message({ type: "session.v2.reply", requestId: event.requestId, result });
+    };
+    const pending = () =>
+      events().filter(
+        (event) =>
+          event.type === "session.v2.read" &&
+          !answered.has(event.requestId) &&
+          (event.method === "session-v2/projects/list" ||
+            event.method === "session-v2/sessions/list"),
+      );
+    if (reread)
+      await act(async () => {
+        hook.result.current.refreshSessions();
+        await settle();
+      });
     await act(async () => {
-      v2Reply("initialize", {
-        sessionVersion,
-        hostId: host,
-        capabilities: {
-          methods: sessionReadMethods,
-          maxPageFrames: 64,
-          ordinaryInput: true,
-          inputReceipts: true,
-        },
-      });
+      if (!reread)
+        reply(
+          v2("initialize").at(-1),
+          sessionHostInitialize(
+            3,
+            host,
+            { inputReceipts: true, ordinaryInput: true },
+            sessionHistoryReadMethods,
+            { push: false },
+            false,
+          ),
+        );
       await settle();
-      v2Reply("session-v2/projects/list", {
-        hostId: host,
-        projects: [{ projectId, name: "Fixture" }],
-      });
-      await settle();
-      v2Reply("session-v2/sessions/list", {
-        hostId: host,
-        projectId,
-        directoryVersion: 1,
-        sessions: workRows,
-      });
-      await settle();
+      for (let event = pending()[0]; event; event = pending()[0]) {
+        reply(
+          event,
+          event.method === "session-v2/projects/list"
+            ? { hostId: host, projects: [{ projectId, name: "Fixture" }] }
+            : { hostId: host, projectId, directoryVersion: 1, sessions: workRows },
+        );
+        await settle();
+      }
+      expect(v2("session-v2/sessions/list").length).toBeGreaterThan(0);
       ws.message({
         type: "room.projects.ok",
         projects: [{ id: projectId, path: "/fixture", name: "Fixture" }],
@@ -213,6 +250,8 @@ async function mount() {
     ...(awaitingApprovalSessionIds ? { awaitingApprovalSessionIds } : {}),
     ...extra,
   });
+  /** The phone lists registered Session rows only; legacy rows only feed badges. */
+  const listed = () => hook.result.current.sessions.map((session) => session.id).sort();
   const badge = (id: string) =>
     hook.result.current.sessions.find((session) => session.id === id)?.awaitingApproval === true;
   const reconnect = async () => {
@@ -228,7 +267,18 @@ async function mount() {
     ws = FakeWebSocket.instances.at(-1)!;
     expect(ws).not.toBe(closed);
   };
-  return { hook, authenticate, directory, listReply, send, lists, latestList, badge, reconnect };
+  return {
+    hook,
+    authenticate,
+    directory,
+    listReply,
+    send,
+    lists,
+    latestList,
+    listed,
+    badge,
+    reconnect,
+  };
 }
 
 describe("useRemoteApp approval badges across both session catalogs", () => {
@@ -239,9 +289,8 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       await f.directory([workRow("v2-b")]);
       expect(f.latestList().legacyOnly).toBe(true);
       await f.send(f.listReply([legacyRow("old-a", true)], ["old-a", "v2-b"]));
-      const rows = f.hook.result.current.sessions;
-      expect(rows.map((row) => row.id).sort()).toEqual(["old-a", "v2-b"]);
-      expect(f.badge("old-a")).toBe(true);
+      // The legacy page never adds rows: only the registered directory is listed.
+      expect(f.listed()).toEqual(["v2-b"]);
       expect(f.badge("v2-b")).toBe(true);
       // A list badge is not an actionable approval card.
       expect(f.hook.result.current.approvals).toEqual([]);
@@ -278,8 +327,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       expect(f.latestList().cursor).toBe("page-2");
       await f.send(f.listReply([legacyRow("old-c")], ["v2-b", "old-a"]));
       expect(f.badge("v2-b")).toBe(true);
-      expect(f.badge("old-a")).toBe(true);
-      expect(f.badge("old-c")).toBe(false);
+      expect(f.listed()).toEqual(["v2-b"]);
     } finally {
       await f.hook.unmount();
     }
@@ -474,18 +522,17 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
       await f.send(f.listReply([legacyRow("old-a", true)], ["old-a", "v2-b"]));
-      expect(f.badge("old-a")).toBe(true);
+      expect(f.listed()).toEqual(["v2-b"]);
       expect(f.badge("v2-b")).toBe(true);
       await f.reconnect();
-      expect(f.badge("old-a")).toBe(false);
       expect(f.badge("v2-b")).toBe(false);
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
       // Rows retained from before the reconnect carry no authority yet.
-      expect(f.badge("old-a")).toBe(false);
+      expect(f.listed()).toEqual(["v2-b"]);
       expect(f.badge("v2-b")).toBe(false);
       await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
-      expect(f.badge("old-a")).toBe(false);
+      expect(f.listed()).toEqual(["v2-b"]);
       expect(f.badge("v2-b")).toBe(true);
     } finally {
       await f.hook.unmount();
@@ -520,12 +567,8 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
       await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
-      await f.send({
-        type: "session.stream",
-        sessionId: "v2-b",
-        seq: 1,
-        event: { type: "text_delta", text: "done" },
-      });
+      // The Host's directory reports new activity in the background Session.
+      await f.directory([{ ...workRow("v2-b"), lastActivityAt: 20 }], hostId, true);
       expect(f.hook.result.current.unreadSessionIds.has("v2-b")).toBe(true);
       await act(async () => {
         f.hook.result.current.refreshSessions();
@@ -1221,7 +1264,8 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
       const flagged = f.lists().length;
       await sleep(110);
       expect(f.lists().length).toBe(flagged);
-      expect(f.badge("old-a")).toBe(true);
+      // A legacy row's own flag never lists that row on the phone.
+      expect(f.listed()).toEqual(["v2-b"]);
     } finally {
       await f.hook.unmount();
     }
