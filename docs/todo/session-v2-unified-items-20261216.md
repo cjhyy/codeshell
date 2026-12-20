@@ -390,7 +390,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 |---|---|---|
 | 桌面渲染层 | 用客户端包的存储；现有消息组件改成按条目类型画 | `messages-reducer/`、`renderer/types.ts` 的 `applyStreamEvent`、`streamCoalescer.ts`、`outputJournalRecovery.ts`、`useTranscriptBuckets.ts` 里的三段式加载、`transcript-cache/`、IPC `sessions:outputJournal` / `sessions:transcriptPage`、localStorage 里的会话索引和权限/模型覆盖 |
 | 网页 Hub | 主聊天目录和会话共用当前 WebSocket 上的 v3 客户端。重连后重新协商，按原水位对账 | 主聊天目录的 `readManagedSessions` 调用、`serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
-| 手机 | 同上；`WorkSessionTranscript` 和 `ChatItemView` 合成一套按类型画的组件，命令画终端块、改动画 diff、子代理可点进去 | `mobileSessionReads.ts` 的轮询和追帧、`mobileOutputClient.ts` 的旧历史接口（`session.history*`、`session.outputJournal`、`session.stream`）、`MobileHistoryItem` |
+| 手机 | 工作会话和 CLI 房间共用 `WorkSessionTranscript` 和按类型渲染的 `WorkItemView`，命令画终端块、改动画 diff、子代理可点进去 | `mobileSessionReads.ts` 的轮询和追帧、`mobileOutputClient.ts` 的旧历史接口（`session.history*`、`session.outputJournal`、`session.stream`）、`MobileHistoryItem` |
 | CLI 房间界面 | 就是普通会话界面，加「只读观察 / 接管」的状态条 | `CCConversationView` 的 `roomMsgToEvent` / `ccHistoryToEvents` |
 
 渲染层只留在本地的状态：输入框草稿、排队中的消息、滚动位置、面板开合。
@@ -420,7 +420,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） · [#872](https://github.com/cjhyy/codeshell/pull/872) |
 | 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 · [#871](https://github.com/cjhyy/codeshell/pull/871) |
 | 8.5 | **迁移脚本**（§6.1） | `scripts/`、`packages/host` 导出的登记和投影函数 | 拿本机真实旧会话目录的副本跑：dry-run 清单正确；apply 后能打开、能继续发消息；重跑不重复；迁不了的有明确原因 |
-| 9 | **删除旧层 + 验收** | 各处 | §7 的删除清单清零；全仓契约和预算测试；真机：电脑和 iPhone 同时开同一个会话，发图、跑长命令、断网重连、往上翻旧消息 |
+| 9 | **删除旧层 + 验收** | 各处 | §7 的删除清单清零；全仓契约和预算测试；真机：电脑和 iPhone 同时开同一个会话，发图、跑长命令、断网重连、往上翻旧消息 · 删除完成，契约、预算和全部单测分片通过 · 电脑与 iPhone 联测、隔离真模型试跑待验 · PR　|
 
 ### 9.1 第 1 步的验收
 
@@ -507,16 +507,16 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 ### 13.1 协议
 
-- `sessionVersion: 3`。最终发版时 Host 只认 3，不认就回现有的 -32020「需要升级」。**集成分支的第 1–5 步期间新旧并存**：现有 v2 方法（`readOutput`、`readItem`、`resolve`）原样保留，`initialize` 同时接受 2 和 3，新方法只在协商到 3 时可用。各端在第 6、7 步切到 3，第 9 步删掉 v2 方法和对 2 的接受。发到用户手里的版本不带兼容层。
-- 协商结果按桌面端口、手机连接（直连和中继）、Hub WebSocket 分别保存。重连后重新协商。`sessions/list` 两版同名但响应不同，必须按版本选处理器。第 1 步起按连接实际可用的方法公布能力，索引、目录和推送陆续接入时再开放相应方法。v3 连接只分派本端已经接入且最近一次成功握手明确公布的读取方法，返回时再核对。重复握手失败不清空原有能力。输入、回执和手机专用方法仍沿用各自的协商规则。
+- 只协商 `sessionVersion: 3`。仅提供旧版本时返回 -32020「需要升级」。第 9 步已删除集成期冻结的 `resolve`、`sessions/readOutput`、`sessions/readItem` 和 v2 分派。
+- 协商结果按桌面端口、手机连接（直连和中继）、Hub WebSocket 分别保存。重连后重新协商。`sessions/list` 只提供 v3 响应。v3 连接只分派本端已经接入且最近一次成功握手明确公布的读取方法，返回时再核对。重复握手失败不清空原有能力。输入、回执和手机专用方法仍沿用各自的协商规则。
   - 桌面端口成功读取 v3 历史后，沿用已有的 `session-v2/accessRevoked` 通知。按端口记录读过的会话。工作区变化或失去访问权时通知对应端口，供 §7 清除缓存。失败的读取不增加记录。撤权通知独立于条目推送能力。
-- 方法名统一加前缀 `session-v2/`：`sessions/list`、`sessions/open`、`sessions/subscribe`、`sessions/unsubscribe`、`sessions/changes`、`sessions/updateSettings`、`sessions/updateMeta`、`turns/list`、`items/list`、`items/read`。输入的 `sessions/submitInput`、`sessions/getInputReceipt` 和手机专用的 `prepareAttachments`、`readWorkspaceFile` 不变。
+- 方法名统一加前缀 `session-v2/`：`sessions/list`、`sessions/open`、`sessions/subscribe`、`sessions/unsubscribe`、`sessions/changes`、`sessions/updateSettings`、`sessions/updateMeta`、`turns/list`、`items/list`、`items/read`。输入的 `sessions/submitInput`、`sessions/getInputReceipt` 和手机专用的 `prepareAttachments`、`readWorkspaceFile` 保留方法名。`readWorkspaceFile` 用 `turnId` 和 `itemId` 指定所属条目，不再接受旧游标。
 - `source.runtime` 取值 `native`、`codex`、`claude-code`、`acp`，另留一个通用兜底（未知运行时原样带名字），和现有协议里外部运行时的取值一致。
-- **附件寻址跟着条目 id 改**：现在取附件的校验依赖旧游标和 `sha256(游标)` 形式的条目 id（`session-v2-directory.ts:660`）。改成按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
+- **附件寻址**。按 `(sessionId, turnId, itemId, attachmentId)` 定位，在索引里核对这个条目确实带这个附件，再按现有的大小和 sha256 校验读文件。
   - 引擎在给模型拼附件说明前已经记录了 `historyAttachments.text`。带有效附件记录的用户条目优先使用这段展示正文，空字符串也有效。摘要、全文和实时推送使用同一规则，不从模型输入里解析路径或补正文。
   - `userMessage.attachments` 只传展示字段。写归档和投影时，对实际生成的用户条目按 `attachmentId` 关联经 `parseHistoryAttachmentInput` 验证的文件记录，把文件名 `leaf` 和完整 `sha256` 等校验信息留在 Host 内部。归档操作携带相同的私有引用，删库重建后仍可核对。不得向客户端传这份引用或把文件内容写进索引、归档。下载时核对同一条目里公开附件和私有引用的一一对应关系。读取文件仍用私有的 `leaf`、大小和摘要，响应中的下载名只取该条目的展示名。附件本身沿用原有清理期限。
   - 桌面本机工作台按同一组 v3 标识向 Desktop Host 读取原件，使用当前桌面连接的历史读取权限。Host 在读前和交付前核对授权、登记身份和工作树。工作台切换会话、切换连接或失去权限时丢弃旧回包并释放预览。只在用户打开附件时取内容。普通文件按每件 20 MiB 的上限保存原件，建议文件名沿用条目中的展示名。原有图片保存接口仍限 10 MiB。保存对话框返回时再次核对当前连接、会话、条目、授权及本次点击，过期操作不再交付文件或显示结果。
-  - 桌面直连、中继和独立 Hub 使用同一路径 `/api/v1/session-attachments/content`。v3 只传 `hostId`、`sessionId`、`turnId`、`itemId`、`attachmentId`，可另带 `variant=thumbnail`。项目和读取根目录由已登记会话及当前授权确定。集成期桌面原有的 v2、房间地址与 v3 分别校验，拒绝混用、重复或多余字段。独立 Hub 走已有登录态和工作区授权，仅接 v3 条目寻址。
+  - 桌面直连、中继和独立 Hub 使用同一路径 `/api/v1/session-attachments/content`。v3 只传 `hostId`、`sessionId`、`turnId`、`itemId`、`attachmentId`，可另带 `variant=thumbnail`。项目和读取根目录由已登记会话及当前授权确定。拒绝旧游标、房间消息地址、重复或多余字段。独立 Hub 走已有登录态和工作区授权，仅接 v3 条目寻址。
 - **长度单位**：正文、工具参数和结果、diff、摘要预算、`items/read` 的 `range` 和大字段的 `totalLength` 统一按 UTF-8 字节计算，预览只保留完整字符。实时文字的 `offset` 用客户端字符串下标（UTF-16 码元），与按字节读取的 `range.offset` 分开。
 - **摘要视图的大小预算**：`summary` 里用户消息正文最多 1 KiB、最终回复最多 2 KiB，超出带 `truncated`，全文用 `items/read` 取。手机首页请求 20 轮，正文合计最多约 60 KiB。`sessions/open` 以 `summary` 打开时（含默认视图），整个首屏按 100 KiB 计，包含会话记录、`pending`、JSON 转义、游标和响应信封。放不下 20 轮时先返回能装下的轮，按 §5.2 续读。没有轮或轮内没有条目也要核对预算。不得删减 `pending` 或标识，必要的元数据本身超限时返回明确的超限错误。`turns/list` 续页仍按 1 MiB 计。桌面首页用 `full` 取最近 10 轮，受单页 1 MiB 上限约束。
   - 历史读取为响应信封预留 1 KiB。桌面端口和独立 Hub 的 JSON-RPC 请求标识可能更长。传输层按实际标识序列化后的 UTF-8 字节数算出成功响应的信封开销，通过内部上下文传给读接口，按实际开销和预留值的较大者计算剩余空间。不得截断标识或把字节预算放入客户端参数。
@@ -648,7 +648,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - 房间里超过 64 KiB 的结果：原始日志还在时用 `items/read` 取全文；日志那一段被淘汰后只剩归档里的 64 KiB（§4.2）。这是长期保留策略，对房间和普通会话相同。
 - 「只读观察 / 已接管 / 被别的 Codex 占着」是会话级状态，放在 `sessions/open` 的会话记录和 `session/status` 里。接管、发送这些和读无关的 `room.*` 命令这次不动。
 - 删除：`sessionRoomOutput` 及房间事件到消息的整条降级链、`room.history`、`room.itemDetail`、桌面的 `room:message` 推送、`messageMappers.ts` 里的旧房间事件转换、落盘白名单里那三个旧事件名。`room.json` 保留。
-- 旧 `messages.jsonl` 的展示历史不转换，升级后房间从空历史开始。它里面的输入回执按 §6.1 导入一次。
+- 旧 `messages.jsonl` 仅按 §6.1 读取输入回执，按房间事务一次写入 `room-inputs.sqlite`。不转换、不展示旧消息，不再向旧文件写入。
 - 两套 CLI 进程驱动是否还需要合并，等这一步做完再对照 D41 看还剩什么。
 
 ### 13.7 目录和标题
@@ -1385,3 +1385,48 @@ CLI 房间视图（`4e17f57a7`）改读 v3 房间会话 `room-<roomId>`，删掉
 - 房间根目录的 `room-inputs.sqlite` 用 `room_inputs` 保留设备、消息及意图回执，按房间事务导入并登记完成，失败回滚后可重试。旧消息文件仅用于回执导入。附件按会话、轮、条目及附件 id 读取。手机独立观察房间，保留前台输入目标。
 - 桌面房间通过 `sessions/open.pending` 和 `session/status` 恢复或撤销可操作审批。Host 在实际轮写入请求和终态，只按仍在等待的房间、轮及请求读取控制表单并提交。原始参数和多题表单仅由实时控制端保存。权限模式变更继续归请求方确认。
 - §13.10，性能基准以工作台主聊天实际滚动容器为目标。列表用同一连接的 `session-v2/sessions/list`，核对项目及当前会话，不再次协商。冷启动、空闲、流中样本数仍为 10、200、200，写锁仍持有 1200 毫秒。对比旧基线时须注明其列表使用 `sessions/listDisk`。
+
+### 2026-12-20 第 9 步删除旧层
+
+以第 6 步合并点 `f8a04ec18` 复核。此前的[准备清单](session-v2-step9-prep-20261220.md)记录合并前的状态。§13.1 集成期结束，直连、中继、桌面端口和独立 Hub WebSocket 各自协商 3。保留 `session-v2/` 方法前缀。手机工作区文件预览随条目改用轮和条目标识，Host 按授权、工作树和对应用户或助手条目核对文件。没有增加历史转换或缺口提示。
+
+**删除证明**。用 `rg --files` 和 `rg -n` 核对 `packages/`、`apps/mobile/src/` 的 TS、JS 及各模块和 JSX 变体，排除依赖、构建产物、脚本、测试和夹具，计 3,761 个文件。按定义、文件名、调用和协议名核对。表内每项单独计数。脚本另查 `packages/desktop/scripts/`、`scripts/`、`evals/harness/`。
+
+| 范围 | 删除项 | 剩余命中 | 现行路径 |
+|---|---|---:|---|
+| §7 桌面渲染 | `messages-reducer/`、`renderer/types.ts` 的 `applyStreamEvent`、`streamCoalescer`、`outputJournalRecovery`、`useTranscriptBuckets`、`transcript-cache/` | 0 | 共享客户端按轮和条目更新 |
+| 桌面本地状态 | `codeshell.sessionIndex.*`、`codeshell.transcript.*`、`codeshell.overrides.permission/model/goal`、`session-catalog.json`、`sessionCatalog` | 0 | 目录、元数据和设置由 Host 管理 |
+| 桌面读口 | `sessions:outputJournal`、`sessions:transcriptPage`、`sessions:transcript`、`sessions:rawEvents`、`sessions:listDisk`、`sessions/listDisk`、`sessions/history`、`getSessionTranscript`、`getSessionTranscriptPage`、`transcript-reader` | 0 | `sessions/open`、`turns/list`、`items/list`、`items/read` |
+| 标题 | `sessions:titles`、`sessions:rename`、`activity/titles`、`listSessionTitles` | 0 | `sessions/list`、`sessions/updateMeta` |
+| Hub 主聊天 | `readManagedSessions`、`serve/sessionOutputPage`、`hub-output.ts` 及其 `reduceStream`、未登记会话的回退 | 0 | 同一连接读目录和历史，未登记拒绝打开 |
+| 手机 | `mobileSessionReads` 自建轮询和追帧、`mobileOutputClient`、`session.history`、`session.historyView`、`session.historyDetail`、`session.outputJournal`、`session.stream`、`MobileHistoryItem` | 0 | `sessions/subscribe`、`sessions/changes`、`session/status`，工作会话与 CLI 房间共用条目组件 |
+| §13.1 协议 | `session-v2/resolve`、`sessions/readOutput`、`sessions/readItem`、旧读取类型及 `web/src/session-v2.ts`、版本 2 协商与 Hub 分派 | 0 | 只提供 v3，保留对不支持版本的拒绝测试 |
+| §13.6 CLI 订阅 | `ccRoom.subscribeTranscript`、`unsubscribeTranscript`、`TranscriptSubscriptionManager` 界面订阅、`ccRoom.readHistory`、`rooms/subscribeTranscript`、`rooms/unsubscribeTranscript`、`sessionRoomOutput`、`rooms/messages`、`rooms/historyPage` | 0 | 文件跟踪只产生日志，历史走条目 |
+| CLI 展示 | `room.history`、`room.itemDetail`、`room.message`、`room:message`、`onRoomMessage`、`roomMsgToEvent`、`ccHistoryToEvents`、`messageMappers.ts` 的旧房间转换 | 0 | 房间保留状态和控制入口，按会话读取 |
+| CLI 落盘和信封 | 旧白名单的 `room_tool_result`、`user_message`、`assistant_text` | 0 | 统一事件与条目 |
+| 脚本及夹具 | 原 16 个桌面 `sessionCatalog` 消费者、旧读口和转录调用，含评测取证 | 0 | 隔离目录登记合成会话，按 v3 检查目录、回执、分页和正文 |
+
+**保留范围**
+
+- §6.1、§13.6 的 `room.json` 保存房间元数据。`messages.jsonl` 只供已有的一次性输入回执导入，避免旧输入重发。房间接管、审批和发送仍走控制命令。
+- 第 6 步已经删掉旧 `transcript-cache` 的备份逻辑。显式恢复备份当前日志和归档，旧文件原地不动。旧目录名仅见于验证这一点的 `session-output-history-recovery.test.ts` 和合成恢复夹具。
+- `SessionV2Directory`、存储目录、SQLite 字段及协议前缀沿用原命名，避免改动已登记身份。`host/listDiskSessions` 用于任务等内部清单。管理页的 `readManagedSessions` 和非 Hub 独立连接的 `reduceStream` 不参与 Hub 主聊天。
+- §6.1 的离线手动工具 `scripts/session-migration/legacy.ts` 仍能核对旧 `session-catalog.json`，不参与启动或会话读取。手机端只删除废弃的 `cs.sessionReadHost`、`cs.sessionReadCheckpoints` 两个键，不读取其中的数据。
+- 同名的 `user_message`、`assistant_text` 只按旧房间转换及落盘白名单计数。Web 云端对话、独立文本回放和终端后台子代理展示仍有同名显示类型，不能据此生成房间消息或标记日志覆盖。
+- §6 排除 Mimi 私有历史。宠物的实时事件、`pet.readChat`、手机 Mimi 和演示页使用的 `ChatItemView` 不读取工作会话或房间历史。`messageMappers.ts` 仍提取提问选项。历史安装包降级验收通过界面改名，无旧协议调用。
+
+**测试迁移对照**。先运行新路径的行为断言，再删除对应旧实现测试。保留拒绝旧请求、非法寻址和越权的反例。
+
+| 原覆盖 | 已运行的新断言 |
+|---|---|
+| 冻结客户端、v2 接收样本、旧 schema、`tests/session-v2-read.test.ts` | `session-v3.test.ts`、`session-v3.schema.json`、两端 `session-history-negotiation.test.ts` 覆盖协商、能力和拒绝；`tests/session-creation-receipts.test.ts` 覆盖真实引擎登记、手机输入及回执 |
+| 主进程 `transcript-reader*` 的冷读、分页、身份、增量、首问、工具和 diff | `desktop-host/session-history-migration.test.ts`、`session-history-methods.test.ts`、`session-cold-paths.home.test.ts`、`item-fold/turn-files.test.ts` 与 `turn-diff-source.test.ts` 覆盖异常、合并和部分结果 |
+| 转录 IPC、preload、目录与旧标题存储 | `session-port.test.ts`、`session-output-recovery-api.test.ts`、`ipc-contract.test.ts`、`session-titles-store.test.ts` 的共享登记校验及 `activity-history-worker.test.ts` 的串行读取。双窗口归档验收检查独立订阅、恢复、重新归档与冷启动。传输验收验证同一文档拒绝第二个监听者，刷新后只提交一次 |
+| 外部运行时、Goal、附件和手机预览 | `external-runtime-structured-questions`、`external-runtime-question-consistency`、`external-runtime-directory`、`goal-preview` 及手机桥测试覆盖问题身份、未登记、字节截断、条目与工作树核对 |
+| Web 旧读包、手机追帧、Hub 分派和断线 | 共享客户端回放、`mobileSessionReads.test.ts`、`useHubController.restart.test.tsx`、`hub-server`、`hub-session-history`、`headless-backpressure`、`headless-lifecycle`、`visible-output-coverage.hub` 覆盖重协商、撤权、限流和输出连续性 |
+| 桌面验收、评测和独立进程 | `harness-evals-desktop.test.ts`、隔离 Electron 登记和归档验收、Hub 和输出日志冒烟测试，核对同一会话的条目、回执与重启后的分段读取。工作台两种打开顺序都经过真实 preload，未发送场景在一次性草稿交给 Host 之前拒绝，显式重试沿用原输入标识 |
+| 第 6 步前的手机历史、房间与输出覆盖 | `session-v3-phone-acceptance`、`transcriptReplay`、`history-attachments`、`main-output-durability.integration` 核对重连、图片与自写文本、旧事件拒绝。已合并的房间重启场景见准备清单末尾对照 |
+| 合成恢复与跨设备审批 | `NativeOutputHistoryRecovery.test.tsx` 断言本窗口暂存输入不可提前重发。隔离 Electron 的 `e2e-output-history-recovery` 逐页核对正文与备份摘要，确认旧缓存不能产生待发输入。已明确确认但登记尚未完成的恢复经受保护的状态请求完成核验，再重新加载目录打开。`e2e-cross-device-confirmation` 从真实日志取得问题标识，用合成的待处理快照和通知检查后台提问、刷新后保留期限及另一端解决 |
+| 桌面 UI 夹具 | 独立的模型、权限、项目选择器和云端页面不持有本机工作台端口。云端检查待发条目的实际滚动区域，审批卡检查会话滚动离开行内审批后仍可操作浮动控件，挂载后的重新渲染不重置滚动位置 |
+
+本地验证覆盖根目录与桌面构建、两套类型检查、静态检查、Link 契约、30 个契约和预算测试文件、0–110 全部分片、独立 Hub 和 Docker 冒烟、40 个 Web 浏览器步骤及 50 个桌面 UI 夹具。桌面 UI 第一组在 macOS 上通过，第二、三组在 Linux 容器中通过。手机类型检查、163 项测试、iOS Metro 打包和 Hermes 字节码编译通过。真实设备与模型验收另列在 §9。普通会话删除后的 Host 行清理仍由 B-41 跟进。

@@ -24,6 +24,7 @@
 - **B-10**　磁盘写满后外部会话既不能续发也不能转发。恢复预检沿用普通命令的校验，遇到 `outputRecoveryIncomplete` 一律拒绝，再被显示成"请检查连接后重试"；没有针对写满的处理，也没有"从已核验的历史新建会话"的出路。完整场景（写满、释放空间、重启、转发）待运行确认。
 - **B-11**　桌面重启后 Goal 一直等着已经中断的派单。退出、关窗和主动停止走同一条 `stop()`，清空回执队列、中止作业并删掉历史，但落盘的 `waiting / finite_background_work` 状态还在，冷启动时没有对账。
 - **B-41**　删除普通会话后，Host 库里仍留着它含正文的历史行（2026-12-20 第 6 步核对时发现）。桌面 `sessions:delete` 走 `desktop/src/main/shell/session-lifecycle.ts` 的 `deleteDesktopSession`，只删会话目录、附件和浏览器分区，不清 Host 库：目录行（`registered_sessions`、来源、`session_settings`、回执）和历史行（`items`、`turns`、`projection_state`）都留着。会话已读不到，但历史行要等下次有人读这个会话才被懒清理，删了的会话正文因此长期留在磁盘上。快聊关闭时已改为调用清除命令（第 6 步 D3），普通会话没有接。修法：`sessions:delete` 和归档清理也调用同一个清除命令。验收：删除普通会话后，Host 库里按会话号查不到任何行。
+  - 第 9 步补充验收。普通删除和归档清理都要在再次读取会话之前直接查库，确认 `items`、`turns` 和 `projection_state` 已清空。重启 Host 再查一次，避免把读取时的懒清理误判成删除成功。
 
 ### Mimi
 
@@ -68,7 +69,7 @@
 
 - **R-1**　会话设置单一权威 + 手机打开会话（12-15 已定）。权限和模型存进新会话目录，主进程为唯一权威，桌面和手机读同一份；手机只看最近、上滑再加载。解决切换会话时权限按钮先变绿、闪"不支持权限模式"，以及手机开会话卡很久。不做界面层补丁。
   - 第 1 步的设置存储、生效值解析和目录读写已随 [#851](https://github.com/cjhyy/codeshell/pull/851)、[#856](https://github.com/cjhyy/codeshell/pull/856) 合入集成分支。
-  - 第 2 步已随 [#853](https://github.com/cjhyy/codeshell/pull/853) 合入集成分支。主进程按本轮实际权限和模型发送，渲染层不再代答审批（B-19）。
+  - **B-19 已完成**。原目录方案第 2 步并入 session-v2 第 3 步 C，见 [#853](https://github.com/cjhyy/codeshell/pull/853)（`94cca9918`）。主进程按本轮实际权限和模型发送，原生引擎和外部运行时按实际生效的权限决定是否自动批准，渲染层不再代答。回归见 `packages/desktop/src/main/external-runtime-service.test.ts` 的 `B-19 live external approvals`。
   - 第 3 步：桌面界面改读目录，闪烁到这一步才消失。
   - 第 4 步的新建会话登记已随 [#852](https://github.com/cjhyy/codeshell/pull/852) 合入集成分支，覆盖 Claude Code、Codex 和无项目会话。第 7 步手机改读 v3 后 B-15（未登记会话不再邀请发首条、失败可重试）和 B-16（模型按钮按目录回显）已修，测试见 `packages/web/src/hooks/mobileSessionReads.test.ts` 的打开失败重试、未登记与无权、空会话三例，`apps/mobile/tests/work-screen.test.ts` 和 `apps/mobile/tests/composer-controls.test.ts` 的模型回显用例。
   - 第 5 步：日志校验改增量。第 6 步：摘要视图。
