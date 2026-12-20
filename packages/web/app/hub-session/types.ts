@@ -1,11 +1,12 @@
 import type {
-  SessionInputReceipt,
   SessionItem,
   SessionItemOf,
   SessionTurn,
   SessionV3Params,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
+
+import type { OptimisticInput } from "../../src/session/client.js";
 
 export type HubSessionPhase = "empty" | "loading" | "failed" | "unpublished" | "ready";
 export type HubItemRange = NonNullable<SessionV3Params<"session-v2/items/read">["range"]>;
@@ -17,7 +18,7 @@ export interface HubOptimisticInput {
   clientMessageId: string;
   text: string;
   attachmentNames?: readonly string[];
-  status: SessionInputReceipt["status"] | "sending";
+  status: OptimisticInput["status"];
 }
 
 /**
