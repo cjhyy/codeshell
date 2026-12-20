@@ -1826,15 +1826,25 @@ test("after a network drop the Hub shared client shows the same items as a direc
       (f) => f.method === "session-v2/sessions/submitInput",
     )!.params;
     const root = join(dir, "data", "worker");
-    writeFileSync(join(root, `persist-${inputId}`), "");
-    writeFileSync(join(root, `finish-${inputId}`), "");
+    // probe.wait searches the entire connection history, including the previous turn.
+    let finishedRevision = 0;
+    const finishInput = async (id: string) => {
+      writeFileSync(join(root, `persist-${id}`), "");
+      await probe.wait(
+        (event) => event.method === "test/inputWritten" && event.params.inputId === id,
+      );
+      writeFileSync(join(root, `finish-${id}`), "");
+      const { params } = await probe.wait(
+        (event) =>
+          event.method === "serve/sessionStatus" &&
+          event.params.sessionId === sessionId &&
+          event.params.revision > finishedRevision &&
+          !event.params.running,
+      );
+      finishedRevision = params.revision;
+    };
+    await finishInput(inputId!);
     // The receipt may settle on the next 2.5 s recovery tick, past one render wait.
-    await probe.wait(
-      (event) =>
-        event.method === "serve/sessionStatus" &&
-        event.params.sessionId === sessionId &&
-        !event.params.running,
-    );
     for (let tries = 0; tries < 4 && (app().uncertain || app().running); tries++)
       await waitForRender("first input accepted", () => !app().uncertain && !app().running).catch(
         () => {},
@@ -1894,14 +1904,7 @@ test("after a network drop the Hub shared client shows the same items as a direc
         })
       ).error,
     ).toBeUndefined();
-    writeFileSync(join(root, `persist-${secondId}`), "");
-    writeFileSync(join(root, `finish-${secondId}`), "");
-    await probe.wait(
-      (event) =>
-        event.method === "serve/sessionStatus" &&
-        event.params.sessionId === sessionId &&
-        !event.params.running,
-    );
+    await finishInput(secondId);
     publish(rowIds()[1]!, secondId, "while the tab was away", "second answer");
     await act(async () => app().retryConnection());
     await waitForRender(
