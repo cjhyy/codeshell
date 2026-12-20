@@ -10,8 +10,7 @@ import { InvalidParams } from "../../main/desktop-host/server.js";
 import { getProjectStore } from "../../main/project-store.js";
 import { requireRendererProjectPath } from "../../main/renderer-project-path.js";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
-import type { CcRoomReads, CliKind, WindowCcRoomReads } from "../../shared/cc-room-reads.js";
-import { isDesktopSessionId } from "../../shared/disk-session-query.js";
+import type { CcRoomReads, CliKind, HostCcRoomRead } from "../../shared/cc-room-reads.js";
 
 function kind(value: unknown): CliKind {
   if (value !== "claude-code" && value !== "codex") throw new InvalidParams("Invalid CLI kind");
@@ -48,9 +47,7 @@ async function projectRead<T>(cwd: string, run: (path: string) => Promise<T>, cu
     throw new HostRevokedError();
   return value;
 }
-export function ccRoomReads(
-  history: Pick<ActivityHistoryWorker, "externalSessions" | "externalHistory">,
-) {
+export function ccRoomReads(history: Pick<ActivityHistoryWorker, "externalSessions">) {
   async function probe(input: unknown, current: () => void) {
     await hostRuntimePath.ready;
     current();
@@ -67,28 +64,7 @@ export function ccRoomReads(
       current,
     );
   }
-  function read(input: unknown, current: () => void) {
-    const p = businessArguments(input, ["kind", "cwd", "sessionId", "limit", "before"]);
-    const cli = kind(p.kind);
-    const { sessionId, limit, before } = p;
-    if (
-      !isDesktopSessionId(sessionId) ||
-      typeof limit !== "number" ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      limit > 500 ||
-      (before !== undefined &&
-        (typeof before !== "number" || !Number.isSafeInteger(before) || before < 0))
-    )
-      throw new InvalidParams("Invalid CLI history request");
-    return projectRead(
-      textArgument(p.cwd),
-      (cwd) => history.externalHistory({ cwd, kind: cli, sessionId, limit, before }),
-      current,
-    );
-  }
-  // Both transports use the same validators and check their live grant after I/O.
-  function checked<K extends keyof WindowCcRoomReads>(
+  function checked<K extends HostCcRoomRead>(
     method: K,
     run: (input: unknown, current: () => void) => Promise<CcRoomReads[K]["result"]>,
   ) {
@@ -103,20 +79,20 @@ export function ccRoomReads(
       const operations = {
         "ccRoom/probe": probe,
         "ccRoom/sessions": sessions,
-        "ccRoom/history": read,
       };
-      return async <K extends keyof CcRoomReads>(method: K, input: CcRoomReads[K]["params"]) => {
+      return async <K extends HostCcRoomRead>(method: K, input: CcRoomReads[K]["params"]) => {
         const result = await operations[method](input, () => signal.throwIfAborted());
         signal.throwIfAborted();
         return result as CcRoomReads[K]["result"];
       };
     },
-    // Windows only probe and list; phones read CLI history through `read` and `native`.
-    methods: [checked("ccRoom/probe", probe), checked("ccRoom/sessions", sessions)],
+    methods: [
+      checked("ccRoom/probe", probe),
+      checked("ccRoom/sessions", sessions),
+    ],
     native: {
       "ccRoom/probe": (p, grant) => probe(p, grant.assertCurrent),
       "ccRoom/sessions": (p, grant) => sessions(p, () => grant.signal.throwIfAborted()),
-      "ccRoom/history": (p, grant) => read(p, () => grant.signal.throwIfAborted()),
-    } satisfies Pick<import("./business-calls.js").BusinessMethods, keyof CcRoomReads>,
+    } satisfies Pick<import("./business-calls.js").BusinessMethods, HostCcRoomRead>,
   };
 }

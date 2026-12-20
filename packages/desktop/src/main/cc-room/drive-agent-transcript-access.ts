@@ -10,9 +10,8 @@ type BackgroundHost = NonNullable<TaskInboxSourcesDeps["background"]>;
 
 /** A delegation can launch outside registered project roots. Its exact Host
  * job identity permits observing that transcript, never authorizing a cwd for
- * commands or takeover. Grants belong to the window that opened the room. */
+ * commands or takeover. */
 export class DriveAgentTranscriptAccess {
-  private readonly observations = new Map<string | number, Map<string, LinkedSessionTarget>>();
 
   constructor(
     private readonly list: BackgroundHost["list"],
@@ -20,7 +19,6 @@ export class DriveAgentTranscriptAccess {
   ) {}
 
   async open<T extends { roomId: string; cwd: string }>(
-    senderId: string | number,
     source: unknown,
     target: { externalSessionId: unknown; cwd: unknown; kind: unknown },
     open: (target: LinkedSessionTarget) => T,
@@ -56,44 +54,10 @@ export class DriveAgentTranscriptAccess {
       cwd,
       kind: target.kind,
     };
-    // RoomManager still validates the authoritative on-disk CLI identity. A
-    // failed open must not grant subsequent subscription access.
+    // RoomManager still validates the authoritative on-disk CLI identity.
     const result = open(authorized);
     if (resolve(result.cwd) !== cwd) throw new Error("DriveAgent transcript room cwd mismatch");
-    let rooms = this.observations.get(senderId);
-    if (!rooms) this.observations.set(senderId, (rooms = new Map()));
-    rooms.set(result.roomId, authorized);
     return result;
-  }
-
-  async requireSubscription(
-    senderId: string | number,
-    roomId: string,
-    target: { externalSessionId: unknown; cwd: unknown; kind: unknown },
-  ): Promise<string> {
-    const observed = this.observations.get(senderId)?.get(roomId);
-    if (
-      !observed ||
-      observed.externalSessionId !== target.externalSessionId ||
-      observed.kind !== target.kind ||
-      (await canonicalDirectory(target.cwd)) !== observed.cwd ||
-      this.observations.get(senderId)?.get(roomId) !== observed
-    ) {
-      throw new Error("DriveAgent transcript subscription has no matching observation");
-    }
-    return observed.cwd;
-  }
-
-  forgetSender(senderId: string | number): void {
-    this.observations.delete(senderId);
-  }
-
-  /** Ending the room revokes observations opened by any document or transport. */
-  forgetRoom(roomId: string): void {
-    for (const [owner, rooms] of this.observations) {
-      rooms.delete(roomId);
-      if (rooms.size === 0) this.observations.delete(owner);
-    }
   }
 }
 

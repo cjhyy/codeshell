@@ -6,19 +6,13 @@
  */
 import type { PermissionMode as CorePermissionMode } from "../types.js";
 
-/** Attachment summary shown on a phone conversation row (also stored on CLI room messages). */
+/** Attachment summary shown on a phone conversation row. */
 export interface MobileHistoryAttachment {
   name: string;
   mime?: string;
   size: number;
   path?: string;
   absPath?: string;
-  attachmentId?: string;
-  offset?: number;
-  roomSeq?: number;
-  width?: number;
-  height?: number;
-  preview?: "thumbnail" | "original" | "file" | "unavailable";
 }
 
 /** Permission modes supported by the mobile remote wire protocol. */
@@ -70,23 +64,6 @@ export interface CcDiscoveredSession {
   lastMessageAt?: number;
   /** Omitted when bounded discovery cannot establish the full message count. */
   messageCount?: number;
-}
-
-/** Mirror of core HistoryMessage. */
-export interface CcHistoryMessage {
-  role: "user" | "assistant";
-  text: string;
-  tools?: {
-    /** Transcript tool_use id, so a live result after the snapshot seals the card. */
-    id?: string;
-    name: string;
-    summary: string;
-    args?: Record<string, unknown>;
-    /** Present once the transcript holds the matching tool_result. */
-    result?: string;
-    isError?: boolean;
-  }[];
-  ts?: number;
 }
 
 /** Mirror of cc-room ApprovalDecision. `answer` carries the user's
@@ -379,27 +356,6 @@ export type MobileClientEvent =
       /** turnQueue capability: admit behind the current turn in the Host FIFO. */
       queue?: true;
     }
-  | {
-      type: "room.history";
-      roomId: string;
-      sinceSeq?: number;
-      page?: boolean;
-      cursor?: string;
-      limit?: number;
-      requestId?: string;
-    }
-  /** One bounded chunk of a room tool result referenced by a message's `detail`. */
-  | {
-      type: "room.itemDetail";
-      roomId: string;
-      detailId: string;
-      toolId: string;
-      /** `text`, or the index of a file's diff in `detail.files`. */
-      part: "text" | number;
-      /** UTF-8 byte offset from a previous chunk's `nextOffset`; 0 to start. */
-      offset?: number;
-      requestId: string;
-    }
   // ── CC Room (external claude CLI / codex sessions, per-project) ───────
   //   `kind` selects which CLI to probe/list/open/read (defaults to
   //   "claude-code" when absent, so older phone clients keep working).
@@ -424,28 +380,6 @@ export type MobileClientEvent =
       /** Open for viewing: never starts or restarts the CLI. A dormant room
        * stays "idle" until the first send / mode or model switch / takeover. */
       view?: boolean;
-      /** Subscribe this viewer to the transcript in the same round trip:
-       * ccRoom.opened then carries `transcript` (no ccRoom.subscribeTranscript). */
-      transcriptLimit?: number;
-    }
-  | {
-      type: "ccRoom.subscribeTranscript";
-      roomId: string;
-      sessionId: string;
-      cwd: string;
-      limit: number;
-      kind?: "claude-code" | "codex";
-    }
-  | { type: "ccRoom.unsubscribeTranscript"; roomId: string }
-  | {
-      type: "ccRoom.readHistory";
-      cwd: string;
-      sessionId: string;
-      limit: number;
-      kind?: "claude-code" | "codex";
-      /** Page backwards: messages before this index of the parsed transcript
-       * (a previous reply's startIndex). Omitted reads the latest messages. */
-      before?: number;
     }
   | {
       /** Take over an observe-only CLI session (the Desktop "继续对话 / 接管"
@@ -537,28 +471,6 @@ export interface MobileTurnQueueState {
   /** stopped: the user stopped the current turn. failed/uncertain: the head did not run. */
   paused?: "stopped" | "failed" | "uncertain";
   entries: MobileTurnQueueEntry[];
-}
-
-/** Atomic transcript backlog + live subscription of one CLI room view. */
-export interface CcTranscriptSnapshot {
-  active: boolean;
-  messages: CcHistoryMessage[];
-  hasMore: boolean;
-  totalCount: number;
-  /** Transcript index of messages[0] (pages back via ccRoom.readHistory.before). */
-  startIndex?: number;
-  roomCursor: number;
-  /** Host notices, refused turns and verified attachment rows, in room sequence order. */
-  roomActivity?: {
-    seq: number;
-    ts: number;
-    from: "user" | "system";
-    type: "text" | "error" | "status";
-    text?: string;
-    summary?: string;
-    reason?: "thread_occupied";
-    attachments?: Array<MobileHistoryAttachment & { path: string }>;
-  }[];
 }
 
 export type MobileServerEvent =
@@ -774,31 +686,7 @@ export type MobileServerEvent =
       /** The room.create requestId this room answers (roomCreate capability). */
       requestId?: string;
     }
-  | { type: "room.message"; roomId: string; msg: unknown }
-  | {
-      type: "room.history.ok";
-      roomId: string;
-      messages: unknown[];
-      latestSeq: number;
-      page?: { snapshotId: string; throughSeq: number; nextCursor?: string; complete: boolean };
-      requestId?: string;
-    }
-  | {
-      type: "room.itemDetail.ok";
-      roomId: string;
-      requestId: string;
-      detailId: string;
-      part: "text" | number;
-      offset: number;
-      /** Absent on the last chunk. */
-      nextOffset?: number;
-      /** Stored body size; `originalBytes > bytes` means it was kept truncated. */
-      bytes: number;
-      originalBytes: number;
-      text: string;
-    }
   | { type: "room.closed"; roomId: string }
-  | { type: "room.recovery"; roomId: string; message: string }
   | {
       type: "room.error";
       reason?: "writer_occupied";
@@ -852,25 +740,6 @@ export type MobileServerEvent =
       requestId?: string;
       /** True when the process was (re)started under a new mode. */
       changed?: boolean;
-      /** The ccRoom.transcriptSubscribed snapshot, when the open asked for
-       * `transcriptLimit` and the subscription succeeded. */
-      transcript?: CcTranscriptSnapshot;
-    }
-  | ({
-      type: "ccRoom.transcriptSubscribed";
-      roomId: string;
-      sessionId: string;
-    } & CcTranscriptSnapshot)
-  | {
-      type: "ccRoom.readHistory.ok";
-      sessionId: string;
-      messages: CcHistoryMessage[];
-      hasMore: boolean;
-      totalCount: number;
-      /** Index of messages[0] in the parsed transcript; absent on older Hosts. */
-      startIndex?: number;
-      /** Echo of a paged request's `before`. */
-      before?: number;
     }
   | {
       type: "ccRoom.approvalResolved";

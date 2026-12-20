@@ -30,7 +30,7 @@ describe("parseMobileClientEvent", () => {
     }
   });
 
-  test("room item detail reads are bounded and carry their scope", () => {
+  test("old room detail frames are refused", () => {
     const read = {
       type: "room.itemDetail",
       roomId: "room-1",
@@ -40,14 +40,8 @@ describe("parseMobileClientEvent", () => {
       offset: 32768,
       requestId: "detail:1",
     };
-    expect(parseMobileClientEvent(read) as unknown).toEqual(read);
-    expect(parseMobileClientEvent({ ...read, part: 3 })).toBeDefined();
-    expect(parseMobileClientEvent({ ...read, part: 200 })).toBeUndefined();
-    expect(parseMobileClientEvent({ ...read, part: "diff" })).toBeUndefined();
-    expect(parseMobileClientEvent({ ...read, offset: -1 })).toBeUndefined();
-    expect(parseMobileClientEvent({ ...read, requestId: undefined })).toBeUndefined();
-    expect(parseMobileClientEvent({ ...read, toolId: undefined })).toBeUndefined();
-    expect(parseMobileClientEvent({ ...read, cwd: "/elsewhere" })).toBeUndefined();
+    expect(parseMobileClientEvent(read)).toBeUndefined();
+    expect(parseMobileClientEvent({ ...read, part: 3 })).toBeUndefined();
   });
 
   test("room approval catalog and scoped detail requests", () => {
@@ -108,7 +102,7 @@ describe("parseMobileClientEvent", () => {
     expect(parseMobileClientEvent({ ...detail, parentSessionId: undefined })).toBeUndefined();
   });
 
-  test("CLI take-over and paged history requests are bounded", () => {
+  test("take-over remains available after retiring direct CLI reads", () => {
     const takeOver = {
       type: "ccRoom.takeOver",
       roomId: "r1",
@@ -121,10 +115,9 @@ describe("parseMobileClientEvent", () => {
     for (const change of [{ kind: "other" }, { kind: undefined }, { requestId: "" }, { cwd: "" }])
       expect(parseMobileClientEvent({ ...takeOver, ...change })).toBeUndefined();
     const page = { type: "ccRoom.readHistory", cwd: "/repo", sessionId: "s1", limit: 100 };
-    expect(parseMobileClientEvent(page)).toEqual(page);
-    expect(parseMobileClientEvent({ ...page, before: 0 })?.type).toBe("ccRoom.readHistory");
-    for (const before of [-1, 1.5, "8", Infinity])
-      expect(parseMobileClientEvent({ ...page, before })).toBeUndefined();
+    expect(parseMobileClientEvent(page)).toBeUndefined();
+    for (const type of ["ccRoom.subscribeTranscript", "ccRoom.unsubscribeTranscript"])
+      expect(parseMobileClientEvent({ ...page, type, roomId: "room_abc_def" })).toBeUndefined();
   });
   test("approval replies retain the worker route and reject malformed generations", () => {
     const reply = {
@@ -471,7 +464,7 @@ test("the retired phone history protocol is refused before it reaches the Host",
   });
 });
 
-test("Room pages bound view correlation, filter and opaque continuation fields", () => {
+test("first and continuation requests to the old room reader are refused", () => {
   const first = {
     type: "room.history",
     roomId: "room_abc_def",
@@ -480,19 +473,10 @@ test("Room pages bound view correlation, filter and opaque continuation fields",
     limit: 200,
     requestId: "viewer:1",
   };
-  expect(parseMobileClientEvent(first)).toEqual(first);
-  expect(parseMobileClientEvent({ ...first, sinceSeq: undefined, cursor: "opaque" })).toBeDefined();
-  for (const patch of [
-    { limit: 0 },
-    { limit: 501 },
-    { limit: 1.5 },
-    { page: "yes" },
-    { cursor: "x".repeat(2049), sinceSeq: undefined },
-    { cursor: "opaque" },
-    { cursor: "opaque", page: false, sinceSeq: undefined },
-    { requestId: "x".repeat(513) },
-  ])
-    expect(parseMobileClientEvent({ ...first, ...patch })).toBeUndefined();
+  expect(parseMobileClientEvent(first)).toBeUndefined();
+  expect(
+    parseMobileClientEvent({ ...first, sinceSeq: undefined, cursor: "opaque" }),
+  ).toBeUndefined();
 });
 
 test("Panel source labels are bounded observation metadata on chat.send", () => {
@@ -671,7 +655,7 @@ test("CLI model changes require an exact room and correlation id with a bounded 
     expect(parseMobileClientEvent({ ...event, ...patch })).toBeUndefined();
 });
 
-test("a CLI view open may subscribe in the same round trip but never change the model", () => {
+test("a CLI view open cannot subscribe to legacy reads or change the model", () => {
   const event = {
     type: "ccRoom.openSession",
     sessionId: "thread",
@@ -679,7 +663,6 @@ test("a CLI view open may subscribe in the same round trip but never change the 
     mode: "default",
     requestId: "open-1",
     view: true,
-    transcriptLimit: 150,
   };
   expect(parseMobileClientEvent(event)).toEqual(event);
   for (const patch of [

@@ -406,21 +406,20 @@ export class MobileTurnQueueHost {
    * A persisted room message may mark a turn boundary. It only prompts a
    * re-check: idleness is always read from the RoomManager's own state.
    */
-  observeRoomMessage(roomId: string, message: unknown): void {
-    const msg = (message ?? {}) as { from?: unknown; type?: unknown; reason?: unknown };
+  roomTurnEnded(roomId: string, reason?: string): void {
     const target = { kind: "room" as const, roomId };
-    if (msg.from === "system" && msg.type === "error" && msg.reason === "thread_occupied") {
+    if (reason === "thread_occupied") {
       // The handed-off entry retains its receipt. Hold later inputs until
       // the user chooses to continue, even if the turn's process has exited.
       this.pauseForStop(target);
       this.queue.terminal(target);
-    } else if (msg.from === "agent" && msg.type === "turn_end") {
+    } else {
       // A shared connection can lose the result of an already accepted turn.
       // Keep its receipt, but pause successors and do not use this as evidence
       // that any unresolved input was absent.
-      if (msg.reason === "replay_incomplete") this.pauseForStop(target);
+      if (reason === "replay_incomplete") this.pauseForStop(target);
       else this.queue.terminal(target);
-    } else if (msg.from !== "user") void this.queue.pump(target);
+    }
   }
 
   /** Direct room sends share the Stop fence while their attachments are staging. */

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readCodexRecentHistory } from "@cjhyy/code-shell-capability-coding/orchestration";
+import { findCodexRolloutFile } from "@cjhyy/code-shell-capability-coding/orchestration";
 import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import type { TaskInboxBackgroundEntry } from "../task-inbox/task-inbox-sources.js";
 import { requireRendererLinkedSessionPath } from "../renderer-project-path.js";
@@ -51,13 +51,11 @@ describe("DriveAgent transcript observation authority", () => {
       },
       () => [{ ...f.job, status: "unknown", canCancel: false }],
     );
-    await expect(access.open(10, f.source, f.target, f.open)).resolves.toEqual({
+    await expect(access.open(f.source, f.target, f.open)).resolves.toEqual({
       roomId: "room-1",
       cwd: f.cwd,
     });
     expect(workerReads).toBe(0);
-    await expect(access.requireSubscription(10, "room-1", f.target)).resolves.toBe(f.cwd);
-    await expect(access.requireSubscription(11, "room-1", f.target)).rejects.toThrow();
   });
 
   test("falls back to the live worker when the retained identity is not ready", async () => {
@@ -70,7 +68,7 @@ describe("DriveAgent transcript observation authority", () => {
       },
       () => [{ ...f.job, externalSessionId: undefined }],
     );
-    await expect(access.open(10, f.source, f.target, f.open)).resolves.toMatchObject({
+    await expect(access.open(f.source, f.target, f.open)).resolves.toMatchObject({
       roomId: "room-1",
     });
     expect(workerReads).toBe(1);
@@ -86,16 +84,15 @@ describe("DriveAgent transcript observation authority", () => {
       { ...f.source, jobId: "other" },
       { ...f.source, sourceSessionId: "other" },
     ]) {
-      await expect(access.open(10, source, f.target, f.open)).rejects.toThrow();
+      await expect(access.open(source, f.target, f.open)).rejects.toThrow();
     }
     for (const target of [
       { ...f.target, externalSessionId: "other" },
       { ...f.target, kind: "claude-code" },
       { ...f.target, cwd: f.project },
     ]) {
-      await expect(access.open(10, f.source, target, f.open)).rejects.toThrow();
+      await expect(access.open(f.source, target, f.open)).rejects.toThrow();
     }
-    await expect(access.requireSubscription(10, "room-1", f.target)).rejects.toThrow();
   });
 
   test("reads a delegated Codex transcript outside project roots without spawning or granting takeover", async () => {
@@ -135,18 +132,16 @@ describe("DriveAgent transcript observation authority", () => {
         isRunning: () => starts > 0,
         stop: () => {},
       }),
-      onMessage: () => {},
     });
-    const linked = await f.access.open(10, f.source, f.target, (target) =>
+    const linked = await f.access.open(f.source, f.target, (target) =>
       manager.openLinkedSession(target.externalSessionId, target.cwd, target.kind),
     );
     expect(linked.status).toBe("observing");
     expect(starts).toBe(0);
     expect(manager.open(linked.roomId)).toEqual({ status: "observing" });
-    const cwd = await f.access.requireSubscription(10, linked.roomId, f.target);
-    expect(readCodexRecentHistory(cwd, "thread-1", 20, codexHome).messages).toEqual([
-      { role: "assistant", text: "Fixing the Linux CI failure" },
-    ]);
+    expect(findCodexRolloutFile(codexHome, linked.cwd, "thread-1")).toBe(
+      join(sessions, "rollout-thread-1.jsonl"),
+    );
     // The writable takeover IPC retains this gate, with no observation fallback.
     await expect(requireRendererLinkedSessionPath(f.cwd, pathOptions)).rejects.toThrow(
       "not registered",
@@ -162,7 +157,7 @@ describe("DriveAgent transcript observation authority", () => {
       { ...f.source, jobId: "other" },
       { ...f.source, sourceSessionId: "other" },
     ]) {
-      await expect(f.access.open(10, source, f.target, f.open)).rejects.toThrow();
+      await expect(f.access.open(source, f.target, f.open)).rejects.toThrow();
     }
     for (const target of [
       { ...f.target, externalSessionId: "other" },
@@ -170,44 +165,21 @@ describe("DriveAgent transcript observation authority", () => {
       { ...f.target, cwd: f.project },
       { ...f.target, cwd: "relative" },
     ]) {
-      await expect(f.access.open(10, f.source, target, f.open)).rejects.toThrow();
+      await expect(f.access.open(f.source, target, f.open)).rejects.toThrow();
     }
     const unrelatedJob = new DriveAgentTranscriptAccess(async () => [
       { ...f.job, jobKind: "video" },
     ]);
-    await expect(unrelatedJob.open(10, f.source, f.target, f.open)).rejects.toThrow();
-    await expect(f.access.requireSubscription(10, "room-1", f.target)).rejects.toThrow();
+    await expect(unrelatedJob.open(f.source, f.target, f.open)).rejects.toThrow();
   });
 
-  test("grants only after disk identity validation succeeds, and scopes subscriptions to a window and room", async () => {
+  test("rejects a disk identity mismatch", async () => {
     const f = await fixture();
     await expect(
-      f.access.open(10, f.source, f.target, () => {
+      f.access.open(f.source, f.target, () => {
         throw new Error("transcript identity mismatch");
       }),
     ).rejects.toThrow("identity mismatch");
-    await expect(f.access.requireSubscription(10, "room-1", f.target)).rejects.toThrow();
-    await f.access.open(10, f.source, f.target, f.open);
-    await expect(f.access.requireSubscription(11, "room-1", f.target)).rejects.toThrow();
-    await expect(f.access.requireSubscription(10, "room-2", f.target)).rejects.toThrow();
-    for (const target of [
-      { ...f.target, cwd: f.project },
-      { ...f.target, externalSessionId: "other" },
-      { ...f.target, kind: "claude-code" },
-    ]) {
-      await expect(f.access.requireSubscription(10, "room-1", target)).rejects.toThrow();
-    }
-    await f.access.open(11, f.source, f.target, f.open);
-    await f.access.open(11, f.source, f.target, (target) => ({ roomId: "room-2", cwd: target.cwd }));
-    const inFlight = f.access.requireSubscription(10, "room-1", f.target);
-    f.access.forgetRoom("room-1");
-    await expect(inFlight).rejects.toThrow();
-    await expect(f.access.requireSubscription(11, "room-1", f.target)).rejects.toThrow();
-    await expect(f.access.requireSubscription(11, "room-2", f.target)).resolves.toBe(f.cwd);
-    await expect(f.access.requireSubscription(10, "room-1", f.target)).rejects.toThrow();
-    await f.access.open(10, f.source, f.target, f.open);
-    f.access.forgetSender(10);
-    await expect(f.access.requireSubscription(10, "room-1", f.target)).rejects.toThrow();
   });
 
   test("canonicalizes the job directory and rejects a retargeted symlink", async () => {
@@ -215,10 +187,9 @@ describe("DriveAgent transcript observation authority", () => {
     const alias = join(f.root, "alias");
     await symlink(f.cwd, alias, "dir");
     const target = { ...f.target, cwd: alias };
-    await f.access.open(10, f.source, target, f.open);
-    await expect(f.access.requireSubscription(10, "room-1", target)).resolves.toBe(f.cwd);
+    await f.access.open(f.source, target, f.open);
     await rm(alias);
     await symlink(f.project, alias, "dir");
-    await expect(f.access.requireSubscription(10, "room-1", target)).rejects.toThrow();
+    await expect(f.access.open(f.source, target, f.open)).rejects.toThrow();
   });
 });

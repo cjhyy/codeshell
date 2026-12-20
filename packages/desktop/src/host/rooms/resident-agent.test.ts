@@ -205,6 +205,7 @@ describe("ResidentAgentProcess spawn failure", () => {
     let reportExit!: () => void;
     const exitSeen = new Promise<void>((resolve) => (reportExit = resolve));
     const manager = new RoomManager({
+      onRoomEnded: () => reportExit(),
       rootDir: join(root, "rooms"),
       createAgent: (room, onEvent) => {
         created += 1;
@@ -216,9 +217,6 @@ describe("ResidentAgentProcess spawn failure", () => {
           onEvent,
         });
       },
-      onMessage: (_id, message) => {
-        if (message.type === "agent_exit") reportExit();
-      },
     });
     try {
       const room = manager.createRoom({ cwd: root });
@@ -229,9 +227,6 @@ describe("ResidentAgentProcess spawn failure", () => {
           setTimeout(() => reject(new Error("spawn failure was not terminal")), 2_000),
         ),
       ]);
-      const messages = manager.getMessages(room.id).map((message) => message.type);
-      expect(messages).toContain("error");
-      expect(messages.indexOf("error")).toBeLessThan(messages.indexOf("agent_exit"));
       expect(manager.isOpen(room.id)).toBe(false);
 
       // Install the CLI at the same path and reopen with the same mode.

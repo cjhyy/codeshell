@@ -14,7 +14,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { claudeSessionHomeCwd } from "./claude-session-home.js";
 import { encodeCwd } from "./claude-session-paths.js";
-import { parseRecentHistory } from "./session-history.js";
+import { countClaudeMessages } from "./session-history.js";
 import { cachedSessionTitle } from "./session-title-cache.js";
 
 export { encodeCwd } from "./claude-session-paths.js";
@@ -480,7 +480,7 @@ function completeSnapshotMessageCount(raw: string) {
       return undefined;
     }
   }
-  return parseRecentHistory(raw, 1).totalCount;
+  return countClaudeMessages(raw);
 }
 
 /** Leading records without cwd or message content (e.g. `mode`) that may precede identity. */

@@ -39,7 +39,6 @@ type Effects = {
   confirm: typeof confirmOnDesktop;
   listBackground: ConstructorParameters<typeof DriveAgentTranscriptAccess>[0];
   projects(device: string): Promise<void>;
-  transcriptEnded?(roomId: string): void;
   publish(event: RoomRuntimeEvent): void;
 };
 const allowedReplies = new Set([
@@ -49,25 +48,18 @@ const allowedReplies = new Set([
   "ccRoom.listSessions.ok",
   "ccRoom.opened",
   "ccRoom.probe.ok",
-  "ccRoom.readHistory.ok",
-  "ccRoom.transcriptSubscribed",
   "chat.queued",
   "queue.error",
   "queue.state",
   "room.accepted",
   "room.checked",
   "room.error",
-  "room.history.ok",
-  "room.itemDetail.ok",
   "room.list.ok",
   "room.opened",
 ]);
-import { RoomObservers } from "./room-observers.js";
 export class NativeRooms {
-  private readonly observers = new RoomObservers();
   private resumeViews = false;
   private readonly openRooms = new Set<string>();
-  private rootIdentity?: { peer: PrivateHostPeer; value: Promise<string> };
   // Only targets whose previous published queue contained entries are needed
   // to issue fresh snapshots. No message, upload or execution intent is kept.
   private readonly queueTargets = new Map<string, Set<string>>();
@@ -106,13 +98,6 @@ export class NativeRooms {
           );
         }
       await Promise.allSettled(snapshots);
-      await this.observers.resume((roomId) =>
-        this.deps.publish({
-          type: "room.recovery",
-          roomId,
-          message: "房间服务重启后未能重新验证转录订阅，请重新打开。",
-        }),
-      );
     }
   }
   private readonly viewers = new Map<string, { device: string; active: AbortController }>();
@@ -122,65 +107,16 @@ export class NativeRooms {
     private readonly deps: Effects,
     private readonly ready?: (signal: AbortSignal) => Promise<void>,
   ) {}
-  async attachment(
-    deviceId: string,
-    input: import("@cjhyy/code-shell-core/session-v2").MobileRoomAttachmentParams,
-    signal: AbortSignal,
-  ) {
-    await this.ready?.(signal);
-    const allowed = () => !signal.aborted && this.deps.remote.isTrustedDevice(deviceId);
-    if (!allowed()) return { status: "denied" as const };
-    const peer = this.peer();
-    const result = await peer.call<
-      import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead
-    >("rooms/attachment", input, signal);
-    if (!allowed() || this.peer() !== peer) return { status: "denied" as const };
-    return result;
-  }
-  async root() {
-    const signal = AbortSignal.timeout(15000);
-    await this.ready?.(signal);
-    const peer = this.peer();
-    if (this.rootIdentity?.peer === peer) return this.rootIdentity.value;
-    const value = peer.call<string>("rooms/root", {}, signal).catch((error) => {
-      if (this.rootIdentity?.peer === peer) this.rootIdentity = undefined;
-      throw error;
-    });
-    this.rootIdentity = { peer, value };
-    return value;
-  }
   async phone(event: AuthenticatedMobileClientEvent) {
     const { viewerId, deviceId } = event;
     if (!viewerId || !deviceId || !this.deps.remote.hasAuthenticatedViewer(viewerId, deviceId))
       throw Error("Room requester disconnected");
-    if (event.type === "ccRoom.subscribeTranscript") {
-      await this.observers.subscribe("mobile:" + viewerId, event.roomId, (_resume, active) =>
-        this.sendPhone(event, deviceId, viewerId, active),
-      );
-      return;
-    }
-    if (event.type === "ccRoom.unsubscribeTranscript")
-      this.observers.remove("mobile:" + viewerId, event.roomId);
-    const value = await this.sendPhone(event, deviceId, viewerId);
-    const roomId = (value as { transcriptRoomId?: unknown } | undefined)?.transcriptRoomId;
-    if (event.type === "ccRoom.openSession" && typeof roomId === "string") {
-      const { sessionId, cwd, kind, transcriptLimit: limit = 150 } = event;
-      const resubscribe = { type: "ccRoom.subscribeTranscript" as const, roomId, sessionId, cwd };
-      this.observers.adopt("mobile:" + viewerId, roomId, (_resume, active) =>
-        this.sendPhone(
-          { ...resubscribe, limit, kind, deviceId, viewerId },
-          deviceId,
-          viewerId,
-          active,
-        ),
-      );
-    }
+    await this.sendPhone(event, deviceId, viewerId);
   }
   private async sendPhone(
     event: AuthenticatedMobileClientEvent,
     deviceId: string,
     viewerId: string,
-    scope?: AbortSignal,
   ) {
     if (!this.deps.remote.hasAuthenticatedViewer(viewerId, deviceId))
       throw Error("Room requester disconnected");
@@ -188,7 +124,7 @@ export class NativeRooms {
     if (previous && previous.device !== deviceId) this.left(viewerId);
     const tab = this.viewers.get(viewerId) ?? { device: deviceId, active: new AbortController() };
     this.viewers.set(viewerId, tab);
-    const active = scope ? AbortSignal.any([tab.active.signal, scope]) : tab.active.signal;
+    const active = tab.active.signal;
     await this.ready?.(active);
     active.throwIfAborted();
     this.authorize(deviceId, viewerId);
@@ -243,7 +179,6 @@ export class NativeRooms {
         this.tickets.delete(key);
   }
   left(viewer: string) {
-    this.observers.remove("mobile:" + viewer);
     this.viewers.get(viewer)?.active.abort();
     const device = this.viewers.get(viewer)?.device;
     this.viewers.delete(viewer);
@@ -263,9 +198,7 @@ export class NativeRooms {
     }
   }
   disconnect() {
-    this.rootIdentity = undefined;
     this.resumeViews = true;
-    this.observers.pause();
     for (const [viewer, tab] of this.viewers) {
       tab.active.abort();
       if (this.deps.remote.hasAuthenticatedViewer(viewer, tab.device))
@@ -397,17 +330,11 @@ export class NativeRooms {
         if (event.room.open) this.openRooms.add(event.room.id);
         else this.openRooms.delete(event.room.id);
       }
-      if (event?.type === "room.closed") {
-        this.observers.ended(event.roomId);
-        this.deps.transcriptEnded?.(event.roomId);
-      }
       if (
         event &&
         [
-          "room.message",
           "room.list.ok",
           "room.closed",
-          "room.recovery",
           "room.changed",
           "ccRoom.approvalRequest",
           "ccRoom.approvalResolved",

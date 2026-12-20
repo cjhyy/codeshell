@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import type { RoomDiffLine } from "@codeshell/web/lib/roomItemDetail";
+import type { RoomDiffLine } from "@codeshell/web/lib/itemDiff";
 import { usePhoneLanguage } from "./phone-language";
 import { MarkdownBody } from "./MarkdownBody";
 import { colors, ui } from "./theme";

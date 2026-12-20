@@ -70,7 +70,6 @@ import {
 import type { AgentBridge } from "./agent-bridge.js";
 import { resolveNoRepoCwd } from "./no-repo-cwd.js";
 import type { ApprovalBridge } from "./cc-room/approval-bridge.js";
-import type { TranscriptSubscriptionManager } from "./cc-room/transcript-subscriptions.js";
 import { dlog } from "./desktop-logger.js";
 import {
   handleClientEvent,
@@ -113,7 +112,6 @@ import {
 } from "./session-workspace-service.js";
 
 import {
-  canonicalRoomDirectory,
   mobileRoomModeRequesterKey,
   type RoomModeAuthority,
 } from "./cc-room/room-mode-authority.js";
@@ -140,9 +138,7 @@ export interface MobileRemoteOrchestratorDeps {
   /** Desktop's local log of the decisions people make on a phone. */
   approvalLog: OrchestratorCtx["approvalLog"];
   roomManager?: RoomManager;
-  roomHistory?: OrchestratorCtx["roomHistory"];
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
-  transcriptSubscriptions?: TranscriptSubscriptionManager;
   /** The agent worker bridge; null until the first window creates it. */
   getBridge: () => AgentBridge | null;
   getExternalRuntimeControl?: () => ExternalRuntimeControl | null;
@@ -285,6 +281,7 @@ export class MobileRemoteOrchestrator {
     // Mode changes are refused while turns submitted under the current mode are
     // pending; an explicit close (any view) pauses them before the signal.
     deps.roomManager?.setHostTurnHooks({
+      onBoundary: (id, reason) => this.turnQueue.roomTurnEnded(id, reason),
       hasPendingTurns: (roomId) => this.turnQueue.hasPendingTurns({ kind: "room", roomId }),
       beforeClose: (roomId) => this.turnQueue.pauseForStop({ kind: "room", roomId }),
     });
@@ -674,11 +671,9 @@ export class MobileRemoteOrchestrator {
       newSessionAuthority: mobileNewSessionAuthority,
       uploads: this.deps.uploads,
       roomManager: this.deps.roomManager,
-      roomHistory: this.deps.roomHistory,
       approvalBridge: this.deps.approvalBridge,
       pendingApprovals: this.deps.pendingApprovals,
       approvalLog: this.deps.approvalLog,
-      transcriptSubscriptions: this.deps.transcriptSubscriptions,
       getBridge: () => this.deps.getBridge(),
       mobileSessionCwds: this.mobileSessionCwds,
       mobilePermissionModes: this.mobilePermissionModes,
@@ -725,8 +720,6 @@ export class MobileRemoteOrchestrator {
       requireLinkedSessionPath: this.deps.requireLinkedSessionPath,
       sessionReadAuthority: mobileSessionCommandAuthority,
       broadcastRoomState: (roomId) => this.broadcastRoomState(roomId),
-      roomMatchesTranscript: (roomId, cwd, sessionId, kind) =>
-        this.roomMatchesTranscript(roomId, cwd, sessionId, kind),
       sendProjectList: (deviceId) => this.sendProjectList(deviceId),
       settleMobileUploadClaims: (deviceId, claims, action) =>
         this.settleMobileUploadClaims(deviceId, claims, action),
@@ -766,15 +759,6 @@ export class MobileRemoteOrchestrator {
     this.turnQueue.before(event);
     await handleClientEvent(this.ctx(), event);
     this.turnQueue.after(event);
-  }
-
-  /**
-   * Mirror a persisted room message to phones. The same turn boundaries drive
-   * room idle detection for the Host-owned pending-turn FIFO.
-   */
-  broadcastRoomMessage(roomId: string, message: unknown): void {
-    this.deps.remote.broadcast({ type: "room.message", roomId, msg: message });
-    this.turnQueue.observeRoomMessage(roomId, message);
   }
 
   freshSessionProject(viewerId: string, deviceId: string, sessionId: string): string | undefined {
@@ -983,22 +967,6 @@ export class MobileRemoteOrchestrator {
       rooms: this.deps.roomManager.listRooms().map((r) => this.roomToPublic(r)),
     });
     if (room) this.deps.broadcastToWindows("ccRoom:roomState", this.roomToPublic(room));
-  }
-
-  roomMatchesTranscript(
-    roomId: string,
-    cwd: string,
-    sessionId: string,
-    kind: "claude-code" | "codex",
-  ): boolean {
-    const room = this.deps.roomManager?.getRoom(roomId);
-    // Rooms opened through the Host authority store the canonical directory.
-    return Boolean(
-      room &&
-      canonicalRoomDirectory(room.cwd) === canonicalRoomDirectory(cwd) &&
-      room.claudeSessionId === sessionId &&
-      room.kind === kind,
-    );
   }
 
   private async settleMobileUploadClaims(

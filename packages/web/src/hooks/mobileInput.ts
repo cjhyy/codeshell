@@ -408,9 +408,6 @@ export async function sendMobileInput(
     connectionGeneration,
     conversationRevision,
   );
-  // NO optimistic echo for rooms: RoomManager persists the user line and
-  // broadcasts it back to every client (incl. us) as a `room.message`,
-  // which the reducer renders. Echoing locally too would double the bubble.
   const queued = socket.send(
     {
       type: "room.send",

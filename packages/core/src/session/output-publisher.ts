@@ -50,7 +50,6 @@ const visible = new Set([
   "stream_request_start",
   "tool_use_start",
   "tool_result",
-  "room_tool_result",
   "tool_summary",
   "turn_diff",
   "tombstone",
@@ -69,8 +68,6 @@ const visible = new Set([
   "context_compact",
   "error",
   "steer_injected",
-  "user_message",
-  "assistant_text",
   "session_title",
   // Raised by the protocol server outside the run wrapper, never with a cursor.
   "approval_requested",

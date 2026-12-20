@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { ctrlSequence, RemoteTerminalChannel } from "./remoteTerminalChannel.js";
 import {
-  filterNewRoomMessages,
   clearUnreadSession,
   markSessionUnread,
-  markRoomSeqApplied,
-  maxRoomSeq,
   pruneUnreadSessions,
   rawApprovalResolvedRequestId,
   removeResolvedApproval,
@@ -15,7 +12,6 @@ import {
 import {
   MAX_ROOMS_WITH_APPROVALS,
   SentRoomApprovals,
-  isRoomAssistantOutput,
   noteRoomApproval,
   pruneRoomApprovals,
   roomsThatStopped,
@@ -62,36 +58,6 @@ describe("mobile remote app sync helpers", () => {
         requestId!,
       ),
     ).toEqual([{ requestId: "ask-2", label: "keep" }]);
-  });
-
-  test("room history merge skips already-applied seq without dropping unseen messages", () => {
-    const applied = new Map<string, Set<number>>();
-    markRoomSeqApplied(applied, "room-1", 12);
-
-    const fresh = filterNewRoomMessages(
-      "room-1",
-      [
-        { seq: 11, text: "missed" },
-        { seq: 12, text: "live duplicate" },
-        { seq: 13, text: "new" },
-      ],
-      applied,
-    );
-
-    expect(fresh).toEqual([
-      { seq: 11, text: "missed" },
-      { seq: 13, text: "new" },
-    ]);
-    expect(maxRoomSeq(10, fresh, 13)).toBe(13);
-  });
-
-  test("room live merge treats a repeated seq as an idempotent no-op", () => {
-    const applied = new Map<string, Set<number>>();
-    markRoomSeqApplied(applied, "room-1", 7);
-
-    expect(filterNewRoomMessages("room-1", [{ seq: 7, text: "duplicate live" }], applied)).toEqual(
-      [],
-    );
   });
 
   test("opening a session clears only its own unread marker", () => {
@@ -141,13 +107,6 @@ describe("CLI room attention helpers", () => {
     expect(noteRoomApproval(index, "room-9", "r")).toBe(index);
     expect(pruneRoomApprovals(index, [room("room-9", false)]).has("room-9")).toBe(false);
     expect(pruneRoomApprovals(index, [room("room-9", true)])).toBe(index);
-  });
-
-  test("assistant prose marks a room unread; tools and user lines do not", () => {
-    expect(isRoomAssistantOutput({ from: "agent", type: "text", text: "hi" })).toBe(true);
-    expect(isRoomAssistantOutput({ from: "agent", type: "tool" })).toBe(false);
-    expect(isRoomAssistantOutput({ from: "user", type: "text" })).toBe(false);
-    expect(isRoomAssistantOutput(null)).toBe(false);
   });
 
   test("sent approval cards are kept bounded and returned once", () => {

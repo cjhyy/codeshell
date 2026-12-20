@@ -1,10 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getProjectStore } from "../../packages/desktop/src/main/project-store.js";
 import { ccRoomReads } from "../../packages/desktop/src/host/composition/cc-room-reads.js";
-import {
-  externalHistory,
-  externalSessions,
-} from "../../packages/desktop/src/host/composition/cc-room-history.js";
+import { externalSessions } from "../../packages/desktop/src/host/composition/cc-room-history.js";
 import { HostBusinessCalls } from "../../packages/desktop/src/host/composition/business-calls.js";
 // Legacy CLI rooms: real authenticated transport, production Main handlers,
 // RoomManager, resident processes, approval bridge and disk transcript follower.
@@ -18,7 +15,6 @@ import {
   RemoteHostManager,
   TrustedDeviceStore,
   MobileUploadService,
-  mobileTranscriptSubscriberId,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { RoomManager, roomProcessTransport } from "@cjhyy/code-shell-host/external-rooms";
 import {
@@ -26,10 +22,10 @@ import {
   CodexRoomAgent,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
 import { ApprovalBridge } from "../../packages/desktop/src/main/cc-room/approval-bridge.js";
-import { createRoomTranscriptSubscriptions } from "../../packages/desktop/src/main/cc-room/transcript-subscriptions.js";
+import { roomLogs } from "../../packages/desktop/src/host/rooms/journal.fixture.js";
+import { RoomTranscriptTracker } from "../../packages/desktop/src/main/cc-room/transcript-tracker.js";
 import { resolveLinkedSessionFromDisk } from "../../packages/desktop/src/main/cc-room/linked-session-resolver.js";
 import {
-  canonicalRoomDirectory,
   requestRoomModeCard,
   RoomModeAuthority,
 } from "../../packages/desktop/src/main/cc-room/room-mode-authority.js";
@@ -78,7 +74,10 @@ export async function runLegacyLifecycle(root: string) {
     rootDir: join(root, "legacy-rooms"),
     resolveLinkedSession: resolveLinkedSessionFromDisk,
     // Production Host start policy: a bypass process needs a live Host grant.
-    authorizeStart: (room) => roomModes.authorizeStart(room),
+    authorizeStart: (room) => {
+      roomModes.authorizeStart(room);
+      transcripts.endRoom(room.id);
+    },
     onRoomClosed: (roomId) => roomModes.revoke(roomId),
     createAgent: (room, onEvent) =>
       room.kind === "codex"
@@ -99,7 +98,6 @@ export async function runLegacyLifecycle(root: string) {
             resumeSessionId: room.claudeSessionId,
             onEvent,
           }),
-    onMessage: (roomId, msg) => remote.broadcast({ type: "room.message", roomId, msg }),
     onApprovalRequest: (roomId, event) => {
       void approvalBridge
         .request(roomId, event.requestId, event)
@@ -119,20 +117,21 @@ export async function runLegacyLifecycle(root: string) {
     requestApproval: (approval, _requester, signal) =>
       requestRoomModeCard(approvalBridge, approval, signal),
   });
-  const transcripts = createRoomTranscriptSubscriptions({
-    roomManager,
-    checkpointDir: join(root, "legacy-checkpoints"),
-    broadcast: (event) => remote.broadcast(event),
-    windows: () => [],
+  const logs = roomLogs(join(root, "sessions"));
+  const transcripts = new RoomTranscriptTracker({
+    checkpointDir: join(root, "room-checkpoints"),
+    write: (id, events) => logs.journal(id).recordTranscript(events),
   });
-  remote.on("viewer-offline", ({ viewerId }) =>
-    transcripts.unsubscribeSubscriber(mobileTranscriptSubscriberId(viewerId)),
-  );
+  const turns: string[] = [];
+  roomManager.setHostTurnHooks({
+    onBoundary(id, reason) {
+      if (reason !== "exit") turns.push(id);
+    },
+  });
   await getProjectStore().createFromPath(cwd);
   const reads = new HostBusinessCalls(
     ccRoomReads({
       externalSessions: async (input) => externalSessions(input),
-      externalHistory: async (input) => externalHistory(input),
     }).native,
   );
   context = {
@@ -147,21 +146,21 @@ export async function runLegacyLifecycle(root: string) {
         type: "room.list.ok",
         rooms: roomManager.listRooms().map((room: any) => context.roomToPublic(room)),
       }),
-    transcriptSubscriptions: transcripts,
+    opened: async (roomId: string, status: string) => {
+      const room = roomManager.getRoom(roomId);
+      if (room?.claudeSessionId && (status === "observing" || status === "idle"))
+        transcripts.start({
+          roomId,
+          cwd: room.cwd,
+          kind: room.kind,
+          sessionId: room.claudeSessionId,
+        });
+    },
     roomToPublic: (room: any) => ({
       ...room,
       open: roomManager.isOpen(room.id),
       observing: room.linkedSessionMode === "observe-only",
     }),
-    roomMatchesTranscript: (roomId: string, path: string, sessionId: string, kind: Kind) => {
-      const room = roomManager.getRoom(roomId);
-      return (
-        !!room &&
-        canonicalRoomDirectory(room.cwd) === canonicalRoomDirectory(path) &&
-        room.claudeSessionId === sessionId &&
-        room.kind === kind
-      );
-    },
     settleMobileUploadClaims: async (id: string, claims: any[], action: "release" | "finalize") => {
       for (const claim of claims) await uploads[action](id, claim.uploadId, claim.claimId);
     },
@@ -265,16 +264,7 @@ export async function runLegacyLifecycle(root: string) {
     assert.equal(reply.type, "room.accepted", JSON.stringify(reply));
   };
   const waitTurn = async (roomId: string, offset: number) =>
-    until(() =>
-      events
-        .slice(offset)
-        .some(
-          (event) =>
-            event.type === "room.message" &&
-            event.roomId === roomId &&
-            event.msg.type === "turn_end",
-        ),
-    );
+    until(() => turns.slice(offset).includes(roomId));
   try {
     const started = await remote.start({ host: "127.0.0.1", port: 0 });
     await connect(started.port);
@@ -293,22 +283,7 @@ export async function runLegacyLifecycle(root: string) {
       assert.equal(all.sessions.length, 22);
       const observedId = `legacy-${kind}-0`;
       assert(all.sessions.some((entry: any) => entry.sessionId === observedId));
-      const history = await ask(
-        { type: "ccRoom.readHistory", cwd, kind, sessionId: observedId, limit: 5 },
-        (event) => event.type === "ccRoom.readHistory.ok" && event.sessionId === observedId,
-      );
-      assert.equal(history.messages.length, 5);
-      assert.equal(history.totalCount, 12);
-      assert(history.hasMore);
-      const expanded = await ask(
-        { type: "ccRoom.readHistory", cwd, kind, sessionId: observedId, limit: 20 },
-        (event) => event.type === "ccRoom.readHistory.ok" && event.sessionId === observedId,
-      );
-      assert.equal(expanded.messages.length, 12);
-      assert(!expanded.hasMore);
-      cases.push(
-        `${kind}: real CLI disk discovery retains older 22 sessions; bounded history expands without losing messages`,
-      );
+      cases.push(`${kind}: real CLI disk discovery retains older 22 sessions`);
 
       phase = `${kind} read-only linked transcript observation`;
       // A Desktop-created linked room stays read-only when the phone opens it.
@@ -335,58 +310,71 @@ export async function runLegacyLifecycle(root: string) {
         log().filter((entry: any) => entry.event === "legacy-physical-turn").length,
         countBefore,
       );
-      const subscribed = await ask(
-        {
-          type: "ccRoom.subscribeTranscript",
-          roomId: observed.roomId,
-          sessionId: observedId,
-          cwd,
-          kind,
-          limit: 5,
-        },
-        (event) => event.type === "ccRoom.transcriptSubscribed" && event.roomId === observed.roomId,
-      );
-      assert(subscribed.active);
-      assert.equal(subscribed.messages.length, 5);
-      const appendedOffset = events.length;
+      const source = () =>
+        logs
+          .read(observed.roomId)
+          .filter((e) => e.type === "text_delta" || e.type === "session_user_message");
+      assert.equal(source().length, 12);
       appendFileSync(
         fileFor(kind, observedId),
         transcriptLine(kind, observedId, "assistant", "fresh external tail"),
       );
-      await until(() =>
-        events
-          .slice(appendedOffset)
-          .some(
-            (event) =>
-              event.type === "room.message" &&
-              event.roomId === observed.roomId &&
-              event.msg.text === "fresh external tail",
-          ),
-      );
-      const mismatch = await ask(
-        {
-          type: "ccRoom.subscribeTranscript",
-          roomId: observed.roomId,
-          sessionId: `legacy-${kind}-1`,
-          cwd,
-          kind,
-          limit: 5,
-        },
-        (event) => event.type === "room.error",
-      );
-      assert(mismatch.message.includes("does not match"));
-      assert.equal(
-        roomManager
-          .getMessages(observed.roomId)
-          .filter((message) => message.text === "fresh external tail").length,
-        1,
-      );
+      const added = () => source().filter((e) => e.text === "fresh external tail");
+      await until(() => added().length > 0);
+      assert.equal(added().length, 1);
       await ask(
         { type: "room.close", roomId: observed.roomId },
         (event) => event.type === "room.closed" && event.roomId === observed.roomId,
       );
       cases.push(
-        `${kind}: Mobile observes appended transcript once, rejects mismatched subscription and cannot write a Desktop read-only room`,
+        `${kind}: Host journals existing and appended CLI records once and refuses phone writes to an observed room`,
+      );
+
+      phase = `${kind} idle CLI via phone view`;
+      const viewedId = `legacy-${kind}-2`;
+      const view = () =>
+        ask(
+          {
+            type: "ccRoom.openSession",
+            sessionId: viewedId,
+            cwd,
+            kind,
+            view: true,
+            mode: "default",
+          },
+          (event) => event.type === "ccRoom.opened" && event.sessionId === viewedId,
+        );
+      const idle = await view();
+      assert.equal(idle.status, "idle");
+      assert.equal(roomManager.isOpen(idle.roomId), false);
+      const idleMessages = () =>
+        logs
+          .read(idle.roomId)
+          .filter((event) => event.type === "text_delta" || event.type === "session_user_message");
+      assert.equal(idleMessages().length, 12);
+      await ask(
+        { type: "room.close", roomId: idle.roomId },
+        (event) => event.type === "room.closed" && event.roomId === idle.roomId,
+      );
+      appendFileSync(
+        fileFor(kind, viewedId),
+        transcriptLine(kind, viewedId, "assistant", "written while closed"),
+      );
+      assert.equal(idleMessages().length, 12);
+      const again = await view();
+      assert.equal(again.roomId, idle.roomId);
+      assert.equal(again.status, "idle");
+      assert.equal(idleMessages().length, 13);
+      assert.equal(
+        log().filter((entry: any) => entry.event === "legacy-physical-turn").length,
+        countBefore,
+      );
+      await ask(
+        { type: "room.close", roomId: idle.roomId },
+        (event) => event.type === "room.closed" && event.roomId === idle.roomId,
+      );
+      cases.push(
+        `${kind}: phone view opens an idle room and resumes from its checkpoint without an agent`,
       );
 
       phase = `${kind} resume old CLI through Mobile room`;
@@ -436,7 +424,7 @@ export async function runLegacyLifecycle(root: string) {
       assert.equal(resumed.status, "running");
       assert.equal(resumed.permissionMode, "default");
       const roomId = resumed.roomId;
-      const outputOffset = events.length;
+      const outputOffset = turns.length;
       await roomSend(roomId, "legacy continue");
       await waitTurn(roomId, outputOffset);
       assert(
@@ -448,27 +436,8 @@ export async function runLegacyLifecycle(root: string) {
             entry.mode === (kind === "codex" ? "read-only" : "default"),
         ),
       );
-      const page1 = await ask(
-        { type: "room.history", roomId, page: true, limit: 1, requestId: "legacy-page-1" },
-        (event) => event.type === "room.history.ok" && event.requestId === "legacy-page-1",
-      );
-      assert.equal(page1.messages.length, 1);
-      assert(page1.page.nextCursor);
-      const page2 = await ask(
-        {
-          type: "room.history",
-          roomId,
-          page: true,
-          limit: 20,
-          cursor: page1.page.nextCursor,
-          requestId: "legacy-page-2",
-        },
-        (event) => event.type === "room.history.ok" && event.requestId === "legacy-page-2",
-      );
-      assert(page2.messages.some((message: any) => message.text === "legacy synthetic reply"));
-      assert(!page2.messages.some((message: any) => message.seq === page1.messages[0].seq));
       cases.push(
-        `${kind}: Main refuses an unapproved phone bypass via its own card, resumes the real synthetic legacy CLI in the safe mode and pages durable room output`,
+        `${kind}: Main refuses an unapproved phone bypass via its own card, resumes the real synthetic legacy CLI in the safe mode and waits for its turn boundary`,
       );
       if (kind === "claude-code") {
         phase = "resident Claude approval reconnect";
@@ -495,7 +464,7 @@ export async function runLegacyLifecycle(root: string) {
                 event.type === "ccRoom.approvalRequest" && event.req.requestId === "legacy-control",
             ),
         );
-        const finishOffset = events.length;
+        const finishOffset = turns.length;
         send({
           type: "ccRoom.respondApproval",
           roomId,
@@ -543,7 +512,7 @@ export async function runLegacyLifecycle(root: string) {
         { type: "room.create", name: `new ${kind}`, cwd, kind, permissionMode: "default" },
         (event) => event.type === "room.opened" && event.roomId !== roomId,
       );
-      const createdOffset = events.length;
+      const createdOffset = turns.length;
       await roomSend(created.roomId, "legacy new room");
       await waitTurn(created.roomId, createdOffset);
       await ask(

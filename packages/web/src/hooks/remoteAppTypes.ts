@@ -112,7 +112,7 @@ export interface RemoteApp {
      *  bound CC session. No user-facing room list consumes this. */
     rooms: boolean;
     projects: boolean;
-    roomHistory: boolean;
+    roomOpening: boolean;
     ccSessions: boolean;
   };
   notice?: string;
@@ -230,8 +230,6 @@ export interface RemoteApp {
   respondCcApproval: (roomId: string, requestId: string, decision: CcApprovalDecision) => void;
   /** Shared Desktop terminals ride this socket outside the chat state. */
   terminal: RemoteTerminalChannel;
-  /** Bounded reads of room tool result bodies (see `lib/roomItemDetail`). */
-  roomItemDetails?: import("../lib/roomItemDetail.js").RoomItemDetailReads;
   /** The Host owns a pending-turn FIFO (turnQueue capability). */
   turnQueueSupported?: boolean;
   /** Host-authoritative pending turns of the active session or CLI room. */

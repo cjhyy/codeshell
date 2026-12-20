@@ -28,7 +28,7 @@ export function roomQueueView(app: QueueRoomApp, roomId: string) {
   const canControl =
     app.status === "online" &&
     !app.accountAccessRequired &&
-    !app.loading.roomHistory &&
+    !app.loading.roomOpening &&
     !app.ccRoomCreating &&
     !app.ccModeRequest &&
     !room.observing;

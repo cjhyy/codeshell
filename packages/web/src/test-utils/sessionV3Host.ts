@@ -29,7 +29,7 @@ export type V3RowOptions = {
   title?: string;
   lastActivityAt?: number;
   runtime?: "native" | "codex" | "claude-code" | "acp";
-  origin?: "desktop" | "mobile" | "automation";
+  origin?: "desktop" | "mobile" | "automation" | "cli-room";
   runState?: "idle" | "running";
   settings?: Record<string, unknown>;
   effective?: Record<string, unknown>;

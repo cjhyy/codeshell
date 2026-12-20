@@ -1,7 +1,4 @@
-import type {
-  MobileServerEvent,
-  RoomPublic,
-} from "@cjhyy/code-shell-core";
+import type { RoomPublic } from "@cjhyy/code-shell-core";
 import type { RoomKind } from "@cjhyy/code-shell-host/external-rooms";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type {
@@ -42,6 +39,7 @@ export type WorkbenchRoomCreate = {
   kind?: "claude-code" | "codex";
   permissionMode?: MobilePermissionMode;
 };
+type PreloadRoom = import("../preload/types.js").CodeshellApi["ccRoom"];
 export interface WorkbenchRoomReads {
   "rooms/list": { params: Record<string, never>; result: RoomPublic[] };
   "rooms/settings": { params: { roomId: string }; result: CcRoomSettingsState };
@@ -81,14 +79,7 @@ export interface WorkbenchRoomEdits {
   };
   "rooms/subscribeTranscript": {
     input: RoomTranscriptSubscribe;
-    result: {
-      active: boolean;
-      messages: Extract<MobileServerEvent, { type: "ccRoom.transcriptSubscribed" }>["messages"];
-      hasMore: boolean;
-      totalCount: number;
-      roomCursor: number;
-      approvals?: Array<Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]>;
-    };
+    result: Awaited<ReturnType<PreloadRoom["subscribeTranscript"]>>;
   };
   "rooms/unsubscribeTranscript": { input: { roomId: string }; result: void };
   "rooms/takeOverLinkedSession": {
@@ -111,8 +102,6 @@ export function isWorkbenchRoomEdit(name: string): name is keyof WorkbenchRoomEd
     name === "rooms/respond" ||
     name === "rooms/openSession" ||
     name === "rooms/openLinkedSession" ||
-    name === "rooms/subscribeTranscript" ||
-    name === "rooms/unsubscribeTranscript" ||
     name === "rooms/takeOverLinkedSession"
   );
 }

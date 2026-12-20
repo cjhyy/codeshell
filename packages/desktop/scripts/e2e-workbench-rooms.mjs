@@ -3,15 +3,14 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { loadReaderDocument } from "./workbench-session-fixture.mjs";
+import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   seedOfflinePluginBootstrap,
   seedViewOnlyWorkbench,
-  waitForAsyncFunction,
 } from "./electron-harness.mjs";
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
@@ -70,47 +69,18 @@ try {
     mainEntry: fixture.mainEntry,
   });
   const win = await findCodeShellWindow(app);
-  // The room view reads the room Session through the one v3 reader a document
-  // may hold; take it here instead of the workbench UI.
   await loadReaderDocument(win);
-  await win.evaluate(() => {
+  await win.evaluate(() =>
     window.codeshell.onDesktopHostStatus((status) => {
       window.__roomsHostStatus = status;
       if (status === "reconnecting") window.__roomsHostRestarted = true;
-    });
-    window.codeshell.sessionV3.listen((event) => {
-      // A restarted Host binds a new port: drop the old reader until it is ready.
-      if (event.type !== "ready") return void (window.__roomSession = undefined);
-      const hello = event.request("initialize", {
-        sessionVersions: [3],
-        inputReceipts: true,
-        ordinaryInput: true,
-      });
-      window.__roomSession = { request: event.request, hello };
-    });
-    // Every agent message text of one room Session, read like the room view does.
-    window.__roomSessionTexts = async (roomId) => {
-      const { request, hello } = window.__roomSession;
-      const greeting = await hello;
-      if (!greeting.ok) throw Error("Session v3 initialize failed: " + greeting.code);
-      const address = { hostId: greeting.result.hostId, sessionId: "room-" + roomId };
-      const opened = await request("session-v2/sessions/open", address);
-      if (!opened.ok) throw Error("Room Session open failed: " + opened.code);
-      const texts = [];
-      for (const { turnId } of opened.result.turns) {
-        let cursor;
-        do {
-          const page = await request("session-v2/items/list", { ...address, turnId, cursor });
-          if (!page.ok) throw Error("Room Session items failed: " + page.code);
-          for (const item of page.result.data)
-            if (item.type === "agentMessage") texts.push(item.text.text);
-          cursor = page.result.nextCursor;
-        } while (cursor);
-      }
-      return texts;
-    };
-  });
-  await win.waitForFunction(() => window.__roomsHostStatus === "ready" && !!window.__roomSession);
+    }),
+  );
+  await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+  await win.evaluate(
+    ({ sessionId, cwd }) => window.codeshell.ccRoom.openLinkedSession(sessionId, cwd, "codex"),
+    { sessionId, cwd },
+  );
   await app.evaluate(({ dialog }) => {
     globalThis.__roomDialogs = [];
     dialog.showMessageBox = async (owner, options) => {
@@ -195,20 +165,11 @@ try {
   const linked = await win.evaluate(
     async ({ cwd, sessionId }) => {
       const { ccRoom } = window.codeshell;
-      const linked = await ccRoom.openLinkedSession(sessionId, cwd, "codex");
-      const subscription = await ccRoom.subscribeTranscript(
-        linked.roomId,
-        cwd,
-        sessionId,
-        "codex",
-        50,
-      );
-      return { ...linked, subscription };
+      return ccRoom.openLinkedSession(sessionId, cwd, "codex");
     },
     { cwd, sessionId },
   );
   assert.equal(linked.status, "observing");
-  assert.equal(linked.subscription.active, true);
   const originalHost = await app.evaluate(({ app }) => {
     const hosts = app
       .getAppMetrics()
@@ -226,6 +187,7 @@ try {
         type: "response_item",
         payload: {
           type: "message",
+          id: "observed-reply",
           role: "assistant",
           content: [{ type: "output_text", text: suffix }],
         },
@@ -235,15 +197,44 @@ try {
       .map((item) => JSON.stringify(item) + "\n")
       .join(""),
   );
-  // The preload re-follows the transcript on the new Host, which writes the
-  // new record into the room Session the view reads.
-  await waitForAsyncFunction(
-    win,
-    async ({ roomId, suffix }) =>
-      !!window.__roomSession &&
-      (await window.__roomSessionTexts(roomId).catch(() => [])).includes(suffix),
-    { roomId: linked.roomId, suffix },
+  await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+  await win.evaluate(
+    ({ sessionId, cwd }) => window.codeshell.ccRoom.openLinkedSession(sessionId, cwd, "codex"),
+    { sessionId, cwd },
   );
+  await win.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        window.__stopReader = window.codeshell.sessionV3.listen(async (event) => {
+          if (event.type !== "ready") return;
+          const hello = await event.request("initialize", {
+            sessionVersions: [3],
+            inputReceipts: true,
+            ordinaryInput: true,
+          });
+          if (!hello.ok) return reject(Error(String(hello.code)));
+          window.__readRoom = (sessionId) =>
+            event.request("session-v2/items/list", { hostId: hello.result.hostId, sessionId });
+          resolve();
+        });
+      }),
+  );
+  const restored = await win.waitForFunction(
+    async ({ sessionId, suffix }) => {
+      const page = await window.__readRoom(sessionId);
+      if (!page.ok) return false;
+      const matches = page.result.data.filter(
+        (item) => item.type === "agentMessage" && item.text.text === suffix,
+      );
+      return matches.some((item) => item.final) && matches.map((item) => item.itemId);
+    },
+    { sessionId: "room-" + linked.roomId, suffix },
+  );
+  assert.deepEqual(await restored.jsonValue(), ["observed-reply"]);
+  await win.evaluate(async (roomId) => {
+    window.__stopReader();
+    await window.codeshell.ccRoom.closeSession(roomId);
+  }, linked.roomId);
   const replacement = await app.evaluate(
     ({ app }) =>
       app
@@ -251,15 +242,6 @@ try {
         .find((entry) => entry.type === "Utility" && entry.name === "CodeShell Desktop Host")?.pid,
   );
   assert.ok(replacement && replacement !== originalHost);
-  const restored = await win.evaluate(async (roomId) => {
-    const texts = await window.__roomSessionTexts(roomId);
-    await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
-    return texts;
-  }, linked.roomId);
-  assert.deepEqual(
-    restored.filter((text) => text === suffix),
-    [suffix],
-  );
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
     "PASS workbench Room routes and linked transcript recovery across a real Host restart",

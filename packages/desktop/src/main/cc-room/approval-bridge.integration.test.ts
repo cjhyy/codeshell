@@ -31,7 +31,6 @@ test.each(["Bash", "AskUserQuestion"])(
           respondControl: (requestId, decision) => controls.push({ requestId, decision }),
         };
       },
-      onMessage: () => {},
       // Match desktop main's real request -> decision -> resident-agent chain.
       onApprovalRequest: (room, event) => {
         settlements.push(

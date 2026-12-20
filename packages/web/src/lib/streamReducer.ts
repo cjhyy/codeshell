@@ -96,22 +96,6 @@ export type ChatItem =
       done: boolean;
       agentId?: string;
       detailRef?: string;
-      /** Room tool results: where the stored body is, with sizes and file line counts. */
-      roomDetail?: {
-        status: "full" | "inline" | "withheld" | "summary_only";
-        id?: string;
-        text?: { bytes: number; originalBytes: number };
-        files?: Array<{
-          path: string;
-          kind: "add" | "delete" | "update";
-          movePath?: string;
-          added: number;
-          removed: number;
-          diffFormat?: "content" | "unified";
-          diff?: { bytes: number; originalBytes: number };
-        }>;
-        omittedFiles?: number;
-      };
       sourceRunId?: string;
       executionOutcome?: "completed" | "failed" | "denied" | "skipped" | "cancelled";
       /** Only an explicit same-run/turn/source identity permits display grouping. */
@@ -163,7 +147,6 @@ export interface ChatState {
     {
       result: string;
       error: boolean;
-      roomDetail?: Extract<ChatItem, { kind: "tool" }>["roomDetail"];
     }
   >;
 }
@@ -443,7 +426,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
           ? { browserTakeover: readBrowserTakeover(orphan.result) }
           : {}),
         error: orphan?.error,
-        ...(orphan?.roomDetail && { roomDetail: orphan.roomDetail }),
         agentId: event.agentId as string | undefined,
         ...(typeof event.runId === "string" ? { sourceRunId: event.runId } : {}),
       };
@@ -520,7 +502,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             result?: string;
             error?: string;
             isError?: boolean;
-            roomDetail?: Extract<ChatItem, { kind: "tool" }>["roomDetail"];
           }
         | undefined;
       if (!result) return s;
@@ -546,7 +527,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             [owner.key]: {
               result: stripSystemReminders(result.result ?? result.error ?? ""),
               error: Boolean(result.isError || result.error),
-              ...(result.roomDetail && { roomDetail: result.roomDetail }),
             },
           },
         };
@@ -565,40 +545,10 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
                 done: true,
                 result: stripSystemReminders(result.result ?? result.error ?? ""),
                 error: Boolean(result.isError || result.error),
-                ...(result.roomDetail && { roomDetail: result.roomDetail }),
               }
             : i,
         ),
       };
-    }
-
-    case "room_tool_result": {
-      // Room transcripts emit a coarse tool_result with no id linking it to its
-      // start; seal the most recent open tool item with the summary + error.
-      const summary = (event.summary as string) ?? "";
-      const resultText = stripSystemReminders(summary);
-      const isError = Boolean(event.isError);
-      let idx = -1;
-      for (let i = s.items.length - 1; i >= 0; i--) {
-        if (
-          s.items[i].kind === "tool" &&
-          !(s.items[i] as Extract<ChatItem, { kind: "tool" }>).done
-        ) {
-          idx = i;
-          break;
-        }
-      }
-      if (idx === -1) return s;
-      const items = s.items.slice();
-      const tool = items[idx] as Extract<ChatItem, { kind: "tool" }>;
-      items[idx] = {
-        ...tool,
-        done: true,
-        result: resultText,
-        summary: resultText || tool.summary,
-        error: isError,
-      };
-      return { ...s, items };
     }
 
     case "tool_summary": {
@@ -688,12 +638,11 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
       return { ...s, liveByAgent: rest, items };
     }
 
-    case "room_status":
     case "runtime_thread_status":
     case "runtime_background_tasks":
     case "runtime_background_terminals": {
       if (event.agentId) return s;
-      const text = type === "room_status" ? event.text : runtimeObservationText(event);
+      const text = runtimeObservationText(event);
       if (typeof text !== "string" || !text.trim()) return s;
       const [id, next] = freshId("runtime");
       const run =
@@ -976,17 +925,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             .map((item) => ({
               name: item.name,
               size: item.size,
-              ...(Number.isSafeInteger(event.roomSeq) &&
-                typeof item.attachmentId === "string" &&
-                /^att_[0-9a-f]{16}_[0-9a-f-]{36}$/.test(item.attachmentId) &&
-                Number.isSafeInteger(item.offset) && {
-                  roomSeq: event.roomSeq as number,
-                  offset: item.offset,
-                  attachmentId: item.attachmentId,
-                  preview: item.preview,
-                  width: item.width,
-                  height: item.height,
-                }),
               ...(typeof item.mime === "string" ? { mime: item.mime } : {}),
               ...(typeof item.path === "string" ? { path: item.path } : {}),
             }))

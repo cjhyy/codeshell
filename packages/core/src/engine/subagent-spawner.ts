@@ -33,6 +33,10 @@ import { admittedWorktree, childWorkspaceContext, launchedFrom } from "./subagen
 export const NESTED_AGENT_TOOLS = ["Agent", "AgentStatus", "AgentCancel", "AgentSendInput"];
 const WORKSPACE_SWITCH_TOOLS = ["EnterWorktree", "ExitWorktree", "SwitchSessionWorkspace"];
 
+/**
+ * A role selects its own model from the pool. Missing entries inherit the
+ * parent model. The child receives client defaults separately via EngineConfig.
+ */
 export function resolveChildLlm(
   modelKey: string | undefined,
   pool: ModelPool | undefined,
@@ -45,6 +49,10 @@ export function resolveChildLlm(
   return parentLlm;
 }
 
+/**
+ * Honor a role's allowlist within the parent's restrictions, or inherit the
+ * parent's tool selection. Child roles always exclude nested agent tools.
+ */
 export function resolveChildToolScope(
   allowlist: string[] | undefined,
   parentDisabled: string[] | undefined,

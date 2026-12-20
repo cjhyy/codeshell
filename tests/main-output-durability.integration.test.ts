@@ -7,6 +7,7 @@ const { SessionManager, sessionsRoot } = await import("../packages/core/src/inde
 const {
   SessionOutputJournal,
   SessionOutputPublisher,
+  needsIndependentOutput,
   readOutputJournal,
   SessionOutputCoverageStore,
 } = await import("../packages/core/src/index.internal.js");
@@ -16,6 +17,22 @@ const { SessionSnapshotStore } =
   await import("../packages/desktop/src/main/SessionSnapshotStore.js");
 const { WorkerBridgeCore } = await import("../packages/server/src/worker-bridge-core.js");
 const { parseSnapshotAppend } = await import("../packages/desktop/src/main/parseStreamLine.js");
+const { OutputCoverage } = await import("../packages/web/src/lib/outputCoverage.js");
+
+test("legacy room display events cannot create journal entries or coverage gaps", () => {
+  const coverage = new OutputCoverage();
+  for (const type of ["room_tool_result", "user_message", "assistant_text"]) {
+    const event = { type, text: "display only" };
+    expect(needsIndependentOutput(event)).toBe(false);
+    coverage.observe(event);
+  }
+  expect(coverage.incomplete).toBe(false);
+  const message = { type: "assistant_message", message: { role: "assistant", content: "answer" } };
+  expect(needsIndependentOutput(message)).toBe(true);
+  coverage.observe(message);
+  expect(coverage.incomplete).toBe(true);
+});
+
 let serial = 0;
 function fixture() {
   const root = sessionsRoot(),
@@ -76,7 +93,7 @@ test("real stdout worker committed A + Main B are applied in cursor order before
       expect((held as any).result.pid).not.toBe(process.pid);
       expect(f.applied.length).toBe((index - 1) * 2);
       f.external.publish({ type: "error", error: `Main B${index}` });
-      expect(f.applied.slice(-2).map((event) => event.text ?? event.error)).toEqual([
+      expect(f.applied.slice(-2).map((event) => event.message?.content ?? event.error)).toEqual([
         `native A${index}`,
         `Main B${index}`,
       ]);
@@ -101,7 +118,10 @@ test("real stdout worker committed A + Main B are applied in cursor order before
 test("captured asynchronous Main source and first late native cursor cannot bind a deleted/reused Session", () => {
   const f = fixture(),
     old = new SessionOutputPublisher(() => f.root, "protocol");
-  const event = old.project(f.id, { type: "assistant_text", text: "old native" });
+  const event = old.project(f.id, {
+    type: "assistant_message",
+    message: { role: "assistant", content: "old native" },
+  });
   rmSync(join(f.root, f.id), { recursive: true });
   f.manager.create(f.root, "new", "fixture", f.id);
   f.main.forget(f.id);
@@ -115,9 +135,14 @@ test("captured asynchronous Main source and first late native cursor cannot bind
 test("only actually applied late duplicates are suppressed; backwards unknowns and changed output keep barriers", () => {
   const f = fixture(),
     writer = new SessionOutputPublisher(() => f.root, "protocol");
-  const event = writer.project(f.id, { type: "assistant_text", text: "native A" }) as any;
+  const event = writer.project(f.id, {
+    type: "assistant_message",
+    message: { role: "assistant", content: "native A" },
+  }) as any;
   f.external.publish({ type: "error", error: "Main B" });
-  expect(() => f.main.observeWorker(f.id, { ...event, text: "changed" })).toThrow("changed");
+  expect(() =>
+    f.main.observeWorker(f.id, { ...event, message: { role: "assistant", content: "changed" } }),
+  ).toThrow("changed");
   expect(f.main.observeWorker(f.id, event)).toBe(false);
   expect(f.main.observeWorker(f.id, event)).toBe(true); // A second, unexplained duplicate is not silently ignored.
   f.snapshots.append(f.id, event);

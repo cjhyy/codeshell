@@ -15,7 +15,6 @@ function phone(authorize: RoomPhoneEffects["authorize"]) {
     uploads: {} as never,
     settle: async () => {},
     projects: async () => {},
-    history: {} as never,
     read: async () => ({}) as never,
   });
   return { actions, sent, cancelled };
@@ -73,8 +72,8 @@ test("an uncorrelated room command still fails as before", async () => {
   actions.close();
 });
 
-test("a view open that subscribed on open tells Native which room to re-subscribe", async () => {
-  const status = { seq: 1, ts: 10, from: "system", type: "status", text: "waiting" };
+test("a view open starts tracking before the phone can open its v3 session", async () => {
+  const tracked: string[] = [];
   const sent: Array<{ scope: string; id?: string; event: MobileServerEvent }> = [];
   const rooms = {
     manager: { setHostTurnHooks() {} },
@@ -88,17 +87,9 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
       }),
     },
     approvals: { pendingRequests: () => [] },
-    transcripts: {
-      subscribe: () => ({
-        active: true,
-        messages: [],
-        hasMore: false,
-        totalCount: 0,
-        roomCursor: 1,
-        roomActivity: [status],
-      }),
+    opened: async (id: string, status: string) => {
+      tracked.push(id, status);
     },
-    matches: () => true,
     changed: () => undefined,
   };
   const actions = roomPhoneActions(rooms as never, {
@@ -107,7 +98,6 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
     uploads: {} as never,
     settle: async () => {},
     projects: async () => {},
-    history: {} as never,
     read: async () => ({}) as never,
   });
   const open = {
@@ -119,17 +109,10 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
     requestId: "open-v",
     view: true,
   };
-  await expect(
-    actions.handle({ ...open, transcriptLimit: 150 } as never, new AbortController().signal),
-  ).resolves.toEqual({ transcriptRoomId: "room-v" });
+  await actions.handle(open as never, new AbortController().signal);
+  expect(tracked).toEqual(["room-v", "idle"]);
   expect(sent.at(-1)?.event).toMatchObject({ type: "ccRoom.opened", status: "idle" });
-  expect(sent.at(-1)?.event).toMatchObject({
-    transcript: { roomCursor: 1, roomActivity: [status] },
-  });
-  // Without subscribe-on-open there is nothing for Native to resume.
-  await expect(
-    actions.handle(open as never, new AbortController().signal),
-  ).resolves.toBeUndefined();
+  expect(sent.at(-1)?.event).not.toHaveProperty("transcript");
   actions.close();
 });
 
@@ -188,7 +171,6 @@ for (const kind of ["claude-code", "codex"] as const) {
         uploads: {} as never,
         settle: async () => {},
         projects: async () => {},
-        history: {} as never,
         read: async () => ({}) as never,
       });
       const run = async (params = {}) => {
@@ -241,6 +223,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
     async () => {
       const sent: MobileServerEvent[] = [];
       let attempts = 0;
+      let boundary!: (id: string, reason: string) => void;
       let terminal = false;
       const room = {
         id: "room",
@@ -251,7 +234,9 @@ for (const result of ["delivered", "absent", "unknown"]) {
       };
       const rooms = {
         manager: {
-          setHostTurnHooks() {},
+          setHostTurnHooks(hooks: any) {
+            boundary = hooks.onBoundary;
+          },
           getRoom: () => room,
           effectiveMode: () => room.permissionMode,
           assertInputOwnership() {},
@@ -275,7 +260,6 @@ for (const result of ["delivered", "absent", "unknown"]) {
         uploads: {} as never,
         settle: async () => {},
         projects: async () => {},
-        history: {} as never,
         read: async () => ({}) as never,
       });
       const signal = new AbortController().signal;
@@ -301,7 +285,7 @@ for (const result of ["delivered", "absent", "unknown"]) {
         await actions.handle(input, signal);
         expect(sent.at(-1)).toMatchObject({ type: "room.error", uncertain: true });
         terminal = true;
-        actions.observed(room.id, { from: "agent", type: "turn_end", reason: "completed" });
+        boundary(room.id, "completed");
         for (let i = 0; i < 30 && state()?.entries[0]?.status === "uncertain"; i++)
           await Bun.sleep(5);
         expect(state().entries.map((e) => e.status)).toEqual(

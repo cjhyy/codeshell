@@ -11,7 +11,6 @@ import {
 } from "electron";
 import { createDefaultUsageProviderService } from "../usage-provider-host.js";
 import { readUsageOverview, recordedUsageMetrics } from "../../shared/usageOverview.js";
-import { getTrustCachedSync } from "../trust-store.js";
 import { mobileWorkbench } from "../mobile-remote/workbench.js";
 import {
   createMobileBackgroundTasks,
@@ -315,17 +314,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       sessionAttachmentV3: (deviceId, params, signal) =>
         desktopHost.callBusiness("mobile/sessionAttachmentV3", { deviceId, params }, signal),
       sessionAttachmentThumbnail,
-      async roomAttachment(deviceId, params, signal) {
-        const current = async () =>
-          (await desktopHost.callBusiness("mobile/sessionV2Host", undefined, signal)) ===
-            params.hostId &&
-          (await mobileOrchestrator.resolveWebWorkspace(params.workspace, deviceId)) ===
-            params.workspace &&
-          getTrustCachedSync(params.workspace) === "trusted";
-        if (!(await current())) return { status: "denied" };
-        const result = await hostedRooms.attachment(deviceId, params, signal);
-        return (await current()) ? result : { status: "denied" };
-      },
       mimi: options.mimi,
       usage: {
         listProviders: () => quota.service.listProviders(),
@@ -483,7 +471,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     broadcastToWindows("mobileRemote:onlineChange", ids);
   });
 
-  const { hostedRooms, roomHistory } = bindNativeRooms(
+  const { hostedRooms } = bindNativeRooms(
     desktopHost,
     mobileRemote,
     mobileUploads,
@@ -527,7 +515,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,
     readMobileInput: (input) => desktopHost.callBusiness("transcripts/mobileInput", input),
-    roomHistory,
     listDiskSessions: options.listDiskSessions,
     remote: mobileRemote,
     terminals: remoteTerminals,

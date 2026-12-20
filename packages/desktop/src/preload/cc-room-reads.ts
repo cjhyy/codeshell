@@ -1,13 +1,13 @@
 import type { IpcRenderer } from "electron";
 import type { DesktopHostClient } from "./desktop-host-client.js";
-import type { CliKind, WindowCcRoomReads } from "../shared/cc-room-reads.js";
+import type { CliKind, CcRoomReads } from "../shared/cc-room-reads.js";
 
 /** Auxiliary windows keep the native adapter. Workbenches use their bound Host port. */
 export function createCcRoomReads(ipc: Pick<IpcRenderer, "invoke">, host?: DesktopHostClient) {
-  function read<K extends keyof WindowCcRoomReads>(
+  function read<K extends keyof CcRoomReads>(
     name: K,
-    params: WindowCcRoomReads[K]["params"],
-  ): Promise<WindowCcRoomReads[K]["result"]> {
+    params: CcRoomReads[K]["params"],
+  ): Promise<CcRoomReads[K]["result"]> {
     const fallback = () => ipc.invoke(name, params);
     return host ? host.readBusiness(name, params, fallback) : fallback();
   }

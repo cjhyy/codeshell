@@ -82,7 +82,6 @@ function fixture() {
         },
       };
     },
-    onMessage: () => undefined,
   });
   const authority: RoomModeAuthority = new RoomModeAuthority({
     roomManager: manager,

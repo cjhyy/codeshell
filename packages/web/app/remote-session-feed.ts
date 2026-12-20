@@ -16,7 +16,7 @@ const refused: Partial<Record<Phase, string>> = {
 /**
  * The paired browser's v3 view of the selected work Session, in the shape the
  * Hub transcript renders. It is read through the same Session client as the
- * phone; nothing falls back to a legacy history. Rooms have no feed.
+ * phone; nothing falls back to a legacy history.
  */
 export function remoteSessionFeed(read: Read, sessionId?: string): HubSessionFeed | undefined {
   const selection = read.selection;

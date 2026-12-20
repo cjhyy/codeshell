@@ -158,7 +158,7 @@ function fixture(prestate = false) {
   };
 }
 
-test("actual owned Main publication + IPC/Desktop recover a healthy cursor and fresh Host generation", async () => {
+test("Main publication survives a fresh Host generation on the v3 reader", async () => {
   const f = fixture();
   const desktop = f.desktop();
   expect(desktop).toContainEqual(
@@ -389,12 +389,17 @@ test("whole-state save preserves coverage; a missing required field cannot becom
   f.restart();
   // Neither the removed state field nor a restart manufactures a healthy proof.
   expect(f.manager.readSessionState(f.id)!.outputCoverage).toBeUndefined();
+  expect(new SessionOutputCoverageStore(() => f.root).read(f.id).status).toBe("incomplete");
 });
 
-test("deletion never resurrects a Session and no proof write manufactures one", async () => {
+test("coverage rejects deleted and reused Sessions without resurrecting them", async () => {
   const f = fixture();
+  const bound = new SessionOutputCoverageStore(() => f.root);
+  expect(bound.read(f.id).status).toBe("ok");
   rmSync(join(f.root, f.id), { recursive: true, force: true });
   expect(new SessionOutputCoverageStore(() => f.root).read(f.id).status).toBe("unavailable");
+  f.manager.create(f.root, "fixture", "fixture", f.id);
+  expect(bound.read(f.id).status).toBe("incomplete");
   // No proof write manufactures a missing state/directory.
   const missing = "coverage-missing";
   expect(

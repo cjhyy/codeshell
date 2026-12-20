@@ -23,7 +23,6 @@ import {
   mobileRoomModeRequesterKey,
   type RoomModeAuthority,
 } from "../cc-room/room-mode-authority.js";
-import type { TranscriptSubscriptionManager } from "../cc-room/transcript-subscriptions.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { handleCcRoomEvent } from "../../host/rooms/phone-cc-events.js";
 import {
@@ -95,12 +94,10 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   newSessionAuthority?: typeof mobileNewSessionAuthority;
   remote: RemoteHostManager;
   roomManager?: RoomManager;
-  roomHistory?: import("../../shared/room-history.js").RoomHistoryAccess;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
   pendingApprovals: Pick<MobileApprovalAccess, "find" | "pendingSessions">;
   /** Desktop's local log of people's decisions. Recording never changes a decision. */
   approvalLog: PhoneApprovalLog;
-  transcriptSubscriptions?: TranscriptSubscriptionManager;
   deviceState: (deviceId: string) => MobileDeviceState;
   ensureMobileSessionId: (state: MobileDeviceState) => string;
   lookupDiskSessionCwd: (sessionId: string) => Promise<string | null | undefined>;
@@ -136,12 +133,6 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   sessionReadAuthority?: SubagentCommandDeps["authorizeSession"];
   /** Subagent reads (tests inject; Desktop uses the disk Session store). */
   subagents?: SubagentCommandDeps;
-  roomMatchesTranscript: (
-    roomId: string,
-    cwd: string,
-    sessionId: string,
-    kind: "claude-code" | "codex",
-  ) => boolean;
   sendProjectList: (deviceId?: string) => Promise<void>;
   settleMobileUploadClaims: (
     deviceId: string,
@@ -351,8 +342,7 @@ export async function handleClientEvent(
     (event.type === "session.select" ||
       event.type === "session.create" ||
       event.type === "room.open" ||
-      event.type === "room.create" ||
-      event.type === "ccRoom.unsubscribeTranscript")
+      event.type === "room.create")
   )
     ctx.roomModes?.cancelRequester(mobileRoomModeRequesterKey(event.viewerId));
   const commandSelection = ctx.externalCommands?.observe(event);
@@ -422,13 +412,9 @@ export async function handleClientEvent(
   // ── CC Room (external claude CLI sessions) — checked first so "ccRoom.*"
   // never gets misrouted by the "room." prefix check below ───────────────
   if (event.type.startsWith("ccRoom.")) {
-    const { roomManager, approvalBridge, transcriptSubscriptions } = ctx;
-    if (!roomManager || !approvalBridge || !transcriptSubscriptions)
-      throw Error("Room services unavailable");
-    await handleCcRoomEvent(
-      { ...ctx, roomManager, approvalBridge, transcriptSubscriptions },
-      event,
-    );
+    const { roomManager, approvalBridge } = ctx;
+    if (!roomManager || !approvalBridge) throw Error("Room services unavailable");
+    await handleCcRoomEvent({ ...ctx, roomManager, approvalBridge }, event);
     return;
   }
   // ── Rooms (independent of the chat worker bridge) ─────────────────────

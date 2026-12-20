@@ -325,7 +325,6 @@ describe("resolveLinkedSessionFromDisk", () => {
         isRunning: () => starts > 0,
         stop: () => {},
       }),
-      onMessage: () => {},
     });
 
     const linked = manager.openLinkedSession("claude-live", "/tmp/project/", "claude-code");
@@ -364,7 +363,6 @@ describe("resolveLinkedSessionFromDisk", () => {
         isRunning: () => starts > 0,
         stop: () => {},
       }),
-      onMessage: () => {},
     });
     const room = manager.createRoom({
       cwd: "/tmp/risky-project",

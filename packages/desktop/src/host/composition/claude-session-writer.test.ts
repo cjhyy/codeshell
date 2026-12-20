@@ -251,7 +251,7 @@ test("room first: cold and warm Desktop and another room defer through backgroun
   } as StreamEvent;
   attempt.emit(wait);
   attempt.emit(wait);
-  expect(room.rows.map((r) => r.type)).toEqual(["text", "status"]);
+  expect(room.rows).toEqual([]);
   expect(h.held.get("room:r")).toBe(attempt.child);
   expect(() => h.api.assertAvailable("business")).toThrow(RoomWriterOccupiedError);
   await expect(h.open("another", "native")).rejects.toThrow(RoomWriterOccupiedError);

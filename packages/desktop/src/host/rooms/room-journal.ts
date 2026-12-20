@@ -1,10 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import {
+  historyAttachmentInput,
+  type InputAttachmentMeta,
   isStreamDelta,
+  readOutputJournal,
   OutputDeltaJournal,
   SessionOutputJournal,
 } from "@cjhyy/code-shell-core/internal";
+
+import {
+  boundedTerminalText,
+  EXTERNAL_TERMINAL_TEXT_MAX,
+} from "../../shared/external-terminal-text.js";
 
 /** Where a CLI room's output came from: its own driver, or the CLI's transcript file. */
 export type RoomOutputChannel = "roomAgent" | "fileTracker";
@@ -21,8 +29,7 @@ export interface RoomJournalOptions {
 
 /**
  * The output journal of one CLI room Session. Every provider event is written
- * here before the room driver lowers it to room messages, so history and the
- * live view read the same items a native or external-runtime Session has.
+ * here. All readers use the same projection as native and external-runtime Sessions.
  * Item ids are the CLI's own (`itemSource.itemId`), so the same message from
  * the room driver and from the transcript follower is one item. One instance
  * serves one room: its driver and its transcript follower share the writer.
@@ -32,10 +39,58 @@ export class RoomSessionJournal {
   private broken = false;
   private readonly producer = { kind: "host" as const, id: randomUUID() };
   /** CLI item ids the room driver journaled; the follower never repeats them. */
-  private readonly driven = new Map<string, true>();
+  private readonly driven = new Set<string>();
   /** Prompts the room driver sent; the CLI echoes them into its transcript. */
   private readonly prompts: { text: string; at: number }[] = [];
+  private readonly replies = { roomAgent: new RoomReply(), fileTracker: new RoomReply() };
   private follower?: RoomTranscriptJournal;
+  private restored = false;
+  private readonly observed = new Set<string>();
+
+  recordTranscript(events: readonly StreamEvent[]): void {
+    this.transcript().write(events);
+    this.flush();
+    if (this.broken) throw Error("Room journal did not commit");
+  }
+
+  // A new Host has neither the previous driver's ids nor the last observed
+  // run in memory. Recover both from the same frozen journal prefix.
+  private restore() {
+    if (this.restored) return;
+    const { root, sessionId } = this.options;
+    let page = readOutputJournal(root, sessionId);
+    let active: string | undefined;
+    for (;;) {
+      for (const { event } of page.frames) {
+        if (!event) continue;
+        if (event.type === "session_started") active = undefined;
+        if (event.itemSource?.channel === "fileTracker" && event.runId) active = event.runId;
+        if (event.type === "turn_complete" && event.agentId === undefined) active = undefined;
+        if (event.itemSource?.channel === "fileTracker") {
+          this.rememberObserved(event);
+          this.replies.fileTracker.observe(event);
+        } else if (event.itemSource?.channel === "roomAgent") {
+          const key = eventKey(event);
+          if (key !== undefined) this.driven.add(key);
+        }
+      }
+      if (page.status === "unavailable" && !page.from) break;
+      if (page.status !== "ok" || (!page.complete && !page.next))
+        throw Error("Could not restore room journal");
+      if (page.complete) break;
+      page = readOutputJournal(root, sessionId, { after: page.next, through: page.through });
+    }
+    this.restored = true;
+    this.follower = new RoomTranscriptJournal(this, active);
+  }
+
+  rememberObserved(event: StreamEvent) {
+    const marker = eventKey(event);
+    if (marker === undefined) return true;
+    if (this.observed.has(marker)) return false;
+    this.observed.add(marker);
+    return true;
+  }
 
   constructor(private readonly options: RoomJournalOptions) {}
 
@@ -44,15 +99,21 @@ export class RoomSessionJournal {
   }
 
   /** One provider turn, opened by the user's message. */
-  turn(input: { text: string; clientMessageId?: string }): RoomJournalTurn {
+  turn(input: {
+    text: string;
+    clientMessageId?: string;
+    attachments?: readonly import("@cjhyy/code-shell-host/external-rooms").RoomAttachment[];
+  }): RoomJournalTurn {
     // The driver takes over: an observed turn left open ends here.
+    this.restore();
     this.follower?.close();
     return new RoomJournalTurn(this, input);
   }
 
   /** The writer for what the CLI's own transcript file shows. */
   transcript(): RoomTranscriptJournal {
-    return (this.follower ??= new RoomTranscriptJournal(this));
+    this.restore();
+    return this.follower!;
   }
 
   /** @internal The driver sent this prompt; its transcript echo is not a new turn. */
@@ -73,19 +134,16 @@ export class RoomSessionJournal {
 
   /** @internal The driver already journaled this CLI item. */
   driverWrote(event: StreamEvent): boolean {
-    const key = itemKey(event);
+    const key = eventKey(event);
     return key !== undefined && this.driven.has(key);
   }
 
   write(raw: StreamEvent, channel: RoomOutputChannel): void {
     if (this.broken) return;
-    const event = this.prepare(raw, channel);
-    const key = channel === "roomAgent" ? itemKey(event) : undefined;
-    if (key !== undefined) {
-      this.driven.delete(key);
-      this.driven.set(key, true);
-      if (this.driven.size > 4096) this.driven.delete(this.driven.keys().next().value!);
-    }
+    const key = channel === "roomAgent" ? eventKey(raw) : undefined;
+    if (key !== undefined && this.observed.has(key)) return;
+    const event = this.prepare(this.replies[channel].observe(raw), channel);
+    if (key !== undefined) this.driven.add(key);
     try {
       const deltas = this.open();
       if (isStreamDelta(event)) return deltas.push(event);
@@ -124,7 +182,7 @@ export class RoomSessionJournal {
     return {
       ...event,
       ...(typeof event.timestamp === "number" ? {} : { timestamp: Date.now() }),
-      ...(source && source.channel !== "native" ? { itemSource: { ...source, channel } } : {}),
+      ...(source?.channel !== "native" ? { itemSource: { ...source, channel } } : {}),
     };
   }
 
@@ -147,21 +205,24 @@ export class RoomJournalTurn {
 
   constructor(
     private readonly journal: RoomSessionJournal,
-    private readonly input: { text: string; clientMessageId?: string },
+    private readonly input: {
+      text: string;
+      clientMessageId?: string;
+      attachments?: readonly import("@cjhyy/code-shell-host/external-rooms").RoomAttachment[];
+    },
   ) {}
 
   observe(event: StreamEvent): void {
     // The room opens this run itself; a provider's own start would open another.
     if (this.ended || event.type === "session_started") return;
     this.open();
-    if (event.type === "turn_complete") this.ended = true;
+    if (event.type === "turn_complete" && event.agentId === undefined) this.ended = true;
     this.journal.write({ ...event, runId: this.runId }, "roomAgent");
   }
 
   /** Close a run the provider never ended, so the turn does not stay open. */
   finish(reason: Extract<StreamEvent, { type: "turn_complete" }>["reason"]): void {
-    if (this.ended) return;
-    this.open();
+    if (this.ended || !this.opened) return;
     this.ended = true;
     this.journal.write({ type: "turn_complete", reason, runId: this.runId }, "roomAgent");
   }
@@ -175,7 +236,21 @@ export class RoomJournalTurn {
     const runId = this.runId;
     const started = { type: "session_started" as const, promptTokens: 0, runId, ...origin };
     this.journal.write({ ...started, sessionId: this.journal.sessionId }, "roomAgent");
-    this.journal.write({ type: "session_user_message", text, runId, ...origin }, "roomAgent");
+    const historyAttachments = historyAttachmentInput(
+      this.input.attachments as readonly InputAttachmentMeta[] | undefined,
+      this.journal.sessionId,
+      text,
+    );
+    this.journal.write(
+      {
+        type: "session_user_message",
+        text,
+        runId,
+        ...origin,
+        ...(historyAttachments && { historyAttachments }),
+      },
+      "roomAgent",
+    );
   }
 }
 
@@ -186,23 +261,22 @@ export class RoomJournalTurn {
  * are not written twice.
  */
 export class RoomTranscriptJournal {
-  private runId?: string;
-  /** Items this follower started, so a replayed record does not start them again. */
-  private readonly started = new Map<string, true>();
-
-  constructor(private readonly journal: RoomSessionJournal) {}
+  constructor(
+    private readonly journal: RoomSessionJournal,
+    private runId?: string,
+  ) {}
 
   write(events: readonly StreamEvent[]): void {
     for (const event of events) {
       if (event.type === "session_user_message") {
-        if (this.journal.echoed(event.text)) continue;
+        if (!this.journal.rememberObserved(event) || this.journal.echoed(event.text)) continue;
         this.close();
         this.open(event);
-      } else if (event.type === "turn_complete") {
+      } else if (event.type === "turn_complete" && event.agentId === undefined) {
         if (this.runId === undefined) continue;
         this.journal.write({ ...event, runId: this.runId }, "fileTracker");
         this.runId = undefined;
-      } else if (!this.journal.driverWrote(event) && this.first(event)) {
+      } else if (!this.journal.driverWrote(event) && this.journal.rememberObserved(event)) {
         const runId = this.runId ?? this.open();
         this.journal.write({ ...event, runId }, "fileTracker");
       }
@@ -219,17 +293,6 @@ export class RoomTranscriptJournal {
     this.runId = undefined;
   }
 
-  /** Text and tool starts are whole records here; a second one is the same record again. */
-  private first(event: StreamEvent): boolean {
-    const key = itemKey(event);
-    if (key === undefined || event.type === "tool_result") return true;
-    const seen = `${event.type}\u0000${key}`;
-    if (this.started.has(seen)) return false;
-    this.started.set(seen, true);
-    if (this.started.size > 4096) this.started.delete(this.started.keys().next().value!);
-    return true;
-  }
-
   private open(prompt?: Extract<StreamEvent, { type: "session_user_message" }>): string {
     const runId = (this.runId = randomUUID());
     const sessionId = this.journal.sessionId;
@@ -242,6 +305,12 @@ export class RoomTranscriptJournal {
   }
 }
 
+// A tool call and its result share one item id but are distinct journal events.
+function eventKey(event: StreamEvent): string | undefined {
+  const key = itemKey(event);
+  return key === undefined ? undefined : event.type + "\0" + key;
+}
+
 /** The fold's id for a CLI item, when the event names one. */
 function itemKey(event: StreamEvent): string | undefined {
   const source = event.itemSource;
@@ -249,4 +318,40 @@ function itemKey(event: StreamEvent): string | undefined {
   return source.blockIndex === undefined
     ? source.itemId
     : `${source.itemId}:block:${source.blockIndex}`;
+}
+
+/** CLI terminals normally carry only a reason. Mark just the last top-level
+ * message block after the last tool, preserving the full journaled deltas. */
+class RoomReply {
+  private key?: string;
+  private text = "";
+
+  observe(event: StreamEvent): StreamEvent {
+    if ("agentId" in event && event.agentId !== undefined) return event;
+    switch (event.type) {
+      case "session_started":
+      case "stream_request_start":
+      case "tool_use_start":
+      case "tool_result":
+      case "error":
+        this.text = "";
+        break;
+      case "text_delta": {
+        const key = itemKey(event);
+        if (key !== this.key) this.text = "";
+        this.key = key;
+        const remaining = EXTERNAL_TERMINAL_TEXT_MAX + 1 - this.text.length;
+        if (remaining > 0) this.text += event.text.slice(0, remaining);
+        break;
+      }
+      case "turn_complete": {
+        const text = this.text;
+        this.text = "";
+        if (event.reason === "completed" && event.text === undefined && text.trim())
+          return { ...event, ...boundedTerminalText(text) };
+        break;
+      }
+    }
+    return event;
+  }
 }

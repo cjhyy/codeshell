@@ -268,6 +268,8 @@ export class SessionClient {
     this.scope = scope;
     const ids = new Set<string>();
     const outside = new Set([...this.projectsSeen].filter((p) => !scope.has(p)));
+    for (const r of this.readers)
+      if (r.projectId !== undefined && !scope.has(r.projectId)) ids.add(r.id);
     for (const [id, s] of this.sessions)
       if (s.projectId !== undefined && !scope.has(s.projectId)) ids.add(id);
     for (const [id, h] of this.cache) if (!scope.has(h.session.projectId)) ids.add(id);
@@ -354,6 +356,7 @@ export class SessionClient {
    * optimistic inputs, or mutable scroll anchor shared with a live watch. */
   inspect(id: string, projectId: string): { view: SessionView; close(): void } {
     this.connection();
+    this.inScope(projectId);
     check(!this.blocked.has(id) && !this.hidden.has(id) && !this.deniedProjects.has(projectId));
     const reader = new Session(
       id,
@@ -576,6 +579,8 @@ export class SessionClient {
     if (this.hello?.hostId === key.hostId) return this.inputs.retry(key);
   }
   stageInput(p: SessionInput) {
+    this.inScope(p.projectId);
+    this.projectsSeen.add(p.projectId);
     check(
       this.connection().hostId === p.hostId &&
         !this.blocked.has(p.sessionId) &&

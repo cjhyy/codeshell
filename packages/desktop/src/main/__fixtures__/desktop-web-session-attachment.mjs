@@ -47,7 +47,6 @@ try {
     sharedToolJobs: { bind: assert.fail, activeCount: assert.fail, invalidate: assert.fail },
     authorizePanelDirectory: assert.fail,
     onSessionsChanged: () => {},
-    roomAttachment: loader("room"),
     sessionAttachment: loader("v2"),
     sessionAttachmentV3: loader("v3"),
     sessionAttachmentThumbnail: ({ bytes }) => ({
@@ -97,7 +96,7 @@ try {
   const v2 = { ...shared, sessionId: "session", projectId: "p", itemId: "old", after: "cursor" };
   const v3 = { ...shared, sessionId: "session", turnId: "轮 +/&=", itemId: "条目?#%20" };
   assert.deepEqual(await read(v2), [200, "v2"]);
-  assert.deepEqual(await read(room), [200, "room"]);
+  assert.equal((await read(room))[0], 400);
   const original = await read(v3);
   const thumbnail = await read({ ...v3, variant: "thumbnail" });
   assert.deepEqual(
@@ -107,13 +106,13 @@ try {
       thumbnail: [200, "v3-thumbnail"],
       reads: [
         ["v2", v2],
-        ["room", room],
         ["v3", v3],
         ["v3", v3],
       ],
     },
   );
 
+  const completedReads = reads.length;
   hold = true;
   // 撤权会断开在途响应，客户端若自动重试则收到 401。
   const download = read(v3).then(
@@ -129,7 +128,7 @@ try {
   const status = await download;
   assert.ok(status === "disconnected" || status === 401);
   assert.equal((await read(v3))[0], 401);
-  assert.deepEqual(reads.slice(4), [["v3", v3]]);
+  assert.deepEqual(reads.slice(completedReads), [["v3", v3]]);
 } finally {
   await api?.close();
   server.closeAllConnections();

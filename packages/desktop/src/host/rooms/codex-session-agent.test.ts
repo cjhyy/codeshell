@@ -1,3 +1,5 @@
+import { roomLogs } from "./journal.fixture.js";
+import { readSessionAttachment } from "@cjhyy/code-shell-host/session-v2";
 import { expect, test } from "bun:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -112,7 +114,9 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
   const events: MobileServerEvent[] = [];
   const roomEvents: RoomRuntimeEvent[] = [];
   const writers = join(data, "writers");
+  const logs = roomLogs(join(data, "sessions"));
   const rooms = createOwnedRooms({
+    journal: logs.journal,
     codexThreadWriter: (claim) => createCodexThreadWriter(writers, claim),
     directory: data,
     sessions: cwd,
@@ -195,7 +199,14 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     } as never,
   );
   const history = () =>
-    rooms.manager.getMessages(room.id).filter((row) => row.type !== "room_created");
+    logs
+      .read(room.id)
+      .filter(
+        (e) =>
+          e.type === "session_user_message" ||
+          e.type === "text_delta" ||
+          e.type === "turn_complete",
+      );
   const wait = async (condition: () => boolean) => {
     for (let i = 0; i < 200; i++) {
       if (condition()) return;
@@ -300,8 +311,8 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     expect(events.at(-1)).toMatchObject({ type: "room.checked", writer: "clear" });
     const doc = { id: 1, key: "fixture", assertCurrent() {} };
     expect(await desktop.run({ op: "send", roomId: room.id, text: "desktop" }, doc)).toBe(true);
-    await wait(() => history().at(-1)?.type === "turn_end");
-    expect(history().map((row) => row.text ?? row.reason)).toEqual([
+    await wait(() => history().at(-1)?.type === "turn_complete");
+    expect(history().map((row) => (row.type === "turn_complete" ? row.reason : row.text))).toEqual([
       "desktop",
       "reply to desktop",
       "completed",
@@ -322,7 +333,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     expect(events.at(-1)).toMatchObject({ type: "room.error", uncertain: true });
     phone.left("view");
     writeFileSync(join(cwd, "release"), "");
-    await wait(() => history().length === 6 && history().at(-1)?.type === "turn_end");
+    await wait(() => history().length === 6 && history().at(-1)?.type === "turn_complete");
     await submit(lookup, "second", "other");
     expect(events.at(-1)).toMatchObject({ type: "room.checked", delivery: "unknown" });
     // The original viewer lost this reply. Only the accepted record counts after reconnect.
@@ -339,35 +350,20 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
       },
     });
     await cold.prepareInputReceipts(room.id);
-    const seq = history().find((row) => row.text === "mobile")!.seq;
-    const restored = cold
-      .getTranscriptActivity(room.id, thread, seq)
-      .find((row) => row.seq === seq);
-    expect(restored?.attachments).toHaveLength(3);
-    for (const [index, image] of restored!.attachments!.entries()) {
-      expect(image).toMatchObject({ width: 1, height: 1, preview: "thumbnail" });
-      const ref = {
-        roomId: room.id,
-        thread,
-        workspace: cwd,
-        seq,
-        offset: image.offset!,
-        attachmentId: image.attachmentId!,
-      };
+    const input = logs
+      .read(room.id)
+      .find((e) => e.type === "session_user_message" && e.text === "mobile");
+    if (input?.type !== "session_user_message") throw Error("missing mobile turn");
+    const files = input.historyAttachments?.files;
+    expect(files).toHaveLength(3);
+    for (const [index, file] of files!.entries()) {
+      expect(file).toMatchObject({ width: 1, height: 1 });
       const signal = new AbortController().signal;
-      const found = await cold.readHistoryAttachment(ref, signal);
+      const found = await readSessionAttachment(cwd, "room-" + room.id, file, signal);
       expect(found.status).toBe("ok");
       if (found.status === "ok")
         expect(Buffer.from(found.bytes).toString("base64")).toBe(images[index]!);
-      for (const change of [
-        { thread: "other" },
-        { seq: 1 },
-        { offset: 0 },
-        { workspace: join(cwd, "other") },
-      ])
-        expect((await cold.readHistoryAttachment({ ...ref, ...change }, signal)).status).not.toBe(
-          "ok",
-        );
+      expect((await readSessionAttachment(cwd, "other", file, signal)).status).not.toBe("ok");
     }
     expect(
       cold.hasAcceptedInput(room.id, roomInputReceipt(event, event.clientMessageId, "phone")),
@@ -376,7 +372,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     expect(
       history()
         .slice(3)
-        .map((row) => row.text ?? row.reason),
+        .map((row) => (row.type === "turn_complete" ? row.reason : row.text)),
     ).toEqual(["mobile", "reply to mobile", "completed"]);
     expect(seen()).toEqual([
       { input: "desktop", inputId: expect.any(String) },
@@ -402,7 +398,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     await wait(() =>
       history()
         .slice(6)
-        .some((row) => row.type === "turn_end"),
+        .some((row) => row.type === "turn_complete"),
     );
     expect(
       readFileSync(join(cwd, "decisions"), "utf8")

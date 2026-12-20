@@ -146,28 +146,6 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
         }),
     ),
     route(
-      "rooms/subscribeTranscript",
-      ["roomId", "sessionId", "cwd", "kind", "limit", "recoverySource"],
-      (rooms, params, context) => {
-        const limit = params.limit;
-        if (
-          limit !== undefined &&
-          (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
-        )
-          throw new InvalidParams("Invalid transcript history limit");
-        return action(rooms, context, {
-          op: "subscribe",
-          roomId: roomId(params),
-          ...transcriptTarget(params),
-          limit,
-          recoverySource: transcriptSource(params.recoverySource),
-        });
-      },
-    ),
-    route("rooms/unsubscribeTranscript", ["roomId"], (rooms, params, context) =>
-      action(rooms, context, { op: "unsubscribe", roomId: roomId(params) }),
-    ),
-    route(
       "rooms/takeOverLinkedSession",
       ["roomId", "sessionId", "cwd", "kind"],
       (rooms, params, context) =>

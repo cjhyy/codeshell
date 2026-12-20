@@ -1845,3 +1845,19 @@ test("a reconnect settles every restore before reporting its first failure", asy
     expect(c.current?.state.session?.sessionId).toBe("s");
   }
 });
+
+test("narrowing the project scope releases manual readers and unposted drafts", async () => {
+  const c = await setup(new Wire());
+  const reader = c.inspect("s", "p");
+  await reader.view.refresh();
+  expect(reader.view.state.turns).toHaveLength(1);
+  const draft = { ...input, sessionId: "draft", projectId: "other" };
+  c.stageInput(draft);
+  expect(c.localInputs("draft", "other")).toHaveLength(1);
+  c.retainProjects(["q"]);
+  expect(reader.view.state.turns).toEqual([]);
+  expect(c.localInputs("draft", "other")).toEqual([]);
+  expect(() => c.inspect("s", "p")).toThrow();
+  expect(() => c.stageInput(draft)).toThrow();
+  c.dispose();
+});

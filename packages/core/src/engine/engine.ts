@@ -276,18 +276,6 @@ export interface EnqueueSteerResult {
 // engine.ts from growing and to sit next to personalizationFrom it composes.
 export { diskDefaultsFrom, type DiskDefaultPatch } from "./disk-defaults.js";
 
-/**
- * Resolve the LLM config for a spawned child Engine.
- * - `modelKey` set + present in pool → that model's config (pure entry-derived
- *   identity; the parent's llm is NOT consulted).
- * - otherwise (no key, no pool, or key miss) → the parent's llm unchanged.
- * Key miss is a soft fallback, NOT an error: a stale agent definition must not
- * crash the spawn.
- *
- * ClientDefaults (temperature/timeout/etc.) are inherited from the parent
- * Engine directly via EngineConfig.clientDefaults — they do not flow through
- * this helper because they're not part of LLMConfig anymore.
- */
 export { resolveChildLlm, resolveChildToolScope } from "./subagent-spawner.js";
 
 // resolveRunCwd moved to run-workspace.ts; re-exported here so
@@ -310,13 +298,6 @@ export function applyBuiltinOverrideVisibility<T extends { name: string }>(
   return tools.filter((t) => override[t.name] !== "off");
 }
 
-/**
- * Compute a child Engine's tool scope.
- * - `allowlist` set → child enabled = allowlist minus nested-agent tools
- *   (a per-role tool whitelist, e.g. a read-only researcher).
- * - `allowlist` undefined → inherit parent enabled/disabled, always with the
- *   nested-agent tools forced into `disabled` (no grandchildren).
- */
 export class Engine {
   // Resolved per-session preset (injected catalog tools merged). Set in the
   // ctor; re-resolved by refreshRuntimeConfig on a preset hot-reload, which
