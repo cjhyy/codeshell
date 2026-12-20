@@ -1687,32 +1687,26 @@ describe("remote subagent reads", () => {
     return { authorized, viewer, send, deps };
   }
 
-  test("only a live inspection grants an attempt, and guidance uses that exact receipt", async () => {
+  test("guidance forwards the session/status attempt and reports a retired attempt as stale", async () => {
     const h = subagentHarness();
     const calls: unknown[] = [];
-    const control = { attempt: "one-use", canGuide: true };
     Object.assign(h.deps, {
       async control(root: string, parent: string, child: string, action: { action: string }) {
         calls.push([root, parent, child, action]);
-        if (calls.length === 1) return { control };
-        if (action.action === "guide") return { status: "queued" };
+        if (calls.length === 1) return { status: "queued" };
         throw new Error("worker exited");
       },
     });
     const target = { parentSessionId: "child", sessionId: "grandchild" };
-    const detail = { ...target, type: "session.subagentTranscript", requestId: "read" };
-    await h.send(detail);
-    expect(h.viewer[0]).toMatchObject({ control });
-    const guide = { action: "guide", attempt: control.attempt, prompt: "check the tests" };
-    await h.send({ ...target, ...guide, type: "session.subagentControl", requestId: "cmd" });
-    expect(h.viewer[1]).toMatchObject({ status: "queued" });
-    await h.send({ ...detail, requestId: "refresh" });
-    expect(h.viewer[2]).not.toHaveProperty("control");
-    expect(h.viewer[2]).toMatchObject({ events: [{ type: "text_delta", text: "grandchild" }] });
+    const guide = { action: "guide", attempt: "one-use", prompt: "check the tests" };
+    const event = { ...target, ...guide, type: "session.subagentControl" };
+    await h.send({ ...event, requestId: "cmd" });
+    await h.send({ ...event, requestId: "retired" });
+    expect(h.viewer[0]).toMatchObject({ requestId: "cmd", status: "queued" });
+    expect(h.viewer[1]).toMatchObject({ requestId: "retired", status: "stale" });
     expect(calls).toEqual([
-      ["top", "child", "grandchild", { action: "inspect" }],
       ["top", "child", "grandchild", guide],
-      ["top", "child", "grandchild", { action: "inspect" }],
+      ["top", "child", "grandchild", guide],
     ]);
   });
 

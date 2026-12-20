@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { roomLogs } from "../../host/rooms/journal.fixture.js";
 import { createOwnedRooms } from "../../host/rooms/runtime.js";
 
 test("idle external room follows only on open and releases the file before starting a writer, on close and on shutdown", async () => {
@@ -13,9 +14,7 @@ test("idle external room follows only on open and releases the file before start
     sessions: directory,
     externalRuntimeModels: async () => [],
     confirm: async () => false as never,
-    journal: () => {
-      throw Error("no actual file in this lifecycle fixture");
-    },
+    journal: roomLogs(directory).journal,
     createAgent: () => ({
       start() {
         events.push("agent");
