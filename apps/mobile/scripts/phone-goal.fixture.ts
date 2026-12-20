@@ -59,6 +59,7 @@ const { readStoredGoal } =
   await import("../../../packages/desktop/src/host/composition/goal-recovery");
 const { MobileMessageDraft } = await import("../src/message-draft");
 const { sendMobileInput } = await import("../../../packages/web/src/hooks/mobileInput");
+const { HubV3Fixture } = await import("../../../packages/web/app/hub-v3.fixture");
 const { MobileSessionReads } = await import("../../../packages/web/src/hooks/mobileSessionReads");
 const { readGoalInput } = await import("../../../packages/desktop/src/main/mobile-remote/composer");
 const { submitPhoneSessionInput } =
@@ -294,6 +295,7 @@ async function fixture(
   let dispatched = 0;
   let key: SessionInputKey;
   let admission: Awaited<ReturnType<typeof dispatchSessionInput>> | undefined;
+  const history = new HubV3Fixture(directory.hostId, projectId).session(sessionId);
   const gateway = new RemoteHostManager({
     devices,
     onClientEvent() {
@@ -311,11 +313,22 @@ async function fixture(
           visible: () => true,
           projects: async () => projects,
         };
-        if (method !== submit) return methods.mobileRead(method, params, access);
+        if (method !== "session-v2/sessions/getInputReceipt" && method !== submit) {
+          const { result } = history.answer({
+            id: 1,
+            method,
+            params: params as Record<string, unknown>,
+          }) as { result: unknown };
+          return { result };
+        }
+        if (method !== submit) return methods.mobileRead(method, params, { ...access, version: 3 });
         return submitPhoneSessionInput(
           {
             lookup: (_, query) =>
-              methods.mobileRead("session-v2/sessions/getInputReceipt", query, access),
+              methods.mobileRead("session-v2/sessions/getInputReceipt", query, {
+                ...access,
+                version: 3,
+              }),
             reserve: (_, value) => methods.mobileReserve(value, access),
             reject: async (k, t, m) => {
               directory.rejectInput(k, t, m);
@@ -396,6 +409,8 @@ async function fixture(
       } else reader.observe(event);
     };
     await ready.promise;
+    for (let i = 0; i < 200 && !reader.getSnapshot().sessions.length; i++) await Bun.sleep(5);
+    expect(reader.getSnapshot().sessions).toHaveLength(1);
     await reader.select(
       sessionId,
       () => {
@@ -524,7 +539,7 @@ async function fixture(
 for (const external of [false, true]) {
   const runtime = external ? "managed" : "native";
   for (const action of ["create", "continue", "replace"] as const)
-    test(runtime + " admits " + action + " over authenticated mobile V2", () =>
+    test(runtime + " admits " + action + " over authenticated mobile v3", () =>
       fixture(external, action),
     );
   test(runtime + " reconnects after losing the accepted reply", () =>

@@ -1,5 +1,6 @@
 /** Actual browser + production hooks/controller, against an owned protocol fixture. */
 /* global window, localStorage */
+import { HubV3Fixture } from "../app/hub-v3.fixture.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -32,6 +33,8 @@ createRoot(document.getElementById('root')).render(<Fixture/>);`,
   define: { "process.env.NODE_ENV": '"production"' },
 });
 const script = bundle.outputFiles.find((file) => file.path.endsWith(".js")).text;
+const fixture = new HubV3Fixture().session("browser-session");
+fixture.live = true;
 const calls = [],
   errors = [],
   blocked = [];
@@ -63,11 +66,23 @@ sockets.on("connection", (socket) =>
       send({
         type: "auth.ok",
         device: { id: "fixture", name: "Fixture" },
+        sessionReadHostId: fixture.hostId,
         capabilities: { goalControls: 1 },
       });
-    if (event.type === "session.list") send({ type: "session.list.ok", sessions: [], total: 0 });
-    if (event.type === "session.select" || event.type === "session.history")
-      send({ type: "session.history.ok", sessionId: event.sessionId, events: [] });
+    if (event.type === "session.v2.read") {
+      const { result, error } = fixture.respond({
+        id: event.requestId,
+        method: event.method,
+        params: event.params,
+      });
+      send({ type: "session.v2.reply", requestId: event.requestId, result, error });
+      if (event.method === "session-v2/sessions/subscribe")
+        send({
+          type: "session.v2.notification",
+          method: "session-v2/synchronized",
+          params: { subscriptionId: result.subscriptionId, n: 1, watermark: result.watermark },
+        });
+    }
     if (event.type === "goal.get")
       send({
         type: "goal.state",
@@ -88,8 +103,17 @@ sockets.on("connection", (socket) =>
         goal,
       });
       send({
-        method: "agent/streamEvent",
-        params: { sessionId: event.sessionId, event: { type: "stream_request_start" } },
+        type: "session.v2.notification",
+        method: "session-v2/session/status",
+        params: {
+          subscriptionId: "s-" + event.sessionId,
+          n: 2,
+          status: {
+            sessionId: event.sessionId,
+            runState: "running",
+            pending: { approvals: [], questions: [] },
+          },
+        },
       });
     }
     if (event.type === "goal.extend")
