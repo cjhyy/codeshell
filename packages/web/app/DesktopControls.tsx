@@ -1,3 +1,4 @@
+import { remoteSessionFeed, remoteSessionRunning } from "./remote-session-feed.js";
 import React from "react";
 import type {
   MobileRemotePermissionMode,
@@ -131,8 +132,10 @@ export function DesktopChatControls({
   const activeSession = app.sessions.find((session) => session.id === app.activeSessionId);
   const externalRuntime =
     activeSession?.provider === "codex" || activeSession?.provider === "claude-code";
-  const nativeBlocked =
-    !!app.outputHistoryFailed || (externalRuntime && app.chat.run === "running");
+  const sessionRunning =
+    app.chat.run === "running" ||
+    (!inRoom && remoteSessionRunning(app.workSessionRead, app.activeSessionId));
+  const nativeBlocked = externalRuntime && sessionRunning;
   const hint = inRoom
     ? blocked ||
       (!app.setCcRoomPermissionMode ? "更新电脑端后可调整权限。" : "切换后从下一条消息开始生效。")
@@ -142,9 +145,9 @@ export function DesktopChatControls({
   const freshConversation =
     !inRoom &&
     projectId !== undefined &&
-    app.chat.items.length === 0 &&
+    noContent(app) &&
     !app.loading.sessionHistory &&
-    app.chat.run !== "running" &&
+    !sessionRunning &&
     !busy;
   return (
     <div className="desktop-chat-controls">
@@ -821,4 +824,12 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
       </div>
     </div>
   );
+}
+
+/** A conversation with nothing in it yet: a v3 Session's own feed decides. */
+function noContent(app: RemoteApp) {
+  const feed = remoteSessionFeed(app.workSessionRead, app.activeSessionId);
+  return feed
+    ? feed.phase === "empty" && !feed.items.length && !feed.optimistic?.length
+    : app.chat.items.length === 0;
 }

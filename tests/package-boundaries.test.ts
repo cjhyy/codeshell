@@ -99,7 +99,7 @@ const expectedWorkspaceDependencies: Record<
   pet: { dependencies: ["core"] },
   "capability-optimization-lab": { dependencies: ["core"] },
   host: { dependencies: ["core"] },
-  web: { dependencies: ["core", "link"] },
+  web: { dependencies: ["core", "link"], devDependencies: ["session-client"] },
   server: { dependencies: ["core", "link", "host", "web", "capability-coding"] },
   tui: { dependencies: ["core", "capability-coding", "server"] },
   desktop: {
@@ -168,6 +168,24 @@ describe("workspace package boundaries", () => {
       );
       expect(external, file).toEqual(allowed.map(() => "@cjhyy/code-shell-core/session-v2"));
     }
+  });
+
+  it("ships the private Session client inside published Web only through its build", async () => {
+    const name = "@cjhyy/code-shell-session-client";
+    const web = join(repoRoot, "packages/web");
+    const manifest = await loadManifest(join(web, "package.json"));
+    expect(manifest.devDependencies?.[name]).toBe("workspace:*");
+    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const)
+      expect(Object.keys(manifest[field] ?? {}), field).not.toContain(name);
+    expect(manifest.scripts?.build).toContain(
+      "tsc -p tsconfig.json && node scripts/bundle-session-client.mjs &&",
+    );
+    const importers = [join(web, "src"), join(web, "app")]
+      .flatMap(sourceFiles)
+      .filter((file) => packageImportSpecifiers(file).includes(name))
+      .map((file) => relative(web, file));
+    expect(importers.length).toBeGreaterThan(0);
+    expect(importers.filter((file) => !file.startsWith(`src${sep}session${sep}`))).toEqual([]);
   });
 
   it("pins every workspace dependency in its declared manifest field", async () => {

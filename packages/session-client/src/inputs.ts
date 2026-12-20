@@ -143,7 +143,7 @@ export class Inputs {
     }
   }
 
-  retry(key: SessionInputKey) {
+  retry(key: SessionInputKey): SessionInput | undefined {
     const entry = this.entries.get(identity(key));
     if (entry?.local && !entry.seen && entry.status === "unsent")
       return JSON.parse(JSON.stringify(entry.request)) as SessionInput;
@@ -212,6 +212,10 @@ export class Inputs {
       this.changed();
     }
     return e.result!;
+  }
+  known(params: Lookup) {
+    const id = identity(params);
+    return this.entries.get(id)?.result?.receipt ?? this.confirmed.get(id);
   }
   async lookup(params: Lookup) {
     const c = this.transport(),

@@ -44,6 +44,7 @@ const styles = bundle.outputFiles
   .map((file) => file.text)
   .join("\n");
 
+import { HubV3Fixture } from "./hub-v3-fixture.mjs";
 const hubHost = "fixture-hub-host",
   hubProject = "fixture-hub-project",
   hubSubmit = "session-v2/sessions/submitInput";
@@ -147,6 +148,11 @@ const server = createServer((request, response) => {
   blocked.push(`${request.method} ${request.url}`);
   json({ error: "Unhandled owned request" }, 404);
 });
+const hub = new HubV3Fixture(hubHost, hubProject).session(
+  session.sessionId,
+  [{ user: "Owned earlier draft", answer: reply }, { user: "Owned later draft" }],
+  { title: session.title },
+);
 const sockets = new WebSocketServer({ server, path: "/ws" });
 sockets.on("connection", (socket) => {
   socket.on("message", (raw) => {
@@ -158,53 +164,15 @@ sockets.on("connection", (socket) => {
         send(socket, id, { type: "compact", data: { before: 400, after: 180 } });
       return;
     }
-    if (method === "agent/query" && params.type === "sessions")
-      return send(socket, id, { type: "sessions", data: [session] });
-    if (method === "agent/query" && params.type === "session_detail")
-      return send(socket, id, {
-        type: "session_detail",
-        data: {
-          state: {},
-          transcript: [
-            { message: { role: "user", content: "Owned earlier draft" } },
-            { message: { role: "assistant", content: reply } },
-            { message: { role: "user", content: "Owned later draft" } },
-          ],
-          running: false,
-        },
-      });
-    if (method === "agent/query" && params.type === "output_journal")
-      return send(socket, id, undefined, {
-        code: -32602,
-        message: "Unknown query type: output_journal",
-      });
     if (method === "serve/approval.snapshot") return send(socket, id, { approvals, leases: [] });
     if (method === "agent/approve") {
       approvals.length = 0;
       return send(socket, id, {});
     }
-    // The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts):
-    // a session-v2 handshake, then submission of the existing Session's input.
-    if (method === "initialize") {
-      if (params.sessionVersions?.includes(2) && params.inputReceipts && params.ordinaryInput)
-        return send(socket, id, {
-          sessionVersion: 2,
-          hostId: hubHost,
-          capabilities: {
-            methods: ["session-v2/projects/list"],
-            maxPageFrames: 64,
-            inputReceipts: true,
-            ordinaryInput: true,
-          },
-        });
-      return send(socket, id, undefined, { code: -32602, message: "Invalid Hub session request" });
+    if (method === "initialize" || (method.startsWith("session-v2/") && method !== hubSubmit)) {
+      const response = hub.respond(request);
+      return send(socket, id, response.result, response.error);
     }
-    if (
-      method === "session-v2/resolve" &&
-      params.hostId === hubHost &&
-      params.sessionId === session.sessionId
-    )
-      return send(socket, id, { kind: "v2", projectId: hubProject });
     if (
       method === hubSubmit &&
       params.hostId === hubHost &&

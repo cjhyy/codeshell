@@ -101,7 +101,7 @@ test("approval requires the current Host selection and a fresh confirmation befo
   };
   const props = {
     sessionId: target.id,
-    work: { sessionId: target.id, phase: "v2" },
+    work: { sessionId: target.id, phase: "ready" },
     composer: new MobileMessageDraft(),
     onChange: () => {},
     app: {
@@ -151,7 +151,7 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
   const revision = "f".repeat(64);
   const props = {
     sessionId: target.id,
-    work: { sessionId: target.id, phase: "v2" },
+    work: { sessionId: target.id, phase: "ready" },
     composer,
     onChange: () => {},
     app: {
@@ -184,3 +184,65 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
     effort: "high",
   });
 });
+
+// B-16: the model button echoes the next turn's model from the Session's own
+// directory row, for every runtime, and a valid draft choice still wins.
+for (const runtime of ["native", "codex", "claude-code"] as const)
+  test(`the ${runtime} model button echoes the directory choice and the value in effect`, async () => {
+    const ui = screen();
+    const composer = new MobileMessageDraft();
+    const row = (settings: { model?: string }, effective: { model?: string }) => ({
+      sessionId: target.id,
+      projectId: runtime === "native" ? "session-v2:unassigned" : "project",
+      source: { runtime, origin: "mobile" },
+      settings,
+      effective,
+    });
+    const app = {
+      activeSessionId: target.id,
+      sessions: [{ id: target.id, model: "previous-list-model" }],
+      workSessionRead: { sessions: [row({ model: "model-choice" }, { model: "model-choice" })] },
+      chat: { run: "idle" },
+      loading: {},
+      status: "online",
+      approvals: [],
+      refreshRuntimeModels: () => {},
+      composerCatalog: {
+        target,
+        models: [{ id: "device", label: "Device default", revision: "e".repeat(64), sessionEffort: "low" }],
+      },
+    };
+    const draw = () =>
+      ui.draw(
+        React.createElement(SessionChatControls, {
+          sessionId: target.id,
+          work: { sessionId: target.id, phase: "ready" },
+          composer,
+          onChange: () => {},
+          app,
+        } as unknown as React.ComponentProps<typeof SessionChatControls>),
+      );
+    const label = () => ui.button("下条消息的模型")?.getAttribute("aria-valuetext") ?? ui.text();
+    await draw();
+    expect(ui.text()).toContain("model-choice");
+    expect(ui.text()).not.toContain("Device default");
+    expect(ui.text()).not.toContain("previous-list-model");
+    expect(ui.text()).not.toContain("会话模型");
+    app.workSessionRead = { sessions: [row({}, { model: "model-live" })] };
+    await draw();
+    expect(ui.text()).toContain("model-live");
+    expect(ui.text()).not.toContain("生效");
+    app.workSessionRead = { sessions: [row({ model: "model-choice" }, { model: "model-live" })] };
+    await draw();
+    expect(ui.text()).toContain("model-choice");
+    expect(ui.text()).toContain("生效 model-live");
+    composer.model = { kind: "external", id: "draft-model", label: "Draft model" };
+    await draw();
+    expect(label()).toContain("Draft model");
+    expect(ui.text()).not.toContain("model-choice");
+    expect(ui.text()).not.toContain("生效 model-live");
+    composer.model = undefined;
+    app.workSessionRead = { sessions: [] };
+    await draw();
+    expect(ui.text()).not.toContain("model-choice");
+  });

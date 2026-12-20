@@ -159,6 +159,7 @@ export function hubDirectory(options: Options) {
                 {
                   context: grant!.context,
                   decisions,
+                  subagents: source.subagents,
                   service,
                   authority: authority(sub),
                   assertCurrent,
@@ -179,6 +180,7 @@ export function hubDirectory(options: Options) {
       open: socket.decisions && {
         service,
         decisions: socket.decisions,
+        subagents: source?.subagents,
         authority: () => authority("session-v2/sessions/open"),
       },
       sessions,

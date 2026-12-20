@@ -5,6 +5,7 @@
  * Requests are held at the actual server response boundary, never in React. */
 /* global document, window, requestAnimationFrame */
 import assert from "node:assert/strict";
+import { HubV3Fixture } from "./hub-v3-fixture.mjs";
 import children from "node:child_process";
 import { createHash } from "node:crypto";
 import { renameSync, writeFileSync } from "node:fs";
@@ -394,65 +395,40 @@ function prepareSockets() {
       const message = JSON.parse(String(raw));
       rpc.push({ token: socket.token, ...message });
       const { id, method, params } = message;
-      if (method === "agent/query" && params.type === "sessions")
-        return reply(socket, id, { type: "sessions", data: state.sessions });
-      if (method === "agent/query" && params.type === "session_detail") {
-        const result = {
-          type: "session_detail",
-          data: {
-            state: {},
-            transcript: [{ message: { role: "assistant", content: `Saved ${params.sessionId}` } }],
-            running: false,
-          },
-        };
-        return state.holdDetail
-          ? hold("detail", null, () =>
-              reply(socket, id, {
-                ...result,
-                data: {
-                  ...result.data,
-                  transcript: [
-                    {
-                      message: {
-                        role: "assistant",
-                        content: "OLD_RESTORE_MUST_NOT_ENTER_NEW_LOGIN",
-                      },
-                    },
-                  ],
-                },
-              }),
-            )
-          : reply(socket, id, result);
-      }
-      if (method === "agent/query" && params.type === "output_journal")
-        return reply(socket, id, undefined, {
-          code: -32602,
-          message: "Unknown query type: output_journal",
-        });
+      const owned = (sessionId) => state.sessions.some((entry) => entry.sessionId === sessionId);
       if (method === "serve/approval.snapshot")
         return reply(socket, id, { approvals: [], leases: [] });
-      // The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts):
-      // a session-v2 handshake, owned Sessions resolve as registered, and a
-      // submission is answered once dispatched; its receipt is confirmed later.
-      const owned = (sessionId) => state.sessions.some((entry) => entry.sessionId === sessionId);
       if (
-        method === "initialize" &&
-        params.sessionVersions?.includes(2) &&
-        params.inputReceipts &&
-        params.ordinaryInput
-      )
-        return reply(socket, id, {
-          sessionVersion: 2,
-          hostId: hubHost,
-          capabilities: {
-            methods: ["session-v2/projects/list"],
-            maxPageFrames: 64,
-            inputReceipts: true,
-            ordinaryInput: true,
-          },
-        });
-      if (method === "session-v2/resolve" && params.hostId === hubHost && owned(params.sessionId))
-        return reply(socket, id, { kind: "v2", projectId: hubProject });
+        method === "initialize" ||
+        (method.startsWith("session-v2/") &&
+          method !== hubSubmit &&
+          method !== "session-v2/sessions/getInputReceipt")
+      ) {
+        const hub = new HubV3Fixture(hubHost, hubProject);
+        for (const row of state.sessions) {
+          hub.session(
+            row.sessionId,
+            [
+              {
+                answer: state.holdDetail
+                  ? "OLD_RESTORE_MUST_NOT_ENTER_NEW_LOGIN"
+                  : "Saved " + row.sessionId,
+              },
+            ],
+            {
+              title: state.holdLists ? "OLD_LIST_MUST_NOT_ENTER_NEW_LOGIN" : row.title,
+              lastActivityAt: row.lastActiveAt,
+            },
+          );
+        }
+        const response = hub.answer(message);
+        const deliver = () => reply(socket, id, response.result, response.error);
+        if (state.holdDetail && method === "session-v2/sessions/open")
+          return hold("detail", null, deliver);
+        if (state.holdLists && method === "session-v2/sessions/list")
+          return hold("list", null, deliver);
+        return deliver();
+      }
       if (
         method === hubSubmit &&
         params.hostId === hubHost &&
@@ -691,15 +667,19 @@ try {
   persist("guard-installed");
   const { build } = require("esbuild");
   const { chromium } = require("playwright");
-  // The only workspace package entry the Web browser bundle may use: Core's
-  // dependency-free session-v2 protocol, read from the source its export is built from.
+  // Resolve only the public protocol and the shared v3 client from source.
   const sessionV2Entry = "@cjhyy/code-shell-core/session-v2";
   const coreExports = JSON.parse(
     await readFile(path.join(repo, "packages/core/package.json"), "utf8"),
   ).exports;
   assert.equal(coreExports["./session-v2"]?.import, "./dist/protocol/session-v2.js");
   const sessionV2Source = path.join(repo, "packages/core/src/protocol/session-v2.ts");
-  report.browserEntries = { [sessionV2Entry]: path.relative(repo, sessionV2Source) };
+  const clientEntry = "@cjhyy/code-shell-session-client";
+  const clientSource = path.join(repo, "packages/session-client/src/index.ts");
+  report.browserEntries = {
+    [sessionV2Entry]: path.relative(repo, sessionV2Source),
+    [clientEntry]: path.relative(repo, clientSource),
+  };
   const bundle = await build({
     absWorkingDir: repo,
     stdin: { contents: source, resolveDir: path.join(repo, "packages/web/app"), loader: "tsx" },
@@ -715,6 +695,7 @@ try {
         name: "owned-browser-sources-only",
         setup(builder) {
           builder.onResolve({ filter: /^@cjhyy\// }, ({ path: specifier }) => {
+            if (specifier === clientEntry) return { path: clientSource };
             if (specifier === sessionV2Entry) return { path: sessionV2Source };
             throw Error(`Runtime workspace package refused: ${specifier}`);
           });
@@ -925,10 +906,8 @@ try {
     assert.equal(await page.getByLabel("自定义回答", { exact: true }).inputValue(), "");
     await composer().fill("NEW_UNSENT_DRAFT");
     for (const entry of state.held.filter((entry) => entry.kind !== "login")) entry.deliver();
-    notify("agent/streamEvent", {
-      sessionId: "second",
-      event: { type: "session_title", title: "Fresh authenticated marker" },
-    });
+    state.sessions.find((row) => row.sessionId === "second").title = "Fresh authenticated marker";
+    notify("serve/sessionsChanged", {});
     await page.locator(".topbar-title", { hasText: "Fresh authenticated marker" }).waitFor();
     assert.equal(await composer().inputValue(), "NEW_UNSENT_DRAFT");
     assert.equal(await page.getByLabel("自定义回答", { exact: true }).inputValue(), "");

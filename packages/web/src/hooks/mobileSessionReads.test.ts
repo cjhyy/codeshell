@@ -1,0 +1,679 @@
+import { describe, expect, test } from "bun:test";
+import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
+import {
+  mobileInputAttachmentBatch,
+  mobilePrepareInputAttachments,
+  sessionHistoryReadMethods,
+  sessionHostInitialize,
+  sessionV3,
+  sessionV3Notifications,
+} from "@cjhyy/code-shell-core/session-v2";
+import { LocalInputError, MobileInputNotSent, MobileSessionReads } from "./mobileSessionReads";
+import { listedWorkSessions } from "./useSessionApprovalBadges";
+
+// A synthetic Session v3 Host behind the real phone reader. Every request is
+// validated against the production schema; replies are validated too.
+const hostId = "00000000-0000-4000-8000-000000000017";
+const projectId = "project";
+const sessionId = "work-fixture";
+const dir = "session-v2/sessions/";
+const row = (id = sessionId, extra: object = {}) => ({
+  hostId,
+  projectId,
+  sessionId: id,
+  kind: "work",
+  source: { runtime: "native", origin: "mobile" },
+  title: "Alpha",
+  titleSource: "custom",
+  createdAt: 1,
+  lastActivityAt: 2,
+  runState: "idle",
+  settings: { model: "model-choice" },
+  effective: { model: "model-live" },
+  workspace: { root: "/fixture/root", kind: "main" },
+  pendingQuestions: 0,
+  pendingApprovals: 0,
+  ...extra,
+});
+const item = (itemId: string, type: string, extra: object, ordinal = 2) => ({
+  turnId: "turn",
+  itemId,
+  ordinal,
+  ordinalInFrame: 0,
+  updatedOrdinal: ordinal,
+  status: "completed",
+  source: { channel: "native" },
+  type,
+  ...extra,
+});
+const user = item("u", "userMessage", { text: { text: "refactor" } }, 1);
+const answer = item("a", "agentMessage", { text: { text: "done" }, final: true }, 3);
+const command = item("c", "commandExecution", { command: { text: "ls" } }, 2);
+const turn = {
+  turnId: "turn",
+  ordinal: 1,
+  updatedOrdinal: 3,
+  status: "completed",
+  stats: { operations: 1, subAgents: 0, byType: { commandExecution: 1 }, backgroundRunning: 0 },
+  itemsView: "summary",
+  firstUserItemId: "u",
+  finalAgentItemId: "a",
+  items: [user, answer],
+};
+const opened = (id = sessionId, turns: unknown[] = [turn], watermark = 3) => ({
+  session: row(id),
+  incarnation: "inc-a",
+  turns,
+  watermark,
+  pending: { questions: [], approvals: [] },
+});
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const settle = async () => {
+  for (let i = 0; i < 8; i++) await tick();
+};
+type Read = Extract<MobileClientEvent, { type: "session.v2.read" }>;
+type Payload = { result: unknown } | { error: { code: number; message: string } };
+const fail = (code: number, message = "refused") => ({ error: { code, message } });
+
+class Host {
+  sent: MobileClientEvent[] = [];
+  park = new Set<string>();
+  held: Read[] = [];
+  online = true;
+  reads?: MobileSessionReads;
+  answers: Record<string, (params: any) => Payload>;
+  constructor(
+    readonly push: boolean,
+    helloHost = hostId,
+    version = 3,
+  ) {
+    const ok = (result: unknown) => () => ({ result });
+    let subscription = 0;
+    this.answers = {
+      initialize: () =>
+        version === 3
+          ? {
+              result: sessionHostInitialize(
+                3,
+                helloHost,
+                { inputReceipts: true, ordinaryInput: true },
+                sessionHistoryReadMethods,
+                { push },
+                push,
+              ),
+            }
+          : fail(-32020, "upgrade required"),
+      "session-v2/projects/list": ok({ hostId, projects: [{ projectId, name: "P" }] }),
+      [dir + "list"]: ok({ hostId, projectId, directoryVersion: 1, sessions: [row()] }),
+      [dir + "open"]: (p) => ({ result: opened(p.sessionId) }),
+      [dir + "subscribeDirectory"]: ok({
+        subscriptionId: "directory",
+        epoch: "d",
+        directoryVersion: 1,
+      }),
+      [dir + "unsubscribeDirectory"]: ok({}),
+      [dir + "subscribe"]: () => ({
+        result: { subscriptionId: "body" + ++subscription, epoch: "b", watermark: 3 },
+      }),
+      [dir + "unsubscribe"]: ok({}),
+      [dir + "changes"]: ok({
+        reset: false,
+        turns: [],
+        items: [],
+        removed: [],
+        next: 3,
+        more: false,
+      }),
+      "session-v2/items/list": ok({ data: [command] }),
+      "session-v2/items/read": ok({
+        data: [{ ...command, result: { text: "file\n" } }],
+        missing: [],
+      }),
+      [dir + "submitInput"]: (p) => ({
+        result: {
+          receipt: {
+            hostId,
+            projectId: p.projectId,
+            sessionId: p.sessionId,
+            inputId: p.inputId,
+            operationId: p.operationId,
+            status: "accepted",
+            turnId: "turn-2",
+          },
+        },
+      }),
+      [dir + "getInputReceipt"]: (p) => ({
+        result: { ...p, status: "accepted", turnId: "turn-2" },
+      }),
+      [mobilePrepareInputAttachments]: (p) => ({
+        result: p.uploads.map((upload: { clientId: string }, index: number) => ({
+          clientId: upload.clientId,
+          uploadId: String(index).repeat(32),
+          putUrl: "/api/mobile/uploads/" + String(index).repeat(32),
+          expiresAt: 10,
+        })),
+      }),
+    };
+  }
+  send = (event: MobileClientEvent) => {
+    if (!this.online) return false;
+    this.sent.push(structuredClone(event));
+    if (event.type !== "session.v2.read") return true;
+    if (this.park.has(event.method)) this.held.push(event);
+    else queueMicrotask(() => this.answer(event));
+    return true;
+  };
+  schema(method: string) {
+    return method === mobilePrepareInputAttachments
+      ? mobileInputAttachmentBatch
+      : sessionV3[method as keyof typeof sessionV3];
+  }
+  answer(event: Read) {
+    this.schema(event.method).params.parse(event.params);
+    const reply = this.answers[event.method]?.(event.params) ?? fail(-32601, "missing");
+    if ("result" in reply) this.schema(event.method).result.parse(reply.result);
+    this.reads?.observe({
+      type: "session.v2.reply",
+      requestId: event.requestId,
+      ...structuredClone(reply),
+    } as MobileServerEvent);
+  }
+  release(method?: string) {
+    const ready = this.held.filter((event) => !method || event.method === method);
+    this.held = this.held.filter((event) => !ready.includes(event));
+    for (const event of ready) this.answer(event);
+  }
+  methods() {
+    return this.sent.flatMap((event) => (event.type === "session.v2.read" ? [event.method] : []));
+  }
+  count(method: string) {
+    return this.methods().filter((name) => name === method).length;
+  }
+}
+
+const auth = (device = "device-a", uploads = true) =>
+  ({
+    type: "auth.ok",
+    device: { id: device, name: "Phone" },
+    sessionReadHostId: hostId,
+    ...(uploads && { workAttachmentUploads: 1 }),
+  }) as Extract<MobileServerEvent, { type: "auth.ok" }>;
+const clock = { schedule: () => () => {} };
+
+function storage() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    get: () => ({
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    }),
+  };
+}
+
+async function fixture(push: boolean, host = new Host(push), kept = storage()) {
+  const reads = new MobileSessionReads(kept.get, { clock });
+  host.reads = reads;
+  reads.connect(auth(), host.send);
+  await settle();
+  const binds: string[] = [];
+  const unregistered: string[] = [];
+  const select = (id = sessionId, bound = true) =>
+    reads.select(
+      id,
+      () => unregistered.push(id),
+      () => {
+        binds.push(id);
+        return bound;
+      },
+    );
+  return { reads, host, binds, unregistered, select, kept };
+}
+
+for (const push of [true, false]) {
+  describe(`phone work Session reader over v3, push=${push}`, () => {
+    test("a ready handshake loads the directory once; a repeated auth.ok on one socket keeps it", async () => {
+      const { reads, host } = await fixture(push);
+      try {
+        expect(host.count("initialize")).toBe(1);
+        expect(host.count("session-v2/projects/list")).toBe(1);
+        expect(reads.getSnapshot().sessions.map((s) => s.sessionId)).toEqual([sessionId]);
+        reads.connect(auth(), host.send);
+        await settle();
+        expect(host.count("initialize")).toBe(1);
+        expect(host.methods()).not.toContain(dir + "open");
+        expect(
+          host.methods().some((m) => m === "session-v2/resolve" || m.includes("readOutput")),
+        ).toBe(false);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("opening shows loading, then the summary first page, and binds once per socket", async () => {
+      const { reads, host, select, binds } = await fixture(push);
+      try {
+        host.park.add(dir + "open");
+        const opening = select();
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({ sessionId, phase: "loading" });
+        expect(binds).toEqual([]);
+        host.release(dir + "open");
+        await opening;
+        await settle();
+        const selection = reads.getSnapshot().selection!;
+        expect(selection.phase).toBe("ready");
+        expect(selection.session?.phase).toBe("ready");
+        expect(selection.cwd).toBe("/fixture/root");
+        expect(binds).toEqual([sessionId]);
+        const open = host.sent.find(
+          (e) => e.type === "session.v2.read" && e.method === dir + "open",
+        );
+        expect(open).toMatchObject({ params: { initialTurnsPage: { itemsView: "summary" } } });
+        expect(
+          host.sent.flatMap((e) =>
+            e.type === "session.v2.read" && e.method === dir + "subscribe" ? [e.params.view] : [],
+          ),
+        ).toEqual(push ? ["summary"] : []);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("a failed open offers a retry that loads again and succeeds; it never invites a first message", async () => {
+      const { reads, host, select } = await fixture(push);
+      try {
+        host.answers[dir + "open"] = () => fail(-32603, "Journal unavailable");
+        await select();
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({
+          phase: "error",
+          error: "Journal unavailable",
+        });
+        expect(reads.getSnapshot().selection?.session).toBeUndefined();
+        host.answers[dir + "open"] = (p) => ({ result: opened(p.sessionId) });
+        host.park.add(dir + "open");
+        reads.retry();
+        await settle();
+        expect(reads.getSnapshot().selection?.phase).toBe("loading");
+        host.release(dir + "open");
+        await settle();
+        expect(reads.getSnapshot().selection?.phase).toBe("ready");
+        expect(reads.getSnapshot().selection?.session?.turns).toHaveLength(1);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("a refused Session outside the directory is unregistered; a listed one is denied", async () => {
+      const { reads, host, select, unregistered } = await fixture(push);
+      try {
+        host.answers[dir + "open"] = () => fail(-32010, "Session access revoked");
+        await select("unknown-id");
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "unknown-id",
+          phase: "unregistered",
+        });
+        expect(unregistered).toEqual(["unknown-id"]);
+        await select(sessionId);
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({ sessionId, phase: "denied" });
+        expect(unregistered).toEqual(["unknown-id"]);
+        expect(reads.getSnapshot().sessions).toEqual([]);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("an empty Session and a registered one without content are distinct from failure", async () => {
+      const { reads, host, select } = await fixture(push);
+      try {
+        host.answers[dir + "open"] = (p) => ({ result: opened(p.sessionId, [], 3) });
+        await select();
+        await settle();
+        expect(reads.getSnapshot().selection?.session?.phase).toBe("empty");
+        host.answers[dir + "open"] = (p) => ({ result: opened(p.sessionId, [], 0) });
+        await select("second");
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "second",
+          phase: "ready",
+        });
+        expect(reads.getSnapshot().selection?.session?.phase).toBe("unpublished");
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("a reply for an earlier selection cannot replace a newer one", async () => {
+      const { reads, host, select, binds } = await fixture(push);
+      try {
+        host.park.add(dir + "open");
+        void select("first");
+        await settle();
+        host.park.delete(dir + "open");
+        await select("second");
+        await settle();
+        host.release(dir + "open");
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "second",
+          phase: "ready",
+        });
+        expect(binds).toEqual(["second"]);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("a reconnect keeps the shown Session, binds it again and opens it only through the client", async () => {
+      const { reads, select, binds } = await fixture(push);
+      try {
+        await select();
+        await settle();
+        reads.disconnect();
+        expect(reads.getSnapshot().selection?.phase).toBe("ready");
+        expect(reads.getSnapshot().selection?.session?.turns).toHaveLength(1);
+        await expect(reads.inputScope(sessionId)).rejects.toBeInstanceOf(LocalInputError);
+        const next = new Host(push);
+        next.reads = reads;
+        reads.connect(auth(), next.send);
+        await settle();
+        expect(next.count("initialize")).toBe(1);
+        expect(next.count(dir + "open") + next.count(dir + "changes")).toBeGreaterThan(0);
+        expect(binds).toEqual([sessionId, sessionId]);
+        expect(reads.getSnapshot().selection?.phase).toBe("ready");
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("work input carries its scope, survives a restart as a receipt key and expires on reconnect", async () => {
+      const kept = storage();
+      const { reads, host, select } = await fixture(push, new Host(push), kept);
+      try {
+        await select();
+        await settle();
+        const scope = await reads.inputScope(sessionId);
+        expect(scope).toEqual({ hostId, projectId, sessionId });
+        const tickets = await reads.prepareInputUploads(
+          scope,
+          "input-1",
+          [{ clientId: "c1", name: "a.png", mime: "image/png", size: 3 }],
+          {},
+        );
+        expect(tickets?.map((t) => t.clientId)).toEqual(["c1"]);
+        const receipt = await reads.submitInput(scope, "input-1", {
+          text: "hello",
+          attachments: [],
+        });
+        expect(receipt.status).toBe("accepted");
+        const submit = host.sent.find(
+          (e) => e.type === "session.v2.read" && e.method === dir + "submitInput",
+        );
+        expect(submit).toMatchObject({
+          params: { channel: "mobile", inputId: "input-1", projectId },
+        });
+        expect([...kept.store.keys()]).toContain(`cs.sessionInputAttempts.${hostId}.device-a`);
+        reads.disconnect();
+        await settle();
+        expect(() => reads.assertInputScope(scope)).toThrow(MobileInputNotSent);
+      } finally {
+        reads.disconnect(true);
+      }
+      const again = await fixture(push, new Host(push), kept);
+      try {
+        expect(await again.reads.recoverInput(sessionId, "input-1")).toMatchObject({
+          status: "accepted",
+        });
+        expect(again.host.count(dir + "getInputReceipt")).toBe(1);
+      } finally {
+        again.reads.disconnect(true);
+      }
+    });
+
+    test("a fresh Session accepts its first input without opening, then opens once registered", async () => {
+      const { reads, host, select } = await fixture(push);
+      try {
+        reads.pinDraftTarget("fresh-id", { projectId, cwd: "/fixture/root" });
+        await select("fresh-id");
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "fresh-id",
+          phase: "fresh",
+        });
+        expect(host.count(dir + "open")).toBe(0);
+        const scope = await reads.inputScope("fresh-id", reads.getSnapshot().draftTarget!.key);
+        await reads.submitInput(scope, "first", { text: "start", attachments: [] });
+        await settle();
+        expect(host.count(dir + "open")).toBe(1);
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "fresh-id",
+          phase: "ready",
+        });
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("opening a turn lists its items with deferred output and reading an item fetches it", async () => {
+      const { reads, host, select } = await fixture(push);
+      try {
+        await select();
+        await settle();
+        await reads.expand("turn");
+        await settle();
+        const list = host.sent.find(
+          (e) => e.type === "session.v2.read" && e.method === "session-v2/items/list",
+        );
+        expect(list).toMatchObject({ params: { turnId: "turn", deferOutput: true } });
+        expect(reads.getSnapshot().selection?.session?.expanded).toEqual(["turn"]);
+        const read = await reads.readItem("turn", "c");
+        expect(read).toMatchObject({ itemId: "c", result: { text: "file\n" } });
+        const file = await reads.readFile(
+          { sessionId, turnId: "turn", itemId: "a" },
+          "/fixture/root",
+          "a.md",
+        );
+        expect(file).toEqual({ status: "upgrade" });
+        expect(host.methods()).not.toContain("session-v2/sessions/readWorkspaceFile");
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+  });
+}
+
+test("an older Host or another Host is refused with nothing read and no retired keys kept", async () => {
+  for (const [host, status] of [
+    [new Host(true, hostId, 2), "upgrade"],
+    [new Host(true, "00000000-0000-4000-8000-000000000018"), "denied"],
+  ] as const) {
+    const kept = storage();
+    kept.store.set("cs.sessionReadCheckpoints", "[]");
+    kept.store.set("cs.sessionReadHost", "{}");
+    const { reads, select } = await fixture(true, host, kept);
+    try {
+      expect(host.methods()).toEqual(["initialize"]);
+      expect(reads.getSnapshot().status).toBe(status);
+      expect(listedWorkSessions(reads.getSnapshot(), [])).toEqual([]);
+      expect([...kept.store.keys()]).toEqual([]);
+      await select();
+      expect(reads.getSnapshot().selection?.phase).toBe(status);
+      expect(host.methods()).toEqual(["initialize"]);
+    } finally {
+      reads.disconnect(true);
+    }
+  }
+});
+
+test("a directory read failure marks the reader and the next success clears it", async () => {
+  const host = new Host(false);
+  host.answers["session-v2/projects/list"] = () => fail(-32012, "busy");
+  const { reads } = await fixture(false, host);
+  try {
+    expect(reads.getSnapshot().status).toBe("error");
+    host.answers["session-v2/projects/list"] = () => ({
+      result: { hostId, projects: [{ projectId, name: "P" }] },
+    });
+    await reads.refreshCatalog();
+    expect(reads.getSnapshot().status).toBeUndefined();
+    expect(reads.getSnapshot().sessions).toHaveLength(1);
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("a draft belongs to one Host and device; another device drops it and the selection", async () => {
+  const { reads, host, select } = await fixture(true);
+  try {
+    await select();
+    await settle();
+    const key = reads.getSnapshot().draftTarget?.key;
+    expect(key).toBeDefined();
+    reads.connect(auth("device-b"), host.send);
+    await settle();
+    expect(reads.getSnapshot().draftTarget).toBeUndefined();
+    expect(reads.getSnapshot().selection?.phase).toBe("denied");
+    await expect(reads.inputScope(sessionId, key)).rejects.toBeInstanceOf(LocalInputError);
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("before the reader is ready a selection waits without sending and loads after the handshake", async () => {
+  const host = new Host(true);
+  host.park.add("initialize");
+  const reads = new MobileSessionReads(storage().get, { clock });
+  host.reads = reads;
+  try {
+    reads.connect(auth(), host.send);
+    await settle();
+    void reads.select(
+      sessionId,
+      () => {},
+      () => true,
+    );
+    await settle();
+    expect(reads.getSnapshot().selection?.phase).toBe("loading");
+    expect(host.methods()).toEqual(["initialize"]);
+    await expect(reads.inputScope(sessionId)).rejects.toBeInstanceOf(LocalInputError);
+    host.release();
+    await settle();
+    expect(reads.getSnapshot().selection?.phase).toBe("ready");
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("revocation clears rows, selection and draft and ignores later frames", async () => {
+  const { reads, select } = await fixture(true);
+  try {
+    await select();
+    await settle();
+    reads.disconnect(true);
+    reads.observe({
+      type: "session.v2.notification",
+      method: "session-v2/session/upserted",
+      params: sessionV3Notifications["session-v2/session/upserted"].parse({
+        subscriptionId: "directory",
+        n: 1,
+        directoryVersion: 2,
+        session: row(sessionId, { title: "Late" }),
+      }),
+    } as MobileServerEvent);
+    await settle();
+    expect(reads.getSnapshot()).toMatchObject({ sessions: [], projects: [] });
+    expect(reads.getSnapshot().selection?.phase).toBe("disconnected");
+    expect(reads.getSnapshot().draftTarget).toBeUndefined();
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("listed rows come only from the directory with the next turn's model", async () => {
+  const { reads } = await fixture(true);
+  try {
+    const [listed] = listedWorkSessions(reads.getSnapshot(), [
+      { id: projectId, path: "/p" },
+    ] as never);
+    expect(listed).toMatchObject({
+      id: sessionId,
+      model: "model-choice",
+      settings: { model: "model-choice" },
+      effective: { model: "model-live" },
+      cwd: "/fixture/root",
+    });
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("directory pushes set and clear badges without another list request", async () => {
+  const updates: string[][] = [];
+  const host = new Host(true);
+  const reads = new MobileSessionReads(
+    storage().get,
+    { clock },
+    {
+      mark: () => 1,
+      snapshot(ids) {
+        updates.push(ids);
+        return false;
+      },
+    },
+  );
+  host.reads = reads;
+  reads.connect(auth(), host.send);
+  try {
+    await settle();
+    const before = host.count(dir + "list");
+    for (const n of [1, 2]) {
+      reads.observe({
+        type: "session.v2.notification",
+        method: "session-v2/session/upserted",
+        params: sessionV3Notifications["session-v2/session/upserted"].parse({
+          subscriptionId: "directory",
+          n,
+          directoryVersion: n + 1,
+          session: row(sessionId, { pendingApprovals: n === 1 ? 1 : 0 }),
+        }),
+      } as MobileServerEvent);
+      await settle();
+      expect(updates.at(-1)).toEqual(n === 1 ? [sessionId] : []);
+    }
+    expect(host.count(dir + "list")).toBe(before);
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("project removal retires an open input scope and held changes, including on a cold phone", async () => {
+  const { reads, host, select, kept } = await fixture(false);
+  try {
+    await select();
+    const scope = await reads.inputScope(sessionId);
+    await reads.refresh();
+    reads.assertInputScope(scope);
+    host.park.add(dir + "changes");
+    const outstanding = reads.refresh();
+    await settle();
+    expect(host.held).toHaveLength(1);
+    host.answers["session-v2/projects/list"] = () => ({ result: { hostId, projects: [] } });
+    await reads.refreshCatalog();
+    host.release();
+    await outstanding;
+    expect(reads.getSnapshot().selection?.phase).toBe("denied");
+    expect(reads.getSnapshot().selection?.session).toBeUndefined();
+    await expect(reads.submitInput(scope, "revoked", { task: "ignored" })).rejects.toThrow();
+    expect(host.count(dir + "submitInput")).toBe(0);
+    expect(kept.store.has("cs.sessionReadCheckpoints")).toBe(false);
+    const cold = await fixture(false, host, kept);
+    expect(cold.reads.getSnapshot().sessions).toEqual([]);
+    cold.reads.disconnect(true);
+  } finally {
+    reads.disconnect(true);
+  }
+});

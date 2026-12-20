@@ -5,7 +5,21 @@
  * package — this file must stay pure types (no runtime code).
  */
 import type { PermissionMode as CorePermissionMode } from "../types.js";
-export type * from "./mobile-history-view-types.js";
+
+/** Attachment summary shown on a phone conversation row (also stored on CLI room messages). */
+export interface MobileHistoryAttachment {
+  name: string;
+  mime?: string;
+  size: number;
+  path?: string;
+  absPath?: string;
+  attachmentId?: string;
+  offset?: number;
+  roomSeq?: number;
+  width?: number;
+  height?: number;
+  preview?: "thumbnail" | "original" | "file" | "unavailable";
+}
 
 /** Permission modes supported by the mobile remote wire protocol. */
 export type MobileRemotePermissionMode = Extract<
@@ -236,32 +250,8 @@ export type MobileClientEvent =
   | {
       type: "session.select";
       sessionId: string;
-      recoveryId?: string;
       /** Opt in to scoped, actionable external Goal consent for this selection. */
       goalConsentId?: string;
-    }
-  | { type: "session.recovery.cancel" }
-  | {
-      type: "session.historyView";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      before?: string;
-    }
-  | {
-      type: "session.historyDetail";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      ref: string;
-      cursor?: string;
-    }
-  | {
-      type: "session.browserActivity";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      ids: string[];
     }
   | { type: "session.outputRecovery.plan"; sessionId: string; requestId: string }
   | {
@@ -270,24 +260,6 @@ export type MobileClientEvent =
       requestId: string;
       planId: string;
       acceptHistoricalGap: true;
-    }
-  | ({
-      type: "session.legacyBase";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-    } & ({ throughEventId: string; cursor?: never } | { cursor: string; throughEventId?: never }))
-  | {
-      type: "session.outputJournal";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      after?: string;
-      through?: string;
-      /** Opt-in token-dense pages; the existing 1 MiB byte bound still applies. */
-      maxFrames?: number;
-      /** historyView capability: capture the actual Main snapshot before freezing a suffix. */
-      frozenSnapshot?: true;
     }
   | {
       type: "session.create";
@@ -327,26 +299,7 @@ export type MobileClientEvent =
       connectionId?: string;
       generation?: number;
     }
-  // ── Sessions: see every desktop session, open its history, drive it ──────
-  | {
-      type: "session.list";
-      legacyOnly?: true;
-      requestId?: string;
-      cursor?: string;
-      /** Listing filter only: selected project roots, including descendant workspaces. */
-      cwds?: string[];
-    }
-  | { type: "session.history"; sessionId: string }
-  // ── Subagents (read-only; Desktop's subagent panel data) ─────────────────
-  /** Direct children of a Session the device may read; one bounded page. */
-  | { type: "session.subagents"; requestId: string; sessionId: string; cursor?: string }
-  /** One child's folded transcript; `parentSessionId` scopes the authority. */
-  | {
-      type: "session.subagentTranscript";
-      requestId: string;
-      parentSessionId: string;
-      sessionId: string;
-    }
+  | { type: "ping" }
   | ({
       type: "session.subagentControl";
       requestId: string;
@@ -354,13 +307,6 @@ export type MobileClientEvent =
       sessionId: string;
       attempt: string;
     } & ({ action: "stop" } | { action: "guide"; prompt: string }))
-  | {
-      type: "session.sync";
-      sessionId: string;
-      sinceSeq?: number;
-      /** Main lifetime paired with sinceSeq; omitted by legacy clients. */
-      epoch?: string;
-    }
   // ── Capability controls ──────────────────────────────────────────────────
   | { type: "permission.setMode"; sessionId?: string; mode: PermissionMode }
   | { type: "model.set"; model: string }
@@ -611,9 +557,7 @@ export interface CcTranscriptSnapshot {
     text?: string;
     summary?: string;
     reason?: "thread_occupied";
-    attachments?: Array<
-      import("./mobile-history-view-types.js").MobileHistoryAttachment & { path: string }
-    >;
+    attachments?: Array<MobileHistoryAttachment & { path: string }>;
   }[];
 }
 
@@ -630,27 +574,6 @@ export type MobileServerEvent =
     } & import("./session-v2.js").MobileSessionReadReply)
   | { type: "push.state"; requestId: string; state: "enabled" | "disabled" | "failed" }
   | {
-      type: "session.historyView";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      result: import("./mobile-history-view-types.js").MobileHistoryViewResult;
-    }
-  | {
-      type: "session.historyDetail";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      result: import("./mobile-history-view-types.js").MobileHistoryDetailResult;
-    }
-  | {
-      type: "session.browserActivity";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      page: BrowserActivityPage | null;
-    }
-  | {
       type: "auth.ok";
       host?: { environmentId: string; name: string };
       /** Durable session service identity, offered only by the authenticated Host. */
@@ -665,11 +588,6 @@ export type MobileServerEvent =
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };
-        outputJournal?: 1;
-        legacyBasePages?: 1;
-        outputJournalPageFrames?: 2048;
-        historyView?: 1;
-        browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
         externalGoalConsent?: 1;
@@ -704,11 +622,6 @@ export type MobileServerEvent =
         nativeModelSelection?: 1;
         ccRoomModelSelection?: 1;
         mobilePush?: { enabled: boolean };
-        outputJournal?: 1;
-        legacyBasePages?: 1;
-        outputJournalPageFrames?: 2048;
-        historyView?: 1;
-        browserActivity?: 1;
         turnQueue?: 1;
         goalControls?: 1;
         externalGoalConsent?: 1;
@@ -792,99 +705,14 @@ export type MobileServerEvent =
       requestId: string;
       result: import("./output-history-recovery-types.js").OutputHistoryRecoveryResult;
     }
-  | {
-      type: "session.recovery.ready";
-      sessionId: string;
-      recoveryId: string;
-      ok: boolean;
-      /** This producer requires its actual journal; unavailable is pending, never legacy success. */ journalRequired?: boolean;
-    }
-  | {
-      type: "session.outputJournal";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-      page: import("../session/output-journal.js").OutputJournalPage;
-      /** A valid selection temporarily exceeded the bounded read slots; retry this request. */
-      busy?: true;
-      /** Main's display-only projection after validating the exact raw cutover anchor. */
-      legacyBase?: { throughEventId: string; events: Record<string, unknown>[] };
-      legacyBaseComplete?: boolean;
-      snapshot?: import("./mobile-history-view-types.js").MobileOutputSnapshot;
-    }
-  | ({
-      type: "session.legacyBase";
-      sessionId: string;
-      recoveryId: string;
-      requestId: string;
-    } & (
-      | { ok: false; reason: "busy" | "incomplete" }
-      | ({
-          ok: true;
-          throughEventId: string;
-          /** Starting offset in the host's whole-transcript projection. */
-          index: number;
-          events: Record<string, unknown>[];
-        } & ({ complete: true; next?: never } | { complete: false; next: string }))
-    ))
   // ── Sessions ──────────────────────────────────────────────────────────
-  | {
-      type: "session.list.ok";
-      sessions: MobileSessionMeta[];
-      activeSessionId?: string;
-      requestId?: string;
-      nextCursor?: string | null;
-      /**
-       * Every session still waiting for a person, on or off this page, so a
-       * client can also clear the badge on rows it loaded earlier. Older hosts
-       * omit it.
-       */
-      awaitingApprovalSessionIds?: string[];
-    }
-  | { type: "session.history.ok"; sessionId: string; events: unknown[] }
-  | {
-      type: "session.subagents.ok";
-      requestId: string;
-      sessionId: string;
-      agents: MobileSubagentSummary[];
-      nextCursor?: string;
-      /** Set instead of data when the Host refused or failed the read. */
-      error?: string;
-    }
-  | {
-      type: "session.subagentTranscript.ok";
-      requestId: string;
-      parentSessionId: string;
-      sessionId: string;
-      control?: MobileSubagentControl;
-      /** Same envelopes as session.history.ok. */
-      events: unknown[];
-      error?: string;
-    }
+  | { type: "pong" }
   | {
       type: "session.subagentControl.ok";
       requestId: string;
       parentSessionId: string;
       sessionId: string;
       status: "stopping" | "queued" | "stale" | "unknown";
-    }
-  | {
-      type: "session.snapshot";
-      sessionId: string;
-      entries: Array<{ seq: number; event: unknown }>;
-      nextSeq: number;
-      outputCursor?: string;
-      historicalGap?: true;
-      /** Main lifetime in which these sequence numbers are valid. */
-      epoch?: string;
-    }
-  | {
-      type: "session.stream";
-      sessionId: string;
-      seq: number;
-      event: unknown;
-      /** Main lifetime in which seq is valid; omitted by legacy servers. */
-      epoch?: string;
     }
   // ── Capability controls ──────────────────────────────────────────────────
   | { type: "permission.mode"; sessionId?: string; mode: PermissionMode }
@@ -1061,21 +889,6 @@ export type MobileServerEvent =
       code: "disabled" | "not_found" | "failed";
       message: string;
     };
-
-/** One live child attempt; consumed by a stop or direction. */
-export interface MobileSubagentControl {
-  attempt: string;
-  canGuide: boolean;
-}
-
-/** A child Session (subagent) as Desktop's subagent list shows it. */
-export interface MobileSubagentSummary {
-  sessionId: string;
-  title: string;
-  /** Durable status; absent when the child never recorded one. */
-  status?: "active" | "paused" | "completed" | "failed" | "cancelled";
-  updatedAt?: number;
-}
 
 /** One Desktop terminal as a remote viewer sees it; the same shell, not a copy. */
 export interface MobileTerminalInfo {

@@ -8,6 +8,8 @@ import { check, type Options } from "./protocol.js";
 type Read = Options<"session-v2/items/read">;
 type Detail = SessionV3Result<"session-v2/items/read">;
 type Image = NonNullable<SessionItemOf<"toolCall">["images"]>[number];
+/** An item that can carry tool images. Named so declarations do not inline it. */
+type Imaged = Extract<SessionItem, { images?: unknown }>;
 const pageSize = 12;
 function validLength(n: number) {
   return Number.isSafeInteger(n) && n > 0 && n <= 16 * 1024 * 1024 && n % 4 === 0;
@@ -21,7 +23,10 @@ function validImage(image: Image) {
   );
 }
 
-export function imageRequest(options: Read, item?: SessionItem) {
+export function imageRequest(
+  options: Read,
+  item?: SessionItem,
+): { item: Imaged; images: Image[]; total: number } | undefined {
   const { range: r, imagePage: page } = options;
   if (!page && r?.field !== "image") return;
   check(
@@ -72,7 +77,7 @@ export function imageRequest(options: Read, item?: SessionItem) {
 
 // Continuations belong only to the reader. Never replace the normalized
 // prefix, even when moving back from the last page.
-export function checkImage(options: Read, answer: Detail, current?: SessionItem) {
+export function checkImage(options: Read, answer: Detail, current?: SessionItem): void {
   const { range: r, imagePage: page } = options;
   const { range: part, imagePage: returned } = answer;
   const expected = imageRequest(options, current);

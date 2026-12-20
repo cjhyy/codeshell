@@ -18,6 +18,7 @@ import {
   truncatedNotice,
 } from "./room-tool-detail";
 import { colors, ui } from "./theme";
+import { blocks, DiffLines } from "./item-blocks";
 
 type ToolItem = Extract<ChatItem, { kind: "tool" }>;
 type DetailFile = NonNullable<RoomItemDetail["files"]>[number];
@@ -140,7 +141,7 @@ function ResultText({
   return (
     <View>
       {state.started ? (
-        <Text selectable style={styles.code}>
+        <Text selectable style={blocks.code}>
           {state.text || t("noTextOutput")}
         </Text>
       ) : null}
@@ -148,14 +149,6 @@ function ResultText({
     </View>
   );
 }
-
-const LINE_STYLE = {
-  add: { color: colors.ok, backgroundColor: colors.ok + "1f" },
-  del: { color: colors.err, backgroundColor: colors.err + "1f" },
-  hunk: { color: colors.link },
-  meta: { color: colors.muted },
-  ctx: { color: colors.text },
-} as const;
 
 function FileDiff({
   source,
@@ -174,13 +167,9 @@ function FileDiff({
   const { state, load } = useDetailPart(source, item, detailId, index);
   const lines = state.started ? roomDiffLines(state.text, file) : [];
   return (
-    <View style={styles.diff}>
+    <View style={blocks.diff}>
       {state.started && !lines.length ? <Text style={ui.muted}>{t("emptyFile")}</Text> : null}
-      {lines.map((line, n) => (
-        <Text key={n} selectable style={[styles.diffLine, LINE_STYLE[line.kind]]}>
-          {line.text || " "}
-        </Text>
-      ))}
+      <DiffLines lines={lines} />
       <PartFooter state={state} load={load} truncated={file.diff} />
     </View>
   );
@@ -232,7 +221,7 @@ function FileRow({
             index={index}
           />
         ) : (
-          <Text style={[ui.muted, styles.diff]}>{t("metadataOnly")}</Text>
+          <Text style={[ui.muted, blocks.diff]}>{t("metadataOnly")}</Text>
         )
       ) : null}
     </View>
@@ -283,7 +272,7 @@ export function RoomToolDetail({ item, source }: { item: ToolItem; source: RoomD
       ) : !full?.files?.length ? (
         <View>
           <Text style={ui.muted}>{t("result")}</Text>
-          <Text selectable style={styles.code}>
+          <Text selectable style={blocks.code}>
             {item.result || (item.done ? t("noTextOutput") : t("waitingForTheTool"))}
           </Text>
         </View>
@@ -295,19 +284,8 @@ export function RoomToolDetail({ item, source }: { item: ToolItem; source: RoomD
 const styles = StyleSheet.create({
   action: { color: colors.link, fontSize: 13 },
   actionHit: { minHeight: 36, justifyContent: "center" },
-  code: {
-    color: colors.text,
-    backgroundColor: colors.panel,
-    borderRadius: 10,
-    padding: 10,
-    fontFamily: "Menlo",
-    fontSize: 12,
-    lineHeight: 17,
-  },
   file: { borderLeftWidth: 2, borderLeftColor: colors.border, paddingLeft: 8 },
   fileHeader: { gap: 6, minHeight: 36 },
   filePath: { flex: 1, color: colors.text, fontFamily: "Menlo", fontSize: 12 },
   count: { fontFamily: "Menlo", fontSize: 12 },
-  diff: { backgroundColor: colors.panel, borderRadius: 8, paddingVertical: 4, marginBottom: 4 },
-  diffLine: { fontFamily: "Menlo", fontSize: 12, lineHeight: 17, paddingHorizontal: 8 },
 });

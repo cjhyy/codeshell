@@ -975,13 +975,9 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
       host.broadcastRaw(
         JSON.stringify({ jsonrpc: "2.0", method: "agent/streamEvent", params: { sessionId } }),
       );
-    const nextLegacy = once(a.ws, "message");
     legacyStream(f.address.sessionId);
     legacyStream("other");
     host.broadcastRaw(JSON.stringify({ method: "marker" }));
-    expect(JSON.parse(String((await nextLegacy)[0]))).toMatchObject({
-      params: { sessionId: "other" },
-    });
     for (let i = 0; i < 50 && packets.at(-1)?.method !== "marker"; i++) await Bun.sleep(5);
     expect(liveViewer).toBeTruthy();
     const capture = (ws: WebSocket) => {
@@ -989,8 +985,7 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
       const end = Promise.withResolvers<void>();
       ws.on("message", (raw) => {
         const frame = JSON.parse(String(raw));
-        if (frame.type === "session.stream") seen.push(frame.seq);
-        if (frame.type === "session.snapshot") seen.push(frame.nextSeq);
+        if (frame.method === "agent/streamEvent") seen.push(frame.params.seq);
         if (frame.method === "end") end.resolve();
       });
       return { seen, done: end.promise };
@@ -998,26 +993,18 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
     const summary = capture(a.ws),
       v2 = capture(b.ws);
     const stream = (seq: number, id = sessionId) => ({
-      type: "session.stream" as const,
-      epoch: "legacy",
-      seq,
-      sessionId: id,
-      event: { type: "thinking_delta", text: "合成内容" },
+      jsonrpc: "2.0",
+      method: "agent/streamEvent",
+      params: { seq, sessionId: id, event: { type: "thinking_delta", text: "合成内容" } },
     });
-    host.broadcast(stream(1));
+    host.broadcastRaw(JSON.stringify(stream(1)));
     host.sendRawToViewers(new Set([liveViewer]), JSON.stringify(stream(2)));
-    host.sendToViewer(liveViewer, stream(3));
-    host.broadcast(stream(4, "other"));
-    host.sendToDevice(device.id, stream(5));
+    host.broadcastRaw(JSON.stringify(stream(4, "other")));
     host.sendRawToDevice(device.id, JSON.stringify(stream(6)));
-    const snapshot = { type: "session.snapshot" as const, sessionId, entries: [], nextSeq: 7 };
-    host.sendToViewer(liveViewer, snapshot);
-    host.sendToDevice(device.id, { ...snapshot, nextSeq: 8 }, liveViewer);
-    host.sendToDevice(device.id, { ...snapshot, nextSeq: 9 }, "retired");
     host.broadcastRaw(JSON.stringify({ method: "end" }));
     await Promise.all([summary.done, v2.done]);
-    expect(summary.seen).toEqual([4, 8]);
-    expect(v2.seen).toEqual([1, 4, 5, 6]);
+    expect(summary.seen).toEqual([]);
+    expect(v2.seen).toEqual([1, 4, 6]);
     expect(
       (
         await a.ask("session-v2/sessions/unsubscribe", {
@@ -1026,14 +1013,10 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
         })
       ).reply.result,
     ).toEqual({});
-    const resumedStream = once(a.ws, "message");
-    host.sendToViewer(liveViewer, stream(10));
-    expect(JSON.parse(String((await resumedStream)[0]))).toEqual(stream(10));
     const resumed = once(a.ws, "message");
     legacyStream(f.address.sessionId);
-    expect(JSON.parse(String((await resumed)[0]))).toMatchObject({
-      params: { sessionId: f.address.sessionId },
-    });
+    host.broadcastRaw(JSON.stringify({ method: "marker" }));
+    expect(JSON.parse(String((await resumed)[0]))).toEqual({ method: "marker" });
   }
   const next = await a.ask(turns, { ...f.address, cursor: first.reply.result.backwardsCursor });
   expect(next.reply.result.data.map((t: { turnId: string }) => t.turnId)).toEqual(["mobile-0"]);

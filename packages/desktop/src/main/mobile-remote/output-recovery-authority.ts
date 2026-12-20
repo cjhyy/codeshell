@@ -191,8 +191,3 @@ async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUn
     rootId: authority.mainRootId,
   };
 }
-
-/** Read grant of a selected phone tab (history pages and live output only). */
-export async function mobileOutputRecoveryAuthority(sessionId: string): Promise<string> {
-  return (await mobileSessionReadAuthority(sessionId)).stamp;
-}

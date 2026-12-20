@@ -6,7 +6,6 @@ import type {
   MobileServerEvent,
 } from "@cjhyy/code-shell-core";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
-import type { MobileOutputClient } from "./mobileOutputClient.js";
 import type { MobileSessionReads, RegisteredWorkRead, WorkDraftRoot } from "./mobileSessionReads.js";
 import type { RemoteApp } from "./remoteAppTypes.js";
 
@@ -86,42 +85,26 @@ export function useUnusedSessionReplacement() {
 
 export function useWorkSessionSelection({
   sessionReads,
-  outputClient,
-  requestSessionHistory,
   pendingCreateRef,
   boundSessionRef,
   unsentCreatedSessionRef,
   sendRef,
 }: {
-  sessionReads?: MobileSessionReads;
-  outputClient: MobileOutputClient;
-  requestSessionHistory(sessionId: string, select: boolean): boolean;
+  sessionReads: MobileSessionReads;
   pendingCreateRef: RefObject<object | null>;
   boundSessionRef: RefObject<string | undefined>;
   unsentCreatedSessionRef: RefObject<UnusedSession | null>;
   sendRef: RefObject<((event: MobileClientEvent) => boolean) | null>;
 }) {
   return useCallback((sessionId: string, force = false, registered?: RegisteredWorkRead) => {
-    const legacy = () => {
-      if (!outputClient.begin(sessionId)) requestSessionHistory(sessionId, true);
-    };
-    if (!sessionReads) {
-      legacy();
-      return;
-    }
     if (pendingCreateRef.current || boundSessionRef.current !== sessionId) return;
-    if (force || sessionReads.getSnapshot().selection?.sessionId !== sessionId)
-      outputClient.cancel(false);
-    void sessionReads.select(sessionId, legacy, () => {
-      outputClient.cancel(false);
+    // An unregistered Session shows as such; no other reader draws it.
+    void sessionReads.select(sessionId, () => {}, () => {
       if (unsentCreatedSessionRef.current?.sessionId === sessionId) return;
       const sent = sendRef.current?.({ type: "session.select", sessionId });
       if (registered) return sent === true;
     }, force, registered);
-  }, [
-    boundSessionRef, outputClient, pendingCreateRef, requestSessionHistory,
-    sendRef, sessionReads, unsentCreatedSessionRef,
-  ]);
+  }, [boundSessionRef, pendingCreateRef, sendRef, sessionReads, unsentCreatedSessionRef]);
 }
 
 /** The session.create a new conversation sends; undefined target = the Host's current one. */

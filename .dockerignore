@@ -28,6 +28,11 @@
 !packages/server/tsconfig.json
 !packages/server/src/
 !packages/server/src/**
+!packages/session-client/tsconfig.json
+!packages/session-client/src/
+!packages/session-client/src/**
+!packages/web/scripts/
+!packages/web/scripts/bundle-session-client.mjs
 !packages/web/tsconfig.json
 !packages/web/tsconfig.app.json
 !packages/web/vite.config.ts

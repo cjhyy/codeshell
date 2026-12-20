@@ -253,7 +253,6 @@ function MimiChat({
             }
             turnStart={turnStarts.has(row.id)}
             appearance={appearance}
-            app={app}
           />
         )}
         contentContainerStyle={{
@@ -337,13 +336,11 @@ function MimiRowView({
   turnStart,
   restore,
   appearance,
-  app,
 }: {
   row: MimiPhoneRow;
   turnStart: boolean;
   restore?: () => void;
   appearance?: string | null;
-  app: RemoteApp;
 }) {
   const { t } = usePhoneLanguage();
   const byline = turnStart ? (
@@ -360,7 +357,7 @@ function MimiRowView({
           {t("messageSource", { source: row.from })}
         </Text>
       )}
-      <ChatItemView hideBrand item={row.item} load={app.loadHistoryDetail} />
+      <ChatItemView hideBrand item={row.item} />
       {row.attachments && (
         <View style={styles.files}>
           <ChatAttachments attachments={row.attachments} />

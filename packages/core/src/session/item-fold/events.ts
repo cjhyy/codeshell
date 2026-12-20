@@ -4,7 +4,7 @@
  * stay outside the `StreamEvent` union so existing exhaustive consumers keep
  * compiling; the fold accepts `FoldEvent`.
  */
-import type { StreamEvent } from "../../types.js";
+import type { StreamEvent, TerminalReason, TurnCompletionKind, TurnOutcome } from "../../types.js";
 import type { StreamEventMetadata } from "../../protocol/stream-event.js";
 import type { SessionItemChannel } from "./limits.js";
 
@@ -135,3 +135,23 @@ export interface FoldInput {
   event: FoldEvent;
   ordinal: number;
 }
+
+export type TurnCompleteEvent = {
+  type: "turn_complete";
+  reason: TerminalReason;
+  /** Final run result, after tool/steer/Goal continuations have settled. */
+  text?: string;
+  /** True only when text is a shortened copy of the streamed answer, never a correction. */
+  textTruncated?: true;
+  completionKind?: TurnCompletionKind;
+  backgroundWaitId?: string;
+  outcome?: TurnOutcome;
+  agentId?: string;
+  /** Whole logical submission timing, independent of individual tool spans. */
+  startedAt?: number;
+  completedAt?: number;
+  /** Monotonic elapsed milliseconds; unaffected by wall-clock adjustments. */
+  durationMs?: number;
+  /** This run's own usage, never the Session's cumulative counters. */
+  usage?: TurnUsage;
+};

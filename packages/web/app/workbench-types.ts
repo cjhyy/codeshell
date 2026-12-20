@@ -6,6 +6,7 @@ import type { HubConfiguration } from "./configuration.js";
 import type { ComposerDraft } from "./drafts.js";
 import type { ConnectionState, SessionSummary } from "./protocol.js";
 import type { RemoteTerminalChannel } from "../src/hooks/remoteTerminalChannel.js";
+import type { HubSessionFeed } from "./hub-session/types.js";
 
 export interface WorkbenchNavigation {
   closeSidebar?: () => void;
@@ -41,6 +42,9 @@ export interface WorkbenchController {
   /** Canonical protocol session, never a draft or CLI-room display bucket. */
   panelSessionId: string | undefined;
   chat: ChatState;
+  /** A Host Session v3 view. When present the transcript renders only these
+   * turns and items; `chat.items` is not consulted for this conversation. */
+  sessionFeed?: HubSessionFeed;
   sessions: SessionSummary[];
   /** Authorized navigation catalog; independent of the execution workspace.
    * `sessions` remains scoped for Panel association and management actions. */

@@ -442,17 +442,18 @@ let prepareAccountGitHubLink:
 const mobileMimiChat = (
   request: Parameters<typeof dispatchGatewayPetChat>[1],
   mobileApp?: Parameters<typeof dispatchGatewayPetChat>[2],
-) => dispatchGatewayPetChat(
-            {
-              host: desktopHost.mimiDispatch,
-              dispatcher: () => mimiRuntime.dispatcher,
-              decisions: () => mimiRuntime.decisions,
-              notices: () => mimiRuntime.notices,
-              chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
-            },
-            request,
-            mobileApp,
-          );
+) =>
+  dispatchGatewayPetChat(
+    {
+      host: desktopHost.mimiDispatch,
+      dispatcher: () => mimiRuntime.dispatcher,
+      decisions: () => mimiRuntime.decisions,
+      notices: () => mimiRuntime.notices,
+      chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
+    },
+    request,
+    mobileApp,
+  );
 const mobileShell = createMobileGatewayShell({
   mimi: createMobileMimiSettings({
     presence: mimiShell.owner,
@@ -460,8 +461,7 @@ const mobileShell = createMobileGatewayShell({
     gateway: imGatewayService,
     async changed(field) {
       mimiRuntime.notices?.settingsChanged();
-      if (field.startsWith(externalSessionVisibilityPrefix))
-        await mimiRuntime.reconcileSources();
+      if (field.startsWith(externalSessionVisibilityPrefix)) await mimiRuntime.reconcileSources();
     },
   }),
   // The paired phone app is its own Mimi entrance, not an IM route.
@@ -626,13 +626,7 @@ async function createWindow(): Promise<BrowserWindow> {
       backgroundHostAction(admitRunThroughHost(desktopHost.callBusiness)),
     );
     bridge.mobileOutput.setMobileSink((output, viewers) => {
-      if (output.type === "stream") {
-        const { sessionId, seq, epoch, event } = output;
-        mobileRemote.sendRawToViewers(
-          viewers,
-          JSON.stringify({ type: "session.stream", sessionId, seq, epoch, event }),
-        );
-      } else if (output.type === "raw") {
+      if (output.type === "raw") {
         mobileRemote.sendRawToViewers(viewers, output.line);
       } else {
         mobileOrchestrator.mirrorExternalOutputHint(output, viewers);
@@ -642,21 +636,10 @@ async function createWindow(): Promise<BrowserWindow> {
       if (!hosted) mobileOrchestrator.mirrorOwnedExternalStream(entry);
     });
 
-    // Mirror every worker→renderer line onto any connected mobile clients, so
-    // the phone sees the same stream (messages, tool summaries, approvals).
-    bridge.subscribeOutbound((line, snapshotEntry, hosted) => {
-      if (hosted) return;
-      if (snapshotEntry) {
-        mobileRemote.broadcast({
-          type: "session.stream",
-          sessionId: snapshotEntry.sessionId,
-          seq: snapshotEntry.seq,
-          epoch: snapshotEntry.epoch,
-          event: snapshotEntry.event,
-        });
-      } else {
-        mobileRemote.broadcastRaw(line);
-      }
+    // Account devices consume the original worker notifications. Work-session
+    // readers receive output exclusively from their negotiated session client.
+    bridge.subscribeOutbound((line, _entry, hosted) => {
+      if (!hosted) mobileRemote.broadcastRaw(line);
     });
     await mimiRuntime.start(bridge, loadRenderer, {
       appearance: mimiShell.appearance,
@@ -1199,7 +1182,10 @@ ipcMain.handle("no-repo:cwd", async () => resolveNoRepoCwd());
 registerConfigurationSettingsIpc(ipcMain, desktopHost);
 desktopHost.externalRuntimeCatalogListeners.add(
   registerRuntimeSettingsIpc(
-    ipcMain, mainWindows, (event) => appRendererNavigation.assertSender(event), desktopHost,
+    ipcMain,
+    mainWindows,
+    (event) => appRendererNavigation.assertSender(event),
+    desktopHost,
   ),
 );
 

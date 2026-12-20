@@ -14,10 +14,12 @@ FROM manifests AS build
 RUN bun install --frozen-lockfile --ignore-scripts \
       --filter '@cjhyy/code-shell' \
       --filter '@cjhyy/code-shell-server' \
+      --filter '@cjhyy/code-shell-session-client' \
       --filter '@cjhyy/code-shell-link'
 COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
 COPY packages/link/ packages/link/
 COPY packages/core/ packages/core/
+COPY packages/session-client/ packages/session-client/
 COPY packages/host/ packages/host/
 COPY packages/coding/ packages/coding/
 COPY packages/server/ packages/server/

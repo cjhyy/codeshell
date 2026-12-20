@@ -522,6 +522,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("worker.frame_dropped", { reason: "not json", raw: previewLine(line) });
       return;
     }
+    if (message?.method === "host/sessionSubagents" && message.id === undefined) {
+      liveSource?.updateSubagents(message.params);
+      return;
+    }
     if (message?.method === "host/sessionBackground" && message.id === undefined) {
       liveSource?.background(message.params);
       return;

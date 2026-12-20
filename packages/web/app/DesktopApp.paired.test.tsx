@@ -3,6 +3,8 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
 import { useRemoteApp } from "../src/hooks/useRemoteApp.js";
 import { useDesktopController } from "./DesktopApp.js";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { V3Host, v3HostId, v3Row } from "../src/test-utils/sessionV3Host.js";
 
 // The real paired hook and Desktop controller over a scripted WebSocket.
 class FakeWebSocket {
@@ -49,12 +51,33 @@ afterEach(() => {
   FakeWebSocket.instances = [];
 });
 
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const hosts = new Map<FakeWebSocket, V3Host>();
+/** The Session v3 Host behind one paired socket, which stores parsed frames. */
+function hostFor(ws: FakeWebSocket, rows = [v3Row("native")]) {
+  const host = new V3Host({
+    get sent() {
+      return ws.sent.map((frame) => JSON.stringify(frame));
+    },
+    message: (payload) => ws.message(payload),
+  });
+  host.projects.push({ projectId: unassignedSessionProject, name: "Unassigned" });
+  host.rows = rows;
+  hosts.set(ws, host);
+  return host;
+}
+const hostOf = (ws: FakeWebSocket) => hosts.get(ws)!;
+
 async function pairedController(
-  outputJournal = false,
-  options: { nativeModelSelection?: boolean; fetch?: typeof fetch } = {},
+  options: {
+    nativeModelSelection?: boolean;
+    fetch?: typeof fetch;
+    rows?: ReturnType<typeof v3Row>[];
+  } = {},
 ) {
   ensureMiniDom();
   FakeWebSocket.instances = [];
+  hosts.clear();
   const values = new Map([
     ["cs.deviceId", "device-1"],
     ["cs.deviceSecret", "secret-1"],
@@ -89,47 +112,57 @@ async function pairedController(
       controller: useDesktopController(app, session, () => {}),
     };
   });
-  const online = async () => {
+  const online = async (prepare?: (host: V3Host) => void) => {
     const ws = FakeWebSocket.instances.at(-1)!;
+    const host = hostFor(ws, options.rows);
+    prepare?.(host);
     await act(async () => {
       ws.open();
       ws.message({
         type: "auth.ok",
         device: { id: "device-1", name: "Phone" },
-        capabilities: {
-          ...(outputJournal ? { outputJournal: 1 } : {}),
-          ...(options.nativeModelSelection ? { nativeModelSelection: 1 } : {}),
-        },
+        sessionReadHostId: v3HostId,
+        workAttachmentUploads: 1,
+        capabilities: options.nativeModelSelection ? { nativeModelSelection: 1 } : {},
       });
-      await flushMicrotasks();
+      await host.drain(settle);
     });
     return ws;
   };
   const ws = await online();
   await act(async () => {
     hook.result.current.app.selectSession("native");
-    await flushMicrotasks();
+    await hostOf(ws).drain(settle);
   });
+  expect(hook.result.current.app.workSessionRead.selection?.phase).toBe("ready");
   return { hook, ws, online };
 }
+
+const submitMethod = "session-v2/sessions/submitInput";
+const receiptMethod = "session-v2/sessions/getInputReceipt";
+const submits = (ws: FakeWebSocket) => hostOf(ws).reads(submitMethod);
+const acceptedReceipt = (params: any) => ({
+  result: { receipt: { ...V3Host.scope(params), status: "accepted", turnId: "turn" } },
+});
 
 const chatSends = (ws: FakeWebSocket) => ws.sent.filter((frame) => frame.type === "chat.send");
 
 test("a retry after a lost acceptance reuses the original intent ID", async () => {
   const { hook, ws, online } = await pairedController();
   try {
+    delete hostOf(ws).answers[submitMethod];
     await act(async () => {
       hook.result.current.controller.setDraft("execute task once");
     });
     await act(async () => {
       expect(hook.result.current.controller.send()).toBe(true);
-      await flushMicrotasks();
+      await hostOf(ws).drain(settle);
     });
-    const first = chatSends(ws)[0]!;
-    // The host may have queued the task; the connection drops before chat.accepted.
+    const [first] = submits(ws);
+    // The Host may have admitted the task; the connection drops before its receipt.
     await act(async () => {
       ws.close();
-      for (let i = 0; i < 4; i++) await flushMicrotasks();
+      await settle();
     });
     expect(hook.result.current.controller.draft).toBe("execute task once");
     expect(hook.result.current.controller.uncertain).toBe(true);
@@ -137,54 +170,57 @@ test("a retry after a lost acceptance reuses the original intent ID", async () =
       window.dispatchEvent(new Event("online"));
       await flushMicrotasks();
     });
-    const reconnected = await online();
+    // The new connection cannot tell yet whether the input arrived.
+    const reconnected = await online((host) => delete host.answers[receiptMethod]);
     expect(reconnected).not.toBe(ws);
     await act(async () => {
       expect(hook.result.current.controller.send()).toBe(true);
-      await flushMicrotasks();
+      await hostOf(reconnected).drain(settle);
     });
-    expect(chatSends(reconnected)[0]!.clientMessageId).toBe(first.clientMessageId);
+    // Only the original intent is asked about; it is never submitted again.
+    const asked = hostOf(reconnected).reads(receiptMethod);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((frame) => frame.params.inputId === first!.params.inputId)).toBe(true);
+    expect(submits(reconnected)).toHaveLength(0);
   } finally {
     await hook.unmount();
   }
 });
 
-test("a recovered record of the unconfirmed message clears its duplicate draft", async () => {
+test("an accepted receipt of the unconfirmed message clears its draft without resubmitting", async () => {
   const { hook, ws, online } = await pairedController();
   try {
+    delete hostOf(ws).answers[submitMethod];
     await act(async () => {
       hook.result.current.controller.setDraft("execute task once");
     });
     await act(async () => {
       hook.result.current.controller.send();
-      await flushMicrotasks();
+      await hostOf(ws).drain(settle);
     });
-    const first = chatSends(ws)[0]!;
+    const [first] = submits(ws);
     await act(async () => {
       ws.close();
-      for (let i = 0; i < 4; i++) await flushMicrotasks();
+      await settle();
     });
+    expect(hook.result.current.controller.uncertain).toBe(true);
     await act(async () => {
       window.dispatchEvent(new Event("online"));
       await flushMicrotasks();
     });
+    // The reconnected Host's receipt says the input was accepted.
     const reconnected = await online();
+    // Sending the restored draft again only asks for that receipt.
     await act(async () => {
-      reconnected.message({
-        method: "agent/streamEvent",
-        params: {
-          sessionId: "native",
-          event: {
-            type: "session_user_message",
-            text: "execute task once",
-            clientMessageId: first.clientMessageId,
-          },
-        },
-      });
-      for (let i = 0; i < 4; i++) await flushMicrotasks();
+      expect(hook.result.current.controller.send()).toBe(true);
+      await hostOf(reconnected).drain(settle);
     });
+    expect(hostOf(reconnected).reads(receiptMethod).at(-1)!.params.inputId).toBe(
+      first!.params.inputId,
+    );
     expect(hook.result.current.controller.uncertain).toBe(false);
     expect(hook.result.current.controller.draft).toBe("");
+    expect(submits(reconnected)).toHaveLength(0);
   } finally {
     await hook.unmount();
   }
@@ -193,35 +229,43 @@ test("a recovered record of the unconfirmed message clears its duplicate draft",
 test("an explicit rejection keeps the task and a follow-up typed meanwhile", async () => {
   const { hook, ws } = await pairedController();
   try {
+    delete hostOf(ws).answers[submitMethod];
     await act(async () => {
       hook.result.current.controller.setDraft("Original long task");
     });
     await act(async () => {
       hook.result.current.controller.send();
-      await flushMicrotasks();
+      await hostOf(ws).drain(settle);
     });
     await act(async () => {
       hook.result.current.controller.setDraft("Follow-up question");
     });
-    const sent = chatSends(ws)[0]!;
+    const [sent] = submits(ws);
     await act(async () => {
-      ws.message({
-        type: "error",
-        message: "Configuration is being updated",
-        clientMessageId: sent.clientMessageId,
+      hostOf(ws).reply(sent!, {
+        result: {
+          receipt: {
+            ...V3Host.scope(sent!.params),
+            status: "rejected",
+            message: "Configuration is being updated",
+          },
+        },
       });
-      for (let i = 0; i < 4; i++) await flushMicrotasks();
+      await hostOf(ws).drain(settle);
     });
     expect(hook.result.current.controller.draft).toBe("Original long task\n\nFollow-up question");
     expect(hook.result.current.controller.uncertain).toBe(false);
+    expect(hook.result.current.controller.error).toContain("Configuration is being updated");
     expect(hook.result.current.controller.error).toContain("之后输入的内容也已保留");
   } finally {
     await hook.unmount();
   }
 });
 
-test("background output before a new session is confirmed cannot take its draft", async () => {
-  const { hook, ws } = await pairedController();
+test("background activity before a new session is confirmed cannot take its draft", async () => {
+  const { hook, ws } = await pairedController({
+    rows: [v3Row("native"), v3Row("unrelated-background", { lastActivityAt: 10 })],
+  });
   try {
     await act(async () => {
       hook.result.current.controller.newSession();
@@ -231,29 +275,26 @@ test("background output before a new session is confirmed cannot take its draft"
     await act(async () => {
       hook.result.current.controller.setDraft("task for the new session");
     });
+    // Another Session's activity arrives through the directory meanwhile.
+    const host = hostOf(ws);
+    host.rows = host.rows.map((row) =>
+      row.sessionId === "unrelated-background" ? { ...row, lastActivityAt: 20 } : row,
+    );
     await act(async () => {
-      ws.message({
-        type: "session.stream",
-        sessionId: "unrelated-background",
-        seq: 1,
-        event: { type: "text_delta", text: "other task output" },
-      });
-      ws.message({
-        method: "agent/streamEvent",
-        params: { sessionId: "unrelated-background", event: { type: "text_delta", text: "raw" } },
-      });
-      await flushMicrotasks();
+      hook.result.current.app.refreshSessions();
+      await host.drain(settle);
     });
-    expect(hook.result.current.app.activeSessionId).toBeUndefined();
+    expect(hook.result.current.app.activeSessionId).not.toBe("unrelated-background");
     expect(hook.result.current.controller.draft).toBe("task for the new session");
     await act(async () => {
       ws.message({
         type: "chat.accepted",
         clientRequestId: creation.clientRequestId,
         sessionId: "actually-created",
+        projectId: null,
         cwd: null,
       });
-      await flushMicrotasks();
+      await host.drain(settle);
     });
     expect(hook.result.current.controller.activeId).toBe("actually-created");
     expect(hook.result.current.controller.draft).toBe("task for the new session");
@@ -313,18 +354,10 @@ test("a disconnect cancels a started image upload so text can be sent after reco
       expect(hook.result.current.controller.send()).toBe(true);
       for (let i = 0; i < 4; i++) await flushMicrotasks();
     });
-    const begin = ws.sent.find((frame) => frame.type === "attachment.upload.begin")!;
-    await act(async () => {
-      ws.message({
-        type: "attachment.upload.ready",
-        clientId: begin.clientId,
-        uploadId: "upload-1",
-        putUrl: "/api/mobile/uploads/upload-1",
-        expiresAt: Date.now() + 300_000,
-      });
-      for (let i = 0; i < 4; i++) await flushMicrotasks();
-    });
+    // The Host issues the upload target for this input; the PUT then stalls.
+    await act(async () => hostOf(ws).drain(settle));
     expect(puts).toHaveLength(1);
+    expect(puts[0]!.url).toContain("/api/mobile/uploads/");
     await act(async () => {
       ws.close();
       for (let i = 0; i < 4; i++) await flushMicrotasks();
@@ -346,51 +379,23 @@ test("a disconnect cancels a started image upload so text can be sent after reco
       expect(hook.result.current.controller.send()).toBe(true);
       await flushMicrotasks();
     });
-    expect(chatSends(reconnected)[0]!.text).toBe("independent text");
+    await act(async () => hostOf(reconnected).drain(settle));
+    const [sent] = submits(reconnected);
+    expect(sent!.params.input).toMatchObject({ text: "independent text", attachments: [] });
   } finally {
     await hook.unmount();
   }
 });
 
-test("paired external selection sends its model and subscribes to output after acceptance", async () => {
-  const { hook, ws } = await pairedController(true);
+test("paired external selection sends its model with the input and keeps the Session bound after acceptance", async () => {
+  const { hook, ws } = await pairedController();
   try {
     expect(ws.sent.some((event) => event.type === "runtime.models")).toBe(true);
+    // The selected Session is open through v3 before any model change or input.
+    expect(hook.result.current.app.workSessionRead.selection?.phase).toBe("ready");
+    expect(hook.result.current.controller.sessionFeed?.phase).not.toMatch(/loading|failed/);
+    expect(submits(ws)).toHaveLength(0);
     await act(async () => {
-      const selection = ws.sent.findLast((event) => event.type === "session.select")!;
-      ws.message({
-        type: "session.recovery.ready",
-        sessionId: "native",
-        recoveryId: selection.recoveryId,
-        ok: true,
-        journalRequired: false,
-      });
-      await flushMicrotasks();
-      const read = ws.sent.findLast((event) => event.type === "session.outputJournal")!;
-      ws.message({
-        ...read,
-        page: { version: 1, status: "unavailable", frames: [], complete: false },
-        snapshot: { epoch: "native-host", nextSeq: 1, unpaired: false },
-      });
-      await flushMicrotasks();
-    });
-    // The selected native Session has legacy history. Complete the actual
-    // fallback before changing its model or issuing a new input.
-    expect(ws.sent).toContainEqual({ type: "session.history", sessionId: "native" });
-    expect(hook.result.current.app.loading.sessionHistory).toBe(true);
-    expect(chatSends(ws)).toHaveLength(0);
-    await act(async () => {
-      ws.message({
-        type: "session.history.ok",
-        sessionId: "native",
-        events: [
-          { type: "session_started", sessionId: "native" },
-          { type: "user_message", text: "earlier native task" },
-          { type: "stream_request_start" },
-          { type: "text_delta", text: "saved native answer" },
-          { type: "turn_complete", reason: "completed" },
-        ],
-      });
       ws.message({
         type: "runtime.models.ok",
         models: [
@@ -405,42 +410,24 @@ test("paired external selection sends its model and subscribes to output after a
       });
       await flushMicrotasks();
     });
-    expect(hook.result.current.app.loading.sessionHistory).toBe(false);
-    expect(hook.result.current.app.outputHistoryFailed).toBe(false);
-    expect(
-      hook.result.current.app.chat.items.some(
-        (item) => item.kind === "assistant" && item.text === "saved native answer",
-      ),
-    ).toBe(true);
     await act(async () => {
       (hook.result.current.controller.modelSelector as any).props.onChange("codex/fixture");
       hook.result.current.controller.setDraft("external task");
     });
     await act(async () => {
       expect(hook.result.current.controller.send()).toBe(true);
-      await flushMicrotasks();
+      await hostOf(ws).drain(settle);
     });
-    expect(chatSends(ws)).toHaveLength(1);
-    const sent = chatSends(ws).at(-1)!;
-    expect(sent.modelKey).toBe("codex/fixture");
-    const before = ws.sent.length;
-    await act(async () => {
-      ws.message({
-        type: "chat.accepted",
-        sessionId: "native",
-        clientMessageId: sent.clientMessageId,
-        modelKey: "codex/fixture",
-      });
-      await flushMicrotasks();
+    expect(submits(ws)).toHaveLength(1);
+    expect(submits(ws)[0]!.params).toMatchObject({ sessionId: "native" });
+    expect(submits(ws)[0]!.params.input).toMatchObject({
+      text: "external task",
+      modelKey: "codex/fixture",
     });
-    expect(
-      ws.sent
-        .slice(before)
-        .some(
-          (event) =>
-            event.type === "session.select" && event.sessionId === "native" && event.recoveryId,
-        ),
-    ).toBe(true);
+    expect(chatSends(ws)).toHaveLength(0);
+    expect(hook.result.current.controller.draft).toBe("");
+    expect(hook.result.current.app.activeSessionId).toBe("native");
+    expect(hook.result.current.app.workSessionRead.selection?.sessionId).toBe("native");
   } finally {
     await hook.unmount();
   }
@@ -583,26 +570,33 @@ test("an accepted native choice survives actual worker persistence and a fresh p
         throw new Error("non-owned browser request denied");
       return Response.json(snapshot);
     }) as typeof fetch;
-    const paired = await pairedController(false, {
+    const paired = await pairedController({
       nativeModelSelection: true,
       fetch: browserFetch,
+      rows: [v3Row("native", { root: dir })],
     });
     hook = paired.hook;
     await act(async () => {
-      paired.ws.message({ type: "session.history.ok", sessionId: "native", events: [] });
       hook!.result.current.controller.setDraft("owned native request");
       await flushMicrotasks();
     });
     const picker = () => (hook!.result.current.controller.modelSelector as any).props;
     await act(async () => picker().onChange("native:phone-connection"));
-    expect(chatSends(paired.ws)).toHaveLength(0);
+    expect(submits(paired.ws)).toHaveLength(0);
     expect(requests).toHaveLength(initialRequestCount);
     expect(hook.result.current.app.permissionMode).toBe("default");
+    // The Host holds its receipt until the worker has admitted the turn below.
+    delete hostOf(paired.ws).answers[submitMethod];
     await act(async () => {
       expect(hook!.result.current.controller.send()).toBe(true);
-      await flushMicrotasks();
+      await hostOf(paired.ws).drain(settle);
     });
-    const intent = chatSends(paired.ws).at(-1)!;
+    const frame = submits(paired.ws).at(-1)!;
+    const intent = {
+      ...frame.params.input,
+      sessionId: frame.params.sessionId,
+      clientMessageId: frame.params.inputId,
+    };
     expect(intent).toMatchObject({
       nativeConnectionId: "phone-connection",
       permissionMode: "default",
@@ -637,13 +631,8 @@ test("an accepted native choice survives actual worker persistence and a fresh p
     });
     expect(accepted.ok).toBe(true);
     await act(async () => {
-      paired.ws.message({
-        type: "chat.accepted",
-        sessionId: "native",
-        clientMessageId: intent.clientMessageId,
-        nativeConnectionId: intent.nativeConnectionId,
-      });
-      await flushMicrotasks();
+      hostOf(paired.ws).reply(frame, acceptedReceipt(frame.params));
+      await hostOf(paired.ws).drain(settle);
     });
     expect(hook.result.current.controller.draft).toBe("");
     // Acceptance alone does not claim an executed model. Wait for the real
@@ -687,32 +676,19 @@ test("an accepted native choice survives actual worker persistence and a fresh p
       window.dispatchEvent(new Event("online"));
       await flushMicrotasks();
     });
-    const fresh = await paired.online();
-    const list = fresh.sent.findLast((frame) => frame.type === "session.list")!;
     const page = await listDiskSessions({ limit: 100 }, join(dir, "sessions"));
     expect(page.sessions).toHaveLength(1);
-    await act(async () => {
-      fresh.message({
-        type: "session.list.ok",
-        requestId: list.requestId,
-        activeSessionId: "native",
-        ...page,
-      });
-      await flushMicrotasks();
+    // A fresh phone connection reads the Host's directory, whose row reports
+    // the model the worker persisted.
+    const fresh = await paired.online((host) => {
+      host.rows = [v3Row("native", { root: dir, effective: { model: state.model } })];
     });
-    // Discovering the bound cwd updates execution context without replacing
-    // the computer-wide navigation catalog or requesting another project page.
-    const latestList = fresh.sent.findLast((frame) => frame.type === "session.list")!;
-    expect(latestList.requestId).toBe(list.requestId);
-    expect(latestList.cwds).toBeUndefined();
+    await act(async () => hostOf(fresh).drain(settle));
     expect(hook.result.current.controller.navigationSessions[0]?.sessionId).toBe("native");
-    expect(hook.result.current.app.sessions[0]).toMatchObject({
-      provider: state.provider,
-      model: state.model,
-    });
+    expect(hook.result.current.app.sessions[0]).toMatchObject({ model: state.model });
     expect(picker().value).toBe("session:current-native");
-    expect(picker().currentNativeLabel).toBe("openai · codex/owned-native-custom");
-    expect(chatSends(fresh)).toHaveLength(0);
+    expect(picker().currentNativeLabel).toBe("codex/owned-native-custom");
+    expect(submits(fresh)).toHaveLength(0);
     expect(requests).toHaveLength(beforeReconnect);
   } finally {
     await hook?.unmount();

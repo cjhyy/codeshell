@@ -54,6 +54,9 @@ export class SessionClient {
   private blocked = new Set<string>();
   private deniedProjects = new Set<string>();
   private hidden = new Set<string>();
+  // The newest project scope from the Host, if a caller applies one.
+  private scope?: Set<string>;
+  private projectsSeen = new Set<string>();
   private active = true;
   constructor(private options: ClientOptions) {}
   get selectedSessionId() {
@@ -135,18 +138,22 @@ export class SessionClient {
       this.cache.clear();
     }
     if (!this.link.has("session-v2/sessions/list")) for (const d of this.directories) d.close();
-    await this.resume();
+    const failure = await this.resume();
     check(this.attempt === attempt);
+    if (failure) throw failure.reason;
     return reply;
   }
+  // Every restore settles before the connection reports back, even when one
+  // fails early. The first failure is returned; each view keeps its own error.
   private async resume() {
     const jobs = [
       ...[...this.sessions.values()].map((s) => s.refresh()),
       ...[...this.directories].map((d) => d.refresh()),
       this.inputs.reconcile(),
     ];
-    await Promise.all(jobs);
+    const results = await Promise.allSettled(jobs);
     this.changed();
+    return results.find((r): r is PromiseRejectedResult => r.status === "rejected");
   }
   setForeground(active: boolean) {
     if (this.active === active) return;
@@ -183,6 +190,8 @@ export class SessionClient {
     this.deniedProjects.clear();
     this.hidden.clear();
     this.writes.clear();
+    this.scope = undefined;
+    this.projectsSeen.clear();
   }
   unbind() {
     this.disconnect();
@@ -240,7 +249,36 @@ export class SessionClient {
   private authorize(row: SessionDirectoryEntry) {
     if (this.deniedProjects.has(row.projectId) || this.blocked.has(row.sessionId))
       throw Object.assign(Error("Session access revoked"), { code: -32010 });
+    this.inScope(row.projectId);
     this.hidden.delete(row.sessionId);
+  }
+  // Out of scope is not a denial: no -32010, nothing is blocked.
+  private inScope(projectId: string) {
+    check(!this.scope || this.scope.has(projectId), "Session project outside the current scope");
+  }
+  /**
+   * Apply a newer project scope, typically a fresh `projects/list`. Open,
+   * closed and pending Sessions, their inputs and every directory that
+   * reads a project outside the scope are discarded at once; later replies
+   * and notices for them are ignored. Unlike a denial nothing is blocked:
+   * once a project is back in scope it is read again from the Host.
+   */
+  retainProjects(projects: Iterable<string>) {
+    const scope = new Set(projects);
+    this.scope = scope;
+    const ids = new Set<string>();
+    const outside = new Set([...this.projectsSeen].filter((p) => !scope.has(p)));
+    for (const [id, s] of this.sessions)
+      if (s.projectId !== undefined && !scope.has(s.projectId)) ids.add(id);
+    for (const [id, h] of this.cache) if (!scope.has(h.session.projectId)) ids.add(id);
+    for (const d of [...this.directories])
+      if (d.ids.some((p) => !scope.has(p))) {
+        for (const p of d.ids) if (!scope.has(p)) outside.add(p);
+        d.close();
+      }
+    for (const p of outside) for (const id of this.inputs.projectSessions(p)) ids.add(id);
+    for (const id of ids) this.forget(id);
+    this.changed();
   }
   close(id: string) {
     const history = this.sessions.get(id)?.release();
@@ -350,6 +388,10 @@ export class SessionClient {
       },
     };
   }
+  /** Whether this Session was revoked on the current binding. */
+  isRevoked(id: string) {
+    return this.blocked.has(id);
+  }
   async projects() {
     const c = this.connection();
     const result = await c.rpc("session-v2/projects/list", { hostId: c.hostId });
@@ -359,6 +401,8 @@ export class SessionClient {
   /** Acquire synchronously so a caller can release even an outstanding first list. */
   createDirectory(projects: string[], options: DirectoryOptions = {}): DirectoryView {
     this.connection();
+    for (const p of projects) this.inScope(p);
+    for (const p of projects) this.projectsSeen.add(p);
     const view = new Directory(
       {
         connection: () => this.connection(),
@@ -528,7 +572,7 @@ export class SessionClient {
   localInputs(sessionId: string, projectId: string) {
     return this.inputs.visible(sessionId, [], projectId);
   }
-  retryInput(key: SessionInputKey) {
+  retryInput(key: SessionInputKey): SessionInput | undefined {
     if (this.hello?.hostId === key.hostId) return this.inputs.retry(key);
   }
   stageInput(p: SessionInput) {
@@ -543,6 +587,8 @@ export class SessionClient {
     return this.inputs.stage(p);
   }
   async submitInput(p: SessionInput): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
+    this.inScope(p.projectId);
+    this.projectsSeen.add(p.projectId);
     check(
       !this.blocked.has(p.sessionId) &&
         !this.deniedProjects.has(p.projectId) &&
@@ -556,9 +602,24 @@ export class SessionClient {
     );
     return this.inputs.submit(p, delivered);
   }
+  /** Consult the verified receipt already reconciled on this binding, without another RPC. */
+  knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {
+    if (
+      !this.link ||
+      this.link.hello.hostId !== p.hostId ||
+      this.blocked.has(p.sessionId) ||
+      this.deniedProjects.has(p.projectId) ||
+      this.hidden.has(p.sessionId)
+    )
+      return;
+    this.inScope(p.projectId);
+    return this.inputs.known(p);
+  }
   async getInputReceipt(
     p: SessionV3Params<"session-v2/sessions/getInputReceipt">,
   ): Promise<SessionV3Result<"session-v2/sessions/getInputReceipt">> {
+    this.inScope(p.projectId);
+    this.projectsSeen.add(p.projectId);
     check(
       !this.blocked.has(p.sessionId) &&
         !this.deniedProjects.has(p.projectId) &&

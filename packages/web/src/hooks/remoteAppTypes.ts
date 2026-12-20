@@ -13,15 +13,10 @@ import type {
   ApprovalScope,
   ApprovalPathScope,
   CcDiscoveredSession,
-  OutputHistoryRecoveryAcceptance,
-  OutputHistoryRecoveryPlan,
-  OutputHistoryRecoveryResult,
-  MobileHistoryDetail,
   MobileTurnQueueState,
   CcApprovalDecision,
 } from "@cjhyy/code-shell-core";
 import type { ChatState } from "../lib/streamReducer.js";
-import type { MobileRecoveryProgress } from "../lib/mobileOutputRecovery.js";
 import type { ConnStatus } from "./useRemoteSocket.js";
 import type { RoomAttention } from "./roomAttention.js";
 import type { RemoteSubagents } from "./useRemoteSubagents.js";
@@ -46,13 +41,14 @@ export type MobileRuntimeModel = Extract<
 import type { PendingApproval } from "./pendingApproval.js";
 
 export interface RemoteApp {
-  workSessionRead?: WorkSessionSnapshot & {
+  workSessionRead: WorkSessionSnapshot & {
     hostId?: string;
     readItem: MobileSessionReads["readItem"];
     readFile: MobileSessionReads["readFile"];
-    restart: MobileSessionReads["restart"];
+    retry: MobileSessionReads["retry"];
+    expand: MobileSessionReads["expand"];
+    collapse: MobileSessionReads["collapse"];
     loadEarlier: MobileSessionReads["loadEarlier"];
-    showLatest: MobileSessionReads["showLatest"];
   };
   reauthenticate?: () => void;
   mobilePush?: RemotePushSettings;
@@ -120,24 +116,11 @@ export interface RemoteApp {
     ccSessions: boolean;
   };
   notice?: string;
-  sessionHistoryProgress?: MobileRecoveryProgress;
   historyHasEarlier?: boolean;
   historyLoadingEarlier?: boolean;
   historyEarlierError?: string;
   loadEarlierHistory?: () => Promise<void>;
-  loadBrowserActivity?: (
-    ids: string[],
-  ) => Promise<import("../lib/browser-activity.js").BrowserActivityPage | null>;
-  loadHistoryDetail?: (ref: string) => Promise<MobileHistoryDetail>;
   reloadHistory?: () => void;
-  outputHistoryFailed?: boolean;
-  outputHistoricalGap?: boolean;
-  outputRecoveryIdentity?: string;
-  getSessionOutputRecoveryPlan?: (sessionId: string) => Promise<OutputHistoryRecoveryPlan>;
-  applySessionOutputRecovery?: (
-    sessionId: string,
-    acceptance: OutputHistoryRecoveryAcceptance,
-  ) => Promise<OutputHistoryRecoveryResult>;
   logout: () => void | Promise<boolean>;
   /** Reconnect immediately instead of waiting for the next backoff retry. */
   reconnectNow: () => void;

@@ -22,17 +22,7 @@ import { MobileUploadService } from "../../../packages/server/src/mobile-remote/
 type Ws = { send(data: string): void; readyState: number; OPEN: number };
 type Event = Record<string, unknown> & { type: string; deviceId?: string; viewerId?: string };
 
-interface Session {
-  id: string;
-  title: string;
-  cwd: string;
-  updatedAt: number;
-  history: unknown[];
-  running?: { stop(): void };
-  /** Set for a session run by an external CLI (Codex / Claude Code). */
-  provider?: "codex" | "claude-code";
-  model?: string;
-}
+import { demoReader, addEvent, type DemoSession as Session } from "./dev-work.ts";
 
 const port = Number(process.env.PORT ?? 7788);
 const host = process.env.HOST ?? "lan";
@@ -47,34 +37,34 @@ function addSession(
   runtime?: Pick<Session, "provider" | "model">,
 ) {
   const id = `dev-${sessions.size + 1}`;
-  const history: unknown[] = [];
+  const events: Session["events"] = [];
   for (const [user, assistant] of turns) {
-    history.push(line(id, { type: "user_message", text: user }));
-    history.push(line(id, { type: "stream_request_start" }));
-    history.push(line(id, { type: "text_delta", text: assistant }));
-    history.push(line(id, { type: "turn_complete", reason: "completed" }));
+    events.push(line({ type: "session_user_message", text: user }));
+    events.push(line({ type: "stream_request_start" }));
+    events.push(line({ type: "text_delta", text: assistant }));
+    events.push(line({ type: "turn_complete", reason: "completed" }));
   }
   sessions.set(id, {
     id,
     title,
     cwd,
     updatedAt: Date.now() - ageMinutes * 60_000,
-    history,
+    events,
     ...runtime,
   });
 }
 
-function line(sessionId: string, event: Record<string, unknown>) {
-  return { jsonrpc: "2.0", method: "agent/streamEvent", params: { sessionId, event } };
+function line(event: Record<string, unknown>) {
+  return event as Session["events"][number];
 }
 
-addSession("修复登录页样式", "/Users/dev/projects/web-app", 3, [
+addSession("修复登录页样式", "/fixture/projects/web-app", 3, [
   [
     "登录按钮在手机上被键盘挡住了",
     "我看了一下 `LoginForm.tsx`，键盘弹出时没有调整布局。已经改成随键盘上移。",
   ],
 ]);
-addSession("整理发布清单", "/Users/dev/projects/codeshell", 95, [
+addSession("整理发布清单", "/fixture/projects/codeshell", 95, [
   ["列一下这次发版要做的事", "1. 更新版本号\n2. 重新生成锁文件\n3. 跑完整测试\n4. 打 tag"],
 ]);
 
@@ -82,7 +72,7 @@ addSession("整理发布清单", "/Users/dev/projects/codeshell", 95, [
 // opens a new native session and carries the draft over.
 addSession(
   "Codex 重构测试",
-  "/Users/dev/projects/codeshell",
+  "/fixture/projects/codeshell",
   30,
   [["把这个模块拆成两个文件", "已拆成 `parser.ts` 和 `runner.ts`。"]],
   { provider: "codex", model: "gpt-6.1-codex" },
@@ -90,19 +80,19 @@ addSession(
 
 // A completed text tool makes the collapsed transcript usable in the simulator.
 const release = sessions.get("dev-2")!;
-release.history.push(
-  line(release.id, {
+release.events.push(
+  line({
     type: "tool_use_start",
     toolCall: { id: "dev-read-checklist", toolName: "Read", args: { file_path: "CHANGELOG.md" } },
   }),
-  line(release.id, {
+  line({
     type: "tool_result",
     result: {
       id: "dev-read-checklist",
       result: "发布日期待确认。版本号、变更记录和测试报告已整理。",
     },
   }),
-  line(release.id, { type: "turn_complete", reason: "completed" }),
+  line({ type: "turn_complete", reason: "completed" }),
 );
 const projects = [...new Set([...sessions.values()].map((session) => session.cwd))].map((path) => ({
   id: path.split("/").pop()!,
@@ -115,7 +105,7 @@ const projects = [...new Set([...sessions.values()].map((session) => session.cwd
  * App's model picker and settings read and write. No credentials, no files.
  */
 const defaultConfiguration = {
-  workspace: { path: "/Users/dev/projects/web-app", settingsScope: "local", skillDirectories: [] },
+  workspace: { path: "/fixture/projects/web-app", settingsScope: "local", skillDirectories: [] },
   defaults: { text: "sol", auxText: "" } as { text?: string; auxText?: string },
   connections: [
     {
@@ -237,7 +227,7 @@ const sampleClaudeSession = {
   source: "claude",
   sessionId: "demo-claude-layout",
   title: "检查移动端布局",
-  cwd: "/Users/dev/projects/web-app",
+  cwd: "/fixture/projects/web-app",
   lastActiveAt: Date.now() - 12 * 60_000,
   latest: { role: "assistant", text: "登录页在窄屏下的按钮间距已调整。" },
 };
@@ -390,6 +380,12 @@ const webApi = {
 const uploads = new MobileUploadService({ rootDir: join(stateDir, "uploads") });
 
 const manager = new RemoteHostManager({
+  sessionRead: demoReader(
+    sessions,
+    projects,
+    runTurn,
+    (id) => [...pendingApprovals.values()].filter((p) => p.sessionId === id).length,
+  ),
   webApi,
   uploads,
   nativeModelSelection: true,
@@ -405,10 +401,7 @@ function reply(ws: Ws, event: unknown) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
 }
 function emit(session: Session, event: Record<string, unknown>) {
-  const payload = line(session.id, event);
-  session.history.push(payload);
-  session.updatedAt = Date.now();
-  manager.broadcastRaw(JSON.stringify(payload));
+  addEvent(session, line(event));
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const pendingApprovals = new Map<
@@ -439,7 +432,9 @@ function sessionList() {
 
 async function streamText(session: Session, text: string, stopped: () => boolean) {
   emit(session, { type: "stream_request_start" });
-  for (const chunk of text.match(/.{1,6}/gsu) ?? []) {
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i += 6) {
+    const chunk = chars.slice(i, i + 6).join("");
     if (stopped()) return;
     emit(session, { type: "text_delta", text: chunk });
     await sleep(60);
@@ -451,7 +446,7 @@ async function runTurn(session: Session, text: string, images = 0) {
   session.running = { stop: () => (stopped = true) };
   try {
     await sleep(300);
-    if (/审批|approve/i.test(text)) {
+    if (text.includes("审批") || text.toLowerCase().includes("approve")) {
       await streamText(session, "我需要运行一个命令来检查项目状态。", () => stopped);
       const toolId = `tool-${Date.now()}`;
       const requestId = `approval-${Date.now()}`;
@@ -489,7 +484,7 @@ async function runTurn(session: Session, text: string, images = 0) {
           ? { id: toolId, result: " M src/App.tsx\n?? src/new-file.ts" }
           : { id: toolId, error: "用户拒绝了这个操作", isError: true },
       });
-      emit(session, { type: "turn_complete", reason: "tool_use" });
+
       await streamText(
         session,
         approved ? "工作区有 1 个修改、1 个新文件。" : "好的，不运行这个命令。",
@@ -511,15 +506,6 @@ async function runTurn(session: Session, text: string, images = 0) {
 function handle(event: Event, ws: Ws) {
   const viewer = event.viewerId ?? "";
   switch (event.type) {
-    case "session.list":
-      return reply(ws, {
-        type: "session.list.ok",
-        sessions: sessionList().filter(
-          (s) => !Array.isArray(event.cwds) || event.cwds.includes(s.cwd),
-        ),
-        ...(event.requestId ? { requestId: event.requestId } : {}),
-        nextCursor: null,
-      });
     case "session.select": {
       selectedByViewer.set(viewer, String(event.sessionId));
       for (const pending of pendingApprovals.values()) {
@@ -527,27 +513,19 @@ function handle(event: Event, ws: Ws) {
       }
       return reply(ws, { type: "permission.mode", sessionId: event.sessionId, mode: "default" });
     }
-    case "session.history": {
-      const session = sessions.get(String(event.sessionId));
-      return reply(ws, {
-        type: "session.history.ok",
-        sessionId: event.sessionId,
-        events: session?.history ?? [],
-      });
-    }
     case "session.create": {
       const cwd =
         event.projectId === null
           ? ""
           : (projects.find((p) => p.id === event.projectId)?.path ??
-            (typeof event.cwd === "string" ? event.cwd : "/Users/dev/projects/codeshell"));
+            (typeof event.cwd === "string" ? event.cwd : "/fixture/projects/codeshell"));
       const id = `dev-${sessions.size + 1}`;
       sessions.set(id, {
         id,
         title: "新对话",
         cwd,
         updatedAt: Date.now(),
-        history: [],
+        events: [],
       });
       selectedByViewer.set(viewer, id);
       reply(ws, {
@@ -557,34 +535,6 @@ function handle(event: Event, ws: Ws) {
         cwd,
       });
       return reply(ws, { type: "permission.mode", sessionId: id, mode: "default" });
-    }
-    case "chat.send": {
-      const id = String(event.sessionId ?? selectedByViewer.get(viewer) ?? "");
-      let session = sessions.get(id);
-      if (!session) {
-        const fresh = `dev-${sessions.size + 1}`;
-        session = {
-          id: fresh,
-          title: "新对话",
-          cwd: "/Users/dev/projects/codeshell",
-          updatedAt: Date.now(),
-          history: [],
-        };
-        sessions.set(fresh, session);
-      }
-      const text = String(event.text ?? "");
-      if (session.title === "新对话") session.title = text.slice(0, 20);
-      session.history.push(
-        line(session.id, { type: "user_message", text, clientMessageId: event.clientMessageId }),
-      );
-      reply(ws, {
-        type: "chat.accepted",
-        sessionId: session.id,
-        clientMessageId: event.clientMessageId,
-      });
-      const images = Array.isArray(event.attachments) ? event.attachments.length : 0;
-      void runTurn(session, text, images);
-      return;
     }
     case "attachment.upload.begin":
       try {

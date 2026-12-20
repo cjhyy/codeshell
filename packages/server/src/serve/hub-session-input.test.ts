@@ -55,9 +55,16 @@ function hub() {
 }
 
 test("Hub accepts exact protocol names and only offers ordinary input with receipts", () => {
-  for (const method of ["initialize", "serve/sessionOutputPage", ...Object.keys(sessionV3)])
+  for (const method of ["initialize", ...Object.keys(sessionV3)])
     expect(isHubSessionMethod(method)).toBe(true);
-  for (const method of ["session-v2/unknown", "session-v2/resolve/", "toString", ["initialize"]])
+  // The framed workbench page was retired with the Hub's v3 reader.
+  for (const method of [
+    "serve/sessionOutputPage",
+    "session-v2/unknown",
+    "session-v2/resolve/",
+    "toString",
+    ["initialize"],
+  ])
     expect(isHubSessionMethod(method)).toBe(false);
   const h = hub();
   try {

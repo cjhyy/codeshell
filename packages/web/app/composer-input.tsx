@@ -33,7 +33,7 @@ export function submitsOnEnter(event: KeyLike, narrow: boolean): boolean {
 /** Recall complete user text from the selected conversation into an editable draft. */
 export function useComposerHistory(
   scope: string,
-  items: readonly ChatItem[],
+  items: readonly (ChatItem | import("./hub-session/rows.js").HubSessionRow)[],
   draft: string,
   setDraft: (value: string) => void,
 ) {
@@ -61,14 +61,13 @@ export function useComposerHistory(
       const entries: string[] = [];
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
-        if (
-          item?.kind === "user" &&
-          !item.textDetailRef &&
-          item.text.trim() &&
-          entries.at(-1) !== item.text
-        ) {
-          entries.push(item.text);
-        }
+        const text =
+          item?.kind === "item" && item.item.type === "userMessage" && !item.item.text.truncated
+            ? item.item.text.text
+            : item?.kind === "user" && !item.textDetailRef
+              ? item.text
+              : undefined;
+        if (text?.trim() && entries.at(-1) !== text) entries.push(text);
       }
       if (!entries.length) return;
       browsing.current = cursor = { scope, entries, index: -1 };

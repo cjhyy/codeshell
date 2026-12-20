@@ -83,7 +83,6 @@ import {
   type GoalTerminationReason,
 } from "../goal/lifecycle.js";
 import { loadPluginHooks } from "../plugins/loadPluginHooks.js";
-import { pluginAgentDirs } from "../plugins/installer/loadPluginAgents.js";
 import { registerSettingsShellHooks } from "../hooks/register-configured-hooks.js";
 import { observeRunCompaction } from "./run-compaction.js";
 import { ContextManager, type CompactStrategy } from "../context/manager.js";
@@ -136,7 +135,6 @@ import { TurnLoop } from "./turn-loop.js";
 import type { AskUserFn, AskUserAsyncFn } from "../tool-system/builtin/ask-user.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
 import { SettingsManager } from "../settings/manager.js";
-import { userHome } from "../utils/paths.js";
 import { getCredentialAccess } from "../credentials/access.js";
 import type { CapabilityOverride, CapabilityOverrides } from "../settings/schema.js";
 import {
@@ -174,6 +172,9 @@ import {
 } from "./engine-tool-registry.js";
 import { ModelPool, type ModelEntry } from "../llm/model-pool.js";
 import { AgentDefinitionRegistry } from "../agent/agent-definition-registry.js";
+import { loadAgentDefinitionsForCwd } from "./agent-definitions.js";
+
+export { loadAgentDefinitionsForCwd };
 import { defaultCacheDir } from "../llm/model-cache.js";
 import { detectProviderFromApiKey, buildModelPool } from "../onboarding.js";
 import { detectPastedNoise } from "../utils/task-sanitizer.js";
@@ -291,41 +292,6 @@ export { resolveChildLlm, resolveChildToolScope } from "./subagent-spawner.js";
 // resolveRunCwd moved to run-workspace.ts; re-exported here so
 // engine.resolve-cwd.test.ts keeps resolving it from engine.js unchanged.
 export { resolveRunCwd } from "./run-workspace.js";
-
-/**
- * Load reusable sub-agent role definitions, merging:
- *   1. project-level  <cwd>/.code-shell/agents/*.md   (ships built-ins)
- *   2. user-level     ~/.code-shell/agents/*.md        (user wins on name)
- * Names in `disabledAgents` are filtered out so the LLM never sees them.
- */
-
-export function loadAgentDefinitionsForCwd(
-  cwd: string,
-  disabledAgents: string[] = [],
-  disabledPlugins: string[] = [],
-): AgentDefinitionRegistry {
-  // userHome() (not raw homedir(), which bun caches at process start and never
-  // re-reads) so the user-agents dir honors a test's process.env.HOME override
-  // and stays consistent with the rest of the codebase's home resolution.
-  const home = userHome();
-  // Increasing priority; loadFromDirs is last-dir-wins. ORDER ENCODES POLICY:
-  // user (cross-project personal default, lowest) → plugins (reusable baseline)
-  // → project (highest). A repo's in-tree agent therefore overrides a same-named
-  // user agent. This REVERSES the previous user>project behavior (spec §7.2);
-  // the descriptor's shadowedSources surfaces the override so the UI can warn.
-  return AgentDefinitionRegistry.loadFromDirs(
-    [
-      { dir: `${home}/.code-shell/agents`, source: "user" },
-      ...pluginAgentDirs(disabledPlugins),
-      // No project context (no-project bucket): cwd is "". Skip the project
-      // source rather than synthesizing "/.code-shell/agents" at the FS root,
-      // which silently resolves to nothing and drops every project-level
-      // (built-in) agent from the list.
-      ...(cwd ? [{ dir: `${cwd}/.code-shell/agents`, source: "project" as const }] : []),
-    ],
-    disabledAgents,
-  );
-}
 
 /**
  * #7: apply a project's per-turn builtin capability override to a tool list.

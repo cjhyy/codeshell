@@ -1766,3 +1766,82 @@ test("only a posted operation with unknown delivery is checked on reconnect", as
   await c.connect(new Wire(), "new-access");
   expect(c.localInputs("s", "p")).toEqual([]);
 });
+
+test("a narrower project scope drops open, cached and pending work without blocking a later grant", async () => {
+  const w = new Wire(),
+    c = await setup(w, true);
+  const project = (id: string) => (id.startsWith("q") ? "q" : "p");
+  w.handlers["sessions/open"] = (p) => ({
+    ...opened,
+    session: { ...row, sessionId: p.sessionId, projectId: project(p.sessionId) },
+  });
+  w.handlers["sessions/list"] = (p) => ({
+    hostId: "h",
+    projectId: p.projectId,
+    directoryVersion: 1,
+    sessions: [{ ...row, sessionId: p.projectId === "q" ? "q1" : "s", projectId: p.projectId }],
+  });
+  w.handlers["sessions/getInputReceipt"] = () => accepted;
+  const both = await c.directory(["p", "q"]);
+  await c.open("s");
+  await c.open("q1");
+  const late = deferred<unknown>();
+  w.handlers["sessions/open"] = (p) =>
+    p.sessionId === "s3"
+      ? late.promise
+      : { ...opened, session: { ...row, sessionId: p.sessionId, projectId: project(p.sessionId) } };
+  const pendingOpen = c.watch("s3");
+  await tick();
+  const opens = w.requests("sessions/open").length;
+
+  c.retainProjects(["q"]);
+  expect(c.current?.state.session?.sessionId).toBe("q1");
+  expect(both.rows("p")).toEqual([]);
+  expect(both.rows("q")).toEqual([]);
+  expect(w.requests("sessions/unsubscribeDirectory").length).toBe(1);
+  late.resolve({ ...opened, session: { ...row, sessionId: "s3", projectId: "p" } });
+  await expect(pendingOpen).rejects.toThrow();
+  await expect(c.getInputReceipt(key)).rejects.toThrow();
+  await expect(c.directory(["p"])).rejects.toThrow();
+  expect(c.isRevoked("s")).toBe(false);
+  expect((await c.directory(["q"])).rows("q").map((r) => r.sessionId)).toEqual(["q1"]);
+
+  // Back in scope: read again from the Host, not from the purged cache.
+  c.retainProjects(["p", "q"]);
+  await c.open("s");
+  expect(w.requests("sessions/open").length).toBe(opens + 1);
+  expect(c.current?.state.session?.projectId).toBe("p");
+  await expect(c.getInputReceipt(key)).resolves.toMatchObject({ status: "accepted" });
+});
+test("a reconnect settles every restore before reporting its first failure", async () => {
+  for (const failing of ["sessions/list", "sessions/changes"]) {
+    const w = new Wire(),
+      c = await setup(w, true);
+    await c.directory(["p"]);
+    await c.open("s");
+    c.disconnect();
+    const next = new Wire();
+    const other = failing === "sessions/list" ? "sessions/changes" : "sessions/list";
+    const slow = deferred<void>();
+    const fallback = next.handlers[other];
+    next.handlers[failing] = () => Promise.reject(error(-32012));
+    next.handlers[other] = async (p) => {
+      await slow.promise;
+      return other === "sessions/list"
+        ? { hostId: "h", projectId: p.projectId, directoryVersion: 1, sessions: [row] }
+        : (fallback?.(p) ?? { ...changes, next: p.since });
+    };
+    let settled = false;
+    const connecting = c.connect(next, "device").finally(() => (settled = true));
+    connecting.catch(() => {});
+    for (let i = 0; i < 5; i++) await tick();
+    expect(next.requests(failing).length).toBe(1);
+    expect(settled).toBe(false);
+    slow.resolve();
+    await expect(connecting).rejects.toMatchObject({ code: -32012 });
+    expect(c.hello?.hostId).toBe("h");
+    // Busy is not a revocation: the Session and its grant survive for a retry.
+    expect(c.isRevoked("s")).toBe(false);
+    expect(c.current?.state.session?.sessionId).toBe("s");
+  }
+});

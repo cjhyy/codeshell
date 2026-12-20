@@ -40,9 +40,6 @@ const { SessionSnapshotStore } =
   await import("../packages/desktop/src/main/SessionSnapshotStore.js");
 const { hostItems, cleanupHistoryFixtures } =
   await import("../packages/host/src/services/session-history-pages.fixture.js");
-const { MobileOutputRecovery } =
-  await import("../packages/desktop/src/main/mobile-remote/output-recovery.js");
-const { recoverMobileOutput } = await import("../packages/web/src/lib/mobileOutputRecovery.js");
 const { applyOutputJournalPage } = await import("../packages/web/src/lib/outputJournalRecovery.js");
 const { HubStreamCoverage } = await import("../packages/server/src/hub/stream-coverage.js");
 const { chatFromOutputJournal } = await import("../packages/web/app/chat.js");
@@ -144,37 +141,6 @@ function fixture() {
       async () => hub.outputCoverage(id),
     );
   };
-  let authority = "grant";
-  const replies: any[] = [];
-  const mobile = new MobileOutputRecovery({
-    root: () => root,
-    authority: async () => authority,
-    authenticated: () => true,
-    snapshot: () => snapshots.get(id),
-    reply: (_viewer, event) => replies.push(event),
-  });
-  const selection = {
-    sessionId: id,
-    viewerId: "viewer",
-    deviceId: "device",
-    recoveryId: "selection",
-  };
-  const mobileRecover = async () => {
-    await mobile.handle({ type: "session.select", ...selection });
-    return recoverMobileOutput({
-      read: async (options = {}) => {
-        await mobile.handle({
-          type: "session.outputJournal",
-          requestId: "page",
-          ...selection,
-          ...options,
-        });
-        return replies.at(-1);
-      },
-      canContinue: () => true,
-      latestCursor: () => undefined,
-    });
-  };
   cleanups.push(() => {
     server.disconnect();
     rmSync(join(root, id), { recursive: true, force: true });
@@ -189,13 +155,9 @@ function fixture() {
     sent,
     desktop,
     hubRecover,
-    mobileRecover,
     restart() {
       snapshots = makeSnapshots();
       hub = new HubStreamCoverage(new SessionOutputCoverageStore(() => root));
-    },
-    revoke() {
-      authority = "revoked";
     },
     snapshots: () => snapshots,
   };
@@ -249,12 +211,10 @@ test("cold Goal controls persist real no-run events before Main/Hub publication 
     }),
   );
   expect((await f.hubRecover())?.outputCursor).toBe(page.through);
-  expect((await f.mobileRecover())?.outputCursor).toBe(page.through);
   const epoch = f.snapshots().epoch;
   f.restart();
   expect(f.desktop()).toEqual(before);
   expect((await f.hubRecover())?.outputCursor).toBe(page.through);
-  expect((await f.mobileRecover())?.outputCursor).toBe(page.through);
   expect(f.snapshots().epoch).not.toBe(epoch);
 });
 
@@ -303,11 +263,6 @@ test("actual background queue completion remains durable during an active Run wi
     hub?.chat.items.some((item) => item.kind === "system" && item.text.includes("DURABLE_BG_汉🙂")),
   ).toBe(true);
   expect(hub?.chat.run).toBe("running");
-  expect(
-    (await f.mobileRecover())?.chat.items.some(
-      (item) => item.kind === "system" && item.text.includes("DURABLE_BG_汉🙂"),
-    ),
-  ).toBe(true);
   // The original real owner can safely extend the shared verified chain.
   writer.append({ type: "text_delta", text: "continued" });
   expect(readOutputJournal(f.root, f.id).frames.at(-1)?.runId).toBe(runId);
@@ -440,11 +395,6 @@ test("a no-run background result larger than the Main RAM budget recovers exact 
   const hub = await f.hubRecover();
   const h = hub?.chat.items.find((item) => item.kind === "system" && item.text.includes("后台🙂"));
   expect(h?.kind === "system" && h.text.includes(finalText.slice(0, 160))).toBe(true);
-  const mobile = await f.mobileRecover();
-  const m = mobile?.chat.items.find(
-    (item) => item.kind === "system" && item.text.includes("后台🙂"),
-  );
-  expect(m?.kind === "system" && m.text.includes(finalText.slice(0, 160))).toBe(true);
   expect(f.manager.readSessionState(f.id)?.runId).toBeUndefined();
 });
 
