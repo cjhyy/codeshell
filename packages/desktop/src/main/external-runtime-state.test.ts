@@ -22,6 +22,10 @@ import {
   sessionsRoot,
   type StreamEvent,
 } from "@cjhyy/code-shell-core";
+import {
+  cleanupHistoryFixtures,
+  hostItems,
+} from "../../../host/src/services/session-history-pages.fixture.js";
 import { ExternalRuntimeMemory } from "./external-runtime-memory.js";
 import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
 import {
@@ -188,6 +192,32 @@ describe("external runtime durable state", () => {
     ).toEqual([]);
     await memory.dispose();
   });
+
+  for (const kind of ["codex", "claude-code"] as const) {
+    test(`${kind} binds each input to its own run before session_started`, () => {
+      const id = "external-" + kind;
+      const recorder = new ExternalRuntimeSessionRecorder(id, testHome, "fixture", kind);
+      const runs = [];
+      try {
+        for (const input of ["one", "two"]) {
+          recorder.beginTurn({ text: input, displayText: input, clientMessageId: input });
+          const start = recorder.startEvent();
+          runs.push(start.runId);
+          recorder.onEvent({ type: "text_delta", text: "reply " + input });
+          recorder.onEvent({ type: "turn_complete", reason: "completed" });
+        }
+        const items = hostItems(sessionsRoot(), id);
+        expect(items.map((item) => [item.type, item.turnId])).toEqual(
+          runs.flatMap((run) => [
+            ["userMessage", run],
+            ["agentMessage", run],
+          ]),
+        );
+      } finally {
+        cleanupHistoryFixtures();
+      }
+    });
+  }
 
   test("beginTurn seals a large existing history and a cold reader joins the new turn", () => {
     const manager = new SessionManager();

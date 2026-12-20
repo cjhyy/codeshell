@@ -521,6 +521,9 @@ export class ExternalRuntimeSessionRecorder {
     if (resumedReply) return undefined;
     return this.appendDurable({
       ...outputUserMessage(user.data, this.sessionId, this.cwd),
+      // The durable input precedes session_started. The fold reads the event,
+      // not the frame envelope, and needs the admitted run even on the first input.
+      runId: this.runId,
       timestamp: user.timestamp,
     });
   }
