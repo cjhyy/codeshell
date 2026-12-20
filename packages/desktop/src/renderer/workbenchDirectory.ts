@@ -254,22 +254,30 @@ export class WorkbenchDirectory {
     // Recheck the effective choice after a run without retiring the live feed.
     const reader = client.inspect(engineSessionId, projectId ?? bridge.unassignedProject);
     onClose(reader.close);
-    try {
-      await reader.view.refresh();
-    } catch (error) {
-      // A just-completed turn can precede its history projection. Only
-      // retry that read once, never a denial, a command or a stale view.
-      if (
-        !isCurrent() ||
-        client.hello !== hello ||
-        !(error instanceof Error) ||
-        !("code" in error) ||
-        error.code !== -32012
-      )
-        throw error;
-      await reader.view.refresh();
+    // Cancellation followed by another send can change the first page
+    // twice in succession. Keep the same inspection and allow a short
+    // backoff only for the Host's retryable snapshot error.
+    const delays = [0, 50, 100];
+    for (let attempt = 0; ; attempt++) {
+      if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
+      try {
+        await reader.view.refresh();
+        break;
+      } catch (error) {
+        const delay = delays[attempt];
+        if (
+          delay === undefined ||
+          !isCurrent() ||
+          client.hello !== hello ||
+          !(error instanceof Error) ||
+          !("code" in error) ||
+          error.code !== -32012
+        )
+          throw error;
+        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
-    if (client.hello !== hello) throw Error("Desktop Session changed");
+    if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
     const session = reader.view.state.session;
     const view = client.current;
     const failure = view?.state.error;

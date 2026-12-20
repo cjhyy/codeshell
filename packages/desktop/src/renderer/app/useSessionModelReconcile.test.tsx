@@ -1,3 +1,4 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import { mockDirectoryModel } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, useState } from "react";
@@ -154,6 +155,52 @@ describe("useSessionModelReconcile", () => {
     });
     return hook;
   };
+
+  test("model inspection follows a changing first page but never retries a revoked read", async () => {
+    restore?.();
+    restore = undefined;
+    let attempts = 0;
+    let code = -32012;
+    const host = historyBridge({
+      rows: () => [{ id: "bound", updatedAt: 1, model: "selected" }],
+      read(method) {
+        if (method !== "session-v2/sessions/open") return;
+        attempts++;
+        if (attempts <= 2 || code !== -32012) throw Object.assign(Error("changed"), { code });
+      },
+    });
+    Object.assign(window.codeshell, { sessionV3: host.bridge });
+    const root = installDesktopSessions(
+      host.bridge,
+      Object.assign(new EventTarget(), { hidden: false }),
+    );
+    const inspect = async () => {
+      let close: (() => void) | undefined;
+      try {
+        return await workbenchDirectory.inspectModel(
+          "bound",
+          "p",
+          () => true,
+          (dispose) => {
+            close = dispose;
+          },
+        );
+      } finally {
+        close?.();
+      }
+    };
+    try {
+      await root.ready();
+      expect(await inspect()).toBe("selected");
+      expect(attempts).toBe(3);
+      code = -32010;
+      await expect(inspect()).rejects.toMatchObject({ code });
+      expect(attempts).toBe(4);
+      expect(root.client.current).toBeUndefined();
+    } finally {
+      root.dispose();
+    }
+  });
 
   test("workbench reopens against a replacement port without selecting a stream or using disk", async () => {
     restore?.();
