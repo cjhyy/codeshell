@@ -28,6 +28,8 @@ export interface CcRoomReads {
   };
   "ccRoom/history": { params: CliHistory; result: ReturnType<typeof readRecentHistory> };
 }
+/** Windows only probe and list; CLI history is read by the phone. */
+export type WindowCcRoomReads = Pick<CcRoomReads, "ccRoom/probe" | "ccRoom/sessions">;
 export type ReadCcRoom = <K extends keyof CcRoomReads>(
   method: K,
   input: CcRoomReads[K]["params"],

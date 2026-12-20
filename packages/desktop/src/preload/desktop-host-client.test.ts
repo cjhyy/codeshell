@@ -625,10 +625,6 @@ test("a Room subscription restores only a confirmed observation on the same docu
     ],
   };
   const rooms = createWorkbenchRooms(client);
-  const failures: unknown[] = [];
-  const resumed: string[] = [];
-  rooms.onTranscriptRecovery((event) => failures.push(event));
-  rooms.onTranscriptResumed((id) => resumed.push(id));
   rooms.setDocumentGeneration(1);
   const original = await attach(client, routes);
   const roomId = "room_fixture";
@@ -675,8 +671,6 @@ test("a Room subscription restores only a confirmed observation on the same docu
   expect(request.method).toBe("links/listLocalProviders");
   newDocument.postMessage({ jsonrpc: "2.0", id: request.id, result: [] });
   await list;
-  expect(resumed).toEqual([roomId]);
-  expect(failures).toEqual([]);
 });
 
 test("a new binding supersedes in-flight replies from the previous port", async () => {

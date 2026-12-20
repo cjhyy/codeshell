@@ -50,3 +50,4 @@
 | 历史读口 IPC `sessions:outputJournal` / `sessions:transcriptPage`（tests/visible-output-coverage、tests/independent-output、main/output-journal-recovery 等测试，冒烟与 e2e 脚本） | history-ipc-routes.test.md | —（桌面入口改用 Host v3 读口 `hostItems`；渲染层 `outputJournalRecovery.ts` 已删） |
 | renderer/streamCoalescer.test.ts（整个文件删除） | streamCoalescer.test.md | — |
 | CLI 房间视图旧折叠（CCConversationView.test 的房间消息/快照/序号补读用例、`MessageRow` 用例，SubagentSessionDetail.test 的 CC 子代理按钮） | cc-room.test.md | migrated/ccRoomFeed.items.test.tsx |
+| 桌面窗口的房间历史读口（`rooms.history`、`ccRoom.roomHistory`/`roomHistoryPage`/`onRoomMessage`/`readHistory`、转录恢复通知；server.test、linked-session-ipc.test、desktop-host-client.test、external-runtime-routing.test，冒烟与 e2e-workbench-rooms 脚本） | room-window-reads.test.md | host/composition/cc-room-reads.test.ts（e2e 改读房间会话 `room-<roomId>`；手机路径不变） |

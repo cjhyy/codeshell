@@ -2,12 +2,7 @@ import type {
   MobileServerEvent,
   RoomPublic,
 } from "@cjhyy/code-shell-core";
-import type {
-  RoomHistoryPage,
-  RoomHistoryRequest,
-  RoomKind,
-  RoomMessage,
-} from "@cjhyy/code-shell-host/external-rooms";
+import type { RoomKind } from "@cjhyy/code-shell-host/external-rooms";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type {
   CcRoomOpenResult,
@@ -50,11 +45,6 @@ export type WorkbenchRoomCreate = {
 export interface WorkbenchRoomReads {
   "rooms/list": { params: Record<string, never>; result: RoomPublic[] };
   "rooms/settings": { params: { roomId: string }; result: CcRoomSettingsState };
-  "rooms/messages": { params: { roomId: string; sinceSeq?: number }; result: RoomMessage[] };
-  "rooms/historyPage": {
-    params: { roomId: string; request: RoomHistoryRequest };
-    result: RoomHistoryPage<RoomMessage>;
-  };
 }
 export interface WorkbenchRoomEdits {
   "rooms/create": { input: WorkbenchRoomCreate; result: RoomPublic };

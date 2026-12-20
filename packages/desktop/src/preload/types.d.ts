@@ -2532,8 +2532,6 @@ export interface CodeshellApi
     open(roomId: string): Promise<{ status: "running" | "missing" | "observing" }>;
     close(roomId: string): Promise<void>;
     send(roomId: string, text: string): Promise<boolean>;
-    history(roomId: string, sinceSeq?: number): Promise<RoomMessageWire[]>;
-    onMessage(cb: (env: { roomId: string; msg: RoomMessageWire }) => void): Unsubscribe;
   };
 
   /**
@@ -2577,45 +2575,8 @@ export interface CodeshellApi
     }>;
     send(roomId: string, text: string): Promise<boolean>;
     respondApproval(roomId: string, requestId: string, decision: unknown): Promise<boolean>;
-    roomHistory(roomId: string, sinceSeq?: number): Promise<unknown[]>;
-    roomHistoryPage(
-      roomId: string,
-      request: { sinceSeq?: number; cursor?: string; limit?: number },
-    ): Promise<{
-      snapshotId: string;
-      throughSeq: number;
-      messages: unknown[];
-      nextCursor?: string;
-      complete: boolean;
-    }>;
-    readHistory(
-      cwd: string,
-      sessionId: string,
-      limit: number,
-    ): Promise<{
-      messages: {
-        role: "user" | "assistant";
-        text: string;
-        tools?: { name: string; summary: string; args?: Record<string, unknown> }[];
-      }[];
-      hasMore: boolean;
-      totalCount: number;
-    }>;
-    readCodexHistory(
-      cwd: string,
-      threadId: string,
-      limit: number,
-    ): Promise<{
-      messages: {
-        role: "user" | "assistant";
-        text: string;
-        tools?: { name: string; summary: string; args?: Record<string, unknown> }[];
-      }[];
-      hasMore: boolean;
-      totalCount: number;
-    }>;
     /** Atomically load the initial external-CLI transcript snapshot and start
-     * tailing new JSONL lines into the room.message push stream. */
+     * tailing new JSONL lines into the room Session and the phones' room stream. */
     subscribeTranscript(
       roomId: string,
       cwd: string,
@@ -2637,9 +2598,6 @@ export interface CodeshellApi
     }>;
     unsubscribeTranscript(roomId: string): Promise<void>;
     closeSession(roomId: string): Promise<void>;
-    onTranscriptRecovery(cb: (event: { roomId: string; message: string }) => void): () => void;
-    onTranscriptResumed?(cb: (roomId: string) => void): () => void;
-    onRoomMessage(cb: (env: { roomId: string; msg: unknown }) => void): () => void;
     onApprovalRequest(
       cb: (req: {
         roomId: string;
@@ -2681,24 +2639,6 @@ export interface RoomPublic {
   lastActiveAt: number;
   open: boolean;
   observing: boolean;
-}
-
-export interface RoomMessageWire {
-  seq: number;
-  ts: number;
-  from: "user" | "agent" | "system";
-  type: string;
-  text?: string;
-  tool?: string;
-  summary?: string;
-  reason?: string;
-  isError?: boolean;
-  /** claude tool_use id (toolu_…) — pairs a tool_result to its start so the UI
-   *  seals the right card even when tools run in parallel. */
-  toolId?: string;
-  /** Full structured tool_use input (e.g. a sub-agent's `prompt`) on `tool`
-   *  messages — what the tool card expands to. Absent on legacy messages. */
-  args?: Record<string, unknown>;
 }
 
 export type UpdaterStatus =

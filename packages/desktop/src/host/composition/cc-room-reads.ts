@@ -10,7 +10,7 @@ import { InvalidParams } from "../../main/desktop-host/server.js";
 import { getProjectStore } from "../../main/project-store.js";
 import { requireRendererProjectPath } from "../../main/renderer-project-path.js";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
-import type { CcRoomReads, CliKind } from "../../shared/cc-room-reads.js";
+import type { CcRoomReads, CliKind, WindowCcRoomReads } from "../../shared/cc-room-reads.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 
 function kind(value: unknown): CliKind {
@@ -88,7 +88,7 @@ export function ccRoomReads(
     );
   }
   // Both transports use the same validators and check their live grant after I/O.
-  function checked<K extends keyof CcRoomReads>(
+  function checked<K extends keyof WindowCcRoomReads>(
     method: K,
     run: (input: unknown, current: () => void) => Promise<CcRoomReads[K]["result"]>,
   ) {
@@ -111,11 +111,8 @@ export function ccRoomReads(
         return result as CcRoomReads[K]["result"];
       };
     },
-    methods: [
-      checked("ccRoom/probe", probe),
-      checked("ccRoom/sessions", sessions),
-      checked("ccRoom/history", read),
-    ],
+    // Windows only probe and list; phones read CLI history through `read` and `native`.
+    methods: [checked("ccRoom/probe", probe), checked("ccRoom/sessions", sessions)],
     native: {
       "ccRoom/probe": (p, grant) => probe(p, grant.assertCurrent),
       "ccRoom/sessions": (p, grant) => sessions(p, () => grant.signal.throwIfAborted()),

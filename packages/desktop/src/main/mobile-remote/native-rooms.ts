@@ -41,18 +41,12 @@ export function bindNativeRooms(
       };
       switch (event.type) {
         case "room.message":
+          // Desktop views read the room Session; only phones take the room stream.
           remote.broadcast(event);
-          publishToWindows("room:message", { roomId: event.roomId, msg: event.msg });
           return;
         case "room.changed":
           publishToWindows("ccRoom:roomState", event.room);
           return;
-        case "room.recovery":
-          publishToWindows("ccRoom:transcriptRecovery", {
-            roomId: event.roomId,
-            message: event.message,
-          });
-          break;
         case "ccRoom.approvalRequest":
           remote.notifyPairedPhones(
             "approval",

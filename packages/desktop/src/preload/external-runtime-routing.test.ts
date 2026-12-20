@@ -156,14 +156,13 @@ test("legacy room read methods send both runtime IDs through one native IPC per 
   await reads.codexProbe(true);
   await reads.listSessions("/fixture", true);
   await reads.listCodexSessions("/fixture", true);
-  await reads.readHistory("/fixture", "original", 20);
-  await reads.readCodexHistory("/fixture", "original", 20);
   expect(calls).toEqual([
     ["ccRoom/probe", { kind: "claude-code", force: true }],
     ["ccRoom/probe", { kind: "codex", force: true }],
     ["ccRoom/sessions", { kind: "claude-code", cwd: "/fixture", all: true }],
     ["ccRoom/sessions", { kind: "codex", cwd: "/fixture", all: true }],
-    ["ccRoom/history", { kind: "claude-code", cwd: "/fixture", sessionId: "original", limit: 20 }],
-    ["ccRoom/history", { kind: "codex", cwd: "/fixture", sessionId: "original", limit: 20 }],
   ]);
+  // CLI history is read by phones only; windows read the room Session.
+  expect(Object.keys(reads)).not.toContain("readHistory");
+  expect(Object.keys(reads)).not.toContain("readCodexHistory");
 });

@@ -4,7 +4,7 @@ import type { WorkbenchRoomReads } from "./workbench-rooms.js";
 import type { MarketplaceReads } from "./plugin-library.js";
 import type { ProfileLibraryReads } from "./profile-library.js";
 import type { ActivityReads } from "./activity-history-contracts.js";
-import type { CcRoomReads } from "./cc-room-reads.js";
+import type { WindowCcRoomReads } from "./cc-room-reads.js";
 import type { MemoryReads } from "./memory-contracts.js";
 import type { WorkspaceReadContracts } from "./workspace-read-contracts.js";
 import type { ConfigurationReadContracts } from "./configuration-read-contracts.js";
@@ -18,7 +18,7 @@ export interface DesktopBusinessReads
     MarketplaceReads,
     ProfileLibraryReads,
     ActivityReads,
-    CcRoomReads,
+    WindowCcRoomReads,
     MemoryReads,
     ConfigurationReadContracts,
     WorkspaceReadContracts,

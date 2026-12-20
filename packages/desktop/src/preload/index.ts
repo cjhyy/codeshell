@@ -1905,35 +1905,12 @@ contextBridge.exposeInMainWorld("codeshell", {
   rooms: {
     ...workbenchRooms.rooms,
     projects: () => ipcRenderer.invoke("rooms:projects"),
-    onMessage: (cb: Parameters<CodeshellApi["rooms"]["onMessage"]>[0]): (() => void) => {
-      const h = (_e: IpcRendererEvent, env: Parameters<typeof cb>[0]) => cb(env);
-      ipcRenderer.on("room:message", h);
-      return () => ipcRenderer.removeListener("room:message", h);
-    },
   },
 
   // ── CC rooms (external `claude` CLI orchestration) ──
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
     ...workbenchRooms.ccRoom,
-    onTranscriptResumed: workbenchRooms.onTranscriptResumed,
-    onTranscriptRecovery: (cb: (event: { roomId: string; message: string }) => void) => {
-      const listener = (
-        _event: Electron.IpcRendererEvent,
-        value: { roomId: string; message: string },
-      ) => cb(value);
-      const off = workbenchRooms.onTranscriptRecovery(cb);
-      ipcRenderer.on("ccRoom:transcriptRecovery", listener);
-      return () => {
-        off();
-        ipcRenderer.removeListener("ccRoom:transcriptRecovery", listener);
-      };
-    },
-    onRoomMessage: (cb: (env: { roomId: string; msg: unknown }) => void): (() => void) => {
-      const h = (_e: IpcRendererEvent, env: { roomId: string; msg: unknown }) => cb(env);
-      ipcRenderer.on("room:message", h);
-      return () => ipcRenderer.removeListener("room:message", h);
-    },
     onApprovalRequest: (
       cb: (req: {
         roomId: string;

@@ -4,12 +4,14 @@ import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
+import { loadReaderDocument } from "./workbench-session-fixture.mjs";
 import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   seedOfflinePluginBootstrap,
   seedViewOnlyWorkbench,
+  waitForAsyncFunction,
 } from "./electron-harness.mjs";
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
@@ -68,13 +70,47 @@ try {
     mainEntry: fixture.mainEntry,
   });
   const win = await findCodeShellWindow(app);
-  await win.evaluate(() =>
+  // The room view reads the room Session through the one v3 reader a document
+  // may hold; take it here instead of the workbench UI.
+  await loadReaderDocument(win);
+  await win.evaluate(() => {
     window.codeshell.onDesktopHostStatus((status) => {
       window.__roomsHostStatus = status;
       if (status === "reconnecting") window.__roomsHostRestarted = true;
-    }),
-  );
-  await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+    });
+    window.codeshell.sessionV3.listen((event) => {
+      // A restarted Host binds a new port: drop the old reader until it is ready.
+      if (event.type !== "ready") return void (window.__roomSession = undefined);
+      const hello = event.request("initialize", {
+        sessionVersions: [3],
+        inputReceipts: true,
+        ordinaryInput: true,
+      });
+      window.__roomSession = { request: event.request, hello };
+    });
+    // Every agent message text of one room Session, read like the room view does.
+    window.__roomSessionTexts = async (roomId) => {
+      const { request, hello } = window.__roomSession;
+      const greeting = await hello;
+      if (!greeting.ok) throw Error("Session v3 initialize failed: " + greeting.code);
+      const address = { hostId: greeting.result.hostId, sessionId: "room-" + roomId };
+      const opened = await request("session-v2/sessions/open", address);
+      if (!opened.ok) throw Error("Room Session open failed: " + opened.code);
+      const texts = [];
+      for (const { turnId } of opened.result.turns) {
+        let cursor;
+        do {
+          const page = await request("session-v2/items/list", { ...address, turnId, cursor });
+          if (!page.ok) throw Error("Room Session items failed: " + page.code);
+          for (const item of page.result.data)
+            if (item.type === "agentMessage") texts.push(item.text.text);
+          cursor = page.result.nextCursor;
+        } while (cursor);
+      }
+      return texts;
+    };
+  });
+  await win.waitForFunction(() => window.__roomsHostStatus === "ready" && !!window.__roomSession);
   await app.evaluate(({ dialog }) => {
     globalThis.__roomDialogs = [];
     dialog.showMessageBox = async (owner, options) => {
@@ -108,10 +144,6 @@ try {
         behavior: "deny",
         message: "fixture",
       });
-      const recent = await rooms.history(id, 1);
-      const ccRecent = await ccRoom.roomHistory(id, 2);
-      const first = await ccRoom.roomHistoryPage(id, { sinceSeq: 0, limit: 2 });
-      const last = await ccRoom.roomHistoryPage(id, { cursor: first.nextCursor, limit: 2 });
       const settings = await ccRoom.settingsState(id);
       const created = await rooms.create({
         cwd,
@@ -130,10 +162,6 @@ try {
         send,
         ccSend,
         denied,
-        recent,
-        ccRecent,
-        first,
-        last,
         settings,
         created,
         list,
@@ -154,23 +182,6 @@ try {
   assert.equal(result.send, false);
   assert.equal(result.ccSend, false);
   assert.equal(result.denied, false);
-  assert.deepEqual(
-    result.recent.map((m) => m.seq),
-    [2, 3],
-  );
-  assert.deepEqual(
-    result.ccRecent.map((m) => m.seq),
-    [3],
-  );
-  assert.deepEqual(
-    [...result.first.messages, ...result.last.messages].map((m) => m.seq),
-    [1, 2, 3],
-  );
-  assert.ok(
-    result.first.nextCursor &&
-      result.last.complete &&
-      result.first.snapshotId === result.last.snapshotId,
-  );
   assert.ok(
     result.settings.observing &&
       result.list.some((room) => room.id === id && room.observing && !room.open) &&
@@ -192,10 +203,6 @@ try {
         "codex",
         50,
       );
-      window.__linkedEvents = [];
-      ccRoom.onRoomMessage((event) => {
-        if (event.roomId === linked.roomId) window.__linkedEvents.push(event.msg);
-      });
       return { ...linked, subscription };
     },
     { cwd, sessionId },
@@ -228,9 +235,14 @@ try {
       .map((item) => JSON.stringify(item) + "\n")
       .join(""),
   );
-  await win.waitForFunction(
-    (suffix) => window.__linkedEvents.some((msg) => msg.text === suffix),
-    suffix,
+  // The preload re-follows the transcript on the new Host, which writes the
+  // new record into the room Session the view reads.
+  await waitForAsyncFunction(
+    win,
+    async ({ roomId, suffix }) =>
+      !!window.__roomSession &&
+      (await window.__roomSessionTexts(roomId).catch(() => [])).includes(suffix),
+    { roomId: linked.roomId, suffix },
   );
   const replacement = await app.evaluate(
     ({ app }) =>
@@ -239,16 +251,13 @@ try {
         .find((entry) => entry.type === "Utility" && entry.name === "CodeShell Desktop Host")?.pid,
   );
   assert.ok(replacement && replacement !== originalHost);
-  const restored = await win.evaluate(
-    async ({ roomId, roomCursor }) => {
-      const messages = await window.codeshell.rooms.history(roomId, roomCursor);
-      await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
-      return messages;
-    },
-    { roomId: linked.roomId, roomCursor: linked.subscription.roomCursor },
-  );
+  const restored = await win.evaluate(async (roomId) => {
+    const texts = await window.__roomSessionTexts(roomId);
+    await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
+    return texts;
+  }, linked.roomId);
   assert.deepEqual(
-    restored.filter((msg) => msg.text === suffix).map((msg) => msg.text),
+    restored.filter((text) => text === suffix),
     [suffix],
   );
   await fixture.assertWorker(app, { requireWorker: false });

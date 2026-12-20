@@ -66,7 +66,6 @@ const concurrentReads = 32;
 // Network-backed discoveries have their own protocol or provider deadline.
 const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   "ccRoom/sessions",
-  "ccRoom/history",
   "models/provider",
   "models/meta",
   "skills/checkUpdate",
