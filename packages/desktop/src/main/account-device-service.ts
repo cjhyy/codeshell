@@ -594,13 +594,7 @@ export class AccountDeviceService {
     if (session !== connection.sessionId && !admissionError && !approvalError) return;
     if (admissionError || event.type === "chat.accepted")
       connection.submissions.delete(event.clientMessageId);
-    const payload = event.type === "session.stream" ? event.event : event;
-    const approval =
-      payload?.method === "agent/approvalRequest"
-        ? payload.params
-        : event.method === "agent/approvalRequest"
-          ? event.params
-          : undefined;
+    const approval = event.method === "agent/approvalRequest" ? event.params : undefined;
     if (approval?.requestId) {
       const known = connection.approvals.get(approval.requestId);
       // A kept-open question is republished under the same route; an answer
@@ -616,8 +610,8 @@ export class AccountDeviceService {
         });
     }
     const resolution =
-      payload?.method === "agent/approvalResolved"
-        ? payload.params
+      event.method === "agent/approvalResolved"
+        ? event.params
         : event.type === "approval.resolved"
           ? { ...event, requestId: event.approvalId }
           : undefined;

@@ -38,7 +38,7 @@ test("Host selects only the bound Mimi session and authenticated mobile outputs"
     {
       target: "mobile",
       viewers: ["tab"],
-      output: { type: "stream", sessionId: "pet", epoch: "v1", seq: 4, event: envelope.event },
+      output: { type: "raw", line: "worker" },
     },
     {
       target: "mobile",
@@ -120,7 +120,7 @@ test("published output reaches only the selected paired socket, including a seco
     bindings = next;
   });
   native.setMobileSink((output, viewers) => {
-    if (output.type === "stream") remote.sendRawToViewers(viewers, JSON.stringify(output));
+    if (output.type === "raw") remote.sendRawToViewers(viewers, output.line);
   });
   remote.on("viewers-changed", () => native.setViewers(remote.onlineViewerIds()));
   try {
@@ -160,8 +160,13 @@ test("published output reaches only the selected paired socket, including a seco
       epoch: "one",
       event: { type: "text_delta", text: "first tab" },
     };
+    const notification = {
+      jsonrpc: "2.0",
+      method: "agent/streamEvent",
+      params: { sessionId: envelope.sessionId, event: envelope.event },
+    };
     const queued = routeAudienceOutput(
-      [{ origin: "worker", line: "committed", envelope }],
+      [{ origin: "worker", line: JSON.stringify(notification), envelope }],
       bindings,
     );
     const b = await connect({
@@ -174,7 +179,7 @@ test("published output reaches only the selected paired socket, including a seco
     native.deliver(queued);
     remote.sendRawToViewers(new Set(remote.onlineViewerIds()), JSON.stringify({ marker: true }));
     await Promise.all([a.barrier, b.barrier]);
-    expect(a.received.map((value) => JSON.parse(value))).toEqual([{ type: "stream", ...envelope }]);
+    expect(a.received.map((value) => JSON.parse(value))).toEqual([notification]);
     expect(b.received).toEqual([]);
   } finally {
     for (const socket of sockets) socket.close();

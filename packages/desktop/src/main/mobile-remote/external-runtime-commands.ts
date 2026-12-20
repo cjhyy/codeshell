@@ -458,7 +458,6 @@ export class MobileExternalRuntimeCommands {
     if (event.type !== "session.select") {
       if (
         event.type === "session.create" ||
-        event.type === "session.recovery.cancel" ||
         ["room.open", "room.create", "room.send", "ccRoom.openSession"].includes(event.type)
       )
         this.revoke(viewer, event.type === "session.create");
@@ -653,7 +652,9 @@ export class MobileExternalRuntimeCommands {
             metas.map((meta) => ({
               ...meta,
               originalName: meta.originalName
-                ? posix.basename(meta.originalName.replace(/\\/g, "/")).replace(/[\x00-\x1f\x7f]/g, "")
+                ? posix
+                    .basename(meta.originalName.replace(/\\/g, "/"))
+                    .replace(/[\x00-\x1f\x7f]/g, "")
                 : undefined,
             })),
             sessionId,
@@ -661,7 +662,9 @@ export class MobileExternalRuntimeCommands {
           )
         : undefined;
       if (
-        sessionInputToken && metas.length && (!historyAttachments || historyAttachments.unavailable)
+        sessionInputToken &&
+        metas.length &&
+        (!historyAttachments || historyAttachments.unavailable)
       )
         throw new Error("External input attachment has no canonical Session ownership");
       const attachments = await Promise.all(

@@ -94,25 +94,17 @@ describe("parseMobileClientEvent", () => {
       expect(parseMobileClientEvent({ ...event, ...changes })).toBeUndefined();
   });
 
-  test("subagent reads carry a request id and bounded Session ids", () => {
-    const list = { type: "session.subagents", requestId: "r1", sessionId: "s1" };
-    expect(parseMobileClientEvent(list)).toEqual(list);
-    expect(parseMobileClientEvent({ ...list, cursor: "c" })?.type).toBe("session.subagents");
-    for (const change of [
-      { requestId: "" },
-      { sessionId: "" },
-      { sessionId: "x".repeat(513) },
-      { cursor: "x".repeat(513) },
-      { cursor: 1 },
-    ])
-      expect(parseMobileClientEvent({ ...list, ...change })).toBeUndefined();
+  test("separate child directory and transcript reads are retired", () => {
+    expect(
+      parseMobileClientEvent({ type: "session.subagents", requestId: "r1", sessionId: "s1" }),
+    ).toBeUndefined();
     const detail = {
       type: "session.subagentTranscript",
       requestId: "t1",
       parentSessionId: "s1",
       sessionId: "c1",
     };
-    expect(parseMobileClientEvent(detail)).toEqual(detail);
+    expect(parseMobileClientEvent(detail)).toBeUndefined();
     expect(parseMobileClientEvent({ ...detail, parentSessionId: undefined })).toBeUndefined();
   });
 
@@ -190,7 +182,7 @@ describe("parseMobileClientEvent", () => {
       cursor: "v1:123:s1",
       cwds: ["/repo", "/extra"],
     };
-    expect(parseMobileClientEvent(request)).toEqual(request);
+    expect(parseMobileClientEvent(request)).toBeUndefined();
     for (const fields of [
       { cursor: "" },
       { requestId: "x".repeat(129) },
@@ -201,7 +193,7 @@ describe("parseMobileClientEvent", () => {
       expect(parseMobileClientEvent({ type: "session.list", ...fields })).toBeUndefined();
   });
   test("accepts representative authenticated protocol events", () => {
-    expect(parseMobileClientEvent({ type: "session.list" })?.type).toBe("session.list");
+    expect(parseMobileClientEvent({ type: "ping" })?.type).toBe("ping");
     expect(
       parseMobileClientEvent({
         type: "chat.send",
@@ -436,12 +428,6 @@ describe("parseMobileClientEvent", () => {
         limit: 501,
       }),
     ).toBeUndefined();
-    expect(
-      parseMobileClientEvent({
-        type: "session.history",
-        sessionId: "x".repeat(513),
-      }),
-    ).toBeUndefined();
   });
 });
 
@@ -466,39 +452,19 @@ test("creation and sends carry only valid optional permission intent while prese
   }
 });
 
-test("session sync accepts optional bounded epochs and rejects malformed lifetime identifiers", () => {
-  const legacy = { type: "session.sync", sessionId: "s1", sinceSeq: 100 };
-  expect(parseMobileClientEvent(legacy)).toEqual(legacy);
-  for (const epoch of ["main-lifetime-1", "x".repeat(512)]) {
-    expect(parseMobileClientEvent({ ...legacy, epoch })).toEqual({ ...legacy, epoch });
-  }
-  for (const epoch of ["", "   ", "x".repeat(513), 1, null, {}, []]) {
-    expect(parseMobileClientEvent({ ...legacy, epoch })).toBeUndefined();
-  }
-});
-
-test("journal negotiation and pages bound opaque selection/request/cursor fields", () => {
-  const selected = { type: "session.select", sessionId: "native", recoveryId: "selection" };
-  const page = {
-    type: "session.outputJournal",
-    sessionId: "native",
-    recoveryId: "selection",
-    requestId: "page",
-    after: "opaque",
-    through: "frozen",
-  };
-  expect(parseMobileClientEvent(selected)).toEqual(selected);
-  expect(parseMobileClientEvent(page)).toEqual(page);
-  expect(parseMobileClientEvent({ type: "session.recovery.cancel" })).toEqual({
-    type: "session.recovery.cancel",
-  });
-  for (const field of ["recoveryId", "requestId"])
-    for (const value of ["", "x".repeat(129), null, 1])
-      expect(parseMobileClientEvent({ ...page, [field]: value })).toBeUndefined();
-  for (const field of ["after", "through"])
-    for (const value of ["", "x".repeat(2049), null, 1])
-      expect(parseMobileClientEvent({ ...page, [field]: value })).toBeUndefined();
-  expect(parseMobileClientEvent({ ...selected, recoveryId: "x".repeat(129) })).toBeUndefined();
+test("the retired phone history protocol is refused before it reaches the Host", () => {
+  const ids = { sessionId: "s", recoveryId: "r", requestId: "p" };
+  for (const event of [
+    { type: "session.history", sessionId: "s" },
+    { type: "session.sync", sessionId: "s", sinceSeq: 1 },
+    { type: "session.recovery.cancel" },
+    { type: "session.outputJournal", ...ids },
+    { type: "session.legacyBase", ...ids, throughEventId: "t" },
+    { type: "session.historyView", ...ids },
+    { type: "session.historyDetail", ...ids, ref: "opaque" },
+    { type: "session.browserActivity", ...ids, ids: ["tool"] },
+  ])
+    expect(parseMobileClientEvent(event)).toBeUndefined();
   expect(parseMobileClientEvent({ type: "session.select", sessionId: "native" })).toEqual({
     type: "session.select",
     sessionId: "native",
@@ -549,27 +515,6 @@ test("Panel source labels are bounded observation metadata on chat.send", () => 
     ).toBeUndefined();
 });
 
-test("legacy base pages require bounded identities and exactly one typed anchor or cursor", () => {
-  const event = {
-    type: "session.legacyBase",
-    sessionId: "s".repeat(128),
-    recoveryId: "r".repeat(128),
-    requestId: "q".repeat(128),
-    throughEventId: "t".repeat(512),
-  };
-  expect(parseMobileClientEvent(event)).toEqual(event);
-  const next = { ...event, throughEventId: undefined, cursor: "c".repeat(2048) };
-  expect(parseMobileClientEvent(next)).toEqual(next);
-  for (const field of ["sessionId", "recoveryId", "requestId", "throughEventId", "cursor"]) {
-    const base = field === "cursor" ? next : event;
-    const limit = field === "cursor" ? 2048 : field === "throughEventId" ? 512 : 128;
-    for (const value of ["", "x".repeat(limit + 1), null, 1, {}, []])
-      expect(parseMobileClientEvent({ ...base, [field]: value })).toBeUndefined();
-  }
-  expect(parseMobileClientEvent({ ...event, cursor: "both" })).toBeUndefined();
-  expect(parseMobileClientEvent({ ...event, throughEventId: undefined })).toBeUndefined();
-});
-
 test("external model selection is bounded and never admits native or malformed routing keys", () => {
   expect(parseMobileClientEvent({ type: "runtime.models" })).toEqual({ type: "runtime.models" });
   for (const modelKey of ["codex/fixture", "claude-code/sonnet", "codex/"]) {
@@ -590,48 +535,12 @@ test("external model selection is bounded and never admits native or malformed r
   }
 });
 
-test("output journal frame hint is optional, bounded and integral", () => {
-  const event = { type: "session.outputJournal", sessionId: "s", recoveryId: "r", requestId: "p" };
-  expect(parseMobileClientEvent(event)).toEqual(event);
-  expect(parseMobileClientEvent({ ...event, frozenSnapshot: true })).toEqual({
-    ...event,
-    frozenSnapshot: true,
-  });
-  for (const frozenSnapshot of [false, 1, "true", null])
-    expect(parseMobileClientEvent({ ...event, frozenSnapshot })).toBeUndefined();
-  for (const maxFrames of [1, 512, 2048])
-    expect(parseMobileClientEvent({ ...event, maxFrames })).toEqual({ ...event, maxFrames });
-  for (const maxFrames of [0, -1, 2049, 1.5, "2048", null, Infinity])
-    expect(parseMobileClientEvent({ ...event, maxFrames })).toBeUndefined();
-});
-
 test("native text connection intent is bounded and exclusive with external model routing", () => {
   const event = { type: "chat.send", text: "task", nativeConnectionId: "text-local-1" };
   expect(parseMobileClientEvent(event)).toEqual(event);
   expect(parseMobileClientEvent({ ...event, modelKey: "codex/fixture" })).toBeUndefined();
   for (const nativeConnectionId of ["", " ", "bad\nkey", "bad\0key", 5, null, "a".repeat(513)])
     expect(parseMobileClientEvent({ ...event, nativeConnectionId })).toBeUndefined();
-});
-
-test("history display requests carry only bounded selected-view references", () => {
-  const view = { type: "session.historyView", sessionId: "s", recoveryId: "r", requestId: "p" };
-  const detail = { ...view, type: "session.historyDetail", ref: "opaque" };
-  expect(parseMobileClientEvent(view)).toEqual(view);
-  expect(parseMobileClientEvent({ ...view, before: "older" })).toBeDefined();
-  expect(parseMobileClientEvent(detail)).toEqual(detail);
-  expect(parseMobileClientEvent({ ...detail, cursor: "part-2" })).toBeDefined();
-  for (const request of [view, detail]) {
-    for (const field of ["sessionId", "recoveryId", "requestId"])
-      for (const value of ["", null, 42, "x".repeat(129)])
-        expect(parseMobileClientEvent({ ...request, [field]: value })).toBeUndefined();
-    for (const field of ["cwd", "root", "epoch", "outputCursor"])
-      expect(parseMobileClientEvent({ ...request, [field]: "caller" })).toBeUndefined();
-  }
-  for (const value of ["", null, 42, "x".repeat(2049)]) {
-    expect(parseMobileClientEvent({ ...view, before: value })).toBeUndefined();
-    expect(parseMobileClientEvent({ ...detail, ref: value })).toBeUndefined();
-    expect(parseMobileClientEvent({ ...detail, cursor: value })).toBeUndefined();
-  }
 });
 
 test("phone native choice cannot supply the private Worker proof or a pool model", () => {

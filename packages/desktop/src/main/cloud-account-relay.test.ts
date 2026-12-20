@@ -1389,21 +1389,15 @@ test("account devices bind tasks, output, approvals and Stop to the original Hos
     });
     expect(f.sockets[1]!.sent.at(-1)).toMatchObject({ type: "chat.send", sessionId: b.sessionId });
     f.sockets[0]!.message({
-      type: "session.stream",
-      sessionId: b.sessionId,
-      event: {
-        method: "agent/streamEvent",
-        params: { event: { type: "text_delta", text: "foreign" } },
-      },
+      jsonrpc: "2.0",
+      method: "agent/streamEvent",
+      params: { sessionId: b.sessionId, event: { type: "text_delta", text: "foreign" } },
     });
     expect(f.events).toHaveLength(0);
     f.sockets[0]!.message({
-      type: "session.stream",
-      sessionId: a.sessionId,
-      event: {
-        method: "agent/streamEvent",
-        params: { event: { type: "text_delta", text: "A output" } },
-      },
+      jsonrpc: "2.0",
+      method: "agent/streamEvent",
+      params: { sessionId: a.sessionId, event: { type: "text_delta", text: "A output" } },
     });
     expect(f.events[0]).toMatchObject({
       owner: 10,
@@ -1716,9 +1710,11 @@ test("expiry restores the same task binding and buffered approvals without repla
     const count = f.events.length;
     oldSocket.emit("close");
     oldSocket.message({
-      type: "session.stream",
-      sessionId: original.sessionId,
-      event: { method: "late-old-stream" },
+      method: "agent/streamEvent",
+      params: {
+        sessionId: original.sessionId,
+        event: { type: "text_delta", text: "late-old-stream" },
+      },
     });
     expect(f.events).toHaveLength(count);
     f.service.stop(10, { connectionId: restored.id });
