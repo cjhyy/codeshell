@@ -1046,3 +1046,14 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 - 依 §5.3，子代理历史按父条目通过 `items/list { parentItemId }` 分页读取，停止和引导的凭据随 `session/status` 实时下发，不写入历史。保留控制命令，删除 `session.subagentTranscript` 和独立的历史与权限查询。
 - 依 §7 删除清单移除 `session.stream`。账户设备执行是主进程内部消费者，不属于渲染层，为缩小改动范围改用已有的 `agent/streamEvent` 通知。手机工作会话只消费 v3，移除旧流双信封隔离逻辑。
 - 依 §13.1、§13.2，外部运行时截短结束事件的回复副本时显式设置 `turn_complete.textTruncated`。折叠保留已有增量正文及其全文地址，无增量时展示仅有的副本。无标记仍按结束文本纠正，不猜测正文，也不特殊处理旧日志。
+
+**12-20 第 7 步回归场景对照**
+
+| 原场景 | v3 验收 |
+| --- | --- |
+| 首次进入、旧目录分页、未登记、授权缩小、乱序回包、重连 | `packages/web/src/hooks/mobileSessionReads.test.ts`、`packages/web/src/session/mobileSession.test.ts`、`useRemoteApp.test.tsx` 覆盖目录、订阅和首个快照。旧 Host 拒绝读取，不回退。B-15、B-16 另见 TODO.md |
+| 历史拼装、长输出、图片、手机与桌面续读一致 | `tests/session-v3-phone-acceptance.test.ts` 对照条目和摘要帧。原生及外部运行时的手机 smoke 经认证连接检查正文、附件和冷重启。折叠测试覆盖有标记保留正文、无标记纠正、仅结束副本三例 |
+| 同设备 v2 与 v3 两条连接隔离旧流 | 删除 `session.stream` 后不再构造双信封。手机验收检查摘要订阅没有工具明细，`mobile-client-event-validator.test.ts` 拒绝旧请求，`cloud-account-relay.test.ts` 验证账户设备执行。v2 冻结契约单独测试 |
+| 子代理历史、停止、引导、迟到的凭据 | `subagent-control.test.ts` 验证 attempt 轮换、跨父会话和兄弟隔离。手机验收核对实时控制项撤回。配对网页和手机按父条目展开，`test-subagent-state-browser.mjs` 在两种宽度检查子任务和工具卡，失败保留演练改用缺失结果替代固定旧 reducer |
+| Hub 旧分页、未登记回退、运行状态与提交回执 | `useHubController.restart.test.tsx` 用真实索引核对重启、回执自动恢复及状态先后顺序。`test-chat-operations-browser.mjs` 挂起 open 或 changes，验证切换会话时迟到的回复。旧日志探测窗口随旧接口删除 |
+| 手工旧 Host 脚本 | 下线依赖旧手机历史和流信封的脚本。目录、输入、队列、审批、目标和控制场景分别由钩子、浏览器、手机工程及输出 smoke 覆盖。真机联合验收仍在第 9 步 |
