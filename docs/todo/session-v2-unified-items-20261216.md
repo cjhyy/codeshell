@@ -1242,3 +1242,25 @@ CI 第 81 片“Desktop application state hooks”在 `513745549` 之后偶发�
 **第 6 步，上下文用量改读 `session/status`（12-20 主代理按 §5.3、§13.4 核定，不属冲突）**
 
 上一段第 4 处按方案执行：`usage_update` 只走实时，归入 `session/status` 的 `context`。Host 在内存里保留最近一次请求的读数（上下文占用、本次提交与整个会话的缓存计数），不进历史、不落盘。只带累计数的边界心跳、为零或缺失的提示词计数都不覆盖当前读数，也不再让状态校验失败；手动压缩按自身的 `context_compact` 事件下调读数，保留系统提示等固定部分。桌面上下文用量和缓存提示改读这里，重新打开会话时 Host 没有读数就不显示，直到下一次请求。渲染层不再伪造 `usage_update`，切换模型时不再在本地清零本轮缓存计数，下一次请求的读数会覆盖它。
+
+**第 6 步，四处待定的决定（12-20 用户定）**
+
+快聊（第 1 处）：照 Codex 的做法。快聊改为普通会话，带临时标记，走同一条 v3 读口。Host 目录的 `readSession` 和桌面 `authority` 不再排除临时会话，默认列表不显示它；关闭快聊时连同会话数据一起删除。快聊专用的旧折叠删除。
+
+云端项目（第 2 处）：选 B。桌面云端项目改用 Hub（`packages/server`）第 2 步起已有的 v3 读口，删除 `runtime/cloudHistory.ts`、`CloudProjectRuntime.ts` 中的旧折叠。不改 services 私有仓。
+
+CLI 房间视图（第 3 处）：第 8 步把房间流事件和观察到的 CLI 记录写进房间会话日志（分支 `codex/session-v2/step8-external`）。该分支合进 `feat/session-v2-items` 后，把集成分支合入本分支，再把 `CCConversationView` 切到 v3；合入之前先做其他部分。
+
+上下文用量（第 4 处）：按 `89f195075` 的做法，见上一段。
+
+**第 6 步，快聊改走 v3 的五处细节（12-20 用户定，均按推荐项）**
+
+D1：只有 `qchat-*` 落盘并走 v3。面板应用任务、隔离指令验证、优化实验等其他临时运行仍只在内存中登记，启动清扫仍按前缀匹配。
+
+D2：`forkSession` 对 `qchat-*` 目标写创建证明，主进程在 `QuickChatForkRouter` 的成功回调里提交，回执带 `hiddenV2`。空白快聊复用首轮路径，`bindSessionCreation` 不再跳过临时会话。
+
+D3：新增清除命令，删 Host 库里该会话的目录行和历史行。`deleteDesktopSession` 和启动清扫只对快聊调用。普通会话删除后 Host 库残留含正文的历史行，记为根目录 TODO.md 的 B-41，本次不修。
+
+D4：操作账本保持内存账本。检查改为接受 `ephemeral: true` 且 `startedAt` 相同的 `state.json`。快聊不进用量账本。
+
+D5：`forgetEphemeralSession` 只在显式关闭时删除，空闲卸载不再丢历史。
