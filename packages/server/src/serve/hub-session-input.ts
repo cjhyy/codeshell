@@ -37,11 +37,10 @@ const resolveMethod = "session-v2/resolve";
 const listMethod = "session-v2/sessions/list";
 const outputMethod = "session-v2/sessions/readOutput";
 const itemMethod = "session-v2/sessions/readItem";
-const outputPageMethod = "serve/sessionOutputPage";
 const inputFields = new Set(["task", "displayText", "modelTraceSource", "uploadIds"]);
 
 export function isHubSessionMethod(method: unknown): method is string {
-  return method === outputPageMethod || isSessionMethod(method);
+  return isSessionMethod(method);
 }
 
 export interface HubSessionConnection {
@@ -57,34 +56,48 @@ function nativeInput(input: SessionInput["input"]) {
     value === undefined || (typeof value === "string" && value.length <= max);
   if (
     Object.keys(input).some((key) => !inputFields.has(key)) ||
-    typeof task !== "string" || task.length > 1024 * 1024 ||
-    !optionalText(displayText, 1024 * 1024) || !optionalText(modelTraceSource, 512) ||
-    (uploadIds !== undefined && (!Array.isArray(uploadIds) ||
-      uploadIds.length > 16 || uploadIds.some((id) => typeof id !== "string" || id.length > 128))) ||
+    typeof task !== "string" ||
+    task.length > 1024 * 1024 ||
+    !optionalText(displayText, 1024 * 1024) ||
+    !optionalText(modelTraceSource, 512) ||
+    (uploadIds !== undefined &&
+      (!Array.isArray(uploadIds) ||
+        uploadIds.length > 16 ||
+        uploadIds.some((id) => typeof id !== "string" || id.length > 128))) ||
     (!task.trim() && (!Array.isArray(uploadIds) || uploadIds.length === 0))
-  ) return;
+  )
+    return;
   return input;
 }
 
 const error = (code: number, message: string) => ({ error: { code, message } });
 const invalid = () => error(-32602, "Invalid Hub session request");
 const denied = () => error(sessionAccessRevoked, "Session is unavailable in this Hub workspace");
-const conflict = () => error(sessionInputConflict, "Input identifiers conflict with a previous submission");
+const conflict = () =>
+  error(sessionInputConflict, "Input identifiers conflict with a previous submission");
 const unknown = (key: SessionInputKey): SessionInputReceipt => ({ ...key, status: "unknown" });
 
 /** Why this runtime cannot host a standalone Hub, or undefined when it can.
  * Web input and receipts are durable SQLite records; there is no fallback that
  * could send without them, so the Hub refuses to start instead of degrading. */
-export function hubSqliteUnavailable(driver: typeof sqliteDriver = sqliteDriver): string | undefined {
+export function hubSqliteUnavailable(
+  driver: typeof sqliteDriver = sqliteDriver,
+): string | undefined {
   if (driver()) return;
-  const runtime = process.versions.bun ? `Bun ${process.versions.bun}` : `Node.js ${process.version}`;
-  const disabled = [...process.execArgv, ...(process.env.NODE_OPTIONS ?? "").split(/\s+/)]
-    .includes("--no-experimental-sqlite");
+  const runtime = process.versions.bun
+    ? `Bun ${process.versions.bun}`
+    : `Node.js ${process.version}`;
+  const disabled = [...process.execArgv, ...(process.env.NODE_OPTIONS ?? "").split(/\s+/)].includes(
+    "--no-experimental-sqlite",
+  );
   return (
     `CodeShell Hub requires SQLite for Web session input and receipts, but ${runtime} has no ` +
-    "usable SQLite driver" + (disabled ? " (disabled by --no-experimental-sqlite)" : "") + ". " +
+    "usable SQLite driver" +
+    (disabled ? " (disabled by --no-experimental-sqlite)" : "") +
+    ". " +
     "Start the Hub with Node.js 22.13+ or 23.4+ (built-in node:sqlite" +
-    (disabled ? "; remove --no-experimental-sqlite" : "") + ") or with Bun. " +
+    (disabled ? "; remove --no-experimental-sqlite" : "") +
+    ") or with Bun. " +
     "Other code-shell-serve modes and packages keep their Node.js 20.10+ support."
   );
 }
@@ -95,7 +108,8 @@ export function createHubSessionInput(
   projectId: string,
   sessions: SessionManager,
   driver: typeof sqliteDriver = sqliteDriver,
-  getSessionIndex?: () => Pick<SessionIndex, "readHistory" | "projectDirectory"> & Partial<Pick<SessionIndex,"changed">>,
+  getSessionIndex?: () => Pick<SessionIndex, "readHistory" | "projectDirectory"> &
+    Partial<Pick<SessionIndex, "changed">>,
   settingDefaults = () => hubSettingDefaults(workspaceCwd),
 ) {
   const directoryPath = join(dataDir, "session-v2");
@@ -138,11 +152,18 @@ export function createHubSessionInput(
         getSessionIndex,
       })
     : undefined;
-  const fresh = (sessionId: string) => !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
+  const fresh = (sessionId: string) =>
+    !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
   const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false) =>
     directory.inputReservation(
-      key, rootIds, principal, digest, write, write ? authorizedRoots[0] : undefined,
-      authorizedRoots, { allowFresh: fresh(key.sessionId) },
+      key,
+      rootIds,
+      principal,
+      digest,
+      write,
+      write ? authorizedRoots[0] : undefined,
+      authorizedRoots,
+      { allowFresh: fresh(key.sessionId) },
     );
   const receipt = (
     key: SessionInputKey,
@@ -160,7 +181,9 @@ export function createHubSessionInput(
   };
 
   const writer = (username: string) => ({
-    principal: `hub:${username}`, rootIds, cwd: workspaceCwd,
+    principal: `hub:${username}`,
+    rootIds,
+    cwd: workspaceCwd,
   });
   const recover = (sessionId: string, principal?: string) =>
     directory.recoverHubInput({ projectId, sessionId }, workspace, principal);
@@ -190,7 +213,10 @@ export function createHubSessionInput(
       if (!current()) throw Error("Workspace changed");
       const project = directory.registeredProject(sessionId);
       if (!project) return false;
-      if (project !== projectId || !directory.historyIdentity({hostId, projectId, sessionId}, rootIds, workspaceCwd))
+      if (
+        project !== projectId ||
+        !directory.historyIdentity({ hostId, projectId, sessionId }, rootIds, workspaceCwd)
+      )
         throw Error("Session access denied");
       return directory.archiveRegistered(sessionId, archived);
     },
@@ -241,15 +267,12 @@ export function createHubSessionInput(
         key: { sessionId: string; operationId: string },
         patch: SessionSettingsPatch,
       ) =>
-        current()
-          ? directory.updateSettings({ hostId, ...key }, patch, writer(username))
-          : null,
+        current() ? directory.updateSettings({ hostId, ...key }, patch, writer(username)) : null,
       updateMeta: (
         username: string,
         key: { sessionId: string; operationId: string },
         patch: SessionMetaPatch,
-      ) =>
-        current() ? directory.updateMeta({ hostId, ...key }, patch, writer(username)) : null,
+      ) => (current() ? directory.updateMeta({ hostId, ...key }, patch, writer(username)) : null),
     },
     handle(
       method: string | undefined,
@@ -287,7 +310,7 @@ export function createHubSessionInput(
       if (connection.version === null)
         return error(-32600, "Initialize the session protocol first");
       const version = connection.version ?? sessionVersion;
-      if (!sessionHostMethodAvailable(method === outputPageMethod ? outputMethod : method, version))
+      if (!sessionHostMethodAvailable(method, version))
         return error(-32601, "Session method is not available in Hub");
       if (method === projectsMethod) {
         const parsed = sessionV2[projectsMethod].params.safeParse(params);
@@ -301,20 +324,24 @@ export function createHubSessionInput(
         if (!parsed.success) return invalid();
         if (parsed.data.hostId !== hostId || parsed.data.projectId !== projectId) return denied();
         const result = directory.list(parsed.data, {
-          rootIds, scope: JSON.stringify([principal, identity]), cwd: workspaceCwd,
+          rootIds,
+          scope: JSON.stringify([principal, identity]),
+          cwd: workspaceCwd,
         });
-        return result ? { result } : error(sessionDirectoryChanged, "Hub session directory changed");
+        return result
+          ? { result }
+          : error(sessionDirectoryChanged, "Hub session directory changed");
       }
-      if (method === outputMethod || method === outputPageMethod || method === itemMethod) {
-        const parsed = sessionV2[method === itemMethod ? itemMethod : outputMethod].params.safeParse(params);
+      if (method === outputMethod || method === itemMethod) {
+        const parsed =
+          sessionV2[method === itemMethod ? itemMethod : outputMethod].params.safeParse(params);
         if (!parsed.success) return invalid();
         if (parsed.data.hostId !== hostId || parsed.data.projectId !== projectId) return denied();
         if (!directory.registeredProject(parsed.data.sessionId))
           recover(parsed.data.sessionId, principal);
-        const result = "itemId" in parsed.data
-          ? directory.item(parsed.data, rootIds, workspaceCwd)
-          : method === outputPageMethod
-            ? directory.workbenchOutputPage(parsed.data, rootIds, workspaceCwd, principal)
+        const result =
+          "itemId" in parsed.data
+            ? directory.item(parsed.data, rootIds, workspaceCwd)
             : directory.output(parsed.data, rootIds, workspaceCwd);
         return result && current() ? { result } : denied();
       }
@@ -323,16 +350,19 @@ export function createHubSessionInput(
         if (!parsed.success) return invalid();
         if (parsed.data.hostId !== hostId) return denied();
         const { sessionId, allowFresh } = parsed.data;
-        if (!allowFresh && directory.canRead({ hostId, projectId, sessionId }, rootIds, workspaceCwd))
+        if (
+          !allowFresh &&
+          directory.canRead({ hostId, projectId, sessionId }, rootIds, workspaceCwd)
+        )
           return { result: { kind: "v2", projectId } };
         const state = recover(sessionId, principal);
-        if (state === "registered")
-          return { result: { kind: "v2", projectId } };
+        if (state === "registered") return { result: { kind: "v2", projectId } };
         if (state === "denied") return denied();
         if (state === "pending") return error(-32009, "首次消息的送达结果待核对，请稍后重试。");
-        return { result: allowFresh && fresh(sessionId)
-          ? { kind: "fresh", projectId }
-          : { kind: "legacy" } };
+        return {
+          result:
+            allowFresh && fresh(sessionId) ? { kind: "fresh", projectId } : { kind: "legacy" },
+        };
       }
       if (method === receiptMethod) {
         const parsed = sessionV2[receiptMethod].params.safeParse(params);
@@ -349,7 +379,9 @@ export function createHubSessionInput(
       const command = nativeInput(input);
       if (!command) return invalid();
       if (key.hostId !== hostId || key.projectId !== projectId) return denied();
-      const digest = createHash("sha256").update(encodeSessionInputIntent({ input, channel })).digest("hex");
+      const digest = createHash("sha256")
+        .update(encodeSessionInputIntent({ input, channel }))
+        .digest("hex");
       const row = reserve(key, principal, digest, true);
       if (row?.kind !== "reserved") {
         const result = receipt(key, row);
@@ -393,9 +425,11 @@ export function createHubSessionInput(
           },
           finish(rejection?: string) {
             if (rejection) directory.rejectInput(key, token, rejection);
-            return { receipt: rejection
-              ? { ...key, status: "rejected", message: rejection.slice(0, 1024) }
-              : unknown(key) };
+            return {
+              receipt: rejection
+                ? { ...key, status: "rejected", message: rejection.slice(0, 1024) }
+                : unknown(key),
+            };
           },
         },
       };

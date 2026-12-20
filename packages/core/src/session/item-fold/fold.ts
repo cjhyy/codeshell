@@ -700,8 +700,13 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   if (event.text) {
     finalAgentItemId = replyId;
     if (finalAgentItemId !== undefined)
-      c.patch(turnId, finalAgentItemId, { text: boundedText(event.text), final: true });
+      c.patch(
+        turnId,
+        finalAgentItemId,
+        event.textTruncated ? { final: true } : { text: boundedText(event.text), final: true },
+      );
     else {
+      // No streamed reply to preserve. Show the only copy available, without inventing a range.
       finalAgentItemId = c.derivedId(target, "agentMessage");
       c.add(turnId, undefined, finalAgentItemId, "completed", {
         type: "agentMessage",

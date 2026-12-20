@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ChatItem } from "../src/lib/streamReducer.js";
+import { HubV3Fixture } from "./hub-v3.fixture.js";
 import { outputChanged } from "./useLatestMessages.js";
 
 const assistant: ChatItem = {
@@ -56,4 +57,21 @@ test("completed empty assistant placeholders match the transcript's hidden-messa
   };
   expect(outputChanged(undefined, deferred)).toBe(true);
   expect(outputChanged(deferred, structuredClone(deferred))).toBe(false);
+});
+
+test("v3 output follows the journal position and ignores user input and replay", () => {
+  const host = new HubV3Fixture();
+  host.session("one", [{ user: "Task", answer: "Reply" }]);
+  const [user, reply] = host.turns.get("one")![0]!.items!;
+  const row = { kind: "item" as const, id: "answer", item: reply! };
+  expect(outputChanged(undefined, { ...row, item: user! })).toBe(false);
+  expect(outputChanged(undefined, row)).toBe(true);
+  expect(outputChanged(row, structuredClone(row))).toBe(false);
+  if (row.item.type !== "agentMessage") throw Error("Expected an agent message");
+  expect(
+    outputChanged(row, { ...row, item: { ...row.item, text: { text: "Reply continues" } } }),
+  ).toBe(true);
+  expect(
+    outputChanged(row, { ...row, item: { ...reply!, updatedOrdinal: reply!.updatedOrdinal + 1 } }),
+  ).toBe(true);
 });

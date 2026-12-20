@@ -15,6 +15,10 @@
       "types": "./dist/session-v2.d.ts",
       "import": "./dist/session-v2.js"
     },
+    "./mobile-session": {
+      "types": "./dist/session/mobileSession.d.ts",
+      "import": "./dist/session/mobileSession.js"
+    },
     "./account": {
       "types": "./dist/account/index.d.ts",
       "import": "./dist/account/index.js"
@@ -53,7 +57,7 @@
     "test:composer-parity-browser": "node ../../scripts/run-isolated-node-smoke.mjs scripts/test-composer-parity-browser.mjs",
     "test:workbench-polish-browser": "node ../../scripts/run-isolated-node-smoke.mjs scripts/test-workbench-polish-browser.mjs",
     "test:service-worker-browser": "node ../../scripts/run-isolated-node-smoke.mjs scripts/test-service-worker-browser.mjs",
-    "build": "bun run clean && tsc -p tsconfig.json && vite build",
+    "build": "bun run clean && tsc -p tsconfig.json && node scripts/bundle-session-client.mjs && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.app.json --noEmit",
     "build:app": "vite build",
     "test:sidebar-browser": "node scripts/test-sidebar-navigation.mjs",
@@ -88,6 +92,7 @@
     "react": "19.2.6"
   },
   "devDependencies": {
+    "@cjhyy/code-shell-session-client": "workspace:*",
     "@types/qrcode": "1.5.6",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.0",

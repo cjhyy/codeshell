@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatItem } from "../src/lib/streamReducer.js";
 
-function visibleOutput(item: ChatItem): boolean {
+type OutputRow = ChatItem | import("./hub-session/rows.js").HubSessionRow;
+function visibleOutput(item: OutputRow): boolean {
+  if (item.kind === "item") return item.item.type !== "userMessage";
+  if (item.kind === "turn" || item.kind === "input") return false;
   return (
     item.kind !== "user" &&
     !(
@@ -16,10 +19,29 @@ function visibleOutput(item: ChatItem): boolean {
 }
 
 /** Transport snapshots can recreate objects without adding visible output. */
-export function outputChanged(previous: ChatItem | undefined, item: ChatItem): boolean {
+export function outputChanged(previous: OutputRow | undefined, item: OutputRow): boolean {
   if (!visibleOutput(item) || previous === item) return false;
   if (!previous || previous.kind !== item.kind) return true;
   switch (item.kind) {
+    case "item":
+      if (previous.kind !== "item" || previous.item === item.item) return false;
+      // Live deltas can extend a field before its journal position advances.
+      if (
+        previous.item.updatedOrdinal !== item.item.updatedOrdinal ||
+        previous.item.status !== item.item.status
+      )
+        return true;
+      if (item.item.type === "agentMessage" || item.item.type === "reasoning") {
+        const prior = previous.item;
+        return (
+          prior.type !== item.item.type ||
+          prior.text.text !== item.item.text.text ||
+          prior.text.totalLength !== item.item.text.totalLength
+        );
+      }
+      return JSON.stringify(previous.item) !== JSON.stringify(item.item);
+    case "turn":
+    case "input":
     case "user":
       return false;
     case "assistant":
@@ -65,7 +87,7 @@ export function useLatestMessages({
   active,
   approvalCount,
 }: {
-  items: ChatItem[];
+  items: OutputRow[];
   scope: string;
   connection: string;
   loading: boolean;
@@ -82,7 +104,7 @@ export function useLatestMessages({
   // follow snap until its click is targeted.
   const pressed = useRef<{ target: Element; top: number } | null>(null);
   const heldSnap = useRef(false);
-  const previous = useRef(new Map<string, ChatItem>());
+  const previous = useRef(new Map<string, OutputRow>());
   const unread = useRef(new Set<string>());
   const identity = useRef({ scope, connection, loading, active });
   const [showJump, setShowJump] = useState(false);

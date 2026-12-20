@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installLocalNetworkGuard } from "./runtime-cost-smoke-isolation.mjs";
@@ -44,6 +44,37 @@ try {
     { cwd: repo, env: process.env, encoding: "utf8", timeout: 30_000 },
   );
   assert.equal(built.status, 0, built.stderr);
+  // The phone's shared Session client is a Web dependency, not a Desktop one:
+  // point its one external import at the package's built entry.
+  const client = '"@cjhyy/code-shell-session-client"';
+  const source = readFileSync(fixture, "utf8");
+  assert.equal(source.split(client).length, 2, "one shared Session client import");
+  const entry = pathToFileURL(join(repo, "packages/session-client/dist/index.js")).href;
+  writeFileSync(fixture, source.replace(client, JSON.stringify(entry)));
+  // The production Desktop storage lanes behind the Session v3 read surface.
+  for (const [name, entry] of [
+    ["storage-worker.mjs", "packages/desktop/src/main/task-inbox/task-storage-worker.ts"],
+    ["storage-reader.mjs", "packages/desktop/src/main/desktop-host/storage-reader.ts"],
+    [
+      "maintenance-worker.mjs",
+      "packages/desktop/src/main/desktop-host/session-index-maintenance-worker.ts",
+    ],
+  ]) {
+    const worker = spawnSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=node",
+        "--packages=external",
+        "--external=@cjhyy/*",
+        "--outfile",
+        join(directory, name),
+      ],
+      { cwd: repo, env: process.env, encoding: "utf8", timeout: 30_000 },
+    );
+    assert.equal(worker.status, 0, worker.stderr);
+  }
   installLocalNetworkGuard(origin);
   assert.throws(() => fetch("https://api.openai.com/v1/models"), /non-fixture/);
   const hash = (value) => createHash("sha256").update(value).digest("hex");
@@ -55,11 +86,11 @@ try {
       homeHash: hash(process.env.HOME),
       origin,
       negativeProbe: true,
-      fixtureHash: hash((await import("node:fs")).readFileSync(fixture)),
+      fixtureHash: hash(readFileSync(fixture)),
     }),
   );
   const { run } = await import(pathToFileURL(fixture));
-  await run(origin, root, port);
+  await run(origin, root, port, directory);
 } finally {
   clearTimeout(deadline);
   rmSync(directory, { recursive: true, force: true });

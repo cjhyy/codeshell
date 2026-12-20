@@ -2,13 +2,13 @@ import { usePhoneLanguage } from "./phone-language";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from "react-native";
 import {
-  subagentListItems,
   type SubagentStatus,
   type RemoteSubagents,
   type SubagentView,
 } from "@codeshell/web/hooks/useRemoteSubagents";
-import type { ChatItem } from "@codeshell/web/lib/streamReducer";
-import { ChatItemView, transcriptRows } from "./ChatItemView";
+import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { WorkspaceFilePreview, type FileRequest } from "./WorkspaceFilePreview";
+import { WorkItem } from "./WorkItemView";
 import { ui } from "./theme";
 
 import type { PhoneMessageKey } from "./phone-messages";
@@ -62,13 +62,15 @@ function ChildControls({
           </Pressable>
         </>
       )}
-      <Pressable
-        accessibilityRole="button"
-        style={ui.ghostButton}
-        onPress={() => act(control.attempt, "stop")}
-      >
-        <Text style={ui.ghostText}>{t("stopAgent")}</Text>
-      </Pressable>
+      {control.canStop && (
+        <Pressable
+          accessibilityRole="button"
+          style={ui.ghostButton}
+          onPress={() => act(control.attempt, "stop")}
+        >
+          <Text style={ui.ghostText}>{t("stopAgent")}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -76,21 +78,17 @@ function ChildControls({
 export function SubagentScreen({
   agents,
   view,
-  parentItems,
-  activeSessionId,
+  read,
   online,
 }: {
   agents: RemoteSubagents;
   view: SubagentView;
-  parentItems: ChatItem[];
-  activeSessionId?: string;
+  read: RemoteApp["workSessionRead"];
   online: boolean;
 }) {
   const { t } = usePhoneLanguage();
-  const items = subagentListItems(
-    view.parentSessionId === activeSessionId ? parentItems : [],
-    view.catalog,
-  );
+  const items = view.catalog;
+  const [file, setFile] = useState<FileRequest>();
   const selected = items.find((item) => item.id === view.selectedId);
   const { width, fontScale } = useWindowDimensions();
   const compact = width / fontScale < 360;
@@ -138,21 +136,24 @@ export function SubagentScreen({
                 {view.controlStatus ? t(notices[view.controlStatus]) : view.controlNotice}
               </Text>
             )}
-            {view.transcript &&
-              transcriptRows(view.transcript.items).map((item) =>
-                item.kind === "subagent" ? (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="button"
-                    onPress={() => agents.select(item.agentId)}
-                  >
-                    <ChatItemView item={item} />
-                    <Text style={ui.ghostText}>{t("viewSubagent", { name: item.label })}</Text>
-                  </Pressable>
-                ) : (
-                  <ChatItemView key={item.id} item={item} />
-                ),
-              )}
+            {view.transcript?.items.map((item) => (
+              <WorkItem
+                key={item.itemId}
+                item={item}
+                read={read}
+                sessionId={view.parentSessionId}
+                hostId={read.hostId}
+                openSubagent={(child) => agents.select(child.itemId)}
+                openFile={(detail, target) =>
+                  setFile({
+                    detail,
+                    target,
+                    workspace: read.selection?.cwd,
+                    authority: read.draftAuthority,
+                  })
+                }
+              />
+            ))}
             {!view.transcript?.items.length && !error && (
               <Text style={ui.muted}>
                 {view.transcriptLoading ? t("loadingAgentHistory") : t("noAgentHistory")}
@@ -177,7 +178,15 @@ export function SubagentScreen({
             )}
           </>
         )}
+        {view.nextCursor && (
+          <Pressable accessibilityRole="button" onPress={agents.more}>
+            <Text style={ui.ghostText}>{t("moreAgentItems")}</Text>
+          </Pressable>
+        )}
       </ScrollView>
+      {file && file.detail.sessionId === read.selection?.sessionId && (
+        <WorkspaceFilePreview request={file} read={read} close={() => setFile(undefined)} />
+      )}
     </View>
   );
 }

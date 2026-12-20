@@ -75,6 +75,8 @@ try {
       "scripts/fixtures/external-output-adapters.ts",
       "--target=node",
       "--packages=external",
+      // Resolve the published Web build with its bundled private Session client.
+      "--external=@cjhyy/*",
       `--outfile=${adapters}`,
     ],
     {

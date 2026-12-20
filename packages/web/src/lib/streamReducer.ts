@@ -1,3 +1,4 @@
+import { stripSystemReminders } from "./toolOutput.js";
 import { settleBrowserDownload } from "./browser-activity.js";
 /**
  * Mobile chat reducer: folds the worker→renderer JSON-RPC stream (the SAME
@@ -56,32 +57,81 @@ function scopeChildEvent(s: ChatState, event: Record<string, unknown>): ChatStat
 }
 
 import { readBrowserTakeover } from "./browser-takeover.js";
-import type { MobileHistoryAttachment, MobileHistoryItem } from "@cjhyy/code-shell-core";
+import type { BrowserTakeoverReceipt, MobileHistoryAttachment } from "@cjhyy/code-shell-core";
 import { projectOutputUserEvent } from "./userMessageDisplay.js";
-
-/** Strip <system-reminder>…</system-reminder> blocks from tool output before
- *  rendering — they're context for the model, not status for the user. */
-function stripSystemReminders(s: string): string {
-  const open = "<system-reminder>";
-  const close = "</system-reminder>";
-  let out = "";
-  let from = 0;
-  for (;;) {
-    const start = s.indexOf(open, from);
-    if (start < 0) break;
-    const end = s.indexOf(close, start + open.length);
-    if (end < 0) break;
-    out += s.slice(from, start);
-    from = end + close.length;
-    while (from < s.length && /\s/.test(s[from]!)) from += 1;
-  }
-  return out + s.slice(from);
-}
 
 export type RunState = "idle" | "running" | "waiting" | "completed" | "error";
 
 export type UserAttachmentSummary = MobileHistoryAttachment;
-export type ChatItem = MobileHistoryItem;
+/** One displayed conversation row reduced from live stream events (rooms, Mimi, the CLI feed). */
+export type ChatItem =
+  | {
+      kind: "user";
+      id: string;
+      text: string;
+      attachments?: UserAttachmentSummary[];
+      clientMessageId?: string;
+      textDetailRef?: string;
+    }
+  | {
+      kind: "assistant";
+      id: string;
+      messageId?: string;
+      text: string;
+      reasoning: string;
+      done: boolean;
+      agentId?: string;
+      textDetailRef?: string;
+      reasoningDetailRef?: string;
+    }
+  | {
+      kind: "tool";
+      browserTakeover?: BrowserTakeoverReceipt;
+      id: string;
+      name: string;
+      args?: Record<string, unknown>;
+      result?: string;
+      error?: boolean;
+      summary?: string;
+      done: boolean;
+      agentId?: string;
+      detailRef?: string;
+      /** Room tool results: where the stored body is, with sizes and file line counts. */
+      roomDetail?: {
+        status: "full" | "inline" | "withheld" | "summary_only";
+        id?: string;
+        text?: { bytes: number; originalBytes: number };
+        files?: Array<{
+          path: string;
+          kind: "add" | "delete" | "update";
+          movePath?: string;
+          added: number;
+          removed: number;
+          diffFormat?: "content" | "unified";
+          diff?: { bytes: number; originalBytes: number };
+        }>;
+        omittedFiles?: number;
+      };
+      sourceRunId?: string;
+      executionOutcome?: "completed" | "failed" | "denied" | "skipped" | "cancelled";
+      /** Only an explicit same-run/turn/source identity permits display grouping. */
+      activityGroupKey?: string;
+    }
+  | {
+      kind: "subagent";
+      id: string;
+      /** The child agent; for native sessions this is the child Session id. */
+      agentId: string;
+      label: string;
+      status: string;
+      /** Child tool calls seen in the parent stream (the child's own feed holds them). */
+      toolCount?: number;
+      /** Child result text (flushed at agent_end), or its error. */
+      text?: string;
+      error?: string;
+    }
+  | { kind: "system"; id: string; text: string }
+  | { kind: "system_error"; id: string; text: string; detail?: string };
 
 export interface ChatState {
   items: ChatItem[];

@@ -40,7 +40,35 @@ type Operation<F extends (...args: any[]) => Promise<unknown>> = {
 
 /** Private calls from authenticated Electron adapters. These methods are never
  * registered on a renderer port or exposed by the window preload. */
-export interface ShellBusinessOperations extends CookieFileOperations, AgentDefinitionChanges, MimiAttentionOperations, GoalRecoveryOperations, ProjectMigrationOperations, MimiReplyOperations, MimiChatOperations, MimiProjectionOperations, MimiFollowUpOperations, MarketplaceOperations, PluginPackageOperations, GitOperations, PendingApprovalOperations, LabFileOperations, ConfiguredMcpProbe, RoomHistoryOperations, SkillOperations, MediaProtocolOperations, AttachmentOperations, WechatLoginOperations, ActivityOperations, NativeCcRoomReads, MemoryOperations, PrivateMemoryReads, ProjectRegistryOperations, CatalogEdits, ProfileLibraryOperations {
+export interface ShellBusinessOperations
+  extends
+    CookieFileOperations,
+    AgentDefinitionChanges,
+    MimiAttentionOperations,
+    GoalRecoveryOperations,
+    ProjectMigrationOperations,
+    MimiReplyOperations,
+    MimiChatOperations,
+    MimiProjectionOperations,
+    MimiFollowUpOperations,
+    MarketplaceOperations,
+    PluginPackageOperations,
+    GitOperations,
+    PendingApprovalOperations,
+    LabFileOperations,
+    ConfiguredMcpProbe,
+    RoomHistoryOperations,
+    SkillOperations,
+    MediaProtocolOperations,
+    AttachmentOperations,
+    WechatLoginOperations,
+    ActivityOperations,
+    NativeCcRoomReads,
+    MemoryOperations,
+    PrivateMemoryReads,
+    ProjectRegistryOperations,
+    CatalogEdits,
+    ProfileLibraryOperations {
   "session/admitRun": {
     input: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
     result: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
@@ -54,7 +82,9 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   };
   "session/archiveState": {
     input: string;
-    result: ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>;
+    result: ReturnType<
+      import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]
+    >;
   };
   "mobile/sessionV2Host": { input: undefined; result: string };
   "mobile/directorySnapshot": {
@@ -75,7 +105,11 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     result: import("@cjhyy/code-shell-core/session-v2").MobileSessionReadReply;
   };
   "mobile/sessionV2Reserve": {
-    input: { deviceId: string; params: unknown; draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot };
+    input: {
+      deviceId: string;
+      params: unknown;
+      draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;
+    };
     result: import("../main/desktop-host/session-v2-methods.js").MobileInputAdmission;
   };
   "mobile/sessionV2Reject": {
@@ -96,15 +130,19 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     };
     result: import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead;
   };
-  "mobile/sessionV2Registered": { input: string[]; result: string[] };
   "approvalLog/append": ApprovalLogOperations["approvalLog/append"];
   "approvalLog/list": ApprovalLogOperations["approvalLog/list"];
   "approvalLog/importLegacy": ApprovalLogOperations["approvalLog/importLegacy"];
   "approvalLog/recordDecision": ApprovalLogOperations["approvalLog/recordDecision"];
-  "sources/addLinkedFiles": { input: import("./linked-file-sources.js").LinkedFileCommit; result: {sourceIds:string[]} };
+  "sources/addLinkedFiles": {
+    input: import("./linked-file-sources.js").LinkedFileCommit;
+    result: { sourceIds: string[] };
+  };
   "files/turnHistory": {
     input: { sessionId: string; action: "state" | "undo" | "redo" };
-    result: import("../main/file-history-service.js").TurnUndoState | import("../main/file-history-service.js").TurnUndoResult[];
+    result:
+      | import("../main/file-history-service.js").TurnUndoState
+      | import("../main/file-history-service.js").TurnUndoResult[];
   };
   "focus/log": {
     input: import("./focus-log.js").FocusLogCall;
@@ -121,19 +159,49 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
   "startup/quickChats": { input: Record<string, never>; result: string[] };
   "startup/cleanupAttachments": { input: { sessionId?: string }; result: void };
   "terminal/command": { input: import("./pty.js").NativeTerminalCommand; result: unknown };
-  "mimi/proactiveState": {input:import("./mimi-proactive-state.js").MimiProactiveCommand;result:import("./mimi-proactive-state.js").MimiProactiveReply};
-  "mimi/conversationRoutes": {input:import("./mimi-conversation-routes.js").MimiRouteCall;result:import("./mimi-conversation-routes.js").MimiRouteReply};
-  "mimi/noticeLedger": {input:import("./mimi-notice-ledger.js").NoticeLedgerCall;result:import("./mimi-notice-ledger.js").NoticeLedgerReply};
-  "mimi/ruleScheduler": {input:"prepare"|"start"|"reconcile"|"stop";result:void};
-  "mimi/rules": { input: import("./mimi-rules.js").MimiRuleCall; result: import("./mimi-rules.js").MimiRuleReply };
-  "mimi/turnStorage":{input:import("./mimi-turn-storage.js").MimiTurnStorageCommand;result:unknown};
-  "mimi/tasks": {input: import("./mimi-tasks.js").MimiTaskCommand;result:unknown};
-  "mobile/externalSessionPage": { input: import("./mimi-recent-sessions.js").ExternalSessionPageRequest; result: import("./mimi-recent-sessions.js").ExternalSessionPage };
-  "mimi/recentSessions": Operation<import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]>;
-  "mimi/extractionAllowed": { input: Record<string,never>; result:boolean };
-  "mimi/closeSegment": Operation<import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["close"]>;
-  "mimi/backfillSegments": {input:{segments:readonly import("../main/pet/pet-segment-closure-service.js").ClosedSegmentDescriptor[];now:number};result:void};
-  "mimi/segmentMessages": Operation<import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["readSegmentMessages"]>;
+  "mimi/proactiveState": {
+    input: import("./mimi-proactive-state.js").MimiProactiveCommand;
+    result: import("./mimi-proactive-state.js").MimiProactiveReply;
+  };
+  "mimi/conversationRoutes": {
+    input: import("./mimi-conversation-routes.js").MimiRouteCall;
+    result: import("./mimi-conversation-routes.js").MimiRouteReply;
+  };
+  "mimi/noticeLedger": {
+    input: import("./mimi-notice-ledger.js").NoticeLedgerCall;
+    result: import("./mimi-notice-ledger.js").NoticeLedgerReply;
+  };
+  "mimi/ruleScheduler": { input: "prepare" | "start" | "reconcile" | "stop"; result: void };
+  "mimi/rules": {
+    input: import("./mimi-rules.js").MimiRuleCall;
+    result: import("./mimi-rules.js").MimiRuleReply;
+  };
+  "mimi/turnStorage": {
+    input: import("./mimi-turn-storage.js").MimiTurnStorageCommand;
+    result: unknown;
+  };
+  "mimi/tasks": { input: import("./mimi-tasks.js").MimiTaskCommand; result: unknown };
+  "mobile/externalSessionPage": {
+    input: import("./mimi-recent-sessions.js").ExternalSessionPageRequest;
+    result: import("./mimi-recent-sessions.js").ExternalSessionPage;
+  };
+  "mimi/recentSessions": Operation<
+    import("../main/activity-history-worker-client.js").ActivityHistoryWorker["mimiRecentSessions"]
+  >;
+  "mimi/extractionAllowed": { input: Record<string, never>; result: boolean };
+  "mimi/closeSegment": Operation<
+    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["close"]
+  >;
+  "mimi/backfillSegments": {
+    input: {
+      segments: readonly import("../main/pet/pet-segment-closure-service.js").ClosedSegmentDescriptor[];
+      now: number;
+    };
+    result: void;
+  };
+  "mimi/segmentMessages": Operation<
+    import("../main/pet/pet-segment-closure-service.js").PetSegmentClosureService["readSegmentMessages"]
+  >;
   "mimi/workMemory": {
     input: import("./mimi-work-memory.js").MimiWorkCommand;
     result: import("./mimi-work-memory.js").MimiWorkSnapshot;
@@ -165,12 +233,18 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     };
     result: ExternalRuntimeModelEntry[];
   };
-  "panels/taskModels": { input: { cwd: string; trustedAtDispatch: boolean }; result: import("@cjhyy/code-shell-server/panels").PanelAgentTaskModelCatalog };
+  "panels/taskModels": {
+    input: { cwd: string; trustedAtDispatch: boolean };
+    result: import("@cjhyy/code-shell-server/panels").PanelAgentTaskModelCatalog;
+  };
   "transcripts/mobileInput": {
     input: { sessionId: string; clientMessageId: string; sentAt: number; contentStamp: string };
     result: "delivered" | "absent" | "unknown";
   };
-  "transcripts/context": { input: { sessionId: string; kind: "handoff" | "lastUserMessage" }; result: string | undefined };
+  "transcripts/context": {
+    input: { sessionId: string; kind: "handoff" | "lastUserMessage" };
+    result: string | undefined;
+  };
   "transcripts/read": Operation<SessionCatalogApi["readTranscript"]>;
   "transcripts/write": Operation<SessionCatalogApi["writeTranscript"]>;
   "transcripts/delete": Operation<SessionCatalogApi["deleteTranscript"]>;

@@ -801,7 +801,7 @@ describe("RemoteHostManager", () => {
     });
     const host = new RemoteHostManager({
       devices: store,
-      outputJournal: true,
+      roomCreate: true,
       onClientEvent: (event) => {
         clientEvents.push(event as { deviceId?: string; viewerId?: string; roomId?: string });
         if (clientEvents.length === 2) resolveClientEvents();
@@ -819,7 +819,7 @@ describe("RemoteHostManager", () => {
         socket.on("message", (raw) => {
           const event = JSON.parse(String(raw));
           if (event.type === "auth.ok") {
-            expect(event.capabilities).toEqual({ outputJournal: 1 });
+            expect(event.capabilities).toEqual({ roomCreate: 1 });
             resolve(socket);
           }
         });
@@ -851,10 +851,9 @@ describe("RemoteHostManager", () => {
       first.on("message", (raw) => received[0]!.push(JSON.parse(String(raw))));
       second.on("message", (raw) => received[1]!.push(JSON.parse(String(raw))));
       const selectedReply = {
-        type: "session.recovery.ready" as const,
+        type: "permission.mode" as const,
         sessionId: "native",
-        recoveryId: "first-selection",
-        ok: true,
+        mode: "default" as const,
       };
       host.sendToViewer(firstViewerId!, selectedReply);
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -948,9 +947,8 @@ describe("RemoteHostManager", () => {
         get: () => 4 * 1024 * 1024,
       });
       const event = {
-        type: "session.stream",
-        sessionId: "native",
-        event: { type: "text_delta", text: "x" },
+        method: "agent/streamEvent",
+        params: { sessionId: "native", event: { type: "text_delta", text: "x" } },
       };
       send(host, device.id, JSON.stringify(event));
       await slowClosed;
@@ -986,7 +984,7 @@ describe("RemoteHostManager", () => {
         const message = JSON.parse(String(raw)) as { type?: string; message?: string };
         messages.push(message);
         if (message.type === "auth.ok") {
-          socket.send(JSON.stringify({ type: "session.list" }));
+          socket.send(JSON.stringify({ type: "room.projects" }));
         } else if (message.message === "Client event failed") {
           resolve();
         }
@@ -1206,44 +1204,25 @@ describe("RemoteHostManager", () => {
   });
 });
 
-test("output journal is explicitly negotiated on first pairing and subsequent auth only by enabled hosts", async () => {
+test("capabilities are negotiated on first pairing and auth only by enabled hosts; retired history options advertise nothing", async () => {
   dir = mkdtempSync(join(tmpdir(), "mobile-recovery-capability-"));
-  for (const [
-    enabled,
-    basePages,
-    densePages,
-    historyView,
-    nativeModelSelection,
-    ccRoomModelSelection,
-    roomCreate,
-  ] of [
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
-    [true, false, true],
+  for (const [nativeModelSelection, ccRoomModelSelection, roomCreate] of [
+    [false, false, false],
+    [true, false, false],
+    [false, true, false],
+    [false, false, true],
     [true, true, true],
-    [false, true, true],
-    [true, false, false, true],
-    [false, true, false, true],
-    [true, true, true, true, true],
-    [false, false, false, false, true],
-    [false, true, true, true, true],
-    [false, false, false, false, false, true],
-    [false, false, false, false, false, false, true],
   ]) {
     const devices = new TrustedDeviceStore(
-      join(
-        dir,
-        `devices-${enabled}-${basePages}-${densePages}-${historyView}-${nativeModelSelection}-${roomCreate}.json`,
-      ),
+      join(dir, `devices-${nativeModelSelection}-${ccRoomModelSelection}-${roomCreate}.json`),
     );
     const host = new RemoteHostManager({
       devices,
-      outputJournal: enabled,
-      legacyBasePages: basePages,
-      outputJournalPageFrames: densePages ? 2048 : undefined,
-      historyView,
+      // Retired phone history options: an old caller passing them gains nothing.
+      outputJournal: true,
+      legacyBasePages: true,
+      outputJournalPageFrames: 2048,
+      historyView: true,
       nativeModelSelection,
       ccRoomModelSelection,
       roomCreate,
@@ -1268,15 +1247,11 @@ test("output journal is explicitly negotiated on first pairing and subsequent au
       expect(authenticated?.type).toBe("auth.ok");
       if (authenticated?.type !== "auth.ok") throw new Error("auth failed");
       expect(paired.capabilities).toEqual(
-        enabled || nativeModelSelection || ccRoomModelSelection || roomCreate
+        nativeModelSelection || ccRoomModelSelection || roomCreate
           ? {
-              ...(enabled ? { outputJournal: 1 } : {}),
               ...(nativeModelSelection ? { nativeModelSelection: 1 } : {}),
               ...(ccRoomModelSelection ? { ccRoomModelSelection: 1 } : {}),
               ...(roomCreate ? { roomCreate: 1 } : {}),
-              ...(enabled && basePages ? { legacyBasePages: 1 } : {}),
-              ...(enabled && densePages ? { outputJournalPageFrames: 2048 } : {}),
-              ...(enabled && historyView ? { historyView: 1, browserActivity: 1 } : {}),
             }
           : undefined,
       );
@@ -1287,8 +1262,8 @@ test("output journal is explicitly negotiated on first pairing and subsequent au
   }
 });
 
-test("legacy base requests pass the real WebSocket validator with socket-owned identities", async () => {
-  dir = mkdtempSync(join(tmpdir(), "mobile-base-transport-"));
+test("client events pass the real WebSocket validator with socket-owned identities", async () => {
+  dir = mkdtempSync(join(tmpdir(), "mobile-event-transport-"));
   const devices = new TrustedDeviceStore(join(dir, "devices.json"));
   const device = devices.addDevice({ name: "fixture", secretHash: "synthetic" });
   const events: any[] = [];
@@ -1298,8 +1273,6 @@ test("legacy base requests pass the real WebSocket validator with socket-owned i
   });
   const host = new RemoteHostManager({
     devices,
-    outputJournal: true,
-    legacyBasePages: true,
     onClientEvent(event: unknown) {
       events.push(event);
       delivered();
@@ -1322,11 +1295,12 @@ test("legacy base requests pass the real WebSocket validator with socket-owned i
     });
     socket.send(
       JSON.stringify({
-        type: "session.legacyBase",
+        type: "session.subagentControl",
+        action: "stop",
+        parentSessionId: "root",
+        attempt: "a".repeat(36),
         sessionId: "native",
-        recoveryId: "selection",
-        requestId: "base",
-        throughEventId: "anchor",
+        requestId: "children",
         deviceId: "spoofed",
         viewerId: "spoofed",
       }),
@@ -1336,7 +1310,7 @@ test("legacy base requests pass the real WebSocket validator with socket-owned i
       await Promise.race([
         delivery,
         new Promise((_, reject) => {
-          deadline = setTimeout(() => reject(new Error("base request was not dispatched")), 1000);
+          deadline = setTimeout(() => reject(new Error("request was not dispatched")), 1000);
         }),
       ]);
     } finally {
@@ -1344,8 +1318,11 @@ test("legacy base requests pass the real WebSocket validator with socket-owned i
     }
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
-      type: "session.legacyBase",
-      throughEventId: "anchor",
+      type: "session.subagentControl",
+      action: "stop",
+      parentSessionId: "root",
+      attempt: "a".repeat(36),
+      requestId: "children",
       deviceId: device.id,
     });
     expect(events[0].viewerId).not.toBe("spoofed");

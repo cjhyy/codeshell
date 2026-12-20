@@ -147,8 +147,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     // The same switch the Task inbox itself honours (shell/task-inbox.ts).
     enabled: taskInboxEnabled,
     notify: (eventId) => mobileRemote.notifyPairedPhones("reminder", eventId),
-    onError: (error) =>
-      dlog("main", "mobileRemote.task_reminder.failed", { error: String(error) }),
+    onError: (error) => dlog("main", "mobileRemote.task_reminder.failed", { error: String(error) }),
   });
   // The phone's temporary quick chat: no Session, no tools, nothing kept.
   const quickChat = createMobileQuickChat();
@@ -194,27 +193,53 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
           );
         if (method === "session-v2/resolve") {
           const route = await desktopHost.callBusiness(
-            "mobile/sessionV2Read", { deviceId, method, params }, lifetime,
+            "mobile/sessionV2Read",
+            { deviceId, method, params },
+            lifetime,
           );
           const request = mobileSessionResolveParams.safeParse(params);
           const resolved = "result" in route && mobileSessionReadRoute.safeParse(route.result);
-          if (request.success && request.data.allowFresh && resolved && resolved.success && resolved.data.kind === "legacy") {
+          if (
+            request.success &&
+            request.data.allowFresh &&
+            resolved &&
+            resolved.success &&
+            resolved.data.kind === "legacy"
+          ) {
             const projectId = mobileOrchestrator.freshSessionProject(
-              input.viewerId, deviceId, request.data.sessionId,
+              input.viewerId,
+              deviceId,
+              request.data.sessionId,
             );
             if (projectId) return { result: { kind: "fresh", projectId } };
           }
           return route;
         }
         if (method !== "session-v2/sessions/submitInput") {
-          if (method === "session-v2/sessions/updateSettings" || method === "session-v2/sessions/updateMeta") {
+          if (
+            method === "session-v2/sessions/updateSettings" ||
+            method === "session-v2/sessions/updateMeta"
+          ) {
             const parsed = sessionV3[method].params.safeParse(params);
-            if (!parsed.success) return { error: { code: -32602, message: "Invalid directory request" } };
+            if (!parsed.success)
+              return { error: { code: -32602, message: "Invalid directory request" } };
             try {
-              const selection = mobileOrchestrator.captureDirectoryWrite(input.viewerId, deviceId, parsed.data.sessionId);
-              const reply = await desktopHost.callBusiness("mobile/sessionV2Read", {
-                deviceId, method, params: parsed.data, sessionVersion: input.sessionVersion, viewerId: input.viewerId,
-              }, AbortSignal.any([lifetime, selection.signal]));
+              const selection = mobileOrchestrator.captureDirectoryWrite(
+                input.viewerId,
+                deviceId,
+                parsed.data.sessionId,
+              );
+              const reply = await desktopHost.callBusiness(
+                "mobile/sessionV2Read",
+                {
+                  deviceId,
+                  method,
+                  params: parsed.data,
+                  sessionVersion: input.sessionVersion,
+                  viewerId: input.viewerId,
+                },
+                AbortSignal.any([lifetime, selection.signal]),
+              );
               selection.assertCurrent();
               return reply;
             } catch {
@@ -255,7 +280,11 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             lookup: lookupPhoneInput,
             uploads: mobileUploads,
             reserve: (deviceId, params, signal, draft) =>
-              desktopHost.callBusiness("mobile/sessionV2Reserve", { deviceId, params, draft }, signal),
+              desktopHost.callBusiness(
+                "mobile/sessionV2Reserve",
+                { deviceId, params, draft },
+                signal,
+              ),
             reject: (key, token, message, signal) =>
               desktopHost.callBusiness("mobile/sessionV2Reject", [key, token, message], signal),
             capture: capturePhoneInput,
@@ -278,10 +307,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     fileAttachments: true,
     ccRoomModelSelection: true,
     roomCreate: true,
-    outputJournal: true,
-    legacyBasePages: true,
-    outputJournalPageFrames: 2048,
-    historyView: true,
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
@@ -292,8 +317,10 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       sessionAttachmentThumbnail,
       async roomAttachment(deviceId, params, signal) {
         const current = async () =>
-          (await desktopHost.callBusiness("mobile/sessionV2Host", undefined, signal)) === params.hostId &&
-          (await mobileOrchestrator.resolveWebWorkspace(params.workspace, deviceId)) === params.workspace &&
+          (await desktopHost.callBusiness("mobile/sessionV2Host", undefined, signal)) ===
+            params.hostId &&
+          (await mobileOrchestrator.resolveWebWorkspace(params.workspace, deviceId)) ===
+            params.workspace &&
           getTrustCachedSync(params.workspace) === "trusted";
         if (!(await current())) return { status: "denied" };
         const result = await hostedRooms.attachment(deviceId, params, signal);
@@ -496,7 +523,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
       });
       return response === 1 && !window.isDestroyed();
     },
-    registeredSessions: (ids) => desktopHost.callBusiness("mobile/sessionV2Registered", ids),
     admitRun: admitRunThroughHost(desktopHost.callBusiness),
     readColdGoal: (sessionId) => desktopHost.callBusiness("goals/read", { sessionId }),
     readCcRoom: desktopHost.callBusiness,

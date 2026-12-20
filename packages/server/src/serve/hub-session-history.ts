@@ -200,6 +200,7 @@ export function createHubSessionHistory(options: Options) {
           return openSessionHistory({
             service,
             decisions,
+            subagents: open.subagents,
             authority: authority(),
             context,
             params: parsed.data,

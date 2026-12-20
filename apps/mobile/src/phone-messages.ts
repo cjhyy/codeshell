@@ -409,6 +409,7 @@ const messages = {
   loadingPermissions: ["读取权限中", "Loading permissions"],
   cliDefaultModel: ["CLI 默认模型", "CLI default model"],
   sessionModel: ["会话模型", "Session model"],
+  modelInEffect: ["生效 {model}", "in effect {model}"],
   modelAndPermission: ["模型和权限", "Model and permissions"],
   connectionEffort: [
     "推理强度来自电脑上的连接配置。切换连接会使用该连接的全部设置。",
@@ -479,6 +480,7 @@ const messages = {
   loadingSession: ["正在载入会话…", "Loading session…"],
   loading: ["载入中…", "Loading…"],
   retryEarlier: ["载入失败，重试更早的消息", "Couldn’t load earlier messages. Retry"],
+  moreAgentItems: ["加载更多", "Load more"],
   loadEarlier: ["载入更早的消息", "Load earlier messages"],
   startWithMessage: ["发一条消息开始", "Send a message to get started."],
   draftToRetry: ["待重发的草稿", "Draft to retry"],

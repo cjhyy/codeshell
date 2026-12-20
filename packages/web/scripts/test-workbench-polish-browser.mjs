@@ -120,28 +120,25 @@ const server = createServer((request, response) => {
   blocked.push(`${request.method} ${request.url}`);
   json({ error: "Unhandled owned request" }, 404);
 });
+import { HubV3Fixture } from "./hub-v3-fixture.mjs";
+const hub = new HubV3Fixture();
+for (const s of sessions)
+  hub.session(
+    s.sessionId,
+    transcript.map(({ message }) => ({ answer: message.content })),
+    { title: s.title, lastActivityAt: s.lastActiveAt },
+  );
 const sockets = new WebSocketServer({ server, path: "/ws" });
 let connectionCount = 0;
 sockets.on("connection", (socket) => {
   connectionCount++;
   socket.on("message", (raw) => {
     const { id, method, params } = JSON.parse(String(raw));
-    if (method === "agent/query" && params.type === "sessions")
-      return send(socket, id, { type: "sessions", data: sessions });
-    if (method === "agent/query" && params.type === "session_detail")
-      return send(socket, id, {
-        type: "session_detail",
-        data: { state: {}, transcript, running: false },
-      });
-    if (method === "agent/query" && params.type === "output_journal")
-      return send(socket, id, undefined, {
-        code: -32602,
-        message: "Unknown query type: output_journal",
-      });
+    if (method === "initialize" || method.startsWith("session-v2/")) {
+      const response = hub.respond({ id, method, params });
+      return send(socket, id, response.result, response.error);
+    }
     if (method === "serve/approval.snapshot") return send(socket, id, { approvals, leases: [] });
-    // An older Hub without the session-v2 surface (like output_journal above).
-    if (method === "initialize")
-      return send(socket, id, undefined, { code: -32601, message: "Unknown method: initialize" });
     if (method === "serve/sessionRunStatus") {
       const ids = params?.sessionIds;
       // The request is still checked so a malformed one is not hidden by the refusal.

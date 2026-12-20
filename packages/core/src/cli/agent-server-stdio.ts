@@ -1,3 +1,4 @@
+import { observeSubagentControls } from "../protocol/subagent-control.js";
 import { observeSessionBackground } from "./session-live-background.js";
 import { childOperationLedger } from "../operations/child-ledger.js";
 import { observeBackgroundWorkChange } from "../runtime/background-work-lifecycle.js";
@@ -463,6 +464,9 @@ const stdioTransport = new StdioTransport(process.stdin, process.stdout);
 const goalControlClaims = createGoalControlClaimClient(stdioTransport);
 if (nativePlugins) pluginHost = createPluginHostAuthority(stdioTransport);
 if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
+  observeSubagentControls((value) =>
+    stdioTransport.send(createNotification("host/sessionSubagents", value)),
+  );
   observeSessionBackground((value) =>
     stdioTransport.send(createNotification("host/sessionBackground", value)),
   );

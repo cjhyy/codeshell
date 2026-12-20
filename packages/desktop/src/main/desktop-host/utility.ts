@@ -644,11 +644,6 @@ const business = new HostBusinessCalls({
     runAdmissions.assertCurrent(request, admission),
   "session/archiveState": archiveState,
   "mobile/sessionV2Host": sessionReadHostId,
-  "mobile/sessionV2Registered": async (ids) => {
-    const result = await (await storage).request<string[]>("session-v2/registeredSessions", ids);
-    if (!result) throw new Error("Session registry unavailable");
-    return result;
-  },
   "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
     sessionReads.directorySnapshot(
       {

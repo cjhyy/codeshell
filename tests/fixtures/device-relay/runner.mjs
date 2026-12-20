@@ -189,7 +189,7 @@ try {
   }
   const first = await phone({ Cookie: cookie });
   await once(first, "open");
-  assert.equal((await exchange(first, { type: "session.list" })).type, "auth.failed");
+  assert.equal((await exchange(first, { type: "room.projects" })).type, "auth.failed");
   assert.equal(dispatched, 0);
   const paired = await exchange(first, {
     type: "pair.complete",
@@ -208,8 +208,8 @@ try {
   });
   assert.equal(pairedTwo.type, "pair.ok");
   assert.notEqual(paired.device.id, pairedTwo.device.id);
-  assert.equal((await exchange(first, { type: "session.list" })).type, "test.dispatched");
-  assert.equal((await exchange(second, { type: "session.list" })).type, "test.dispatched");
+  assert.equal((await exchange(first, { type: "room.projects" })).type, "test.dispatched");
+  assert.equal((await exchange(second, { type: "room.projects" })).type, "test.dispatched");
   const payload = Buffer.alloc(350_123, 0x68);
   const ticket = uploads.begin(paired.device.id, {
     clientId: "attachment-1",
@@ -234,7 +234,7 @@ try {
   devices.revoke(paired.device.id);
   host.revokeDevice(paired.device.id);
   await firstClosed;
-  assert.equal((await exchange(second, { type: "session.list" })).type, "test.dispatched");
+  assert.equal((await exchange(second, { type: "room.projects" })).type, "test.dispatched");
   const secondClosed = once(second, "close");
   const records = relay.records.length;
   relay.current.ws.terminate();
@@ -282,7 +282,7 @@ try {
     ).type,
     "auth.ok",
   );
-  assert.equal((await exchange(fresh, { type: "session.list" })).type, "test.dispatched");
+  assert.equal((await exchange(fresh, { type: "room.projects" })).type, "test.dispatched");
   assert.equal(dispatched, 4);
   fresh.close();
   // Stop the actual Host without manually closing the connector, then reuse

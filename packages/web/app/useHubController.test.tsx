@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
+import { readHubField } from "./hub-session/range.js";
+import { HubV3Fixture } from "./hub-v3.fixture.js";
 import { useHubController } from "./useHubController.js";
 
 const projectA = "12345678-1234-1234-1234-1234567890ab";
@@ -11,22 +13,27 @@ const hubProject = "fixture-hub-project";
 const hubSubmit = "session-v2/sessions/submitInput";
 const hubReceipt = "session-v2/sessions/getInputReceipt";
 type SocketRequest = Parameters<NonNullable<typeof Socket.respond>>[0];
-function hubInputResponse({ id, method, params }: SocketRequest) {
-  if (method === "initialize") return { id, result: {
-    sessionVersion: 2, hostId: hubHost,
-    capabilities: {
-      methods: ["session-v2/projects/list"], maxPageFrames: 64,
-      inputReceipts: true, ordinaryInput: true,
-    },
-  } };
-  if (method === "session-v2/projects/list")
-    return { id, result: { hostId: hubHost, projects: [{ projectId: hubProject, name: "Fixture" }] } };
-  if (method === "session-v2/resolve") {
-    expect(params.allowFresh).toBe(true);
-    return { id, result: { kind: "fresh", projectId: hubProject } };
-  }
+/** The v3 Hub behind each test; `environment()` starts a fresh one. */
+let hubV3 = new HubV3Fixture();
+function hubInputResponse(request: SocketRequest) {
+  const v3 = hubV3.respond(request);
+  // A held v3 request stays unanswered until the test releases it.
+  if (v3 !== undefined || hubV3.held.includes(request)) return v3;
+  const { id, method } = request;
   if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
   return { id, result: { type: "sessions", data: [] } };
+}
+/** Every user line on screen: published v3 items, then this page's unpublished inputs. */
+function shownInputs(app: ReturnType<typeof useHubController>) {
+  const feed = app.sessionFeed;
+  return [
+    ...(feed?.items ?? []).flatMap((item) =>
+      item.type === "userMessage"
+        ? [{ clientMessageId: item.clientMessageId, text: item.text.text }]
+        : [],
+    ),
+    ...(feed?.optimistic ?? []).map(({ clientMessageId, text }) => ({ clientMessageId, text })),
+  ];
 }
 const originalFetch = globalThis.fetch;
 const OriginalSocket = globalThis.WebSocket;
@@ -54,8 +61,11 @@ class Socket {
     const request = JSON.parse(raw) as SocketRequest;
     let response = Socket.respond?.(request);
     // Earlier peers in these fixtures only implement the legacy query surface.
-    if (request.method === "initialize" &&
-        (response === undefined || (response as { result?: { type?: string } })?.result?.type === "sessions"))
+    if (
+      request.method === "initialize" &&
+      (response === undefined ||
+        (response as { result?: { type?: string } })?.result?.type === "sessions")
+    )
       response = { id: request.id, error: { code: -32601, message: "Unknown method: initialize" } };
     if (response !== undefined)
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(response) }));
@@ -71,6 +81,7 @@ afterEach(async () => {
 
 function environment() {
   ensureMiniDom();
+  hubV3 = new HubV3Fixture();
   Socket.instances = [];
   Socket.respond = undefined;
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
@@ -300,86 +311,83 @@ test.each([projectA, null])(
   },
 );
 
-test.each([200, 500, 401])(
-  "a late inactive title refresh survives an older session-list response %i",
-  async (status) => {
+test.each(["stale", "failed", "auth lost"])(
+  "a late inactive title update survives an older sessions/list reply (%s)",
+  async (outcome) => {
     environment();
-    const original = {
-      sessionId: "inactive-title-owner",
-      title: "Original title",
-      cwd: "/owned",
-      startedAt: 1,
-      model: "owned",
-      status: "completed",
-      turnCount: 1,
-    };
-    let latest = original,
-      hold = false,
-      finishOld!: (response: Response) => void;
-    globalThis.fetch = (async (path) => {
-      if (!String(path).includes("/api/v1/sessions")) return Response.json({});
-      if (hold) {
-        hold = false;
-        return new Promise<Response>((resolve) => {
-          finishOld = resolve;
-        });
-      }
-      return Response.json({ sessions: [latest] });
-    }) as typeof fetch;
-    Socket.respond = ({ id, method }) =>
-      method === "serve/approval.snapshot"
-        ? { id, result: { approvals: [], leases: [] } }
-        : { id, result: { type: "sessions", data: [] } };
+    const sessionId = "inactive-title-owner";
+    hubV3.session(sessionId, [], { title: "Original title" });
+    globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+    Socket.respond = hubInputResponse;
     let authLost = 0;
     const onAuthLost = () => {
       authLost++;
     };
     const hook = await renderHook(() => useHubController({ hub: true, onAuthLost }));
     cleanups.push(() => hook.unmount());
-    const socket = Socket.instances[0];
+    const socket = Socket.instances[0]!;
     await act(async () => {
       socket.readyState = 1;
       socket.onopen?.();
       await flushMicrotasks();
       hook.result.current.setDraft("Current session draft");
     });
+    expect(hook.result.current.sessions.map(({ title }) => title)).toEqual(["Original title"]);
     const active = hook.result.current.activeId;
-    const version = hook.result.current.sessionsVersion;
-    let older!: Promise<void>;
+    hubV3.hold = ({ method }) => method === "session-v2/sessions/list";
     await act(async () => {
-      hold = true;
-      older = hook.result.current.refreshSessions();
+      void hook.result.current.refreshSessions();
       await flushMicrotasks();
-      latest = { ...original, title: "Authoritative late title" };
+    });
+    const older = hubV3.held[0]!;
+    expect(older.method).toBe("session-v2/sessions/list");
+    // The older list is computed now, before the title changes.
+    const stale = hubV3.release(older) as { id: number };
+    hubV3.hold = undefined;
+    const row = { ...hubV3.rows.get(sessionId)!, title: "Authoritative late title" };
+    hubV3.rows.set(sessionId, row);
+    await act(async () => {
       socket.onmessage?.({
         data: JSON.stringify({
           jsonrpc: "2.0",
-          method: "agent/streamEvent",
-          params: {
-            sessionId: original.sessionId,
-            event: { type: "session_title", sessionId: original.sessionId, title: latest.title },
-          },
+          method: "session-v2/session/upserted",
+          params: { subscriptionId: "directory", n: 1, session: row, directoryVersion: 9 },
         }),
       });
       for (let i = 0; i < 4; i++) await flushMicrotasks();
     });
-    expect(hook.result.current.sessions[0].title).toBe(latest.title);
-    expect(hook.result.current.sessionsVersion).toBe(version + 1);
+    // The directory holds a pushed row while its own refresh is in flight.
     await act(async () => {
-      finishOld(
-        Response.json(status === 200 ? { sessions: [original] } : { error: "Older list failed" }, {
-          status,
-        }),
-      );
-      await older;
-      await flushMicrotasks();
+      if (outcome === "stale") socket.onmessage?.({ data: JSON.stringify(stale) });
+      else if (outcome === "failed")
+        socket.onmessage?.({
+          data: JSON.stringify({
+            id: stale.id,
+            error: { code: -32603, message: "Older list failed" },
+          }),
+        });
+      else {
+        socket.readyState = 3;
+        socket.onclose?.({ code: 4401 });
+      }
+      for (let i = 0; i < 6; i++) await flushMicrotasks();
     });
-    expect(hook.result.current.sessions[0].title).toBe(latest.title);
+    // A failed list drops the row pushed during it (shared-client behaviour);
+    // the next directory read restores the Hub's current title.
+    if (outcome === "failed")
+      await act(async () => {
+        await hook.result.current.refreshSessions();
+        for (let i = 0; i < 6; i++) await flushMicrotasks();
+      });
+    // Nothing older replaces the newer title; a lost login shows no rows at all.
+    expect(hook.result.current.sessions.map(({ title }) => title)).toEqual(
+      outcome === "auth lost" ? [] : ["Authoritative late title"],
+    );
     expect(hook.result.current.activeId).toBe(active);
     expect(hook.result.current.draft).toBe("Current session draft");
-    expect(hook.result.current.chat.title).not.toBe(latest.title);
-    expect(hook.result.current.error).toBe("");
-    expect(authLost).toBe(status === 401 ? 1 : 0);
+    expect(hook.result.current.chat.title).not.toBe("Authoritative late title");
+    expect(authLost).toBe(outcome === "auth lost" ? 1 : 0);
+    if (outcome !== "auth lost") expect(hook.result.current.error).toBe("");
   },
 );
 
@@ -513,16 +521,8 @@ test.each([401, 500])(
 
 test("foreground on one healthy socket restores missed approvals/leases and selected history without repeating a Run", async () => {
   environment();
-  const session = {
-    sessionId: "saved",
-    cwd: "/fixture",
-    startedAt: 1,
-    model: "fixture",
-    status: "completed",
-    turnCount: 1,
-  };
-  globalThis.fetch = (async () => Response.json({ sessions: [session] })) as typeof fetch;
-  let resumed = false;
+  hubV3.session("saved", [{ clientMessageId: "first", user: "question", answer: "old prefix" }]);
+  globalThis.fetch = (async () => Response.json({})) as typeof fetch;
   const methods: string[] = [];
   const approval = {
     requestId: "pending-one",
@@ -534,27 +534,12 @@ test("foreground on one healthy socket restores missed approvals/leases and sele
     holderId: "another-tab",
     expiresAt: Date.now() + 30_000,
   };
-  Socket.respond = ({ id, method, params }) => {
-    methods.push(method);
-    if (method === "serve/approval.snapshot")
-      return { id, result: { approvals: [approval], leases: [lease] } };
-    if (params.type === "sessions") return { id, result: { type: "sessions", data: [session] } };
-    if (params.type === "output_journal")
-      return { id, error: { code: -32602, message: "Unknown query type: output_journal" } };
-    if (params.type === "session_detail")
-      return {
-        id,
-        result: {
-          type: "session_detail",
-          data: {
-            state: session,
-            transcript: [
-              { message: { role: "assistant", content: resumed ? "restored tail" : "old prefix" } },
-            ],
-            running: false,
-          },
-        },
-      };
+  Socket.respond = (request) => {
+    methods.push(request.method);
+    if (request.method === "serve/approval.snapshot")
+      return { id: request.id, result: { approvals: [approval], leases: [lease] } };
+    expect(request.params.type).not.toBe("session_detail");
+    return hubInputResponse(request);
   };
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
@@ -566,25 +551,29 @@ test("foreground on one healthy socket restores missed approvals/leases and sele
     await hook.result.current.selectSession("saved");
   });
   expect(hook.result.current.approvals).toHaveLength(0);
+  const answers = () =>
+    (hook.result.current.sessionFeed?.items ?? []).flatMap((item) =>
+      item.type === "agentMessage" ? [item.text.text] : [],
+    );
+  expect(answers()).toEqual(["old prefix"]);
+  // While the tab was in the background the Hub published another turn.
+  hubV3.publish("saved", { clientMessageId: "second", user: "again", answer: "restored tail" });
   await act(async () => {
-    resumed = true;
     window.dispatchEvent(new Event("focus"));
-    for (let i = 0; i < 6; i++) await flushMicrotasks();
+    for (let i = 0; i < 8; i++) await flushMicrotasks();
   });
   expect(hook.result.current.approvals).toHaveLength(1);
   expect(hook.result.current.approvals[0]).toEqual({ id: "pending-one", sessionId: "saved" });
   const card = (hook.result.current.approvalContent as any[])[0];
   expect(card.props.payload).toEqual(approval);
   expect(card.props.busy).toBe(true);
-  expect(
-    hook.result.current.chat.items.some(
-      (item) => item.kind === "assistant" && item.text === "restored tail",
-    ),
-  ).toBe(true);
+  expect(answers()).toEqual(["old prefix", "restored tail"]);
   expect(methods.filter((method) => method === "serve/approval.snapshot")).toHaveLength(1);
-  expect(methods.filter((method) => method === "agent/run" || method === "agent/approve")).toEqual(
-    [],
-  );
+  expect(
+    methods.filter((method) =>
+      ["agent/run", "agent/approve", "session-v2/sessions/submitInput"].includes(method),
+    ),
+  ).toEqual([]);
   expect(Socket.instances).toHaveLength(1);
 });
 
@@ -920,7 +909,8 @@ test("removing a draft attachment discards its upload in the original project", 
 test("a submission awaiting delivery confirmation keeps the page-leave guard", async () => {
   environment();
   globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
-  Socket.respond = (request) => request.method === hubSubmit ? undefined : hubInputResponse(request);
+  Socket.respond = (request) =>
+    request.method === hubSubmit ? undefined : hubInputResponse(request);
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
   const socket = Socket.instances[0];
@@ -946,75 +936,127 @@ test("a submission awaiting delivery confirmation keeps the page-leave guard", a
   expect(hook.result.current.hasUnsent).toBe(true);
 });
 
-test.each(["exact row", "missing row", "same text only", "live echo only", "injected row", "wrong session"])(
-  "legacy reconnect confirms only the corresponding persisted user input (%s)",
-  async (proof) => {
-    environment();
-    const writes: SocketRequest[] = [];
-    const reads: SocketRequest[] = [];
-    globalThis.fetch = (async (input, init) => {
-      if (init?.method === "PUT" && String(input).includes("/uploads/"))
-        return Response.json({ id: "next-file", name: "next.txt", mimeType: "text/plain", size: 4 });
-      return Response.json({ sessions: [] });
-    }) as typeof fetch;
-    Socket.respond = (request) => {
-      if (request.method === "agent/run") {
-        writes.push(request);
-        return;
-      }
-      if (request.params.type === "output_journal")
-        return { id: request.id, error: { code: -32602, message: "Unknown query type: output_journal" } };
-      if (request.params.type !== "session_detail") return hubInputResponse(request);
-      reads.push(request);
-      const { clientMessageId } = writes[0]!.params;
-      const row = { id: "saved-user", type: "message", data: { role: "user", content: "original", clientMessageId } };
-      const transcript = proof === "exact row" || proof === "wrong session" ? [row]
-        : proof === "same text only" ? [{ ...row, data: { ...row.data, clientMessageId: "another-input" } }]
-          : proof === "injected row" ? [{ ...row, data: { ...row.data, injected: true } }] : [];
-      return { id: request.id, result: { type: "session_detail", data: {
-        state: { sessionId: proof === "wrong session" ? "other-session" : request.params.sessionId },
-        transcript, running: false,
-        liveStream: { events: proof === "live echo only"
-          ? [{ sequence: 1, event: { type: "session_user_message", text: "original", clientMessageId } }] : [] },
-      } } };
-    };
-    const hook = await renderHook(() => useHubController({ hub: false }));
-    cleanups.push(() => hook.unmount());
-    const app = () => hook.result.current;
-    const open = (socket: Socket) => {
-      socket.readyState = 1;
-      socket.onopen?.();
-    };
-    await act(async () => { open(Socket.instances[0]!); });
-    await act(async () => app().setDraft("original"));
-    await act(async () => { expect(app().send()).toBe(true); });
-    await act(async () => { Socket.instances[0]!.close(); });
-    expect(app().uncertain).toBe(true);
-    await act(async () => app().setDraft("newer draft"));
-    await act(async () => {
-      await app().addFiles([new File(["data"], "next.txt", { type: "text/plain" })] as unknown as FileList);
-      app().retryConnection();
-      open(Socket.instances[1]!);
-    });
-    expect(reads.every((request) => request.params.sessionId === writes[0]!.params.sessionId)).toBe(true);
-    expect(reads.length).toBeGreaterThan(0);
-    expect(app().running).toBe(false);
-    expect(app().draft).toBe("newer draft");
-    expect(app().files.map(({ id }) => id)).toEqual(["next-file"]);
-    expect(writes).toHaveLength(1);
-    console.log("SV13_REPAIR_LEGACY_MOCK", JSON.stringify({
-      proof, uncertain: app().uncertain, queries: reads.length, original: writes[0]!.params.clientMessageId,
-    }));
-    const accepted = proof === "exact row";
-    expect(app().uncertain).toBe(!accepted);
-    await act(async () => { expect(app().send()).toBe(accepted); });
-    expect(writes).toHaveLength(accepted ? 2 : 1);
-    if (accepted) {
-      expect(writes[1]!.params).toMatchObject({ task: "newer draft", uploadIds: ["next-file"] });
-      expect(writes[1]!.params.clientMessageId).not.toBe(writes[0]!.params.clientMessageId);
+test.each([
+  "exact row",
+  "missing row",
+  "same text only",
+  "live echo only",
+  "injected row",
+  "wrong session",
+])("legacy reconnect confirms only the corresponding persisted user input (%s)", async (proof) => {
+  environment();
+  const writes: SocketRequest[] = [];
+  const reads: SocketRequest[] = [];
+  globalThis.fetch = (async (input, init) => {
+    if (init?.method === "PUT" && String(input).includes("/uploads/"))
+      return Response.json({ id: "next-file", name: "next.txt", mimeType: "text/plain", size: 4 });
+    return Response.json({ sessions: [] });
+  }) as typeof fetch;
+  Socket.respond = (request) => {
+    if (request.method === "agent/run") {
+      writes.push(request);
+      return;
     }
-  },
-);
+    if (request.params.type === "output_journal")
+      return {
+        id: request.id,
+        error: { code: -32602, message: "Unknown query type: output_journal" },
+      };
+    if (request.params.type !== "session_detail") return hubInputResponse(request);
+    reads.push(request);
+    const { clientMessageId } = writes[0]!.params;
+    const row = {
+      id: "saved-user",
+      type: "message",
+      data: { role: "user", content: "original", clientMessageId },
+    };
+    const transcript =
+      proof === "exact row" || proof === "wrong session"
+        ? [row]
+        : proof === "same text only"
+          ? [{ ...row, data: { ...row.data, clientMessageId: "another-input" } }]
+          : proof === "injected row"
+            ? [{ ...row, data: { ...row.data, injected: true } }]
+            : [];
+    return {
+      id: request.id,
+      result: {
+        type: "session_detail",
+        data: {
+          state: {
+            sessionId: proof === "wrong session" ? "other-session" : request.params.sessionId,
+          },
+          transcript,
+          running: false,
+          liveStream: {
+            events:
+              proof === "live echo only"
+                ? [
+                    {
+                      sequence: 1,
+                      event: { type: "session_user_message", text: "original", clientMessageId },
+                    },
+                  ]
+                : [],
+          },
+        },
+      },
+    };
+  };
+  const hook = await renderHook(() => useHubController({ hub: false }));
+  cleanups.push(() => hook.unmount());
+  const app = () => hook.result.current;
+  const open = (socket: Socket) => {
+    socket.readyState = 1;
+    socket.onopen?.();
+  };
+  await act(async () => {
+    open(Socket.instances[0]!);
+  });
+  await act(async () => app().setDraft("original"));
+  await act(async () => {
+    expect(app().send()).toBe(true);
+  });
+  await act(async () => {
+    Socket.instances[0]!.close();
+  });
+  expect(app().uncertain).toBe(true);
+  await act(async () => app().setDraft("newer draft"));
+  await act(async () => {
+    await app().addFiles([
+      new File(["data"], "next.txt", { type: "text/plain" }),
+    ] as unknown as FileList);
+    app().retryConnection();
+    open(Socket.instances[1]!);
+  });
+  expect(reads.every((request) => request.params.sessionId === writes[0]!.params.sessionId)).toBe(
+    true,
+  );
+  expect(reads.length).toBeGreaterThan(0);
+  expect(app().running).toBe(false);
+  expect(app().draft).toBe("newer draft");
+  expect(app().files.map(({ id }) => id)).toEqual(["next-file"]);
+  expect(writes).toHaveLength(1);
+  console.log(
+    "SV13_REPAIR_LEGACY_MOCK",
+    JSON.stringify({
+      proof,
+      uncertain: app().uncertain,
+      queries: reads.length,
+      original: writes[0]!.params.clientMessageId,
+    }),
+  );
+  const accepted = proof === "exact row";
+  expect(app().uncertain).toBe(!accepted);
+  await act(async () => {
+    expect(app().send()).toBe(accepted);
+  });
+  expect(writes).toHaveLength(accepted ? 2 : 1);
+  if (accepted) {
+    expect(writes[1]!.params).toMatchObject({ task: "newer draft", uploadIds: ["next-file"] });
+    expect(writes[1]!.params.clientMessageId).not.toBe(writes[0]!.params.clientMessageId);
+  }
+});
 
 test("a late passcode detail from the previous scope leaves the new session and attachment in place", async () => {
   environment();
@@ -1038,12 +1080,23 @@ test("a late passcode detail from the previous scope leaves the new session and 
     socket.readyState = 1;
     socket.onopen?.();
   };
-  await act(async () => { open(Socket.instances[0]!); });
-  await act(async () => { app().setDraft("original scope"); });
-  await act(async () => { expect(app().send()).toBe(true); });
-  await act(async () => { Socket.instances[0]!.close(); });
+  await act(async () => {
+    open(Socket.instances[0]!);
+  });
+  await act(async () => {
+    app().setDraft("original scope");
+  });
+  await act(async () => {
+    expect(app().send()).toBe(true);
+  });
+  await act(async () => {
+    Socket.instances[0]!.close();
+  });
   expect(app().uncertain).toBe(true);
-  await act(async () => { app().retryConnection(); open(Socket.instances[1]!); });
+  await act(async () => {
+    app().retryConnection();
+    open(Socket.instances[1]!);
+  });
   const { sessionId, clientMessageId } = writes[0]!.params;
   expect(held.length).toBeGreaterThan(0);
   expect(held.every((request) => request.params.sessionId === sessionId)).toBe(true);
@@ -1051,17 +1104,35 @@ test("a late passcode detail from the previous scope leaves the new session and 
     setApiProject(projectB);
     app().newSession();
     app().setDraft("new scope");
-    await app().addFiles([new File(["data"], "new.txt", { type: "text/plain" })] as unknown as FileList);
+    await app().addFiles([
+      new File(["data"], "new.txt", { type: "text/plain" }),
+    ] as unknown as FileList);
   });
   await act(async () => {
-    for (const request of held) Socket.instances[1]!.onmessage?.({ data: JSON.stringify({
-      id: request.id, result: { type: "session_detail", data: {
-        state: { sessionId }, running: false,
-        transcript: [{ id: "saved-original", type: "message", data: {
-          role: "user", clientMessageId, content: "original scope",
-        } }],
-      } },
-    }) });
+    for (const request of held)
+      Socket.instances[1]!.onmessage?.({
+        data: JSON.stringify({
+          id: request.id,
+          result: {
+            type: "session_detail",
+            data: {
+              state: { sessionId },
+              running: false,
+              transcript: [
+                {
+                  id: "saved-original",
+                  type: "message",
+                  data: {
+                    role: "user",
+                    clientMessageId,
+                    content: "original scope",
+                  },
+                },
+              ],
+            },
+          },
+        }),
+      });
   });
   expect(app().draft).toBe("new scope");
   expect(app().files.map(({ id }) => id)).toEqual(["new-file"]);
@@ -1070,11 +1141,10 @@ test("a late passcode detail from the previous scope leaves the new session and 
 });
 
 test.each(["empty", "different row"])(
-  "a delayed Hub snapshot preserves the verified user line until the matching stream (%s)",
+  "a delayed Hub snapshot preserves the verified user line until the matching item (%s)",
   async (snapshot) => {
     environment();
     const submitted: SocketRequest[] = [];
-    const held: SocketRequest[] = [];
     globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
     Socket.respond = (request) => {
       if (request.method === hubSubmit) {
@@ -1082,13 +1152,11 @@ test.each(["empty", "different row"])(
         return;
       }
       if (request.method === hubReceipt)
-        return { id: request.id, result: { ...request.params, status: "accepted", turnId: "durable-input" } };
-      if (request.params.type === "session_detail") {
-        held.push(request);
-        return;
-      }
-      if (request.params.type === "output_journal")
-        return { id: request.id, error: { code: -32602, message: "Unknown query type: output_journal" } };
+        return {
+          id: request.id,
+          result: { ...request.params, status: "accepted", turnId: "turn-1" },
+        };
+      expect(request.params.type).not.toBe("session_detail");
       return hubInputResponse(request);
     };
     const hook = await renderHook(() => useHubController({ hub: true }));
@@ -1098,32 +1166,63 @@ test.each(["empty", "different row"])(
       socket.readyState = 1;
       socket.onopen?.();
     };
-    await act(async () => { open(Socket.instances[0]!); });
+    await act(async () => {
+      open(Socket.instances[0]!);
+    });
     await act(async () => app().setDraft("verified input"));
-    await act(async () => { expect(app().send()).toBe(true); });
-    await act(async () => { Socket.instances[0]!.close(); });
+    await act(async () => {
+      expect(app().send()).toBe(true);
+    });
+    const { sessionId, inputId } = submitted[0]!.params as Record<string, string>;
+    // The Hub took the input; what it has published so far is the snapshot.
+    hubV3.session(
+      sessionId!,
+      snapshot === "empty" ? [] : [{ clientMessageId: "old-id", user: "verified input" }],
+    );
+    hubV3.hold = ({ method }) => method === "session-v2/sessions/open";
+    await act(async () => {
+      Socket.instances[0]!.close();
+    });
     await act(async () => app().setDraft("keep this draft"));
-    await act(async () => { app().retryConnection(); open(Socket.instances[1]!); });
+    await act(async () => {
+      app().retryConnection();
+      open(Socket.instances[1]!);
+    });
+    for (let i = 0; i < 4; i++)
+      await act(async () => {
+        await flushMicrotasks();
+      });
     expect(submitted).toHaveLength(1);
-    expect(held).toHaveLength(1);
-    const { sessionId, inputId } = submitted[0]!.params;
-    const visible = () => app().chat.items.filter((item) =>
-      item.kind === "user" && item.clientMessageId === inputId).length;
+    expect(hubV3.held.map(({ method }) => method)).toEqual(["session-v2/sessions/open"]);
+    const visible = () =>
+      shownInputs(app()).filter((item) => item.clientMessageId === inputId).length;
     expect(app().uncertain).toBe(false);
     expect(visible()).toBe(1);
     const deliver = (message: unknown) =>
       Socket.instances[1]!.onmessage?.({ data: JSON.stringify(message) });
-    await act(async () => deliver({ id: held[0]!.id, result: { type: "session_detail", data: {
-      state: { sessionId }, running: false, transcript: snapshot === "empty" ? [] : [{
-        id: "old-input", type: "message", data: { role: "user", content: "verified input", clientMessageId: "old-id" },
-      }],
-    } } }));
-    console.log("SV13_REPAIR_SNAPSHOT", JSON.stringify({ snapshot, sessionId, inputId, after: visible() }));
+    hubV3.hold = undefined;
+    await act(async () => {
+      deliver(hubV3.release(hubV3.held[0]!));
+      for (let i = 0; i < 6; i++) await flushMicrotasks();
+    });
+    console.log(
+      "SV13_REPAIR_SNAPSHOT",
+      JSON.stringify({ snapshot, sessionId, inputId, after: visible() }),
+    );
     expect(visible()).toBe(1);
-    await act(async () => deliver({ method: "agent/streamEvent", params: {
-      sessionId, event: { type: "session_user_message", text: "verified input", clientMessageId: inputId },
-    } }));
+    // The Hub publishes the input itself; it replaces the local line, never adds one.
+    hubV3.publish(sessionId!, { clientMessageId: inputId, user: "verified input", answer: "done" });
+    await act(async () => {
+      await app().selectSession(sessionId!);
+      for (let i = 0; i < 6; i++) await flushMicrotasks();
+    });
     expect(visible()).toBe(1);
+    expect(
+      app().sessionFeed?.items.some(
+        (item) => item.type === "userMessage" && item.clientMessageId === inputId,
+      ),
+    ).toBe(true);
+    expect(app().sessionFeed?.optimistic).toEqual([]);
     expect(app().draft).toBe("keep this draft");
     expect(submitted).toHaveLength(1);
   },
@@ -1148,16 +1247,17 @@ test("the Hub workbench reconnects by exact input receipt and never resends an u
     }
     if (method === hubReceipt) {
       checked.push(request);
-      return { id, result: accepted
-        ? { ...params, status: "accepted", turnId: "durable-1" }
-        : { ...params, status: "missing" } };
+      return {
+        id,
+        result: accepted
+          ? { ...params, status: "accepted", turnId: "durable-1" }
+          : { ...params, status: "missing" },
+      };
     }
     if (method === "agent/run") {
       legacyRuns.push(request);
       return;
     }
-    if (params.type === "session_detail")
-      return { id, result: { type: "session_detail", data: { state: {}, transcript: [], running: false } } };
     return hubInputResponse(request);
   };
   const hook = await renderHook(() => useHubController({ hub: true }));
@@ -1174,7 +1274,9 @@ test("the Hub workbench reconnects by exact input receipt and never resends an u
   const sessionId = hook.result.current.activeId;
   await act(async () => {
     hook.result.current.setDraft("original input");
-    await hook.result.current.addFiles([new File(["abc"], "draft.png", { type: "image/png" })] as unknown as FileList);
+    await hook.result.current.addFiles([
+      new File(["abc"], "draft.png", { type: "image/png" }),
+    ] as unknown as FileList);
   });
   expect(hook.result.current.files.map(({ id }) => id)).toEqual(["owned-file"]);
   await act(async () => {
@@ -1185,7 +1287,10 @@ test("the Hub workbench reconnects by exact input receipt and never resends an u
   expect(submitted).toHaveLength(1);
   const { channel, input, ...key } = submitted[0]!.params;
   expect({ ...key, channel, input }).toMatchObject({
-    hostId: hubHost, projectId: hubProject, sessionId, channel: "native",
+    hostId: hubHost,
+    projectId: hubProject,
+    sessionId,
+    channel: "native",
     input: { task: "original input", uploadIds: ["owned-file"] },
   });
   expect(key.inputId).toBeString();
@@ -1198,7 +1303,10 @@ test("the Hub workbench reconnects by exact input receipt and never resends an u
     open(Socket.instances[1]!);
     await flushMicrotasks();
   });
-  expect(checked.map(({ params }) => params)).toEqual([key]);
+  // The shared client reconciles once on connect. The page consumes its receipt.
+  const afterReconnect = checked.length;
+  expect(afterReconnect).toBe(1);
+  expect(checked.every(({ params }) => JSON.stringify(params) === JSON.stringify(key))).toBe(true);
   expect(hook.result.current.uncertain).toBe(true);
   expect(hook.result.current.hasUnsent).toBe(true);
   expect(hook.result.current.draft).toBe("");
@@ -1210,26 +1318,59 @@ test("the Hub workbench reconnects by exact input receipt and never resends an u
   });
   expect(hook.result.current.send()).toBe(false);
   accepted = true;
+  // The Hub registered the Session with the input; it has not published it yet.
+  hubV3.session(sessionId);
   await act(async () => {
-    Socket.instances[1]!.onmessage?.({ data: JSON.stringify({
-      method: "serve/sessionStatus", params: { sessionId, running: false },
-    }) });
+    Socket.instances[1]!.onmessage?.({
+      data: JSON.stringify({
+        method: "serve/sessionStatus",
+        params: { sessionId, running: false },
+      }),
+    });
     await flushMicrotasks();
   });
+  // An idle notification says nothing about this specific input.
+  expect(hook.result.current.uncertain).toBe(true);
+  expect(checked).toHaveLength(afterReconnect);
+  await act(async () => {
+    // After "missing", the next scheduled lookup checks the same key.
+    for (let i = 0; i < 80 && checked.length === afterReconnect; i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    for (let i = 0; i < 6; i++) await flushMicrotasks();
+  });
+  expect(checked).toHaveLength(afterReconnect + 1);
   expect(hook.result.current.uncertain).toBe(false);
   expect(hook.result.current.draft).toBe("newer input");
-  expect(hook.result.current.chat.items.filter(({ kind }) => kind === "user")).toMatchObject([
-    { text: "original input", clientMessageId: key.inputId, attachments: [{ name: "draft.png" }] },
+  expect(hook.result.current.sessionFeed?.items).toEqual([]);
+  expect(hook.result.current.sessionFeed?.optimistic).toEqual([
+    {
+      text: "original input",
+      clientMessageId: key.inputId,
+      attachmentNames: ["draft.png"],
+      status: "accepted",
+    },
   ]);
   expect(submitted).toHaveLength(1);
-  expect(checked.map(({ params }) => params)).toEqual([key, key]);
-  console.log("SV13_WEB_COUNTS", JSON.stringify({
-    controller: import.meta.resolve("./useHubController.js"),
-    sharedClient: import.meta.resolve("../src/session-v2.js"),
-    submit: submitted.map(({ id, params }) => ({ transport: id, inputId: params.inputId, operationId: params.operationId })),
-    receipts: checked.map(({ id, params }) => ({ transport: id, inputId: params.inputId, operationId: params.operationId })),
-    visibleRows: hook.result.current.chat.items.filter(({ kind }) => kind === "user").length,
-  }));
+  expect(checked.length).toBeGreaterThan(afterReconnect);
+  expect(checked.every(({ params }) => JSON.stringify(params) === JSON.stringify(key))).toBe(true);
+  console.log(
+    "SV13_WEB_COUNTS",
+    JSON.stringify({
+      controller: import.meta.resolve("./useHubController.js"),
+      sharedClient: import.meta.resolve("@cjhyy/code-shell-session-client"),
+      submit: submitted.map(({ id, params }) => ({
+        transport: id,
+        inputId: params.inputId,
+        operationId: params.operationId,
+      })),
+      receipts: checked.map(({ id, params }) => ({
+        transport: id,
+        inputId: params.inputId,
+        operationId: params.operationId,
+      })),
+      visibleRows: shownInputs(hook.result.current).length,
+    }),
+  );
 });
 
 test("a rejected send keeps its task when a follow-up was typed meanwhile", async () => {
@@ -1265,7 +1406,9 @@ test("a rejected send keeps its task when a follow-up was typed meanwhile", asyn
       data: JSON.stringify({
         jsonrpc: "2.0",
         id: runs[0]!.id,
-        result: { receipt: { ...key, status: "rejected", message: "Configuration is being updated" } },
+        result: {
+          receipt: { ...key, status: "rejected", message: "Configuration is being updated" },
+        },
       }),
     });
     for (let i = 0; i < 4; i++) await flushMicrotasks();
@@ -1282,95 +1425,86 @@ test("a rejected send keeps its task when a follow-up was typed meanwhile", asyn
   expect(runs[1]!.params.operationId).not.toBe(runs[0]!.params.operationId);
 });
 
-test.each(["read-only protocol", "legacy session"])("Hub preserves editable drafts on %s", async (mode) => {
-  environment();
-  globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
-  const writes: string[] = [];
-  Socket.respond = (request) => {
-    if (request.method === hubSubmit || request.method === "agent/run") writes.push(request.method);
-    if (mode === "read-only protocol" && request.method === "initialize")
-      return { id: request.id, result: {
-        sessionVersion: 2, hostId: hubHost, capabilities: { methods: [], maxPageFrames: 64 },
-      } };
-    if (mode === "legacy session" && request.method === "session-v2/resolve")
-      return { id: request.id, result: { kind: "legacy" } };
-    return hubInputResponse(request);
-  };
-  const hook = await renderHook(() => useHubController({ hub: true }));
-  cleanups.push(() => hook.unmount());
-  await act(async () => {
-    Socket.instances[0]!.readyState = 1;
-    Socket.instances[0]!.onopen?.();
-    await flushMicrotasks();
-    hook.result.current.setDraft("read-only draft");
-  });
-  await act(async () => {
-    expect(hook.result.current.send()).toBe(true);
-    await flushMicrotasks();
-  });
-  expect(writes).toEqual([]);
-  expect(hook.result.current.error).toContain("仅供查看");
-  expect(hook.result.current.draft).toBe("read-only draft");
-  expect(hook.result.current.uncertain).toBe(false);
-});
+test.each(["read-only protocol", "foreign session"])(
+  "Hub preserves editable drafts on %s",
+  async (mode) => {
+    environment();
+    globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
+    const writes: string[] = [];
+    const opened: string[] = [];
+    Socket.respond = (request) => {
+      if (request.method === hubSubmit || request.method === "agent/run")
+        writes.push(request.method);
+      if (request.method === "session-v2/sessions/open")
+        opened.push(request.params.sessionId as string);
+      // A Hub without Session v3 can only be viewed; it is never used to send.
+      if (mode === "read-only protocol" && request.method === "initialize")
+        return {
+          id: request.id,
+          result: {
+            sessionVersion: 2,
+            hostId: hubHost,
+            capabilities: { methods: [], maxPageFrames: 64 },
+          },
+        };
+      return hubInputResponse(request);
+    };
+    const hook = await renderHook(() => useHubController({ hub: true }));
+    cleanups.push(() => hook.unmount());
+    await act(async () => {
+      Socket.instances[0]!.readyState = 1;
+      Socket.instances[0]!.onopen?.();
+      await flushMicrotasks();
+    });
+    // A Session the Hub refuses (-32010) is shown as denied, never read another way.
+    if (mode === "foreign session")
+      await act(async () => {
+        await hook.result.current.selectSession("not-in-this-hub");
+        await flushMicrotasks();
+      });
+    await act(async () => hook.result.current.setDraft("read-only draft"));
+    await act(async () => {
+      // Refused before anything is sent: the draft and attachments stay in the composer.
+      expect(hook.result.current.send()).toBe(false);
+      await flushMicrotasks();
+    });
+    expect(writes).toEqual([]);
+    expect(hook.result.current.error).toContain(
+      mode === "read-only protocol" ? "仅供查看" : "草稿已保留",
+    );
+    expect(hook.result.current.draft).toBe("read-only draft");
+    expect(hook.result.current.uncertain).toBe(false);
+    expect(opened).toEqual(mode === "foreign session" ? ["not-in-this-hub"] : []);
+    if (mode === "foreign session")
+      expect(hook.result.current.sessionFeed).toMatchObject({ phase: "failed", items: [] });
+  },
+);
 
-test("Hub pages preserve the live checkpoint while older details and a terminal frame cross", async () => {
+test("Hub pages keep the shown checkpoint while an older page, live hints and the end of the run cross", async () => {
   environment();
   setApiProject(projectA);
   globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
   const target = "paged-session";
-  const requests: SocketRequest[] = [];
-  const oldQueries: SocketRequest[] = [];
-  const cursor = (sequence: number) => Buffer.from(JSON.stringify({
-    identity: "fixture-output", sequence, offset: sequence * 100,
-  })).toString("base64url");
   const long = "多页𠮷".repeat(17500);
-  const bytes = Buffer.from(JSON.stringify({ type: "text_delta", text: long }));
-  const fragment = (index: number) => ({
-    id: "long-output", index, total: 3, data: bytes.subarray(index * 60000, (index + 1) * 60000).toString("base64"),
-  });
-  const frames = [
-    { event: { type: "session_user_message", clientMessageId: "input-id", text: "original",
-      attachments: [{ name: "fixture.png", mime: "image/png", size: 8, path: ".code-shell/attachments/paged-session/fixture.png" }] } },
-    { event: { type: "tool_use_start", toolCall: { id: "call", toolName: "Read", args: { detail: "complete args" } } } },
-    { event: { type: "tool_result", result: { id: "call", result: "complete tool result" } } },
-    { event: { type: "text_delta", text: "tail:" } },
-    { fragment: fragment(0) }, { fragment: fragment(1) }, { fragment: fragment(2) },
-    { event: { type: "turn_complete", reason: "completed" } },
-    { event: { type: "session_title", title: "Latest title" } },
-  ].map((frame, i) => ({ ...frame, sequence: i + 1, cursor: cursor(i + 1), runId: "native-run",
-    producer: { kind: "protocol", id: "native-fixture" } }));
-  function reply(request: SocketRequest, from: number, next: number, through: number, earlier?: boolean) {
-    const complete = next === through;
-    const boundary = { from: cursor(from), next: cursor(next), through: cursor(through), complete,
-      ...(earlier === undefined ? {} : { earlier }) };
-    return {
-      id: request.id,
-      result: {
-        projection: {
-          hostId: hubHost, projectId: hubProject, sessionId: target,
-          state: { stateVersion: next >= 8 ? 70 : 60, status: next >= 8
-            ? { kind: "terminal", reason: "completed" } : { kind: "active" } },
-          journal: { status: "ok", historicalGap: false, ...boundary },
-          items: [], turns: [],
-        },
-        page: { version: 1, status: "ok", ...boundary, coverageStart: cursor(0), frames: frames.slice(from, next) },
-      },
-    };
-  }
+  // Eleven turns: the first page shows the newest ten, the oldest stays behind.
+  hubV3.session(
+    target,
+    [
+      { clientMessageId: "input-id", user: "original", answer: "first answer" },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        clientMessageId: `later-${i}`,
+        user: `later ${i}`,
+        answer: `reply ${i}`,
+      })),
+    ],
+    { runState: "running" },
+  );
+  const oldQueries: SocketRequest[] = [];
   Socket.respond = (request) => {
-    if (request.method === "initialize") {
-      const hello = hubInputResponse(request) as { result: { capabilities: { methods: string[] } } };
-      hello.result.capabilities.methods.push("session-v2/sessions/readOutput", "session-v2/sessions/readItem");
-      return hello;
-    }
-    if (request.method === "session-v2/resolve") return { id: request.id, result: { kind: "v2", projectId: hubProject } };
-    if (request.method === "serve/sessionOutputPage") {
-      requests.push(request);
-      if (requests.length === 1) return reply(request, 2, 4, 4, true);
-      return;
-    }
-    if (["session_detail", "output_journal", "output_coverage"].includes(String(request.params.type)))
+    if (
+      ["serve/sessionOutputPage", "session-v2/resolve"].includes(request.method) ||
+      ["session_detail", "output_journal", "output_coverage"].includes(String(request.params.type))
+    )
       oldQueries.push(request);
     return hubInputResponse(request);
   };
@@ -1379,134 +1513,158 @@ test("Hub pages preserve the live checkpoint while older details and a terminal 
   const app = () => hook.result.current;
   const ws = Socket.instances[0]!;
   const deliver = (message: unknown) => ws.onmessage?.({ data: JSON.stringify(message) });
-  const hint = (sequence: number) => {
-    deliver({ method: "agent/streamEvent", params: {
-      sessionId: target, event: { type: "text_delta", text: "must not replay the live hint", outputCursor: cursor(sequence) },
-    } });
-    deliver({ method: "serve/sessionOutputChanged", params: { sessionId: target, outputCursor: cursor(sequence) } });
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await flushMicrotasks();
   };
-  await act(async () => { ws.readyState = 1; ws.onopen?.(); });
-  await act(async () => { await app().selectSession(target); });
-  expect(app().historyHasEarlier).toBe(true);
-  await act(async () => { void app().loadEarlierHistory?.(); });
-  expect(requests[1]?.params).toMatchObject({ history: { before: cursor(2) } });
-  await act(async () => hint(5));
-  expect(requests[2]?.params).toMatchObject({ after: cursor(4) });
-  await act(async () => deliver(reply(requests[2]!, 4, 5, 8)));
-  expect(requests[3]?.params).toMatchObject({ after: cursor(5), through: cursor(8) });
-  await act(async () => hint(9));
-  await act(async () => deliver(reply(requests[3]!, 5, 8, 8)));
-  expect(requests[4]?.params).toMatchObject({ after: cursor(8) });
-  await act(async () => deliver(reply(requests[4]!, 8, 9, 9)));
-  await act(async () => deliver(reply(requests[1]!, 0, 2, 2, false)));
-  expect(app().historyHasEarlier).toBe(false);
-  expect(app().chat.items).toMatchObject([
-    { kind: "user", clientMessageId: "input-id", attachments: [{ name: "fixture.png", mime: "image/png" }] },
-    { kind: "tool", sourceRunId: "native-run", args: { detail: "complete args" }, result: "complete tool result" },
-    { kind: "assistant", text: "tail:" + long, done: true },
-  ]);
-  expect(app().chat.title).toBe("Latest title");
-  await act(async () => hint(10));
-  expect(requests[5]?.params).toMatchObject({ after: cursor(9) });
-  await act(async () => deliver({ id: requests[5]!.id, result: {
-    projection: { hostId: hubHost, projectId: hubProject, sessionId: target,
-      state: { stateVersion: 71, status: { kind: "unknown" } },
-      journal: { status: "expired" }, items: [], turns: [] },
-    page: { version: 1, status: "incomplete", reason: "retention_expired", frames: [], complete: false },
-  } }));
-  expect(app().replayNote).toContain("已保留当前可见内容");
-  expect(app().chat.items).toHaveLength(3);
+  const texts = () =>
+    (app().sessionFeed?.items ?? []).map((item) =>
+      item.type === "userMessage" || item.type === "agentMessage" ? item.text.text : item.type,
+    );
+  // Live hints are never replayed into the record.
+  const hint = () =>
+    deliver({
+      method: "agent/streamEvent",
+      params: {
+        sessionId: target,
+        event: { type: "text_delta", text: "must not replay the live hint" },
+      },
+    });
+  await act(async () => {
+    ws.readyState = 1;
+    ws.onopen?.();
+    await settle();
+  });
+  await act(async () => {
+    await app().selectSession(target);
+    await settle();
+  });
+  expect(app().sessionFeed?.hasOlder).toBe(true);
+  expect(texts()[0]).toBe("later 0");
+  hubV3.hold = ({ method }) => method === "session-v2/turns/list";
+  await act(async () => {
+    void app().sessionFeed!.loadOlder!().catch(() => {});
+    await settle();
+  });
+  const older = hubV3.held[0]!;
+  hubV3.hold = undefined;
+  // The run ends with a long answer while the older page is on the wire.
+  hubV3.publish(target, { clientMessageId: "final-id", user: "final", answer: "tail:" + long });
+  await act(async () => {
+    hint();
+    deliver({ method: "serve/sessionStatus", params: { sessionId: target, running: false } });
+    await settle();
+  });
+  await act(async () => {
+    await app().selectSession(target);
+    await settle();
+  });
+  await act(async () => {
+    hint();
+    deliver(hubV3.release(older));
+    await settle();
+  });
+  // A page that crossed a newer read is dropped and asked for again.
+  for (let i = 0; i < 4 && app().sessionFeed?.hasOlder; i++)
+    await act(async () => {
+      await app().sessionFeed!.loadOlder!().catch(() => {});
+      await settle();
+    });
+  expect(app().sessionFeed?.hasOlder).toBeFalsy();
+  const expected = [
+    "original",
+    "first answer",
+    ...Array.from({ length: 10 }, (_, i) => [`later ${i}`, `reply ${i}`]).flat(),
+    "final",
+  ];
+  expect(texts().slice(0, -1)).toEqual(expected);
+  expect(texts().join("")).not.toContain("must not replay");
+  // The last answer is a preview; its full text is read back by range.
+  const answer = app().sessionFeed!.items.at(-1)!;
+  expect(answer).toMatchObject({ type: "agentMessage", text: { truncated: true } });
+  const full = await readHubField(app().sessionFeed!.readRange!, answer, "text");
+  expect(full).toEqual({ status: "ok", text: "tail:" + long });
   expect(oldQueries).toEqual([]);
+  // A dropped connection reconciles from the shown watermark: nothing is lost or repeated.
+  const shown = texts();
   await act(async () => {
     ws.close();
     app().retryConnection();
     Socket.instances[1]!.readyState = 1;
     Socket.instances[1]!.onopen?.();
+    await settle();
   });
-  expect(requests[6]?.params).toMatchObject({ after: cursor(9) });
+  expect(texts()).toEqual(shown);
+  console.log(
+    "SV13_WEB_OUTPUT",
+    JSON.stringify({
+      sessionId: target,
+      inputId: "input-id",
+      receipts: 0,
+      reads: hubV3.requests.map(({ method }) => method).filter((m) => m.startsWith("session-v2/")),
+      rows: texts().length,
+    }),
+  );
+  // A late open for the previous project never reaches a draft of the next one.
   const next = Socket.instances[1]!;
-  const replacement = (packet: unknown) => next.onmessage?.({ data: JSON.stringify(packet) });
-  await act(async () => replacement({ id: requests[6]!.id, result: {
-    projection: { hostId: hubHost, projectId: hubProject, sessionId: target,
-      state: { stateVersion: 73, status: { kind: "unknown" } },
-      journal: { status: "invalid_cursor" }, items: [], turns: [] },
-    page: { version: 1, status: "cursor_invalid", frames: [], complete: false },
-  } }));
-  expect(app().chat.items).toHaveLength(3);
-  expect(app().replayNote).toContain("已保留当前可见内容");
-  await act(async () => replacement({ method: "serve/sessionOutputChanged",
-    params: { sessionId: target, outputCursor: cursor(12) },
-  }));
-  expect(requests[7]?.params).toMatchObject({ after: cursor(9) });
-  console.log("SV13_WEB_OUTPUT", JSON.stringify({
-    sessionId: target, inputId: "input-id", receipts: 0,
-    history: requests.map(({ id, params }) => [id, params.after, params.through, params.history]),
-    rows: app().chat.items.map((row) => row.kind),
-  }));
+  hubV3.hold = ({ method }) => method === "session-v2/sessions/open";
+  await act(async () => {
+    void app().selectSession(target);
+    await settle();
+  });
+  const late = hubV3.held[0];
+  hubV3.hold = undefined;
   await act(async () => {
     setApiProject(projectB);
     app().newSession();
     app().setDraft("draft in second project");
-    replacement(reply(requests[7]!, 9, 9, 9));
+    if (late) next.onmessage?.({ data: JSON.stringify(hubV3.release(late)) });
+    await settle();
   });
-  expect(app().chat.items).toEqual([]);
+  expect(app().sessionFeed).toMatchObject({ phase: "empty", items: [] });
   expect(app().draft).toBe("draft in second project");
-  await act(async () => next.onclose?.({ code: 4401 }));
-  expect(app().chat.items).toEqual([]);
+  await act(async () => {
+    next.onclose?.({ code: 4401 });
+    await settle();
+  });
+  expect(app().sessionFeed?.items ?? []).toEqual([]);
+  expect(app().sessions).toEqual([]);
+  expect(oldQueries).toEqual([]);
 });
 
 const concurrentHubPages = [
-  ["HF", "HF", false], ["HF", "FH", false], ["FH", "HF", false], ["FH", "FH", false],
-  ["HF", "HF", true], ["HF", "FH", true], ["FH", "HF", true], ["FH", "FH", true],
+  ["HF", "HF", false],
+  ["HF", "FH", false],
+  ["FH", "HF", false],
+  ["FH", "FH", false],
+  ["HF", "HF", true],
+  ["HF", "FH", true],
+  ["FH", "HF", true],
+  ["FH", "FH", true],
 ] as const;
 
-async function checkConcurrentHubPages(requests: string, replies: string, empty: boolean, withPrefix: boolean) {
+/**
+ * v3: an older page (`turns/list`, H) and a re-read of the shown Session
+ * (`sessions/changes`, F) race in every request and reply order. The view
+ * ends with every turn exactly once, in order, and never drops a shown item.
+ * `leave`: a reply for a Session the page left is never shown in the draft.
+ */
+async function checkConcurrentHubPages(
+  requests: string,
+  replies: string,
+  empty: boolean,
+  leave: boolean,
+) {
   environment();
   globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
-  const scope = { hostId: hubHost, projectId: hubProject, sessionId: "concurrent-pages" };
-  const cursor = (sequence: number) => Buffer.from(JSON.stringify({
-    identity: "racing-output", sequence, offset: sequence * 100,
-  })).toString("base64url");
-  const frames = [
-    { type: "session_user_message", clientMessageId: "original-racing-input", text: "Original user" },
-    { type: "text_delta", text: "Verified assistant" },
-    { type: "turn_complete", reason: "completed" },
-    { type: "session_title", title: "Live title" },
-  ].map((event, index) => ({ cursor: cursor(index + 1), sequence: index + 1, event }));
-  const prefix = {
-    anchor: "prefix-turn",
-    complete: !empty,
-    items: [{ inputId: "prefix-input", turnId: "prefix-turn", text: "Original user", attachments: [{
-      name: "first.png", mime: "image/png", size: 68,
-      path: `.code-shell/attachments/${scope.sessionId}/0123456789abcdef-first.png`,
-    }] }],
-  };
-  const response = (request: SocketRequest, from: number, through: number, earlier?: boolean) => {
-    const journal = {
-      from: cursor(from), through: cursor(through), next: cursor(through), complete: true, earlier,
-    };
-    return { id: request.id, result: {
-      projection: { ...scope, state: { stateVersion: through, status: { kind: "terminal", reason: "completed" } },
-        journal: { status: "ok", historicalGap: false, ...journal }, turns: [], items: [] },
-      page: { version: 1, status: "ok", coverageStart: cursor(0), frames: frames.slice(from, through),
-        ...(withPrefix && { legacyBaseThroughEventId: prefix.anchor }), ...journal },
-      ...(withPrefix && !request.params.after && !request.params.history?.before && { historyPrefix: prefix }),
-    } };
-  };
-  const pages: SocketRequest[] = [];
+  const sessionId = "concurrent-pages";
+  const turns = Array.from({ length: 12 }, (_, i) => ({
+    clientMessageId: `input-${i + 1}`,
+    user: `question ${i + 1}`,
+    answer: `answer ${i + 1}`,
+  }));
+  hubV3.session(sessionId, turns);
   Socket.respond = (request) => {
-    if (request.method === "initialize") {
-      const hello = hubInputResponse(request) as { result: { capabilities: { methods: string[] } } };
-      hello.result.capabilities.methods.push("session-v2/sessions/readOutput");
-      return hello;
-    }
-    if (request.method === "session-v2/resolve")
-      return { id: request.id, result: { kind: "v2", projectId: hubProject } };
-    if (request.method === "serve/sessionOutputPage") {
-      pages.push(request);
-      if (pages.length === 1) return response(request, 1, 3, true);
-      return;
-    }
+    expect(["serve/sessionOutputPage", "session-v2/resolve"]).not.toContain(request.method);
     expect(request.params.type).not.toBe("session_detail");
     return hubInputResponse(request);
   };
@@ -1514,57 +1672,102 @@ async function checkConcurrentHubPages(requests: string, replies: string, empty:
   cleanups.push(() => hook.unmount());
   const app = () => hook.result.current;
   const ws = Socket.instances[0]!;
-  await act(async () => { ws.readyState = 1; ws.onopen?.(); });
-  await act(async () => { await app().selectSession(scope.sessionId); });
-  expect(app().historyHasEarlier).toBe(true);
-  if (withPrefix) expect(app().chat.items[0]).toMatchObject({ clientMessageId: "prefix-input" });
+  await act(async () => {
+    ws.readyState = 1;
+    ws.onopen?.();
+    await flushMicrotasks();
+  });
+  await act(async () => {
+    await app().selectSession(sessionId);
+    await flushMicrotasks();
+  });
+  const texts = () =>
+    (app().sessionFeed?.items ?? []).map((item) =>
+      item.type === "userMessage" || item.type === "agentMessage" ? item.text.text : item.type,
+    );
+  // The first page holds the newest ten turns; two older ones remain.
+  expect(app().sessionFeed?.hasOlder).toBe(true);
+  expect(texts()).toHaveLength(20);
+  expect(texts()[0]).toBe("question 3");
+  hubV3.hold = ({ method }) =>
+    method === "session-v2/turns/list" || method === "session-v2/sessions/changes";
   for (const direction of requests) {
     await act(async () => {
-      if (direction === "H") void app().loadEarlierHistory!();
-      else void app().selectSession(scope.sessionId);
+      if (direction === "H") void app().sessionFeed!.loadOlder!().catch(() => {});
+      else void app().selectSession(sessionId);
+      await flushMicrotasks();
     });
   }
-  expect(pages.slice(1).map(({ params }) => params.history ? "H" : "F").join("")).toBe(requests);
-  const history = pages[1 + requests.indexOf("H")]!;
-  const forward = pages[1 + requests.indexOf("F")]!;
-  expect(history.params).toMatchObject({ history: { before: cursor(1) } });
-  expect(forward.params).toMatchObject({ after: cursor(3) });
+  const held = () =>
+    hubV3.held.map(({ method }) => (method === "session-v2/turns/list" ? "H" : "F")).join("");
+  expect(held()).toBe(requests);
+  if (!empty)
+    hubV3.publish(sessionId, {
+      clientMessageId: "input-13",
+      user: "question 13",
+      answer: "answer 13",
+    });
   for (const direction of replies) {
-    const message = direction === "H"
-      ? response(history, 0, 1, false)
-      : response(forward, 3, empty ? 3 : 4);
-    await act(async () => ws.onmessage?.({ data: JSON.stringify(message) }));
-    if (withPrefix) expect(app().chat.items[0]).toMatchObject({ clientMessageId: "prefix-input" });
+    const before = texts();
+    const request = hubV3.held.find(
+      ({ method }) => (method === "session-v2/turns/list") === (direction === "H"),
+    )!;
+    await act(async () => {
+      ws.onmessage?.({ data: JSON.stringify(hubV3.release(request)) });
+      for (let i = 0; i < 6; i++) await flushMicrotasks();
+    });
+    // Nothing shown before a reply disappears because of it.
+    for (const text of before) expect(texts()).toContain(text);
   }
-  expect(app().historyHasEarlier).toBe(false);
-  expect(app().chat.items).toMatchObject([
-    ...(withPrefix ? [{ kind: "user", clientMessageId: "prefix-input", attachments: [{ name: "first.png" }] }] : []),
-    { kind: "user", clientMessageId: "original-racing-input" },
-    { kind: "assistant", text: "Verified assistant", done: true },
-  ]);
-  if (!empty) expect(app().chat.title).toBe("Live title");
-  expect(pages).toHaveLength(3);
-  if (withPrefix) {
-    expect(app().replayNote).toBe(empty ? "部分较早的记录无法核验，已显示可验证的内容。" : null);
-    await act(async () => { app().newSession(); });
-    await act(async () => { void app().selectSession(scope.sessionId); });
-    const late = pages[3]!;
-    expect(late.params).toMatchObject({ sessionId: scope.sessionId, history: {} });
+  hubV3.hold = undefined;
+  // A reply that crossed a re-read may be repeated once; the view settles complete.
+  for (let i = 0; i < 4 && app().sessionFeed?.hasOlder; i++)
+    await act(async () => {
+      await app().sessionFeed!.loadOlder!().catch(() => {});
+      await flushMicrotasks();
+    });
+  const count = empty ? 12 : 13;
+  expect(app().sessionFeed?.hasOlder).toBeFalsy();
+  expect(texts()).toEqual(
+    Array.from({ length: count }, (_, i) => [`question ${i + 1}`, `answer ${i + 1}`]).flat(),
+  );
+  expect(app().sessionFeed?.optimistic).toEqual([]);
+  if (leave) {
     await act(async () => {
       app().newSession();
-      ws.onmessage?.({ data: JSON.stringify(response(late, 0, 3)) });
     });
-    expect(app().chat.items).toEqual([]);
+    hubV3.hold = ({ method }) => method === "session-v2/sessions/open";
+    await act(async () => {
+      void app().selectSession(sessionId);
+      await flushMicrotasks();
+    });
+    const late = hubV3.held[0]!;
+    await act(async () => {
+      app().newSession();
+      ws.onmessage?.({ data: JSON.stringify(hubV3.release(late)) });
+      for (let i = 0; i < 6; i++) await flushMicrotasks();
+    });
+    expect(app().activeId).not.toBe(sessionId);
+    expect(app().sessionFeed).toMatchObject({ phase: "empty", items: [] });
   }
+  expect(hubV3.requests.some(({ method }) => method === "session-v2/sessions/submitInput")).toBe(
+    false,
+  );
 }
 
-test.each(concurrentHubPages)("Hub merges concurrent page requests %s, replies %s, empty forward %s", async (requests, replies, empty) => {
-  await checkConcurrentHubPages(requests, replies, empty, false);
-});
+test.each(concurrentHubPages)(
+  "Hub merges concurrent page requests %s, replies %s, empty forward %s",
+  async (requests, replies, empty) => {
+    await checkConcurrentHubPages(requests, replies, empty, false);
+  },
+);
 
-test.each(concurrentHubPages)("Hub retains the frozen prefix for requests %s, replies %s, empty forward %s", async (requests, replies, empty) => {
-  await checkConcurrentHubPages(requests, replies, empty, true);
-});
+test.each(concurrentHubPages)(
+  "Hub ignores a late page for a Session left for a draft after requests %s, replies %s, empty forward %s",
+  async (requests, replies, empty) => {
+    await checkConcurrentHubPages(requests, replies, empty, true);
+  },
+);
 
 test("a late Hub receipt for a previous workspace cannot restore over a new draft", async () => {
   environment();
@@ -1606,9 +1809,12 @@ test("a late Hub receipt for a previous workspace cannot restore over a new draf
   });
   await act(async () => {
     current.result.current.setDraft("new workspace");
-    oldSocket.onmessage?.({ data: JSON.stringify({
-      id: original!.id, result: { receipt: { ...key, status: "rejected", message: "old reply" } },
-    }) });
+    oldSocket.onmessage?.({
+      data: JSON.stringify({
+        id: original!.id,
+        result: { receipt: { ...key, status: "rejected", message: "old reply" } },
+      }),
+    });
     await flushMicrotasks();
   });
   expect(newSocket.url).toContain(`/p/${projectB}/ws`);
@@ -1618,55 +1824,31 @@ test("a late Hub receipt for a previous workspace cannot restore over a new draf
   expect(submits).toHaveLength(1);
 });
 
-type DetailReply = { running: boolean; truncated: boolean; text: string[] };
-async function runningLegacySession(options: { hold?: (count: number) => boolean } = {}) {
+/**
+ * A Session running on the Hub, shown from its published v3 items. Live
+ * `agent/streamEvent` fragments and run-status notices never feed the view:
+ * it follows the Hub through `sessions/changes`, polled while in front.
+ */
+/** Full history opens; a row check (`itemsView: notLoaded`) reads no history. */
+const historyOpens = () =>
+  hubV3.requests.filter(
+    ({ method, params }) =>
+      method === "session-v2/sessions/open" &&
+      (params.initialTurnsPage as { itemsView?: string } | undefined)?.itemsView !== "notLoaded",
+  );
+
+async function runningHubSession() {
   environment();
-  const session = {
-    sessionId: "running-legacy",
-    cwd: "/fixture",
-    startedAt: 1,
-    model: "fixture",
-    status: "active",
-    turnCount: 1,
-  };
-  const other = { ...session, sessionId: "other-session" };
-  globalThis.fetch = (async () => Response.json({ sessions: [session, other] })) as typeof fetch;
-  const state = {
-    details: 0,
-    reply: { running: true, truncated: true, text: ["saved step"] } as DetailReply,
-    held: [] as Array<{ id: number; reply: DetailReply }>,
-    fail: false,
-  };
-  const body = (id: number, reply: DetailReply) => ({
-    id,
-    result: {
-      type: "session_detail",
-      data: {
-        state: session,
-        transcript: [
-          { message: { role: "user", content: "question" } },
-          ...reply.text.map((content) => ({ message: { role: "assistant", content } })),
-        ],
-        running: reply.running,
-        streamCursor: { epoch: "hub-epoch", sequence: 5 },
-        ...(reply.running ? { liveStream: { events: [], truncated: reply.truncated } } : {}),
-      },
-    },
-  });
-  Socket.respond = ({ id, method, params }) => {
-    if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
-    if (params.type === "output_journal")
-      return { id, error: { code: -32602, message: "Unknown query type: output_journal" } };
-    if (params.type === "session_detail") {
-      state.details++;
-      if (state.fail) return { id, error: { code: -32000, message: "storage busy" } };
-      if (options.hold?.(state.details)) {
-        state.held.push({ id, reply: { ...state.reply } });
-        return;
-      }
-      return body(id, state.reply);
-    }
-    return { id, result: { type: "sessions", data: [] } };
+  hubV3.session(
+    "running-legacy",
+    [{ clientMessageId: "c-1", user: "question", answer: "saved step" }],
+    { runState: "running" },
+  );
+  hubV3.session("other-session", [{ clientMessageId: "o-1", user: "elsewhere" }]);
+  globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+  Socket.respond = (request) => {
+    expect(request.params.type).not.toBe("session_detail");
+    return hubInputResponse(request);
   };
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
@@ -1680,147 +1862,164 @@ async function runningLegacySession(options: { hold?: (count: number) => boolean
     await settle();
   });
   const deliver = (message: unknown) => socket.onmessage?.({ data: JSON.stringify(message) });
+  const reads = (sessionId = "running-legacy") =>
+    hubV3.requests.filter(
+      ({ method, params }) =>
+        [
+          "session-v2/sessions/open",
+          "session-v2/sessions/changes",
+          "session-v2/turns/list",
+        ].includes(method) && params.sessionId === sessionId,
+    ).length;
   return {
     hook,
-    state,
     settle,
+    reads,
+    deliver,
     app: () => hook.result.current,
     assistantText: () =>
-      hook.result.current.chat.items
-        .filter((item) => item.kind === "assistant")
-        .map((item) => item.text)
+      (hook.result.current.sessionFeed?.items ?? [])
+        .flatMap((item) => (item.type === "agentMessage" ? [item.text.text] : []))
         .join("|"),
-    release: (index = 0) => {
-      const [held] = state.held.splice(index, 1);
-      deliver(body(held!.id, held!.reply));
+    /** Wait for the shared client's next foreground poll (every 1.5 s). */
+    poll: async () => {
+      await act(async () => {
+        await Bun.sleep(1700);
+        await settle();
+      });
     },
-    live: (hubSequence: number, event: Record<string, unknown>, hubEpoch = "hub-epoch", sessionId = "running-legacy") =>
+    finish: () =>
+      hubV3.publish("running-legacy", {
+        clientMessageId: "c-2",
+        user: "more",
+        answer: "fresh tail",
+      }),
+    live: (
+      hubSequence: number,
+      event: Record<string, unknown>,
+      hubEpoch = "hub-epoch",
+      sessionId = "running-legacy",
+    ) =>
       deliver({ method: "agent/streamEvent", params: { sessionId, hubEpoch, hubSequence, event } }),
     status: (running: boolean, sessionId = "running-legacy") =>
       deliver({ method: "serve/sessionStatus", params: { sessionId, running } }),
   };
 }
 
-test("a running Hub Session answered durably shows the not-retained note and holds identity-less live output", async () => {
-  const f = await runningLegacySession();
+test("a running Hub Session shows only published items and ignores identity-less live output", async () => {
+  const f = await runningHubSession();
   await act(async () => {
     await f.app().selectSession("running-legacy");
+    await f.settle();
   });
-  expect(f.state.details).toBeGreaterThan(0);
-  expect(f.app().replayNote).toContain("尚未保存的内容暂不可见");
-  expect(f.app().chat.run).toBe("running");
+  expect(f.reads()).toBeGreaterThan(0);
   expect(f.assistantText()).toBe("saved step");
   await act(async () => {
-    // Already covered by the snapshot cursor, from a different Hub epoch, or
-    // newer but without identity: none of them may be guessed into the record.
     f.live(5, { type: "text_delta", text: "stale" });
     f.live(6, { type: "text_delta", text: "fresh" });
     f.live(7, { type: "text_delta", text: "foreign" }, "other-epoch");
-    // Stable identities still render once even when repeated.
     f.live(8, { type: "session_user_message", text: "question", clientMessageId: "c-2" });
     f.live(9, { type: "session_user_message", text: "question", clientMessageId: "c-2" });
+    await f.settle();
   });
   expect(f.assistantText()).toBe("saved step");
-  expect(f.app().chat.items.filter((item) => item.kind === "user")).toHaveLength(2);
-  expect(f.app().replayNote).toContain("尚未保存的内容暂不可见");
+  expect(shownInputs(f.app())).toEqual([{ clientMessageId: "c-1", text: "question" }]);
+  expect(f.app().replayNote).toBeNull();
 });
 
-test("a spectator re-reads the authoritative record once the run ends and clears the note", async () => {
-  const f = await runningLegacySession();
+test("a spectator reaches the authoritative record once the run ends, without re-reading on status", async () => {
+  const f = await runningHubSession();
   await act(async () => {
     await f.app().selectSession("running-legacy");
+    await f.settle();
   });
-  const before = f.state.details;
-  f.state.reply = { running: false, truncated: false, text: ["saved step", "fresh tail"] };
+  const opens = historyOpens().length;
+  f.finish();
   await act(async () => {
+    f.status(false);
     f.status(false);
     await f.settle();
   });
-  expect(f.state.details).toBe(before + 1);
+  // A terminal notice is not a read trigger; the next poll brings the tail.
+  expect(historyOpens()).toHaveLength(opens);
+  await f.poll();
   expect(f.assistantText()).toBe("saved step|fresh tail");
   expect(f.app().replayNote).toBeNull();
   expect(f.app().chat.run).not.toBe("running");
-  // A repeated terminal status after convergence does not reload again.
-  await act(async () => {
-    f.status(false);
-    await f.settle();
-  });
-  expect(f.state.details).toBe(before + 1);
+  expect(historyOpens()).toHaveLength(opens);
 });
 
-test("a terminal status that crosses an in-flight snapshot triggers exactly one follow-up read", async () => {
-  const f = await runningLegacySession({ hold: (count) => count === 1 });
+test("a terminal status that crosses an in-flight open still converges to the published record", async () => {
+  const f = await runningHubSession();
+  hubV3.hold = ({ method }) => method === "session-v2/sessions/open";
   let selected!: Promise<unknown>;
   await act(async () => {
     selected = f.app().selectSession("running-legacy");
     await f.settle();
   });
-  expect(f.state.held).toHaveLength(1);
-  f.state.reply = { running: false, truncated: false, text: ["saved step", "fresh tail"] };
+  expect(hubV3.held).toHaveLength(1);
+  hubV3.hold = undefined;
+  // The answer on the wire predates the end of the run.
+  const early = hubV3.release(hubV3.held[0]!);
+  f.finish();
   await act(async () => {
-    // The run finished while the (running, truncated) answer was on the wire.
     f.status(false);
     f.status(false);
     await f.settle();
   });
-  expect(f.state.details).toBe(1);
   await act(async () => {
-    f.release();
+    f.deliver(early);
     await selected;
     await f.settle();
   });
-  expect(f.state.details).toBe(2);
+  expect(f.assistantText()).toBe("saved step");
+  await f.poll();
   expect(f.assistantText()).toBe("saved step|fresh tail");
-  expect(f.app().replayNote).toBeNull();
+  expect(historyOpens()).toHaveLength(1);
 });
 
-test("another Session's terminal status and a still-running re-read do not loop", async () => {
-  const f = await runningLegacySession();
+test("another Session's terminal status and live output do not read the shown Session", async () => {
+  const f = await runningHubSession();
   await act(async () => {
     await f.app().selectSession("running-legacy");
+    await f.settle();
   });
-  const before = f.state.details;
+  const before = f.reads();
   await act(async () => {
     f.status(false, "other-session");
     f.live(6, { type: "text_delta", text: "elsewhere" }, "hub-epoch", "other-session");
     await f.settle();
   });
-  expect(f.state.details).toBe(before);
+  expect(f.reads()).toBe(before);
+  expect(f.reads("other-session")).toBe(0);
   expect(f.assistantText()).toBe("saved step");
-  // A stale terminal status whose re-read still reports a running follow-up:
-  // one read, the note stays, and no further reads are scheduled on their own.
-  await act(async () => {
-    f.status(false);
-    await f.settle();
-  });
-  expect(f.state.details).toBe(before + 1);
-  expect(f.app().replayNote).toContain("尚未保存的内容暂不可见");
-  await act(async () => {
-    await f.settle();
-  });
-  expect(f.state.details).toBe(before + 1);
 });
 
-test("a failed re-read after the run keeps saved content and retries on the next terminal status", async () => {
-  const f = await runningLegacySession();
+test("a failed poll keeps saved content and the next poll brings the tail", async () => {
+  const f = await runningHubSession();
   await act(async () => {
     await f.app().selectSession("running-legacy");
-  });
-  const before = f.state.details;
-  f.state.fail = true;
-  await act(async () => {
-    f.status(false);
     await f.settle();
   });
-  expect(f.state.details).toBe(before + 1);
-  expect(f.assistantText()).toBe("saved step");
-  f.state.fail = false;
-  f.state.reply = { running: false, truncated: false, text: ["saved step", "fresh tail"] };
-  await act(async () => {
-    f.status(false);
-    await f.settle();
-  });
-  expect(f.state.details).toBe(before + 2);
+  let failures = 0;
+  const respond = Socket.respond!;
+  Socket.respond = (request) => {
+    if (request.method === "session-v2/sessions/changes" && failures++ === 0)
+      return { id: request.id, error: { code: -32000, message: "storage busy" } };
+    return respond(request);
+  };
+  f.finish();
+  await f.poll();
+  expect(failures).toBeGreaterThan(0);
+  expect(f.assistantText()).toContain("saved step");
+  for (let i = 0; i < 3 && f.assistantText() !== "saved step|fresh tail"; i++) {
+    if (f.app().sessionFeed?.retry)
+      await act(async () => {
+        f.app().sessionFeed!.retry!();
+        await f.settle();
+      });
+    else await f.poll();
+  }
   expect(f.assistantText()).toBe("saved step|fresh tail");
   expect(f.app().replayNote).toBeNull();
 });
@@ -1830,11 +2029,11 @@ test("identical Hub text sent twice uses two input IDs, each accepted once and n
   globalThis.fetch = (async () => Response.json({ sessions: [] })) as typeof fetch;
   const submitted: SocketRequest[] = [];
   Socket.respond = (request) => {
-    const { id, method, params } = request;
+    const { method } = request;
     if (method === hubSubmit) {
       submitted.push(request);
-      const { input: _input, channel: _channel, ...key } = params;
-      return { id, result: { receipt: { ...key, status: "accepted", turnId: `turn-${submitted.length}` } } };
+      // The fixture Hub accepts and publishes it as a v3 user item.
+      return hubV3.respond(request);
     }
     if (method === "agent/run") throw new Error("Hub input must not use the legacy run frame");
     return hubInputResponse(request);
@@ -1856,6 +2055,16 @@ test("identical Hub text sent twice uses two input IDs, each accepted once and n
       for (let index = 0; index < 6; index++) await flushMicrotasks();
     });
     expect(hook.result.current.uncertain).toBe(false);
+    // The Hub ends the run; only then is the next input taken.
+    await act(async () => {
+      socket.onmessage?.({
+        data: JSON.stringify({
+          method: "serve/sessionStatus",
+          params: { sessionId: hook.result.current.activeId, running: false },
+        }),
+      });
+      for (let index = 0; index < 6; index++) await flushMicrotasks();
+    });
   }
   expect(submitted).toHaveLength(2);
   expect(submitted.map(({ params }) => (params.input as { task: string }).task)).toEqual([
@@ -1866,7 +2075,9 @@ test("identical Hub text sent twice uses two input IDs, each accepted once and n
   expect(a.inputId).not.toBe(b.inputId);
   expect(a.operationId).not.toBe(b.operationId);
   expect(a.sessionId).toBe(b.sessionId);
-  const users = hook.result.current.chat.items.filter((item) => item.kind === "user");
-  expect(users.map((item) => item.clientMessageId)).toEqual([a.inputId, b.inputId]);
+  expect(shownInputs(hook.result.current)).toEqual([
+    { clientMessageId: a.inputId, text: "same words" },
+    { clientMessageId: b.inputId, text: "same words" },
+  ]);
   expect(hook.result.current.draft).toBe("");
 });

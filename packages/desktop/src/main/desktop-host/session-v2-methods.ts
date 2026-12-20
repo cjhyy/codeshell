@@ -318,6 +318,7 @@ export function sessionV2Methods(
             service: directory.service,
             authority: desktopDirectoryAuthority(directory, local.directory),
             decisions,
+            subagents: liveSource.subagents,
             read: (command) => storage.readHistory!(command),
             assertCurrent() {
               local.checkDelivery();
@@ -399,7 +400,10 @@ export function sessionV2Methods(
           requireSession(storage.output(input, roots, !!ctx.activity)),
         );
         if (activity?.steps)
-          ctx.activity?.({ steps: activity.steps, ...(activity.media?.length && { media: activity.media }) });
+          ctx.activity?.({
+            steps: activity.steps,
+            ...(activity.media?.length && { media: activity.media }),
+          });
         return output;
       },
       true,
@@ -453,6 +457,7 @@ export function sessionV2Methods(
               service: directory.service,
               authority: desktopDirectoryAuthority(directory, local.directory),
               decisions: directory.decisions,
+              subagents: liveSource?.subagents,
               read: (command) => storage.readHistory!(command),
             });
             guard = () => {
@@ -500,7 +505,11 @@ export function sessionV2Methods(
 
   const directoryReads = new Map<string, DesktopHostMethod>();
   if (directory && workspace) {
-    for (const method of [directoryMethods.list, directoryMethods.settings, directoryMethods.meta] as const) {
+    for (const method of [
+      directoryMethods.list,
+      directoryMethods.settings,
+      directoryMethods.meta,
+    ] as const) {
       const write = method !== directoryMethods.list;
       directoryReads.set(method, {
         ...(write && {
@@ -515,7 +524,8 @@ export function sessionV2Methods(
           const lease = write ? directory.reserve(ctx) : undefined;
           try {
             const authority = desktopDirectoryAuthority(directory, {
-              ...desktopHistoryAuthority(ctx), permit: lease?.permit,
+              ...desktopHistoryAuthority(ctx),
+              permit: lease?.permit,
             });
             return await directory.service.read(method, params, authority);
           } finally {
@@ -574,7 +584,12 @@ export function sessionV2Methods(
   ) {
     const result = await requireSession(
       storage.inputReservation(
-        input, roots, ctx.principal, fingerprint, reserve, draft,
+        input,
+        roots,
+        ctx.principal,
+        fingerprint,
+        reserve,
+        draft,
         allowed?.map(({ id, identity }) => ({ rootId: id, identity })),
       ),
     );
@@ -603,7 +618,9 @@ export function sessionV2Methods(
   async function mobileDraftAuthority(ctx: SessionReadAuthority, sessionId: string) {
     // Storage still requires a selected fresh root to create, or the original durable
     // draft principal for a provisional receipt. Registered Sessions keep disk authority.
-    return await storage.registeredProject(sessionId) === null ? { ...ctx, capture: undefined } : ctx;
+    return (await storage.registeredProject(sessionId)) === null
+      ? { ...ctx, capture: undefined }
+      : ctx;
   }
 
   async function getReceipt(ctx: SessionReadAuthority, params: unknown, draft?: MobileDraftRoot) {
@@ -735,9 +752,18 @@ export function sessionV2Methods(
         authority.assertCurrent();
         return { result };
       }
-      if (authority.version === 3 && directory &&
-          (method === directoryMethods.list || method === directoryMethods.settings || method === directoryMethods.meta)) {
-        const result = await directory.service.read(method, params, desktopDirectoryAuthority(directory, authority));
+      if (
+        authority.version === 3 &&
+        directory &&
+        (method === directoryMethods.list ||
+          method === directoryMethods.settings ||
+          method === directoryMethods.meta)
+      ) {
+        const result = await directory.service.read(
+          method,
+          params,
+          desktopDirectoryAuthority(directory, authority),
+        );
         return { result };
       }
       const run = handlers.get(method);
@@ -794,18 +820,22 @@ export function sessionV2Methods(
       if (input.channel !== "mobile") throw new InvalidParams();
       const key = keyOf(input);
       const authority = draft ? await mobileDraftAuthority(ctx, key.sessionId) : ctx;
-      return await projectRead(key, authority, async (roots, _scope, _workspace, current, allowed) => {
-        current();
-        const bound = draft && {
-          rootId: draft.rootId,
-          identity: draft.identity,
-          cwd: allowed.find(({ id }) => id === draft.rootId)?.path,
-        };
-        const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
-        return record.kind === "reserved"
-          ? { token: record.token }
-          : { result: { receipt: await receipt(key, record) } };
-      });
+      return await projectRead(
+        key,
+        authority,
+        async (roots, _scope, _workspace, current, allowed) => {
+          current();
+          const bound = draft && {
+            rootId: draft.rootId,
+            identity: draft.identity,
+            cwd: allowed.find(({ id }) => id === draft.rootId)?.path,
+          };
+          const record = await reservation(key, ctx, roots, digest(input), true, bound, allowed);
+          return record.kind === "reserved"
+            ? { token: record.token }
+            : { result: { receipt: await receipt(key, record) } };
+        },
+      );
     } catch (error) {
       return { error: mobileError(error) };
     }
@@ -817,16 +847,25 @@ export function sessionV2Methods(
     signal: AbortSignal,
   ) {
     try {
-      return await projectRead(input, authority, async (roots, _scope, workspace, assertCurrent) => {
-        if (!workspace || !authority.visible(input.sessionId)) throw new HostRevokedError();
-        const resolved = await requireSession(storage.attachment(input, roots));
-        assertCurrent();
-        if (resolved.status !== "ok") return resolved;
-        const result = await readSessionAttachment(workspace.cwd, input.sessionId, resolved.file, signal);
-        assertCurrent();
-        if (!authority.visible(input.sessionId)) throw new HostRevokedError();
-        return result;
-      });
+      return await projectRead(
+        input,
+        authority,
+        async (roots, _scope, workspace, assertCurrent) => {
+          if (!workspace || !authority.visible(input.sessionId)) throw new HostRevokedError();
+          const resolved = await requireSession(storage.attachment(input, roots));
+          assertCurrent();
+          if (resolved.status !== "ok") return resolved;
+          const result = await readSessionAttachment(
+            workspace.cwd,
+            input.sessionId,
+            resolved.file,
+            signal,
+          );
+          assertCurrent();
+          if (!authority.visible(input.sessionId)) throw new HostRevokedError();
+          return result;
+        },
+      );
     } catch (error) {
       if (error instanceof HostRevokedError) return { status: "denied" as const };
       throw error;

@@ -117,9 +117,9 @@ try {
       assert.equal(offline.length, 4);
       const fresh = await connect("final-passcode");
       const reply = once(fresh, "message", {signal:AbortSignal.timeout(2000)});
-      fresh.send(JSON.stringify({type:"session.list"}));
+      fresh.send(JSON.stringify({type:"room.projects"}));
       const value = JSON.parse(String((await reply)[0]));
-      assert.equal(value.request, "session.list");
+      assert.equal(value.request, "room.projects");
       assert.equal(host.hasAuthenticatedViewer(value.viewerId, device.id), true);
       assert.deepEqual(host.onlineDeviceIds(), [device.id]);
     } finally {

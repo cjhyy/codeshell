@@ -34,7 +34,13 @@ export function nativeModelChoices(configuration: HubConfiguration | null): Mode
 }
 
 /** Persisted provider identity also covers sessions saved without a model alias. */
-export function desktopRuntimeModel(session?: { model?: string; provider?: string }): string {
+export function desktopRuntimeModel(session?: {
+  model?: string;
+  provider?: string;
+  /** A Session v3 row's own runtime; a native Session's model is never external. */
+  runtime?: string;
+}): string {
+  if (session?.runtime === "native") return "";
   if (session?.provider === "codex" || session?.provider === "claude-code")
     return session.model?.startsWith(`${session.provider}/`)
       ? session.model

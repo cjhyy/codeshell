@@ -38,11 +38,9 @@ const bundle = await build({
       // Whether this Web build reads authoritative run-status snapshots from the Hub.
       window.hubRunStatusClient=typeof ProtocolClient.prototype.sessionRunStatus==='function';
       window.fixtureRuns=[];window.fixtureReceipts=[];window.fixtureUnexpected=[];window.fixtureRunStatus=[];
-      // Mirrors the cloud Hub (packages/server/src/serve/hub-session-input.ts):
-      // ordinary input is a session-v2 submission; the Hub answers once the run
-      // is dispatched with an unknown receipt, then confirms it from the transcript.
-      // This Hub advertises no shared output reads, so the reply arrives as stream events.
-      const hostId='fixture-hub-host',projectId='fixture-hub-project',accepted=new Map();
+      import {HubV3Fixture} from './hub-v3.fixture.ts';
+      const hub=new HubV3Fixture();
+      const {hostId,projectId}=hub,accepted=new Map();
       // Run state as the Hub reports it: serve/sessionStatus notifications and
       // serve/sessionRunStatus snapshots share one per-process revision.
       const running=new Set(),statusId=/^(?!.*\\.\\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;let revision=0;
@@ -53,20 +51,17 @@ const bundle = await build({
         close(){clearTimeout(this.timer);this.readyState=3}
         send(raw){const m=JSON.parse(raw),p=m.params||{};let result,events=[];
           const key=({hostId,projectId,sessionId,operationId,inputId})=>({hostId,projectId,sessionId,operationId,inputId});
-          if(m.method==='agent/query')result={type:'sessions',data:[]};
-          else if(m.method==='serve/approval.snapshot')result={approvals:[],leases:[]};
-          else if(m.method==='initialize'&&p.sessionVersions?.includes(2)&&p.inputReceipts&&p.ordinaryInput)
-            result={sessionVersion:2,hostId,capabilities:{methods:['session-v2/projects/list'],maxPageFrames:64,inputReceipts:true,ordinaryInput:true}};
-          else if(m.method==='session-v2/resolve'&&p.hostId===hostId&&p.allowFresh===true)
-            result=accepted.has(p.sessionId)?{kind:'v2',projectId}:{kind:'fresh',projectId};
+          if(m.method==='serve/approval.snapshot')result={approvals:[],leases:[]};
           else if(m.method==='session-v2/sessions/submitInput'&&p.hostId===hostId&&p.projectId===projectId&&p.channel==='native'&&typeof p.input?.task==='string'){
             window.fixtureRuns.push(p);accepted.set(p.sessionId,key(p));result={receipt:{...key(p),status:'unknown'}};
-            events=[status(p.sessionId,true),...[{type:'text_delta',text:'这是隔离测试的回复。'},{type:'turn_complete',reason:'completed'}].map(event=>({method:'agent/streamEvent',params:{sessionId:p.sessionId,event}})),status(p.sessionId,false)];}
+            hub.session(p.sessionId,[{clientMessageId:p.inputId,user:p.input.task,answer:"这是隔离测试的回复。"}]);
+            events=[status(p.sessionId,true),status(p.sessionId,false)];}
           else if(m.method==='serve/sessionRunStatus'&&Array.isArray(p.sessionIds)&&p.sessionIds.length>=1&&p.sessionIds.length<=64&&p.sessionIds.every(id=>typeof id==='string'&&statusId.test(id))){
             window.fixtureRunStatus.push([...p.sessionIds]);
             result={revision,sessions:[...new Set(p.sessionIds)].map(sessionId=>({sessionId,running:running.has(sessionId)}))};}
           else if(m.method==='session-v2/sessions/getInputReceipt'&&JSON.stringify(accepted.get(p.sessionId))===JSON.stringify(key(p))){
             window.fixtureReceipts.push(p.inputId);result={...key(p),status:'accepted',turnId:'fixture-turn'};}
+          else if(m.method==='initialize'||m.method.startsWith("session-v2/"))result=hub.respond(m).result;
           else{window.fixtureUnexpected.push(m.method);throw Error('Unexpected RPC '+m.method);}
           queueMicrotask(()=>{this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',id:m.id,result})});
             for(const notice of events)this.onmessage?.({data:JSON.stringify({jsonrpc:'2.0',...notice})});

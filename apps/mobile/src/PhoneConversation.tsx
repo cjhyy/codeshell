@@ -127,11 +127,10 @@ export function PhoneConversation({
             ? composer.sentPreviews.get(item.clientMessageId)
             : undefined
         }
-        load={app.loadHistoryDetail}
         observedQuestionHint={observedQuestionHint}
       />
     ),
-    [observedQuestionHint, app.loadHistoryDetail, composer, visible],
+    [observedQuestionHint, composer, visible],
   );
 
   // Room tool cards read their stored bodies through this room's scope only.

@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   mobilePrepareInputAttachments,
-  sessionReadMethods,
-  sessionVersion,
   unassignedSessionProject,
 } from "@cjhyy/code-shell-core/session-v2";
 import { act } from "react";
@@ -12,6 +10,17 @@ import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/render
 import { useRemoteApp } from "./useRemoteApp";
 import { useRemoteGoalControls } from "./useRemoteGoalControls";
 import { useDesktopController } from "../../app/DesktopApp.js";
+import {
+  V3Host,
+  v3HostId,
+  v3Opened,
+  v3ProjectId,
+  v3Error,
+  v3Revoked,
+  v3Row,
+  type V3Frame,
+  type V3Payload,
+} from "../test-utils/sessionV3Host";
 import { getApiWorkspace } from "../../app/api-context.js";
 
 class MemoryStorage {
@@ -117,27 +126,23 @@ test("the phone lists CodeShell sessions across providers and ignores standalone
   setupBrowser();
   const hook = await renderHook(() => useRemoteApp({ externalCliSessions: false }));
   const ws = FakeWebSocket.instances[0]!;
+  const host = new V3Host(ws);
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   const sent = () => ws.sent.map((line) => JSON.parse(line));
-  const rows = ["claude-code", "codex"].map((provider) => ({
-    id: `owned-${provider}`,
-    cwd: "/repo",
-    title: provider,
-    updatedAt: 1,
-    origin: "desktop",
-    provider,
-  }));
+  const providers = ["claude-code", "codex"] as const;
+  host.rows = providers.map((runtime) => v3Row(`owned-${runtime}`, { runtime, root: "/repo" }));
   try {
     await act(async () => {
       ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
+      });
       ws.message({ type: "room.projects.ok", projects: [{ path: "/repo", name: "Project" }] });
-      await flushMicrotasks();
-      hook.result.current.selectProject("/repo");
-      await flushMicrotasks();
+      await host.drain(settle);
     });
-    const list = sent().findLast((event) => event.type === "session.list");
     await act(async () => {
-      ws.message({ type: "session.list.ok", requestId: list.requestId, sessions: rows });
       ws.message({
         type: "ccRoom.listSessions.ok",
         cwd: "/repo",
@@ -149,352 +154,31 @@ test("the phone lists CodeShell sessions across providers and ignores standalone
         rooms: [{ id: "room", sessionId: "standalone", open: true, pendingApprovalIds: ["a"] }],
       });
       ws.message({ type: "room.error", message: "CLI failed" });
-      await flushMicrotasks();
       hook.result.current.loadAllCcSessions?.();
       hook.result.current.openCcSession("standalone", "/repo", "default", "codex");
-      for (const row of rows) expect(hook.result.current.selectSession(row.id)).toBe(true);
-      await flushMicrotasks();
+      for (const runtime of providers)
+        expect(hook.result.current.selectSession(`owned-${runtime}`)).toBe(true);
+      await host.drain(settle);
     });
-    expect(hook.result.current.sessions).toEqual(rows);
+    // Every registered work Session is listed from the v3 directory, whatever runs it.
+    expect(hook.result.current.sessions.map(({ id, provider }) => ({ id, provider }))).toEqual(
+      providers.map((provider) => ({ id: `owned-${provider}`, provider })),
+    );
     expect(hook.result.current.ccSessions).toEqual([]);
     expect(hook.result.current.roomAttention).toEqual([]);
     expect(hook.result.current.notice).not.toBe("CLI failed");
     expect(hook.result.current.projects[0]?.name).toBe("Project");
-    expect(
-      sent()
-        .filter((e) => e.type === "session.select")
-        .map((e) => e.sessionId),
-    ).toEqual(rows.map((row) => row.id));
-    const cliRequests = sent().filter(
-      (e) => e.type === "room.list" || e.type.startsWith("ccRoom."),
+    expect(host.reads("session-v2/sessions/open").map((frame) => frame.params.sessionId)).toEqual(
+      providers.map((runtime) => `owned-${runtime}`),
     );
-    expect(cliRequests).toEqual([]);
-  } finally {
-    await hook.unmount();
-  }
-});
-
-test("all-project navigation keeps loaded pages while another project's history loads", async () => {
-  setupBrowser();
-  const hook = await renderHook(() => {
-    const app = useRemoteApp({ sessionCatalog: "all" });
-    return { app, controller: useDesktopController(app, undefined, () => {}) };
-  });
-  const ws = FakeWebSocket.instances[0]!;
-  const requests = () =>
-    ws.sent.map((line) => JSON.parse(line)).filter((event) => event.type === "session.list");
-  const latest = () => requests().at(-1)!;
-  const row = (id: string, cwd: string | null) => ({ id, cwd, title: id, updatedAt: 1 });
-  try {
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      ws.message({
-        type: "room.projects.ok",
-        projects: [
-          { id: "a", path: "/a", name: "A" },
-          { id: "b", path: "/b", name: "B" },
-        ],
-      });
-      await flushMicrotasks();
-    });
-    expect(latest().cwds).toBeUndefined();
-    await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        requestId: latest().requestId,
-        sessions: [row("a1", "/a"), row("unbound", null)],
-        nextCursor: "page-2",
-      });
-      await flushMicrotasks();
-    });
-    const firstPageRequests = requests().length;
-    expect(firstPageRequests).toBe(1);
-    await act(async () => {
-      hook.result.current.app.loadMoreSessions!();
-      await flushMicrotasks();
-    });
-    expect(latest().cursor).toBe("page-2");
-    await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        requestId: latest().requestId,
-        sessions: [row("b1", "/b")],
-        nextCursor: "page-3",
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.controller.selectSession("b1");
-      await flushMicrotasks();
-    });
-    expect(requests()).toHaveLength(firstPageRequests + 1);
-    expect(hook.result.current.app.loading.sessionHistory).toBe(true);
-    expect(hook.result.current.controller.navigationSessionsLoading).toBe(false);
-    expect(hook.result.current.controller.navigationSessions.map((item) => item.sessionId)).toEqual(
-      ["a1", "unbound", "b1"],
-    );
-    expect(hook.result.current.controller.sessions.map((item) => item.sessionId)).toEqual(["b1"]);
-    expect(getApiWorkspace()).toBe("/b");
-    await act(async () => {
-      hook.result.current.controller.selectSession("unbound");
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.controller.workspaceCwd).toBeNull();
-    expect(hook.result.current.app.activeProjectCwd).toBeNull();
-    expect(hook.result.current.app.activeProjectId).toBeNull();
-    expect(getApiWorkspace()).toBeUndefined();
-    expect(hook.result.current.controller.sessions.map((item) => item.sessionId)).toEqual([
-      "unbound",
+    // Only the last open binds the viewer.
+    expect(sent().filter((e) => e.type === "session.list")).toEqual([]);
+    expect(sent().filter((e) => e.type === "session.select")).toEqual([
+      { type: "session.select", sessionId: "owned-codex" },
     ]);
-    await expect(hook.result.current.controller.selectPanelSession!("b1")).rejects.toThrow(
-      "此对话不在当前项目中",
+    expect(sent().filter((e) => e.type === "room.list" || e.type.startsWith("ccRoom."))).toEqual(
+      [],
     );
-    expect(hook.result.current.controller.navigationSessions).toHaveLength(3);
-    await act(async () => {
-      // Visibility/focus refresh must keep the already loaded second page.
-      window.dispatchEvent(new Event("focus"));
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.controller.navigationSessionsLoading).toBe(true);
-    expect(hook.result.current.controller.navigationSessions).toHaveLength(3);
-    expect(latest().cursor).toBeUndefined();
-    expect(latest().cwds).toBeUndefined();
-    await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        requestId: latest().requestId,
-        sessions: [{ ...row("a1", "/a"), title: "Updated A" }],
-        nextCursor: "refreshed-page-2",
-      });
-      ws.message({ type: "session.history.ok", sessionId: "b1", events: [] });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.app.loading.sessionHistory).toBe(true);
-    expect(hook.result.current.controller.navigationSessionsLoading).toBe(false);
-    expect(hook.result.current.controller.navigationSessions.map((item) => item.sessionId)).toEqual(
-      ["a1", "unbound", "b1"],
-    );
-    expect(hook.result.current.controller.navigationSessions[0]?.title).toBe("Updated A");
-    await act(async () => {
-      hook.result.current.app.refreshSessions(["/b"]);
-      await flushMicrotasks();
-    });
-    expect(latest().cwds).toBeUndefined();
-    await act(async () => {
-      // A complete catalog can authoritatively remove an archived/deleted row.
-      ws.message({
-        type: "session.list.ok",
-        requestId: latest().requestId,
-        sessions: [row("unbound", null)],
-        nextCursor: null,
-      });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.controller.navigationSessions.map((item) => item.sessionId)).toEqual(
-      ["unbound"],
-    );
-  } finally {
-    await hook.unmount();
-  }
-});
-
-for (const { label, cwd } of [
-  { label: "a secondary project root", cwd: "/secondary" },
-  { label: "an explicit no-project target", cwd: null },
-]) {
-  test(`all-project refresh preserves ${label} for an older selected conversation`, async () => {
-    setupBrowser();
-    const restoreFetch = defineTestProperty(window, "fetch", {
-      value: async () => {
-        throw new Error("catalog refresh send tests make no HTTP requests");
-      },
-      writable: true,
-    });
-    const hook = await renderHook(() => {
-      const app = useRemoteApp({ sessionCatalog: "all" });
-      return { app, controller: useDesktopController(app, undefined, () => {}) };
-    });
-    const ws = FakeWebSocket.instances[0]!;
-    const latest = (type: string) =>
-      ws.sent
-        .map((line) => JSON.parse(line))
-        .filter((event) => event.type === type)
-        .at(-1)!;
-    const recent = { id: "recent", cwd: "/primary", title: "Recent", updatedAt: 2 };
-    const selected = { id: "older", cwd, title: "Older", updatedAt: 1 };
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        ws.message({
-          type: "room.projects.ok",
-          projects: [
-            {
-              id: "project",
-              name: "Project",
-              path: "/primary",
-              roots: [{ path: "/primary" }, { path: "/secondary" }],
-            },
-          ],
-        });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          requestId: latest("session.list").requestId,
-          sessions: [recent],
-          nextCursor: "page-2",
-        });
-        await flushMicrotasks();
-        hook.result.current.app.loadMoreSessions!();
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          requestId: latest("session.list").requestId,
-          sessions: [selected],
-          nextCursor: null,
-        });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        hook.result.current.controller.selectSession(selected.id);
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        ws.message({ type: "session.history.ok", sessionId: selected.id, events: [] });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.app.activeCwd).toBe(cwd);
-      expect(hook.result.current.app.activeProjectCwd).toBe(cwd === null ? null : "/primary");
-      await act(async () => {
-        window.dispatchEvent(new Event("focus"));
-        await flushMicrotasks();
-      });
-      expect(latest("session.list").cursor).toBeUndefined();
-      expect(latest("session.list").cwds).toBeUndefined();
-      await act(async () => {
-        // The Host names the selected conversation even when it is not on this page.
-        ws.message({
-          type: "session.list.ok",
-          requestId: latest("session.list").requestId,
-          sessions: [recent],
-          activeSessionId: selected.id,
-          nextCursor: "refreshed-page-2",
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.app.activeCwd).toBe(cwd);
-      expect(hook.result.current.controller.workspaceCwd).toBe(cwd);
-      expect(getApiWorkspace()).toBe(cwd ?? undefined);
-      expect(
-        hook.result.current.controller.navigationSessions.map((item) => item.sessionId),
-      ).toEqual([recent.id, selected.id]);
-      await act(async () => {
-        hook.result.current.controller.setDraft("Continue the older conversation");
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        expect(hook.result.current.controller.send()).toBe(true);
-        await flushMicrotasks();
-      });
-      const sent = latest("chat.send");
-      expect(sent.sessionId).toBe(selected.id);
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          sessionId: selected.id,
-          clientMessageId: sent.clientMessageId,
-          cwd,
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.controller.error).toBe("");
-      await act(async () => {
-        hook.result.current.app.refreshSessions();
-        await flushMicrotasks();
-        // A complete catalog still retires metadata for a missing conversation.
-        ws.message({
-          type: "session.list.ok",
-          requestId: latest("session.list").requestId,
-          sessions: [recent],
-          activeSessionId: selected.id,
-          nextCursor: null,
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.app.activeCwd).toBeUndefined();
-      expect(
-        hook.result.current.controller.navigationSessions.map((item) => item.sessionId),
-      ).toEqual([recent.id]);
-    } finally {
-      await hook.unmount();
-      restoreFetch();
-    }
-  });
-}
-
-test("all-project catalog retention is retired when the paired identity changes or is revoked", async () => {
-  setupBrowser();
-  const hook = await renderHook(() => useRemoteApp({ sessionCatalog: "all" }));
-  const ws = FakeWebSocket.instances[0]!;
-  const latest = () =>
-    ws.sent
-      .map((line) => JSON.parse(line))
-      .filter((event) => event.type === "session.list" && event.requestId)
-      .at(-1)!;
-  try {
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "First" } });
-      await flushMicrotasks();
-      hook.result.current.refreshSessions();
-      await flushMicrotasks();
-    });
-    const oldRequest = latest();
-    await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        requestId: oldRequest.requestId,
-        sessions: [{ id: "old", cwd: "/old", title: "old", updatedAt: 1 }],
-        nextCursor: "more-old",
-      });
-      await flushMicrotasks();
-      ws.message({ type: "auth.ok", device: { id: "device-2", name: "Second" } });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.sessions).toEqual([]);
-    expect(hook.result.current.sessionsHasMore).toBe(false);
-    await act(async () => {
-      hook.result.current.refreshSessions();
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        requestId: oldRequest.requestId,
-        sessions: [{ id: "late-old", cwd: "/old", title: "old", updatedAt: 1 }],
-        nextCursor: "more-old",
-      });
-      ws.message({
-        type: "session.list.ok",
-        requestId: latest().requestId,
-        sessions: [{ id: "new", cwd: "/new", title: "new", updatedAt: 2 }],
-        nextCursor: "more-new",
-      });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.sessions.map((item) => item.id)).toEqual(["new"]);
-    await act(async () => {
-      ws.message({ type: "auth.failed", message: "revoked" });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.status).toBe("unpaired");
-    expect(hook.result.current.sessions).toEqual([]);
-    expect(hook.result.current.sessionsHasMore).toBe(false);
   } finally {
     await hook.unmount();
   }
@@ -513,9 +197,31 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
-  test("work history failure stays with the conversation while browsing Mimi activity and retrying", async () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const openMethod = "session-v2/sessions/open";
+  /** A ready Session v3 Host that lists "work". */
+  async function workHost(options: Parameters<typeof useRemoteApp>[0] = {}, capabilities = {}) {
     setupBrowser();
+    const hook = await renderHook(() => useRemoteApp(options));
+    const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws);
+    host.rows = [v3Row("work")];
+    await act(async () => {
+      ws.open();
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
+        capabilities,
+      });
+      await host.drain(settle);
+    });
+    return { hook, ws, host, sent: () => ws.sent.map((line) => JSON.parse(line)) };
+  }
+
+  test("a failed work open stays with the conversation while browsing Mimi activity and retrying", async () => {
     let mimi = false;
+    setupBrowser();
     const hook = await renderHook(() =>
       useRemoteApp({
         sessionCatalog: "all",
@@ -524,23 +230,20 @@ describe("useRemoteApp session switching recovery", () => {
       }),
     );
     const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws);
+    host.rows = [v3Row("work")];
+    host.answers[openMethod] = () => v3Error(-32603, "history unavailable");
     const sent = () => ws.sent.map((line) => JSON.parse(line));
-    const failRead = async () => {
-      const selection = sent().findLast((event) => event.type === "session.select");
-      ws.message({ ...selection, type: "session.recovery.ready", ok: true, journalRequired: true });
-      await flushMicrotasks();
-      const read = sent().findLast((event) => event.type === "session.historyView");
-      ws.message({ ...read, result: { status: "incomplete" } });
-      await flushMicrotasks();
-    };
     try {
       await act(async () => {
         ws.open();
         ws.message({
           type: "auth.ok",
-          capabilities: { outputJournal: 1, historyView: 1, turnQueue: 1 },
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+          capabilities: { turnQueue: 1 },
         });
-        await flushMicrotasks();
+        await host.drain(settle);
         hook.result.current.selectSession("work");
         ws.message({
           type: "approval.request",
@@ -550,38 +253,51 @@ describe("useRemoteApp session switching recovery", () => {
           body: "fixture",
           risk: "low",
         });
-        await failRead();
+        await host.drain(settle);
       });
-      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      // B-15: a read failure is shown as an error with a retry, never as an empty conversation.
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({
+        sessionId: "work",
+        phase: "error",
+        error: "history unavailable",
+      });
       expect(hook.result.current.loading.sessionHistory).toBe(false);
       expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
       expect(hook.result.current.notice).toBeUndefined();
-      expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
-      hook.result.current.retryQueuedTurn!("draft");
-      hook.result.current.resumeTurnQueue!();
-      expect(sent().some((e) => ["queue.retry", "queue.resume"].includes(e.type))).toBe(false);
+      let held!: Promise<boolean>;
+      await act(async () => {
+        held = hook.result.current.sendChat({ text: "held", attachments: [] });
+        await host.drain(settle);
+      });
+      expect(await held).toBe(false);
       mimi = true;
       await hook.rerender();
       expect(hook.result.current.activeSessionId).toBe("work");
-      expect(hook.result.current.notice).toBeUndefined();
       mimi = false;
       await hook.rerender();
-      expect(hook.result.current.outputHistoryFailed).toBe(true);
-      await act(async () => {
-        hook.result.current.respondApproval("decision", "approve");
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["decision"]);
-      expect(sent().some((e) => e.type === "approval.respond")).toBe(false);
+      expect(hook.result.current.workSessionRead.selection?.phase).toBe("error");
       await act(async () => {
         hook.result.current.reloadHistory!();
-        expect(await hook.result.current.sendChat({ text: "held", attachments: [] })).toBe(false);
-        await failRead();
+        held = hook.result.current.sendChat({ text: "held", attachments: [] });
+        await host.drain(settle);
       });
-      expect(sent().filter((e) => e.type === "session.historyView")).toHaveLength(2);
-      expect(hook.result.current.outputHistoryFailed).toBe(true);
+      expect(await held).toBe(false);
+      expect(host.reads(openMethod)).toHaveLength(2);
+      expect(hook.result.current.workSessionRead.selection?.phase).toBe("error");
       expect(hook.result.current.approvals).toHaveLength(1);
-      expect(sent().some((e) => ["chat.send", "approval.respond"].includes(e.type))).toBe(false);
+      expect(
+        sent().some(
+          (e) => e.method === "session-v2/sessions/submitInput" || e.type === "chat.send",
+        ),
+      ).toBe(false);
+      // The retry succeeds once the Host can read the Session again.
+      host.answers[openMethod] = (params) => v3Opened(v3Row(params.sessionId));
+      await act(async () => {
+        hook.result.current.reloadHistory!();
+        await host.drain(settle);
+      });
+      expect(host.reads(openMethod)).toHaveLength(3);
+      expect(hook.result.current.workSessionRead.selection?.phase).toBe("ready");
     } finally {
       await hook.unmount();
     }
@@ -592,22 +308,26 @@ describe("useRemoteApp session switching recovery", () => {
     ["看图", true],
     ["文字", false],
     ["  ", false],
-  ] as const)("ordinary web chat sends text %j with image %s", async (text, image) => {
-    const { hook, ws, sent } = await connected();
+  ] as const)("ordinary work input sends text %j with image %s", async (text, image) => {
+    const { hook, host } = await workHost();
     const gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
     const file = new File([Uint8Array.from(atob(gif), (c) => c.charCodeAt(0))], "pixel.gif", {
       type: "image/gif",
     });
     try {
+      await act(async () => {
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
       let pending!: Promise<boolean>;
       await act(async () => {
         pending = hook.result.current.sendChat({
           text,
           attachments: image ? [{ clientId: "picture", file }] : [],
         });
-        await flushMicrotasks();
+        await host.drain(settle);
       });
-      const requests = sent().filter((event) => event.type === "chat.send");
+      const requests = host.reads("session-v2/sessions/submitInput");
       if (!image && !text.trim()) {
         expect(requests).toEqual([]);
         expect(await pending).toBe(false);
@@ -615,8 +335,13 @@ describe("useRemoteApp session switching recovery", () => {
       }
       expect(requests).toHaveLength(1);
       const [request] = requests;
-      expect(request.text).toBe(text);
-      expect(request.attachments).toEqual(
+      expect(request!.params).toMatchObject({
+        hostId: v3HostId,
+        sessionId: "work",
+        channel: "mobile",
+      });
+      expect(request!.params.input.text).toBe(text);
+      expect(request!.params.input.attachments).toEqual(
         image
           ? [
               {
@@ -630,601 +355,65 @@ describe("useRemoteApp session switching recovery", () => {
             ]
           : [],
       );
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          clientMessageId: request.clientMessageId,
-          sessionId: "session-1",
-          cwd: null,
-        });
-        expect(await pending).toBe(true);
-      });
+      expect(await pending).toBe(true);
     } finally {
       await hook.unmount();
     }
   });
 
-  test("verified lazy history prepends older rows, keeps reload receipts and exposes recoverable detail errors", async () => {
-    const { hook, ws, sent } = await connected(true);
-    const cursor = (sequence: number) =>
-      Buffer.from(
-        JSON.stringify({
-          identity: "a".repeat(64),
-          hash: "b".repeat(64),
-          sequence,
-          offset: 100 + sequence * 10,
-        }),
-      ).toString("base64url");
-    const users = [
-      { kind: "user", id: "old", text: "older input", clientMessageId: "old-input" },
-      { kind: "user", id: "new", text: "newer input", clientMessageId: "new-input" },
-    ];
-    const tail = [
-      { kind: "assistant", id: "answer", text: "saved answer", reasoning: "", done: true },
-      { kind: "tool", id: "tool", name: "Read", done: true, detailRef: "opaque-detail" },
-    ];
-    const page = (older = false) => ({
-      status: "ok",
-      viewId: "opaque-view",
-      through: cursor(30),
-      coverageStart: cursor(0),
-      coverageIdentity: "incarnation",
-      snapshot: {
-        epoch: "main",
-        nextSeq: 30,
-        outputCursor: cursor(30),
-        unpaired: false,
-        incarnation: "incarnation",
-        journalIdentity: "b".repeat(64),
-      },
-      verifiedInputIds: ["old-input", "new-input"],
-      state: { sessionId: "native", run: "completed", seq: 30, liveByAgent: {} },
-      totalItems: 4,
-      start: older ? 0 : 2,
-      end: older ? 2 : 4,
-      items: older ? users : tail,
-      ...(older ? {} : { before: "older-page" }),
-    });
-    const respondInitial = async () => {
-      const selected = sent().findLast((event) => event.type === "session.select");
-      ws.message({
-        type: "session.recovery.ready",
-        sessionId: "native",
-        recoveryId: selected.recoveryId,
-        ok: true,
-        journalRequired: true,
-      });
-      await flushMicrotasks();
-      const read = sent().findLast((event) => event.type === "session.historyView");
-      ws.message({ ...read, result: page() });
-      await flushMicrotasks();
-    };
+  test("an unsent binding, a disconnect and a CLI switch each release native history loading", async () => {
+    const { hook, ws, host } = await workHost();
     try {
+      host.answers[openMethod] = () => undefined;
       await act(async () => {
-        ws.message({ type: "auth.ok", capabilities: { outputJournal: 1, historyView: 1 } });
-        await flushMicrotasks();
-        hook.result.current.selectSession("native");
-        await respondInitial();
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
       });
-      expect(hook.result.current.chat.items.map((item) => item.id)).toEqual(["answer", "tool"]);
-      expect(hook.result.current.historyHasEarlier).toBe(true);
-      expect(hook.result.current.loading.sessionHistory).toBe(false);
-      expect(sent().some((event) => event.type === "session.outputJournal")).toBe(false);
-      await act(async () => {
-        const older = hook.result.current.loadEarlierHistory!();
-        await flushMicrotasks();
-        const read = sent().findLast((event) => event.type === "session.historyView");
-        expect(read.before).toBe("older-page");
-        ws.message({ ...read, result: page(true) });
-        await older;
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.chat.items.map((item) => item.id)).toEqual([
-        "old",
-        "new",
-        "answer",
-        "tool",
-      ]);
-      expect(hook.result.current.historyHasEarlier).toBe(false);
-      await act(async () => {
-        hook.result.current.reloadHistory!();
-        await respondInitial();
-      });
-      // Recorded users outside the new tail must not be mistaken for pending sends.
-      expect(hook.result.current.chat.items.map((item) => item.id)).toEqual(["answer", "tool"]);
-      await act(async () => {
-        const older = hook.result.current.loadEarlierHistory!().catch((error) => error);
-        await flushMicrotasks();
-        const read = sent().findLast((event) => event.type === "session.historyView");
-        ws.message({ ...read, result: { status: "incomplete" } });
-        expect(await older).toBeInstanceOf(Error);
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.historyEarlierError).toBeTruthy();
-      expect(hook.result.current.historyLoadingEarlier).toBe(false);
-      expect(hook.result.current.chat.items).toHaveLength(2);
-      expect(
-        sent().some((event) => event.type === "chat.send" || event.type === "approval.respond"),
-      ).toBe(false);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  for (const complete of [true, false]) {
-    test(`unneeded repair retries one ordinary read and ${complete ? "unlocks only after fresh proof" : "keeps failed reads fenced"}`, async () => {
-      const { hook, ws, sent } = await connected(true);
-      const unavailable = (read: Record<string, unknown>) => ({
-        ...read,
-        page: { version: 1, status: "unavailable", frames: [], complete: false },
-        snapshot: { epoch: "old", nextSeq: 1, unpaired: true },
-      });
-      try {
-        await act(async () => {
-          hook.result.current.selectSession("native");
-          const selected = sent().findLast((event) => event.type === "session.select");
-          ws.message({
-            type: "session.recovery.ready",
-            sessionId: "native",
-            recoveryId: selected.recoveryId,
-            ok: true,
-          });
-          await flushMicrotasks();
-          ws.message(
-            unavailable(sent().findLast((event) => event.type === "session.outputJournal")),
-          );
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.outputHistoryFailed).toBe(true);
-        const selections = sent().filter((event) => event.type === "session.select").length;
-        await act(async () => {
-          const checking = hook.result.current.getSessionOutputRecoveryPlan!("native");
-          const request = sent().findLast((event) => event.type === "session.outputRecovery.plan");
-          ws.message({
-            ...request,
-            result: { status: "blocked", sessionId: "native", reason: "not_needed" },
-          });
-          await checking;
-          await flushMicrotasks();
-        });
-        expect(sent().filter((event) => event.type === "session.select")).toHaveLength(
-          selections + 1,
-        );
-        expect(hook.result.current.outputHistoryFailed).toBe(true);
-        expect(hook.result.current.loading.sessionHistory).toBe(true);
-        expect(
-          await hook.result.current.sendChat({ text: "retained draft", attachments: [] }),
-        ).toBe(false);
-        await act(async () => {
-          const selected = sent().findLast((event) => event.type === "session.select");
-          ws.message({
-            type: "session.recovery.ready",
-            sessionId: "native",
-            recoveryId: selected.recoveryId,
-            ok: true,
-          });
-          await flushMicrotasks();
-          const read = sent().findLast((event) => event.type === "session.outputJournal");
-          if (!complete) {
-            ws.message(unavailable(read));
-          } else {
-            const cursor = (sequence: number) =>
-              Buffer.from(
-                JSON.stringify({
-                  identity: "a".repeat(64),
-                  hash: "b".repeat(64),
-                  sequence,
-                  offset: sequence * 100,
-                }),
-              ).toString("base64url");
-            ws.message({
-              ...read,
-              page: {
-                version: 1,
-                status: "ok",
-                from: cursor(0),
-                through: cursor(1),
-                next: cursor(1),
-                coverageStart: cursor(0),
-                legacyBaseThroughEventId: "base",
-                frames: [
-                  {
-                    cursor: cursor(1),
-                    sequence: 1,
-                    event: { type: "text_delta", text: "reloaded saved answer" },
-                  },
-                ],
-                complete: true,
-              },
-              legacyBaseComplete: true,
-              legacyBase: {
-                throughEventId: "base",
-                events: [{ type: "session_started", sessionId: "native" }],
-              },
-              snapshot: { epoch: "fresh", nextSeq: 2, unpaired: false, outputCursor: cursor(1) },
-            });
-          }
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.outputHistoryFailed).toBe(!complete);
-        expect(hook.result.current.loading.sessionHistory).toBe(false);
-        expect(sent().filter((event) => event.type === "session.select")).toHaveLength(
-          selections + 1,
-        );
-        expect(
-          sent().some((event) =>
-            ["session.outputRecovery.apply", "chat.send", "approval.respond"].includes(event.type),
-          ),
-        ).toBe(false);
-      } finally {
-        await hook.unmount();
-      }
-    });
-  }
-
-  test("a not-needed plan cannot reload a selection changed before its promise resumes", async () => {
-    const { hook, ws, sent } = await connected(true);
-    try {
-      await act(async () => {
-        hook.result.current.selectSession("native");
-        const selected = sent().findLast((event) => event.type === "session.select");
-        ws.message({
-          type: "session.recovery.ready",
-          sessionId: "native",
-          recoveryId: selected.recoveryId,
-          ok: true,
-        });
-        await flushMicrotasks();
-        const read = sent().findLast((event) => event.type === "session.outputJournal");
-        ws.message({
-          ...read,
-          page: { version: 1, status: "unavailable", frames: [], complete: false },
-          snapshot: { epoch: "old", nextSeq: 1, unpaired: true },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.outputHistoryFailed).toBe(true);
-      const before = sent().filter(
-        (event) => event.type === "session.select" && event.sessionId === "native",
-      ).length;
-      await act(async () => {
-        const checking = hook.result.current.getSessionOutputRecoveryPlan!("native");
-        const request = sent().findLast((event) => event.type === "session.outputRecovery.plan");
-        ws.message({
-          ...request,
-          result: { status: "blocked", sessionId: "native", reason: "not_needed" },
-        });
-        hook.result.current.selectSession("other");
-        await checking;
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.activeSessionId).toBe("other");
-      expect(
-        sent().filter((event) => event.type === "session.select" && event.sessionId === "native"),
-      ).toHaveLength(before);
-      expect(
-        sent().filter((event) => event.type === "session.select" && event.sessionId === "other"),
-      ).toHaveLength(1);
-      expect(sent().some((event) => event.type === "session.outputRecovery.apply")).toBe(false);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("explicit repair keeps old writes fenced until a fresh complete journal joins", async () => {
-    const { hook, ws, sent } = await connected(true);
-    try {
-      await act(async () => {
-        hook.result.current.selectSession("native");
-        const selected = sent().findLast((event) => event.type === "session.select");
-        ws.message({
-          type: "session.recovery.ready",
-          sessionId: "native",
-          recoveryId: selected.recoveryId,
-          ok: true,
-        });
-        await flushMicrotasks();
-        const read = sent().findLast((event) => event.type === "session.outputJournal");
-        ws.message({
-          ...read,
-          page: { version: 1, status: "unavailable", frames: [], complete: false },
-          snapshot: { epoch: "old", nextSeq: 1, unpaired: true },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.outputHistoryFailed).toBe(true);
-      expect(hook.result.current.loading.sessionHistory).toBe(false);
-      expect(await hook.result.current.sendChat({ text: "held draft", attachments: [] })).toBe(
-        false,
-      );
-      const approval = {
-        type: "approval.request",
-        approvalId: "old-decision",
-        title: "Write",
-        body: "fixture",
-        risk: "low",
+      expect(hook.result.current.loading.sessionHistory).toBe(true);
+      // The binding cannot reach the Host: loading still ends with the open.
+      const send = ws.send.bind(ws);
+      ws.send = (frame) => {
+        if (JSON.parse(frame).type === "session.select")
+          throw new Error("socket closed during send");
+        send(frame);
       };
       await act(async () => {
-        ws.message(approval);
+        host.reply(host.pending(openMethod)[0]!, v3Opened(v3Row("work")));
+        await settle();
       });
-      // An ordinary read retry may still restore a valid pending card; repair retires it.
-      expect(hook.result.current.approvals).toHaveLength(1);
-      let applying!: Promise<unknown>;
-      const cancels = sent().filter((event) => event.type === "session.recovery.cancel").length;
-      await act(async () => {
-        applying = hook.result.current.applySessionOutputRecovery!("native", {
-          planId: "reviewed",
-          acceptHistoricalGap: true,
-        });
-        const request = sent().findLast((event) => event.type === "session.outputRecovery.apply");
-        ws.message({
-          ...request,
-          result: { status: "applied", sessionId: "native", historicalGap: true },
-        });
-        await applying;
-      });
-      expect(hook.result.current.outputHistoryFailed).toBe(true);
-      expect(hook.result.current.loading.sessionHistory).toBe(true);
-      expect(sent().filter((event) => event.type === "session.recovery.cancel")).toHaveLength(
-        cancels,
-      );
-      expect(await hook.result.current.sendChat({ text: "still held", attachments: [] })).toBe(
-        false,
-      );
-      await act(async () => {
-        const selected = sent().findLast((event) => event.type === "session.select");
-        ws.message({
-          type: "session.recovery.ready",
-          sessionId: "native",
-          recoveryId: selected.recoveryId,
-          ok: true,
-        });
-        await flushMicrotasks();
-        const read = sent().findLast((event) => event.type === "session.outputJournal");
-        const cursor = (sequence: number) =>
-          Buffer.from(
-            JSON.stringify({
-              identity: "a".repeat(64),
-              hash: "b".repeat(64),
-              sequence,
-              offset: sequence * 100,
-            }),
-          ).toString("base64url");
-        ws.message({
-          ...read,
-          page: {
-            version: 1,
-            status: "ok",
-            from: cursor(0),
-            through: cursor(1),
-            next: cursor(1),
-            coverageStart: cursor(0),
-            legacyBaseThroughEventId: "base",
-            frames: [
-              {
-                cursor: cursor(1),
-                sequence: 1,
-                event: { type: "text_delta", text: "verified history" },
-              },
-            ],
-            complete: true,
-          },
-          legacyBaseComplete: true,
-          legacyBase: {
-            throughEventId: "base",
-            events: [{ type: "session_started", sessionId: "native" }],
-          },
-          snapshot: {
-            epoch: "fresh",
-            nextSeq: 2,
-            unpaired: false,
-            outputCursor: cursor(1),
-            historicalGap: true,
-          },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.outputHistoryFailed).toBe(false);
-      expect(hook.result.current.outputHistoricalGap).toBe(true);
-      await act(async () => {
-        ws.message(approval);
-        hook.result.current.respondApproval("old-decision", "approve");
-        ws.message({ ...approval, approvalId: "new-decision" });
-      });
-      expect(hook.result.current.approvals.map((entry) => entry.requestId)).toEqual([
-        "new-decision",
-      ]);
+      ws.send = send;
       expect(hook.result.current.loading.sessionHistory).toBe(false);
-      expect(
-        sent().some((event) =>
-          ["chat.send", "approval.respond", "goal.extend"].includes(event.type),
-        ),
-      ).toBe(false);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("repair retires an unacknowledged send and late acceptance without replay", async () => {
-    const { hook, ws, sent } = await connected(true);
-    const restoreFetch = defineTestProperty(window, "fetch", {
-      value: async () => {
-        throw new Error("No upload expected");
-      },
-      writable: true,
-    });
-    let retired = 0,
-      uncertain = 0,
-      rejected = 0;
-    try {
       await act(async () => {
-        hook.result.current.selectSession("native");
+        hook.result.current.selectSession("work");
+        await settle();
       });
-      let pending!: Promise<boolean>;
-      await act(async () => {
-        pending = hook.result.current.sendChat({
-          text: "keep for manual review",
-          attachments: [],
-          onRetired: () => {
-            retired++;
-          },
-          onUncertain: () => {
-            uncertain++;
-          },
-          onRejected: () => {
-            rejected++;
-          },
-        });
-        await flushMicrotasks();
-      });
-      const message = sent().findLast((event) => event.type === "chat.send");
-      expect(message).toBeTruthy();
-      let applying!: Promise<unknown>;
-      await act(async () => {
-        applying = hook.result.current.applySessionOutputRecovery!("native", {
-          planId: "review",
-          acceptHistoricalGap: true,
-        });
-        await flushMicrotasks();
-      });
-      expect(await pending).toBe(false);
-      expect(retired).toBe(1);
-      expect(uncertain).toBe(0);
-      expect(rejected).toBe(0);
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          clientMessageId: message.clientMessageId,
-          sessionId: "native",
-        });
-        const request = sent().findLast((event) => event.type === "session.outputRecovery.apply");
-        ws.message({
-          ...request,
-          result: { status: "applied", sessionId: "native", historicalGap: true },
-        });
-        await applying;
-      });
-      expect(sent().filter((event) => event.type === "chat.send")).toHaveLength(1);
-      expect(hook.result.current.chat.items.some((item) => item.kind === "user")).toBe(false);
-      expect(hook.result.current.outputHistoryFailed).toBe(true);
-    } finally {
-      await hook.unmount();
-      restoreFetch();
-    }
-  });
-
-  test("leaving a repair selection rejects its late apply acknowledgement", async () => {
-    const { hook, ws, sent } = await connected(true);
-    try {
-      await act(async () => {
-        hook.result.current.selectSession("native");
-      });
-      let outcome!: Promise<unknown>;
-      await act(async () => {
-        outcome = hook.result.current.applySessionOutputRecovery!("native", {
-          planId: "reviewed",
-          acceptHistoricalGap: true,
-        }).catch((error) => error);
-      });
-      const request = sent().findLast((event) => event.type === "session.outputRecovery.apply");
-      await act(async () => {
-        hook.result.current.selectSession("other");
-      });
-      await act(async () => {
-        ws.message({
-          ...request,
-          result: { status: "applied", sessionId: "native", historicalGap: true },
-        });
-      });
-      expect(await outcome).toBeInstanceOf(Error);
-      expect(hook.result.current.activeSessionId).toBe("other");
-      expect(sent().findLast((event) => event.type === "session.select").sessionId).toBe("other");
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("native history fallback keeps the verified selection until history arrives", async () => {
-    const { hook, ws, sent } = await connected(true);
-    try {
-      await act(async () => {
-        hook.result.current.selectSession("legacy-native");
-        await flushMicrotasks();
-        const select = sent().findLast((event) => event.type === "session.select");
-        ws.message({
-          type: "session.recovery.ready",
-          sessionId: select.sessionId,
-          recoveryId: select.recoveryId,
-          ok: true,
-        });
-        await flushMicrotasks();
-        const page = sent().findLast((event) => event.type === "session.outputJournal");
-        ws.message({
-          ...page,
-          page: { version: 1, status: "unavailable", frames: [], complete: false },
-          snapshot: { epoch: "host", nextSeq: 1, unpaired: false },
-        });
-        await flushMicrotasks();
-      });
-      expect(sent()).toContainEqual({ type: "session.history", sessionId: "legacy-native" });
-      expect(sent().some((event) => event.type === "session.recovery.cancel")).toBe(false);
       expect(hook.result.current.loading.sessionHistory).toBe(true);
       await act(async () => {
-        ws.message({
-          type: "session.history.ok",
-          sessionId: "legacy-native",
-          events: [
-            { type: "session_started", sessionId: "legacy-native" },
-            { type: "user_message", text: "older task" },
-            { type: "stream_request_start" },
-            { type: "text_delta", text: "saved answer" },
-          ],
-        });
-        await flushMicrotasks();
+        hook.result.current.openCcSession("cli", "/repo", "default");
+        await settle();
       });
       expect(hook.result.current.loading.sessionHistory).toBe(false);
-      expect(
-        hook.result.current.chat.items.some(
-          (item) => item.kind === "assistant" && item.text === "saved answer",
-        ),
-      ).toBe(true);
       await act(async () => {
-        hook.result.current.selectProject("/other");
-        await flushMicrotasks();
+        hook.result.current.selectSession("work");
+        await settle();
       });
-      expect(sent().filter((event) => event.type === "session.recovery.cancel")).toHaveLength(1);
+      expect(hook.result.current.loading.sessionHistory).toBe(true);
+      await act(async () => {
+        ws.close();
+        await settle();
+      });
+      expect(hook.result.current.loading.sessionHistory).toBe(false);
+      expect(hook.result.current.workSessionRead.selection?.phase).toBe("disconnected");
     } finally {
       await hook.unmount();
     }
   });
-
-  for (const rejected of ["session.select", "session.history"] as const)
-    test(`a legacy ${rejected} send failure releases history loading`, async () => {
-      const { hook, ws, sent } = await connected();
-      try {
-        const send = ws.send.bind(ws);
-        ws.send = (payload) => {
-          if (JSON.parse(payload).type === rejected) throw new Error("socket send failed");
-          send(payload);
-        };
-        await act(async () => {
-          hook.result.current.selectSession("native");
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.loading.sessionHistory).toBe(false);
-        expect(hook.result.current.notice).toBeTruthy();
-        expect(sent().some((event) => event.type === "session.history")).toBe(false);
-      } finally {
-        await hook.unmount();
-      }
-    });
 
   test("offline navigation after disconnect cleanup retains the selected conversation", async () => {
     const { hook, ws, sent } = await connected();
     try {
       await act(async () => {
         hook.result.current.selectSession("native");
-        ws.message({ type: "session.history.ok", sessionId: "native", events: [] });
         await flushMicrotasks();
         ws.close();
         await flushMicrotasks();
@@ -1242,50 +431,6 @@ describe("useRemoteApp session switching recovery", () => {
       expect(hook.result.current.loading.roomHistory).toBe(false);
       expect(sent()).toHaveLength(requests);
       expect(hook.result.current.notice).toBeTruthy();
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("native and CLI switches discard the previous feed loading and late catchup", async () => {
-    const { hook, ws, sent } = await connected();
-    try {
-      await act(async () => {
-        hook.result.current.selectSession("native-a");
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.loading.sessionHistory).toBe(true);
-      await act(async () => {
-        hook.result.current.openCcSession("cli", "/repo", "default");
-        ws.message({ type: "ccRoom.opened", sessionId: "cli", roomId: "room", status: "running" });
-        ws.message({
-          type: "ccRoom.transcriptSubscribed",
-          roomId: "room",
-          sessionId: "cli",
-          active: true,
-          messages: [],
-          roomCursor: 0,
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.loading.sessionHistory).toBe(false);
-      expect(hook.result.current.loading.roomHistory).toBe(true);
-      const room = sent().findLast((event) => event.type === "room.history");
-      await act(async () => {
-        hook.result.current.selectSession("native-b");
-        ws.message({
-          type: "room.history.ok",
-          roomId: "room",
-          requestId: room.requestId,
-          messages: [],
-          page: { snapshotId: "old-room", throughSeq: 0, complete: true },
-        });
-        ws.message({ type: "session.history.ok", sessionId: "native-b", events: [] });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.activeSessionId).toBe("native-b");
-      expect(hook.result.current.loading.sessionHistory).toBe(false);
-      expect(hook.result.current.loading.roomHistory).toBe(false);
     } finally {
       await hook.unmount();
     }
@@ -1348,7 +493,7 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
-  for (const feed of ["native", "cli"] as const)
+  for (const feed of ["cli"] as const)
     test(`disconnect clears cancelled ${feed} history loading`, async () => {
       const { hook, ws } = await connected(true);
       try {
@@ -1378,317 +523,53 @@ describe("useRemoteApp session switching recovery", () => {
         await hook.unmount();
       }
     });
-
-  test("foreground event bursts retain the in-flight selected recovery", async () => {
-    const { hook, ws, sent } = await connected(true);
-    try {
-      await act(async () => {
-        hook.result.current.selectSession("native");
-        await flushMicrotasks();
-        window.dispatchEvent(new Event("focus"));
-        document.dispatchEvent(new Event("visibilitychange"));
-        window.dispatchEvent(new Event("pageshow"));
-        await flushMicrotasks();
-      });
-      expect(sent().filter((event) => event.type === "session.select")).toHaveLength(1);
-      expect(sent().some((event) => event.type === "session.recovery.cancel")).toBe(false);
-      expect(hook.result.current.loading.sessionHistory).toBe(true);
-      const select = sent().findLast((event) => event.type === "session.select");
-      await act(async () => {
-        ws.message({ ...select, type: "session.recovery.ready", ok: false });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.loading.sessionHistory).toBe(false);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("reselecting or creating a chat retires the old read without revoking the new selection", async () => {
-    const { hook, sent } = await connected(true);
-    try {
-      await act(async () => {
-        hook.result.current.selectSession("previous");
-        hook.result.current.selectSession("previous");
-        hook.result.current.newSession({ projectId: null });
-        await flushMicrotasks();
-      });
-      expect(
-        sent()
-          .map((event) => event.type)
-          .filter((type) =>
-            ["session.select", "session.create", "session.recovery.cancel"].includes(type),
-          ),
-      ).toEqual(["session.select", "session.select", "session.create"]);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("foreground keeps a confirmed unsent draft empty until a real send attempt needs reconciliation", async () => {
-    const { hook, ws, sent } = await connected(true);
-    const now = spyOn(Date, "now").mockReturnValue(1000);
-    const restoreFetch = defineTestProperty(window, "fetch", {
-      value: async () => {
-        throw new Error("no network expected");
-      },
-      writable: true,
-    });
-    try {
-      await act(async () => {
-        hook.result.current.newSession({ projectId: null });
-        await flushMicrotasks();
-      });
-      const create = sent().findLast((event) => event.type === "session.create");
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          clientRequestId: create.clientRequestId,
-          sessionId: "host-minted-empty",
-          cwd: null,
-        });
-        await flushMicrotasks();
-      });
-      now.mockReturnValue(2000);
-      await act(async () => {
-        window.dispatchEvent(new Event("focus"));
-        hook.result.current.reloadHistory?.();
-        await flushMicrotasks();
-      });
-      expect(sent().filter((event) => event.type === "session.select")).toHaveLength(0);
-      expect(hook.result.current.loading.sessionHistory).toBe(false);
-      let message!: Promise<boolean>;
-      await act(async () => {
-        message = hook.result.current.sendChat({ text: "fixture", attachments: [] });
-        await flushMicrotasks();
-      });
-      const send = sent().findLast((event) => event.type === "chat.send");
-      await act(async () => {
-        ws.message({
-          type: "chat.uncertain",
-          sessionId: "host-minted-empty",
-          clientMessageId: send.clientMessageId,
-          message: "admission unknown",
-        });
-        await flushMicrotasks();
-      });
-      expect(await message).toBe(false);
-      now.mockReturnValue(4000);
-      await act(async () => {
-        window.dispatchEvent(new Event("focus"));
-        await flushMicrotasks();
-      });
-      expect(sent().filter((event) => event.type === "session.select")).toHaveLength(1);
-      expect(hook.result.current.loading.sessionHistory).toBe(true);
-    } finally {
-      now.mockRestore();
-      restoreFetch();
-      await hook.unmount();
-    }
-  });
-
-  for (const source of ["foreground", "accepted"] as const)
-    test(`an immediate ${source} recovery send failure cannot leave loading true`, async () => {
-      const { hook, ws, sent } = await connected(true);
-      const now = spyOn(Date, "now").mockReturnValue(1000);
-      try {
-        await act(async () => {
-          hook.result.current.selectSession("native");
-          const select = sent().findLast((event) => event.type === "session.select");
-          ws.message({ ...select, type: "session.recovery.ready", ok: false });
-          await flushMicrotasks();
-        });
-        const send = ws.send.bind(ws);
-        ws.send = (payload) => {
-          if (JSON.parse(payload).type === "session.select") throw new Error("socket send failed");
-          send(payload);
-        };
-        now.mockReturnValue(2000);
-        await act(async () => {
-          if (source === "foreground") window.dispatchEvent(new Event("focus"));
-          else
-            ws.message({ type: "chat.accepted", sessionId: "external", modelKey: "codex:fixture" });
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.loading.sessionHistory).toBe(false);
-        expect(hook.result.current.outputHistoryFailed).toBe(true);
-        expect(hook.result.current.notice).toBeUndefined();
-      } finally {
-        now.mockRestore();
-        await hook.unmount();
-      }
-    });
-});
-
-describe("useRemoteApp session catalog pages", () => {
-  test("appends pages, ignores health snapshots, and fences a late page after changing projects", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-    const latestRequest = () =>
-      ws.sent
-        .map((line) => JSON.parse(line))
-        .filter((event) => event.type === "session.list" && event.requestId)
-        .at(-1)!;
-    const row = (id: string, cwd = "/a") => ({
-      id,
-      cwd,
-      title: id,
-      updatedAt: 1,
-      origin: "desktop",
-    });
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok" });
-        ws.message({
-          type: "room.projects.ok",
-          projects: [
-            {
-              id: "a",
-              path: "/a",
-              name: "A",
-              roots: [
-                { id: "a-main", path: "/a", name: "A", role: "primary" },
-                { id: "a-extra", path: "/extra", name: "extra", role: "secondary" },
-              ],
-            },
-          ],
-        });
-        await flushMicrotasks();
-        hook.result.current.refreshSessions(["/a", "/extra"]);
-        await flushMicrotasks();
-      });
-      const first = latestRequest();
-      expect(first.cwds).toEqual(["/a", "/extra"]);
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          requestId: first.requestId,
-          sessions: [row("a1")],
-          nextCursor: "page-2",
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.sessionsHasMore).toBe(true);
-      await act(async () => {
-        hook.result.current.loadMoreSessions!();
-        await flushMicrotasks();
-      });
-      const second = latestRequest();
-      expect(second.cursor).toBe("page-2");
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          sessions: [row("health")],
-          nextCursor: "health-page",
-        });
-        ws.message({
-          type: "session.list.ok",
-          requestId: second.requestId,
-          sessions: [row("a1"), row("a2")],
-          nextCursor: "page-3",
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.sessions.map((item) => item.id)).toEqual(["a1", "a2"]);
-      await act(async () => {
-        hook.result.current.selectProject("a");
-        await flushMicrotasks();
-      });
-      expect(latestRequest().requestId).toBe(second.requestId);
-      expect(hook.result.current.sessions.map((item) => item.id)).toEqual(["a1", "a2"]);
-      await act(async () => {
-        hook.result.current.loadMoreSessions!();
-        await flushMicrotasks();
-      });
-      const late = latestRequest();
-      await act(async () => {
-        hook.result.current.refreshSessions(["/b"]);
-        await flushMicrotasks();
-      });
-      const current = latestRequest();
-      expect(hook.result.current.sessions).toEqual([]);
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          requestId: current.requestId,
-          sessions: [row("b1", "/b")],
-          nextCursor: null,
-        });
-        ws.message({
-          type: "session.list.ok",
-          requestId: late.requestId,
-          sessions: [row("a3")],
-          nextCursor: null,
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.sessions.map((item) => item.id)).toEqual(["b1"]);
-      expect(hook.result.current.sessionsHasMore).toBe(false);
-      expect(hook.result.current.loading.sessions).toBe(false);
-    } finally {
-      await hook.unmount();
-    }
-  });
 });
 
 test("the initial active external session establishes viewer selection before its first send", async () => {
   setupBrowser();
   const hook = await renderHook(() => useRemoteApp());
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   try {
     const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws);
+    host.rows = [v3Row("saved-codex", { runtime: "codex", root: "/project" })];
+    const sent = () => ws.sent.map((line) => JSON.parse(line));
     await act(async () => {
       ws.open();
       ws.message({
         type: "auth.ok",
         device: { id: "device-1", name: "Phone" },
-        capabilities: { outputJournal: 1 },
+        sessionReadHostId: v3HostId,
       });
-      await flushMicrotasks();
-      const list = ws.sent
-        .map((line) => JSON.parse(line))
-        .findLast((event) => event.type === "session.list");
-      ws.message({
-        type: "session.list.ok",
-        requestId: list?.requestId,
-        nextCursor: null,
-        activeSessionId: "saved-codex",
-        sessions: [
-          {
-            id: "saved-codex",
-            title: "Saved",
-            cwd: "/project",
-            updatedAt: 1,
-            provider: "codex",
-            model: "fixture",
-          },
-        ],
-      });
-      await flushMicrotasks();
+      await host.drain(settle);
+      hook.result.current.selectSession("saved-codex");
+      await host.drain(settle);
     });
     expect(hook.result.current.activeSessionId).toBe("saved-codex");
-    const selection = ws.sent
-      .map((line) => JSON.parse(line))
-      .findLast((event) => event.type === "session.select");
-    expect(selection).toMatchObject({ sessionId: "saved-codex", recoveryId: expect.any(String) });
-    expect(hook.result.current.loading.sessionHistory).toBe(true);
+    // The Host's active Session opens through v3 and then binds this viewer.
+    expect(host.reads("session-v2/sessions/open").map((f) => f.params.sessionId)).toEqual([
+      "saved-codex",
+    ]);
+    expect(sent().filter((event) => event.type === "session.select")).toEqual([
+      { type: "session.select", sessionId: "saved-codex" },
+    ]);
+    expect(hook.result.current.workSessionRead.selection?.phase).toBe("ready");
     const before = ws.sent.length;
     await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        nextCursor: null,
-        activeSessionId: "other-tab",
-        sessions: [],
-      });
-      await flushMicrotasks();
+      host.rows.unshift(v3Row("other-tab"));
+      host.directoryVersion++;
+      hook.result.current.refreshSessions();
+      await host.drain(settle);
     });
+    // Another tab's active Session never moves this phone's selection.
     expect(hook.result.current.activeSessionId).toBe("saved-codex");
     expect(
       ws.sent
         .slice(before)
         .map((line) => JSON.parse(line))
-        .some((event) => event.type === "session.select"),
+        .some(
+          (event) => event.type === "session.select" || event.method === "session-v2/sessions/open",
+        ),
     ).toBe(false);
   } finally {
     await hook.unmount();
@@ -1709,6 +590,16 @@ describe("useRemoteApp session creation failure recovery", () => {
       });
       const hook = await renderHook(() => useRemoteApp());
       let ws = FakeWebSocket.instances[0]!;
+      const unassigned = { projectId: unassignedSessionProject, name: "Unassigned" };
+      let host = new V3Host(ws);
+      host.projects.push(unassigned);
+      const settle = () => new Promise<void>((resolve) => originalSet(resolve, 0));
+      const auth = () =>
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+        });
       const lastCreate = () =>
         ws.sent
           .map((line) => JSON.parse(line))
@@ -1717,10 +608,10 @@ describe("useRemoteApp session creation failure recovery", () => {
       try {
         await act(async () => {
           ws.open();
-          ws.message({ type: "auth.ok" });
-          await flushMicrotasks();
+          auth();
+          await host.drain(settle);
           hook.result.current.newSession({ projectId: null });
-          await flushMicrotasks();
+          await host.drain(settle);
         });
         const first = lastCreate();
         expect(hook.result.current.sessionCreationFailures).toBe(0);
@@ -1751,10 +642,12 @@ describe("useRemoteApp session creation failure recovery", () => {
             await flushMicrotasks();
           });
           ws = FakeWebSocket.instances.at(-1)!;
+          host = new V3Host(ws);
+          host.projects.push(unassigned);
           await act(async () => {
             ws.open();
-            ws.message({ type: "auth.ok" });
-            await flushMicrotasks();
+            auth();
+            await host.drain(settle);
           });
         }
         await act(async () => {
@@ -1762,6 +655,7 @@ describe("useRemoteApp session creation failure recovery", () => {
             type: "chat.accepted",
             clientRequestId: first.clientRequestId,
             sessionId: "late-session",
+            projectId: null,
             cwd: null,
           });
           await flushMicrotasks();
@@ -1774,9 +668,10 @@ describe("useRemoteApp session creation failure recovery", () => {
             type: "chat.accepted",
             clientRequestId: lastCreate().clientRequestId,
             sessionId: "retry-session",
+            projectId: null,
             cwd: null,
           });
-          await flushMicrotasks();
+          await host.drain(settle);
         });
         expect(hook.result.current.activeSessionId).toBe("retry-session");
         expect(hook.result.current.sessionCreationFailures).toBe(1);
@@ -1817,40 +712,39 @@ describe("selected Desktop management workspace", () => {
       return { app, controller: useDesktopController(app, auth, noop) };
     });
     const ws = FakeWebSocket.instances[0]!;
-    const answeredLists = new Set<string>();
+    const host = new V3Host(ws);
+    host.projects = [
+      { projectId: "project", name: "Project" },
+      { projectId: "other", name: "Other" },
+    ];
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    /** The Host's directory now: `activeId` sits in `cwd`, the other row in its own project. */
     const list = async (activeId: string, cwd: string, omit = false) => {
       await act(async () => {
-        let request = ws.sent
-          .map((line) => JSON.parse(line))
-          .findLast((event) => event.type === "session.list");
-        if (!request || answeredLists.has(request.requestId)) {
-          hook.result.current.app.refreshSessions();
-          await flushMicrotasks();
-          request = ws.sent
-            .map((line) => JSON.parse(line))
-            .findLast((event) => event.type === "session.list");
-        }
-        expect(request?.requestId).toBeString();
-        answeredLists.add(request.requestId);
-        const rows = [
-          { id: "s1", title: "First", cwd: activeId === "s1" ? cwd : "/primary", updatedAt: 1 },
-          { id: "s2", title: "Second", cwd: activeId === "s2" ? cwd : "/other", updatedAt: 2 },
-        ];
-        ws.message({
-          type: "session.list.ok",
-          requestId: request.requestId,
-          nextCursor: null,
-          activeSessionId: activeId,
-          sessions: omit
-            ? []
-            : rows.filter((row) => !request.cwds || request.cwds.includes(row.cwd)),
-        });
-        await flushMicrotasks();
+        const root = (id: string, fallback: string) => (id === activeId ? cwd : fallback);
+        const project = (path: string) => (path === "/other" ? "other" : "project");
+        host.rows = omit
+          ? []
+          : [
+              v3Row("s1", {
+                projectId: project(root("s1", "/primary")),
+                root: root("s1", "/primary"),
+              }),
+              v3Row("s2", { projectId: project(root("s2", "/other")), root: root("s2", "/other") }),
+            ];
+        host.directoryVersion++;
+        hook.result.current.app.refreshSessions();
+        await host.drain(settle);
+        await host.drain(settle);
       });
     };
     await act(async () => {
       ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
+      });
       ws.message({
         type: "room.projects.ok",
         projects: [
@@ -1863,17 +757,19 @@ describe("selected Desktop management workspace", () => {
           { id: "other", name: "Other", path: "/other" },
         ],
       });
-      await flushMicrotasks();
+      await host.drain(settle);
     });
     await list("s1", "/primary");
     const select = async (id: string) =>
       act(async () => {
         hook.result.current.controller.selectSession(id);
-        await flushMicrotasks();
+        await host.drain(settle);
       });
     return {
       hook,
       ws,
+      host,
+      settle,
       list,
       select,
       requests,
@@ -1913,24 +809,23 @@ describe("selected Desktop management workspace", () => {
       });
       const reconnected = FakeWebSocket.instances.at(-1)!;
       expect(reconnected).not.toBe(f.ws);
+      const again = new V3Host(reconnected);
+      again.projects = f.host.projects;
+      again.rows = f.host.rows.length
+        ? f.host.rows
+        : [v3Row("s1", { projectId: "project", root: "/secondary" })];
       await act(async () => {
         reconnected.open();
-        reconnected.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
+        reconnected.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+        });
+        await again.drain(f.settle);
       });
       await act(async () => {
-        const request = reconnected.sent
-          .map((line) => JSON.parse(line))
-          .findLast((event) => event.type === "session.list");
-        expect(request?.requestId).toBeString();
-        reconnected.message({
-          type: "session.list.ok",
-          requestId: request.requestId,
-          nextCursor: null,
-          activeSessionId: "s1",
-          sessions: [],
-        });
-        await flushMicrotasks();
+        f.hook.result.current.app.refreshSessions();
+        await again.drain(f.settle);
       });
       expect(f.hook.result.current.controller.workspaceCwd).toBe("/secondary");
       expect(f.requests.at(-1)).toBe("/secondary");
@@ -1977,7 +872,7 @@ describe("selected Desktop management workspace", () => {
         await flushMicrotasks();
       });
       await f.list("s1", "/secondary");
-      expect(f.hook.result.current.app.activeCwd).toBe("/secondary");
+      expect(f.hook.result.current.app.activeSessionId).toBeUndefined();
       expect(f.hook.result.current.controller.workspaceCwd).toBe("/link-project");
       await f.select("s1");
       expect(f.hook.result.current.controller.workspaceCwd).toBe("/secondary");
@@ -2099,6 +994,37 @@ describe("useRemoteApp notice lifetime", () => {
       await act(async () => {
         ws.open();
         ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        ws.message({ type: "room.projects.ok", projects: [{ path: "/repo", name: "repo" }] });
+        await flushMicrotasks();
+      });
+      // Upload tickets and send acknowledgements remain on the CLI room path;
+      // work Sessions submit through Session v3 receipts instead.
+      await act(async () => {
+        hook!.result.current.selectProject("/repo");
+        hook!.result.current.openCcSession("thread-cli", "/repo", "default");
+        await flushMicrotasks();
+        ws.message({
+          type: "ccRoom.opened",
+          roomId: "room-cli",
+          sessionId: "thread-cli",
+          status: "running",
+        });
+        ws.message({
+          type: "room.list.ok",
+          rooms: [
+            {
+              id: "room-cli",
+              name: "CLI",
+              cwd: "/repo",
+              kind: "claude-code",
+              permissionMode: "default",
+              createdAt: 1,
+              lastActiveAt: 1,
+              open: true,
+              observing: false,
+            },
+          ],
+        });
         await flushMicrotasks();
       });
       return { hook, ws, restoreFetch, fetches: () => fetches };
@@ -2223,7 +1149,7 @@ describe("useRemoteApp notice lifetime", () => {
           await flushMicrotasks();
         });
         expect(ws.sent.map((line) => JSON.parse(line)).map((event) => event.type)).toContain(
-          pending === "ack" ? "chat.send" : "attachment.upload.begin",
+          pending === "ack" ? "room.send" : "attachment.upload.begin",
         );
         expect(timers.records).toHaveLength(0);
         await hook.unmount();
@@ -2243,626 +1169,80 @@ describe("useRemoteApp notice lifetime", () => {
   }
 });
 
-describe("useRemoteApp Main process epochs", () => {
-  async function connectedSession(oldEpoch?: string, seedTool = false) {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const firstSocket = FakeWebSocket.instances[0]!;
-    await act(async () => {
-      firstSocket.open();
-      firstSocket.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.selectSession("s1");
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      for (const [seq, event] of [
-        [1, { type: "stream_request_start", turnNumber: 1 }],
-        [2, { type: "text_delta", text: "old answer" }],
-        ...(seedTool
-          ? ([
-              [
-                3,
-                {
-                  type: "tool_use_start",
-                  toolCall: { id: "call-1", toolName: "Read", args: { path: "old.txt" } },
-                },
-              ],
-            ] as const)
-          : []),
-        // The old Main domain has a contiguous prefix; a real missing sequence
-        // now deliberately leaves the transport behind its recovery barrier.
-        ...Array.from(
-          { length: seedTool ? 97 : 98 },
-          (_, index) =>
-            [
-              index + (seedTool ? 4 : 3),
-              { type: "session_title", title: "existing history" },
-            ] as const,
-        ),
-      ] as const) {
-        firstSocket.message({
-          type: "session.stream",
-          sessionId: "s1",
-          seq,
-          event,
-          ...(oldEpoch ? { epoch: oldEpoch } : {}),
-        });
-      }
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.chat.items).toContainEqual(
-      expect.objectContaining({ kind: "assistant", text: "old answer", done: seedTool }),
-    );
-    expect(hook.result.current.chat.run).toBe("running");
-    if (seedTool)
-      expect(hook.result.current.chat.items).toContainEqual(
-        expect.objectContaining({ kind: "tool", id: "call-1", done: false }),
-      );
-    await act(async () => {
-      firstSocket.close();
-      window.dispatchEvent(new Event("online"));
-      await flushMicrotasks();
-    });
-    const ws = FakeWebSocket.instances[1]!;
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-    expect(ws.sent.map((line) => JSON.parse(line))).toContainEqual({
-      type: "session.sync",
-      sessionId: "s1",
-      sinceSeq: 100,
-      ...(oldEpoch ? { epoch: oldEpoch } : {}),
-    });
-    return { hook, ws, firstSocket };
-  }
-
-  const snapshot = {
-    type: "session.snapshot",
-    sessionId: "s1",
-    epoch: "epoch-b",
-    // A fresh Main can attach after generation began; its first observed
-    // delta must still never join an unfinished old-domain assistant.
-    entries: [
-      { seq: 1, event: { type: "text_delta", text: "new prefix " } },
-      { seq: 2, event: { type: "text_delta", text: "tail" } },
-      { seq: 3, event: { type: "turn_complete", reason: "completed" } },
-    ],
-    nextSeq: 4,
-  };
-
-  for (const oldEpoch of ["epoch-a", undefined]) {
-    for (const order of ["snapshot-first", "live-first"] as const) {
-      test(`${oldEpoch ?? "legacy"} seq 100 -> epoch-b seq 1: ${order} preserves both replies`, async () => {
-        const { hook, ws, firstSocket } = await connectedSession(oldEpoch);
-        try {
-          if (order === "live-first") {
-            await act(async () => {
-              ws.message({
-                type: "session.stream",
-                sessionId: "s1",
-                epoch: "epoch-b",
-                ...snapshot.entries[1],
-              });
-              await flushMicrotasks();
-            });
-            expect(ws.sent.map((line) => JSON.parse(line))).toContainEqual({
-              type: "session.sync",
-              sessionId: "s1",
-              sinceSeq: 0,
-              epoch: "epoch-b",
-            });
-            expect(
-              hook.result.current.chat.items
-                .filter((item) => item.kind === "assistant")
-                .map((item) => item.text),
-            ).toEqual(["old answer"]);
-          }
-          await act(async () => {
-            ws.message(snapshot);
-            for (const entry of snapshot.entries)
-              ws.message({ type: "session.stream", sessionId: "s1", epoch: "epoch-b", ...entry });
-            ws.message(snapshot);
-            // Retired sockets cannot replace the current epoch/cursor.
-            firstSocket.message({
-              type: "session.stream",
-              sessionId: "s1",
-              epoch: "epoch-a",
-              seq: 999,
-              event: { type: "text_delta", text: "late old packet" },
-            });
-            await flushMicrotasks();
-          });
-          expect(
-            hook.result.current.chat.items
-              .filter((item) => item.kind === "assistant")
-              .map((item) => ({ text: item.text, done: item.done })),
-          ).toEqual([
-            { text: "old answer", done: true },
-            { text: "new prefix tail", done: true },
-          ]);
-          await act(async () => {
-            window.dispatchEvent(new Event("focus"));
-            await flushMicrotasks();
-          });
-          expect(
-            ws.sent
-              .map((line) => JSON.parse(line))
-              .filter((event) => event.type === "session.sync")
-              .at(-1),
-          ).toEqual({ type: "session.sync", sessionId: "s1", sinceSeq: 3, epoch: "epoch-b" });
-        } finally {
-          await hook.unmount();
-        }
-      });
-    }
-  }
-
-  test("a legacy filtered reply after learning an epoch requests a full prefix", async () => {
-    const { hook, ws } = await connectedSession();
-    try {
-      await act(async () => {
-        ws.message({ ...snapshot, entries: [] });
-        await flushMicrotasks();
-      });
-      expect(ws.sent.map((line) => JSON.parse(line))).toContainEqual({
-        type: "session.sync",
-        sessionId: "s1",
-        sinceSeq: 0,
-        epoch: "epoch-b",
-      });
-      await act(async () => {
-        ws.message(snapshot);
-        // A later missing epoch packet keeps the learned epoch for resync.
-        ws.message({
-          type: "session.stream",
-          sessionId: "s1",
-          seq: 4,
-          event: { type: "session_title", title: "new title" },
-        });
-        window.dispatchEvent(new Event("focus"));
-        await flushMicrotasks();
-      });
-      expect(
-        hook.result.current.chat.items
-          .filter((item) => item.kind === "assistant")
-          .map((item) => item.text),
-      ).toEqual(["old answer", "new prefix tail"]);
-      expect(
-        ws.sent
-          .map((line) => JSON.parse(line))
-          .filter((event) => event.type === "session.sync")
-          .at(-1),
-      ).toEqual({ type: "session.sync", sessionId: "s1", sinceSeq: 4, epoch: "epoch-b" });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("an evicted new-epoch prefix stays unapplied and leaves old visible content intact", async () => {
-    const { hook, ws } = await connectedSession("epoch-a");
-    try {
-      await act(async () => {
-        ws.message({
-          type: "session.stream",
-          sessionId: "s1",
-          epoch: "epoch-b",
-          seq: 2001,
-          event: { type: "text_delta", text: "missing prefix tail" },
-        });
-        ws.message({
-          ...snapshot,
-          entries: [{ seq: 2001, event: { type: "text_delta", text: "missing prefix tail" } }],
-          nextSeq: 2002,
-        });
-        await flushMicrotasks();
-      });
-      expect(
-        hook.result.current.chat.items
-          .filter((item) => item.kind === "assistant")
-          .map((item) => item.text),
-      ).toEqual(["old answer"]);
-      expect(hook.result.current.notice).toContain("会话记录恢复未完成");
-      await act(async () => {
-        window.dispatchEvent(new Event("focus"));
-        await flushMicrotasks();
-      });
-      expect(
-        ws.sent
-          .map((line) => JSON.parse(line))
-          .filter((event) => event.type === "session.sync")
-          .at(-1),
-      ).toEqual({ type: "session.sync", sessionId: "s1", sinceSeq: 0, epoch: "epoch-b" });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("tool ids reused by a new Main cannot mutate retained old tool history", async () => {
-    const { hook, ws } = await connectedSession("epoch-a", true);
-    try {
-      await act(async () => {
-        ws.message({
-          ...snapshot,
-          entries: [
-            {
-              seq: 1,
-              event: {
-                type: "tool_use_start",
-                toolCall: { id: "call-1", toolName: "Read", args: { path: "new.txt" } },
-              },
-            },
-            {
-              seq: 2,
-              event: { type: "tool_result", result: { id: "call-1", result: "new result" } },
-            },
-          ],
-          nextSeq: 3,
-        });
-        await flushMicrotasks();
-      });
-      const tools = hook.result.current.chat.items.filter((item) => item.kind === "tool");
-      expect(tools).toHaveLength(2);
-      expect(tools[0]).toMatchObject({ args: { path: "old.txt" }, result: undefined });
-      expect(tools[1]).toMatchObject({
-        id: "call-1",
-        args: { path: "new.txt" },
-        result: "new result",
-      });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  for (const savedReply of ["saved history", "new prefix tailmore"]) {
-    test(`a background epoch change keeps unpaired durable history (${savedReply})`, async () => {
-      const { hook, ws } = await connectedSession("epoch-a");
-      try {
-        await act(async () => {
-          ws.message({
-            type: "session.stream",
-            sessionId: "s2",
-            epoch: "epoch-a",
-            seq: 100,
-            event: { type: "text_delta", text: "background old" },
-          });
-          ws.message({
-            type: "session.stream",
-            sessionId: "s2",
-            epoch: "epoch-b",
-            seq: 2,
-            event: { type: "text_delta", text: "tail" },
-          });
-          hook.result.current.selectSession("s2");
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          ws.message({
-            type: "session.stream",
-            sessionId: "s2",
-            epoch: "epoch-b",
-            seq: 3,
-            event: { type: "text_delta", text: "more" },
-          });
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.chat.items).toEqual([]);
-        await act(async () => {
-          ws.message({
-            type: "session.history.ok",
-            sessionId: "s2",
-            events: [
-              { type: "text_delta", text: savedReply },
-              { type: "turn_complete", reason: "completed" },
-            ],
-          });
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          ws.message({
-            ...snapshot,
-            sessionId: "s2",
-            entries: [
-              ...snapshot.entries.slice(0, 2),
-              { seq: 3, event: { type: "text_delta", text: "more" } },
-              { seq: 4, event: { type: "turn_complete", reason: "completed" } },
-            ],
-            nextSeq: 5,
-          });
-          await flushMicrotasks();
-        });
-        expect(
-          hook.result.current.chat.items
-            .filter((item) => item.kind === "assistant")
-            .map((item) => item.text),
-        ).toEqual([savedReply]);
-        expect(hook.result.current.notice).toContain("已恢复保存的聊天记录");
-        await act(async () => {
-          // A later Main may be the first to identify its epoch after this
-          // durable read. Its log still has no association with that history.
-          ws.message({
-            ...snapshot,
-            sessionId: "s2",
-            epoch: "epoch-c",
-            entries: [
-              { seq: 1, event: { type: "text_delta", text: savedReply } },
-              { seq: 2, event: { type: "turn_complete", reason: "completed" } },
-            ],
-            nextSeq: 3,
-          });
-          await flushMicrotasks();
-        });
-        expect(
-          hook.result.current.chat.items.filter((item) => item.kind === "assistant"),
-        ).toHaveLength(1);
-        await act(async () => {
-          ws.message({
-            type: "session.stream",
-            sessionId: "s2",
-            epoch: "epoch-c",
-            seq: 5,
-            event: { type: "stream_request_start", agentId: "child" },
-          });
-          ws.message({
-            type: "session.stream",
-            sessionId: "s2",
-            epoch: "epoch-c",
-            seq: 6,
-            event: { type: "text_delta", agentId: "child", text: "unpaired child tail" },
-          });
-          window.dispatchEvent(new Event("focus"));
-          await flushMicrotasks();
-        });
-        expect(
-          hook.result.current.chat.items.filter((item) => item.kind === "assistant"),
-        ).toHaveLength(1);
-        expect(ws.sent.map((line) => JSON.parse(line)).at(-1)).toEqual({
-          type: "session.history",
-          sessionId: "s2",
-        });
-        await act(async () => {
-          ws.message({ type: "error", message: "History temporarily unavailable" });
-          window.dispatchEvent(new Event("focus"));
-          // A top-level start before the requested history returns is still
-          // unpaired, because that asynchronous read may already include it.
-          ws.message({
-            type: "session.stream",
-            sessionId: "s2",
-            epoch: "epoch-c",
-            seq: 7,
-            event: { type: "stream_request_start" },
-          });
-          await flushMicrotasks();
-        });
-        expect(
-          hook.result.current.chat.items.filter((item) => item.kind === "assistant"),
-        ).toHaveLength(1);
-        expect(
-          ws.sent
-            .map((line) => JSON.parse(line))
-            .filter((event) => event.type === "session.history" && event.sessionId === "s2"),
-        ).toHaveLength(3);
-        const savedHistory = {
-          type: "session.history.ok",
-          sessionId: "s2",
-          events: [
-            { type: "text_delta", text: savedReply },
-            { type: "turn_complete", reason: "completed" },
-          ],
-        };
-        await act(async () => {
-          ws.message(savedHistory);
-          for (const [seq, event] of [
-            [8, { type: "stream_request_start" }],
-            [9, { type: "text_delta", text: "fresh reply" }],
-            [10, { type: "turn_complete", reason: "completed" }],
-          ] as const)
-            ws.message({ type: "session.stream", sessionId: "s2", epoch: "epoch-c", seq, event });
-          // A previously ignored snapshot and a late history retry cannot
-          // reintroduce old replies or wipe the fresh turn after the boundary.
-          ws.message({ ...snapshot, sessionId: "s2", epoch: "epoch-c" });
-          ws.message(savedHistory);
-          window.dispatchEvent(new Event("focus"));
-          await flushMicrotasks();
-        });
-        expect(
-          hook.result.current.chat.items
-            .filter((item) => item.kind === "assistant")
-            .map((item) => item.text),
-        ).toEqual([savedReply, "fresh reply"]);
-        expect(ws.sent.map((line) => JSON.parse(line)).at(-1)).toEqual({
-          type: "session.sync",
-          sessionId: "s2",
-          sinceSeq: 10,
-          epoch: "epoch-c",
-        });
-      } finally {
-        await hook.unmount();
-      }
-    });
-  }
-});
-
 describe("useRemoteApp session unread", () => {
-  test("非当前 session 的 seq 前进标未读,切到该 session 后清除", async () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  async function directory() {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
-
+    const host = new V3Host(ws);
+    host.rows = [v3Row("s1", { lastActivityAt: 10 }), v3Row("s2", { lastActivityAt: 20 })];
     await act(async () => {
       ws.open();
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-    await act(async () => {
       ws.message({
-        type: "session.list.ok",
-        activeSessionId: "s1",
-        sessions: [
-          {
-            id: "s1",
-            title: "当前会话",
-            cwd: "/repo",
-            updatedAt: 1,
-            origin: "desktop",
-          },
-          {
-            id: "s2",
-            title: "后台会话",
-            cwd: "/repo",
-            updatedAt: 2,
-            origin: "desktop",
-          },
-        ],
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
       });
-      await flushMicrotasks();
+      await host.drain(settle);
     });
-
-    await act(async () => {
-      hook.result.current.selectSession("s1");
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.unreadSessionIds.has("s2")).toBe(false);
-
-    await act(async () => {
-      ws.message({
-        type: "session.stream",
-        sessionId: "s2",
-        seq: 1,
-        event: { type: "text_delta", text: "新内容" },
+    /** The Host reports new activity; the phone rereads its directory. */
+    const advance = async (activity: Record<string, number>) => {
+      host.rows = host.rows.map((row) =>
+        activity[row.sessionId] === undefined
+          ? row
+          : { ...row, lastActivityAt: activity[row.sessionId]! },
+      );
+      await act(async () => {
+        hook.result.current.refreshSessions();
+        await host.drain(settle);
       });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.unreadSessionIds.has("s2")).toBe(true);
-    expect(hook.result.current.chat.items.some((item) => item.kind === "assistant")).toBe(false);
+    };
+    return { hook, host, advance };
+  }
 
-    await act(async () => {
-      ws.message({
-        type: "session.stream",
-        sessionId: "s1",
-        seq: 1,
-        event: { type: "stream_request_start", turnNumber: 1 },
+  test("a background session whose directory activity advances is unread until it is opened", async () => {
+    const { hook, host, advance } = await directory();
+    try {
+      // The first directory only sets the baseline.
+      expect([...hook.result.current.unreadSessionIds]).toEqual([]);
+      await act(async () => {
+        hook.result.current.selectSession("s1");
+        await host.drain(settle);
       });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.unreadSessionIds.has("s1")).toBe(false);
-    expect(hook.result.current.chat.items.some((item) => item.kind === "assistant")).toBe(true);
-
-    await act(async () => {
-      hook.result.current.selectSession("s2");
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.unreadSessionIds.has("s2")).toBe(false);
-
-    await hook.unmount();
+      expect(hook.result.current.workSessionRead.selection?.phase).toBe("ready");
+      await advance({ s1: 30, s2: 40 });
+      // The open Session never becomes unread; the background one does.
+      expect([...hook.result.current.unreadSessionIds]).toEqual(["s2"]);
+      expect(hook.result.current.sessions.find((row) => row.id === "s2")?.updatedAt).toBe(40);
+      await advance({ s2: 40 });
+      expect([...hook.result.current.unreadSessionIds]).toEqual(["s2"]);
+      await act(async () => {
+        hook.result.current.selectSession("s2");
+        await host.drain(settle);
+      });
+      expect(hook.result.current.unreadSessionIds.has("s2")).toBe(false);
+      await advance({ s2: 50 });
+      expect(hook.result.current.unreadSessionIds.has("s2")).toBe(false);
+    } finally {
+      await hook.unmount();
+    }
   });
 
-  test("后台 session 的 unread seq 不污染 appliedSeqRef,打开后 snapshot 仍可补回且去重", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-
-    await act(async () => {
-      ws.open();
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        activeSessionId: "s1",
-        sessions: [
-          {
-            id: "s1",
-            title: "当前会话",
-            cwd: "/repo",
-            updatedAt: 1,
-            origin: "desktop",
-          },
-          {
-            id: "s2",
-            title: "后台会话",
-            cwd: "/repo",
-            updatedAt: 2,
-            origin: "desktop",
-          },
-        ],
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.selectSession("s1");
-      await flushMicrotasks();
-    });
-
-    await act(async () => {
-      ws.message({
-        type: "session.stream",
-        sessionId: "s2",
-        seq: 1,
-        event: { type: "stream_request_start", turnNumber: 1 },
-      });
-      ws.message({
-        type: "session.stream",
-        sessionId: "s2",
-        seq: 2,
-        event: { type: "text_delta", text: "后台内容" },
-      });
-      await flushMicrotasks();
-    });
-
-    expect(hook.result.current.unreadSessionIds.has("s2")).toBe(true);
-    expect(
-      hook.result.current.chat.items.some((item) => "text" in item && item.text === "后台内容"),
-    ).toBe(false);
-
-    await act(async () => {
-      hook.result.current.selectSession("s2");
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.unreadSessionIds.has("s2")).toBe(false);
-    expect(hook.result.current.chat.items).toEqual([]);
-
-    const snapshot = {
-      type: "session.snapshot",
-      sessionId: "s2",
-      entries: [
-        { seq: 1, event: { type: "stream_request_start", turnNumber: 1 } },
-        { seq: 2, event: { type: "text_delta", text: "后台内容" } },
-        { seq: 3, event: { type: "turn_complete", reason: "completed" } },
-      ],
-      nextSeq: 4,
-    };
-
-    await act(async () => {
-      ws.message(snapshot);
-      await flushMicrotasks();
-    });
-
-    const firstReplay = hook.result.current.chat.items.filter((item) => item.kind === "assistant");
-    expect(firstReplay).toHaveLength(1);
-    expect(firstReplay[0]).toMatchObject({ text: "后台内容", done: true });
-
-    await act(async () => {
-      ws.message(snapshot);
-      await flushMicrotasks();
-    });
-
-    const secondReplay = hook.result.current.chat.items.filter((item) => item.kind === "assistant");
-    expect(secondReplay).toHaveLength(1);
-    expect(secondReplay[0]).toMatchObject({ text: "后台内容", done: true });
-
-    await hook.unmount();
+  test("a newly listed session and an unchanged reread set no marker", async () => {
+    const { hook, host, advance } = await directory();
+    try {
+      host.rows = [...host.rows, v3Row("s3", { lastActivityAt: 99 })];
+      await advance({});
+      expect(hook.result.current.sessions.map((row) => row.id)).toContain("s3");
+      expect([...hook.result.current.unreadSessionIds]).toEqual([]);
+      await advance({ s3: 99, s1: 10 });
+      expect([...hook.result.current.unreadSessionIds]).toEqual([]);
+      await advance({ s3: 100 });
+      expect([...hook.result.current.unreadSessionIds]).toEqual(["s3"]);
+    } finally {
+      await hook.unmount();
+    }
   });
 });
 
@@ -2914,19 +1294,34 @@ describe("useRemoteApp mobile image sends", () => {
       },
       writable: true,
     });
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const rows = [v3Row("original-A"), v3Row("different-B")];
+    const connect = async (ws: FakeWebSocket, prepare: (host: V3Host) => void = () => {}) => {
+      const host = new V3Host(ws);
+      host.rows = rows;
+      prepare(host);
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+          capabilities: { nativeModelSelection: 1 },
+        });
+        await host.drain(settle);
+      });
+      return host;
+    };
     const hook = await renderHook(() => useRemoteApp());
     const first = FakeWebSocket.instances[0]!;
     let pending!: Promise<boolean>;
     try {
-      await act(async () => {
-        first.open();
-        first.message({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
-        await flushMicrotasks();
-      });
+      const host = await connect(first);
+      // The Host never answers this submit: its outcome stays unknown.
+      delete host.answers["session-v2/sessions/submitInput"];
       await act(async () => {
         hook.result.current.selectSession("original-A");
-        first.message({ type: "session.history.ok", sessionId: "original-A", events: [] });
-        await flushMicrotasks();
+        await host.drain(settle);
       });
       await act(async () => {
         pending = hook.result.current.sendChat({
@@ -2934,13 +1329,11 @@ describe("useRemoteApp mobile image sends", () => {
           attachments: [],
           nativeConnectionId: "shared-id",
         });
-        await flushMicrotasks();
+        await host.drain(settle);
       });
-      const sent = first.sent
-        .map((line) => JSON.parse(line))
-        .find((event) => event.type === "chat.send");
-      expect(sent.sessionId).toBe("original-A");
-      // No chat.uncertain response supplies a Host pin: only the original frame does.
+      const [submit] = host.reads("session-v2/sessions/submitInput");
+      expect(submit!.params.sessionId).toBe("original-A");
+      const inputId = submit!.params.inputId as string;
       await act(async () => {
         first.close();
         await flushMicrotasks();
@@ -2951,15 +1344,15 @@ describe("useRemoteApp mobile image sends", () => {
         await flushMicrotasks();
       });
       const second = FakeWebSocket.instances.at(-1)!;
-      await act(async () => {
-        second.open();
-        second.message({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
-        await flushMicrotasks();
+      // The Host still cannot say whether the original input arrived.
+      const again = await connect(second, (host) => {
+        host.answers["session-v2/sessions/getInputReceipt"] = (params) => ({
+          result: { ...params, status: "unknown" },
+        });
       });
       await act(async () => {
         hook.result.current.selectSession("different-B");
-        second.message({ type: "session.history.ok", sessionId: "different-B", events: [] });
-        await flushMicrotasks();
+        await again.drain(settle);
       });
       let retry!: Promise<boolean>;
       await act(async () => {
@@ -2967,17 +1360,18 @@ describe("useRemoteApp mobile image sends", () => {
           text: "original task",
           attachments: [],
           nativeConnectionId: "shared-id",
-          clientMessageId: sent.clientMessageId,
+          clientMessageId: inputId,
         });
-        await flushMicrotasks();
+        await again.drain(settle);
       });
-      expect(
-        second.sent
-          .map((line) => JSON.parse(line))
-          .filter((event) => ["chat.send", "attachment.upload.begin"].includes(event.type)),
-      ).toEqual([]);
+      // The retry only asks about the original Session's receipt; nothing goes to B.
+      expect(again.reads("session-v2/sessions/submitInput")).toEqual([]);
+      const checks = again.reads("session-v2/sessions/getInputReceipt");
+      expect(checks.length).toBeGreaterThan(0);
+      expect(new Set(checks.map((frame) => frame.params.sessionId))).toEqual(
+        new Set(["original-A"]),
+      );
       expect(await retry).toBe(false);
-      expect(hook.result.current.notice).toContain("原发送会话尚未核对或选择已改变");
       expect(uploads).toBe(0);
     } finally {
       await hook.unmount();
@@ -2993,15 +1387,26 @@ describe("useRemoteApp mobile image sends", () => {
       },
       writable: true,
     });
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     const hook = await renderHook(() => useRemoteApp());
     const first = FakeWebSocket.instances[0]!;
+    const host = new V3Host(first);
+    host.rows = [v3Row("owned")];
+    delete host.answers["session-v2/sessions/submitInput"];
     let accepted!: Promise<boolean>;
     let uncertainId: string | undefined;
     try {
       await act(async () => {
         first.open();
-        first.message({ type: "auth.ok", capabilities: { nativeModelSelection: 1 } });
-        await flushMicrotasks();
+        first.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+          capabilities: { nativeModelSelection: 1 },
+        });
+        await host.drain(settle);
+        hook.result.current.selectSession("owned");
+        await host.drain(settle);
       });
       expect(hook.result.current.nativeModelSelection).toBe(true);
       await act(async () => {
@@ -3013,18 +1418,17 @@ describe("useRemoteApp mobile image sends", () => {
             uncertainId = id;
           },
         });
-        await flushMicrotasks();
+        await host.drain(settle);
       });
-      const sent = first.sent
-        .map((line) => JSON.parse(line))
-        .find((event) => event.type === "chat.send");
+      const [submit] = host.reads("session-v2/sessions/submitInput");
+      expect(submit!.params.input.nativeConnectionId).toBe("owned-native");
       await act(async () => {
         first.close();
         await flushMicrotasks();
       });
       expect(await accepted).toBe(false);
       expect(hook.result.current.nativeModelSelection).toBe(false);
-      expect(uncertainId).toBe(sent.clientMessageId);
+      expect(uncertainId).toBe(submit!.params.inputId);
       await act(async () => {
         window.dispatchEvent(new Event("online"));
         await flushMicrotasks();
@@ -3033,7 +1437,7 @@ describe("useRemoteApp mobile image sends", () => {
       expect(older).not.toBe(first);
       await act(async () => {
         older.open();
-        older.message({ type: "auth.ok" });
+        older.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
         await flushMicrotasks();
       });
       expect(hook.result.current.nativeModelSelection).toBe(false);
@@ -3044,37 +1448,31 @@ describe("useRemoteApp mobile image sends", () => {
             text: "owned intent",
             attachments: [],
             nativeConnectionId: "owned-native",
-            clientMessageId: sent.clientMessageId,
+            clientMessageId: uncertainId,
             onUncertain: (id) => stillUncertain.push(id),
           }),
         ).toBe(false);
       });
-      expect(stillUncertain).toEqual([sent.clientMessageId]);
+      expect(stillUncertain).toEqual([uncertainId!]);
       expect(hook.result.current.notice).toContain("不支持这项原生模型选择");
+      // An older Host serves no Session v3: a new work input is refused, never downgraded.
+      await act(async () => {
+        expect(
+          await hook.result.current.sendChat({
+            text: "independent external intent",
+            attachments: [],
+            modelKey: "codex/owned",
+          }),
+        ).toBe(false);
+      });
       expect(
-        older.sent.map((line) => JSON.parse(line)).filter((event) => event.type === "chat.send"),
+        older.sent
+          .map((line) => JSON.parse(line))
+          .filter(
+            (event) =>
+              event.type === "chat.send" || event.method === "session-v2/sessions/submitInput",
+          ),
       ).toEqual([]);
-      await act(async () => {
-        accepted = hook.result.current.sendChat({
-          text: "independent external intent",
-          attachments: [],
-          modelKey: "codex/owned",
-        });
-        await flushMicrotasks();
-      });
-      const external = older.sent
-        .map((line) => JSON.parse(line))
-        .find((event) => event.type === "chat.send");
-      expect(external.modelKey).toBe("codex/owned");
-      expect(external.nativeConnectionId).toBeUndefined();
-      await act(async () => {
-        older.message({
-          type: "chat.accepted",
-          clientMessageId: external.clientMessageId,
-          sessionId: "external-owned",
-        });
-        expect(await accepted).toBe(true);
-      });
     } finally {
       await hook.unmount();
       restoreFetch();
@@ -3092,142 +1490,73 @@ describe("useRemoteApp mobile image sends", () => {
       },
       writable: true,
     });
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
-
-    await act(async () => {
-      ws.open();
-      ws.message({
-        type: "auth.ok",
-        device: { id: "device-1", name: "Phone" },
-        capabilities: { nativeModelSelection: 1 },
+    const host = new V3Host(ws);
+    host.rows = [v3Row("work")];
+    const prepare = host.answers[mobilePrepareInputAttachments]!;
+    delete host.answers[mobilePrepareInputAttachments];
+    const file = new File([new Uint8Array(256 * 1024 + 1)], "large.png", { type: "image/png" });
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+          workAttachmentUploads: 1,
+          capabilities: { nativeModelSelection: 1 },
+        });
+        await host.drain(settle);
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
       });
-      await flushMicrotasks();
-    });
-
-    const file = new File([new Uint8Array(256 * 1024 + 1)], "large.png", {
-      type: "image/png",
-    });
-    let sent!: Promise<boolean>;
-    await act(async () => {
-      sent = hook.result.current.sendChat({
-        text: "",
-        nativeConnectionId: "owned-native-image",
-        permissionMode: "default",
-        attachments: [{ clientId: "img-1", file }],
-      });
-      await flushMicrotasks();
-    });
-    const begin = ws.sent
-      .map((payload) => JSON.parse(payload))
-      .find((event) => event.type === "attachment.upload.begin");
-    expect(begin).toMatchObject({
-      clientId: "img-1",
-      name: "large.png",
-      mime: "image/png",
-      size: 256 * 1024 + 1,
-    });
-
-    await act(async () => hook.result.current.setPermissionMode("bypassPermissions"));
-
-    await act(async () => {
-      ws.message({
-        type: "attachment.upload.ready",
-        clientId: "img-1",
-        uploadId: "upload-1",
-        putUrl: "/api/mobile/uploads/ticket-1",
-        expiresAt: Date.now() + 10_000,
-      });
-      await flushMicrotasks();
-    });
-
-    expect(puts).toEqual([{ url: "/api/mobile/uploads/ticket-1", size: 256 * 1024 + 1 }]);
-    const chatSend = ws.sent
-      .map((payload) => JSON.parse(payload))
-      .find((event) => event.type === "chat.send");
-    expect(chatSend).toMatchObject({
-      text: "",
-      nativeConnectionId: "owned-native-image",
-      permissionMode: "default",
-      attachments: [
-        {
-          transport: "upload",
-          clientId: "img-1",
-          uploadId: "upload-1",
-          name: "large.png",
-          mime: "image/png",
-        },
-      ],
-    });
-    expect(typeof chatSend.clientMessageId).toBe("string");
-    let settled = false;
-    void sent.then(() => {
-      settled = true;
-    });
-    await flushMicrotasks();
-    expect(settled).toBe(false);
-    await act(async () => {
-      ws.message({
-        type: "chat.uncertain",
-        clientMessageId: chatSend.clientMessageId,
-        sessionId: "session-1",
-        message: "Owned acceptance has not arrived",
-      });
-      expect(await sent).toBe(false);
-    });
-    await act(async () => {
-      expect(
-        await hook.result.current.sendChat({
+      let sent!: Promise<boolean>;
+      await act(async () => {
+        sent = hook.result.current.sendChat({
           text: "",
-          clientMessageId: chatSend.clientMessageId,
-          nativeConnectionId: "different-native",
+          nativeConnectionId: "owned-native-image",
           permissionMode: "default",
           attachments: [{ clientId: "img-1", file }],
-        }),
-      ).toBe(false);
-    });
-    expect(
-      ws.sent.map((payload) => JSON.parse(payload)).filter((event) => event.type === "chat.send"),
-    ).toHaveLength(1);
-    await act(async () => {
-      sent = hook.result.current.sendChat({
+        });
+        await host.drain(settle);
+      });
+      const [ticket] = host.pending(mobilePrepareInputAttachments);
+      expect(ticket!.params.uploads).toMatchObject([
+        { clientId: "img-1", name: "large.png", mime: "image/png", size: 256 * 1024 + 1 },
+      ]);
+      expect(host.reads("session-v2/sessions/submitInput")).toEqual([]);
+      // A permission change while the image uploads does not alter this input.
+      await act(async () => hook.result.current.setPermissionMode("bypassPermissions"));
+      await act(async () => {
+        host.reply(ticket!, prepare(ticket!.params, ticket!)!);
+        await host.drain(settle);
+      });
+      const uploadId = "0".repeat(32);
+      expect(puts).toEqual([{ url: "/api/mobile/uploads/" + uploadId, size: 256 * 1024 + 1 }]);
+      const [submit] = host.reads("session-v2/sessions/submitInput");
+      expect(submit!.params.input).toMatchObject({
         text: "",
-        clientMessageId: chatSend.clientMessageId,
         nativeConnectionId: "owned-native-image",
         permissionMode: "default",
-        attachments: [{ clientId: "img-1", file }],
-      });
-      await flushMicrotasks();
-    });
-    const retried = ws.sent
-      .map((payload) => JSON.parse(payload))
-      .filter((event) => event.type === "chat.send");
-    expect(retried).toHaveLength(2);
-    expect(retried[1]).toEqual({ ...chatSend, sessionId: "session-1" });
-    expect(puts).toHaveLength(1);
-    expect(
-      ws.sent
-        .map((payload) => JSON.parse(payload))
-        .filter((event) => event.type === "attachment.upload.begin"),
-    ).toHaveLength(1);
-    await act(async () => {
-      ws.message({
-        type: "chat.accepted",
-        clientMessageId: chatSend.clientMessageId,
-        sessionId: "session-1",
-        cwd: "/repo",
+        attachments: [
+          {
+            transport: "upload",
+            clientId: "img-1",
+            uploadId,
+            name: "large.png",
+            mime: "image/png",
+          },
+        ],
       });
       expect(await sent).toBe(true);
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.chat.items.at(-1)).toMatchObject({
-      kind: "user",
-      text: "",
-      attachments: [{ name: "large.png", mime: "image/png" }],
-    });
-
-    await hook.unmount();
-    restoreFetch();
+      expect(host.reads("session-v2/sessions/submitInput")).toHaveLength(1);
+      expect(ws.sent.map((line) => JSON.parse(line).type)).not.toContain("chat.send");
+    } finally {
+      await hook.unmount();
+      restoreFetch();
+    }
   });
 
   test("keeps the draft result false when the socket drops during a large-image PUT", async () => {
@@ -3280,16 +1609,28 @@ describe("useRemoteApp mobile image sends", () => {
 });
 
 describe("confirmed empty draft reconnect", () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const auth = { type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId };
+  const hostFor = (ws: FakeWebSocket) => {
+    const host = new V3Host(ws);
+    host.projects.push(
+      { projectId: "original-project", name: "Original" },
+      { projectId: unassignedSessionProject, name: "Unassigned" },
+    );
+    return host;
+  };
+  let nextHost: V3Host | undefined;
   async function draft(
     target: { projectId: string | null; rootId?: string } = { projectId: null },
   ) {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const first = FakeWebSocket.instances[0]!;
+    const host = hostFor(first);
     await act(async () => {
       first.open();
-      first.message({ type: "auth.ok", capabilities: { outputJournal: 1 } });
-      await flushMicrotasks();
+      first.message(auth);
+      await host.drain(settle);
     });
     await act(async () => {
       hook.result.current.newSession(target);
@@ -3308,9 +1649,9 @@ describe("confirmed empty draft reconnect", () => {
       });
       await flushMicrotasks();
     });
-    return { hook, first, create };
+    return { hook, first, host, create };
   }
-  async function reconnect(first: FakeWebSocket) {
+  async function reconnect(first: FakeWebSocket, rows: ReturnType<typeof v3Row>[] = []) {
     await act(async () => {
       first.close();
       window.dispatchEvent(new Event("online"));
@@ -3318,11 +1659,15 @@ describe("confirmed empty draft reconnect", () => {
     });
     const next = FakeWebSocket.instances.at(-1)!;
     expect(next).not.toBe(first);
+    const host = hostFor(next);
+    nextHost = host;
+    host.rows = rows;
     await act(async () => {
       next.open();
-      next.message({ type: "auth.ok", capabilities: { outputJournal: 1 } });
+      next.message(auth);
       next.message({ type: "permission.mode", sessionId: "empty-old", mode: "bypassPermissions" });
-      await flushMicrotasks();
+      // The directory read decides whether the empty draft was registered meanwhile.
+      await host.drain(settle);
     });
     return next;
   }
@@ -3379,7 +1724,6 @@ describe("confirmed empty draft reconnect", () => {
           toSessionId: "empty-new",
           status: "complete",
         });
-        expect(hook.result.current.outputHistoryFailed).toBe(false);
         expect(hook.result.current.loading.sessionHistory).toBe(false);
         expect(sent().some((event) => event.type === "chat.send")).toBe(false);
       } finally {
@@ -3440,7 +1784,8 @@ describe("confirmed empty draft reconnect", () => {
       );
       await act(async () => {
         hook.result.current.retryEmptySessionReplacement?.();
-        await flushMicrotasks();
+        // The retry first rereads the directory on the current socket.
+        await nextHost!.drain(settle);
       });
       const retry = sent().findLast((event) => event.type === "session.create");
       expect(retry.clientRequestId).not.toBe(replacement.clientRequestId);
@@ -3465,8 +1810,8 @@ describe("confirmed empty draft reconnect", () => {
       await hook.unmount();
     }
   });
-  for (const evidence of ["uncertain-send", "persisted-row", "stream"] as const) {
-    test(`${evidence} retires empty proof and reconnect uses strict existing-session recovery`, async () => {
+  for (const evidence of ["uncertain-send", "directory"] as const) {
+    test(`${evidence} retires empty proof and reconnect reads the registered session`, async () => {
       const { hook, first } = await draft();
       const restoreFetch = defineTestProperty(window, "fetch", {
         value: async () => {
@@ -3479,50 +1824,38 @@ describe("confirmed empty draft reconnect", () => {
           let send!: Promise<boolean>;
           await act(async () => {
             send = hook.result.current.sendChat({ text: "fixture", attachments: [] });
-            await flushMicrotasks();
+            await settle();
           });
-          const event = first.sent
+          const submit = first.sent
             .map((line) => JSON.parse(line))
-            .findLast((event) => event.type === "chat.send");
+            .findLast((event) => event.method === "session-v2/sessions/submitInput");
           await act(async () => {
             first.message({
-              type: "chat.uncertain",
-              sessionId: "empty-old",
-              clientMessageId: event.clientMessageId,
-              message: "admission unknown",
+              type: "session.v2.reply",
+              requestId: submit.requestId,
+              result: { receipt: { ...V3Host.scope(submit.params), status: "unknown" } },
             });
-            await flushMicrotasks();
+            await settle();
           });
           expect(await send).toBe(false);
-        } else {
-          await act(async () => {
-            first.message(
-              evidence === "persisted-row"
-                ? {
-                    type: "session.list.ok",
-                    sessions: [{ id: "empty-old", cwd: "/original-root", title: "fixture" }],
-                  }
-                : {
-                    type: "session.stream",
-                    sessionId: "empty-old",
-                    seq: 1,
-                    event: { type: "text_delta", agentId: "main", text: "fixture" },
-                  },
-            );
-            await flushMicrotasks();
-          });
         }
-        const next = await reconnect(first);
+        // The new socket's directory lists the Session the Host registered.
+        const row = v3Row("empty-old", { projectId: unassignedSessionProject });
+        const next = await reconnect(first, [row]);
+        await act(async () => nextHost!.drain(settle));
         const events = next.sent.map((line) => JSON.parse(line));
         expect(events.some((event) => event.type === "session.create")).toBe(false);
         expect(events.some((event) => event.type === "chat.send")).toBe(false);
-        const select = events.find((event) => event.type === "session.select");
-        expect(select?.sessionId).toBe("empty-old");
-        await act(async () => {
-          next.message({ ...select, type: "session.recovery.ready", ok: false });
-          await flushMicrotasks();
+        const opened = events.filter((event) => event.method === "session-v2/sessions/open");
+        expect(new Set(opened.map((event) => event.params.sessionId))).toEqual(
+          new Set(["empty-old"]),
+        );
+        expect(hook.result.current.activeSessionId).toBe("empty-old");
+        expect(hook.result.current.emptySessionReplacement).toBeUndefined();
+        expect(hook.result.current.workSessionRead.selection).toMatchObject({
+          sessionId: "empty-old",
+          phase: "ready",
         });
-        expect(hook.result.current.outputHistoryFailed).toBe(true);
       } finally {
         restoreFetch();
         await hook.unmount();
@@ -3531,44 +1864,104 @@ describe("confirmed empty draft reconnect", () => {
   }
 });
 
-describe("v2 empty draft replacement authority", () => {
-  const hostId = "00000000-0000-4000-8000-000000000001";
+describe("empty draft replacement authority", () => {
+  const hostId = v3HostId;
   const root = { projectId: "work", rootId: "root", cwd: "/fixture/root" };
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-  const auth = { type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: hostId,
-    workAttachmentUploads: 1 };
-  const originalStream = { type: "session.stream", sessionId: "old", seq: 1, epoch: "worker",
-    event: { type: "session_started", sessionId: "old" } };
-  const registeredRoute = { kind: "v2", projectId: root.projectId, cwd: root.cwd };
+  const auth = {
+    type: "auth.ok",
+    device: { id: "device-1" },
+    sessionReadHostId: hostId,
+    workAttachmentUploads: 1,
+  };
+  const listMethod = "session-v2/sessions/list";
+  const openMethod = "session-v2/sessions/open";
+  const original = (projectId = root.projectId, cwd = root.cwd) =>
+    v3Row("old", { projectId, root: cwd });
   const frames = (ws: FakeWebSocket) => ws.sent.map((line) => JSON.parse(line));
   const creates = (ws: FakeWebSocket) => frames(ws).filter(({ type }) => type === "session.create");
-  const probe = (ws: FakeWebSocket, sessionId = "old") => frames(ws).findLast((event) =>
-    event.method === "session-v2/resolve" && event.params.sessionId === sessionId &&
-    event.params.allowFresh === undefined);
-  const reply = (ws: FakeWebSocket, query: { requestId: string }, result: unknown) =>
-    ws.message({ type: "session.v2.reply", requestId: query.requestId, result });
+  const inputFrames = (ws: FakeWebSocket) =>
+    frames(ws).filter(
+      ({ method }) =>
+        method === "session-v2/sessions/submitInput" || method?.includes("prepareAttachments"),
+    );
+  const hosts = new Map<FakeWebSocket, V3Host>();
+  /** A Host whose work directory and Session opens wait for the test. */
+  function hostFor(ws: FakeWebSocket, park: boolean) {
+    const host = new V3Host(ws);
+    host.projects = [
+      { projectId: root.projectId, name: "Work" },
+      { projectId: "other", name: "Other" },
+    ];
+    if (park) {
+      const list = host.answers[listMethod]!;
+      host.answers[listMethod] = (params, frame) =>
+        params.projectId === root.projectId ? undefined : list(params, frame);
+      host.answers[openMethod] = () => undefined;
+    }
+    hosts.set(ws, host);
+    return host;
+  }
+  /** The latest pending read of the work directory: the replacement's registration check. */
+  const probe = (ws: FakeWebSocket) =>
+    hosts
+      .get(ws)!
+      .pending(listMethod)
+      .findLast((frame) => frame.params.projectId === root.projectId);
+  /**
+   * Answer the work directory until the phone stops reading it, with every
+   * other read it sends meanwhile; `listed` says the Host registered "old".
+   */
+  const directory = async (ws: FakeWebSocket, listed: boolean | "error") => {
+    const host = hosts.get(ws)!;
+    await host.drain(settle);
+    for (let round = 0; round < 6 && probe(ws); round++) {
+      for (const frame of host.pending(listMethod))
+        if (frame.params.projectId === root.projectId)
+          host.reply(
+            frame,
+            listed === "error"
+              ? v3Error(-32603, "unavailable")
+              : {
+                  result: {
+                    hostId,
+                    projectId: root.projectId,
+                    directoryVersion: 1,
+                    sessions: listed ? [original()] : [],
+                  },
+                },
+          );
+      await host.drain(settle);
+    }
+  };
+  const currentOpen = (ws: FakeWebSocket) =>
+    hosts
+      .get(ws)!
+      .pending(openMethod)
+      .findLast((frame) => frame.params.sessionId === "old")!;
+  const answer = (ws: FakeWebSocket, frame: V3Frame, payload: V3Payload) =>
+    hosts.get(ws)!.reply(frame, payload);
   async function openAndNegotiate(ws: FakeWebSocket, event = auth) {
+    const host = hostFor(ws, true);
     ws.open();
     ws.message(event);
-    const initialize = frames(ws).find(({ method }) => method === "initialize");
-    if (initialize) ws.message({
-      type: "session.v2.reply", requestId: initialize.requestId,
-      result: {
-        sessionVersion, hostId: event.sessionReadHostId,
-        capabilities: { methods: sessionReadMethods, maxPageFrames: 64, ordinaryInput: true, inputReceipts: true },
-      },
-    });
-    await settle();
+    await host.drain(settle);
   }
   async function reconnect(event = auth) {
     setupBrowser();
-    const hook = await renderHook(() => useRemoteApp({ workSessionV2: true }));
+    const hook = await renderHook(() => useRemoteApp());
     const first = FakeWebSocket.instances[0]!;
+    const firstHost = hostFor(first, false);
     await act(async () => {
-      await openAndNegotiate(first);
+      first.open();
+      first.message(auth);
+      await firstHost.drain(settle);
       expect(hook.result.current.newSession({ projectId: root.projectId })).toBe(true);
       first.message({
-        type: "chat.accepted", clientRequestId: creates(first)[0].clientRequestId, sessionId: "old", ...root,
+        type: "chat.accepted",
+        clientRequestId: creates(first)[0].clientRequestId,
+        sessionId: "old",
+        ...root,
       });
       await settle();
     });
@@ -3579,144 +1972,88 @@ describe("v2 empty draft replacement authority", () => {
     });
     const next = FakeWebSocket.instances.at(-1)!;
     expect(next).not.toBe(first);
-    await act(async () => { await openAndNegotiate(next, event); });
+    await act(async () => {
+      await openAndNegotiate(next, event);
+    });
     return { hook, next };
   }
-  async function interruptReplacement(next: FakeWebSocket) {
-    const originalProbe = probe(next);
+  /** The directory misses "old", a replacement starts, then the Host proves "old" registered. */
+  async function interruptReplacement(next: FakeWebSocket, refresh: () => void) {
     await act(async () => {
-      reply(next, originalProbe, { kind: "legacy" });
+      expect(probe(next)).toBeDefined();
+      await directory(next, false);
       await settle();
       expect(creates(next)).toHaveLength(1);
-      next.message(originalStream);
+      refresh();
+      await directory(next, true);
       await settle();
     });
-    const restore = probe(next);
-    expect(restore.requestId).not.toBe(originalProbe.requestId);
-    return restore;
+    return currentOpen(next);
   }
-  const currentResolve = (ws: FakeWebSocket) =>
-    frames(ws).findLast(({ method, params }) => method === "session-v2/resolve" && params.sessionId === "old");
-  const inputFrames = (ws: FakeWebSocket) => frames(ws).filter(({ method }) =>
-    method === "session-v2/sessions/submitInput" || method?.includes("prepareAttachments"));
-  async function grant(ws: FakeWebSocket, query: { requestId: string }, cwd = root.cwd, projectId = root.projectId) {
+  async function grant(
+    ws: FakeWebSocket,
+    frame: V3Frame,
+    cwd = root.cwd,
+    projectId = root.projectId,
+  ) {
     await act(async () => {
-      reply(ws, query, { kind: "v2", projectId, cwd });
-      await settle();
-      const output = frames(ws).findLast((frame) => frame.method === "session-v2/sessions/readOutput");
-      reply(ws, output, {
-        hostId, projectId, sessionId: "old", turns: [], items: [],
-        journal: { status: "ok", from: "zero", next: "zero", through: "zero", earlier: false,
-          complete: true, historicalGap: false },
-        state: { stateVersion: 1, status: { kind: "active" } },
-      });
-      await settle();
+      answer(ws, frame, v3Opened(original(projectId, cwd)));
+      await hosts.get(ws)!.drain(settle);
     });
   }
 
-  for (const change of ["manual reload", "authentication after denial", "authentication before resolve"] as const) {
+  for (const change of ["manual reload", "authentication after denial"] as const) {
     test(`the original draft scope survives ${change}`, async () => {
       const { hook, next } = await reconnect();
       const key = hook.result.current.workSessionRead?.draftTarget?.key;
       try {
-        const restore = await interruptReplacement(next);
+        const restore = await interruptReplacement(next, hook.result.current.refreshSessions);
         expect(key).toBeDefined();
-        if (change !== "authentication before resolve") {
-          await act(async () => {
-            reply(next, restore, { ...registeredRoute, projectId: "other", cwd: "/elsewhere" });
-            await settle();
-          });
-          expect(hook.result.current.workSessionRead?.selection?.phase).toBe("denied");
-        }
+        // The Host now reports the same ID registered under another project.
+        await act(async () => {
+          answer(next, restore, v3Opened(original("other", "/elsewhere")));
+          await settle();
+        });
+        expect(hook.result.current.workSessionRead?.selection?.phase).not.toBe("ready");
         let latest = next;
         await act(async () => {
-          if (change === "manual reload") hook.result.current.reloadHistory();
-          else {
+          if (change === "manual reload") {
+            hook.result.current.reloadHistory();
+            await hosts.get(next)!.drain(settle);
+            const again = currentOpen(next);
+            if (again) answer(next, again, v3Opened(original("other", "/elsewhere")));
+          } else {
             next.close();
             window.dispatchEvent(new Event("online"));
             await settle();
             latest = FakeWebSocket.instances.at(-1)!;
             await openAndNegotiate(latest);
+            const retry = currentOpen(latest);
+            expect(retry.params).toMatchObject({ hostId, sessionId: "old" });
+            expect(retry.requestId).not.toBe(restore.requestId);
+            answer(latest, retry, v3Opened(original(root.projectId, "/different-root")));
           }
           await settle();
-        });
-        const retry = currentResolve(latest);
-        expect(retry.params).toEqual({ hostId, sessionId: "old" });
-        expect(retry.requestId).not.toBe(restore.requestId);
-        await act(async () => {
-          reply(latest, retry, { ...registeredRoute, cwd: "/different-root" });
-          await settle();
-          expect(await hook.result.current.sendChat({
-            text: "original draft", attachments: [], expectedSessionId: "old", expectedDraftKey: key,
-          })).toBe(false);
+          expect(
+            await hook.result.current.sendChat({
+              text: "original draft",
+              attachments: [],
+              expectedSessionId: "old",
+              expectedDraftKey: key,
+            }),
+          ).toBe(false);
         });
         expect(hook.result.current.workSessionRead?.draftTarget?.key).toBe(key);
-        expect(hook.result.current.workSessionRead?.selection?.phase).toBe("denied");
-        expect(inputFrames(latest)).toEqual([]);
-        await act(async () => { hook.result.current.reloadHistory(); await settle(); });
-        await grant(latest, currentResolve(latest));
-        expect(hook.result.current.workSessionRead?.draftTarget?.key).toBe(key);
-        const api = hook.result.current;
-        let send!: Promise<boolean>;
-        await act(async () => {
-          send = api.sendChat({ text: "original draft", attachments: [], expectedDraftKey: key });
-          await settle();
-        });
-        const [submit] = inputFrames(latest);
-        expect(submit.params).toMatchObject({ sessionId: "old", projectId: root.projectId,
-          input: { text: "original draft" } });
-        expect(inputFrames(latest)).toHaveLength(1);
-        await act(async () => {
-          const { input: _input, channel: _channel, ...scope } = submit.params;
-          reply(latest, submit, { receipt: { ...scope, status: "accepted", turnId: "one-turn" } });
-          expect(await send).toBe(true);
-        });
-      } finally { await hook.unmount(); }
+        expect(hook.result.current.workSessionRead?.selection?.phase).not.toBe("ready");
+        expect(FakeWebSocket.instances.flatMap(inputFrames)).toEqual([]);
+        expect(
+          FakeWebSocket.instances.flatMap(frames).filter(({ type }) => type === "session.select"),
+        ).toEqual([]);
+      } finally {
+        await hook.unmount();
+      }
     });
   }
-
-  test("explicitly reopening the same ID in another project has an independent draft", async () => {
-    const { hook, next } = await reconnect();
-    try {
-      const originalKey = hook.result.current.workSessionRead?.draftTarget?.key;
-      expect(originalKey).toBeDefined();
-      await grant(next, await interruptReplacement(next));
-      const reopen = async (cwd: string, projectId: string) => {
-        await act(async () => {
-          hook.result.current.selectSession("old");
-          await settle();
-        });
-        expect(hook.result.current.workSessionRead?.draftTarget).toBeUndefined();
-        await grant(next, currentResolve(next), cwd, projectId);
-        return hook.result.current.workSessionRead?.draftTarget?.key;
-      };
-      const otherKey = await reopen("/other-root", "other");
-      expect(otherKey).toBeDefined();
-      expect(otherKey).not.toBe(originalKey);
-      await act(async () => {
-        expect(await hook.result.current.sendChat({
-          text: "old draft and model", attachments: [], expectedSessionId: "old", expectedDraftKey: originalKey,
-        })).toBe(false);
-      });
-      expect(inputFrames(next)).toEqual([]);
-      let send!: Promise<boolean>;
-      await act(async () => {
-        send = hook.result.current.sendChat({
-          text: "new draft", attachments: [], expectedSessionId: "old", expectedDraftKey: otherKey,
-        });
-        await settle();
-      });
-      expect(inputFrames(next)).toHaveLength(1);
-      const [submit] = inputFrames(next);
-      expect(submit.params).toMatchObject({ sessionId: "old", projectId: "other", input: { text: "new draft" } });
-      await act(async () => {
-        const { input: _input, channel: _channel, ...scope } = submit.params;
-        reply(next, submit, { receipt: { ...scope, status: "accepted", turnId: "other-turn" } });
-        expect(await send).toBe(true);
-      });
-      expect(await reopen(root.cwd, root.projectId)).toBe(originalKey);
-    } finally { await hook.unmount(); }
-  });
 
   for (const point of ["ticket", "upload"] as const) {
     test(`attachment ${point} from the original scope cannot follow a same-ID reselect`, async () => {
@@ -3726,21 +2063,30 @@ describe("v2 empty draft replacement authority", () => {
       const restoreFetch = defineTestProperty(window, "fetch", {
         value: (url: string) => {
           putUrls.push(url);
-          return new Promise<Response>((resolve) => { finishUpload = resolve; });
+          return new Promise<Response>((resolve) => {
+            finishUpload = resolve;
+          });
         },
         writable: true,
       });
       try {
-        await grant(next, await interruptReplacement(next));
+        await grant(next, await interruptReplacement(next, hook.result.current.refreshSessions));
         const key = hook.result.current.workSessionRead?.draftTarget?.key;
         expect(key).toBeDefined();
-        const attachments = [{ clientId: "scope-image", file: new File([
-          new Uint8Array(256 * 1024 + 1),
-        ], "scope.png", { type: "image/png" }) }];
+        hosts.get(next)!.answers[mobilePrepareInputAttachments] = () => undefined;
+        const attachments = [
+          {
+            clientId: "scope-image",
+            file: new File([new Uint8Array(256 * 1024 + 1)], "scope.png", { type: "image/png" }),
+          },
+        ];
         let send!: Promise<boolean>;
         await act(async () => {
           send = hook.result.current.sendChat({
-            text: "a draft with a ticket", attachments, expectedSessionId: "old", expectedDraftKey: key,
+            text: "a draft with a ticket",
+            attachments,
+            expectedSessionId: "old",
+            expectedDraftKey: key,
           });
           await settle();
         });
@@ -3748,44 +2094,60 @@ describe("v2 empty draft replacement authority", () => {
         expect(prepare.params).toMatchObject({ sessionId: "old", projectId: root.projectId });
         const uploadId = "a".repeat(32);
         const putUrl = `/api/mobile/uploads/${uploadId}`;
-        const ticket = [{ clientId: "scope-image", uploadId, putUrl, expiresAt: 1000 }];
+        const ticket = {
+          result: [{ clientId: "scope-image", uploadId, putUrl, expiresAt: Date.now() + 60_000 }],
+        };
         if (point === "upload") {
-          await act(async () => { reply(next, prepare, ticket); await settle(); });
+          await act(async () => {
+            answer(next, prepare, ticket);
+            await settle();
+          });
           expect(putUrls).toEqual([putUrl]);
         }
-        await act(async () => { hook.result.current.selectSession("old"); await settle(); });
-        await grant(next, currentResolve(next), "/other-root", "other");
+        // Reselecting the same ID starts a new selection; the old input scope ends.
         await act(async () => {
-          if (point === "ticket") reply(next, prepare, ticket);
+          hook.result.current.selectSession("old");
+          await hosts.get(next)!.drain(settle);
+        });
+        await act(async () => {
+          if (point === "ticket") answer(next, prepare, ticket);
           else finishUpload(new Response(null, { status: 201 }));
           expect(await send).toBe(false);
         });
         expect(inputFrames(next)).toEqual([prepare]);
         expect(putUrls).toEqual(point === "ticket" ? [] : [putUrl]);
-      } finally { restoreFetch(); await hook.unmount(); }
+      } finally {
+        restoreFetch();
+        await hook.unmount();
+      }
     });
   }
 
   test("navigation while checking an input receipt ends the old send before preparing attachments", async () => {
     const { hook, next } = await reconnect();
     try {
-      await grant(next, await interruptReplacement(next));
+      await grant(next, await interruptReplacement(next, hook.result.current.refreshSessions));
       let send!: Promise<boolean>;
       await act(async () => {
         const app = hook.result.current;
         send = app.sendChat({
-          text: "original draft", expectedSessionId: "old",
-          attachments: [{ clientId: "held", file: new File([
-            new Uint8Array(256 * 1024 + 1),
-          ], "held.png", { type: "image/png" }) }],
+          text: "original draft",
+          expectedSessionId: "old",
+          attachments: [
+            {
+              clientId: "held",
+              file: new File([new Uint8Array(256 * 1024 + 1)], "held.png", { type: "image/png" }),
+            },
+          ],
         });
         app.selectSession("old");
-        await settle();
+        await hosts.get(next)!.drain(settle);
       });
-      await grant(next, currentResolve(next), "/other-root", "other");
       expect(await send).toBe(false);
       expect(inputFrames(next)).toEqual([]);
-    } finally { await hook.unmount(); }
+    } finally {
+      await hook.unmount();
+    }
   });
 
   for (const [label, event] of [
@@ -3797,98 +2159,122 @@ describe("v2 empty draft replacement authority", () => {
       try {
         expect(hook.result.current.emptySessionReplacement).toBeUndefined();
         expect(creates(next)).toEqual([]);
-      } finally { await hook.unmount(); }
+      } finally {
+        await hook.unmount();
+      }
     });
   }
 
-  for (const notification of ["sequenced stream", "worker stream", "catalog", "stream before probe"]) {
+  for (const notification of ["directory", "refreshed directory"]) {
     test(`restores the registered original after ${notification} interrupts replacement`, async () => {
       const { hook, next } = await reconnect();
-      const originalProbe = probe(next);
       try {
-        if (notification !== "stream before probe") {
-          await act(async () => { reply(next, originalProbe, { kind: "legacy" }); await settle(); });
+        if (notification === "refreshed directory") {
+          await act(async () => {
+            await directory(next, false);
+            await settle();
+          });
           expect(creates(next)).toHaveLength(1);
         }
         const replacement = creates(next)[0];
-        const list = frames(next).findLast((frame) => frame.type === "session.list" && frame.requestId);
         await act(async () => {
-          if (notification === "worker stream")
-            next.message({ method: "agent/streamEvent", params: { sessionId: "old", event: originalStream.event } });
-          else if (notification === "catalog") next.message({
-            type: "session.list.ok", requestId: list.requestId, activeSessionId: "old",
-            sessions: [{ id: "old", cwd: root.cwd, title: "Original" }],
-          });
-          else next.message(originalStream);
-          if (notification === "stream before probe") reply(next, originalProbe, { kind: "legacy" });
-          if (replacement) next.message({
-            type: "chat.accepted", clientRequestId: replacement.clientRequestId, sessionId: "late", ...root,
-          });
+          if (replacement) hook.result.current.refreshSessions();
+          await directory(next, true);
+          if (replacement)
+            next.message({
+              type: "chat.accepted",
+              clientRequestId: replacement.clientRequestId,
+              sessionId: "late",
+              ...root,
+            });
           await settle();
         });
         expect(hook.result.current.activeSessionId).toBe("old");
         expect(hook.result.current.emptySessionReplacement).toBeUndefined();
         expect(hook.result.current.workSessionRead?.selection).toMatchObject({
-          sessionId: "old", phase: "loading",
+          sessionId: "old",
+          phase: "loading",
         });
         expect(creates(next)).toHaveLength(replacement ? 1 : 0);
-        const restore = frames(next).findLast((event) => event.method === "session-v2/resolve" &&
-          event.params.sessionId === "old" && event.requestId !== originalProbe.requestId);
-        expect(restore.params).toEqual({ hostId, sessionId: "old" });
+        const restore = currentOpen(next);
+        expect(restore.params).toMatchObject({ hostId, sessionId: "old" });
+        await grant(next, restore);
+        expect(hook.result.current.workSessionRead?.selection?.phase).toBe("ready");
+        expect(
+          frames(next)
+            .filter((event) => event.type === "session.select")
+            .map((event) => event.sessionId),
+        ).toEqual(["old"]);
+        expect(
+          frames(next).filter((event) => event.method === "session-v2/sessions/submitInput"),
+        ).toEqual([]);
+        // The draft created before the reconnect still sends, only to the original scope.
+        const key = hook.result.current.workSessionRead?.draftTarget?.key;
+        expect(key).toBeDefined();
         await act(async () => {
-          reply(next, restore, registeredRoute);
-          await settle();
-        });
-        const output = frames(next).findLast((frame) => frame.method === "session-v2/sessions/readOutput");
-        expect(output.params.sessionId).toBe("old");
-        await act(async () => {
-          reply(next, output, {
-            hostId, projectId: root.projectId, sessionId: "old", turns: [], items: [],
-            journal: { status: "ok", from: "zero", next: "zero", through: "zero", earlier: false,
-              complete: true, historicalGap: false },
-            state: { stateVersion: 1, status: { kind: "active" } },
+          const send = hook.result.current.sendChat({
+            text: "original draft",
+            attachments: [],
+            expectedSessionId: "old",
+            expectedDraftKey: key,
           });
-          await settle();
+          await hosts.get(next)!.drain(settle);
+          expect(await send).toBe(true);
         });
-        expect(hook.result.current.workSessionRead?.selection?.phase).toBe("v2");
-        expect(frames(next).filter((event) => event.type === "session.select").map((event) => event.sessionId))
-          .toEqual(["old"]);
-        expect(frames(next).filter((event) => event.method === "session-v2/sessions/submitInput")).toEqual([]);
-      } finally { await hook.unmount(); }
+        expect(inputFrames(next).map((frame) => frame.params)).toMatchObject([
+          { sessionId: "old", projectId: root.projectId, input: { text: "original draft" } },
+        ]);
+      } finally {
+        await hook.unmount();
+      }
     });
   }
 
-  for (const [label, result] of [
-    ["legacy directory", { kind: "legacy" }],
-    ["fresh grant", { kind: "fresh", projectId: root.projectId }],
-    ["different project", { ...registeredRoute, projectId: "other" }],
-    ["different root", { ...registeredRoute, cwd: "/fixture/other-root" }],
-    ["revoked access", undefined],
+  for (const [label, payload] of [
+    ["different project", v3Opened(original("other", root.cwd))],
+    ["different root", v3Opened(original(root.projectId, "/fixture/other-root"))],
+    ["revoked access", v3Revoked()],
   ] as const) {
     test(`registered original recovery rejects ${label}`, async () => {
       const { hook, next } = await reconnect();
       try {
-        const restore = await interruptReplacement(next);
+        const restore = await interruptReplacement(next, hook.result.current.refreshSessions);
         await act(async () => {
-          if (result) reply(next, restore, result);
-          else next.message({
-            type: "session.v2.reply", requestId: restore.requestId,
-            error: { code: -32010, message: "revoked" },
-          });
+          answer(next, restore, payload);
           await settle();
         });
-        expect(hook.result.current.workSessionRead?.selection?.phase).toBe("denied");
-        expect(frames(next).filter(({ type, method }) => type === "session.select" ||
-          type === "chat.send" || method === "session-v2/sessions/submitInput")).toEqual([]);
-      } finally { await hook.unmount(); }
+        expect(["denied", "unregistered"]).toContain(
+          hook.result.current.workSessionRead?.selection?.phase,
+        );
+        expect(await hook.result.current.sendChat({ text: "stays local", attachments: [] })).toBe(
+          false,
+        );
+        expect(
+          frames(next).filter(
+            ({ type, method }) =>
+              type === "session.select" ||
+              type === "chat.send" ||
+              method === "session-v2/sessions/submitInput",
+          ),
+        ).toEqual([]);
+      } finally {
+        await hook.unmount();
+      }
     });
   }
 
-  for (const action of ["back", "different project", "A/B/A", "room", "new creation", "new connection"]) {
+  for (const action of [
+    "back",
+    "different project",
+    "A/B/A",
+    "room",
+    "new creation",
+    "new connection",
+  ]) {
     test(`registered original recovery cannot reselect after ${action}`, async () => {
       const { hook, next } = await reconnect();
       try {
-        const restore = await interruptReplacement(next);
+        const restore = await interruptReplacement(next, hook.result.current.refreshSessions);
         await act(async () => {
           const app = hook.result.current;
           if (action === "back") app.cancelPendingCreation?.();
@@ -3898,7 +2284,8 @@ describe("v2 empty draft replacement authority", () => {
             app.selectSession("old");
           }
           if (action === "room") app.openCcSession("room-thread", root.cwd);
-          if (action === "new creation") expect(app.newSession({ projectId: root.projectId })).toBe(true);
+          if (action === "new creation")
+            expect(app.newSession({ projectId: root.projectId })).toBe(true);
           if (action === "new connection") {
             next.close();
             window.dispatchEvent(new Event("online"));
@@ -3907,34 +2294,39 @@ describe("v2 empty draft replacement authority", () => {
             expect(latest).not.toBe(next);
             await openAndNegotiate(latest);
           }
-          reply(next, restore, registeredRoute);
+          answer(next, restore, v3Opened(original()));
           next.message({
-            type: "chat.accepted", clientRequestId: creates(next)[0].clientRequestId, sessionId: "late", ...root,
+            type: "chat.accepted",
+            clientRequestId: creates(next)[0].clientRequestId,
+            sessionId: "late",
+            ...root,
           });
           await settle();
         });
         expect(hook.result.current.activeSessionId).not.toBe("late");
-        expect(frames(next).filter(({ type, method }) => type === "session.select" ||
-          method === "session-v2/sessions/readOutput" || method === "session-v2/sessions/submitInput")).toEqual([]);
-      } finally { await hook.unmount(); }
+        expect(
+          frames(next).filter(
+            ({ type, method }) =>
+              type === "session.select" || method === "session-v2/sessions/submitInput",
+          ),
+        ).toEqual([]);
+      } finally {
+        await hook.unmount();
+      }
     });
   }
 
-  for (const route of ["v2", "legacy"] as const) {
+  for (const route of ["listed", "unlisted"] as const) {
     test(`checks the old grant before replacement and fences the root (${route})`, async () => {
       const { hook, next } = await reconnect();
       try {
         expect(creates(next)).toEqual([]);
-        const old = probe(next);
-        expect(old).toBeDefined();
+        expect(probe(next)).toBeDefined();
         await act(async () => {
-          next.message({
-            type: "session.v2.reply", requestId: old.requestId,
-            result: route === "v2" ? { kind: route, projectId: root.projectId, cwd: root.cwd } : { kind: route },
-          });
+          await directory(next, route === "listed");
           await settle();
         });
-        if (route === "v2") {
+        if (route === "listed") {
           expect(hook.result.current.emptySessionReplacement).toBeUndefined();
           expect(creates(next)).toEqual([]);
         } else {
@@ -3942,17 +2334,26 @@ describe("v2 empty draft replacement authority", () => {
           expect(replacement).toMatchObject({ projectId: root.projectId, rootId: root.rootId });
           await act(async () => {
             next.message({
-              type: "chat.accepted", clientRequestId: replacement.clientRequestId, sessionId: "wrong",
-              ...root, rootId: "other-root",
+              type: "chat.accepted",
+              clientRequestId: replacement.clientRequestId,
+              sessionId: "wrong",
+              ...root,
+              rootId: "other-root",
             });
             await settle();
           });
           expect(hook.result.current.emptySessionReplacement?.status).toBe("failed");
         }
         expect(hook.result.current.activeSessionId).toBe("old");
-        expect(frames(next).filter(({ method, type }) =>
-          method === "session-v2/sessions/submitInput" || type === "chat.send")).toEqual([]);
-      } finally { await hook.unmount(); }
+        expect(
+          frames(next).filter(
+            ({ method, type }) =>
+              method === "session-v2/sessions/submitInput" || type === "chat.send",
+          ),
+        ).toEqual([]);
+      } finally {
+        await hook.unmount();
+      }
     });
   }
 
@@ -3960,30 +2361,46 @@ describe("v2 empty draft replacement authority", () => {
     const { hook, next } = await reconnect();
     try {
       await act(async () => {
-        reply(next, probe(next), { kind: "legacy" });
+        await directory(next, false);
         await settle();
       });
       const failed = creates(next)[0];
       await act(async () => {
-        next.message({ type: "error", clientRequestId: failed.clientRequestId, message: "fixture rejects create" });
+        next.message({
+          type: "error",
+          clientRequestId: failed.clientRequestId,
+          message: "fixture rejects create",
+        });
         await settle();
       });
       expect(hook.result.current.emptySessionReplacement?.status).toBe("failed");
       await act(async () => {
         hook.result.current.retryEmptySessionReplacement?.();
         await settle();
-        reply(next, probe(next), { kind: "legacy" });
+        await directory(next, false);
         await settle();
       });
       const retry = creates(next)[1];
       expect(retry.clientRequestId).not.toBe(failed.clientRequestId);
       await act(async () => {
-        next.message({ type: "chat.accepted", clientRequestId: failed.clientRequestId, sessionId: "late", ...root });
-        next.message({ type: "chat.accepted", clientRequestId: retry.clientRequestId, sessionId: "middle", ...root });
+        next.message({
+          type: "chat.accepted",
+          clientRequestId: failed.clientRequestId,
+          sessionId: "late",
+          ...root,
+        });
+        next.message({
+          type: "chat.accepted",
+          clientRequestId: retry.clientRequestId,
+          sessionId: "middle",
+          ...root,
+        });
         await settle();
       });
       expect(hook.result.current.emptySessionReplacement).toEqual({
-        fromSessionId: "old", toSessionId: "middle", status: "complete",
+        fromSessionId: "old",
+        toSessionId: "middle",
+        status: "complete",
       });
       await act(async () => {
         next.close();
@@ -3998,23 +2415,33 @@ describe("v2 empty draft replacement authority", () => {
       });
       expect(creates(latest)).toEqual([]);
       await act(async () => {
-        reply(latest, probe(latest, "middle"), { kind: "legacy" });
+        await directory(latest, false);
         await settle();
         latest.message({
-          type: "chat.accepted", clientRequestId: creates(latest)[0].clientRequestId, sessionId: "latest", ...root,
+          type: "chat.accepted",
+          clientRequestId: creates(latest)[0].clientRequestId,
+          sessionId: "latest",
+          ...root,
         });
         await settle();
       });
       expect(hook.result.current.activeSessionId).toBe("latest");
       expect(hook.result.current.emptySessionReplacement).toEqual({
-        fromSessionId: "middle", toSessionId: "latest", status: "complete",
+        fromSessionId: "middle",
+        toSessionId: "latest",
+        status: "complete",
       });
-      expect(FakeWebSocket.instances.flatMap(frames)
-        .filter(({ method }) => method === "session-v2/sessions/submitInput")).toEqual([]);
-    } finally { await hook.unmount(); }
+      expect(
+        FakeWebSocket.instances
+          .flatMap(frames)
+          .filter(({ method }) => method === "session-v2/sessions/submitInput"),
+      ).toEqual([]);
+    } finally {
+      await hook.unmount();
+    }
   });
 
-  for (const gesture of ["back", "select A/B/A", "visibility revoked"] as const) {
+  for (const gesture of ["back", "select A/B/A", "directory unavailable"] as const) {
     test(`does not migrate on a delayed probe after ${gesture}`, async () => {
       const { hook, next } = await reconnect();
       try {
@@ -4022,25 +2449,31 @@ describe("v2 empty draft replacement authority", () => {
         await act(async () => {
           if (gesture === "back") hook.result.current.cancelPendingCreation?.();
           if (gesture === "select A/B/A") {
-            next.message({ type: "room.projects.ok", projects: [
-              { id: "work", name: "Same project name", path: root.cwd },
-              { id: "other-work", name: "Same project name", path: "/fixture/other" },
-            ] });
+            next.message({
+              type: "room.projects.ok",
+              projects: [
+                { id: "work", name: "Same project name", path: root.cwd },
+                { id: "other-work", name: "Same project name", path: "/fixture/other" },
+              ],
+            });
             hook.result.current.selectSession("old");
             hook.result.current.selectProject("/fixture/other");
             hook.result.current.selectSession("other");
             hook.result.current.selectProject(root.cwd);
             hook.result.current.selectSession("old");
           }
-          if (gesture === "visibility revoked")
-            next.message({ type: "session.v2.reply", requestId: outstanding.requestId, error: { code: -32010, message: "revoked" } });
-          else reply(next, outstanding, { kind: "legacy" });
+          expect(outstanding).toBeDefined();
+          await directory(next, gesture === "directory unavailable" ? "error" : false);
           await settle();
         });
         expect(hook.result.current.activeSessionId).toBe("old");
-        expect(hook.result.current.emptySessionReplacement?.status).toBe(gesture === "visibility revoked" ? "failed" : undefined);
+        expect(hook.result.current.emptySessionReplacement?.status).toBe(
+          gesture === "directory unavailable" ? "failed" : undefined,
+        );
         expect(creates(next)).toEqual([]);
-      } finally { await hook.unmount(); }
+      } finally {
+        await hook.unmount();
+      }
     });
   }
 });
@@ -4051,10 +2484,17 @@ describe("useRemoteApp project V2 session creation", () => {
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
     const sent = () => ws.sent.map((line) => JSON.parse(line));
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const host = new V3Host(ws);
+    host.projects.push({ projectId: unassignedSessionProject, name: "Unassigned" });
     await act(async () => {
       ws.open();
-      ws.message({ type: "auth.ok" });
-      await flushMicrotasks();
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
+      });
+      await host.drain(settle);
     });
     await act(async () => {
       hook.result.current.setPermissionMode("bypassPermissions");
@@ -4073,6 +2513,8 @@ describe("useRemoteApp project V2 session creation", () => {
         type: "chat.accepted",
         clientRequestId: create.clientRequestId,
         sessionId: "new",
+        projectId: null,
+        cwd: null,
       });
       ws.message({ type: "permission.mode", sessionId: "new", mode: "bypassPermissions" });
       await flushMicrotasks();
@@ -4098,6 +2540,10 @@ describe("useRemoteApp project V2 session creation", () => {
       const hook = await renderHook(() => useRemoteApp());
       const ws = FakeWebSocket.instances[0]!;
       const sent = () => ws.sent.map((line) => JSON.parse(line));
+      const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+      const host = new V3Host(ws);
+      host.projects.push({ projectId: unassignedSessionProject, name: "Unassigned" });
+      host.rows = [v3Row("completed-claude", { runtime: "claude-code" })];
       const restoreFetch = defineTestProperty(window, "fetch", {
         value: async () => {
           throw new Error("no network expected");
@@ -4106,8 +2552,12 @@ describe("useRemoteApp project V2 session creation", () => {
       });
       await act(async () => {
         ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+        });
+        await host.drain(settle);
       });
       if (previousSession) {
         await act(async () => {
@@ -4142,9 +2592,10 @@ describe("useRemoteApp project V2 session creation", () => {
           type: "chat.accepted",
           clientRequestId: create.clientRequestId,
           sessionId: "new-canonical",
+          projectId: null,
           cwd: null,
         });
-        await flushMicrotasks();
+        await host.drain(settle);
       });
       let accepted!: Promise<boolean>;
       await act(async () => {
@@ -4155,17 +2606,13 @@ describe("useRemoteApp project V2 session creation", () => {
         });
         await flushMicrotasks();
       });
-      const message = sent().findLast((event) => event.type === "chat.send");
-      expect(message).toMatchObject({ sessionId: "new-canonical", permissionMode: "default" });
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          sessionId: "new-canonical",
-          clientMessageId: message.clientMessageId,
-        });
-        await flushMicrotasks();
-      });
+      // The first input goes to the created Session through Session v3 with the pinned mode.
+      await act(async () => host.drain(settle));
+      const [submit] = host.reads("session-v2/sessions/submitInput");
+      expect(submit!.params.sessionId).toBe("new-canonical");
+      expect(submit!.params.input.permissionMode).toBe("default");
       expect(await accepted).toBe(true);
+      expect(sent().some((event) => event.type === "chat.send")).toBe(false);
       await hook.unmount();
       restoreFetch();
     });
@@ -4651,13 +3098,15 @@ describe("useRemoteApp approval replay", () => {
         await flushMicrotasks();
       });
       expect(hook.result.current.approvals).toHaveLength(1);
-      expect(expiryTimers).toHaveLength(1);
-      // Fire the actual scheduled expiry at the worker deadline. A 40ms
-      // timeout followed by a 60ms sleep raced the loaded CI event loop.
+      // A re-render may reschedule (the effect clears its previous timer); the
+      // live one is the last. Fire it at the worker deadline. A 40ms timeout
+      // followed by a 60ms sleep raced the loaded CI event loop.
+      expect(expiryTimers.length).toBeGreaterThan(0);
+      const live = expiryTimers.at(-1)!;
       clock.mockReturnValue(expiresAt);
       await act(async () => {
-        clearTimeout(expiryTimers[0]!.handle);
-        expiryTimers[0]!.fire();
+        for (const timer of expiryTimers) clearTimeout(timer.handle);
+        live.fire();
         await flushMicrotasks();
       });
       expect(hook.result.current.approvals).toEqual([]);
@@ -4672,7 +3121,8 @@ describe("useRemoteApp approval replay", () => {
     }
   });
 
-  for (const source of ["raw", "stream", "snapshot"] as const) {
+  // Raw stream notifications cannot settle approval requests.
+  for (const source of ["raw"] as const) {
     test(`keeps asynchronous questions across ${source} terminal events and acknowledges a late answer`, async () => {
       setupBrowser();
       const hook = await renderHook(() => useRemoteApp());
@@ -4704,18 +3154,10 @@ describe("useRemoteApp approval replay", () => {
           });
         }
         const event = { type: "turn_complete", reason: "completed" };
-        if (source === "raw") {
-          ws.message({ method: "agent/streamEvent", params: { sessionId: "s1", event } });
-        } else if (source === "stream") {
-          ws.message({ type: "session.stream", sessionId: "s1", seq: 1, event });
-        } else {
-          ws.message({
-            type: "session.snapshot",
-            sessionId: "s1",
-            nextSeq: 2,
-            entries: [{ seq: 1, event }],
-          });
-        }
+        ws.message({ method: "agent/streamEvent", params: { sessionId: "s1", event } });
+        await flushMicrotasks();
+        for (const requestId of ["ask-now", "ordinary"])
+          ws.message({ method: "agent/approvalResolved", params: { sessionId: "s1", requestId } });
         await flushMicrotasks();
       });
       expect(hook.result.current.approvals.map((approval) => approval.requestId)).toEqual([
@@ -4797,17 +3239,6 @@ describe("useRemoteApp approval replay", () => {
       await flushMicrotasks();
     });
     await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        activeSessionId: "s1",
-        sessions: [
-          { id: "s1", title: "Current", cwd: "/repo", updatedAt: 1, origin: "desktop" },
-          { id: "s2", title: "Pending approval", cwd: "/repo", updatedAt: 2, origin: "desktop" },
-        ],
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
       hook.result.current.selectSession("s1");
       await flushMicrotasks();
     });
@@ -4858,6 +3289,9 @@ describe("useRemoteApp synchronous approval delivery", () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws);
+    host.rows = [v3Row("s1")];
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     const approvalLine = {
       jsonrpc: "2.0",
       method: "agent/approvalRequest",
@@ -4870,11 +3304,16 @@ describe("useRemoteApp synchronous approval delivery", () => {
     try {
       await act(async () => {
         ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+        });
+        await host.drain(settle);
       });
       await act(async () => {
         hook.result.current.selectSession("s1");
+        await host.drain(settle);
         ws.message(approvalLine);
         await flushMicrotasks();
       });
@@ -4894,9 +3333,8 @@ describe("useRemoteApp synchronous approval delivery", () => {
         await flushMicrotasks();
       });
       const resync = ws.sent.slice(sentBefore).map((payload) => JSON.parse(payload));
-      expect(resync).toContainEqual(
-        expect.objectContaining({ type: "session.sync", sessionId: "s1" }),
-      );
+      // Rebinding the viewer makes the Host replay the pending approval.
+      expect(resync).toContainEqual({ type: "session.select", sessionId: "s1" });
 
       // Main replays the request because Core still holds it.
       await act(async () => {
@@ -5423,63 +3861,85 @@ describe("useRemoteApp shared workbench integration", () => {
       },
       writable: true,
     });
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-    let accepted!: Promise<boolean>;
-    await act(async () => {
-      accepted = hook.result.current.sendChat({ text: "old task", attachments: [] });
-      await flushMicrotasks();
-    });
-    const sent = ws.sent
-      .map((line) => JSON.parse(line))
-      .find((event) => event.type === "chat.send");
-    expect(sent?.clientMessageId).toBeString();
-    await act(async () => {
-      hook.result.current.selectSession("new-selection");
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      ws.message({
-        type: "chat.accepted",
-        sessionId: "old-session",
-        clientMessageId: sent.clientMessageId,
-        cwd: "/old",
+    const host = new V3Host(ws);
+    host.rows = [v3Row("old-session"), v3Row("new-selection")];
+    const submit = host.answers["session-v2/sessions/submitInput"]!;
+    delete host.answers["session-v2/sessions/submitInput"];
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1", name: "Phone" },
+          sessionReadHostId: v3HostId,
+        });
+        await host.drain(settle);
+        hook.result.current.selectSession("old-session");
+        await host.drain(settle);
       });
-      await flushMicrotasks();
-    });
-    expect(await accepted).toBe(true);
-    expect(hook.result.current.activeSessionId).toBe("new-selection");
-    expect(hook.result.current.chat.items).toHaveLength(0);
-    await hook.unmount();
-    restoreFetch();
+      let accepted!: Promise<boolean>;
+      await act(async () => {
+        accepted = hook.result.current.sendChat({ text: "old task", attachments: [] });
+        await host.drain(settle);
+      });
+      const [request] = host.pending("session-v2/sessions/submitInput");
+      expect(request!.params.sessionId).toBe("old-session");
+      await act(async () => {
+        hook.result.current.selectSession("new-selection");
+        await host.drain(settle);
+      });
+      await act(async () => {
+        host.reply(request!, submit(request!.params, request!)!);
+        await host.drain(settle);
+      });
+      expect(await accepted).toBe(true);
+      expect(hook.result.current.activeSessionId).toBe("new-selection");
+      const shown = hook.result.current.workSessionRead.selection;
+      expect(shown?.sessionId).toBe("new-selection");
+      expect(shown?.session?.optimistic ?? []).toEqual([]);
+      expect(shown?.session?.visibleItems ?? []).toEqual([]);
+    } finally {
+      await hook.unmount();
+      restoreFetch();
+    }
   });
 });
 
-describe("ordinary v2 selection during session creation", () => {
-  const hostId = "00000000-0000-4000-8000-000000000001";
-  const projectId = "fixture-project";
+describe("ordinary work selection during session creation", () => {
+  const hostId = v3HostId;
+  const projectId = v3ProjectId;
   const projectRoot = { projectId, rootId: "fixture-root", cwd: "/fixture" };
   const secondaryRoot = { projectId, rootId: "secondary-root", cwd: "/fixture/secondary" };
-  const resolveMethod = "session-v2/resolve";
+  const openMethod = "session-v2/sessions/open";
   const submitMethod = "session-v2/sessions/submitInput";
   const isLegacySelection = (event: { type: string }) =>
     event.type === "session.select" || event.type === "session.recovery.cancel";
 
   const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-  async function connect(readHost = hostId) {
+  async function connect(readHost = hostId, otherProject = false) {
     setupBrowser();
-    const hook = await renderHook(() => useRemoteApp({ workSessionV2: true }));
+    const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws);
+    if (otherProject) host.projects.push({ projectId: "other", name: "Other" });
     const events = () => ws.sent.map((line) => JSON.parse(line));
     const requests = (method: string) => events().filter((event) => event.method === method);
     const reply = (request: { requestId: string }, result: unknown) =>
       ws.message({ type: "session.v2.reply", requestId: request.requestId, result });
+    /** Opens a listed-or-not Session the Host still serves. */
+    const grant = (
+      request: { requestId: string; params: { sessionId: string } },
+      project = projectId,
+    ) =>
+      host.reply(
+        request as V3Frame,
+        v3Opened(v3Row(request.params.sessionId, { projectId: project })),
+      );
+    const refuse = (request: { requestId: string }) => host.reply(request as V3Frame, v3Revoked());
     await act(async () => {
       ws.open();
       ws.message({
@@ -5489,31 +3949,26 @@ describe("ordinary v2 selection during session creation", () => {
         workAttachmentUploads: 1,
       });
       if (readHost !== hostId) return;
-      await settle();
-      reply(requests("initialize")[0], {
-        sessionVersion, hostId,
-        capabilities: { methods: sessionReadMethods, maxPageFrames: 64, ordinaryInput: true, inputReceipts: true },
-      });
-      await settle();
-      reply(requests("session-v2/projects/list")[0], { hostId, projects: [{ projectId, name: "Fixture" }] });
-      await settle();
-      reply(requests("session-v2/sessions/list")[0], { hostId, projectId, directoryVersion: 1, sessions: [] });
+      await host.drain(settle);
     });
     const select = async (id: string) => {
       await act(async () => {
         expect(hook.result.current.selectSession(id)).toBe(true);
         await settle();
       });
-      const request = requests(resolveMethod).at(-1);
+      const request = requests(openMethod).at(-1);
       expect(request.params.sessionId).toBe(id);
       return request;
     };
-    return { hook, ws, events, requests, reply, select };
+    return { hook, ws, host, events, requests, reply, grant, refuse, select };
   }
 
   const targetWrites = (event: { type: string; method?: string }) =>
-    isLegacySelection(event) || event.type === "permission.setMode" || event.type === "chat.send" ||
-    event.type === "attachment.upload.begin" || event.method === submitMethod ||
+    isLegacySelection(event) ||
+    event.type === "permission.setMode" ||
+    event.type === "chat.send" ||
+    event.type === "attachment.upload.begin" ||
+    event.method === submitMethod ||
     event.method === mobilePrepareInputAttachments;
 
   for (const status of ["missing", "rejected"] as const) {
@@ -5534,8 +3989,8 @@ describe("ordinary v2 selection during session creation", () => {
             ...projectRoot,
           });
           await settle();
-          reply(requests(resolveMethod)[0], { kind: "fresh", projectId });
-          await settle();
+          // A fresh Session has nothing to read before its first input.
+          expect(requests(openMethod)).toEqual([]);
           const submit = requests(submitMethod)[0];
           const { input: _input, channel: _channel, ...scope } = submit.params;
           reply(submit, { receipt: { ...scope, status: "unknown" } });
@@ -5584,22 +4039,33 @@ describe("ordinary v2 selection during session creation", () => {
     ["missing cwd", { projectId }, { ...projectRoot, cwd: undefined }, hostId],
     ["wrong project", { projectId }, { ...projectRoot, projectId: "other" }, hostId],
     ["wrong requested root", { projectId, rootId: secondaryRoot.rootId }, projectRoot, hostId],
-    ["root on unassigned work", { projectId: null }, { projectId: null, cwd: null, rootId: "other" }, hostId],
+    [
+      "root on unassigned work",
+      { projectId: null },
+      { projectId: null, cwd: null, rootId: "other" },
+      hostId,
+    ],
     ["cwd on unassigned work", { projectId: null }, { projectId: null, cwd: "/other" }, hostId],
     ["missing Host identity", { projectId }, projectRoot, ""],
   ] as const) {
     test(`initial confirmation rejects ${label} before binding and ends the waiting send`, async () => {
       const { hook, ws, events, requests, reply } = await connect(readHost);
       const readImage = spyOn({ bytes: async () => new ArrayBuffer(500_000) }, "bytes");
-      const put = spyOn({
-        fetch: async (..._args: Parameters<typeof fetch>) => new Response(null, { status: 200 }),
-      }, "fetch");
+      const put = spyOn(
+        {
+          fetch: async (..._args: Parameters<typeof fetch>) => new Response(null, { status: 200 }),
+        },
+        "fetch",
+      );
       const restoreFetch = defineTestProperty(window, "fetch", { value: put, writable: true });
       const rejected = spyOn({ notice: (_reason: string) => {} }, "notice");
-      const send = spyOn({
-        input: (input: Parameters<ReturnType<typeof useRemoteApp>["sendChat"]>[0]) =>
-          hook.result.current.sendChat({ ...input, onRejected: rejected }),
-      }, "input");
+      const send = spyOn(
+        {
+          input: (input: Parameters<ReturnType<typeof useRemoteApp>["sendChat"]>[0]) =>
+            hook.result.current.sendChat({ ...input, onRejected: rejected }),
+        },
+        "input",
+      );
       const draft = new MobileMessageDraft();
       const text = "Keep this original draft";
       const model = { kind: "external" as const, id: "fixture-model", label: "Fixture" };
@@ -5607,8 +4073,11 @@ describe("ordinary v2 selection during session creation", () => {
         clientId: "picture",
         previewUri: "blob:fixture-preview",
         file: {
-          kind: "native-image" as const, name: "same.png", type: "image/png" as const,
-          size: 500_000, arrayBuffer: readImage,
+          kind: "native-image" as const,
+          name: "same.png",
+          type: "image/png" as const,
+          size: 500_000,
+          arrayBuffer: readImage,
         },
       };
       const refreshDraft = () => {};
@@ -5628,7 +4097,12 @@ describe("ordinary v2 selection during session creation", () => {
         expect(draft.sending).toBe(true);
         const first = events().find((event) => event.type === "session.create");
         const confirm = (request: typeof first, sessionId: string, metadata: object) =>
-          ws.message({ type: "chat.accepted", clientRequestId: request.clientRequestId, sessionId, ...metadata });
+          ws.message({
+            type: "chat.accepted",
+            clientRequestId: request.clientRequestId,
+            sessionId,
+            ...metadata,
+          });
         await act(async () => {
           confirm(first, "invalid", fields);
           await settle();
@@ -5638,7 +4112,7 @@ describe("ordinary v2 selection during session creation", () => {
         expect(hook.result.current.workSessionRead.selection).toBeUndefined();
         expect(hook.result.current.sessionCreationFailures).toBe(failures + 1);
         expect(hook.result.current.notice).toContain("请重试创建");
-        expect(requests(resolveMethod)).toEqual([]);
+        expect(requests(openMethod)).toEqual([]);
         expect(events().slice(start).filter(targetWrites)).toEqual([]);
         expect(readImage).not.toHaveBeenCalled();
         expect(put).not.toHaveBeenCalled();
@@ -5652,9 +4126,12 @@ describe("ordinary v2 selection during session creation", () => {
         expect(draft.model).toBe(model);
 
         if (readHost !== hostId) return;
-        const confirmed = target.projectId === null
-          ? { projectId: null, cwd: null }
-          : "rootId" in target ? secondaryRoot : projectRoot;
+        const confirmed =
+          target.projectId === null
+            ? { projectId: null, cwd: null }
+            : "rootId" in target
+              ? secondaryRoot
+              : projectRoot;
         const scopeProject = confirmed.projectId ?? unassignedSessionProject;
         let retry: typeof first;
         await act(async () => {
@@ -5665,29 +4142,29 @@ describe("ordinary v2 selection during session creation", () => {
           confirm(first, "late", confirmed);
           ws.message({ type: "chat.accepted", sessionId: "uncorrelated", ...confirmed });
           await settle();
-          expect(requests(resolveMethod)).toEqual([]);
+          expect(requests(openMethod)).toEqual([]);
         });
         expect(hook.result.current.activeSessionId).toBeUndefined();
         expect(hook.result.current.workSessionRead.draftTarget).toBeUndefined();
         await act(async () => {
           confirm(retry, "correct", confirmed);
           await settle();
-          const [resolve] = requests(resolveMethod);
-          expect(resolve.params).toMatchObject({ hostId, sessionId: "correct", allowFresh: true });
-          reply(resolve, { kind: "fresh", projectId: scopeProject });
           confirm(retry, "duplicate", confirmed);
           await settle();
         });
         expect(hook.result.current.activeSessionId).toBe("correct");
         const draftTarget = hook.result.current.workSessionRead.draftTarget;
         expect(draftTarget).toMatchObject({
-          sessionId: "correct", projectId: confirmed.projectId, cwd: confirmed.cwd ?? undefined,
+          sessionId: "correct",
+          projectId: confirmed.projectId,
+          cwd: confirmed.cwd ?? undefined,
         });
         expect(hook.result.current.workSessionRead.selection).toMatchObject({
-          sessionId: "correct", phase: "v2", fresh: true,
+          sessionId: "correct",
+          phase: "fresh",
         });
         expect(hook.result.current.sessionCreationFailures).toBe(failures + 1);
-        expect(requests(resolveMethod)).toHaveLength(1);
+        expect(requests(openMethod)).toEqual([]);
         expect(events().slice(start).filter(targetWrites)).toEqual([]);
         expect(put).not.toHaveBeenCalled();
         expect(readImage).not.toHaveBeenCalled();
@@ -5699,20 +4176,34 @@ describe("ordinary v2 selection during session creation", () => {
         const uploadId = "u".repeat(32);
         let manual!: Promise<void>;
         await act(async () => {
-          manual = draft.send(send, "correct", refreshDraft, undefined, "session", draftTarget?.key);
+          manual = draft.send(
+            send,
+            "correct",
+            refreshDraft,
+            undefined,
+            "session",
+            draftTarget?.key,
+          );
           await settle();
           const writes = events().slice(start).filter(targetWrites);
           expect(writes).toHaveLength(1);
           const [prepare] = writes;
           expect(prepare.method).toBe(mobilePrepareInputAttachments);
           expect(prepare.params).toMatchObject({
-            hostId, projectId: scopeProject, sessionId: "correct", modelKey: model.id,
+            hostId,
+            projectId: scopeProject,
+            sessionId: "correct",
+            modelKey: model.id,
             uploads: [{ clientId: "picture", name: "same.png", mime: "image/png", size: 500_000 }],
           });
-          reply(prepare, [{
-            clientId: "picture", uploadId, putUrl: `/api/mobile/uploads/${uploadId}`,
-            expiresAt: Date.now() + 10_000,
-          }]);
+          reply(prepare, [
+            {
+              clientId: "picture",
+              uploadId,
+              putUrl: `/api/mobile/uploads/${uploadId}`,
+              expiresAt: Date.now() + 10_000,
+            },
+          ]);
           await settle();
         });
         expect(put).toHaveBeenCalledTimes(1);
@@ -5722,10 +4213,15 @@ describe("ordinary v2 selection during session creation", () => {
         const submit = requests(submitMethod)[0];
         const { input, channel, ...scope } = submit.params;
         expect({ ...scope, channel }).toMatchObject({
-          hostId, projectId: scopeProject, sessionId: "correct", channel: "mobile",
+          hostId,
+          projectId: scopeProject,
+          sessionId: "correct",
+          channel: "mobile",
         });
         expect(input).toMatchObject({
-          text, modelKey: model.id, attachments: [{ uploadId }],
+          text,
+          modelKey: model.id,
+          attachments: [{ uploadId }],
         });
         await act(async () => {
           reply(submit, { receipt: { ...scope, status: "accepted", turnId: "fixture-turn" } });
@@ -5743,28 +4239,56 @@ describe("ordinary v2 selection during session creation", () => {
     });
   }
 
-  test("a valid initial confirmation pins the target before a foreign route can authorize the waiting text", async () => {
-    const { hook, ws, events, requests, reply } = await connect();
+  test("a valid initial confirmation pins the target before a foreign registration can claim it", async () => {
+    const { hook, ws, events, requests, grant } = await connect(hostId, true);
     try {
       let waiting!: Promise<boolean>;
       await act(async () => {
-        expect(hook.result.current.newSession({ projectId, rootId: projectRoot.rootId })).toBe(true);
+        expect(hook.result.current.newSession({ projectId, rootId: projectRoot.rootId })).toBe(
+          true,
+        );
         waiting = hook.result.current.sendChat({ text: "Keep this text", attachments: [] });
         const create = events().find((event) => event.type === "session.create");
         ws.message({
-          type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "assigned", ...projectRoot,
+          type: "chat.accepted",
+          clientRequestId: create.clientRequestId,
+          sessionId: "assigned",
+          ...projectRoot,
         });
         await settle();
-        expect(hook.result.current.workSessionRead.draftTarget).toMatchObject({ sessionId: "assigned", projectId });
-        reply(requests(resolveMethod)[0], { kind: "v2", projectId: "other", cwd: "/other" });
+        expect(hook.result.current.workSessionRead.draftTarget).toMatchObject({
+          sessionId: "assigned",
+          projectId,
+        });
+        const submit = requests(submitMethod)[0];
+        expect(submit.params).toMatchObject({ sessionId: "assigned", projectId });
+        const { input: _input, channel: _channel, ...scope } = submit.params;
+        ws.message({
+          type: "session.v2.reply",
+          requestId: submit.requestId,
+          result: { receipt: { ...scope, status: "accepted", turnId: "first" } },
+        });
+        expect(await waiting).toBe(true);
         await settle();
-        expect(await waiting).toBe(false);
+        // The Host now reports the registered Session in another project.
+        grant(requests(openMethod).at(-1), "other");
+        await settle();
       });
-      expect(hook.result.current.workSessionRead.selection).toMatchObject({ sessionId: "assigned", phase: "denied" });
+      // Not yet listed in the directory, so the refusal reads as unregistered.
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({
+        sessionId: "assigned",
+        phase: "unregistered",
+      });
       expect(hook.result.current.workSessionRead.draftTarget).toMatchObject({
-        sessionId: "assigned", projectId, cwd: projectRoot.cwd,
+        sessionId: "assigned",
+        projectId,
+        cwd: projectRoot.cwd,
       });
-      expect(events().filter(targetWrites)).toEqual([]);
+      expect(
+        await hook.result.current.sendChat({ text: "not to another project", attachments: [] }),
+      ).toBe(false);
+      expect(events().filter(targetWrites)).toHaveLength(1);
+      expect(events().filter((event) => event.type === "session.select")).toEqual([]);
     } finally {
       await hook.unmount();
     }
@@ -5775,7 +4299,12 @@ describe("ordinary v2 selection during session creation", () => {
     [{ projectId, rootId: secondaryRoot.rootId }, secondaryRoot, projectId],
     [{ projectId: null }, { projectId: null, cwd: null }, unassignedSessionProject],
   ] as const) {
-    const root = target.projectId === null ? "unassigned" : "rootId" in target ? "specified root" : "primary root";
+    const root =
+      target.projectId === null
+        ? "unassigned"
+        : "rootId" in target
+          ? "specified root"
+          : "primary root";
     test(`initial confirmation accepts the Host-issued scope for the ${root}`, async () => {
       const { hook, ws, events, requests, reply } = await connect();
       try {
@@ -5786,26 +4315,35 @@ describe("ordinary v2 selection during session creation", () => {
           waiting = hook.result.current.sendChat({ text: "first text", attachments: [] });
           const create = events().find((event) => event.type === "session.create");
           expect(create.rootId).toBe("rootId" in target ? target.rootId : undefined);
-          confirm = () => ws.message({
-            type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "assigned", ...fields,
-          });
+          confirm = () =>
+            ws.message({
+              type: "chat.accepted",
+              clientRequestId: create.clientRequestId,
+              sessionId: "assigned",
+              ...fields,
+            });
           confirm();
           confirm();
           await settle();
-          expect(requests(resolveMethod)).toHaveLength(1);
-          reply(requests(resolveMethod)[0], { kind: "fresh", projectId: scopeProject });
-          await settle();
+          expect(requests(openMethod)).toEqual([]);
         });
         expect(hook.result.current.activeSessionId).toBe("assigned");
         expect(hook.result.current.workSessionRead.draftTarget).toMatchObject({
-          sessionId: "assigned", projectId: target.projectId, cwd: fields.cwd ?? undefined,
+          sessionId: "assigned",
+          projectId: target.projectId,
+          cwd: fields.cwd ?? undefined,
         });
         const writes = events().filter(targetWrites);
         expect(writes).toHaveLength(1);
         const [submit] = writes;
         expect(submit.method).toBe(submitMethod);
         const { input, channel, ...scope } = submit.params;
-        expect({ ...scope, channel }).toMatchObject({ hostId, projectId: scopeProject, sessionId: "assigned", channel: "mobile" });
+        expect({ ...scope, channel }).toMatchObject({
+          hostId,
+          projectId: scopeProject,
+          sessionId: "assigned",
+          channel: "mobile",
+        });
         expect(input.text).toBe("first text");
         await act(async () => {
           confirm();
@@ -5822,29 +4360,25 @@ describe("ordinary v2 selection during session creation", () => {
     });
   }
 
-  test("an existing legacy session remains read-only and offers to create a new session", async () => {
-    const { hook, events, requests, reply, select } = await connect();
+  test("an unregistered existing session stays read-only and sends nothing", async () => {
+    const { hook, events, requests, refuse, select } = await connect();
     try {
-      const old = await select("legacy");
+      const old = await select("unlisted");
       await act(async () => {
-        reply(old, { kind: "legacy" });
+        refuse(old);
         await settle();
-        expect(await hook.result.current.sendChat({ text: "keep editable", attachments: [] }))
-          .toBe(false);
+        expect(await hook.result.current.sendChat({ text: "keep editable", attachments: [] })).toBe(
+          false,
+        );
       });
-      expect(hook.result.current.activeSessionId).toBe("legacy");
+      expect(hook.result.current.activeSessionId).toBe("unlisted");
       expect(hook.result.current.workSessionRead.selection).toMatchObject({
-        sessionId: "legacy", phase: "legacy",
+        sessionId: "unlisted",
+        phase: "unregistered",
       });
-      expect(hook.result.current.notice).toContain("此旧会话仅供查看。请新建会话继续发送。");
-      const before = events();
-      await act(async () => saveUILanguage("en"));
-      expect(hook.result.current.notice).toBe(
-        "This older session is read-only. Start a new session to send messages.",
-      );
-      expect(events()).toEqual(before);
       expect(requests(submitMethod)).toEqual([]);
       expect(events().filter((event) => event.type === "chat.send")).toEqual([]);
+      expect(events().filter((event) => event.type === "session.select")).toEqual([]);
     } finally {
       await hook.unmount();
     }
@@ -5863,14 +4397,17 @@ describe("ordinary v2 selection during session creation", () => {
       const create = events().find((event) => event.type === "session.create");
       await act(async () => {
         ws.message({
-          type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "late", ...projectRoot,
+          type: "chat.accepted",
+          clientRequestId: create.clientRequestId,
+          sessionId: "late",
+          ...projectRoot,
         });
         expect(await waiting).toBe(false);
       });
       expect(hook.result.current.status).toBe("unpaired");
       expect(hook.result.current.activeSessionId).toBeUndefined();
       expect(hook.result.current.workSessionRead.draftTarget).toBeUndefined();
-      expect(requests(resolveMethod)).toEqual([]);
+      expect(requests(openMethod)).toEqual([]);
       expect(events().filter(targetWrites)).toEqual([]);
     } finally {
       await hook.unmount();
@@ -5878,9 +4415,9 @@ describe("ordinary v2 selection during session creation", () => {
   });
 
   for (const oldFirst of [true, false]) {
-    for (const oldKind of ["legacy", "v2"]) {
+    for (const oldKind of ["unregistered", "registered"]) {
       test(`the draft submits only to the created ID when the ${oldKind} read returns ${oldFirst ? "first" : "last"}`, async () => {
-        const { hook, ws, events, requests, reply, select } = await connect();
+        const { hook, ws, events, requests, reply, grant, refuse, select } = await connect();
         try {
           const old = await select("old");
           const start = events().length;
@@ -5892,34 +4429,49 @@ describe("ordinary v2 selection during session creation", () => {
             send = hook.result.current.sendChat({ text: body, attachments: [] });
             await settle();
           });
-          const create = events().slice(start).filter((event) => event.type === "session.create");
+          const create = events()
+            .slice(start)
+            .filter((event) => event.type === "session.create");
           expect(create).toHaveLength(1);
-          const releaseOld = () => reply(old, oldKind === "legacy" ? { kind: "legacy" } : { kind: "v2", projectId });
-          const releaseCreation = () => ws.message({
-            type: "chat.accepted", clientRequestId: create[0].clientRequestId, sessionId: "new", ...projectRoot,
-          });
+          const releaseOld = () => (oldKind === "unregistered" ? refuse(old) : grant(old));
+          const releaseCreation = () =>
+            ws.message({
+              type: "chat.accepted",
+              clientRequestId: create[0].clientRequestId,
+              sessionId: "new",
+              ...projectRoot,
+            });
           await act(async () => {
             ws.message({ type: "chat.accepted", sessionId: "uncorrelated" });
             ws.message({ type: "chat.accepted", clientRequestId: create[0].clientRequestId });
             await settle();
           });
           expect(hook.result.current.activeSessionId).toBeUndefined();
-          if (oldFirst) await act(async () => { releaseOld(); await settle(); });
+          if (oldFirst)
+            await act(async () => {
+              releaseOld();
+              await settle();
+            });
           expect(requests(submitMethod)).toHaveLength(0);
           expect(events().slice(start).filter(isLegacySelection)).toEqual([]);
           await act(async () => {
             releaseCreation();
             await settle();
-            const fresh = requests(resolveMethod).at(-1);
-            expect(fresh.params.sessionId).toBe("new");
-            reply(fresh, { kind: "fresh", projectId });
+            expect(requests(openMethod).map((request) => request.params.sessionId)).toEqual([
+              "old",
+            ]);
             if (!oldFirst) releaseOld();
             await settle();
           });
           expect(requests(submitMethod)).toHaveLength(1);
           const submit = requests(submitMethod)[0];
           const { input, channel, ...scope } = submit.params;
-          expect({ ...scope, channel }).toMatchObject({ hostId, sessionId: "new", projectId, channel: "mobile" });
+          expect({ ...scope, channel }).toMatchObject({
+            hostId,
+            sessionId: "new",
+            projectId,
+            channel: "mobile",
+          });
           expect(input.text).toBe(body);
           await act(async () => {
             reply(submit, { receipt: { ...scope, status: "accepted", turnId: "fixture-turn" } });
@@ -5936,58 +4488,74 @@ describe("ordinary v2 selection during session creation", () => {
   }
 
   test("a failed socket send leaves the in-progress selection and earlier creation intact", async () => {
-    const { hook, ws, events, requests, reply, select } = await connect();
+    const { hook, ws, events, grant, select } = await connect();
     try {
       const old = await select("old");
       const send = ws.send.bind(ws);
       const failCreate = () => {
         ws.send = (frame) => {
-          if (JSON.parse(frame).type === "session.create") throw new Error("socket closed during send");
+          if (JSON.parse(frame).type === "session.create")
+            throw new Error("socket closed during send");
           send(frame);
         };
       };
       await act(async () => {
         failCreate();
         expect(hook.result.current.newSession({ projectId })).toBe(false);
-        reply(old, { kind: "legacy" });
+        grant(old);
         await settle();
       });
       expect(hook.result.current.activeSessionId).toBe("old");
-      expect(events().filter((event) => event.type === "session.select").map((event) => event.sessionId)).toEqual(["old"]);
+      expect(
+        events()
+          .filter((event) => event.type === "session.select")
+          .map((event) => event.sessionId),
+      ).toEqual(["old"]);
       await act(async () => {
         ws.send = send;
         expect(hook.result.current.newSession({ projectId })).toBe(true);
         failCreate();
         expect(hook.result.current.newSession({ projectId: "another-project" })).toBe(false);
         const create = events().find((event) => event.type === "session.create");
-        ws.message({ type: "chat.accepted", clientRequestId: create.clientRequestId, sessionId: "new", ...projectRoot });
-        await settle();
-        reply(requests(resolveMethod).at(-1), { kind: "fresh", projectId });
+        ws.message({
+          type: "chat.accepted",
+          clientRequestId: create.clientRequestId,
+          sessionId: "new",
+          ...projectRoot,
+        });
         await settle();
       });
       expect(hook.result.current.activeSessionId).toBe("new");
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({
+        sessionId: "new",
+        phase: "fresh",
+      });
     } finally {
       await hook.unmount();
     }
   });
 
   test("A/B/A reselect accepts only the newest read even though the ID is the same", async () => {
-    const { hook, events, reply, select } = await connect();
+    const { hook, events, grant, select } = await connect();
     try {
       const firstA = await select("session-a");
       const b = await select("session-b");
       const lastA = await select("session-a");
       await act(async () => {
-        reply(firstA, { kind: "legacy" });
-        reply(b, { kind: "legacy" });
+        grant(firstA);
+        grant(b);
         await settle();
       });
       expect(events().filter(isLegacySelection)).toEqual([]);
       await act(async () => {
-        reply(lastA, { kind: "legacy" });
+        grant(lastA);
         await settle();
       });
-      expect(events().filter(isLegacySelection).map((event) => event.sessionId)).toEqual(["session-a"]);
+      expect(
+        events()
+          .filter(isLegacySelection)
+          .map((event) => event.sessionId),
+      ).toEqual(["session-a"]);
     } finally {
       await hook.unmount();
     }
@@ -6022,19 +4590,33 @@ describe("ordinary v2 selection during session creation", () => {
           });
         },
       });
-      const hook = await renderHook(() => useRemoteApp({ workSessionV2: true }));
+      const hook = await renderHook(() => useRemoteApp());
       const old = FakeWebSocket.instances[0]!;
-      const auth = { type: "auth.ok", device: { id: "fixture", name: "Local" }, sessionReadHostId: hostId, capabilities: { turnQueue: 1 } };
+      const auth = {
+        type: "auth.ok",
+        device: { id: "fixture", name: "Local" },
+        sessionReadHostId: hostId,
+        capabilities: { turnQueue: 1 },
+      };
       const frames = (socket: FakeWebSocket) => socket.sent.map((line) => JSON.parse(line));
-      const writes = () => FakeWebSocket.instances.flatMap(frames)
-        .filter((event) => event.method === submitMethod || event.type === "chat.send");
+      const writes = () =>
+        FakeWebSocket.instances
+          .flatMap(frames)
+          .filter((event) => event.method === submitMethod || event.type === "chat.send");
       const draft = { text: "retained on renewal", attachments: [] };
       const queue = (epoch: string) => ({
-        type: "queue.state", target: { kind: "room", roomId: "queued-room" },
-        epoch, revision: 1, entries: [],
+        type: "queue.state",
+        target: { kind: "room", roomId: "queued-room" },
+        epoch,
+        revision: 1,
+        entries: [],
       });
       try {
-        await act(async () => { old.open(); old.message(auth); await settle(); });
+        await act(async () => {
+          old.open();
+          old.message(auth);
+          await settle();
+        });
         let attempted!: Promise<boolean>;
         await act(async () => {
           expect(hook.result.current.newSession({ projectId })).toBe(true);
@@ -6045,10 +4627,18 @@ describe("ordinary v2 selection during session creation", () => {
         const first = frames(old).find((event) => event.type === "session.create");
         expect(creationTimers).toHaveLength(1);
         expect(renew).toBeDefined();
-        await act(async () => { renew!(); await settle(); });
+        await act(async () => {
+          renew!();
+          await settle();
+        });
         const next = FakeWebSocket.instances[1]!;
         const oldCallback = old.onmessage!;
-        const late = { type: "chat.accepted", clientRequestId: first.clientRequestId, sessionId: "expired", ...projectRoot };
+        const late = {
+          type: "chat.accepted",
+          clientRequestId: first.clientRequestId,
+          sessionId: "expired",
+          ...projectRoot,
+        };
         await act(async () => {
           next.open();
           next.message(queue("premature"));
@@ -6059,16 +4649,8 @@ describe("ordinary v2 selection during session creation", () => {
           await settle();
         });
         await act(async () => {
-          const initialize = frames(next).find((event) => event.method === "initialize");
-          expect(initialize).toBeDefined();
-          next.message({
-            type: "session.v2.reply", requestId: initialize.requestId,
-            result: {
-              sessionVersion, hostId,
-              capabilities: { methods: sessionReadMethods, maxPageFrames: 64, ordinaryInput: true, inputReceipts: true },
-            },
-          });
-          await settle();
+          expect(frames(next).find((event) => event.method === "initialize")).toBeDefined();
+          await new V3Host(next).drain(settle);
         });
         expect(hook.result.current.status).toBe("online");
         expect(old.readyState).toBe(FakeWebSocket.CLOSED);
@@ -6080,29 +4662,31 @@ describe("ordinary v2 selection during session creation", () => {
         expect(hook.result.current.activeSessionId).toBeUndefined();
         expect(writes()).toEqual([]);
         const retry = await act(async () => hook.result.current.newSession({ projectId }));
-        console.log("SWAP_RETRY", JSON.stringify({ delivery, retry, draft: draft.text, writes: writes().length }));
         expect(retry).toBe(true);
         const second = frames(next).find((event) => event.type === "session.create");
         expect(second.clientRequestId).not.toBe(first.clientRequestId);
         await act(async () => {
           creationTimers[0]!(); // A callback queued before its timer was cleared.
           next.message(late);
-          next.message({ type: "error", clientRequestId: first.clientRequestId, message: "expired" });
+          next.message({
+            type: "error",
+            clientRequestId: first.clientRequestId,
+            message: "expired",
+          });
           next.message({ type: "chat.accepted", sessionId: "unassociated" });
-          next.message({ ...late, clientRequestId: second.clientRequestId, sessionId: "replacement" });
+          next.message({
+            ...late,
+            clientRequestId: second.clientRequestId,
+            sessionId: "replacement",
+          });
           next.message({ type: "chat.accepted", sessionId: "unassociated" });
           await settle();
         });
         expect(hook.result.current.activeSessionId).toBe("replacement");
         expect(writes()).toEqual([]);
-        await act(async () => {
-          const resolve = frames(next).findLast((event) => event.method === resolveMethod);
-          expect(resolve.params.sessionId).toBe("replacement");
-          next.message({
-            type: "session.v2.reply", requestId: resolve.requestId,
-            result: { kind: "fresh", projectId },
-          });
-          await settle();
+        expect(hook.result.current.workSessionRead.selection).toMatchObject({
+          sessionId: "replacement",
+          phase: "fresh",
         });
         let retrySend!: Promise<boolean>;
         await act(async () => {
@@ -6116,7 +4700,8 @@ describe("ordinary v2 selection during session creation", () => {
         const { input: _input, channel: _channel, ...scope } = request.params;
         await act(async () => {
           next.message({
-            type: "session.v2.reply", requestId: request.requestId,
+            type: "session.v2.reply",
+            requestId: request.requestId,
             result: { receipt: { ...scope, status: "accepted", turnId: "retained-turn" } },
           });
           expect(await retrySend).toBe(true);
@@ -6133,7 +4718,7 @@ describe("ordinary v2 selection during session creation", () => {
 
   for (const action of ["cancel", "project", "newer creation", "disconnect"]) {
     test(`a late confirmation cannot send the waiting draft after ${action}`, async () => {
-      const { hook, ws, events, requests, reply, select } = await connect();
+      const { hook, ws, events, requests, refuse, select } = await connect();
       try {
         const old = await select("old");
         let send!: Promise<boolean>;
@@ -6149,8 +4734,12 @@ describe("ordinary v2 selection during session creation", () => {
           if (action === "newer creation")
             expect(hook.result.current.newSession({ projectId: "other-project" })).toBe(true);
           if (action === "disconnect") ws.close();
-          reply(old, { kind: "legacy" });
-          ws.message({ type: "chat.accepted", clientRequestId: first.clientRequestId, sessionId: "late" });
+          refuse(old);
+          ws.message({
+            type: "chat.accepted",
+            clientRequestId: first.clientRequestId,
+            sessionId: "late",
+          });
           await settle();
         });
         expect(await send).toBe(false);
@@ -6162,11 +4751,13 @@ describe("ordinary v2 selection during session creation", () => {
           expect(second.clientRequestId).not.toBe(first.clientRequestId);
           await act(async () => {
             ws.message({
-              type: "chat.accepted", clientRequestId: second.clientRequestId, sessionId: "newest",
-              projectId: "other-project", rootId: "other-root", cwd: "/other",
+              type: "chat.accepted",
+              clientRequestId: second.clientRequestId,
+              sessionId: "newest",
+              projectId: "other-project",
+              rootId: "other-root",
+              cwd: "/other",
             });
-            await settle();
-            reply(requests(resolveMethod).at(-1), { kind: "fresh", projectId: "other-project" });
             await settle();
           });
           expect(hook.result.current.activeSessionId).toBe("newest");
@@ -6208,56 +4799,11 @@ describe("useRemoteApp correlated session creation", () => {
         sessionId: "late-created",
         cwd: "/late",
       });
-      ws.message({ type: "session.list.ok", activeSessionId: "late-created", sessions: [] });
+      hook.result.current.refreshSessions();
       await flushMicrotasks();
     });
     expect(hook.result.current.activeSessionId).toBe("chosen");
     expect(hook.result.current.chat.items).toHaveLength(0);
-    await hook.unmount();
-  });
-
-  test("two creations only bind the newest correlated acknowledgement; legacy acknowledgement remains compatible", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.newSession({ projectId: null });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.newSession({ projectId: null });
-      await flushMicrotasks();
-    });
-    const requests = ws.sent
-      .map((line) => JSON.parse(line))
-      .filter((event) => event.type === "session.create");
-    expect(requests[0].clientRequestId).not.toBe(requests[1].clientRequestId);
-    await act(async () => {
-      ws.message({
-        type: "chat.accepted",
-        clientRequestId: requests[1].clientRequestId,
-        sessionId: "newest",
-      });
-      ws.message({
-        type: "chat.accepted",
-        clientRequestId: requests[0].clientRequestId,
-        sessionId: "older",
-      });
-      ws.message({ type: "session.list.ok", activeSessionId: "older", sessions: [] });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.activeSessionId).toBe("newest");
-    await act(async () => {
-      hook.result.current.newSession();
-      ws.message({ type: "chat.accepted", sessionId: "legacy" });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.activeSessionId).toBe("legacy");
     await hook.unmount();
   });
 });
@@ -6269,11 +4815,18 @@ test("actual hook and controller preserve draft, attachments, model and permissi
     return { app, controller: useDesktopController(app, undefined, () => {}) };
   });
   const first = FakeWebSocket.instances[0]!;
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const hostFor = (ws: FakeWebSocket) => {
+    const host = new V3Host(ws);
+    host.projects.push({ projectId: unassignedSessionProject, name: "Unassigned" });
+    return host;
+  };
+  const firstHost = hostFor(first);
   const picker = () => (hook.result.current.controller.modelSelector as any).props;
   try {
     await act(async () => {
       first.open();
-      first.message({ type: "auth.ok", capabilities: { outputJournal: 1 } });
+      first.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId });
       first.message({
         type: "runtime.models.ok",
         models: [
@@ -6286,7 +4839,7 @@ test("actual hook and controller preserve draft, attachments, model and permissi
           },
         ],
       });
-      await flushMicrotasks();
+      await firstHost.drain(settle);
     });
     await act(async () => {
       hook.result.current.controller.newSession({ projectId: null });
@@ -6320,10 +4873,11 @@ test("actual hook and controller preserve draft, attachments, model and permissi
       await flushMicrotasks();
     });
     const next = FakeWebSocket.instances.at(-1)!;
+    const nextHost = hostFor(next);
     await act(async () => {
       next.open();
-      next.message({ type: "auth.ok", capabilities: { outputJournal: 1 } });
-      await flushMicrotasks();
+      next.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId });
+      await nextHost.drain(settle);
     });
     const sent = () => next.sent.map((line) => JSON.parse(line));
     const replacement = sent().findLast((event) => event.type === "session.create");
@@ -6344,7 +4898,8 @@ test("actual hook and controller preserve draft, attachments, model and permissi
     await act(async () => {
       hook.result.current.controller.setDraft("keep this unsent task plus new typing");
       picker().onRetryCreation();
-      await flushMicrotasks();
+      // The retry first re-reads the directory to confirm the draft is still unregistered.
+      await nextHost.drain(settle);
     });
     const retry = sent().findLast((event) => event.type === "session.create");
     await act(async () => {
@@ -6360,7 +4915,7 @@ test("actual hook and controller preserve draft, attachments, model and permissi
         projectId: null,
         cwd: null,
       });
-      await flushMicrotasks();
+      await nextHost.drain(settle);
     });
     expect(hook.result.current.controller.activeId).toBe("empty-new");
     expect(hook.result.current.controller.draft).toBe("keep this unsent task plus new typing");
@@ -6369,8 +4924,10 @@ test("actual hook and controller preserve draft, attachments, model and permissi
     expect(hook.result.current.app.permissionMode).toBe("default");
     expect(hook.result.current.controller.loading).toBe(false);
     expect(
-      sent().some((event) =>
-        ["chat.send", "attachment.upload.begin", "session.select"].includes(event.type),
+      sent().some(
+        (event) =>
+          ["chat.send", "attachment.upload.begin"].includes(event.type) ||
+          event.method === "session-v2/sessions/submitInput",
       ),
     ).toBe(false);
   } finally {
@@ -6378,1208 +4935,202 @@ test("actual hook and controller preserve draft, attachments, model and permissi
   }
 });
 
-test("the actual Desktop hook/controller pair keeps drafts through create and send acceptance on one socket", async () => {
-  setupBrowser();
-  const restoreFetch = defineTestProperty(window, "fetch", {
-    value: async () => {
-      throw new Error("no image requests expected");
-    },
-    writable: true,
-  });
-  const onAuthLost = () => {};
-  const hook = await renderHook(() => useDesktopController(useRemoteApp(), undefined, onAuthLost));
-  const ws = FakeWebSocket.instances[0]!;
-  await act(async () => {
-    ws.open();
-    ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-    await flushMicrotasks();
-  });
-  await act(async () => {
-    hook.result.current.newSession();
-    await flushMicrotasks();
-  });
-  const creation = ws.sent
-    .map((line) => JSON.parse(line))
-    .find((event) => event.type === "session.create");
-  await act(async () => {
-    hook.result.current.setDraft("typed before session exists");
-  });
-  await act(async () => {
-    ws.message({
-      type: "chat.accepted",
-      clientRequestId: creation.clientRequestId,
-      sessionId: "mobile-durable",
-      cwd: null,
-    });
-    await flushMicrotasks();
-  });
-  expect(hook.result.current.activeId).toBe("mobile-durable");
-  expect(hook.result.current.draft).toBe("typed before session exists");
-  await act(async () => {
-    hook.result.current.send();
-    await flushMicrotasks();
-  });
-  const message = ws.sent
-    .map((line) => JSON.parse(line))
-    .find((event) => event.type === "chat.send");
-  expect(message.sessionId).toBe("mobile-durable");
-  await act(async () => {
-    hook.result.current.setDraft("next draft while accepting");
-  });
-  await act(async () => {
-    ws.message({
-      type: "chat.accepted",
-      clientMessageId: message.clientMessageId,
-      sessionId: "mobile-durable",
-      cwd: null,
-    });
-    await flushMicrotasks();
-  });
-  expect(hook.result.current.draft).toBe("next draft while accepting");
-  expect(hook.result.current.chat.items.filter((item) => item.kind === "user")).toHaveLength(1);
-  expect(FakeWebSocket.instances).toHaveLength(1);
-  await hook.unmount();
-  restoreFetch();
-});
-
-for (const outcome of ["uncertain", "legacy-timeout", "rejected"] as const) {
-  test(`Desktop retries ${outcome} admission with the appropriate intent identity`, async () => {
+describe("Desktop composer sends through Session v3 input", () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const submit = "session-v2/sessions/submitInput";
+  const receipt = "session-v2/sessions/getInputReceipt";
+  /** A Desktop hook/controller pair bound to a confirmed empty Session on a v3 Host. */
+  async function desktopSession(
+    fetch: (url: string, init?: RequestInit) => Promise<Response>,
+    beforeAcceptance?: (controller: ReturnType<typeof useDesktopController>) => void,
+  ) {
     setupBrowser();
-    const restoreFetch = defineTestProperty(window, "fetch", {
-      value: async () => {
-        throw new Error("no image requests expected");
-      },
-      writable: true,
-    });
+    const restoreFetch = defineTestProperty(window, "fetch", { value: fetch, writable: true });
     const hook = await renderHook(() => useDesktopController(useRemoteApp(), undefined, () => {}));
     const ws = FakeWebSocket.instances[0]!;
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        hook.result.current.newSession();
-        await flushMicrotasks();
-      });
-      const creation = ws.sent
-        .map((line) => JSON.parse(line))
-        .find((event) => event.type === "session.create");
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          clientRequestId: creation.clientRequestId,
-          sessionId: "slow-session",
-          cwd: null,
-        });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        hook.result.current.setDraft("perform operation once");
-        hook.result.current.addFiles([
-          new File(["owned image"], "task.png", { type: "image/png" }),
-        ] as unknown as FileList);
-      });
-      await act(async () => {
-        expect(hook.result.current.send()).toBe(true);
-        await flushMicrotasks();
-      });
-      const first = ws.sent
-        .map((line) => JSON.parse(line))
-        .find((event) => event.type === "chat.send");
-      await act(async () => {
-        ws.message({
-          type: outcome === "uncertain" ? "chat.uncertain" : "error",
-          sessionId: "slow-session",
-          clientMessageId: first.clientMessageId,
-          message: outcome === "rejected" ? "invalid input" : "worker did not acknowledge the run",
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.draft).toBe("perform operation once");
-      expect(hook.result.current.files.map((file) => file.name)).toEqual(["task.png"]);
-      expect(hook.result.current.error).toContain(
-        outcome === "rejected" ? "消息未送达" : "无法确认消息是否已送达",
-      );
-      if (outcome === "rejected") {
-        expect(hook.result.current.error).toContain("invalid input");
-        expect(hook.result.current.error).not.toContain("图片发送失败");
-      } else expect(hook.result.current.error).not.toContain("消息未送达");
-      if (outcome === "uncertain") {
-        // Failure before the retry frame is sent must not forget the original
-        // uncertainty and manufacture a new ID for the next attempt.
-        ws.readyState = FakeWebSocket.CLOSED;
-        await act(async () => {
-          expect(hook.result.current.send()).toBe(true);
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.draft).toBe("perform operation once");
-        expect(hook.result.current.files.map((file) => file.name)).toEqual(["task.png"]);
-        expect(hook.result.current.error).toContain("无法确认消息是否已送达");
-        expect(hook.result.current.error).not.toContain("发送前与电脑的连接已改变");
-        ws.readyState = FakeWebSocket.OPEN;
-      }
-      await act(async () => {
-        expect(hook.result.current.send()).toBe(true);
-        await flushMicrotasks();
-      });
-      const sends = ws.sent
-        .map((line) => JSON.parse(line))
-        .filter((event) => event.type === "chat.send");
-      expect(sends).toHaveLength(2);
-      expect(sends[1].text).toBe(sends[0].text);
-      expect(sends[1].sessionId).toBe(sends[0].sessionId);
-      expect(sends[1].attachments).toEqual(sends[0].attachments);
-      if (outcome === "rejected")
-        expect(sends[1].clientMessageId).not.toBe(sends[0].clientMessageId);
-      else expect(sends[1].clientMessageId).toBe(sends[0].clientMessageId);
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          clientMessageId: sends[1].clientMessageId,
-          sessionId: "slow-session",
-          cwd: null,
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.draft).toBe("");
-      expect(hook.result.current.files).toHaveLength(0);
-      expect(hook.result.current.chat.items.filter((item) => item.kind === "user")).toHaveLength(1);
-    } finally {
-      await hook.unmount();
-      restoreFetch();
-    }
-  });
-}
-
-for (const failure of ["connection", "upload"] as const) {
-  test(`Desktop displays a ${failure} failure before sending and retains the draft`, async () => {
-    setupBrowser();
-    const restoreFetch = defineTestProperty(window, "fetch", {
-      value: async () => new Response(null, { status: 413 }),
-      writable: true,
-    });
-    const hook = await renderHook(() => useDesktopController(useRemoteApp(), undefined, () => {}));
-    const ws = FakeWebSocket.instances[0]!;
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        hook.result.current.setDraft("keep this task");
-        hook.result.current.addFiles([
-          new File([new Uint8Array(failure === "upload" ? 256 * 1024 + 1 : 1)], "kept.png", {
-            type: "image/png",
-          }),
-        ] as unknown as FileList);
-      });
-      // The connection can stop accepting frames before React sees it offline.
-      if (failure === "connection") ws.readyState = FakeWebSocket.CLOSED;
-      await act(async () => {
-        expect(hook.result.current.send()).toBe(true);
-        await flushMicrotasks();
-      });
-      if (failure === "upload") {
-        const begin = ws.sent
-          .map((line) => JSON.parse(line))
-          .find((event) => event.type === "attachment.upload.begin");
-        await act(async () => {
-          ws.message({
-            type: "attachment.upload.ready",
-            clientId: begin.clientId,
-            uploadId: "rejected-upload",
-            putUrl: "/api/mobile/uploads/rejected-upload",
-            expiresAt: Date.now() + 10_000,
-          });
-          await flushMicrotasks();
-        });
-      }
-      expect(hook.result.current.error).toContain(
-        failure === "connection" ? "发送前与电脑的连接已改变" : "Image upload failed (413)",
-      );
-      expect(hook.result.current.error).toContain("消息未送达，内容和附件已保留");
-      expect(hook.result.current.uncertain).toBe(false);
-      expect(hook.result.current.draft).toBe("keep this task");
-      expect(hook.result.current.files.map((file) => file.name)).toEqual(["kept.png"]);
-      expect(
-        ws.sent.map((line) => JSON.parse(line)).some((event) => event.type === "chat.send"),
-      ).toBe(false);
-    } finally {
-      await hook.unmount();
-      restoreFetch();
-    }
-  });
-}
-
-for (const bindBeforeTimeout of [false, true]) {
-  test(`an uncertain first send pins its Host session and retains its intent (early binding: ${bindBeforeTimeout})`, async () => {
-    setupBrowser();
-    const restoreFetch = defineTestProperty(window, "fetch", {
-      value: async () => {
-        throw new Error("no image requests expected");
-      },
-      writable: true,
-    });
-    const hook = await renderHook(() => {
-      const app = useRemoteApp();
-      return { app, controller: useDesktopController(app, undefined, () => {}) };
-    });
-    const ws = FakeWebSocket.instances[0]!;
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.app.activeSessionId).toBeUndefined();
-      const navigation = hook.result.current.app.conversationRevision;
-      await act(async () => {
-        hook.result.current.controller.setDraft("first operation once");
-      });
-      await act(async () => {
-        hook.result.current.controller.send();
-        await flushMicrotasks();
-      });
-      const first = ws.sent
-        .map((line) => JSON.parse(line))
-        .find((event) => event.type === "chat.send");
-      expect(first.sessionId).toBeUndefined();
-      if (bindBeforeTimeout) {
-        await act(async () => {
-          ws.message({
-            type: "session.stream",
-            sessionId: "host-chosen-session",
-            seq: 1,
-            event: { type: "session_title", title: "First operation" },
-          });
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.app.activeSessionId).toBe("host-chosen-session");
-        expect(hook.result.current.app.conversationRevision).toBe(navigation);
-      }
-      await act(async () => {
-        ws.message({
-          type: "chat.uncertain",
-          sessionId: "host-chosen-session",
-          clientMessageId: first.clientMessageId,
-          message: "worker did not acknowledge the run",
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.controller.draft).toBe("first operation once");
-      expect(hook.result.current.controller.uncertain).toBe(true);
-      expect(hook.result.current.app.notice).toContain("无法确认消息是否已送达");
-      if (!bindBeforeTimeout) {
-        // A late acknowledgement has no waiter to bind the UI. It must not
-        // discard the pinned retry session while the restored draft remains.
-        await act(async () => {
-          ws.message({
-            type: "chat.accepted",
-            sessionId: "host-chosen-session",
-            clientMessageId: first.clientMessageId,
-            cwd: null,
-          });
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.app.activeSessionId).toBeUndefined();
-      }
-      await act(async () => {
-        hook.result.current.controller.send();
-        await flushMicrotasks();
-      });
-      const sends = ws.sent
-        .map((line) => JSON.parse(line))
-        .filter((event) => event.type === "chat.send");
-      expect(sends).toHaveLength(2);
-      expect(sends[1].clientMessageId).toBe(first.clientMessageId);
-      expect(sends[1].sessionId).toBe("host-chosen-session");
-      await act(async () => {
-        ws.message({
-          type: "chat.accepted",
-          sessionId: "host-chosen-session",
-          clientMessageId: first.clientMessageId,
-          cwd: null,
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.controller.draft).toBe("");
-      expect(
-        hook.result.current.app.chat.items.filter((item) => item.kind === "user"),
-      ).toHaveLength(1);
-      await act(async () => {
-        hook.result.current.app.selectSession("another-session");
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.app.conversationRevision).not.toBe(navigation);
-    } finally {
-      await hook.unmount();
-      restoreFetch();
-    }
-  });
-}
-
-describe("useRemoteApp paged pre-journal display", () => {
-  test("actual selected Host streams a 3 MiB pre-journal transcript through the hook without truncation", async () => {
-    const { SessionManager } = await import("@cjhyy/code-shell-core");
-    const { SessionSnapshotStore } =
-      await import("../../../desktop/src/main/SessionSnapshotStore.js");
-    const { MobileOutputRecovery } =
-      await import("../../../desktop/src/main/mobile-remote/output-recovery.js");
-    const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const root = mkdtempSync(join(tmpdir(), "mobile-hook-pre-journal-"));
-    const manager = new SessionManager(root);
-    const session = manager.create(root, "claude-code/fixture", "claude-code", "old-external");
-    const texts = Array.from({ length: 7 }, (_, index) => `${index}:` + "汉🙂".repeat(70_000));
-    for (const text of texts) session.transcript.appendMessage("assistant", text);
-    const statePath = join(root, "old-external", "state.json");
-    writeFileSync(
-      statePath,
-      JSON.stringify({ ...JSON.parse(readFileSync(statePath, "utf8")), status: "completed" }),
-    );
-    const f = await connected(true);
-    const replies: import("@cjhyy/code-shell-core").MobileServerEvent[] = [];
-    const snapshots = new SessionSnapshotStore();
-    const service = new MobileOutputRecovery({
-      root: () => root,
-      authority: async () => "owned-project-incarnation",
-      journalRequired: () => true,
-      hasLiveExternalProducer: () => false,
-      authenticated: (viewer, device) => viewer === "tab" && device === "device-1",
-      snapshot: (id, since) => snapshots.get(id, since),
-      reply: (_viewer, event) => {
-        replies.push(event);
-        f.ws.message(event);
-      },
-    });
-    let readIndex = 0;
-    try {
-      for (let round = 0; round < 100; round++) {
-        const pending = f.ws.sent.slice(readIndex);
-        readIndex = f.ws.sent.length;
-        if (!pending.length) break;
-        await act(async () => {
-          for (const line of pending) {
-            const event = JSON.parse(line);
-            if (
-              [
-                "session.select",
-                "session.outputJournal",
-                "session.historyView",
-                "session.legacyBase",
-                "session.recovery.cancel",
-              ].includes(event.type)
-            )
-              await service.handle({ ...event, viewerId: "tab", deviceId: "device-1" });
-          }
-          await flushMicrotasks();
-        });
-      }
-      expect(
-        f.hook.result.current.chat.items
-          .filter((item) => item.kind === "assistant")
-          .map((item) => item.text),
-      ).toEqual(texts);
-      expect(f.hook.result.current.loading.sessionHistory).toBe(false);
-      expect(f.hook.result.current.notice).toContain("已恢复保存的聊天记录");
-      expect(f.hook.result.current.outputHistoryFailed).toBe(false);
-      const pages = replies.filter((event) => event.type === "session.legacyBase");
-      expect(pages.length).toBeGreaterThan(1);
-      expect(pages.every((event) => Buffer.byteLength(JSON.stringify(event)) <= 1024 * 1024)).toBe(
-        true,
-      );
-      expect(
-        f
-          .sent()
-          .some((event) =>
-            ["session.history", "chat.send", "approval.respond"].includes(event.type),
-          ),
-      ).toBe(false);
-    } finally {
-      await f.hook.unmount();
-      service.revoke("tab");
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  async function connected(historyView = false) {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-    const sent = () => ws.sent.map((line) => JSON.parse(line));
-    await act(async () => {
-      ws.open();
-      ws.message({
-        type: "auth.ok",
-        capabilities: {
-          outputJournal: 1,
-          legacyBasePages: 1,
-          ...(historyView ? { historyView: 1 } : {}),
-        },
-      });
-      await flushMicrotasks();
-      hook.result.current.selectSession("old-external");
-      await flushMicrotasks();
-    });
-    const start = async () => {
-      const selected = sent().findLast((event) => event.type === "session.select");
-      ws.message({
-        type: "session.recovery.ready",
-        sessionId: "old-external",
-        recoveryId: selected.recoveryId,
-        ok: true,
-        journalRequired: false,
-      });
-      await flushMicrotasks();
-      const read = sent().findLast((event) => event.type === "session.outputJournal");
-      ws.message({
-        ...read,
-        page: { version: 1, status: "unavailable", frames: [], complete: true },
-        snapshot: { epoch: "fresh-main", nextSeq: 1 },
-        legacyBaseComplete: false,
-        legacyBase: { throughEventId: "saved-tail", events: [] },
-      });
-      await flushMicrotasks();
-      return selected;
-    };
-    const page = (index: number, events: Record<string, unknown>[], complete: boolean) => {
-      const read = sent().findLast((event) => event.type === "session.legacyBase");
-      expect(read).toBeDefined();
-      const reply = {
-        type: "session.legacyBase",
-        sessionId: read.sessionId,
-        recoveryId: read.recoveryId,
-        requestId: read.requestId,
-        throughEventId: "saved-tail",
-        ok: true,
-        index,
-        events,
-        complete,
-        ...(complete ? {} : { next: `page-${index + events.length}` }),
-      };
-      expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThan(1024 * 1024);
-      return reply;
-    };
-    return { hook, ws, sent, start, page };
-  }
-
-  test("joins all pages above 1 MiB without a second history request or invented live cursor", async () => {
-    const f = await connected();
-    const text = "synthetic saved answer ".repeat(30_000);
-    try {
-      await act(async () => {
-        await f.start();
-        f.ws.message(
-          f.page(
-            0,
-            [
-              { type: "session_started", sessionId: "old-external" },
-              { type: "user_message", text: "saved question", clientMessageId: "saved-input" },
-              { type: "text_delta", text },
-            ],
-            false,
-          ),
-        );
-        await flushMicrotasks();
-      });
-      expect(f.hook.result.current.chat.items).toEqual([]);
-      expect(f.hook.result.current.loading.sessionHistory).toBe(true);
-      await act(async () => {
-        f.ws.message(f.page(3, [{ type: "text_delta", text }], true));
-        await flushMicrotasks();
-      });
-      expect(
-        f.hook.result.current.chat.items.find((item) => item.kind === "assistant"),
-      ).toMatchObject({ text: text + text });
-      expect(f.hook.result.current.chat.items.find((item) => item.kind === "user")).toMatchObject({
-        clientMessageId: "saved-input",
-      });
-      expect(f.hook.result.current.chat.run).toBe("idle");
-      expect(f.hook.result.current.loading.sessionHistory).toBe(false);
-      expect(f.hook.result.current.outputHistoryFailed).toBe(false);
-      expect(f.hook.result.current.notice).toContain("已恢复保存的聊天记录");
-      expect(
-        f
-          .sent()
-          .some((event) =>
-            ["session.history", "session.sync", "chat.send", "approval.respond"].includes(
-              event.type,
-            ),
-          ),
-      ).toBe(false);
-      await act(async () => {
-        // An unassociated Main snapshot cannot repeat the durable answer.
-        f.ws.message({
-          type: "session.snapshot",
-          sessionId: "old-external",
-          epoch: "fresh-main",
-          nextSeq: 3,
-          entries: [{ seq: 1, event: { type: "text_delta", text: "duplicate saved answer" } }],
-        });
-        await flushMicrotasks();
-      });
-      expect(
-        f.hook.result.current.chat.items.filter((item) => item.kind === "assistant"),
-      ).toHaveLength(1);
-      expect(
-        f.hook.result.current.chat.items.find((item) => item.kind === "assistant"),
-      ).toMatchObject({ text: text + text });
-    } finally {
-      await f.hook.unmount();
-    }
-  });
-
-  test("a retained legacy selection still fails closed when the Host revokes it", async () => {
-    const f = await connected();
-    try {
-      let selected: any;
-      await act(async () => {
-        selected = await f.start();
-        f.ws.message(
-          f.page(
-            0,
-            [
-              { type: "session_started", sessionId: "old-external" },
-              { type: "text_delta", text: "saved display" },
-            ],
-            true,
-          ),
-        );
-        await flushMicrotasks();
-        f.ws.message({
-          type: "session.recovery.ready",
-          sessionId: "old-external",
-          recoveryId: selected.recoveryId,
-          ok: false,
-        });
-        await flushMicrotasks();
-      });
-      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
-      expect(f.hook.result.current.loading.sessionHistory).toBe(false);
-      expect(
-        await f.hook.result.current.sendChat({ text: "must stay local", attachments: [] }),
-      ).toBe(false);
-      expect(f.sent().some((event) => event.type === "chat.send")).toBe(false);
-    } finally {
-      await f.hook.unmount();
-    }
-  });
-
-  test("late final pages cannot overwrite a newly selected conversation", async () => {
-    const f = await connected();
-    try {
-      await act(async () => {
-        await f.start();
-        const late = f.page(
-          0,
-          [
-            { type: "session_started", sessionId: "old-external" },
-            { type: "text_delta", text: "retired old answer" },
-          ],
-          true,
-        );
-        f.hook.result.current.selectSession("different-session");
-        f.ws.message(late);
-        await flushMicrotasks();
-      });
-      expect(f.hook.result.current.activeSessionId).toBe("different-session");
-      expect(f.hook.result.current.chat.items).toEqual([]);
-      expect(f.hook.result.current.loading.sessionHistory).toBe(true);
-    } finally {
-      await f.hook.unmount();
-    }
-  });
-
-  test("display-only pages cannot clear an explicit repair fence", async () => {
-    const f = await connected();
-    try {
-      await act(async () => {
-        await f.start();
-        f.ws.message(
-          f.page(
-            0,
-            [
-              { type: "session_started", sessionId: "old-external" },
-              { type: "text_delta", text: "before repair" },
-            ],
-            true,
-          ),
-        );
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        const applying = f.hook.result.current.applySessionOutputRecovery!("old-external", {
-          planId: "reviewed-plan",
-          acceptHistoricalGap: true,
-        });
-        const request = f.sent().findLast((event) => event.type === "session.outputRecovery.apply");
-        f.ws.message({
-          ...request,
-          result: { status: "applied", sessionId: "old-external", historicalGap: true },
-        });
-        await applying;
-        await f.start();
-        f.ws.message(
-          f.page(
-            0,
-            [
-              { type: "session_started", sessionId: "old-external" },
-              { type: "text_delta", text: "unproven replacement" },
-            ],
-            true,
-          ),
-        );
-        await flushMicrotasks();
-      });
-      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
-      expect(f.hook.result.current.loading.sessionHistory).toBe(false);
-      expect(
-        f.hook.result.current.chat.items.some(
-          (item) => item.kind === "assistant" && item.text === "unproven replacement",
-        ),
-      ).toBe(false);
-      expect(
-        await f.hook.result.current.sendChat({
-          text: "held until real journal joins",
-          attachments: [],
-        }),
-      ).toBe(false);
-      expect(f.sent().some((event) => event.type === "chat.send")).toBe(false);
-    } finally {
-      await f.hook.unmount();
-    }
-  });
-});
-
-describe("useRemoteApp native output journal", () => {
-  test("3 MiB legacy base crosses the real hook socket and selected MobileOutputRecovery host", async () => {
-    const f = await connectedJournal(true);
-    try {
-      await f.pump();
-      const assistants = f.hook.result.current.chat.items.filter(
-        (item) => item.kind === "assistant",
-      );
-      expect(assistants.map((item) => item.text).join("")).toBe(
-        Array.from({ length: 7 }, (_, index) => `${index}:` + "汉🙂".repeat(70_000)).join("") +
-          "汉🙂".repeat(12_000 * 30),
-      );
-      const basePages = f.replies.filter((event: any) => event.type === "session.legacyBase");
-      expect(basePages.length).toBeGreaterThan(1);
-      expect(
-        basePages.every((event) => Buffer.byteLength(JSON.stringify(event)) <= 1024 * 1024),
-      ).toBe(true);
-      expect(f.hook.result.current.chat.run).toBe("running");
-    } finally {
-      await f.cleanup();
-    }
-  });
-  async function connectedJournal(largeBase = false) {
-    const { SessionManager } = await import("@cjhyy/code-shell-core");
-    const { SessionOutputJournal, SessionOutputCoverageStore } =
-      await import("@cjhyy/code-shell-core/internal");
-    const { SessionSnapshotStore } =
-      await import("../../../desktop/src/main/SessionSnapshotStore.js");
-    const { MobileOutputRecovery } =
-      await import("../../../desktop/src/main/mobile-remote/output-recovery.js");
-    const { mkdtempSync, rmSync } = await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const { join } = await import("node:path");
-    const root = mkdtempSync(join(tmpdir(), "mobile-hook-journal-"));
-    const manager = new SessionManager(root);
-    const session = manager.create(root, "fixture", "fixture", "native");
-    if (largeBase)
-      for (let index = 0; index < 7; index++)
-        session.transcript.append("message", {
-          role: "assistant",
-          content: `${index}:` + "汉🙂".repeat(70_000),
-        });
-    manager.startSessionRun(session.state, "run");
-    let writer = new SessionOutputJournal(
-      root,
-      "native",
-      "run",
-      session.transcript.getEvents().at(-1)!.id,
-    );
-    const createSnapshots = () =>
-      new SessionSnapshotStore({
-        maxPerSession: 2,
-        coverage: new SessionOutputCoverageStore(() => root),
-      });
-    let snapshots = createSnapshots();
-    const publish = (event: import("@cjhyy/code-shell-core").StreamEvent) => {
-      const raw = { ...event, outputCursor: writer.append(event) };
-      return {
-        type: "session.stream" as const,
-        sessionId: "native",
-        epoch: snapshots.epoch,
-        ...snapshots.append("native", raw),
-      };
-    };
-    publish({ type: "session_user_message", text: "question", clientMessageId: "stable-submit" });
-    publish({ type: "stream_request_start", turnNumber: 1, messageId: "reply" });
-    for (let index = 0; index < 30; index++)
-      publish({ type: "text_delta", text: "汉🙂".repeat(12000) });
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    let ws = FakeWebSocket.instances[0]!;
-    let viewerId = "tab";
-    let revoked = false;
-    const replies: unknown[] = [];
-    let beforeWire:
-      | ((event: import("@cjhyy/code-shell-core").MobileServerEvent) => void)
-      | undefined;
-    const service = new MobileOutputRecovery({
-      root: () => root,
-      authority: async () => {
-        if (revoked) throw new Error("project no longer mounted");
-        return "project-root-incarnation";
-      },
-      snapshot: () => snapshots.get("native"),
-      reply: (_viewer, event) => {
-        replies.push(event);
-        beforeWire?.(event);
-        ws.message(event);
-      },
-    });
+    const host = new V3Host(ws);
+    host.projects.push({ projectId: unassignedSessionProject, name: "Unassigned" });
     await act(async () => {
       ws.open();
       ws.message({
         type: "auth.ok",
         device: { id: "device-1", name: "Phone" },
-        capabilities: { outputJournal: 1, ...(largeBase ? { legacyBasePages: 1 } : {}) },
+        sessionReadHostId: v3HostId,
+        workAttachmentUploads: 1,
       });
-      await flushMicrotasks();
-      hook.result.current.selectSession("native");
+      await host.drain(settle);
+    });
+    await act(async () => {
+      hook.result.current.newSession({ projectId: null });
       await flushMicrotasks();
     });
-    let readIndex = 0;
-    const pump = async (
-      beforeReply?: (event: import("@cjhyy/code-shell-core").MobileClientEvent) => void,
-    ) => {
-      for (let round = 0; round < 100; round++) {
-        const pending = ws.sent.slice(readIndex);
-        readIndex = ws.sent.length;
-        if (!pending.length) break;
-        await act(async () => {
-          for (const line of pending) {
-            const event = JSON.parse(line);
-            if (
-              [
-                "session.select",
-                "session.outputJournal",
-                "session.legacyBase",
-                "session.recovery.cancel",
-                "ccRoom.openSession",
-              ].includes(event.type)
-            ) {
-              beforeReply?.(event);
-              await service.handle({ ...event, viewerId, deviceId: "device-1" });
-            }
-          }
-          await flushMicrotasks();
-        });
-      }
-    };
-    return {
-      hook,
-      get ws() {
-        return ws;
-      },
-      pump,
-      publish,
-      disconnect: async () => {
-        service.revoke(viewerId);
-        await act(async () => {
-          ws.close();
-          await flushMicrotasks();
-        });
-      },
-      reconnect: async () => {
-        await act(async () => {
-          window.dispatchEvent(new Event("focus"));
-          await flushMicrotasks();
-        });
-        ws = FakeWebSocket.instances.at(-1)!;
-        viewerId = `tab-${FakeWebSocket.instances.length}`;
-        readIndex = 0;
-        await act(async () => {
-          ws.open();
-          ws.message({
-            type: "auth.ok",
-            device: { id: "device-1", name: "Phone" },
-            capabilities: { outputJournal: 1, ...(largeBase ? { legacyBasePages: 1 } : {}) },
-          });
-          await flushMicrotasks();
-        });
-      },
-      observe: (raw: Record<string, unknown>) => ({
-        type: "session.stream",
-        sessionId: "native",
-        epoch: snapshots.epoch,
-        ...snapshots.append("native", raw),
-      }),
-      startNextRun: (id: string) => {
-        manager.startSessionRun(manager.readSessionState("native")!, id);
-        writer = new SessionOutputJournal(root, "native", id);
-      },
-      replies,
-      beforeWire: (callback: typeof beforeWire) => {
-        beforeWire = callback;
-      },
-      root,
-      service,
-      restart: () => {
-        snapshots = createSnapshots();
-      },
-      revoke: () => {
-        revoked = true;
-      },
-      cleanup: async () => {
-        await hook.unmount();
-        rmSync(root, { recursive: true, force: true });
-      },
-    };
-  }
-  const text = (chat: ReturnType<typeof useRemoteApp>["chat"]) =>
-    chat.items
-      .filter((item) => item.kind === "assistant")
-      .map((item) => item.text)
-      .join("");
-
-  test("reconnecting restores a durable code-block tail and terminal missed while offline without another send", async () => {
-    const f = await connectedJournal();
-    const prefix = "汉🙂".repeat(12000 * 30) + "\n```\ncodex/testing/c4-str";
-    const tail = "eam\ncodex/testing/another-branch\n```\nSaved final paragraph.";
-    try {
-      f.publish({ type: "text_delta", text: "\n```\ncodex/testing/c4-str" });
-      await f.pump();
-      expect(text(f.hook.result.current.chat)).toBe(prefix);
-      expect(f.hook.result.current.chat.run).toBe("running");
-      const first = f.ws;
-      await f.disconnect();
-      // The producer completes independently; neither notification reaches this tab.
-      f.publish({ type: "text_delta", text: tail });
-      f.publish({ type: "turn_complete", reason: "completed" });
-      expect(f.hook.result.current.status).toBe("offline");
-      expect(text(f.hook.result.current.chat)).toBe(prefix);
-      await f.reconnect();
-      expect(f.ws).not.toBe(first);
-      expect(f.hook.result.current.status).toBe("online");
-      await f.pump();
-      expect(f.hook.result.current.activeSessionId).toBe("native");
-      expect(text(f.hook.result.current.chat)).toBe(prefix + tail);
-      expect(f.hook.result.current.chat.run).toBe("completed");
-      expect(f.hook.result.current.loading.sessionHistory).toBe(false);
-      expect(f.hook.result.current.outputHistoryFailed).toBe(false);
-      expect(
-        f.hook.result.current.chat.items
-          .filter((item) => item.kind === "assistant")
-          .every((item) => item.done),
-      ).toBe(true);
-      const sent = FakeWebSocket.instances.flatMap((socket) =>
-        socket.sent.map((line) => JSON.parse(line)),
-      );
-      expect(sent.filter((event) => event.type === "session.select")).toHaveLength(2);
-      expect(
-        sent.some((event) =>
-          ["chat.send", "approval.respond", "session.create"].includes(event.type),
-        ),
-      ).toBe(false);
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  test("actual hook hydrates evicted multi-page native output then repairs a same-epoch gap without showing suffix", async () => {
-    const f = await connectedJournal();
-    try {
-      await f.pump();
-      expect(text(f.hook.result.current.chat)).toBe("汉🙂".repeat(12000 * 30));
-      expect(f.hook.result.current.chat.items.find((item) => item.kind === "user")).toMatchObject({
-        clientMessageId: "stable-submit",
+    const creation = ws.sent
+      .map((line) => JSON.parse(line))
+      .find((event) => event.type === "session.create");
+    if (beforeAcceptance) await act(async () => beforeAcceptance(hook.result.current));
+    host.rows = [v3Row("mobile-durable", { projectId: unassignedSessionProject })];
+    await act(async () => {
+      ws.message({
+        type: "chat.accepted",
+        clientRequestId: creation.clientRequestId,
+        sessionId: "mobile-durable",
+        projectId: null,
+        cwd: null,
       });
-      f.publish({ type: "text_delta", text: "missed-" });
-      const suffix = f.publish({ type: "text_delta", text: "suffix" });
-      await act(async () => {
-        f.ws.message(suffix);
-        await flushMicrotasks();
-      });
-      expect(text(f.hook.result.current.chat)).not.toContain("suffix");
-      await f.pump();
-      expect(text(f.hook.result.current.chat)).toBe("汉🙂".repeat(12000 * 30) + "missed-suffix");
-      expect(f.hook.result.current.chat.run).toBe("running");
-      f.restart();
-      const terminal = f.publish({ type: "turn_complete", reason: "completed" });
-      await act(async () => {
-        f.ws.message(terminal);
-        await flushMicrotasks();
-      });
-      await f.pump();
-      expect(text(f.hook.result.current.chat)).toBe("汉🙂".repeat(12000 * 30) + "missed-suffix");
-      expect(f.hook.result.current.chat.run).toBe("completed");
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  test("stable preliminary input for a subsequent real Run waits then joins its recorded boundary", async () => {
-    const f = await connectedJournal();
-    try {
-      await f.pump();
-      const before = text(f.hook.result.current.chat);
-      await act(async () => {
-        f.ws.message(
-          f.observe({
-            type: "session_user_message",
-            text: "follow up",
-            clientMessageId: "follow-submit",
-          }),
-        );
-        await flushMicrotasks();
-      });
-      expect(f.hook.result.current.notice).toBeUndefined();
-      expect(text(f.hook.result.current.chat)).toBe(before);
-      f.startNextRun("follow-run");
-      // Engine's replay anchor is committed before its published start boundary.
-      f.publish({
-        type: "session_user_message",
-        text: "follow up",
-        clientMessageId: "follow-submit",
-      });
-      await act(async () => {
-        f.ws.message(
-          f.publish({
-            type: "session_started",
-            sessionId: "native",
-            runId: "follow-run",
-            clientMessageId: "follow-submit",
-          }),
-        );
-        f.ws.message(
-          f.publish({ type: "stream_request_start", turnNumber: 1, messageId: "follow-reply" }),
-        );
-        f.ws.message(f.publish({ type: "text_delta", text: "follow-answer" }));
-        f.ws.message(f.publish({ type: "turn_complete", reason: "completed" }));
-        await flushMicrotasks();
-      });
-      await f.pump();
-      expect(text(f.hook.result.current.chat)).toBe(before + "follow-answer");
-      expect(
-        f.hook.result.current.chat.items.filter(
-          (item) => item.kind === "user" && item.clientMessageId === "follow-submit",
-        ),
-      ).toHaveLength(1);
-      expect(f.hook.result.current.chat.run).toBe("completed");
-      expect(f.hook.result.current.notice).toBeUndefined();
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  test("an already recorded submit retry rejoins without a new start or duplicate user bubble", async () => {
-    const f = await connectedJournal();
-    try {
-      await f.pump();
-      const before = text(f.hook.result.current.chat);
-      await act(async () => {
-        f.ws.message(
-          f.observe({
-            type: "session_user_message",
-            text: "retry text is not a new task",
-            clientMessageId: "stable-submit",
-          }),
-        );
-        await flushMicrotasks();
-      });
-      await f.pump();
-      await act(async () => {
-        f.ws.message(f.observe({ type: "session_title", title: "retry joined" }));
-        await flushMicrotasks();
-      });
-      expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.chat.items.filter((item) => item.kind === "user")).toMatchObject(
-        [{ text: "question", clientMessageId: "stable-submit" }],
-      );
-      expect(f.hook.result.current.chat.title).toBe("retry joined");
-      expect(f.hook.result.current.notice).toBeUndefined();
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  test("pending preliminary input cannot be bypassed by another start or ordinary suffix/terminal", async () => {
-    const f = await connectedJournal();
-    try {
-      await f.pump();
-      const before = text(f.hook.result.current.chat);
-      f.startNextRun("other-run");
-      await act(async () => {
-        f.ws.message(
-          f.observe({
-            type: "session_user_message",
-            text: "pending",
-            clientMessageId: "pending-submit",
-          }),
-        );
-        f.ws.message(
-          f.publish({
-            type: "session_started",
-            sessionId: "native",
-            runId: "other-run",
-            clientMessageId: "other-submit",
-          }),
-        );
-        f.ws.message(f.publish({ type: "text_delta", text: "must-wait" }));
-        f.ws.message(f.publish({ type: "turn_complete", reason: "completed" }));
-        await flushMicrotasks();
-      });
-      expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.chat.run).not.toBe("completed");
-      expect(f.hook.result.current.notice).toBeUndefined();
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  test("an input arriving after a frozen reply capture retains display and has a bounded wait", async () => {
-    const f = await connectedJournal();
-    try {
-      await f.pump();
-      const before = text(f.hook.result.current.chat);
-      f.beforeWire((event) => {
-        if (event.type !== "session.outputJournal" || !event.page.complete) return;
-        f.beforeWire(undefined);
-        f.ws.message(
-          f.observe({
-            type: "session_user_message",
-            text: "after capture",
-            clientMessageId: "late-submit",
-          }),
-        );
-      });
-      f.publish({ type: "text_delta", text: "missing" });
-      await act(async () => {
-        f.ws.message(f.publish({ type: "text_delta", text: "suffix" }));
-        await flushMicrotasks();
-      });
-      await f.pump();
-      expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.notice).toBeUndefined();
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10_050));
-        await flushMicrotasks();
-      });
-      expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
-      expect(f.hook.result.current.notice).toBeUndefined();
-      f.startNextRun("late-run");
-      await act(async () => {
-        f.ws.message(
-          f.publish({
-            type: "session_started",
-            sessionId: "native",
-            runId: "late-run",
-            clientMessageId: "late-submit",
-          }),
-        );
-        f.ws.message(f.publish({ type: "turn_complete", reason: "completed" }));
-        await flushMicrotasks();
-      });
-      expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.chat.run).not.toBe("completed");
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  for (const fault of ["revoke", "corrupt", "room"] as const) {
-    test(`actual hook retains visible content behind ${fault} recovery barrier`, async () => {
-      const f = await connectedJournal();
-      try {
-        await f.pump();
-        const before = text(f.hook.result.current.chat);
-        f.publish({ type: "text_delta", text: "lost" });
-        const suffix = f.publish({ type: "text_delta", text: "must-not-display" });
-        await act(async () => {
-          f.ws.message(suffix);
-          await flushMicrotasks();
-        });
-        if (fault === "revoke") f.revoke();
-        else if (fault === "corrupt") {
-          const { truncateSync } = await import("node:fs");
-          truncateSync(`${f.root}/native/output-journal.jsonl`, 0);
-        } else {
-          await act(async () => {
-            f.hook.result.current.openCcSession("cc-session", "/fixture", "default");
-            await flushMicrotasks();
-          });
-        }
-        await f.pump();
-        expect(text(f.hook.result.current.chat)).toBe(before);
-        expect(f.hook.result.current.outputHistoryFailed).toBe(fault !== "room");
-        expect(f.hook.result.current.notice).toBeUndefined();
-        expect(f.hook.result.current.chat.run).not.toBe("completed");
-      } finally {
-        await f.cleanup();
-      }
+      await host.drain(settle);
     });
+    expect(hook.result.current.activeId).toBe("mobile-durable");
+    return { hook, ws, host, restoreFetch };
   }
+  const noFetch = async (): Promise<Response> => {
+    throw new Error("no image requests expected");
+  };
 
-  test("an unsequenced raw stream cannot bypass negotiated journal coverage", async () => {
-    const f = await connectedJournal();
+  test("the actual Desktop hook/controller pair keeps drafts through create and send acceptance on one socket", async () => {
+    const { hook, host, restoreFetch } = await desktopSession(noFetch, (controller) =>
+      controller.setDraft("typed before session exists"),
+    );
     try {
-      await f.pump();
-      const before = text(f.hook.result.current.chat);
+      expect(hook.result.current.draft).toBe("typed before session exists");
+      delete host.answers[submit];
       await act(async () => {
-        f.ws.message({
-          method: "agent/streamEvent",
-          params: { sessionId: "native", event: { type: "text_delta", text: "raw-bypass" } },
-        });
-        f.ws.message({
-          method: "agent/streamEvent",
-          params: { sessionId: "native", event: { type: "turn_complete", reason: "completed" } },
-        });
-        await flushMicrotasks();
+        hook.result.current.send();
+        await host.drain(settle);
       });
-      expect(text(f.hook.result.current.chat)).toBe(before);
-      expect(f.hook.result.current.chat.run).not.toBe("completed");
-      expect(f.hook.result.current.outputHistoryFailed).toBe(true);
-      expect(f.hook.result.current.notice).toBeUndefined();
-    } finally {
-      await f.cleanup();
-    }
-  });
-
-  test("legacy peer same-epoch missing frame cannot advance visible output or claim completion", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-    try {
+      const [message] = host.pending(submit);
+      expect(message!.params).toMatchObject({ sessionId: "mobile-durable" });
       await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
-        hook.result.current.selectSession("legacy");
-        for (const [seq, event] of [
-          [1, { type: "stream_request_start", turnNumber: 1 }],
-          [2, { type: "text_delta", text: "visible" }],
-          [4, { type: "text_delta", text: "missing-prefix-suffix" }],
-          [5, { type: "turn_complete", reason: "completed" }],
-        ] as const)
-          ws.message({ type: "session.stream", sessionId: "legacy", epoch: "same", seq, event });
-        await flushMicrotasks();
+        hook.result.current.setDraft("next draft while accepting");
       });
-      expect(text(hook.result.current.chat)).toBe("visible");
-      expect(hook.result.current.chat.run).toBe("running");
-      expect(hook.result.current.notice).toBeTruthy();
+      await act(async () => {
+        host.reply(message!, {
+          result: {
+            receipt: { ...V3Host.scope(message!.params), status: "accepted", turnId: "t" },
+          },
+        });
+        await host.drain(settle);
+      });
+      expect(hook.result.current.draft).toBe("next draft while accepting");
+      expect(host.reads(submit)).toHaveLength(1);
+      expect(FakeWebSocket.instances).toHaveLength(1);
     } finally {
       await hook.unmount();
+      restoreFetch();
     }
   });
+
+  for (const outcome of ["uncertain", "rejected"] as const) {
+    test(`Desktop retries ${outcome} admission with the appropriate intent identity`, async () => {
+      const { hook, ws, host, restoreFetch } = await desktopSession(
+        async () => new Response(null, { status: 200 }),
+      );
+      try {
+        host.answers[submit] = (params) =>
+          outcome === "uncertain"
+            ? v3Error(-32603, "worker did not acknowledge the run")
+            : {
+                result: {
+                  receipt: {
+                    ...V3Host.scope(params),
+                    status: "rejected",
+                    message: "invalid input",
+                  },
+                },
+              };
+        await act(async () => {
+          hook.result.current.setDraft("perform operation once");
+          hook.result.current.addFiles([
+            new File(["owned image"], "task.png", { type: "image/png" }),
+          ] as unknown as FileList);
+        });
+        await act(async () => {
+          expect(hook.result.current.send()).toBe(true);
+          await host.drain(settle);
+        });
+        const [first] = host.reads(submit);
+        expect(first!.params.input.attachments).toHaveLength(1);
+        expect(hook.result.current.draft).toBe("perform operation once");
+        expect(hook.result.current.files.map((file) => file.name)).toEqual(["task.png"]);
+        expect(hook.result.current.error).toContain(
+          outcome === "rejected" ? "消息未送达" : "无法确认消息是否已送达",
+        );
+        if (outcome === "rejected") {
+          expect(hook.result.current.error).toContain("invalid input");
+          expect(hook.result.current.error).not.toContain("图片发送失败");
+        } else expect(hook.result.current.error).not.toContain("消息未送达");
+        if (outcome === "uncertain") {
+          // A receipt check that cannot leave the socket keeps the original
+          // uncertainty instead of manufacturing a new ID for the next attempt.
+          ws.readyState = FakeWebSocket.CLOSED;
+          await act(async () => {
+            expect(hook.result.current.send()).toBe(true);
+            await host.drain(settle);
+          });
+          expect(hook.result.current.draft).toBe("perform operation once");
+          expect(hook.result.current.files.map((file) => file.name)).toEqual(["task.png"]);
+          expect(hook.result.current.error).toContain("无法确认消息是否已送达");
+          ws.readyState = FakeWebSocket.OPEN;
+        }
+        host.answers[submit] = (params) => ({
+          result: { receipt: { ...V3Host.scope(params), status: "accepted", turnId: "t" } },
+        });
+        await act(async () => {
+          expect(hook.result.current.send()).toBe(true);
+          await host.drain(settle);
+        });
+        const submits = host.reads(submit);
+        if (outcome === "uncertain") {
+          // The same intent is only asked about, never submitted again.
+          expect(submits).toHaveLength(1);
+          expect(host.reads(receipt).at(-1)!.params.inputId).toBe(first!.params.inputId);
+        } else {
+          expect(submits).toHaveLength(2);
+          expect(submits[1]!.params.input.text).toBe(first!.params.input.text);
+          expect(submits[1]!.params.inputId).not.toBe(first!.params.inputId);
+        }
+        expect(hook.result.current.draft).toBe("");
+        expect(hook.result.current.files).toHaveLength(0);
+      } finally {
+        await hook.unmount();
+        restoreFetch();
+      }
+    });
+  }
+
+  for (const failure of ["connection", "upload"] as const) {
+    test(`Desktop displays a ${failure} failure before sending and retains the draft`, async () => {
+      const { hook, ws, host, restoreFetch } = await desktopSession(
+        async () => new Response(null, { status: 413 }),
+      );
+      try {
+        await act(async () => {
+          hook.result.current.setDraft("keep this task");
+          hook.result.current.addFiles([
+            new File([new Uint8Array(failure === "upload" ? 256 * 1024 + 1 : 1)], "kept.png", {
+              type: "image/png",
+            }),
+          ] as unknown as FileList);
+        });
+        // The connection can stop accepting frames before React sees it offline.
+        if (failure === "connection") ws.readyState = FakeWebSocket.CLOSED;
+        await act(async () => {
+          expect(hook.result.current.send()).toBe(true);
+          await host.drain(settle);
+        });
+        expect(hook.result.current.error).toContain(
+          failure === "connection" ? "发送前与电脑的连接已改变" : "Image upload failed (413)",
+        );
+        expect(hook.result.current.error).toContain("消息未送达，内容和附件已保留");
+        expect(hook.result.current.uncertain).toBe(false);
+        expect(hook.result.current.draft).toBe("keep this task");
+        expect(hook.result.current.files.map((file) => file.name)).toEqual(["kept.png"]);
+        expect(host.reads(submit)).toHaveLength(0);
+      } finally {
+        await hook.unmount();
+        restoreFetch();
+      }
+    });
+  }
 });
 
 describe("useRemoteApp CLI room controls", () => {
@@ -9169,30 +6720,59 @@ describe("useRemoteApp CLI room controls", () => {
     }
   });
 
-
   test("linked cold history retains the occupied input and pages it once by its original order", async () => {
     const { hook, ws, sent } = await openRoom();
     const row = {
-      seq: 6, ts: 60, from: "user", type: "text", text: "held input",
-      attachments: [1, 2, 3].map((n) => ({ name: `photo-${n}.png`, path: `attachments/${n}.png`, size: n })),
+      seq: 6,
+      ts: 60,
+      from: "user",
+      type: "text",
+      text: "held input",
+      attachments: [1, 2, 3].map((n) => ({
+        name: `photo-${n}.png`,
+        path: `attachments/${n}.png`,
+        size: n,
+      })),
     };
     const reason = {
-      seq: 7, ts: 70, from: "system", type: "error", reason: "thread_occupied",
-      text: "原线程正在占用", summary: "原线程 · original-id",
+      seq: 7,
+      ts: 70,
+      from: "system",
+      type: "error",
+      reason: "thread_occupied",
+      text: "原线程正在占用",
+      summary: "原线程 · original-id",
     };
     const linked = {
-      type: "ccRoom.transcriptSubscribed", roomId: room.id, sessionId: "thread-cli",
-      active: true, messages: [{ role: "assistant", text: "writer-echo", ts: 80 }],
-      hasMore: true, totalCount: 3, startIndex: 2, roomCursor: 8, roomActivity: [row, reason],
+      type: "ccRoom.transcriptSubscribed",
+      roomId: room.id,
+      sessionId: "thread-cli",
+      active: true,
+      messages: [{ role: "assistant", text: "writer-echo", ts: 80 }],
+      hasMore: true,
+      totalCount: 3,
+      startIndex: 2,
+      roomCursor: 8,
+      roomActivity: [row, reason],
     };
     const page = {
-      type: "ccRoom.readHistory.ok", sessionId: "thread-cli",
-      messages: [{ role: "user", text: "original", ts: 15 }, { role: "assistant", text: "answer", ts: 50 }],
-      hasMore: false, totalCount: 3, startIndex: 0, before: 2,
+      type: "ccRoom.readHistory.ok",
+      sessionId: "thread-cli",
+      messages: [
+        { role: "user", text: "original", ts: 15 },
+        { role: "assistant", text: "answer", ts: 50 },
+      ],
+      hasMore: false,
+      totalCount: 3,
+      startIndex: 0,
+      before: 2,
     };
-    const visible = () => hook.result.current.chat.items.flatMap((item) =>
-      item.kind === "user" || item.kind === "assistant" || item.kind === "system_error" ? [item] : [],
-    );
+    const visible = () =>
+      hook.result.current.chat.items.flatMap((item) =>
+        item.kind === "user" || item.kind === "assistant" || item.kind === "system_error"
+          ? [item]
+          : [],
+      );
     try {
       await act(async () => {
         ws.message({ ...linked, roomId: "wrong-room" });
@@ -9201,8 +6781,14 @@ describe("useRemoteApp CLI room controls", () => {
         await flushMicrotasks();
         const history = sent().findLast((event) => event.type === "room.history");
         expect(history).toMatchObject({ roomId: room.id, sinceSeq: 8 });
-        ws.message({ type: "room.history.ok", roomId: room.id, requestId: history.requestId,
-          messages: [], latestSeq: 8, page: { snapshotId: "occ", throughSeq: 8, complete: true } });
+        ws.message({
+          type: "room.history.ok",
+          roomId: room.id,
+          requestId: history.requestId,
+          messages: [],
+          latestSeq: 8,
+          page: { snapshotId: "occ", throughSeq: 8, complete: true },
+        });
         for (const msg of [row, reason, row, reason])
           ws.message({ type: "room.message", roomId: room.id, msg });
         await flushMicrotasks();
@@ -9219,7 +6805,13 @@ describe("useRemoteApp CLI room controls", () => {
         ws.message(page);
         await loading;
       });
-      expect(visible().map((item) => item.text)).toEqual(["original", "answer", "held input", "原线程正在占用", "writer-echo"]);
+      expect(visible().map((item) => item.text)).toEqual([
+        "original",
+        "answer",
+        "held input",
+        "原线程正在占用",
+        "writer-echo",
+      ]);
       expect(visible()[2]).toMatchObject({ kind: "user", attachments: row.attachments });
       expect(visible()[3]).toMatchObject({ kind: "system_error", detail: reason.summary });
     } finally {
@@ -9243,344 +6835,176 @@ describe("useRemoteApp CLI room controls", () => {
 });
 
 describe("remote subagents", () => {
-  async function parentWithChild() {
+  const list = "session-v2/items/list";
+  const base = {
+    turnId: "turn",
+    ordinal: 1,
+    updatedOrdinal: 1,
+    ordinalInFrame: 0,
+    status: "inProgress",
+    source: { channel: "native" },
+  };
+  const child = {
+    ...base,
+    type: "subAgent",
+    itemId: "agent",
+    agentKind: "native",
+    description: "Explorer",
+    childCount: 2,
+  };
+  const item = {
+    ...base,
+    type: "agentMessage",
+    parentItemId: "agent",
+    itemId: "a",
+    text: { text: "child output" },
+  };
+  const control = {
+    itemId: "agent",
+    parentSessionId: "parent",
+    childSessionId: "resumed-child",
+    attempt: crypto.randomUUID(),
+    canStop: true,
+    canGuide: true,
+  };
+  async function mount() {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
-    const sent = () => ws.sent.map((line) => JSON.parse(line));
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", capabilities: {} });
-      await flushMicrotasks();
-      hook.result.current.selectSession("parent");
-      await flushMicrotasks();
-      ws.message({
-        type: "session.history.ok",
-        sessionId: "parent",
-        events: [
-          { type: "stream_request_start", messageId: "p" },
-          { type: "text_delta", text: "parent text" },
-          { type: "agent_start", agentId: "child", name: "Explorer" },
-          { type: "text_delta", agentId: "child", text: "child prose" },
-          { type: "tool_use_start", agentId: "child", toolCall: { id: "t1", toolName: "Read" } },
-        ],
-      });
-      await flushMicrotasks();
+    const host = new V3Host(ws);
+    host.rows = [v3Row("parent")];
+    host.answers["session-v2/sessions/open"] = () => ({
+      result: {
+        ...v3Opened(host.rows[0]!).result,
+        pending: { questions: [], approvals: [], subagents: [control] },
+      },
     });
-    return { hook, ws, sent };
+    host.answers[list] = ({ parentItemId, cursor }) => ({
+      result: !parentItemId
+        ? { data: [child] }
+        : cursor
+          ? { data: [{ ...item, itemId: "b", ordinalInFrame: 1 }] }
+          : { data: [item], nextCursor: "next" },
+    });
+    const agents = () => hook.result.current.subagents!;
+    const run = async (action: () => unknown) =>
+      act(async () => {
+        action();
+        await host.drain(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      });
+    await run(() => {
+      ws.open();
+      ws.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId });
+    });
+    await run(() => hook.result.current.selectSession("parent"));
+    await run(() => agents().open("parent", "agent"));
+    const view = () => {
+      const v = agents().view;
+      if (v?.kind !== "session") throw new Error("missing child view");
+      return v;
+    };
+    return { agents, run, view, ws, host, hook };
   }
-
-  test("a denied child refresh retires the last catalog, transcript and controls", async () => {
-    const { hook, ws, sent } = await parentWithChild();
+  test("child detail pages use the parent item id and back returns to the typed list", async () => {
+    const { hook, run, view, host, agents } = await mount();
     try {
-      const agents = () => hook.result.current.subagents!;
-      const read = async (error?: string) => {
-        await act(async () => {
-          if (error) agents().refresh();
-          else agents().open("parent", "child");
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          ws.message({
-            type: "session.subagents.ok",
-            requestId: sent().findLast((event) => event.type === "session.subagents")!.requestId,
-            sessionId: "parent",
-            agents: error ? [] : [{ sessionId: "child", title: "Explorer", status: "active" }],
-            error,
+      expect(view().transcript?.items).toEqual([item]);
+      await run(agents().more);
+      expect(view().transcript?.items.map((i) => i.itemId)).toEqual(["a", "b"]);
+      expect(host.reads(list).at(-1)?.params).toMatchObject({
+        sessionId: "parent",
+        parentItemId: "agent",
+        cursor: "next",
+        deferOutput: true,
+      });
+      await run(agents().back);
+      expect(view().catalog).toEqual([{ id: "agent", title: "Explorer", status: "active" }]);
+      expect(view().control).toBeUndefined();
+      await run(agents().back);
+      expect(agents().view).toBeUndefined();
+    } finally {
+      await hook.unmount();
+    }
+  });
+  for (const action of ["guide", "stop"] as const) {
+    test(
+      action + " uses only the matching live attempt and ignores late or foreign replies",
+      async () => {
+        const { hook, run, view, ws, agents } = await mount();
+        try {
+          expect(view().control).toEqual(control);
+          await run(() => {
+            expect(agents().act("other", action, "hello")).toBe(false);
+            expect(agents().act(control.attempt, action, "hello")).toBe(true);
+            expect(agents().act(control.attempt, action, "hello")).toBe(false);
           });
-          ws.message({
-            type: "session.subagentTranscript.ok",
-            requestId: sent().findLast((event) => event.type === "session.subagentTranscript")!
-              .requestId,
+          const commands = ws.sent
+            .map((line) => JSON.parse(line))
+            .filter((f) => f.type === "session.subagentControl");
+          expect(commands).toHaveLength(1);
+          expect(commands[0]).toMatchObject({
+            action,
+            sessionId: "resumed-child",
             parentSessionId: "parent",
-            sessionId: "child",
-            events: error ? [] : [{ type: "text_delta", text: "child prose" }],
-            control: { attempt: "f5f38948-7855-47ac-9b65-a4d7b5c5f19d", canGuide: true },
-            error,
+            attempt: control.attempt,
           });
-          await flushMicrotasks();
-        });
-      };
-      await read();
-      expect(agents().view).toMatchObject({
-        catalog: [{ title: "Explorer", sessionId: "child", status: "active" }],
-        control: { canGuide: true },
-        transcript: expect.anything(),
-      });
-      await read("Access denied");
-      expect(agents().view).toMatchObject({
-        catalog: [],
-        transcript: undefined,
-        control: undefined,
-      });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("a refused child catalog invalidates the parallel transcript and its controls", async () => {
-    const { hook, ws, sent } = await parentWithChild();
-    try {
-      const agents = () => hook.result.current.subagents!;
-      await act(async () => {
-        agents().open("parent", "child");
-        await flushMicrotasks();
-      });
-      const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
-      const reply = () => ({
-        type: "session.subagentTranscript.ok",
-        requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!.requestId,
-        sessionId: "child",
-        parentSessionId: "parent",
-        events: [{ type: "text_delta", text: "old text" }],
-        control: { attempt, canGuide: true },
-      });
-      await act(async () => {
-        ws.message(reply());
-        await flushMicrotasks();
-        agents().refresh();
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({ control: { attempt } });
-      await act(async () => {
-        ws.message({
-          type: "session.subagents.ok",
-          requestId: sent().findLast((e) => e.type === "session.subagents")!.requestId,
-          sessionId: "parent",
-          error: "denied",
-          agents: [],
-        });
-        ws.message(reply());
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({ transcript: undefined, control: undefined });
-      expect(agents().act(attempt, "stop")).toBe(false);
-      expect(agents().act(attempt, "guide", "old")).toBe(false);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test.each(["catalog", "transcript"])(
-    "a refused %s retires the pending child action before a late acknowledgement",
-    async (source) => {
-      const { hook, ws, sent } = await parentWithChild();
+          const reply = {
+            ...commands[0],
+            type: "session.subagentControl.ok",
+            status: action === "stop" ? "stopping" : "queued",
+          };
+          await run(() => ws.message({ ...reply, sessionId: "elsewhere" }));
+          expect(view().pendingControl).toBe(reply.requestId);
+          await run(() => ws.message(reply));
+          expect(view().controlStatus).toBe(reply.status);
+          expect(view().control).toBeUndefined();
+          await run(() => ws.message({ ...reply, status: "stale" }));
+          expect(view().controlStatus).toBe(reply.status);
+        } finally {
+          await hook.unmount();
+        }
+      },
+    );
+    test("a refused read retires " + action + " and its pending reply", async () => {
+      const { hook, run, view, ws, agents, host } = await mount();
       try {
-        const agents = () => hook.result.current.subagents!;
-        const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
-        await act(async () => {
-          agents().open("parent", "child");
-          await flushMicrotasks();
-          ws.message({
-            type: "session.subagentTranscript.ok",
-            parentSessionId: "parent",
-            sessionId: "child",
-            requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!.requestId,
-            events: [],
-            control: { attempt, canGuide: true },
-          });
-          await flushMicrotasks();
-          expect(agents().act(attempt, "stop")).toBe(true);
-          await flushMicrotasks();
-        });
-        expect(agents().view).toMatchObject({ controlStatus: "pending" });
-        await act(async () => {
-          agents().refresh();
-          await flushMicrotasks();
-        });
-        const before = sent().length;
-        await act(async () => {
-          ws.message(
-            source === "transcript"
-              ? {
-                  type: "session.subagentTranscript.ok",
-                  parentSessionId: "parent",
-                  sessionId: "child",
-                  requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!
-                    .requestId,
-                  events: [],
-                  error: "revoked",
-                }
-              : {
-                  type: "session.subagents.ok",
-                  requestId: sent().findLast((e) => e.type === "session.subagents")!.requestId,
-                  sessionId: "parent",
-                  agents: [],
-                  error: "revoked",
-                },
-          );
+        await run(() => agents().act(control.attempt, action, "hello"));
+        const requestId = view().pendingControl;
+        host.answers[list] = () => v3Error(-32603, "refused");
+        await run(agents().refresh);
+        expect(view().transcriptError).toBeDefined();
+        expect(view().transcript).toBeUndefined();
+        expect(view().control).toBeUndefined();
+        const before = host.reads(list).length;
+        await run(() =>
           ws.message({
             type: "session.subagentControl.ok",
+            requestId,
             parentSessionId: "parent",
-            sessionId: "child",
-            requestId: sent().findLast((e) => e.type === "session.subagentControl")!.requestId,
-            status: "stopping",
-          });
-          // Retired slots must not match an empty or omitted request identity.
-          ws.message({
-            type: "session.subagentTranscript.ok",
-            parentSessionId: "parent",
-            sessionId: "child",
-            requestId: "",
-            events: [],
-            control: { attempt, canGuide: true },
-          });
-          ws.message({
-            type: "session.subagentControl.ok",
-            parentSessionId: "parent",
-            sessionId: "child",
-            status: "stopping",
-          });
-          await flushMicrotasks();
-        });
-        expect(sent().slice(before)).toEqual([]);
-        expect(agents().view).toMatchObject({
-          pendingControl: undefined,
-          control: undefined,
-          controlNotice: undefined,
-          controlStatus: undefined,
-          transcriptError: "revoked",
-        });
+            sessionId: "resumed-child",
+            status: "queued",
+          }),
+        );
+        expect(host.reads(list)).toHaveLength(before);
+        expect(view().controlStatus).toBeUndefined();
       } finally {
         await hook.unmount();
       }
-    },
-  );
-
-  test("child controls track the current attempt and wait for its own acknowledgement", async () => {
-    const { hook, ws, sent } = await parentWithChild();
+    });
+  }
+  test("a late detail cannot resurrect history after a refused directory read", async () => {
+    const { hook, run, view, host, agents } = await mount();
     try {
-      const agents = () => hook.result.current.subagents!;
-      await act(async () => {
-        agents().open("parent", "child");
-        await flushMicrotasks();
-      });
-      const tx = sent().findLast((event) => event.type === "session.subagentTranscript")!;
-      const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
-      await act(async () => {
-        ws.message({
-          type: "session.subagentTranscript.ok",
-          parentSessionId: "parent",
-          sessionId: "child",
-          requestId: tx.requestId,
-          events: [],
-          control: { attempt, canGuide: true },
-        });
-        await flushMicrotasks();
-        expect(agents().act("other-attempt", "stop")).toBe(false);
-        expect(agents().act(attempt, "guide", "Use the index")).toBe(true);
-        expect(agents().act(attempt, "stop")).toBe(false);
-        await flushMicrotasks();
-      });
-      const actions = sent().filter((event) => event.type === "session.subagentControl");
-      expect(actions).toHaveLength(1);
-      expect(actions[0]).toMatchObject({
-        action: "guide",
-        attempt,
-        parentSessionId: "parent",
-        sessionId: "child",
-        prompt: "Use the index",
-      });
-      const receipt = {
-        type: "session.subagentControl.ok",
-        requestId: actions[0]!.requestId,
-        parentSessionId: "parent",
-        sessionId: "child",
-        status: "queued",
-      };
-      await act(async () => {
-        ws.message({ ...receipt, sessionId: "other" });
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({ pendingControl: actions[0]!.requestId });
-      await act(async () => {
-        ws.message(receipt);
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({
-        pendingControl: undefined,
-        controlStatus: "queued",
-        controlNotice: expect.stringContaining("引导已提交"),
-      });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("child output stays out of the parent feed; the row opens a read-only child view and back returns", async () => {
-    const { hook, ws, sent } = await parentWithChild();
-    try {
-      const items = hook.result.current.chat.items;
-      expect(items.filter((item) => item.kind !== "subagent").map((item) => item.kind)).toEqual([
-        "assistant",
-      ]);
-      expect(items.find((item) => item.kind === "subagent")).toMatchObject({
-        agentId: "child",
-        status: "running",
-        toolCount: 1,
-      });
-
-      await act(async () => {
-        hook.result.current.subagents!.open("parent", "child");
-        await flushMicrotasks();
-      });
-      const list = sent().findLast((event) => event.type === "session.subagents");
-      const detail = sent().findLast((event) => event.type === "session.subagentTranscript");
-      expect(list).toMatchObject({ sessionId: "parent" });
-      expect(detail).toMatchObject({ parentSessionId: "parent", sessionId: "child" });
-      await act(async () => {
-        ws.message({
-          type: "session.subagents.ok",
-          requestId: list.requestId,
-          sessionId: "parent",
-          agents: [{ sessionId: "child", title: "Explorer", status: "active" }],
-        });
-        // A stale reply for an older request is ignored.
-        ws.message({
-          type: "session.subagentTranscript.ok",
-          requestId: "old",
-          parentSessionId: "parent",
-          sessionId: "child",
-          events: [{ type: "text_delta", text: "stale" }],
-        });
-        ws.message({
-          type: "session.subagentTranscript.ok",
-          requestId: detail.requestId,
-          parentSessionId: "parent",
-          sessionId: "child",
-          events: [
-            { type: "stream_request_start", messageId: "c" },
-            { type: "text_delta", text: "child prose" },
-            { type: "tool_use_start", toolCall: { id: "t1", toolName: "Read", args: {} } },
-          ],
-        });
-        await flushMicrotasks();
-      });
-      const view = hook.result.current.subagents!.view;
-      expect(view).toMatchObject({
-        kind: "session",
-        parentSessionId: "parent",
-        selectedId: "child",
-      });
-      expect(view?.kind === "session" && view.transcript?.items.map((item) => item.kind)).toEqual([
-        "assistant",
-        "tool",
-      ]);
-
-      await act(async () => {
-        hook.result.current.subagents!.back();
-        await flushMicrotasks();
-      });
-      const listView = hook.result.current.subagents!.view;
-      expect(listView?.kind === "session" && listView.selectedId).toBeUndefined();
-      expect(
-        listView?.kind === "session" && listView.catalog.map((agent) => agent.sessionId),
-      ).toEqual(["child"]);
-      await act(async () => {
-        hook.result.current.subagents!.back();
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.subagents!.view).toBeUndefined();
+      host.answers[list] = () => undefined;
+      await run(agents().refresh);
+      const late = host.pending(list)[0]!;
+      host.answers[list] = () => v3Error(-32603, "refused");
+      await run(agents().back);
+      await run(() => host.reply(late, { result: { data: [item] } }));
+      expect(view().listError).toBeDefined();
+      expect(view().catalog).toEqual([]);
+      expect(view().control).toBeUndefined();
+      expect(view().transcript).toBeUndefined();
     } finally {
       await hook.unmount();
     }
@@ -9593,6 +7017,9 @@ test("an external Goal consent reaches the native workbench on its selected conn
     useRemoteApp({ sessionCatalog: "all", externalGoalConsent: true }),
   );
   const ws = FakeWebSocket.instances[0]!;
+  const host = new V3Host(ws);
+  host.rows = [v3Row("codex-fixture", { runtime: "codex" })];
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   const question = {
     requestId: "current-question",
     goalId: "goal",
@@ -9603,18 +7030,21 @@ test("an external Goal consent reaches the native workbench on its selected conn
   try {
     await act(async () => {
       ws.open();
-      ws.message({ type: "auth.ok", capabilities: { externalGoalConsent: 1 } });
-      await flushMicrotasks();
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1" },
+        sessionReadHostId: v3HostId,
+        capabilities: { externalGoalConsent: 1 },
+      });
+      await host.drain(settle);
       hook.result.current.selectSession("codex-fixture");
+      // The viewer binding follows the successful Session open.
+      await host.drain(settle);
       const selection = ws.sent
         .map((line) => JSON.parse(line))
         .findLast((event) => event.type === "session.select");
       selectionId = selection?.goalConsentId;
-      ws.message({
-        type: "session.history.ok",
-        sessionId: "codex-fixture",
-        events: [],
-      });
+      expect(selectionId).toBeDefined();
       ws.message({
         type: "goal.consent.state",
         sessionId: "codex-fixture",
@@ -9665,16 +7095,40 @@ describe("versioned remote Goal controls", () => {
     });
     const ws = FakeWebSocket.instances[0]!;
     const sent = () => ws.sent.map((line) => JSON.parse(line));
+    const host = new V3Host(ws, true);
+    host.rows = [v3Row("goal-session")];
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const auth = {
+      type: "auth.ok",
+      device: { id: "device-1" },
+      sessionReadHostId: v3HostId,
+      capabilities: capable ? { goalControls: 1 } : {},
+    };
     await act(async () => {
       ws.open();
-      ws.message({ type: "auth.ok", capabilities: capable ? { goalControls: 1 } : {} });
-      await flushMicrotasks();
+      ws.message(auth);
+      await host.drain(settle);
       hook.result.current.app.selectSession("goal-session");
-      await flushMicrotasks();
-      ws.message({ type: "session.history.ok", sessionId: "goal-session", events: [] });
-      await flushMicrotasks();
+      await host.drain(settle);
     });
-    return { hook, ws, sent };
+    let n = 0;
+    /** The Session's own pushed status and a durable write (watermark) on its body subscription. */
+    const progress = (watermark: number, runState: "idle" | "running") =>
+      act(async () => {
+        const subscriptionId = "body";
+        host.notify("session-v2/session/status", {
+          subscriptionId,
+          n: ++n,
+          status: {
+            sessionId: "goal-session",
+            runState,
+            pending: { questions: [], approvals: [] },
+          },
+        });
+        host.notify("session-v2/synchronized", { subscriptionId, n: ++n, watermark });
+        await host.drain(settle);
+      });
+    return { hook, ws, sent, progress, auth };
   }
 
   test("cold Goal snapshot keeps identity and paused state; actual Continue button sends CAS resume", async () => {
@@ -9743,7 +7197,7 @@ describe("versioned remote Goal controls", () => {
   });
 
   test("clear failure is visible, and late clear success cannot erase a replacement", async () => {
-    const { hook, ws, sent } = await goalFixture();
+    const { hook, ws, sent, progress } = await goalFixture();
     try {
       await act(async () => {
         const read = sent().findLast((e) => e.type === "goal.get");
@@ -9785,20 +7239,26 @@ describe("versioned remote Goal controls", () => {
       await act(async () => {
         hook.result.current.app.clearGoal("goal-session");
         await flushMicrotasks();
-        const request = sent().findLast((e) => e.type === "goal.clear");
-        expect(request).toMatchObject({ expectedGoalId: "original", expectedRevision: 8 });
+      });
+      const request = sent().findLast((e) => e.type === "goal.clear");
+      expect(request).toMatchObject({ expectedGoalId: "original", expectedRevision: 8 });
+      // A replacement Goal lands durably while the clear is in flight; the
+      // advanced watermark re-reads the Goal.
+      await progress(1, "idle");
+      const replaced = sent().findLast((e) => e.type === "goal.get");
+      expect(sent().filter((e) => e.type === "goal.get")).toHaveLength(3);
+      await act(async () => {
         ws.message({
-          method: "agent/streamEvent",
-          params: {
-            sessionId: "goal-session",
-            event: {
-              type: "goal_set",
-              objective: "replacement",
-              goalId: "replacement",
-              revision: 1,
-            },
-          },
+          type: "goal.state",
+          sessionId: "goal-session",
+          requestId: replaced.requestId,
+          ok: true,
+          goal: { objective: "replacement", goalId: "replacement", revision: 1, paused: true },
         });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.app.chat.goalId).toBe("replacement");
+      await act(async () => {
         ws.message({
           type: "goal.cleared",
           sessionId: "goal-session",
@@ -9814,23 +7274,15 @@ describe("versioned remote Goal controls", () => {
     }
   });
 
-  test("a same-batch replacement fences an older snapshot and reconnect reloads durable Goal state", async () => {
-    const { hook, ws, sent } = await goalFixture();
+  test("a durable write fences an older snapshot and reconnect reloads durable Goal state", async () => {
+    const { hook, ws, sent, progress, auth } = await goalFixture();
     try {
       const first = sent().findLast((e) => e.type === "goal.get");
+      // The Session advances before the first read answers; a newer read replaces it.
+      await progress(1, "idle");
+      const second = sent().findLast((e) => e.type === "goal.get");
+      expect(second.requestId).not.toBe(first.requestId);
       await act(async () => {
-        ws.message({
-          method: "agent/streamEvent",
-          params: {
-            sessionId: "goal-session",
-            event: {
-              type: "goal_set",
-              objective: "replacement",
-              goalId: "replacement",
-              revision: 1,
-            },
-          },
-        });
         ws.message({
           type: "goal.state",
           sessionId: "goal-session",
@@ -9838,20 +7290,27 @@ describe("versioned remote Goal controls", () => {
           ok: true,
           goal: { objective: "old", goalId: "old", revision: 7, paused: true },
         });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.app.chat.goalId).toBe("replacement");
-      await act(async () => {
-        ws.message({ type: "auth.ok", capabilities: { goalControls: 1 } });
-        await flushMicrotasks();
-      });
-      const second = sent().findLast((e) => e.type === "goal.get");
-      expect(second.requestId).not.toBe(first.requestId);
-      await act(async () => {
         ws.message({
           type: "goal.state",
           sessionId: "goal-session",
           requestId: second.requestId,
+          ok: true,
+          goal: { objective: "replacement", goalId: "replacement", revision: 1, paused: true },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.app.chat.goalId).toBe("replacement");
+      await act(async () => {
+        ws.message(auth);
+        await flushMicrotasks();
+      });
+      const third = sent().findLast((e) => e.type === "goal.get");
+      expect(third.requestId).not.toBe(second.requestId);
+      await act(async () => {
+        ws.message({
+          type: "goal.state",
+          sessionId: "goal-session",
+          requestId: third.requestId,
           ok: true,
           goal: { objective: "replacement", goalId: "replacement", revision: 2, paused: true },
         });
@@ -9900,7 +7359,7 @@ describe("versioned remote Goal controls", () => {
   });
 
   test("old peer rejects idle resume clearly but keeps running extension and clear acknowledgments usable", async () => {
-    const { hook, ws, sent } = await goalFixture(false);
+    const { hook, ws, sent, progress } = await goalFixture(false);
     try {
       await act(async () => {
         hook.result.current.app.extendGoal("goal-session");
@@ -9908,16 +7367,8 @@ describe("versioned remote Goal controls", () => {
       });
       expect(hook.result.current.app.notice).toContain("不支持恢复目标");
       expect(sent().some((e) => e.type === "goal.update")).toBe(false);
-      await act(async () => {
-        ws.message({
-          method: "agent/streamEvent",
-          params: {
-            sessionId: "goal-session",
-            event: { type: "stream_request_start", sessionId: "goal-session" },
-          },
-        });
-        await flushMicrotasks();
-      });
+      // The Session's own status says it runs; extension needs no Goal revision.
+      await progress(1, "running");
       await act(async () => {
         hook.result.current.app.extendGoal("goal-session");
         await flushMicrotasks();
@@ -9958,6 +7409,7 @@ for (const transition of ["loading", "blocked", "reconnect", "selection"] as con
       blocked: false,
       selection: () => ({ sessionId: options.sessionId, epoch: options.epoch }),
       chat: { goalId: "goal", goalRevision: 7, goalPaused: true, run: "idle" } as any,
+      running: false,
       send: (event: any) => {
         sent.push(event);
         return true;
@@ -10029,6 +7481,7 @@ for (const failure of ["send", "lost", "reply"] as const)
       blocked: false,
       selection: () => ({ sessionId: "first", epoch: 1 }),
       chat: { goalId: "goal", goalRevision: 7, goalPaused: true, run: "idle" } as any,
+      running: false,
       send: (event: any) => {
         sent.push(event);
         return !(failure === "send" && sent.length === 1);
@@ -10258,75 +7711,6 @@ describe("useRemoteApp host-internal requests and approval badges", () => {
       await hook.unmount();
     }
   });
-
-  test("a refreshed first page drops a stale badge from a row kept from a later page", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp({ sessionCatalog: "all" }));
-    const ws = FakeWebSocket.instances[0]!;
-    const latest = () =>
-      ws.sent
-        .map((sent) => JSON.parse(sent))
-        .filter((event) => event.type === "session.list")
-        .at(-1)!;
-    const row = (id: string, awaitingApproval?: boolean) => ({
-      id,
-      cwd: "/a",
-      title: id,
-      updatedAt: 1,
-      ...(awaitingApproval ? { awaitingApproval } : {}),
-    });
-    const badge = (id: string) =>
-      hook.result.current.sessions.find((session) => session.id === id)?.awaitingApproval;
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        ws.message({ type: "room.projects.ok", projects: [{ id: "a", path: "/a", name: "A" }] });
-        await flushMicrotasks();
-        hook.result.current.refreshSessions();
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          requestId: latest().requestId,
-          sessions: [row("new")],
-          nextCursor: "page-2",
-        });
-        await flushMicrotasks();
-        hook.result.current.loadMoreSessions!();
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          requestId: latest().requestId,
-          sessions: [row("old", true)],
-          nextCursor: "page-3",
-        });
-        await flushMicrotasks();
-      });
-      expect(badge("old")).toBe(true);
-      await act(async () => {
-        hook.result.current.refreshSessions();
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        ws.message({
-          type: "session.list.ok",
-          requestId: latest().requestId,
-          sessions: [row("new")],
-          nextCursor: "page-2",
-          awaitingApprovalSessionIds: [],
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.sessions.map((session) => session.id)).toEqual(["new", "old"]);
-      expect(badge("old")).toBeUndefined();
-    } finally {
-      await hook.unmount();
-    }
-  });
 });
 
 function capturedTimers(delays: number[]) {
@@ -10397,17 +7781,23 @@ describe("useRemoteApp new-session failures the phone used to swallow", () => {
     }
   });
 
-  test("a creation whose socket was replaced while online is asked again and still binds", async () => {
+  // A v3 creation's confirmation carries the Host-issued scope of the socket
+  // that asked; a renewed socket cannot vouch for it, so it is not asked again.
+  test("a creation whose socket was renewed while online fails visibly and a late reply cannot bind", async () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws);
+    host.projects.push({ projectId: unassignedSessionProject, name: "Unassigned" });
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const auth = { type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId };
     const creates = () =>
       ws.sent.map((line) => JSON.parse(line)).filter((event) => event.type === "session.create");
     try {
       await act(async () => {
         ws.open();
-        ws.message({ type: "auth.ok" });
-        await flushMicrotasks();
+        ws.message(auth);
+        await host.drain(settle);
       });
       await act(async () => {
         hook.result.current.newSession({ projectId: null });
@@ -10416,22 +7806,23 @@ describe("useRemoteApp new-session failures the phone used to swallow", () => {
       expect(creates()).toHaveLength(1);
       // A renewed relay socket authenticates without leaving online.
       await act(async () => {
-        ws.message({ type: "auth.ok" });
-        await flushMicrotasks();
+        ws.message(auth);
+        await host.drain(settle);
       });
-      expect(creates()).toHaveLength(2);
-      expect(creates()[1]).toEqual(creates()[0]);
+      expect(creates()).toHaveLength(1);
+      expect(hook.result.current.sessionCreationFailures).toBe(1);
+      expect(hook.result.current.notice).toBe("连接中断，新建会话未完成，请重试。");
       await act(async () => {
         ws.message({
           type: "chat.accepted",
           clientRequestId: creates()[0].clientRequestId,
           sessionId: "created-after-renewal",
+          projectId: null,
           cwd: null,
         });
         await flushMicrotasks();
       });
-      expect(hook.result.current.activeSessionId).toBe("created-after-renewal");
-      expect(hook.result.current.sessionCreationFailures).toBe(0);
+      expect(hook.result.current.activeSessionId).toBeUndefined();
     } finally {
       await hook.unmount();
     }
@@ -10565,6 +7956,7 @@ test("a persisted work revision after input acceptance reads the durable Goal wi
     outputRevision: 12,
     selection: () => ({ sessionId: "work", epoch: 2 }),
     chat: { run: "idle" } as any,
+    running: false,
     send: (e: unknown) => {
       sent.push(e);
       return true;

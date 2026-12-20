@@ -30,11 +30,6 @@
 - **B-13**　蓝点把外部会话每完成一轮都算一条新未读。未读键是"会话 + 完成时间"，不区分外部会话；只有带焦点打开那个会话或 Mimi 页面，或点卡片的关闭，才会标已读。
 - **B-14**　外部模型确定失败后，旧的同 ID"重新发送"按钮在两种情况下还会出现：聊天记录写入失败时，以及记录更新到达之前。根因是"已确认失败"仍被统一标成可重试，没有显式传到界面。正常路径已修。
 
-### 手机
-
-- **B-15**　打开未登记的会话时，旧读口可能直接显示「发一条消息开始」。已登记的会话读取失败后缺少重试入口。新建 Claude Code、Codex 和无项目会话的登记已随 [#852](https://github.com/cjhyy/codeshell/pull/852) 合入集成分支。重写第 7 步切换手机读口时验收加载、空会话和失败重试。
-- **B-16**　重开会话后模型按钮退回「会话模型」。[#856](https://github.com/cjhyy/codeshell/pull/856) 已让目录返回模型选择和生效值。重写第 7 步切换手机读口时验收模型回显。
-
 ### 小项（各自独立，S）
 
 - **B-33**　电脑操控只带 `element_token` 不带 `pid` 的点击，被报成 `computer_input_refused (app-permission)`。12-18 复查会话 `s-mxr66oi8-f6dba592`：14 次被拒全部没带 pid，其中 `click`/`set_value` 只带 token 10 次，`clipboard_read` 2 次，无参 `get_desktop_state` 2 次；同会话带 `pid` 的操作全部成功。另有 4 个会话也出现，各 2–5 次。`input-gate-policy.ts` 的 `applicationTarget()` 没有 pid 就返回 `undefined`，`cua-activity-proxy.ts:785-806` 里 `undefined !== null` 照样进授权分支，`stillAllowed` 为空，就按 app-permission 拒绝。
@@ -74,9 +69,9 @@
   - 第 1 步的设置存储、生效值解析和目录读写已随 [#851](https://github.com/cjhyy/codeshell/pull/851)、[#856](https://github.com/cjhyy/codeshell/pull/856) 合入集成分支。
   - 第 2 步已随 [#853](https://github.com/cjhyy/codeshell/pull/853) 合入集成分支。主进程按本轮实际权限和模型发送，渲染层不再代答审批（B-19）。
   - 第 3 步：桌面界面改读目录，闪烁到这一步才消失。
-  - 第 4 步的新建会话登记已随 [#852](https://github.com/cjhyy/codeshell/pull/852) 合入集成分支，覆盖 Claude Code、Codex 和无项目会话。B-15、B-16 还需在客户端迁移时验证打开、重试和模型回显。
+  - 第 4 步的新建会话登记已随 [#852](https://github.com/cjhyy/codeshell/pull/852) 合入集成分支，覆盖 Claude Code、Codex 和无项目会话。第 7 步手机改读 v3 后 B-15（未登记会话不再邀请发首条、失败可重试）和 B-16（模型按钮按目录回显）已修，测试见 `packages/web/src/hooks/mobileSessionReads.test.ts` 的打开失败重试、未登记与无权、空会话三例，`apps/mobile/tests/work-screen.test.ts` 和 `apps/mobile/tests/composer-controls.test.ts` 的模型回显用例。
   - 第 5 步：日志校验改增量。第 6 步：摘要视图。
-  - 手机首次打开已登记的会话时直接读最新一页，没有新内容时不刷新界面（#833）。客户端切换到新读口前，未登记的会话仍走旧路径。
+  - 手机首次打开已登记的会话时直接读最新一页，没有新内容时不刷新界面（#833）。第 7 步起手机和网页配对页只走 v3 读口，未登记的会话显示未登记，不再回退旧路径。
   - 终端里只读观察的 Claude Code 和 Codex 会话随重写第 8 步接入统一读口，按方案 §13.6 验证接管后不重复显示。
 - **R-2**　整屏截图跟随电脑控制开关 + 审批记录扩展（12-15 已定）。先让整屏截图不再被应用授权拦截并记入审批日志；再把自动放行和超时全面记录、加高危判定；最后做高危按轮提醒和审批页分区。
 - **R-3**　手机输入区对齐 Codex App（12-10 登记）。斜杠命令候选、批准方式面板、模型和推理强度切换、新建会话显示执行位置、「＋」改浮框。

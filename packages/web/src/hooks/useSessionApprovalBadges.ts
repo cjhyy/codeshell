@@ -3,31 +3,68 @@ import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-cor
 import type { WorkSessionSnapshot } from "./mobileSessionReads.js";
 import { approvalMatchesRoute, approvalRouteKey, type ApprovalRoute } from "./remoteAppSync.js";
 
-/** Registered (v2) rows plus the legacy rows they do not supersede, newest first. */
+type WorkRow = WorkSessionSnapshot["sessions"][number];
+type WorkActivity = NonNullable<MobileSessionMeta["activity"]>;
+
+const runStatus: Record<WorkRow["runState"], WorkActivity["status"]> = {
+  idle: "completed",
+  running: "active",
+  waiting: "paused",
+  failed: "failed",
+  unknown: "unknown",
+};
+
+/** A listed work Session with the directory's own model choice and effective value. */
+export type WorkSessionMeta = MobileSessionMeta & {
+  projectId: string;
+  runtime: WorkRow["source"]["runtime"];
+  settings: WorkRow["settings"];
+  effective: WorkRow["effective"];
+};
+
+/**
+ * Only the rows the Host currently authorizes, newest first. Older lists are
+ * never merged in. `model` is the next turn's model: the Session's own choice,
+ * else the value in effect.
+ */
 export function listedWorkSessions(
-  workRead: WorkSessionSnapshot,
-  legacySessions: readonly MobileSessionMeta[],
+  workRead: Pick<WorkSessionSnapshot, "sessions" | "status">,
   projects: readonly MobileProjectMeta[],
-): MobileSessionMeta[] {
+): WorkSessionMeta[] {
   if (workRead.status === "upgrade" || workRead.status === "denied") return [];
-  const workProjects = new Map(projects.map((project) => [project.id, project]));
-  const registered = new Set(workRead.sessions.map(({ sessionId }) => sessionId));
-  const v2 = workRead.sessions.map<MobileSessionMeta>((row) => ({
-    id: row.sessionId,
-    title: row.title,
-    cwd: workProjects.get(row.projectId)?.path ?? "",
-    ...(row.activity && {
-      projectId: row.projectId,
-      activity: row.activity,
-      lastActivityAt: row.activity.updatedAt,
-    }),
-    updatedAt: row.activity?.updatedAt ?? row.createdAt,
-    createdAt: row.createdAt,
-    origin: row.activity?.origin ?? "desktop",
-  }));
-  return [...v2, ...legacySessions.filter(({ id }) => !registered.has(id))].sort(
-    (a, b) => b.updatedAt - a.updatedAt,
-  );
+  const paths = new Map(projects.map((project) => [project.id, project.path]));
+  return workRead.sessions
+    .map<WorkSessionMeta>((row) => {
+      const { runtime, origin } = row.source;
+      const model = row.settings.model ?? row.effective.model;
+      return {
+        id: row.sessionId,
+        projectId: row.projectId,
+        title: row.title,
+        cwd: row.workspace?.root ?? paths.get(row.projectId) ?? "",
+        createdAt: row.createdAt,
+        lastActivityAt: row.lastActivityAt,
+        updatedAt: row.lastActivityAt,
+        origin: origin === "automation" ? "automation" : "desktop",
+        settings: row.settings,
+        effective: row.effective,
+        runtime,
+        ...(model && { model }),
+        ...((runtime === "codex" || runtime === "claude-code") && { provider: runtime }),
+        activity: {
+          sessionId: row.sessionId,
+          ...((origin === "desktop" || origin === "automation") && { origin }),
+          ...((runtime === "codex" || runtime === "claude-code" || runtime === "acp") && {
+            runtime,
+          }),
+          status: runStatus[row.runState],
+          updatedAt: row.lastActivityAt,
+          ...(row.runState === "running" && { live: true }),
+        },
+        ...(row.pendingApprovals + row.pendingQuestions > 0 && { awaitingApproval: true }),
+      };
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 interface LiveApprovalBadge extends ApprovalRoute {

@@ -570,11 +570,7 @@ function computer(label) {
                           : { type: "text_delta", text: output.text },
                     },
                   };
-            host.sendToDevice(selection.deviceId, {
-              type: "session.stream",
-              sessionId: output.sessionId,
-              event: inner,
-            });
+            host.sendRawToDevice(selection.deviceId, JSON.stringify(inner));
           });
         }
         ws.send(
@@ -754,8 +750,7 @@ try {
   await waitFor(
     () =>
       b.events.some(
-        (event) =>
-          event.connectionId === one.id && event.event?.event?.method === "agent/approvalRequest",
+        (event) => event.connectionId === one.id && event.event?.method === "agent/approvalRequest",
       ),
     "real producer approval",
   );

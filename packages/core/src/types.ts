@@ -14,7 +14,7 @@ import type {
   SessionItemEvent,
   SessionItemEventMetadata,
   UserMessageDisplayPayload,
-  TurnUsage,
+  TurnCompleteEvent,
 } from "./session/item-fold/events.js";
 import type { ToolPresentation } from "./session/item-fold/limits.js";
 
@@ -935,23 +935,7 @@ type StreamEventPayload =
     }
   | { type: "tool_result"; result: ToolResult; agentId?: string }
   | { type: "assistant_message"; message: Message; messageId?: string; agentId?: string }
-  | {
-      type: "turn_complete";
-      reason: TerminalReason;
-      /** Final run result, after tool/steer/Goal continuations have settled. */
-      text?: string;
-      completionKind?: TurnCompletionKind;
-      backgroundWaitId?: string;
-      outcome?: TurnOutcome;
-      agentId?: string;
-      /** Whole logical submission timing, independent of individual tool spans. */
-      startedAt?: number;
-      completedAt?: number;
-      /** Monotonic elapsed milliseconds; unaffected by wall-clock adjustments. */
-      durationMs?: number;
-      /** This run's own usage, never the Session's cumulative counters. */
-      usage?: TurnUsage;
-    }
+  | TurnCompleteEvent
   // Goal mode visibility: emitted each time the goal judge re-prompts the
   // model ("not_met", carries the judge's `gaps` + the running round count),
   // when the goal is finally judged complete ("met", round = total rounds),

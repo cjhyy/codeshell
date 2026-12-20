@@ -14,10 +14,7 @@ export interface OwnedOutputHint {
   outputCursor?: string;
 }
 
-export type MobileOutput =
-  | { type: "stream"; sessionId: string; epoch: string; seq: number; event: unknown }
-  | { type: "raw"; line: string }
-  | ({ type: "owned" } & OwnedOutputHint);
+export type MobileOutput = { type: "raw"; line: string } | ({ type: "owned" } & OwnedOutputHint);
 
 export type AudienceOutput =
   | { target: "mobile"; viewers: string[]; output: MobileOutput }

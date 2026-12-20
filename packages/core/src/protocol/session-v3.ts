@@ -87,7 +87,22 @@ export type SessionMetaPatch = {
 
 /** A request that still has a live waiter on the Host, so it can be acted on now. */
 const pendingRequest = z.strictObject({ requestId: v3Id, turnId: v3Id, itemId: v3Id });
+/** Worker-issued, one-use controls. Only in live pending snapshots, never journal items. */
+export const sessionSubagentControls = z
+  .array(
+    z.strictObject({
+      itemId: v3Id,
+      parentSessionId: sessionId,
+      childSessionId: sessionId,
+      attempt: z.string().uuid(),
+      canGuide: z.boolean(),
+      canStop: z.boolean(),
+    }),
+  )
+  .max(limits.pendingRequests);
+export type SessionSubagentControl = z.infer<typeof sessionSubagentControls>[number];
 export const sessionPending = z.strictObject({
+  subagents: sessionSubagentControls.optional(),
   questions: z.array(pendingRequest).max(limits.pendingRequests),
   approvals: z.array(pendingRequest).max(limits.pendingRequests),
 });

@@ -24,6 +24,8 @@ export function useRemoteGoalControls(options: {
   loading: boolean;
   blocked: boolean;
   chat: ChatState;
+  /** The selected Session's own run state; a v3 Session never updates `chat.run`. */
+  running: boolean;
   send(event: MobileClientEvent): boolean;
   publish(event: unknown, expected: { goalId?: string; revision?: number }): void;
   notice(message: string): void;
@@ -194,7 +196,7 @@ export function useRemoteGoalControls(options: {
         notifyLocal(o.notice, "mobile.notice.goalPending");
         return;
       }
-      const extend = !clear && o.chat.run === "running" && !o.chat.goalPaused;
+      const extend = !clear && o.running && !o.chat.goalPaused;
       if (!clear && !extend && !supported) {
         notifyLocal(o.notice, "mobile.notice.resumeUnsupported");
         return;

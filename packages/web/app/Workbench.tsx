@@ -37,6 +37,8 @@ import { useWorkbenchNavigation } from "./useWorkbenchNavigation.js";
 import { getApiProject } from "./api-context.js";
 import { useLatestMessages } from "./useLatestMessages.js";
 import { useTranscriptWindow } from "./useTranscriptWindow.js";
+import { hubSessionRows, type HubSessionRow } from "./hub-session/rows.js";
+import type { ChatItem } from "../src/lib/streamReducer.js";
 import { TurnQueueList } from "./TurnQueueList.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
 import {
@@ -121,9 +123,13 @@ export function Workbench({
     refreshConfiguration,
     session,
   } = controller;
+  const feed = controller.sessionFeed;
+  const feedRows = React.useMemo(() => feed && hubSessionRows(feed), [feed]);
   const composerHistory = useComposerHistory(
     JSON.stringify([controller.workspaceKey, activeId]),
-    !controller.loading && (!chat.sessionId || chat.sessionId === activeId) ? chat.items : [],
+    controller.loading
+      ? []
+      : (feedRows ?? (!chat.sessionId || chat.sessionId === activeId ? chat.items : [])),
     draft,
     controller.setDraft,
   );
@@ -245,17 +251,17 @@ export function Workbench({
   const messageListId = React.useId();
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const latest = useLatestMessages({
-    items: chat.items,
+    items: feedRows ?? chat.items,
     scope: JSON.stringify([controller.workspaceKey, activeId]),
     connection,
     loading: Boolean(controller.loading),
     active: chatVisible,
     approvalCount: controller.approvals.length,
   });
-  const transcript = useTranscriptWindow({
-    items: chat.items,
+  const transcript = useTranscriptWindow<ChatItem | HubSessionRow>({
+    items: feedRows ?? chat.items,
     scope: JSON.stringify([controller.workspaceKey, activeId]),
-    loading: Boolean(controller.loading),
+    loading: Boolean(controller.loading) || feed?.phase === "loading",
     listRef: latest.listRef,
     pauseFollowing: latest.pauseFollowing,
   });
@@ -655,7 +661,9 @@ export function Workbench({
   const otherApprovals = controller.approvals.filter(
     (a) => a.sessionId && a.sessionId !== activeId,
   );
-  const empty = chat.items.length === 0 && approvals.length === 0;
+  const empty =
+    (feedRows ? feed!.phase === "empty" && !feedRows.length : !chat.items.length) &&
+    approvals.length === 0;
   const approvalsOffscreen = useApprovalOffscreen(
     latest.listRef,
     approvalAnchor,
@@ -713,7 +721,7 @@ export function Workbench({
     view === "chat" &&
     !controller.subagentView &&
     !controller.loading &&
-    chat.items.length > 0;
+    (feedRows ?? chat.items).length > 0;
   React.useEffect(() => setFindOpen(false), [activeId, controller.workspaceKey, view, web]);
   const showFind = () => {
     setFindOpen(true);
@@ -806,7 +814,9 @@ export function Workbench({
     !panelDock.docked &&
     !controller.subagentView &&
     !controller.loading &&
-    transcript.items.some((item) => item.kind === "user");
+    transcript.items.some(
+      (row) => row.kind === "user" || (row.kind === "item" && row.item.type === "userMessage"),
+    );
   const Home = web ? WebSessionBrowser : DesktopHome;
   const sidebarTools = controller.renderSidebar?.({
     guard: guardWorkspaceNavigation,

@@ -48,11 +48,11 @@ export type PhoneApp = Pick<
   Partial<
     Pick<
       RemoteApp,
+      | "workSessionRead"
       | "composerApproval"
       | "composerChanging"
       | "composerCatalog"
       | "refreshComposer"
-      | "loadHistoryDetail"
       | "roomItemDetails"
       | "checkRoomWriter"
       | "roomWriter"
@@ -65,7 +65,6 @@ export type PhoneApp = Pick<
       | "refreshRuntimeModels"
       | "permissionMode"
       | "setPermissionMode"
-      | "outputHistoryFailed"
       | "activeCwd"
       | "keepWaitingApproval"
       | "respondCcApproval"

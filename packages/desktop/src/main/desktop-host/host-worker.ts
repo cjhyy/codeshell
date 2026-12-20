@@ -33,11 +33,7 @@ import type { WorkerCommand, WorkerNotice, WorkerPort } from "./worker-wire.js";
 /** A person's own decision is marked `manual` by the window; the marker stops at the Host. */
 function withoutManualMarker(request: WorkbenchRequest) {
   const params: unknown = request.params;
-  if (
-    request.method !== "agent/approve" ||
-    !params ||
-    typeof params !== "object"
-  )
+  if (request.method !== "agent/approve" || !params || typeof params !== "object")
     return { request, manual: false };
   const { manual, decidedOn: _untrusted, ...rest } = params as Record<string, unknown>;
   // History names the surface a person answered on; the Host states it, not the window.
@@ -55,7 +51,10 @@ export function bindHostWorker(
       retry?(scope: NativeRetryScope, check: () => void): Promise<boolean>;
       confirmRuntime?(event: RuntimeConfirmation): Promise<unknown>;
       register(receipt: SessionV2Registration, creation: NativeCreation): Promise<boolean | null>;
-      recover(scope: Omit<SessionV2Registration, "createdAt">, creation: NativeCreation): Promise<boolean | null>;
+      recover(
+        scope: Omit<SessionV2Registration, "createdAt">,
+        creation: NativeCreation,
+      ): Promise<boolean | null>;
       failed(error: unknown): void;
     };
     historyFence?: OutputHistoryFence;
@@ -65,7 +64,7 @@ export function bindHostWorker(
     runOperations?: HostRunOperations;
     sessionLive?: Pick<
       import("@cjhyy/code-shell-host/session-v2").SessionLiveSource,
-      "background" | "workerExited"
+      "background" | "workerExited" | "updateSubagents"
     >;
     observeWorkerLine?(line: ParsedWorkerLine): void;
     workerExited?(generation: number): void;
@@ -84,12 +83,15 @@ export function bindHostWorker(
     number,
     { finish(value: WorkbenchAdmission): void; fail(error: Error): void }
   >();
-  const workbenchRuns = new Map<string | number, {
-    sessionId: string;
-    projectId: string;
-    creation: NativeCreation;
-    registration?: Promise<boolean | null>;
-  }>();
+  const workbenchRuns = new Map<
+    string | number,
+    {
+      sessionId: string;
+      projectId: string;
+      creation: NativeCreation;
+      registration?: Promise<boolean | null>;
+    }
+  >();
   let audiences: OutputAudiences = { windows: [] };
   let allDeltas = false;
   let deltaSessions = new Set<string>();
@@ -183,6 +185,10 @@ export function bindHostWorker(
       id?: unknown;
       params?: unknown;
     } | null;
+    if (notification?.method === "host/sessionSubagents" && notification.id === undefined) {
+      observers.sessionLive?.updateSubagents(notification.params);
+      return;
+    }
     if (notification?.method === "host/sessionBackground" && notification.id === undefined) {
       observers.sessionLive?.background(notification.params);
       return;
@@ -404,14 +410,18 @@ export function bindHostWorker(
     hasLiveWorker: () => active && core.hasLiveWorker(),
     async releaseWorkspace(sessionId: string) {
       if (!active || !core.hasLiveWorker()) return;
-      const result = await core.request("agent/releaseWorkspace", { sessionId }, {
-        id: "directory-release:" + ++nextAdmission,
-        timeoutMs: 5_000,
-        consume: true,
-        failFast: true,
-        settleOnExit: true,
-        meta: { origin: "host", producer: "release-workspace" },
-      });
+      const result = await core.request(
+        "agent/releaseWorkspace",
+        { sessionId },
+        {
+          id: "directory-release:" + ++nextAdmission,
+          timeoutMs: 5_000,
+          consume: true,
+          failFast: true,
+          settleOnExit: true,
+          meta: { origin: "host", producer: "release-workspace" },
+        },
+      );
       if (result.status !== "result" || !(result.result as { ok?: boolean })?.ok)
         throw Error("Workspace release failed");
     },
@@ -560,10 +570,13 @@ export function bindHostWorker(
         const admitted = workbenchRuns.get(admission.id);
         if (admitted && observers.sessionRegistration && !(await admitted.registration)) {
           try {
-            await observers.sessionRegistration.recover({
-              sessionId: admitted.sessionId,
-              projectId: admitted.projectId,
-            }, admitted.creation);
+            await observers.sessionRegistration.recover(
+              {
+                sessionId: admitted.sessionId,
+                projectId: admitted.projectId,
+              },
+              admitted.creation,
+            );
           } catch (error) {
             observers.sessionRegistration.failed(error);
           }
@@ -628,8 +641,13 @@ export function bindHostWorker(
         return;
       }
       const admitted = requestId === undefined ? undefined : workbenchRuns.get(requestId);
-      if (!admitted || admitted.registration || admitted.sessionId !== envelope.sessionId ||
-          !observers.sessionRegistration) return;
+      if (
+        !admitted ||
+        admitted.registration ||
+        admitted.sessionId !== envelope.sessionId ||
+        !observers.sessionRegistration
+      )
+        return;
       const receipt = sessionV2Registration(frame, admitted.projectId);
       if (!receipt) return;
       const { register, failed } = observers.sessionRegistration;

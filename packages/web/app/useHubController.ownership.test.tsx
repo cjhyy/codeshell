@@ -1,24 +1,18 @@
-// The Hub catalog lists 50 Sessions per page. A Session from a later page is
-// known to this page only through its history, never through the first page.
-// Whether it accepts Web input must come from the Hub on the current
-// connection, also when it is selected again from its local draft.
+// The Hub directory lists 64 Sessions per page. A Session from a later page is
+// known to this page only through its own v3 open, never through the first
+// page. Whether it accepts Web input comes from the Hub on the current
+// connection, also when it is selected again from its local draft. A Session
+// the Hub does not register (created elsewhere) is refused (-32010), never
+// read another way.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { act } from "react";
-import { SessionManager } from "@cjhyy/code-shell-core";
-import { createHubSessions } from "../../server/src/hub/session-management.js";
-import { createHubSessionInput } from "../../server/src/serve/hub-session-input.js";
-import { hostSessionStorage, replyToHostSessionQuery } from "../../server/src/serve/host-session-query.js";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
+import { HubV3Fixture } from "./hub-v3.fixture.js";
 import { useHubController } from "./useHubController.js";
 
 type Request = { id: string; method: string; params: Record<string, unknown> };
-type Reply = { result?: unknown; error?: unknown; run?: { finish(): unknown } } | undefined;
 
-const hubProject = "fixture-hub-project";
 const desktopId = "pre-v2";
 const webId = "web-chat";
 const submit = "session-v2/sessions/submitInput";
@@ -72,9 +66,18 @@ function environment() {
   for (const [target, name, descriptor] of [
     [window, "location", { get: () => location }],
     [globalThis, "location", { get: () => location }],
-    [window, "history", { value: { state: null, replaceState(_s: unknown, _u: string, url: string | URL) {
-      location = new URL(String(url), location);
-    } } }],
+    [
+      window,
+      "history",
+      {
+        value: {
+          state: null,
+          replaceState(_s: unknown, _u: string, url: string | URL) {
+            location = new URL(String(url), location);
+          },
+        },
+      },
+    ],
   ] as const) {
     const previous = Object.getOwnPropertyDescriptor(target, name);
     Object.defineProperty(target, name, { configurable: true, ...descriptor });
@@ -85,64 +88,24 @@ function environment() {
   }
 }
 
-/** A real Hub: a registered Web Session, a Desktop-created one, then 50 newer. */
+/** A v3 Hub: a registered Web Session, then 70 newer ones; Desktop's is unregistered. */
 async function hubWithSecondPage(linked?: string) {
   environment();
   // A shared link opens the page on an existing conversation.
   if (linked) window.history.replaceState(null, "", `/?session=${linked}`);
-  const root = mkdtempSync(join(tmpdir(), "hub-ownership-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const cwd = join(root, "work");
-  const data = join(root, "data");
-  const storage = join(root, "sessions");
-  mkdirSync(cwd);
-  const sessions = new SessionManager(storage);
-  const hub = createHubSessionInput(data, cwd, hubProject, sessions);
-  cleanups.push(() => hub.close());
-  const ask = (method: string, params: unknown) => hub.handle(method, params, "fixture") as Reply;
-  const hello = ask("initialize", { sessionVersions: [2], ordinaryInput: true, inputReceipts: true })!
-    .result as { hostId: string };
-  // The Web Session is registered through the Session input protocol.
-  const start = ask(submit, {
-    hostId: hello.hostId, projectId: hubProject, sessionId: webId, operationId: "op-A", inputId: "in-A",
-    channel: "native", input: { task: "web question" },
-  })!.run as unknown as {
-    finish(): unknown;
-    workerParams: { workspaceContext: { sessionMainRootId: string }; sessionInputToken: string };
+  const hub = new HubV3Fixture();
+  hub.session(webId, [{ clientMessageId: "in-A", user: "web question" }]);
+  for (let i = 0; i < 70; i++)
+    hub.session(`recent-${i}`, [{ user: `recent-${i} note`, answer: `recent-${i} reply` }]);
+  const first = hub.answer({ id: 0, method: "session-v2/sessions/list", params: {} }) as {
+    result: { sessions: Array<{ sessionId: string }> };
   };
-  start.finish();
-  const web = sessions.create(cwd, "fixture", "openai", webId);
-  sessions.saveStateOrUpdateFields(web.state, {
-    project: { projectId: hubProject, mainRootId: start.workerParams.workspaceContext.sessionMainRootId },
-    sessionV2CreatedAt: web.state.startedAt,
-  });
-  web.transcript.append("message", {
-    role: "user", content: "web question", clientMessageId: "in-A",
-    sessionInputToken: start.workerParams.sessionInputToken,
-  });
-  const write = (sessionId: string) => {
-    const bundle = sessions.create(cwd, "fixture", "openai", sessionId);
-    bundle.transcript.append("message", { role: "user", content: `${sessionId} note` });
-    bundle.transcript.append("message", { role: "assistant", content: `${sessionId} reply` });
-  };
-  write(desktopId);
-  await Bun.sleep(15);
-  for (let i = 0; i < 50; i++) write(`recent-${i}`);
-  const catalog = createHubSessions({
-    cwd, dataDir: data, sessionRootDir: storage,
-    isRunning: () => false, isAuthorized: async () => true, onChanged: () => {},
-  });
-  const first = await catalog.list();
-  const second = await catalog.list(new URLSearchParams({ cursor: first.nextCursor! }));
-  expect(first.sessions).toHaveLength(50);
-  for (const id of [desktopId, webId]) {
-    expect(first.sessions.some((row) => row.sessionId === id)).toBe(false);
-    expect(second.sessions.some((row) => row.sessionId === id)).toBe(true);
-  }
+  for (const id of [desktopId, webId])
+    expect(first.result.sessions.some((row) => row.sessionId === id)).toBe(false);
   globalThis.fetch = (async (input, init) =>
     init?.method === "PUT" && String(input).includes("/uploads/")
       ? Response.json({ id: "kept-file", name: "kept.txt", mimeType: "text/plain", size: 4 })
-      : Response.json(first)) as typeof fetch;
+      : Response.json({})) as typeof fetch;
 
   /** Requests that would change a Session: input or compaction. */
   const writes: string[] = [];
@@ -156,44 +119,59 @@ async function hubWithSecondPage(linked?: string) {
       return undefined;
     }
     if (method === "serve/sessionRunStatus")
-      return { id, result: { revision: 0, sessions: (params.sessionIds as string[]).map((sessionId) => ({ sessionId, running: false })) } };
+      return {
+        id,
+        result: {
+          revision: 0,
+          sessions: (params.sessionIds as string[]).map((sessionId) => ({
+            sessionId,
+            running: false,
+          })),
+        },
+      };
     if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
     if (method === submit || method === "agent/run" || params.type === "compact") {
       writes.push(`${method}:${String(params.type ?? "")}:${String(params.sessionId)}`);
+      if (method === submit) return hub.respond(request);
       return { id, result: { data: { before: 2, after: 1 } } };
     }
-    if (method === "agent/query")
-      // Legacy history reads use the Hub's own query handler (serialized JSON).
-      return Promise.resolve(replyToHostSessionQuery(request, {
-        storage: hostSessionStorage(sessions), workspaceCwd: cwd, coverage: undefined, list: () => [],
-      })).then((reply) => JSON.parse(reply!));
-    const reply = ask(method, params);
-    if (reply?.run) return { id, result: reply.run.finish() };
-    return { id, ...reply };
+    if (method === "agent/query") throw new Error(`No legacy history read: ${String(params.type)}`);
+    return hub.respond(request) ?? { id, result: { type: "sessions", data: [] } };
   };
 
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
   const app = () => hook.result.current;
-  const step = (fn: () => unknown) => act(async () => {
-    await fn();
-    for (let i = 0; i < 12; i++) await flushMicrotasks();
-  });
+  const step = (fn: () => unknown) =>
+    act(async () => {
+      await fn();
+      for (let i = 0; i < 12; i++) await flushMicrotasks();
+    });
   const socket = () => Socket.instances.at(-1)!;
-  const open = () => step(() => {
-    socket().readyState = 1;
-    socket().onopen?.();
-  });
+  const open = () =>
+    step(() => {
+      socket().readyState = 1;
+      socket().onopen?.();
+    });
   await open();
   const view = () => ({
-    rows: app().chat.items.map((item) => ("text" in item ? item.text : "")),
-    readOnly: (app().replayNote ?? "").includes("仅供查看"),
+    rows: (app().sessionFeed?.items ?? []).flatMap((item) =>
+      item.type === "userMessage" || item.type === "agentMessage" ? [item.text.text] : [],
+    ),
+    // Refused by the Hub: shown as a failure without a retry, never as history.
+    readOnly: app().sessionFeed?.phase === "failed" && !app().sessionFeed?.retry,
     canCompact: app().compaction?.available,
     draft: app().draft,
     files: app().files.map((file) => file.id),
   });
   return {
-    app, step, view, writes, held, socket, open,
+    app,
+    step,
+    view,
+    writes,
+    held,
+    socket,
+    open,
     holdNext: (match: (request: Request) => boolean) => {
       hold = match;
     },
@@ -201,7 +179,7 @@ async function hubWithSecondPage(linked?: string) {
       step(() => {
         for (const request of held.splice(0)) socket().deliver(reply(request));
       }),
-    hubReply: (request: Request) => ({ id: request.id, ...ask(request.method, request.params) }),
+    hubReply: (request: Request) => hub.answer(request),
     select: (id: string) => step(() => app().selectSession(id)),
     compact: () => step(() => app().compaction!.submit()),
     backThroughDraft: async (id: string) => {
@@ -212,11 +190,17 @@ async function hubWithSecondPage(linked?: string) {
   };
 }
 
-const desktopRows = [`${desktopId} note`, `${desktopId} reply`];
-const resolving = (sessionId: string) => (request: Request) =>
-  request.method === "session-v2/resolve" && request.params.sessionId === sessionId;
+/** Desktop's Session is not registered with this Hub: it shows nothing. */
+const desktopRows: string[] = [];
+/** The one v3 history read of a Session (a row check reads no history). */
+const opening = (sessionId: string) => (request: Request) =>
+  request.params.sessionId === sessionId &&
+  (request.method === "session-v2/sessions/changes" ||
+    (request.method === "session-v2/sessions/open" &&
+      (request.params.initialTurnsPage as { itemsView?: string } | undefined)?.itemsView !==
+        "notLoaded"));
 
-test("a read-only Session from page 2 stays read-only when selected again from its draft", async () => {
+test("a Session the Hub refuses stays read-only when selected again from its draft", async () => {
   const f = await hubWithSecondPage();
   await f.select(desktopId);
   expect(f.view()).toMatchObject({ rows: desktopRows, readOnly: true, canCompact: false });
@@ -226,9 +210,13 @@ test("a read-only Session from page 2 stays read-only when selected again from i
   expect(f.view()).toMatchObject({ draft: "/compact", files: ["kept-file"] });
 
   await f.backThroughDraft(desktopId);
-  // The history, the notice and the refusal all come back; nothing is sent.
+  // The refusal comes back; nothing is read another way and nothing is sent.
   expect(f.view()).toEqual({
-    rows: desktopRows, readOnly: true, canCompact: false, draft: "/compact", files: ["kept-file"],
+    rows: desktopRows,
+    readOnly: true,
+    canCompact: false,
+    draft: "/compact",
+    files: ["kept-file"],
   });
   await f.compact();
   expect(f.app().compaction?.message).toContain("仅供查看");
@@ -246,11 +234,12 @@ test("a read-only Session from page 2 stays read-only when selected again from i
 for (const outcome of ["reply", "failure", "switch"] as const)
   test(`a page-2 Session waits for its ownership before commands (${outcome})`, async () => {
     const f = await hubWithSecondPage();
-    await f.select(desktopId);
+    await f.select(webId);
     await f.step(() => f.app().setDraft("/compact"));
     await f.step(() => f.app().newSession());
-    f.holdNext(resolving(desktopId));
-    await f.step(() => void f.app().selectSession(desktopId));
+    f.holdNext(opening(webId));
+    await f.step(() => void f.app().selectSession(webId));
+    expect(f.held).toHaveLength(1);
     expect(f.app().loading).toBe(true);
     expect(f.view()).toMatchObject({ canCompact: false, draft: "/compact" });
     await f.compact();
@@ -262,15 +251,23 @@ for (const outcome of ["reply", "failure", "switch"] as const)
     await f.release((request) =>
       outcome === "failure"
         ? { id: request.id, error: { code: -32603, message: "fixture unavailable" } }
-        : f.hubReply(request));
+        : f.hubReply(request),
+    );
     if (outcome === "switch") {
       // The late answer belongs to another selection: this one is untouched.
-      expect(f.app().activeId).not.toBe(desktopId);
+      expect(f.app().activeId).not.toBe(webId);
       expect(f.view()).toMatchObject({ rows: [], readOnly: false, draft: "new draft" });
-    } else {
+    } else if (outcome === "failure") {
       await f.compact();
-      expect(f.view()).toMatchObject({ canCompact: false, draft: "/compact" });
-      if (outcome === "reply") expect(f.view()).toMatchObject({ rows: desktopRows, readOnly: true });
+      expect(f.view()).toMatchObject({ rows: [], canCompact: false, draft: "/compact" });
+    } else {
+      // Only the Hub's answer on this connection makes it writable; nothing ran by itself.
+      expect(f.view()).toMatchObject({
+        rows: ["web question"],
+        readOnly: false,
+        canCompact: true,
+        draft: "/compact",
+      });
     }
     expect(f.writes).toEqual([]);
   });
@@ -292,7 +289,12 @@ test("a reconnect re-reads ownership before a Web Session compacts again", async
   const f = await hubWithSecondPage();
   await f.select(webId);
   await f.step(() => f.app().setDraft("/compact"));
-  f.holdNext(resolving(webId));
+  // On reconnect the shown Session is reconciled (`changes`) or opened again.
+  f.holdNext(
+    (request) =>
+      opening(webId)(request) ||
+      (request.method === "session-v2/sessions/changes" && request.params.sessionId === webId),
+  );
   await f.step(() => {
     f.socket().close();
     f.app().retryConnection();
@@ -315,23 +317,36 @@ test("a purely local draft is not read from the Hub and keeps its text", async (
   await f.step(() => f.app().setDraft("not sent yet"));
   await f.select(desktopId);
   await f.select(localId);
-  expect(f.socket().requests.some((request) => request.params.sessionId === localId &&
-    request.method !== "serve/sessionRunStatus")).toBe(false);
-  expect(f.view()).toMatchObject({ rows: [], readOnly: false, canCompact: false, draft: "not sent yet" });
+  expect(
+    f
+      .socket()
+      .requests.some(
+        (request) =>
+          request.params.sessionId === localId && request.method !== "serve/sessionRunStatus",
+      ),
+  ).toBe(false);
+  expect(f.view()).toMatchObject({
+    rows: [],
+    readOnly: false,
+    canCompact: false,
+    draft: "not sent yet",
+  });
   expect(f.writes).toEqual([]);
 });
 
 const submitted = () =>
-  Socket.instances.flatMap((socket) => socket.requests.filter((request) => request.method === submit))
-    .map((request) => [request.params.sessionId, (request.params.input as { uploadIds?: string[] }).uploadIds]);
+  Socket.instances
+    .flatMap((socket) => socket.requests.filter((request) => request.method === submit))
+    .map((request) => [
+      request.params.sessionId,
+      (request.params.input as { uploadIds?: string[] }).uploadIds,
+    ]);
 const withDraftAndFile = async (f: Awaited<ReturnType<typeof hubWithSecondPage>>) => {
   await f.step(() => f.app().setDraft("  keep this \nsecond line \n"));
   await f.step(() => f.app().addFiles([new File(["kept"], "kept.txt")] as unknown as FileList));
 };
-const firstRead = {
-  resolve: resolving(webId),
-  page: (request: Request) => request.method === "serve/sessionOutputPage" && request.params.sessionId === webId,
-};
+/** v3 has one first read: `sessions/open` (it replaced resolve + output page). */
+const firstRead = { open: opening(webId) };
 
 for (const [point, match] of Object.entries(firstRead))
   for (const order of ["late answer, then back", "back, then late answer"] as const)
@@ -343,10 +358,15 @@ for (const [point, match] of Object.entries(firstRead))
       await withDraftAndFile(f);
       await f.step(() => f.app().newSession());
       if (order === "late answer, then back") await f.release(f.hubReply);
-      await f.select(webId);
+      // Selecting again starts its own read; the page does not wait on the late one.
+      await f.step(() => void f.app().selectSession(webId));
       if (order === "back, then late answer") await f.release(f.hubReply);
       // The existing conversation shows its history, not an empty new one.
-      expect(f.view()).toMatchObject({ rows: ["web question"], draft: "  keep this \nsecond line \n", files: ["kept-file"] });
+      expect(f.view()).toMatchObject({
+        rows: ["web question"],
+        draft: "  keep this \nsecond line \n",
+        files: ["kept-file"],
+      });
       expect(f.app().title).not.toBe("新对话");
       expect(f.writes).toEqual([]);
       let sent = false;
@@ -364,7 +384,10 @@ for (const [point, match] of Object.entries(firstRead))
     await f.step(() => void f.app().selectSession(webId));
     await withDraftAndFile(f);
     // The user stays on the conversation; its only read fails.
-    await f.release((request) => ({ id: request.id, error: { code: -32603, message: "temporary read failure" } }));
+    await f.release((request) => ({
+      id: request.id,
+      error: { code: -32603, message: "temporary read failure" },
+    }));
     expect(f.view().rows).toEqual([]);
     expect(f.app().title).not.toBe("新对话");
     expect(f.view().canCompact).toBe(false);
@@ -415,7 +438,17 @@ test("a draft started on this page sends without reading the Host first", async 
     sent = f.app().send();
   });
   expect(sent).toBe(true);
-  expect(f.socket().requests.some((request) => request.params.sessionId === localId &&
-    request.method === "serve/sessionOutputPage")).toBe(false);
+  // Nothing about it is read before the Hub takes its first input.
+  const requests = f.socket().requests;
+  const firstSubmit = requests.findIndex((request) => request.method === submit);
+  expect(firstSubmit).toBeGreaterThanOrEqual(0);
+  expect(
+    requests
+      .slice(0, firstSubmit)
+      .some(
+        (request) =>
+          request.params.sessionId === localId && request.method.startsWith("session-v2/"),
+      ),
+  ).toBe(false);
   expect(submitted()).toEqual([[localId, ["kept-file"]]]);
 });
