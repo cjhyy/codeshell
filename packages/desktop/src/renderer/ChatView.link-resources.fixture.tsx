@@ -279,7 +279,20 @@ async function fixture(
     };
     return (
       <ChatView
-        messages={state.messages}
+        messages={[]}
+        sessionFeed={
+          state.messages.length
+            ? (_epoch: number, trailing: React.ReactNode) => <>{trailing}</>
+            : undefined
+        }
+        linkEvidence={state.messages.flatMap(
+          (row): Array<import("./chat/linkResourceIntents").LinkEvidence> =>
+            row.kind === "user" || row.kind === "tool"
+              ? [row]
+              : row.kind === "agent"
+                ? row.toolCalls
+                : [],
+        )}
         deliveryEpoch={state.deliveryEpoch}
         sendBucket={state.bucket}
         engineSessionId={state.bucket.split("::")[1]}

@@ -106,7 +106,7 @@ describe("AgentMessageView header", () => {
     const delivery = { childSessionId: "child", id: "recorded-delivery" };
     const message = agent({ done: true, delivery });
     const withParent = renderToStaticMarkup(
-      <SubagentNavigationContext.Provider value={{ sessionId: "parent", agents: [], onView() {} }}>
+      <SubagentNavigationContext.Provider value={{ sessionId: "parent" }}>
         <AgentMessageView message={message} />
       </SubagentNavigationContext.Provider>,
     );

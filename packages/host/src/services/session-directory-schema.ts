@@ -48,6 +48,10 @@ const TABLES = `
     sessionId TEXT PRIMARY KEY, customTitle TEXT, pinnedAt INTEGER, archivedAt INTEGER,
     updatedAt INTEGER NOT NULL
   );
+  -- A one-to-one extension of session_meta. Existing five-column inserts stay valid.
+  CREATE TABLE IF NOT EXISTS session_meta_context (
+    sessionId TEXT PRIMARY KEY, teamId TEXT, teamRole TEXT, modelSource TEXT
+  );
   -- Origin is fixed at creation. Runtime follows confirmed provider switches.
   -- A registered Session without a row has an origin that cannot be proven.
   CREATE TABLE IF NOT EXISTS session_sources (

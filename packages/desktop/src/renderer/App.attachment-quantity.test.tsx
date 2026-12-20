@@ -1,3 +1,4 @@
+import { seedDirectory } from "./test-utils/directory.fixture";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import React, { act } from "react";
@@ -337,16 +338,13 @@ beforeEach(async () => {
     "codeshell.view",
     JSON.stringify({ viewMode: "chat", sidebarCollapsed: false, inspectorCollapsed: false }),
   );
-  storage.setItem(
-    "codeshell.sessionIndex.repoA",
-    JSON.stringify({
-      activeSessionId: "session-a",
-      sessions: [
-        { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
-        { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
-      ],
-    }),
-  );
+  seedDirectory("repoA", {
+    activeSessionId: "session-a",
+    sessions: [
+      { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
+      { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
+    ],
+  });
   installBridge();
   chatProps = null;
   sidebarProps = null;

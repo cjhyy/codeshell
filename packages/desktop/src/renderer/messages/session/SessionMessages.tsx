@@ -13,6 +13,7 @@ import {
   useScope,
   type SessionMessageActions,
 } from "./scope";
+import { useContextSelection } from "./ContextSelection";
 import { Turn } from "./Turn";
 import { Optimistic } from "./Item";
 
@@ -312,10 +313,12 @@ function Feed({
       </div>
     );
   }
+  const picker = useContextSelection(state);
   const { byTurn, childRows } = visibleRows(state.visibleItems);
   return (
     <TranscriptScrollContext.Provider value={preserveScrollOnChange}>
       <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        {picker?.header}
         <div
           ref={ref}
           role="region"
@@ -334,14 +337,18 @@ function Feed({
           <div className="mx-auto w-full max-w-4xl space-y-4 py-4">
             {children}
             {state.hasOlder && edge("older")}
-            {state.turns.map((turn) => (
-              <Turn
-                key={turn.turnId}
-                turn={turn}
-                items={byTurn.get(turn.turnId) ?? []}
-                childRows={childRows}
-              />
-            ))}
+            {picker?.empty}
+            {state.turns.map((turn) => {
+              const row = (
+                <Turn
+                  key={turn.turnId}
+                  turn={turn}
+                  items={byTurn.get(turn.turnId) ?? []}
+                  childRows={childRows}
+                />
+              );
+              return picker ? picker.wrap(turn.turnId, row) : row;
+            })}
             {state.hasNewer && edge("newer")}
             {state.optimistic.map((entry) => (
               <Optimistic key={entry.clientMessageId} entry={entry} onRetry={onRetry} />
@@ -349,7 +356,8 @@ function Feed({
             {trailing}
           </div>
         </div>
-        {showJump && !state.hasNewer && !following && (
+        {picker?.footer}
+        {!picker && showJump && !state.hasNewer && !following && (
           <button
             className="absolute bottom-3 left-1/2 rounded-full border bg-card p-2 shadow-sm"
             type="button"

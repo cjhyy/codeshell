@@ -1,4 +1,4 @@
-import { loadSessionIndex, renameSessionLocal } from "../transcripts";
+import { workbenchDirectory } from "../workbenchDirectory";
 import { workbenchClient } from "../session-connection";
 import {
   useSyncExternalStore,
@@ -8,8 +8,6 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { persistedWorkbenchModelKey } from "../../shared/external-runtime-models";
-import { afterRecoveryStatus } from "./workbenchRecoveryStatus";
 
 export const SESSION_MODEL_RESELECT = "";
 
@@ -114,9 +112,8 @@ export function reconcileModelOverride(
 }
 
 /**
- * Opening a Session shows the model it actually runs on. Live changes from
- * another client arrive through agent/mobileSessionSettings; this covers the
- * ones made while this renderer was not listening.
+ * A new activation confirms its effective choice. Directory changes trigger
+ * another check, bound to the same project and physical connection.
  */
 export function useSessionModelReconcile(
   bucket: string,
@@ -131,7 +128,11 @@ export function useSessionModelReconcile(
     (notify) => client?.observe(notify) ?? (() => {}),
     () => client?.hello,
   );
-  const available = bridge ? !!hello : typeof window.codeshell.listDiskSessions === "function";
+  const available = !bridge || !!hello;
+  const directory = useSyncExternalStore(workbenchDirectory.subscribe, workbenchDirectory.snapshot);
+  const selected = directory[projectId ?? "__no_repo__"]?.sessions.find(
+    (row) => row.id === engineSessionId,
+  )?.directory?.effective.model;
   const [selection, setSelection] = useState<{
     active?: Activation;
     byBucket: ReadonlyMap<string, Activation>;
@@ -170,62 +171,9 @@ export function useSessionModelReconcile(
     const isCurrent = () => !cancelled && liveActivation.current === activation;
     let close: (() => void) | undefined;
     const load = async () => {
-      if (bridge) {
-        if (!client || !hello || client.hello !== hello)
-          throw Error("Desktop Session disconnected");
-        // Like the feed's first open, never read the Session before Main has
-        // finished a recovery the user already confirmed (one shared read).
-        await afterRecoveryStatus(hello, engineSessionId);
-        if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
-        // Recheck the effective choice after a run without retiring the live feed.
-        const reader = client.inspect(engineSessionId, projectId ?? bridge.unassignedProject);
-        close = reader.close;
-        try {
-          await reader.view.refresh();
-        } catch (error) {
-          // A just-completed turn can precede its history projection. Only
-          // retry that read once, never a denial, a command or a stale view.
-          if (
-            !isCurrent() ||
-            client.hello !== hello ||
-            !(error instanceof Error) ||
-            !("code" in error) ||
-            error.code !== -32012
-          )
-            throw error;
-          await reader.view.refresh();
-        }
-        if (client.hello !== hello) throw Error("Desktop Session changed");
-        const session = reader.view.state.session;
-        if (isCurrent() && session?.titleSource === "generated") {
-          const alias = loadSessionIndex(projectId).sessions.find(
-            (row) => (row.engineSessionId ?? row.id) === engineSessionId,
-          );
-          if (alias && !alias.titleManual && alias.title !== session.title)
-            renameSessionLocal(projectId, alias.id, session.title);
-        }
-        const view = client.current;
-        const failure = view?.state.error;
-        if (
-          isCurrent() &&
-          client.selectedSessionId === engineSessionId &&
-          failure &&
-          typeof failure === "object" &&
-          "code" in failure &&
-          failure.code === -32012
-        )
-          void view?.refresh().catch(() => {});
-        return session?.effective.model ?? null;
-      }
-      const { sessions } = await window.codeshell.listDiskSessions({
-        limit: 1,
-        sessionId: engineSessionId,
+      return workbenchDirectory.inspectModel(engineSessionId, projectId, isCurrent, (dispose) => {
+        close = dispose;
       });
-      const row = sessions.find(
-        ({ id, engineSessionId: listedId }) =>
-          id === engineSessionId && (listedId === undefined || listedId === engineSessionId),
-      );
-      return row ? persistedWorkbenchModelKey(row) : null;
     };
     const read = async () => {
       try {
@@ -263,6 +211,7 @@ export function useSessionModelReconcile(
     };
   }, [
     activation,
+    selected,
     bucket,
     engineSessionId,
     pendingFirstRun,
@@ -282,14 +231,12 @@ export function useSessionModelReconcile(
       latest?.sessionId === sessionId &&
       (sentChoices.get(targetBucket) ?? latest.sequence) >= latest.sequence &&
       hasDesktopModelChoice(targetBucket, override)
-    ) return { key: override, confirmation: latest };
+    )
+      return { key: override, confirmation: latest };
     if (!available) return { reason: "reselect" };
     const result = loaded.get(targetBucket);
-    if (
-      !result ||
-      result.activation !== latest ||
-      result.activation.sessionId !== sessionId
-    ) return { reason: "loading" };
+    if (!result || result.activation !== latest || result.activation.sessionId !== sessionId)
+      return { reason: "loading" };
     return result.key === null
       ? { reason: "reselect" }
       : { key: result.key, confirmation: result.activation };

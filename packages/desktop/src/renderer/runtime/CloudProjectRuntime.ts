@@ -7,7 +7,7 @@ import type {
   CloudEnvironmentEvent,
 } from "../../shared/cloud-environment";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
-import type { SessionSummary } from "../../shared/session-catalog";
+import type { SessionSummary } from "../../shared/workbench-session";
 import type { AskUserMessage, AskUserOption } from "../types";
 import { CloudSessions, isCloudSessionNotice } from "./cloudSessions";
 

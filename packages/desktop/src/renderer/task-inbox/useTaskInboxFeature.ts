@@ -1,8 +1,6 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { TaskInboxRecordV1 } from "../../preload/task-inbox-api";
 import type { PetOpenSessionRequest } from "../../preload/types";
-import type { SessionIndex } from "../../shared/session-catalog";
-import type { DiskSessionMeta } from "../automation/rebuildFromDisk";
 import { useT } from "../i18n/I18nProvider";
 import type { ViewState } from "../view";
 import { openTaskInboxRecord } from "./taskInboxNavigation";
@@ -10,10 +8,7 @@ import { openTaskInboxRecord } from "./taskInboxNavigation";
 interface Params {
   settingsRevision: number;
   setView: Dispatch<SetStateAction<ViewState>>;
-  sessionIndices: Record<string, SessionIndex>;
-  selectSession(projectId: string | null, sessionId: string): void;
-  openDiskSession(session: DiskSessionMeta): Promise<void>;
-  openHistorySession?(sessionId: string): Promise<"opened" | "unavailable" | "cancelled">;
+  openHistorySession(sessionId: string): Promise<"opened" | "unavailable" | "cancelled">;
   openPetTarget(request: PetOpenSessionRequest): Promise<boolean>;
   petSnapshot: { version: number; generation: number } | null;
   openPetPage(): void;
@@ -24,9 +19,6 @@ interface Params {
 export function useTaskInboxFeature({
   settingsRevision,
   setView,
-  sessionIndices,
-  selectSession,
-  openDiskSession,
   openHistorySession,
   openPetTarget,
   petSnapshot,
@@ -61,10 +53,6 @@ export function useTaskInboxFeature({
 
   const onOpenTaskInboxRecord = async (record: TaskInboxRecordV1): Promise<void> => {
     const opened = await openTaskInboxRecord(record, {
-      sessionIndices,
-      selectSession,
-      listDiskSessions: (options) => window.codeshell.listDiskSessions(options),
-      openDiskSession,
       openHistorySession,
       openMimiSession: (sessionId) =>
         openPetTarget({

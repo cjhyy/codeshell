@@ -1,47 +1,32 @@
 import { useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import { importAutomationRuns } from "../automation/importRuns";
-import { isCaseInsensitivePlatform } from "../automation/pathMatch";
-import { planDiskRebuild, type DiskSessionMeta } from "../automation/rebuildFromDisk";
+import { workbenchDirectory } from "../workbenchDirectory";
+import type { DiskSessionMeta } from "../automation/rebuildFromDisk";
+import { findNotificationSession } from "./notificationSessionNavigation";
 import { emptyPanelBucketState, type PanelBucketState } from "./appUtils";
 import {
-  archiveAllSessions,
-  archiveSession,
   bucketKey,
   clearBucketOverride,
   clearPanelState,
   deleteSessionLocal,
-  loadSessionIndex,
   projectBucketSegment,
-  renameSessionLocal,
   setActiveSession,
-  setSessionPinnedLocal,
-  upsertImportedSession,
   type SessionIndex,
-  type SessionSummary,
 } from "../transcripts";
 import {
-  loadProjects,
-  makeCreateProjectForCwd,
   markProjectPathRemoved,
-  projectLabel,
   unmarkProjectPathRemoved,
   trackedProjectFromRegistry,
-  resolveProjectCwds,
   type TrackedProject,
 } from "../projects";
 import { planSessionDeletion } from "../sessionDeletionPlan";
-import {
-  releaseWorkspaceForArchive,
-  releaseWorkspacesForArchiveMany,
-} from "../workspaceArchiveRelease";
 import type { PermissionMode } from "../chat/PermissionPill";
 import type { RunSummary } from "../../preload/types";
 import type { ViewState } from "../view";
 import { revealSidebarProject } from "../sidebarSessionVisibility";
 import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
 import { forgetSessionTerminals } from "../panels/terminalLifecycle";
-import { openActivitySession } from "../activity/openActivitySession";
+
 import { useT } from "../i18n/I18nProvider";
 import { useToast } from "../ui/ToastProvider";
 
@@ -51,7 +36,7 @@ interface Params {
   activeProjectId: string | null;
   setActiveProjectId: Dispatch<SetStateAction<string | null>>;
   sessionIndices: Record<string, SessionIndex>;
-  setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
+
   setCollapsedProjects: Dispatch<SetStateAction<Set<string>>>;
   setUnreadBuckets: Dispatch<SetStateAction<Set<string>>>;
   setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
@@ -66,19 +51,12 @@ interface Params {
   beforeSelectLocalSession?: (projectId: string | null) => Promise<boolean>;
 }
 
-export interface DiskSessionOpenGuard {
-  isCurrent: () => boolean;
-  /** Recheck disk/catalog availability after asynchronous workspace resolution. */
-  validate: () => Promise<boolean>;
-}
-
 export function useSessionNavigation({
   projects,
   setProjects,
   activeProjectId,
   setActiveProjectId,
   sessionIndices,
-  setSessionIndices,
   setCollapsedProjects,
   setUnreadBuckets,
   setPermissionOverrides,
@@ -115,6 +93,12 @@ export function useSessionNavigation({
       }
     }
     if (request !== selectionRequest.current || (isCurrent && !isCurrent())) return;
+    if (
+      !workbenchDirectory
+        .project(projectId)
+        .sessions.some((row) => row.id === sessionId && !row.archived)
+    )
+      return;
     const selectedBucket = bucketKey(projectId, sessionId);
     setUnreadBuckets((prev) => {
       if (!prev.has(selectedBucket)) return prev;
@@ -127,10 +111,6 @@ export function useSessionNavigation({
     const nextIndex = setActiveSession(projectId, sessionId);
     const nextBucket = nextIndex.activeSessionId ? selectedBucket : bucketKey(projectId, null);
     activeBucketRef.current = nextBucket;
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegment(projectId)]: nextIndex,
-    }));
     window.codeshell.log("session.select", {
       repoId: projectId,
       requestedSessionId: sessionId,
@@ -139,20 +119,6 @@ export function useSessionNavigation({
     });
     onSelected?.();
     setView((view) => ({ ...view, viewMode: "chat" }));
-  };
-
-  const findSessionByEngineId = (
-    engineSessionId: string,
-  ): { projectId: string | null; session: SessionSummary } | null => {
-    const projectsNow = loadProjects();
-    for (const projectId of [null, ...projectsNow.map((project) => project.id)]) {
-      const session = loadSessionIndex(projectId).sessions.find(
-        (candidate) =>
-          candidate.engineSessionId === engineSessionId || candidate.id === engineSessionId,
-      );
-      if (session) return { projectId, session };
-    }
-    return null;
   };
 
   const addProject = async (): Promise<void> => {
@@ -170,20 +136,15 @@ export function useSessionNavigation({
       prev.some((project) => project.id === next.id) ? prev : [...prev, next],
     );
     setActiveProjectId(next.id);
-    setSessionIndices((prev) =>
-      prev[next.id] ? prev : { ...prev, [next.id]: loadSessionIndex(next.id) },
-    );
+    void workbenchDirectory.refresh();
     window.codeshell.log("repo.added", { id: next.id, path: next.path });
   };
 
   const removeProject = async (id: string): Promise<void> => {
     const project = projects.find((candidate) => candidate.id === id);
-    const index = sessionIndices[projectBucketSegment(id)] ?? loadSessionIndex(id);
     if (project) {
-      // Main releases a Session's worktree through its live project authority,
-      // so detach and archive every Session before that authority is removed.
-      await releaseWorkspacesForArchiveMany(index.sessions, window.codeshell);
       try {
+        await archiveAllProjectSessions(id);
         await window.codeshell.projectRegistry.remove(project.id);
       } catch (error) {
         window.codeshell.log("repo.remove_failed", { id, error: String(error) });
@@ -192,24 +153,13 @@ export function useSessionNavigation({
           detail: String(error),
           variant: "error",
         });
-        // The Sessions are already archived in Core; keep the row's catalog in step.
-        let working = loadSessionIndex(id);
-        for (const session of working.sessions) {
-          if (!session.archived) working = archiveSession(id, session.id, true);
-        }
-        setSessionIndices((prev) => ({ ...prev, [projectBucketSegment(id)]: working }));
         return;
       }
       markProjectPathRemoved(project.path);
     }
-    const archived = project ? archiveAllSessions(id, projectLabel(project)) : undefined;
+    workbenchDirectory.hideProject(id);
     setProjects((prev) => prev.filter((candidate) => candidate.id !== id));
     if (activeProjectId === id) setActiveProjectId(null);
-    setSessionIndices((prev) => {
-      if (archived) return { ...prev, [id]: archived };
-      const { [id]: _drop, ...rest } = prev;
-      return rest;
-    });
     window.codeshell.log("repo.removed", { id });
   };
 
@@ -252,18 +202,10 @@ export function useSessionNavigation({
   };
 
   const archiveAllProjectSessions = async (id: string): Promise<void> => {
-    const index = sessionIndices[id];
-    if (!index) return;
-    await releaseWorkspacesForArchiveMany(index.sessions, window.codeshell);
-    setSessionIndices((prev) => {
-      const current = prev[id];
-      if (!current) return prev;
-      let working = current;
-      for (const session of current.sessions) {
-        if (!session.archived) working = archiveSession(id, session.id, true);
-      }
-      return { ...prev, [id]: working };
-    });
+    for (const row of workbenchDirectory.project(id).sessions) {
+      if (!row.archived && !row.pendingFirstRun)
+        await workbenchDirectory.meta(id, row.id, { archived: true });
+    }
   };
 
   const resetDraft = (projectId: string | null, clearOverrides: boolean): void => {
@@ -275,11 +217,7 @@ export function useSessionNavigation({
     const draftBucket = bucketKey(projectId, null);
     const previousBucket = activeBucketRef.current;
     activeBucketRef.current = draftBucket;
-    const nextIndex = setActiveSession(projectId, null);
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegment(projectId)]: nextIndex,
-    }));
+    setActiveSession(projectId, null);
     window.codeshell.log("session.new_draft", {
       repoId: projectId,
       previousBucket,
@@ -297,49 +235,39 @@ export function useSessionNavigation({
     setView((view) => ({ ...view, viewMode: "chat" }));
   };
 
-  const renameSession = (projectId: string | null, sessionId: string, title: string): void => {
-    const next = renameSessionLocal(projectId, sessionId, title, true);
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegment(projectId)]: next,
-    }));
+  const change = (
+    projectId: string | null,
+    sessionId: string,
+    patch: import("@cjhyy/code-shell-core/session-v2").SessionMetaPatch,
+  ) => {
+    void workbenchDirectory
+      .meta(projectId, sessionId, patch)
+      .catch((error) =>
+        toast({ message: t("misc.session.saveFailed"), detail: String(error), variant: "error" }),
+      );
   };
-
-  const pinSession = (projectId: string | null, sessionId: string, pinned: boolean): void => {
-    const next = setSessionPinnedLocal(projectId, sessionId, pinned);
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegment(projectId)]: next,
-    }));
-  };
+  const renameSession = (projectId: string | null, id: string, title: string) =>
+    change(projectId, id, { customTitle: title.trim() || null });
+  const pinSession = (projectId: string | null, id: string, pinned: boolean) =>
+    change(projectId, id, { pinned });
 
   const setSessionArchived = async (
     projectId: string | null,
     sessionId: string,
     archived: boolean,
   ): Promise<void> => {
-    const summary = sessionIndices[projectBucketSegment(projectId)]?.sessions.find(
-      (session) => session.id === sessionId,
-    );
     const request = (archiveRequests.current.get(sessionId) ?? 0) + 1;
     archiveRequests.current.set(sessionId, request);
-    const commit = (value: boolean): void => {
-      const next = archiveSession(projectId, sessionId, value);
-      setSessionIndices((prev) => ({
-        ...prev,
-        [projectBucketSegment(projectId)]: next,
-      }));
-    };
     // Hiding a row is safe before Core agrees. The worker release round trip
     // waits behind a busy worker for up to 5s, so the row must not wait on it.
     // A restore still waits: a visible row must already be live in Core.
-    if (archived) commit(true);
+    if (archived) workbenchDirectory.archivePending(projectId, sessionId, true);
     // Serialize the complete release + Core marker update, not only the local
     // catalog writes. A restore must not overtake an archive's delayed release.
     const operation = (archiveOperations.current.get(sessionId) ?? Promise.resolve()).then(
       async () => {
         try {
-          await releaseWorkspaceForArchive(summary, archived, window.codeshell);
+          await workbenchDirectory.meta(projectId, sessionId, { archived });
         } catch (error) {
           // Core still holds the old marker; leave the catalog matching it.
           window.codeshell.log("session.archive.failed", {
@@ -352,10 +280,10 @@ export function useSessionNavigation({
             detail: String(error),
             variant: "error",
           });
-          if (archived && archiveRequests.current.get(sessionId) === request) commit(false);
-          return;
+        } finally {
+          if (archiveRequests.current.get(sessionId) === request)
+            workbenchDirectory.archivePending(projectId, sessionId, false);
         }
-        if (!archived && archiveRequests.current.get(sessionId) === request) commit(false);
       },
     );
     archiveOperations.current.set(sessionId, operation);
@@ -375,6 +303,12 @@ export function useSessionNavigation({
     const plan = planSessionDeletion(
       summary ?? { id: sessionId, title: "", createdAt: 0, updatedAt: 0 },
     );
+    if (summary?.source === "automation" && !plan.deleteRunId) {
+      const runs = await window.codeshell.listRuns().catch(() => []);
+      plan.deleteRunId = runs.find((run) => run.sessionId === sessionId)?.runId;
+      if (!workbenchDirectory.project(projectId).sessions.some((row) => row.id === sessionId))
+        return;
+    }
     if (plan.cancelCronJobId) {
       await window.codeshell.cancelAutomationRun(plan.cancelCronJobId).catch((error) =>
         window.codeshell.log("session.delete.cancel.failed", {
@@ -383,10 +317,9 @@ export function useSessionNavigation({
         }),
       );
     }
-    // The local delete writes a permanent catalog tombstone, so commit it only
-    // after Main has deleted the Session. A refusal keeps the row for a retry.
+    // Keep the row on a refused delete. A draft has no Host files.
     try {
-      await window.codeshell.deleteSession(plan.deleteEngineId);
+      if (!summary?.pendingFirstRun) await window.codeshell.deleteSession(plan.deleteEngineId);
     } catch (error) {
       window.codeshell.log("session.delete.session.failed", {
         engineId: plan.deleteEngineId,
@@ -395,11 +328,7 @@ export function useSessionNavigation({
       toast({ message: t("sidebar.deleteSessionFailed"), detail: String(error), variant: "error" });
       return;
     }
-    const next = deleteSessionLocal(projectId, sessionId);
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegment(projectId)]: next,
-    }));
+    deleteSessionLocal(projectId, sessionId);
     const deletedBucket = bucketKey(projectId, sessionId);
     void forgetSessionTerminals(deletedBucket);
     clearPanelState(deletedBucket);
@@ -423,134 +352,29 @@ export function useSessionNavigation({
     }
   };
 
-  const openAutomationRunSession = async (run: RunSummary): Promise<void> => {
-    // Reserve the navigation intent before importing/resolving its workspace.
-    // A later direct selection or new draft must win during either await.
-    const request = ++selectionRequest.current;
-    const isCurrent = () => request === selectionRequest.current;
-    if (!run.sessionId) {
-      onOpenTrace(run.sessionId ?? undefined, run.runId);
-      return;
-    }
-    const existing = findSessionByEngineId(run.sessionId);
-    if (existing) {
-      await selectSession(existing.projectId, existing.session.id, isCurrent, request);
-      return;
-    }
-    const projectsNow = loadProjects();
-    const touchedProjectIds = new Set<string | null>();
-    const projectFactory = makeCreateProjectForCwd(projectsNow);
-    const cwd = run.cwd;
-    const resolvedForCwd = await resolveProjectCwds([cwd], "automation-import");
-    if (!isCurrent()) return;
-    await importAutomationRuns(
-      [{ ...run, sessionId: run.sessionId, cwd, source: "automation" }],
-      projectsNow,
-      {
-        caseInsensitive: isCaseInsensitivePlatform(),
-        existingEngineSessionIds: new Set(),
-        cap: 1,
-        createProjectForCwd: projectFactory.createProjectForCwd,
-        resolvedForCwd,
-        writeImported: (projectId, summary) => {
-          upsertImportedSession(projectId, summary);
-          touchedProjectIds.add(projectId);
-        },
-      },
-    );
-    if (!isCurrent()) return;
-    if (projectFactory.changed()) setProjects(projectsNow.slice());
-    if (touchedProjectIds.size > 0) {
-      setSessionIndices((prev) => {
-        const next = { ...prev };
-        for (const projectId of touchedProjectIds) {
-          next[projectBucketSegment(projectId)] = loadSessionIndex(projectId);
-        }
-        return next;
-      });
-    }
-    const imported = findSessionByEngineId(run.sessionId);
-    if (imported) await selectSession(imported.projectId, imported.session.id, isCurrent, request);
-    else {
-      onOpenTrace(run.sessionId ?? undefined, run.runId);
-    }
-  };
-
-  const openAutomationDiskSession = async (
-    session: DiskSessionMeta,
-    guard?: DiskSessionOpenGuard,
-    selectionVersion?: number,
-    onSelected?: () => void,
-  ): Promise<void> => {
-    if (guard && !guard.isCurrent()) return;
-    const request = selectionVersion ?? ++selectionRequest.current;
-    if (request !== selectionRequest.current) return;
-    const isCurrent = () =>
-      request === selectionRequest.current && (guard ? guard.isCurrent() : true);
-    const existing = findSessionByEngineId(session.engineSessionId);
-    if (existing) {
-      if (guard && existing.session.archived) return;
-      await selectSession(existing.projectId, existing.session.id, isCurrent, request, onSelected);
-      return;
-    }
-    const projectsNow = loadProjects();
-    const projectFactory = makeCreateProjectForCwd(projectsNow);
-    const cwd = session.cwd;
-    const resolvedForCwd = await resolveProjectCwds([cwd], "disk-rebuild");
-    if (!isCurrent()) return;
-    if (guard) {
-      if (!(await guard.validate()) || !isCurrent()) return;
-      // Another importer may have finished while roots or metadata were loading.
-      const latest = findSessionByEngineId(session.engineSessionId);
-      if (latest) {
-        if (!latest.session.archived)
-          await selectSession(latest.projectId, latest.session.id, isCurrent, request, onSelected);
-        return;
-      }
-    }
-    const [placement] = planDiskRebuild([{ ...session, cwd }], projectsNow, {
-      caseInsensitive: isCaseInsensitivePlatform(),
-      createProjectForCwd: projectFactory.createProjectForCwd,
-      resolvedForCwd,
-    });
-    if (!placement) return;
-    const nextIndex = upsertImportedSession(placement.projectId, placement.summary);
-    if (projectFactory.changed()) setProjects(projectsNow.slice());
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegment(placement.projectId)]: nextIndex,
-    }));
-    await selectSession(placement.projectId, placement.summary.id, isCurrent, request, onSelected);
-  };
-
   const openHistorySession = async (
-    sessionId: string,
-    isViewCurrent: () => boolean = () => true,
+    id: string,
+    current: () => boolean = () => true,
   ): Promise<"opened" | "unavailable" | "cancelled"> => {
-    // Reserve before scanning disk: a later sidebar selection or new draft must
-    // supersede this intent even when the target has not been resolved yet.
     const request = ++selectionRequest.current;
-    const isCurrent = () => request === selectionRequest.current && isViewCurrent();
+    const valid = () => request === selectionRequest.current && current();
+    const lookup = () => findNotificationSession(workbenchDirectory.snapshot(), id);
+    if (!lookup()) await workbenchDirectory.refresh();
+    if (!valid()) return "cancelled";
+    const found = lookup();
+    if (!found || found.session.archived || found.session.pendingFirstRun) return "unavailable";
     let selected = false;
-    const onSelected = () => {
+    await selectSession(found.projectId, found.session.id, valid, request, () => {
       selected = true;
-    };
-    const opened = await openActivitySession(sessionId, {
-      sessionIndices,
-      isCurrent,
-      selectSession: (projectId, id) =>
-        selectSession(projectId, id, isCurrent, request, onSelected),
-      listDiskSessions: (options) => window.codeshell.listDiskSessions(options),
-      openDiskSession: (session) =>
-        openAutomationDiskSession(
-          session,
-          { isCurrent, validate: async () => isCurrent() },
-          request,
-          onSelected,
-        ),
     });
-    if (!selected && !isCurrent()) return "cancelled";
-    return opened && selected ? "opened" : "unavailable";
+    return selected ? "opened" : valid() ? "unavailable" : "cancelled";
+  };
+  const openAutomationRunSession = async (run: RunSummary) => {
+    if (!run.sessionId || (await openHistorySession(run.sessionId)) === "unavailable")
+      onOpenTrace(run.sessionId ?? undefined, run.runId);
+  };
+  const openAutomationDiskSession = async (session: DiskSessionMeta) => {
+    await openHistorySession(session.engineSessionId);
   };
 
   return {

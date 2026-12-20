@@ -26,7 +26,7 @@ export interface StartOnBaseDeps {
   markLocallyCreated: (sessionId: string) => void;
   activate: (bucket: string) => void;
   setModelOverride: (bucket: string, modelKey: string) => void;
-  setSessionIndex: (segment: string, index: SessionIndex) => void;
+
   notify: (label: string) => void;
   showChat: () => void;
 }
@@ -45,7 +45,7 @@ export function startOnBaseFromApp(
   deps.markLocallyCreated(started.sessionId);
   deps.activate(started.bucket);
   deps.setModelOverride(started.bucket, choice.modelKey);
-  deps.setSessionIndex(deps.bucketSegment(deps.projectId), started.index);
+
   deps.notify(choice.base.label);
   deps.showChat();
   return started.sessionId;

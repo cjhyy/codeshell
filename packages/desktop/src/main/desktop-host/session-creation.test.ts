@@ -1,3 +1,6 @@
+import { contextForks } from "./context-fork.js";
+import { ingressMethods } from "./ingress-methods.js";
+
 import { afterEach, expect, test } from "bun:test";
 import {
   readdirSync,
@@ -13,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, UsageLedger } from "@cjhyy/code-shell-core";
-import { readPublishedOutputStream } from "@cjhyy/code-shell-core/internal";
+import { readPublishedOutputStream, SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
@@ -894,3 +897,112 @@ test("Quick Chats register hidden: a blank one through its first run, a fork thr
   // An ordinary Session cannot take the Quick Chat path.
   await expect(f.creation.quickChatFork("parent")).rejects.toThrow(SessionCreationConflict);
 });
+
+test.each([
+  {
+    settings: { model: "model", permission: "default", effort: "high" },
+    effective: { model: "model", permission: "default" },
+  },
+  { settings: {}, effective: { model: "global-model", permission: "plan" } },
+])(
+  "context fork checks the v3 source before dispatch and pins its effective model and permission without Goal (%j)",
+  async ({ settings, effective }) => {
+    const f = fixture();
+    await f.creation.native(f.native("source"));
+    const { transcript, state } = f.sessions.resume("source");
+    expect(
+      f.sessions.saveActiveGoal(state, { objective: "source goal", goalId: "goal", revision: 1 }),
+    ).toBe(true);
+    transcript.appendMessage("user", "one", { clientMessageId: "id" });
+    transcript.appendMessage("assistant", "answer");
+    transcript.sync();
+    const journal = new SessionOutputJournal(f.root, "source", { kind: "host", id: "owner" });
+    journal.append({
+      type: "session_user_message",
+      runId: "turn",
+      sessionId: "source",
+      text: "one",
+      clientMessageId: "id",
+    });
+    journal.append({ type: "turn_complete", runId: "turn", text: "answer", reason: "completed" });
+    const read = readPublishedOutputStream(f.root, "source", {}, () => {});
+    if (read.status !== "ok") throw Error(read.status);
+    const snapshot = { incarnation: read.incarnation, watermark: read.next.sequence };
+    const session = {
+      sessionId: "source",
+      projectId: "project",
+      source: { origin: "desktop" },
+      runState: "idle",
+      settings,
+      effective,
+    };
+    let revoked = false;
+    const guard = contextForks(
+      {
+        reads: new Map([
+          [
+            "session-v2/sessions/open",
+            {
+              run: (_, params) => {
+                expect(params?.sessionId).toBe("source");
+                expect(params?.hostId).toBe(f.hostId);
+                return { session, ...snapshot };
+              },
+            },
+          ],
+        ]),
+        checkDelivery() {
+          if (revoked) throw Error("revoked");
+        },
+      },
+      f.creation,
+      async () => f.hostId,
+    );
+    let sent = 0;
+    const method = ingressMethods(
+      async ({ params }, _, before) => {
+        before();
+        sent++;
+        const selection = params as typeof snapshot & { turnIds: string[] };
+        const result = f.sessions.createSelectionFork("source", selection);
+        return { sessionId: result.bundle.state.sessionId, mode: result.lineage.mode };
+      },
+      async () => "visible",
+      undefined,
+      guard,
+    ).get("agent/forkSession")!;
+    const ctx = {
+      identity: {
+        webContentsId: 1,
+        frameToken: "frame",
+        frameGeneration: 1,
+        windowKind: "workbench" as const,
+      },
+      historical: false,
+      assertCurrent() {},
+      sessionProtocol: 3 as const,
+    };
+    const input = { mode: "selection", sourceSessionId: "source", turnIds: ["turn"], ...snapshot };
+    for (const wrong of [
+      { incarnation: "another" },
+      { watermark: 0 },
+      { ranges: [] },
+      { targetSessionId: "claimed" },
+    ])
+      await expect(method.run(ctx, { ...input, ...wrong })).rejects.toThrow();
+    await expect(method.run({ ...ctx, sessionProtocol: 2 }, input)).rejects.toThrow();
+    revoked = true;
+    await expect(method.run(ctx, input)).rejects.toThrow();
+    expect(sent).toBe(0);
+    revoked = false;
+    const { sessionId } = (await method.run(ctx, input)) as { sessionId: string };
+    expect(f.record(sessionId)?.source).toMatchObject({ origin: "desktop", runtime: "native" });
+    expect(f.record(sessionId)?.projectId).toBe("project");
+    expect(f.record(sessionId)?.settings).toEqual({ ...settings, ...effective });
+    expect(f.sessions.readActiveGoal("source")?.objective).toBe("source goal");
+    expect(f.sessions.readActiveGoal(sessionId)).toBeUndefined();
+    await expect(
+      f.creation.contextFork(sessionId, { ...session, sessionId: "foreign" }, "selection"),
+    ).rejects.toThrow();
+  },
+);

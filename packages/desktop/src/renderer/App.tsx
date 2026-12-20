@@ -5,7 +5,6 @@ import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMet
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
 import { useCloudProjectRuntime } from "./runtime/useCloudProjectRuntime";
 import { CloudProjectWorkspace } from "./runtime/CloudProjectWorkspace";
-import type { ContextPackageCreatedOptions } from "./MessageStream";
 import { Sidebar } from "./app/AppSidebar";
 import { ResponsiveSidebar, SIDEBAR_NAVIGATION_ID } from "./app/ResponsiveSidebar";
 import { useResponsiveSidebar } from "./app/useResponsiveSidebar";
@@ -43,19 +42,14 @@ import { runtimeBasesFromDirectory } from "../shared/profile-runtime-bases";
 import { sessionProfileChoice, type SessionProfileChoice } from "./sessionProfileChoice";
 import { type ActiveGoal, type ApprovalState, type AskUserAnswerHandler } from "./types";
 import {
-  loadSessionIndex,
-  saveSessionIndex,
   unbindWorkspaceProfileEverywhere,
   createSession,
-  bindEngineSession,
-  setActiveSession,
   NO_REPO_KEY,
   bucketKey,
   projectBucketSegment as projectBucketSegmentFor,
   migrateBucketOverride,
   setSessionWorkspaceProfileLocal,
   setSessionProfileChoiceLocal,
-  type SessionIndex,
 } from "./transcripts";
 import { resolveAttachmentSessionId } from "./attachmentSession";
 import { buildPathAttachment, sha256FromDataUrl, type ImageAttachment } from "./chat/attachments";
@@ -70,8 +64,6 @@ import { statusForBucket, type SessionStatus } from "./sessionStatus";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
 import type {
   ApprovalRequestEnvelope,
-  MobilePermissionMode,
-  MobilePermissionModeSnapshotEntry,
   PetPeek,
   SelectionForkSessionResult,
   SummaryForkSessionResult,
@@ -98,7 +90,7 @@ import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
-import { copyContextPackageOverrides } from "./contextSelection";
+import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import type { ModelOption } from "./chat/ModelPill";
@@ -123,16 +115,16 @@ import {
   parsePanelBucket,
   resolveMainComposerBucket,
   shouldShowPanelDockFallback,
-  toMobilePermissionMode,
   type ComposerDraftsMap,
 } from "./app/appUtils";
 import { useBucketOverrides } from "./app/useBucketOverrides";
 import { readSummary } from "./app/workbenchInput";
-import { workbenchClient } from "./session-connection";
+import { toCorePermissionMode } from "./chat/PermissionPill";
+import { captureWorkbenchPort, workbenchClient } from "./session-connection";
 import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
 import { useCloudMatchCount } from "./runtime/useCloudMatchCount";
-import { useWorkbenchFeed } from "./app/useWorkbenchFeed";
-import { useAutomationSessionImport } from "./app/useAutomationSessionImport";
+import { goalFromStatus, useWorkbenchFeed } from "./app/useWorkbenchFeed";
+import { workbenchDirectory } from "./workbenchDirectory";
 import { useMimiPresence } from "./app/useMimiPresence";
 import { useSessionNavigation } from "./app/useSessionNavigation";
 import { useNewProjectDialog } from "./projects/NewProjectDialog";
@@ -171,11 +163,7 @@ import {
   useExternalRuntimeModelCatalog,
   useSelectedExternalRuntimeModel,
 } from "./app/useExternalRuntimeModels";
-import {
-  noteDesktopModelChoice,
-  useSessionModelReconcile,
-  type WorkbenchModelRoute,
-} from "./app/useSessionModelReconcile";
+import { useSessionModelReconcile, type WorkbenchModelRoute } from "./app/useSessionModelReconcile";
 
 // Large, low-frequency pages stay off the chat startup path. Each route keeps
 // its own visible loading state through the Suspense boundaries below.
@@ -281,7 +269,9 @@ function App() {
   const [unreadBuckets, setUnreadBuckets] = useState<Set<string>>(() => new Set());
   const [projects, setProjects] = useTrackedProjects();
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
-    loadActiveProjectId(),
+    workbenchDirectory.activeProject === undefined
+      ? loadActiveProjectId()
+      : workbenchDirectory.activeProject!,
   );
   const [view, setView] = useState<ViewState>(() => loadView((mode) => PAGE_REGISTRY.has(mode)));
   const {
@@ -363,7 +353,7 @@ function App() {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   const [revealedSessionIds, setRevealedSessionIds] = useState<Record<string, string>>({});
 
-  const { sessionIndices, setSessionIndices, archivedPetSessionIds } = useSessionIndices();
+  const { sessionIndices, archivedPetSessionIds } = useSessionIndices();
   const locallyCreatedSessionIdsRef = useRef<Set<string>>(new Set());
   const pendingAttachmentRootsRef = useRef(new Map<string, PendingAttachmentRoot>());
 
@@ -376,7 +366,7 @@ function App() {
    * back-to-back setSessionIndices calls clobbering each other.
    */
   const ensureActiveSession = (projectId: string | null): string => {
-    const active = loadSessionIndex(projectId).activeSessionId;
+    const active = workbenchDirectory.project(projectId).activeSessionId;
     if (active) return active;
     const { sessionId } = createSession(projectId);
     locallyCreatedSessionIdsRef.current.add(sessionId);
@@ -521,15 +511,15 @@ function App() {
     pendingFirstRun || (Boolean(window.codeshell.sessionV3) && busyKeys.has(activeBucket)),
     activeProjectId,
   );
-  // Overrides from disk or localStorage are presentation state. A bound
+  // A bound
   // session needs a resolved identity or an explicit choice for its next turn.
   const currentWorkbenchModelRoute = (bucket: string): WorkbenchModelRoute => {
     const { projectBucketSegment, projectId, sessionId } = parsePanelBucket(bucket);
     const override = modelOverrides[bucket];
     const summary = sessionId
-      ? (sessionIndices[projectBucketSegment] ?? loadSessionIndex(projectId)).sessions.find(
-          (row) => row.id === sessionId,
-        )
+      ? (
+          sessionIndices[projectBucketSegment] ?? workbenchDirectory.project(projectId)
+        ).sessions.find((row) => row.id === sessionId)
       : undefined;
     // Not run yet: explicit Session model → effective profile preference → default.
     if (!sessionId || (summary?.pendingFirstRun && !summary.engineSessionId))
@@ -774,7 +764,7 @@ function App() {
       const sessionId = resolveAttachmentSessionId(
         liveBucket.sessionId,
         sessionIndices[projectBucketSegmentFor(projectId)]?.sessions ??
-          loadSessionIndex(projectId).sessions,
+          workbenchDirectory.project(projectId).sessions,
       );
       const engineSessionId = sessionId ?? liveBucket.sessionId;
       if (
@@ -787,9 +777,9 @@ function App() {
           pin: pendingAttachmentRootsRef.current.get(liveBucket.sessionId),
           projectId,
           sessionId: liveBucket.sessionId,
-          summary: loadSessionIndex(projectId).sessions.find(
-            (candidate) => candidate.id === liveBucket.sessionId,
-          ),
+          summary: workbenchDirectory
+            .project(projectId)
+            .sessions.find((candidate) => candidate.id === liveBucket.sessionId),
           locallyCreated: locallyCreatedSessionIdsRef.current.has(liveBucket.sessionId),
           noRepoCwd: noRepoCwdRef.current,
           authority: sessionUiAuthority,
@@ -803,13 +793,13 @@ function App() {
     if (!cwd) return null;
 
     const draftBucket = bucketKey(projectId, null);
-    const { index, sessionId } = createSession(projectId);
+    const { sessionId } = createSession(projectId);
     locallyCreatedSessionIdsRef.current.add(sessionId);
     const pin = pinPendingAttachmentRoot(projectId, cwd, noRepoCwdRef.current, sessionUiAuthority);
     if (pin) pendingAttachmentRootsRef.current.set(sessionId, pin);
     const nextBucket = bucketKey(projectId, sessionId);
     activeBucketRef.current = nextBucket;
-    setSessionIndices((prev) => ({ ...prev, [projectBucketSegmentFor(projectId)]: index }));
+
     setComposerDrafts((prev) => {
       const current = prev[draftBucket];
       if (!current) return prev;
@@ -929,36 +919,11 @@ function App() {
   }, []);
   useProjectRegistrySync({
     setProjects,
-    setSessionIndices,
     setActiveProjectId,
     setPermissionOverrides,
     setModelOverrides,
     setGoalOverrides,
   });
-  useEffect(() => {
-    const entries: MobilePermissionModeSnapshotEntry[] = [];
-    const seen = new Set<string>();
-    const add = (sessionId: string | undefined, mode: MobilePermissionMode): void => {
-      if (!sessionId || seen.has(sessionId)) return;
-      seen.add(sessionId);
-      entries.push({ sessionId, mode });
-    };
-    for (const [projectBucketSegment, index] of Object.entries(sessionIndices)) {
-      const projectId = projectBucketSegment === GLOBAL_KEY ? null : projectBucketSegment;
-      for (const s of index.sessions) {
-        const bucket = bucketKey(projectId, s.id);
-        const mode = toMobilePermissionMode(permissionOverrides[bucket] ?? defaultPermissionMode);
-        if (!mode) continue;
-        add(s.engineSessionId ?? s.id, mode);
-        add(s.id, mode);
-      }
-    }
-    void window.codeshell.mobileRemote
-      .updatePermissionModes(entries)
-      .catch((err) =>
-        window.codeshell.log("mobile.permissionModes.update.failed", { error: String(err) }),
-      );
-  }, [sessionIndices, permissionOverrides, defaultPermissionMode]);
   useEffect(() => {
     saveActiveProjectId(activeProjectId);
   }, [activeProjectId]);
@@ -1079,7 +1044,6 @@ function App() {
     setQueuedInputs,
     steeredIdsRef,
     injectedSteerIdsRef,
-    mainChatRef,
     dispatchMain,
   });
 
@@ -1090,8 +1054,7 @@ function App() {
     activeSessionId,
     feed.phase,
   );
-  // A preview can render before the canonical transcript joins it. External
-  // startup must not build a handoff from that incomplete projection.
+  // Only the selected v3 view may supply external handoff context.
   const externalHandoffPending =
     !!activeEngineSessionId &&
     !pendingFirstRun &&
@@ -1163,12 +1126,6 @@ function App() {
     });
   }, [openPetPage, petDispatch]);
 
-  const { diskSessionCatalog, loadDiskSessionCatalogPage } = useAutomationSessionImport({
-    sessionIndicesRef,
-    setSessionIndices,
-    setProjects,
-  });
-
   const autoCompaction = useHostSubscriptions({
     services: { toast, t, dispatchQuestion },
     routing: {
@@ -1181,22 +1138,13 @@ function App() {
       quickChatSessionsRef,
       questionHoldersRef,
     },
-    permissions: {
-      approvalBucketsRef,
-      setApprovalQueue,
-      setApproval,
-      setPermissionOverrides,
-      setPendingQuestions,
-    },
+    permissions: { approvalBucketsRef, setApprovalQueue, setApproval, setPendingQuestions },
     sessions: {
       setQueuedInputs,
       setUnreadBuckets,
-      setSessionIndices,
-      setProjects,
       setQuickChatSessions,
       setCollapsedProjects,
       setRevealedSessionIds,
-      setModelOverrides,
     },
     activity: { setBusyForKey, setLifecycle, setBusyKeys },
   });
@@ -1210,7 +1158,6 @@ function App() {
       activeBucket,
       projects,
       sessionIndices,
-      setSessionIndices,
       ensureActiveSession,
     },
     preferences: {
@@ -1332,7 +1279,6 @@ function App() {
       activeBucketRef,
       sessionIndices,
       sessionIndicesRef,
-      setSessionIndices,
       materializeActiveSessionForPanel,
       appendReviewDraft: composerTargets.appendText,
     },
@@ -1467,7 +1413,6 @@ function App() {
       }
     },
     sessionIndices,
-    setSessionIndices,
     setCollapsedProjects,
     setUnreadBuckets,
     setPermissionOverrides,
@@ -1502,9 +1447,7 @@ function App() {
 
   useEffect(() => window.codeshell.onNotificationFallback?.(toast), [toast]);
   useNotificationSessionNavigation({
-    sessionIndicesRef,
     selectSession: selectVisibleSession,
-    openDiskSession: handleOpenAutomationDiskSession,
     unavailable: (sessionId) =>
       toast({ message: t("misc.toast.sessionUnavailable"), detail: sessionId, variant: "error" }),
   });
@@ -1529,9 +1472,6 @@ function App() {
     useTaskInboxFeature({
       settingsRevision,
       setView,
-      sessionIndices,
-      selectSession: handleSelectSession,
-      openDiskSession: handleOpenAutomationDiskSession,
       openHistorySession: (id) => {
         const intent = historyViewIntentRef.current.revision;
         return handleOpenHistorySession(id, () => historyViewIntentRef.current.revision === intent);
@@ -1542,10 +1482,8 @@ function App() {
       onOpenTrace: openTrace,
     });
 
-  const { onSessionRenamed, onSessionDeleted } = useSessionHistorySync({
-    untitledTitle: t("auto.sessions.untitled"),
+  const { onSessionDeleted } = useSessionHistorySync({
     sessionIndicesRef,
-    setSessionIndices,
     activeBucketRef,
     setPanelByBucket,
     mainChatRef,
@@ -1641,9 +1579,7 @@ function App() {
               if (!target) return;
               setProjects((prev) => reconcileProjectsFromDiskWithRemap(registry, prev).projects);
               setActiveProjectId(target.id);
-              setSessionIndices((prev) =>
-                prev[target.id] ? prev : { ...prev, [target.id]: loadSessionIndex(target.id) },
-              );
+              void workbenchDirectory.refresh();
             });
           }
           break;
@@ -1887,9 +1823,29 @@ function App() {
       );
   };
 
+  const saveChoice = async (
+    patch: import("@cjhyy/code-shell-core/session-v2").SessionSettingsPatch,
+  ) => {
+    if (!activeSessionId || pendingFirstRun || cloudSelected) return;
+    try {
+      const port = captureWorkbenchPort();
+      if (!port) return;
+      await port.configure(activeSessionId, activeProjectId, patch);
+      return true;
+    } catch (error) {
+      toast({ message: t("misc.session.saveFailed"), detail: String(error), variant: "error" });
+      return false;
+    }
+  };
   const onPermissionChange = (m: PermissionMode): void => {
-    if (activeSessionId && !pendingFirstRun && !cloudSelected)
-      pendingPermissions.current.set(activeBucket, Symbol());
+    if (activeSessionId && !pendingFirstRun && !cloudSelected) {
+      const edit = Symbol();
+      pendingPermissions.current.set(activeBucket, edit);
+      void saveChoice({ permission: toCorePermissionMode(m) }).then((saved) => {
+        if (saved && pendingPermissions.current.get(activeBucket) === edit)
+          pendingPermissions.current.delete(activeBucket);
+      });
+    }
     setPermissionOverrides((prev) => {
       if (m === defaultPermissionMode) {
         const { [activeBucket]: _removed, ...rest } = prev;
@@ -1926,13 +1882,10 @@ function App() {
       currentModelKey: activeModelKey,
       nextModelKey: opt.key,
       activeBucket,
-      activeProjectId,
-      activeProjectBucketSegment,
       activeSessionId,
-      engineSessionId: engineSessionIdForActive(),
       setModelOverrides,
-      setSessionIndices,
     });
+    void saveChoice({ model: opt.key, effort: null });
     runController.releaseModelBlockedQueue(activeBucket, opt.key);
     return true;
   };
@@ -2005,13 +1958,11 @@ function App() {
               t,
             }),
           writeLocal: setSessionProfileChoiceLocal,
-          publishIndex: (projectId, index) =>
-            setSessionIndices((current) => ({
-              ...current,
-              [projectBucketSegmentFor(projectId)]: index,
-            })),
-          persist: (engineSessionId, next) =>
-            window.codeshell.setSessionProfileChoice(engineSessionId, next),
+          persist: async (engineSessionId, next) => {
+            if (activeSessionSummary.pendingFirstRun) return;
+            await window.codeshell.setSessionProfileChoice(engineSessionId, next);
+            await workbenchDirectory.refresh();
+          },
           notify: (message, variant) => toast({ message, ...(variant ? { variant } : {}) }),
           t,
           labelFor: (name) =>
@@ -2063,15 +2014,8 @@ function App() {
           return;
         }
 
-        const next = setSessionWorkspaceProfileLocal(
-          activeProjectId,
-          activeSessionSummary.id,
-          profileName,
-        );
-        setSessionIndices((current) => ({
-          ...current,
-          [activeProjectBucketSegment]: next,
-        }));
+        setSessionWorkspaceProfileLocal(activeProjectId, activeSessionSummary.id, profileName);
+
         await window.codeshell.setSessionWorkspaceProfile(
           activeSessionSummary.engineSessionId ?? activeSessionSummary.id,
           profileName,
@@ -2086,15 +2030,8 @@ function App() {
           toast({ message: t("digitalHumans.sessionBinding.switched", { name: label }) });
         }
       } catch (error) {
-        const rolledBack = setSessionWorkspaceProfileLocal(
-          activeProjectId,
-          activeSessionSummary.id,
-          previousProfile,
-        );
-        setSessionIndices((current) => ({
-          ...current,
-          [activeProjectBucketSegment]: rolledBack,
-        }));
+        setSessionWorkspaceProfileLocal(activeProjectId, activeSessionSummary.id, previousProfile);
+
         toast({
           message: t("digitalHumans.sessionBinding.failed", {
             message: error instanceof Error ? error.message : String(error),
@@ -2121,8 +2058,7 @@ function App() {
     ],
   );
 
-  /** After an RPC rejection/CAS miss, ask disk for the authoritative Goal.
-   *  Roll back to the local snapshot only when that reconciliation also fails. */
+  /** Only a still-selected view may confirm a rejected optimistic edit. */
   const reconcileGoalMutation = async (
     eid: string,
     bucket: string,
@@ -2132,47 +2068,21 @@ function App() {
   ): Promise<"active" | "deleted" | "superseded"> => {
     if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
     try {
-      const persisted = await window.codeshell.goalGet(eid);
-      if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
-      if (persisted.ok === false) throw new Error("goal reconciliation rejected");
-      if (persisted.goal) {
-        const persistedGoalId = persisted.goalId ?? before.goalId;
-        const sameGoal = persistedGoalId === before.goalId;
-        dispatchMain({
-          type: "goal_reconcile",
-          bucket,
-          expected: expectedProjection
-            ? {
-                goalId: expectedProjection.goalId,
-                revision: expectedProjection.revision,
-              }
-            : null,
-          goal: {
-            goalId: persistedGoalId,
-            revision: persisted.revision ?? (sameGoal ? before.revision : undefined),
-            objective: persisted.goal,
-            paused: persisted.paused ?? false,
-            round: sameGoal ? before.round : 0,
-            ...((persisted.setAtMs ?? (sameGoal ? before.setAtMs : undefined))
-              ? { setAtMs: persisted.setAtMs ?? before.setAtMs }
-              : {}),
-          },
-        });
-        return "active";
-      } else {
-        dispatchMain({
-          type: "goal_reconcile",
-          bucket,
-          expected: expectedProjection
-            ? {
-                goalId: expectedProjection.goalId,
-                revision: expectedProjection.revision,
-              }
-            : null,
-          goal: null,
-        });
-        return "deleted";
-      }
+      const client = workbenchClient();
+      const view = client?.current;
+      if (!view || !client || client.selectedSessionId !== eid) throw Error("Session changed");
+      await view.refresh();
+      if (goalMutationSeqRef.current.get(bucket) !== mutationSeq || client.current !== view)
+        return "superseded";
+      const verified = view.state.status?.activeGoal;
+      if (verified === undefined) throw Error("Goal status unavailable");
+      dispatchMain({
+        type: "goal_reconcile",
+        bucket,
+        expected: expectedProjection,
+        goal: goalFromStatus(verified),
+      });
+      return verified === null ? "deleted" : "active";
     } catch (error) {
       window.codeshell.log("goal.reconcile.failed", {
         sessionId: eid,
@@ -2315,45 +2225,16 @@ function App() {
 
   const handleContextPackageCreated = async (
     result: SelectionForkSessionResult | SummaryForkSessionResult,
-    sourceBucket: string,
     options?: ContextPackageCreatedOptions,
   ): Promise<void> => {
-    const projectId = activeProjectId;
-    const title = result.titleSuggestion?.trim() || t("chat.contextPackage.cardTitle");
-    const previouslyActiveSessionId = loadSessionIndex(projectId).activeSessionId;
-    const created = createSession(projectId, title);
-    // Registration must not select the target before async hydration finishes.
-    // In particular, a stale package from another session remains reachable in
-    // the sidebar without stealing focus from the session the user switched to.
-    setActiveSession(projectId, previouslyActiveSessionId);
-    bindEngineSession(projectId, created.sessionId, result.sessionId);
-    const bucket = bucketKey(projectId, created.sessionId);
-    const targetOverrides = copyContextPackageOverrides({
-      sourceBucket,
-      targetBucket: bucket,
-      modelOverrides,
-      permissionOverrides,
-      goalOverrides,
-      defaultModel: defaultActiveModelKey,
-      defaultPermission: defaultPermissionMode,
-    });
-    const inheritedModel = targetOverrides.modelOverrides[bucket];
-    const inheritedPermission = targetOverrides.permissionOverrides[bucket];
-    // Its history is the new Session's own; selecting it opens that.
-    engineToBucketRef.current.set(result.sessionId, bucket);
-    if (inheritedModel) {
-      noteDesktopModelChoice(bucket, inheritedModel);
-      setModelOverrides((prev) => ({ ...prev, [bucket]: inheritedModel }));
-    }
-    if (inheritedPermission) {
-      setPermissionOverrides((prev) => ({ ...prev, [bucket]: inheritedPermission }));
-    }
-    setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegmentFor(projectId)]: loadSessionIndex(projectId),
-    }));
-    if (options?.shouldActivate() ?? true) handleSelectSession(projectId, created.sessionId);
+    await finishContextPackage(
+      workbenchDirectory,
+      activeProjectId,
+      result.sessionId,
+      result.titleSuggestion?.trim() || t("chat.contextPackage.cardTitle"),
+      handleSelectSession,
+      options,
+    );
   };
 
   /**
@@ -2397,7 +2278,6 @@ function App() {
               ? { titleSuggestion: t("chat.contextPackage.summaryTitle", { title: sourceTitle }) }
               : {}),
           },
-          bucket,
           { shouldActivate: () => activeBucketRef.current === bucket },
         );
       })
@@ -2629,10 +2509,8 @@ function App() {
               petPendingCount={petPendingCount}
               petRunningCount={petRunningCount}
               petWidgetVisible={petWidgetVisible}
-              sessionHistoryLoading={diskSessionCatalog.loading}
-              hasMoreSessionHistory={
-                diskSessionCatalog.initialized && diskSessionCatalog.nextCursor !== null
-              }
+              sessionHistoryLoading={false}
+              hasMoreSessionHistory={false}
               sessionStatuses={sessionStatusMap}
               onSelectProject={setActiveProjectId}
               onSelectSession={(projectId, sessionId) =>
@@ -2666,9 +2544,7 @@ function App() {
               }
               onOpenPetPage={() => navigateFromSidebar(openPetPage)}
               onTogglePetWidget={togglePetWidget}
-              onLoadMoreSessionHistory={() =>
-                void loadDiskSessionCatalogPage(diskSessionCatalog.nextCursor ?? undefined)
-              }
+              onLoadMoreSessionHistory={() => void workbenchDirectory.refresh()}
               onRenameSession={handleRenameSession}
               onPinSession={handlePinSession}
               onArchiveSession={handleArchiveSession}
@@ -2783,7 +2659,6 @@ function App() {
                       );
                       if (result === "unavailable") return false;
                     },
-                    onSessionRenamed,
                     onSessionDeleted,
                   })}
                 </React.Suspense>
@@ -2820,15 +2695,7 @@ function App() {
                         ...projects.map((project) => project.id),
                         null,
                       ];
-                      const touched = unbindWorkspaceProfileEverywhere(name, projectIds);
-                      if (touched.length === 0) return;
-                      setSessionIndices((previous) => {
-                        const next = { ...previous };
-                        for (const projectId of touched) {
-                          next[projectBucketSegmentFor(projectId)] = loadSessionIndex(projectId);
-                        }
-                        return next;
-                      });
+                      unbindWorkspaceProfileEverywhere(name, projectIds);
                     }}
                     starterBases={activeProjectId ? starterBases : undefined}
                     onRefreshStarterBases={() => setStarterBasesRevision((value) => value + 1)}
@@ -2843,8 +2710,6 @@ function App() {
                           },
                           setModelOverride: (bucket, key) =>
                             setModelOverrides((previous) => ({ ...previous, [bucket]: key })),
-                          setSessionIndex: (segment, index) =>
-                            setSessionIndices((previous) => ({ ...previous, [segment]: index })),
                           notify: (name) =>
                             toast({ message: t("digitalHumans.starter.started", { name }) }),
                           showChat: () => setViewMode("chat"),
@@ -2866,7 +2731,6 @@ function App() {
                       // user actually talks to.
                       const leadIndex = team?.lead ? Math.max(0, members.indexOf(team.lead)) : 0;
                       let activeCreatedId: string | null = null;
-                      let latestIndex: SessionIndex | null = null;
                       const roster: TeamMemberSlot[] = [];
                       members.forEach((profileName, index) => {
                         const label =
@@ -2889,16 +2753,11 @@ function App() {
                         });
                         locallyCreatedSessionIdsRef.current.add(created.sessionId);
                         if (index === leadIndex) activeCreatedId = created.sessionId;
-                        latestIndex = created.index;
                         roster.push({ profileName, sessionId: created.sessionId, label });
                       });
-                      if (!activeCreatedId || !latestIndex) return;
+                      if (!activeCreatedId) return;
                       const bucket = bucketKey(activeProjectId, activeCreatedId);
                       activeBucketRef.current = bucket;
-                      setSessionIndices((previous) => ({
-                        ...previous,
-                        [projectBucketSegmentFor(activeProjectId)]: latestIndex!,
-                      }));
                       if (team) {
                         // The brief is configuration for the agent, so it goes to
                         // the prompt (SessionState.sessionBrief → a system section),
@@ -2908,20 +2767,12 @@ function App() {
                         // team must not fire N runs behind the user's back.
                         const briefings = buildTeamBriefings(team, roster, starterPrompt);
                         if (briefings.length > 0) {
-                          const byId = new Map(briefings.map((b) => [b.sessionId, b.text]));
-                          setSessionIndices((previous) => {
-                            const segment = projectBucketSegmentFor(activeProjectId);
-                            const index = previous[segment] ?? latestIndex!;
-                            const next = {
-                              ...index,
-                              sessions: index.sessions.map((session) => {
-                                const brief = byId.get(session.id);
-                                return brief ? { ...session, sessionBrief: brief } : session;
-                              }),
-                            };
-                            saveSessionIndex(activeProjectId, next);
-                            return { ...previous, [segment]: next };
-                          });
+                          for (const { sessionId, text: brief } of briefings) {
+                            workbenchDirectory.edit(activeProjectId, sessionId, (row) => ({
+                              ...row,
+                              sessionBrief: brief,
+                            }));
+                          }
                         }
                       } else if (starterPrompt) {
                         setComposerDrafts((previous) => ({
@@ -2984,10 +2835,12 @@ function App() {
               ) : (
                 <>
                   <ChatView
-                    sessionFeed={feed.render?.(busy ? undefined : runController.retryInput)}
-                    messages={mainLocal.messages.filter((m) =>
-                      feed.actionable("question", m.requestId),
+                    linkEvidence={feed.overview?.linkEvidence}
+                    sessionFeed={feed.render?.(
+                      busy ? undefined : runController.retryInput,
+                      openSubagent,
                     )}
+                    messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending}
                     recoveryPending={recovery.outputRecoveryPending}
                     deliveryEpoch={runController.deliveryEpoch}
@@ -3009,11 +2862,8 @@ function App() {
                     handoffCharLimit={
                       parseExternalRuntimeModelKey(activeModelKey) ? MAX_HANDOFF_CHARS : undefined
                     }
-                    onContextPackageCreated={(result, options) =>
-                      handleContextPackageCreated(result, activeBucket, options)
-                    }
+                    onContextPackageCreated={handleContextPackageCreated}
                     contextSelectionRequest={contextSelectionRequest}
-                    onViewSubagent={openSubagent}
                     sendBucket={activeBucket}
                     onPrepareLinkSubmission={() => {
                       const context = prepareAttachmentSession();

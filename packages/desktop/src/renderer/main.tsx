@@ -13,7 +13,7 @@ import type { Anchor } from "./chat/anchors";
 import { PetStateProvider } from "./pet/PetStateProvider";
 import { PetDesktopWindow } from "./pet/PetDesktopWindow";
 import { installQuickChatPanelApp } from "./panels/apps/quickChatPanelApp";
-import { SessionPersistenceGate } from "./SessionPersistenceGate";
+import { WorkbenchDirectoryGate } from "./WorkbenchDirectoryGate";
 import { PerfHud } from "./perf-debug/PerfHud";
 
 initTheme();
@@ -60,11 +60,9 @@ if (params.get("popout") === "pet") {
   root.render(
     <React.StrictMode>
       <I18nProvider>
-        <SessionPersistenceGate>
-          <PetStateProvider>
-            <PetDesktopWindow variant={params.get("role") === "bubble" ? "bubble" : "docked"} />
-          </PetStateProvider>
-        </SessionPersistenceGate>
+        <PetStateProvider>
+          <PetDesktopWindow variant={params.get("role") === "bubble" ? "bubble" : "docked"} />
+        </PetStateProvider>
       </I18nProvider>
     </React.StrictMode>,
   );
@@ -86,12 +84,12 @@ if (params.get("popout") === "pet") {
       <I18nProvider>
         <DialogProvider>
           <ToastProvider>
-            <SessionPersistenceGate>
+            <WorkbenchDirectoryGate>
               {/* Process-shell owner: stays mounted while App swaps chat/settings/overview content. */}
               <PetStateProvider>
                 <App />
               </PetStateProvider>
-            </SessionPersistenceGate>
+            </WorkbenchDirectoryGate>
             <PerfHud />
           </ToastProvider>
         </DialogProvider>

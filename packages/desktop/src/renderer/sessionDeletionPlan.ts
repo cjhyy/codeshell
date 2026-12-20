@@ -22,6 +22,7 @@ export interface SessionDeletionPlan {
 const IN_FLIGHT_RUN_STATUSES = new Set([
   "queued",
   "running",
+  "waiting",
   "waiting_input",
   "waiting_approval",
   "blocked",

@@ -1,0 +1,60 @@
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { ensureMiniDom } from "../../test-utils/renderHook";
+import { fixture, type Frame } from "../../../../scripts/session-items-fixture";
+import { SessionMessages, type SessionMessageActions } from "./SessionMessages";
+
+const cleanup: (() => void)[] = [];
+function unmountAll() {
+  for (const stop of cleanup.splice(0)) stop();
+}
+function props(el: any) {
+  return el[Object.keys(el).find((i) => i.startsWith("__reactProps$"))!] ?? {};
+}
+function all(el: any): any[] {
+  return [el, ...Array.from(el.childNodes ?? []).flatMap(all)];
+}
+function content(el: any): string {
+  return el.childNodes?.length
+    ? Array.from(el.childNodes).map(content).join("")
+    : (el.nodeValue ?? el.textContent ?? "");
+}
+async function mount(
+  frames: Frame[],
+  options: Parameters<typeof fixture>[1] = {},
+  actions?: SessionMessageActions,
+) {
+  ensureMiniDom();
+  const f = await fixture(frames, options);
+  const el = document.createElement("div"),
+    root = createRoot(el);
+  cleanup.push(() => {
+    act(() => root.unmount());
+    f.client.dispose();
+  });
+  await act(async () => {
+    root.render(<SessionMessages client={f.client} actions={actions} />);
+    await f.client.open("s");
+  });
+  const find = (key: string, value?: string) =>
+    all(el).filter((x) =>
+      value === undefined ? props(x)[key] !== undefined : props(x)[key] === value,
+    );
+  const click = async (key: string, value?: string, index = 0) => {
+    const node = find(key, value)[index];
+    if (!node) throw Error("No " + key + " " + value + " in " + content(el));
+    await act(async () => {
+      props(node).onClick({ currentTarget: node, stopPropagation() {} });
+    });
+  };
+  return {
+    ...f,
+    detach: () => act(() => root.render(null)),
+    el,
+    text: () => content(el),
+    find,
+    click,
+  };
+}
+
+export { mount, all, props, content, unmountAll };

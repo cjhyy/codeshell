@@ -217,7 +217,7 @@ export function useRemoteSubagents(
     if (v?.kind === "session" && v.nextCursor && !v.listLoading && !v.transcriptLoading)
       void read(v, v.nextCursor);
   }, [read]);
-  const controlFor = (v: SubagentView, state?: WorkSelection) => {
+  const resolveSubagentControl = (v: SubagentView, state?: WorkSelection) => {
     if (
       !v.selectedId ||
       v.pendingControl ||
@@ -236,7 +236,7 @@ export function useRemoteSubagents(
       const current = viewRef.current;
       const control =
         current?.kind === "session"
-          ? controlFor(current, reads.getSnapshot().selection)
+          ? resolveSubagentControl(current, reads.getSnapshot().selection)
           : undefined;
       if (
         current?.kind !== "session" ||
@@ -370,7 +370,7 @@ export function useRemoteSubagents(
     sessionView &&
     selection?.sessionId === sessionView.parentSessionId &&
     selection.phase === "ready"
-      ? { ...sessionView, control: controlFor(sessionView, selection) }
+      ? { ...sessionView, control: resolveSubagentControl(sessionView, selection) }
       : view?.kind === "room"
         ? view
         : undefined;

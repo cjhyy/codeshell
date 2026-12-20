@@ -2,7 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CheckCircle2, History, Loader2, RotateCw, Search, ShieldCheck, X } from "lucide-react";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import type { ApprovalLogResult, ApprovalLogVia } from "../../shared/approval-log";
-import type { SessionIndex } from "../../shared/session-catalog";
+import type { SessionIndex } from "../../shared/workbench-session";
 import type { TrackedProject } from "../projects";
 import { ApprovalCard } from "./ApprovalCard";
 import {

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, Forward, Loader2, MessageSquare, X } from "lucide-react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import type { Message } from "./types";
 import { ToolCard } from "./tool-cards";
 import { ChatFilePathsContext, useChatFilePaths, useChangedFiles } from "./markdown/chatFilePaths";
@@ -32,22 +32,9 @@ import { ChevronDown } from "./ui/icons";
 import { Lightbox, type LightboxItem } from "./chat/Lightbox";
 import { timePhase } from "./perf";
 import { useT } from "./i18n/I18nProvider";
-import type { SelectionForkSessionResult, SummaryForkSessionResult } from "../preload/types";
-import {
-  buildSelectableContextTurns,
-  alignContextSelectionGroups,
-  groupStreamItemsIntoContextTurns,
-  selectedTurnRanges,
-  type SelectableContextTurn,
-} from "./contextSelection";
 import { DriveAgentJobsLoader } from "./tool-cards/DriveAgentJobsContext";
 import type { MarkdownRootStatus } from "./Markdown";
-import {
-  SubagentNavigationContext,
-  type SubagentSelection,
-  type SubagentSummary,
-} from "./subagents/SubagentNavigation";
-import { SubagentSessionDetail } from "./subagents/SubagentSessionDetail";
+import { SubagentNavigationContext, type SubagentSelection } from "./subagents/SubagentNavigation";
 
 // Resolved questions are read-only in the stream. ChatView owns the open cards.
 const NOOP_ON_ANSWER = (): void => undefined;
@@ -61,16 +48,6 @@ const NOOP_ON_ANSWER = (): void => undefined;
  */
 const LIVE_TAIL_UNCONTAINED = 8;
 const HISTORY_PAGE_ROWS = 30;
-
-export interface ContextPackageCreatedOptions {
-  /** Re-check immediately before navigating because registration may itself be asynchronous. */
-  shouldActivate: () => boolean;
-}
-
-export type ContextPackageCreatedHandler = (
-  result: SelectionForkSessionResult | SummaryForkSessionResult,
-  options?: ContextPackageCreatedOptions,
-) => void | Promise<void>;
 
 interface Props {
   messages: Message[];
@@ -140,16 +117,6 @@ interface Props {
    * the session id so a send never reads as a session switch.
    */
   sendEpoch?: number;
-  /** Registers a summary fork as a normal host session after core publishes it. */
-  onContextPackageCreated?: ContextPackageCreatedHandler;
-  /** With nothing picked, the same button has the session's own model write a summary. */
-  onSummarizeToNewSession?: () => void;
-  /** Set for an external runtime: picks beyond this many characters are not all handed over. */
-  handoffCharLimit?: number;
-  /** Lets the chat shell replace its composer while merge-forward selection is active. */
-  onContextSelectionChange?: (open: boolean) => void;
-  /** Monotonic request from the title-bar context-selection button. */
-  contextSelectionRequest?: number;
   /** Open a child conversation in the owning chat's side dock. */
   onViewSubagent?: (selection: SubagentSelection) => void;
 }
@@ -172,55 +139,12 @@ export function MessageStream({
   rootId,
   rootStatus,
   sendEpoch,
-  onContextPackageCreated,
-  onSummarizeToNewSession,
-  handoffCharLimit,
-  onContextSelectionChange,
-  contextSelectionRequest,
-  onViewSubagent,
 }: Props) {
   const { t } = useT();
-  const [selectedSubagent, setSelectedSubagent] = useState<SubagentSelection | null>(null);
-  // Context consumers only need identity, label, status and timing. Preserve the
-  // value across unrelated token deltas so memoized tool cards stay cheap.
-  const subagentSummariesRef = useRef<SubagentSummary[]>([]);
-  const nextSubagents: SubagentSummary[] = messages
-    .filter((message) => message.kind === "agent")
-    .map(({ id, name, description, done, error, startedAt, endedAt }) => ({
-      id,
-      name,
-      description,
-      done,
-      error,
-      startedAt,
-      endedAt,
-    }));
-  if (
-    nextSubagents.length !== subagentSummariesRef.current.length ||
-    nextSubagents.some((agent, index) => {
-      const previous = subagentSummariesRef.current[index];
-      return (
-        agent.id !== previous?.id ||
-        agent.description !== previous.description ||
-        agent.done !== previous.done ||
-        agent.name !== previous.name ||
-        agent.error !== previous.error ||
-        agent.startedAt !== previous.startedAt ||
-        agent.endedAt !== previous.endedAt
-      );
-    })
-  )
-    subagentSummariesRef.current = nextSubagents;
-  const subagents = subagentSummariesRef.current;
   const subagentNavigation = useMemo(
-    () => ({
-      sessionId: localRuntime ? engineSessionId : undefined,
-      agents: subagents,
-      onView: localRuntime ? (onViewSubagent ?? setSelectedSubagent) : () => undefined,
-    }),
-    [engineSessionId, subagents, localRuntime, onViewSubagent],
+    () => ({ sessionId: localRuntime ? engineSessionId : undefined }),
+    [engineSessionId, localRuntime],
   );
-  useEffect(() => setSelectedSubagent(null), [engineSessionId]);
   // The LAST files_changed message = the most recent turn's file edits. Only
   // that card gets interactive undo/redo (snapshots only peel newest-first);
   // older cards are informational. Computed from the raw message list (1:1 with
@@ -241,170 +165,6 @@ export function MessageStream({
   const openZoom = useCallback((items: LightboxItem[], index: number) => {
     setZoomed({ items, index });
   }, []);
-  const [selectionOpen, setSelectionOpen] = useState(false);
-  const [selectionTurns, setSelectionTurns] = useState<SelectableContextTurn[]>([]);
-  // Picked turn indexes in source order. Turns need not be adjacent.
-  const [selectedTurns, setSelectedTurns] = useState<ReadonlySet<number>>(new Set());
-  const [includeToolHistory, setIncludeToolHistory] = useState(false);
-  const [selectionStatus, setSelectionStatus] = useState<"idle" | "loading" | "packaging">("idle");
-  const [selectionError, setSelectionError] = useState<string | null>(null);
-  const selectionLoadEpochRef = useRef(0);
-  const packagingEpochRef = useRef<number | null>(null);
-  const contextSelectionRequestRef = useRef(contextSelectionRequest);
-  const currentSessionIdRef = useRef(engineSessionId);
-  currentSessionIdRef.current = engineSessionId;
-
-  useEffect(() => {
-    selectionLoadEpochRef.current += 1;
-    packagingEpochRef.current = null;
-    setSelectionOpen(false);
-    setSelectionTurns([]);
-    setSelectedTurns(new Set());
-    setSelectionStatus("idle");
-    setSelectionError(null);
-  }, [engineSessionId]);
-
-  useEffect(() => {
-    onContextSelectionChange?.(selectionOpen);
-  }, [onContextSelectionChange, selectionOpen]);
-
-  useEffect(
-    () => () => {
-      onContextSelectionChange?.(false);
-    },
-    [onContextSelectionChange],
-  );
-
-  const closeContextSelection = () => {
-    if (
-      selectionStatus === "packaging" ||
-      packagingEpochRef.current === selectionLoadEpochRef.current
-    ) {
-      // The copy is a short atomic publish; let it finish rather than hide it.
-      return;
-    }
-    // Invalidate an in-flight raw-event read so cancelling cannot reopen or
-    // repopulate this selection surface after it has disappeared.
-    selectionLoadEpochRef.current += 1;
-    setSelectionOpen(false);
-    setSelectionTurns([]);
-    setSelectedTurns(new Set());
-    setSelectionStatus("idle");
-    setSelectionError(null);
-  };
-
-  const openContextSelection = useCallback(async () => {
-    if (
-      !localRuntime ||
-      !engineSessionId ||
-      !onContextPackageCreated ||
-      displayMessages !== undefined ||
-      liveTurnActive ||
-      selectionOpen
-    )
-      return;
-    const loadEpoch = ++selectionLoadEpochRef.current;
-    setSelectionOpen(true);
-    setSelectionStatus("loading");
-    setSelectionError(null);
-    setIncludeToolHistory(false);
-    try {
-      const raw = await window.codeshell.getSessionRawEvents(engineSessionId);
-      if (loadEpoch !== selectionLoadEpochRef.current) return;
-      setSelectionTurns(buildSelectableContextTurns(raw, false));
-      setSelectedTurns(new Set());
-    } catch (error) {
-      if (loadEpoch !== selectionLoadEpochRef.current) return;
-      setSelectionError(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (loadEpoch === selectionLoadEpochRef.current) setSelectionStatus("idle");
-    }
-  }, [
-    engineSessionId,
-    liveTurnActive,
-    onContextPackageCreated,
-    displayMessages,
-    selectionOpen,
-    localRuntime,
-  ]);
-
-  useEffect(() => {
-    if (
-      contextSelectionRequest === undefined ||
-      contextSelectionRequestRef.current === contextSelectionRequest
-    ) {
-      return;
-    }
-    contextSelectionRequestRef.current = contextSelectionRequest;
-    void openContextSelection();
-  }, [contextSelectionRequest, openContextSelection]);
-
-  const chooseTurn = (index: number) => {
-    if (
-      !selectionAligned ||
-      selectionStatus !== "idle" ||
-      packagingEpochRef.current === selectionLoadEpochRef.current
-    )
-      return;
-    setSelectedTurns((current) => {
-      const next = new Set(current);
-      if (!next.delete(index)) next.add(index);
-      return next;
-    });
-  };
-
-  const createContextPackage = async () => {
-    if (
-      !localRuntime ||
-      !engineSessionId ||
-      !selectionAligned ||
-      selectedTurns.size === 0 ||
-      selectionStatus !== "idle" ||
-      packagingEpochRef.current === selectionLoadEpochRef.current
-    )
-      return;
-    const operationEpoch = selectionLoadEpochRef.current;
-    packagingEpochRef.current = operationEpoch;
-    const sourceSessionId = engineSessionId;
-    const operationIsCurrent = () =>
-      operationEpoch === selectionLoadEpochRef.current &&
-      sourceSessionId === currentSessionIdRef.current;
-    setSelectionStatus("packaging");
-    setSelectionError(null);
-    try {
-      const result = await window.codeshell.forkSession({
-        sourceSessionId,
-        mode: "selection",
-        ranges: selectedTurnRanges(selectionTurns, selectedTurns),
-        includeToolHistory,
-      });
-      if (result.mode !== "selection") throw new Error("Unexpected fork response");
-      const selectedTitle = selectionTurns[Math.min(...selectedTurns)]?.preview.trim();
-      await onContextPackageCreated?.(
-        selectedTitle && !result.titleSuggestion
-          ? { ...result, titleSuggestion: selectedTitle.slice(0, 60) }
-          : result,
-        { shouldActivate: operationIsCurrent },
-      );
-      if (!operationIsCurrent()) return;
-      setSelectionOpen(false);
-    } catch (error) {
-      if (!operationIsCurrent()) return;
-      setSelectionError(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (packagingEpochRef.current === operationEpoch) packagingEpochRef.current = null;
-      if (operationIsCurrent()) setSelectionStatus("idle");
-    }
-  };
-
-  const selectedTurnCount = selectedTurns.size;
-  const selectedHandoffChars = selectionTurns.reduce((total, turn, index) => {
-    if (!selectedTurns.has(index)) return total;
-    return total + (includeToolHistory ? turn.handoffChars : turn.conversationChars);
-  }, 0);
-  const handoffOverLimit =
-    handoffCharLimit !== undefined && selectedHandoffChars > handoffCharLimit;
-
   // Two-level fold (see messages/streamGroups.ts):
   //   - level 1: adjacent tool calls → ToolGroup
   //   - level 2: per turn, first-tool..last-tool span → TurnProcessGroup.
@@ -416,7 +176,7 @@ export function MessageStream({
   // reference — that's what lets their React.memo actually skip work on the
   // 50ms stream batches. prevItemsRef survives renders; the useMemo only
   // recomputes when messages/liveTurnActive change.
-  const baseStreamMessages = selectionOpen ? messages : (displayMessages ?? messages);
+  const baseStreamMessages = displayMessages ?? messages;
   const filePaths = useChatFilePaths(
     localRuntime && rootStatus === "ok" ? engineSessionId : null,
     rootId,
@@ -428,14 +188,9 @@ export function MessageStream({
     [baseStreamMessages],
   );
   useChangedFiles(filePaths, changes);
-  // Context selection aligns raw turns; ordinary reading draws each blocking
-  // question at its recorded call (see askUserToolProjection).
   const streamMessages = useMemo(
-    () =>
-      selectionOpen
-        ? baseStreamMessages
-        : (projectAskUserToolCards(baseStreamMessages, t) as Message[]),
-    [baseStreamMessages, selectionOpen, t],
+    () => projectAskUserToolCards(baseStreamMessages, t) as Message[],
+    [baseStreamMessages, t],
   );
   const previousAnswersRef = useRef<AskUserAnswerProjection | undefined>(undefined);
   const questionAnswers = useMemo(() => {
@@ -461,14 +216,6 @@ export function MessageStream({
       ),
     [streamMessages, liveTurnActive],
   );
-  const displayGroups = useMemo(
-    () =>
-      selectionOpen
-        ? alignContextSelectionGroups(groupStreamItemsIntoContextTurns(items), selectionTurns)
-        : null,
-    [items, selectionOpen, selectionTurns],
-  );
-  const selectionAligned = displayGroups !== null;
 
   const renderStreamItem = useCallback(
     (m: RenderedStreamItem): React.ReactNode => {
@@ -608,7 +355,6 @@ export function MessageStream({
 
   // Draft edits, trailing controls and scroll-follow state can rerender the
   // stream shell without changing history. Reuse the row elements in that case.
-  const showingSubagent = localRuntime && selectedSubagent !== null;
   const sessionKey = historyKey ?? engineSessionId ?? null;
   const preview = displayMessages !== undefined;
   const [pageStart, setPageStart] = useState<{ sessionKey: string | null; rowId: string }>();
@@ -649,24 +395,14 @@ export function MessageStream({
     }
     setPageStart((previous) => {
       const current = !preview && previous?.sessionKey === sessionKey ? previous : undefined;
-      if (!pageHistory || selectionOpen || showingSubagent || preview || oldestRow === undefined) {
+      if (!pageHistory || preview || oldestRow === undefined) {
         return current;
       }
       // Pin the start of the page through appends and settle a disk prepend
       // before paint, so the next render cannot hide the rows again.
       return current?.rowId === oldestRow ? current : { sessionKey, rowId: oldestRow };
     });
-  }, [
-    diskPrepended,
-    diskRequest,
-    history?.failed,
-    oldestRow,
-    pageHistory,
-    preview,
-    selectionOpen,
-    sessionKey,
-    showingSubagent,
-  ]);
+  }, [diskPrepended, diskRequest, history?.failed, oldestRow, pageHistory, preview, sessionKey]);
 
   const hasEarlierRows = pageHistory && !preview && visibleStart > 0;
   const automaticAttemptRef = useRef<{
@@ -677,7 +413,7 @@ export function MessageStream({
     automaticAttemptRef.current = null;
   }, [sessionKey]);
   function requestEarlier(automatic: boolean) {
-    if (selectionOpen || showingSubagent || preview) return;
+    if (preview) return;
     const canReadDisk =
       history &&
       !history.loading &&
@@ -734,7 +470,6 @@ export function MessageStream({
 
   const showHistoryControl = !preview && (hasEarlierRows || history?.hasMore || history?.failed);
   const normalRows = useMemo(() => {
-    if (selectionOpen || showingSubagent) return null;
     return items.slice(visibleStart).map((item, index) => (
       <div
         key={`vc-${item.id}`}
@@ -746,11 +481,7 @@ export function MessageStream({
         {renderStreamItem(item)}
       </div>
     ));
-  }, [items, renderStreamItem, selectionOpen, showingSubagent, visibleStart]);
-
-  if (localRuntime && selectedSubagent) {
-    return <SubagentSessionDetail {...selectedSubagent} onBack={() => setSelectedSubagent(null)} />;
-  }
+  }, [items, renderStreamItem, visibleStart]);
 
   const stream = (
     <DriveAgentJobsLoader
@@ -758,40 +489,12 @@ export function MessageStream({
       messages={messages}
     >
       <div className="relative flex min-w-0 max-w-full flex-1 flex-col overflow-hidden">
-        {selectionOpen && (
-          <div className="shrink-0 border-b border-border/60 bg-card/40 px-4 py-3">
-            <div className="mx-auto flex max-w-3xl items-start gap-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/10 bg-primary/5 text-primary">
-                <Forward size={17} aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-sm font-semibold leading-5 text-foreground">
-                  {t("chat.contextPackage.title")}
-                </h2>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  {t("chat.contextPackage.hint")}
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8 shrink-0 rounded-lg text-muted-foreground"
-                aria-label={t("chat.contextPackage.cancelAria")}
-                title={t("chat.contextPackage.cancel")}
-                onClick={closeContextSelection}
-              >
-                <X size={16} aria-hidden="true" />
-              </Button>
-            </div>
-          </div>
-        )}
         <div
           className="min-h-0 min-w-0 max-w-full flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]"
           ref={ref}
         >
           <div className="cs-chat-transcript w-full min-w-0">
-            {!selectionOpen && showHistoryControl && (
+            {showHistoryControl && (
               <div className="flex flex-col items-center gap-1 px-4 py-3" data-chat-history-control>
                 {!hasEarlierRows && history?.failed && (
                   <span role="status" className="text-xs text-muted-foreground">
@@ -822,216 +525,12 @@ export function MessageStream({
                 </Button>
               </div>
             )}
-            {selectionOpen &&
-              (selectionStatus === "loading" ||
-                selectionTurns.length === 0 ||
-                !selectionAligned) && (
-                <div
-                  className={
-                    "cs-context-selection-state" +
-                    (selectionError && selectionStatus !== "loading"
-                      ? " cs-context-selection-state-error"
-                      : "")
-                  }
-                >
-                  {(!selectionError || selectionStatus === "loading") && (
-                    <span className="mb-3 flex size-11 items-center justify-center rounded-2xl border border-border/70 bg-card text-muted-foreground">
-                      {selectionStatus === "loading" ? (
-                        <Loader2
-                          size={20}
-                          className="animate-spin text-primary"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <MessageSquare size={20} aria-hidden="true" />
-                      )}
-                    </span>
-                  )}
-                  <p
-                    className="text-sm font-medium text-foreground"
-                    role={selectionStatus === "loading" ? "status" : undefined}
-                  >
-                    {t(
-                      selectionStatus === "loading"
-                        ? "chat.contextPackage.loading"
-                        : !selectionAligned && selectionTurns.length > 0
-                          ? "chat.contextPackage.alignRequired"
-                          : selectionError
-                            ? "chat.contextPackage.readFailed"
-                            : "chat.contextPackage.empty",
-                    )}
-                  </p>
-                  {selectionStatus !== "loading" &&
-                    !selectionError &&
-                    selectionTurns.length === 0 && (
-                      <p className="mt-2 max-w-64 text-xs leading-5 text-muted-foreground">
-                        {t("chat.contextPackage.emptyHint")}
-                      </p>
-                    )}
-                </div>
-              )}
-            {selectionOpen &&
-              selectionStatus !== "loading" &&
-              selectionTurns.length > 0 &&
-              displayGroups?.map((group) => {
-                const index = group.selectionIndex;
-                if (index === null) {
-                  return (
-                    <React.Fragment key={group.key}>
-                      {group.items.map(renderStreamItem)}
-                    </React.Fragment>
-                  );
-                }
-                const turn = selectionTurns[index];
-                const selected = selectedTurns.has(index);
-                const selectable = !!turn;
-                return (
-                  <div
-                    key={group.key}
-                    className="cs-context-turn"
-                    data-context-turn-selected={selected ? "true" : "false"}
-                  >
-                    {selectable && (
-                      <button
-                        type="button"
-                        className="cs-context-turn-heading"
-                        aria-label={t("chat.contextPackage.turnAria", {
-                          number: turn.turnNumber + 1,
-                        })}
-                        aria-pressed={selected}
-                        data-context-turn-index={index}
-                        disabled={selectionStatus !== "idle"}
-                        onClick={() => chooseTurn(index)}
-                      >
-                        <span
-                          className={
-                            "flex size-6 shrink-0 items-center justify-center rounded-lg border " +
-                            (selected
-                              ? "border-primary/70 bg-primary/10 text-primary"
-                              : "border-border bg-background text-muted-foreground")
-                          }
-                          aria-hidden="true"
-                        >
-                          {selected && <Check size={14} strokeWidth={2.5} />}
-                        </span>
-                        <span className="min-w-0 flex-1 text-left">
-                          <span className="block text-xs font-medium text-foreground">
-                            {t("chat.contextPackage.turnLabel", { number: turn.turnNumber + 1 })}
-                          </span>
-                          <span className="mt-0.5 block text-[11px] leading-4 text-muted-foreground">
-                            {t("chat.contextPackage.turnIncludesReply")}
-                          </span>
-                        </span>
-                        {selected && (
-                          <span className="shrink-0 rounded-md bg-primary/10 px-2 py-1 text-[10px] font-medium text-primary">
-                            {t("chat.contextPackage.turnSelected")}
-                          </span>
-                        )}
-                      </button>
-                    )}
-                    <div className="min-w-0 py-1">{group.items.map(renderStreamItem)}</div>
-                  </div>
-                );
-              })}
             {normalRows}
             {liveTurnActive && <LiveActivityLine messages={messages} running={liveTurnActive} />}
             {trailing}
           </div>
         </div>
-        {selectionOpen && (
-          <div className="cs-context-selection-footer shrink-0 border-t border-border/60 bg-card/50 px-4 py-3">
-            <div className="mx-auto max-w-3xl">
-              {selectionError && (
-                <div
-                  className="mb-3 max-h-20 overflow-y-auto rounded-xl border border-status-err/20 bg-status-err/5 px-3 py-2 text-xs leading-5 text-status-err [overflow-wrap:anywhere]"
-                  role="alert"
-                >
-                  {t("chat.contextPackage.failed", { error: selectionError })}
-                </div>
-              )}
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 flex-1 basis-48">
-                  <div
-                    className="flex items-center gap-2 text-xs font-medium text-foreground"
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
-                  >
-                    <MessageSquare
-                      size={14}
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    {t("chat.contextPackage.selected", { count: selectedTurnCount })}
-                    {selectionStatus === "packaging" && (
-                      <span className="sr-only">{t("chat.contextPackage.packaging")}</span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
-                    {t(
-                      selectedTurns.size === 0 && onSummarizeToNewSession
-                        ? "chat.contextPackage.summaryHint"
-                        : "chat.contextPackage.selectionHint",
-                    )}
-                  </p>
-                  {selectedTurnCount > 0 && (
-                    <label className="mt-2 flex w-fit cursor-pointer items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        className="size-3.5 shrink-0 accent-primary"
-                        checked={includeToolHistory}
-                        disabled={selectionStatus !== "idle"}
-                        onChange={(event) => setIncludeToolHistory(event.currentTarget.checked)}
-                      />
-                      {t("chat.contextPackage.includeToolHistory")}
-                    </label>
-                  )}
-                  {handoffOverLimit && (
-                    <p className="mt-1 text-[11px] leading-4 text-amber-600" role="alert">
-                      {t("chat.contextPackage.overLimit", {
-                        selected: Math.ceil(selectedHandoffChars / 1000),
-                        limit: Math.floor(handoffCharLimit / 1000),
-                      })}
-                    </p>
-                  )}
-                </div>
-                <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-                  <Button type="button" variant="ghost" size="sm" onClick={closeContextSelection}>
-                    {t("chat.contextPackage.cancel")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    type="button"
-                    className="gap-1.5 rounded-lg bg-primary/5"
-                    data-context-action="merge"
-                    aria-busy={selectionStatus === "packaging"}
-                    disabled={
-                      selectionStatus !== "idle" ||
-                      (selectedTurns.size === 0 ? !onSummarizeToNewSession : !selectionAligned)
-                    }
-                    onClick={() => {
-                      if (selectedTurns.size > 0) return void createContextPackage();
-                      closeContextSelection();
-                      onSummarizeToNewSession?.();
-                    }}
-                  >
-                    {selectionStatus === "packaging" ? (
-                      <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Forward size={14} aria-hidden="true" />
-                    )}
-                    {selectionStatus === "packaging"
-                      ? t("chat.contextPackage.packaging")
-                      : selectedTurns.size === 0 && onSummarizeToNewSession
-                        ? t("chat.contextPackage.summarize")
-                        : t("chat.contextPackage.create")}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-        {!selectionOpen && showJump && (
+        {showJump && (
           <Button
             type="button"
             variant="solid"

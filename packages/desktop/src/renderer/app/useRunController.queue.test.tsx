@@ -1,7 +1,8 @@
+import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
 
 let cleanup: (() => Promise<void>) | undefined;
@@ -50,7 +51,7 @@ test.each(["run", "compaction"])(
       ],
       activeSessionId: "A",
     };
-    saveSessionIndex(null, index);
+    seedDirectory(null, index);
     const A = `${NO_REPO_KEY}::A`;
     const B = `${NO_REPO_KEY}::B`;
     const busyKeys = new Set(work === "run" ? [A] : []);

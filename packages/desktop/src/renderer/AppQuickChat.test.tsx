@@ -1,9 +1,18 @@
+import { workbenchDirectory as view } from "./workbenchDirectory";
+import { mockDirectoryModel, directoryRow } from "./test-utils/directory.fixture";
+import { persistedWorkbenchModelKey } from "../shared/external-runtime-models";
+let restoreModel: (() => void) | undefined;
+import { seedDirectory, directoryProject } from "./test-utils/directory.fixture";
 import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, mock, test, spyOn } from "bun:test";
 import React, { act } from "react";
 import { ToastProvider } from "./ui/ToastProvider";
 import { createRoot, type Root } from "react-dom/client";
-import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope, InputAttachmentMeta } from "../preload/types";
+import type {
+  ApprovalRequestEnvelope,
+  ApprovalResolvedEnvelope,
+  InputAttachmentMeta,
+} from "../preload/types";
 import type { Message } from "./types";
 import { resetExternalRuntimeSessions } from "./externalRuntimeRun";
 import { stubPetSpriteAssets } from "./test-utils/stubPetSpriteAssets";
@@ -73,7 +82,10 @@ interface ChatProps {
   modelOptions: ModelOption[];
   onModelPickerOpenChange?: (open: boolean) => void;
   onPermissionChange: (mode: PermissionMode) => void;
-  onModelChange: (option: ModelOption, signal: AbortSignal) => void | boolean | Promise<void | boolean>;
+  onModelChange: (
+    option: ModelOption,
+    signal: AbortSignal,
+  ) => void | boolean | Promise<void | boolean>;
   onDraftChange: (text: string) => void;
   onSend: (
     text: string,
@@ -269,7 +281,9 @@ mock.module("./TopBar", () => ({
   },
 }));
 
+const feedModule = await import("./app/useWorkbenchFeed");
 const { App } = await import("./App");
+let restoreFeed: (() => void) | undefined;
 
 class MemoryLocalStorage {
   private readonly store = new Map<string, string>();
@@ -345,7 +359,7 @@ let approvalResolvedListener: ((env: ApprovalResolvedEnvelope) => void) | null =
 let lifecycleListener:
   | ((env: { type: "restarted" | "gave_up" | "exited"; code?: number }) => void)
   | null = null;
-let listDiskSessionsCalls = 0;
+let readModelRecordsCalls = 0;
 let deleteSessionCalls: string[] = [];
 let cleanupQuickChatSessionCalls: string[] = [];
 let claimQuickChatSessionCalls: string[] = [];
@@ -413,21 +427,18 @@ function seedApp(options: {
       : []),
   ]);
   if (options.withSecondProject) {
-    localStorageMock.setItem(
-      "codeshell.sessionIndex.repoB",
-      JSON.stringify({
-        activeSessionId: "session-c",
-        sessions: [
-          {
-            id: "session-c",
-            engineSessionId: "engine-c",
-            title: "Session C",
-            createdAt: 1,
-            updatedAt: 1,
-          },
-        ],
-      }),
-    );
+    seedDirectory("repoB", {
+      activeSessionId: "session-c",
+      sessions: [
+        {
+          id: "session-c",
+          engineSessionId: "engine-c",
+          title: "Session C",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    });
     localStorageMock.setItem(
       "codeshell.panelState.repoB::session-c",
       JSON.stringify({
@@ -450,34 +461,31 @@ function seedApp(options: {
       inspectorCollapsed: false,
     }),
   );
-  localStorageMock.setItem(
-    "codeshell.sessionIndex.repoA",
-    JSON.stringify({
-      activeSessionId: hasActiveSession ? "session-a" : null,
-      sessions: options.withNormalSession
-        ? [
-            {
-              id: "session-a",
-              engineSessionId: "engine-a",
-              title: "Session A",
-              createdAt: 1,
-              updatedAt: 2,
-            },
-            ...(options.withSecondSession
-              ? [
-                  {
-                    id: "session-b",
-                    engineSessionId: "engine-b",
-                    title: "Session B",
-                    createdAt: 1,
-                    updatedAt: 1,
-                  },
-                ]
-              : []),
-          ]
-        : [],
-    }),
-  );
+  seedDirectory("repoA", {
+    activeSessionId: hasActiveSession ? "session-a" : null,
+    sessions: options.withNormalSession
+      ? [
+          {
+            id: "session-a",
+            engineSessionId: "engine-a",
+            title: "Session A",
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          ...(options.withSecondSession
+            ? [
+                {
+                  id: "session-b",
+                  engineSessionId: "engine-b",
+                  title: "Session B",
+                  createdAt: 1,
+                  updatedAt: 1,
+                },
+              ]
+            : []),
+        ]
+      : [],
+  });
   localStorageMock.setItem(
     `codeshell.panelState.${bucket}`,
     JSON.stringify({
@@ -486,14 +494,18 @@ function seedApp(options: {
       activeId: options.panelTabs[0]?.id ?? null,
     }),
   );
-  if (options.modelOverrides) {
-    localStorageMock.setItem("codeshell.overrides.model", JSON.stringify(options.modelOverrides));
+  for (const [key, model] of Object.entries(options.modelOverrides ?? {})) {
+    const [project, id] = key.split("::");
+    view.edit(project!, id!, (row) => ({
+      ...row,
+      directory: { ...directoryRow(row.engineSessionId!, project), effective: { model } },
+    }));
   }
   return bucket;
 }
 
 function installCodeshellStub(
-  listDiskSessions: (opts?: { sessionId?: string }) => Promise<any>,
+  readModelRecords: (opts?: { sessionId?: string }) => Promise<any>,
   forkSession: (params: Record<string, unknown>) => Promise<any>,
   getSessionTranscript: (sessionId: string) => Promise<any> = async () => [],
   subscribeSession: (sessionId: string, sinceSeq?: number) => Promise<any> = async () => ({
@@ -506,6 +518,15 @@ function installCodeshellStub(
   modelCatalog: Array<Record<string, unknown>> = [],
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>,
 ): void {
+  restoreModel = mockDirectoryModel(async (sessionId) => {
+    readModelRecordsCalls++;
+    const { sessions } = await readModelRecords({ sessionId });
+    const row = sessions.find(
+      (s: { id: string; engineSessionId?: string }) =>
+        s.id === sessionId && (!s.engineSessionId || s.engineSessionId === sessionId),
+    );
+    return row ? persistedWorkbenchModelKey(row) : null;
+  });
   const unsubscribe = () => undefined;
   const project = {
     id: "repoA",
@@ -550,7 +571,8 @@ function installCodeshellStub(
         externalRuntimeModels ??
         (async () =>
           externalRuntimeModelEntries(externalRuntimeKinds as ExternalRuntimeModelKind[])),
-      modelInfo: async (key: string) => key === orchardPresentation.key ? orchardPresentation : undefined,
+      modelInfo: async (key: string) =>
+        key === orchardPresentation.key ? orchardPresentation : undefined,
       stop: async (sessionId: string) => {
         externalRuntimeStopCalls.push(sessionId);
       },
@@ -595,10 +617,6 @@ function installCodeshellStub(
     subscribeSession,
     goalGet,
     listRuns: async () => [],
-    listDiskSessions: async (opts) => {
-      listDiskSessionsCalls += 1;
-      return listDiskSessions(opts);
-    },
     deleteSession: async (sessionId: string) => {
       deleteSessionCalls.push(sessionId);
     },
@@ -700,7 +718,7 @@ async function mountApp(options: {
   startInDraft?: boolean;
   modelOverrides?: Record<string, string>;
   persistedModel?: { provider: string; model?: string; modelConnectionId?: string };
-  listDiskSessions?: (opts?: { sessionId?: string }) => Promise<any>;
+  readModelRecords?: (opts?: { sessionId?: string }) => Promise<any>;
   forkSession?: (params: Record<string, unknown>) => Promise<any>;
   getSessionTranscript?: (sessionId: string) => Promise<any>;
   subscribeSession?: (sessionId: string, sinceSeq?: number) => Promise<any>;
@@ -722,15 +740,33 @@ async function mountApp(options: {
     configurable: true,
     writable: true,
   });
+  view.disconnect();
   const bucket = seedApp(options);
+  // This harness controls approval delivery, without a Host transport. The real
+  // pending-item binding is exercised by useWorkbenchFeed.goal.test.tsx.
+  const feedSpy = spyOn(feedModule, "useWorkbenchFeed").mockImplementation(() => ({
+    render: undefined,
+    phase: undefined,
+    overview: undefined,
+    context: undefined,
+    offline: false,
+    actionable: () => true,
+    questions: (cards) => cards,
+  }));
+  restoreFeed = () => feedSpy.mockRestore();
   installCodeshellStub(
-    options.listDiskSessions ??
+    options.readModelRecords ??
       (async (opts) => ({
         sessions: opts?.sessionId
-          ? [{
-              id: opts.sessionId,
-              ...(options.persistedModel ?? { provider: "openai", modelConnectionId: "default-model" }),
-            }]
+          ? [
+              {
+                id: opts.sessionId,
+                ...(options.persistedModel ?? {
+                  provider: "openai",
+                  modelConnectionId: "default-model",
+                }),
+              },
+            ]
           : [],
         nextCursor: null,
       })),
@@ -838,6 +874,10 @@ afterAll(() => {
 });
 
 afterEach(async () => {
+  restoreFeed?.();
+  restoreFeed = undefined;
+  restoreModel?.();
+  restoreModel = undefined;
   if (root) {
     await act(async () => {
       root?.unmount();
@@ -850,7 +890,7 @@ afterEach(async () => {
   approvalListener = null;
   approvalResolvedListener = null;
   lifecycleListener = null;
-  listDiskSessionsCalls = 0;
+  readModelRecordsCalls = 0;
   deleteSessionCalls = [];
   cleanupQuickChatSessionCalls = [];
   claimQuickChatSessionCalls = [];
@@ -1116,9 +1156,7 @@ describe("App quick-chat integration", () => {
     });
 
     expect(chatProps?.activeModelKey).toBe("codex/gpt-5.6-sol");
-    expect(JSON.parse(localStorageMock.getItem("codeshell.overrides.model") ?? "{}")).toEqual({
-      "repoA::session-a": "codex/gpt-5.6-sol",
-    });
+    expect(localStorageMock.getItem("codeshell.overrides.model")).toBeNull();
   });
 
   test("switches external to native without configuring the worker with an external key", async () => {
@@ -1137,12 +1175,13 @@ describe("App quick-chat integration", () => {
     });
 
     expect(externalRuntimeStopCalls).toEqual(["session-a"]);
-    expect(configureCalls).toEqual([{ sessionId: "session-a", model: "native-model" }]);
-    const index = JSON.parse(
-      localStorageMock.getItem("codeshell.sessionIndex.repoA") ?? "null",
-    ) as { sessions: Array<{ id: string; engineSessionId?: string }> };
+    expect(configureCalls).toEqual([]);
+    expect(chatProps.activeModelKey).toBe("native-model");
+    const index = structuredClone(directoryProject("repoA")) as {
+      sessions: Array<{ id: string; engineSessionId?: string }>;
+    };
     expect(index.sessions.find((session) => session.id === "session-a")?.engineSessionId).toBe(
-      "session-a",
+      "engine-a",
     );
   });
 
@@ -1197,10 +1236,11 @@ describe("App quick-chat integration", () => {
 
     expect(chatProps?.sendBucket).toBe("repoA::session-b");
     expect(chatProps?.activeModelKey).toBe("default-model");
-    expect(JSON.parse(localStorageMock.getItem("codeshell.overrides.model") ?? "{}")).toEqual({
-      "repoA::session-a": "session-a-model",
-      "repoA::session-b": "default-model",
+    await act(async () => {
+      sidebarProps?.onSelectSession("repoA", "session-a");
+      await flushMicrotasks();
     });
+    expect(chatProps?.activeModelKey).toBe("session-a-model");
   });
 
   test("moves same-tick composer callbacks to the draft bucket when starting a new conversation", async () => {
@@ -1245,9 +1285,7 @@ describe("App quick-chat integration", () => {
     });
     await flushApp();
 
-    const index = JSON.parse(
-      localStorageMock.getItem("codeshell.sessionIndex.repoA") ?? "null",
-    ) as { activeSessionId: string | null };
+    const index = structuredClone(directoryProject("repoA")) as { activeSessionId: string | null };
     expect(index.activeSessionId).not.toBeNull();
     const sessionBucket = `repoA::${index.activeSessionId}`;
     expect(chatProps?.sendBucket).toBe(sessionBucket);
@@ -1272,9 +1310,9 @@ describe("App quick-chat integration", () => {
     });
 
     expect(runCalls).toHaveLength(1);
-    const nextIndex = JSON.parse(
-      localStorageMock.getItem("codeshell.sessionIndex.repoA") ?? "null",
-    ) as { activeSessionId: string | null };
+    const nextIndex = structuredClone(directoryProject("repoA")) as {
+      activeSessionId: string | null;
+    };
     expect(nextIndex.activeSessionId).not.toBeNull();
     expect(runCalls[0]?.opts).toEqual(
       expect.objectContaining({
@@ -1295,22 +1333,19 @@ describe("App quick-chat integration", () => {
       if (!chatProps || !sidebarProps) throw new Error("main chat controls were not rendered");
       const previousChat = chatProps;
       const index = sidebarProps.sessions.repoA!;
-      localStorageMock.setItem(
-        "codeshell.sessionIndex.repoA",
-        JSON.stringify({
-          ...index,
-          sessions: [
-            ...index.sessions,
-            ...Array.from({ length: 5 }, (_, i) => ({
-              id: `pinned-${i}`,
-              title: `Pinned ${i}`,
-              createdAt: 1,
-              updatedAt: 10 - i,
-              pinned: true,
-            })),
-          ],
-        }),
-      );
+      seedDirectory("repoA", {
+        ...index,
+        sessions: [
+          ...index.sessions,
+          ...Array.from({ length: 5 }, (_, i) => ({
+            id: `pinned-${i}`,
+            title: `Pinned ${i}`,
+            createdAt: 1,
+            updatedAt: 10 - i,
+            pinned: true,
+          })),
+        ],
+      });
       await act(async () => {
         sidebarProps?.onToggleProject("repoA");
         sidebarProps?.onToggleProject("unrelated");
@@ -1396,10 +1431,12 @@ describe("App quick-chat integration", () => {
       panelTabs: [],
       modelOverrides: { "repoA::session-a": modelKey },
       settings: { sessionDefaults: { model: modelKey } },
-      listDiskSessions: (opts) =>
+      readModelRecords: (opts) =>
         opts?.sessionId ? disk.promise : Promise.resolve({ sessions: [], nextCursor: null }),
     });
-    Object.assign(window.codeshell.externalRuntime, { start: async (payload: unknown) => starts.push(payload) });
+    Object.assign(window.codeshell.externalRuntime, {
+      start: async (payload: unknown) => starts.push(payload),
+    });
     const sendBeforeDisk = chatProps!.onSend;
     expect(sendBeforeDisk("private draft")).toBe(false);
     await act(async () => {
@@ -1434,15 +1471,19 @@ describe("App quick-chat integration", () => {
         withSecondSession: true,
         panelTabs: [],
         sidebarCollapsed: false,
-        listDiskSessions: async (opts) => {
+        readModelRecords: async (opts) => {
           if (opts?.sessionId === "engine-a") {
             if (++aReads > 1) return disk.promise;
-            return { sessions: [{ id: "engine-a", provider: "codex", model: orchard }], nextCursor: null };
+            return {
+              sessions: [{ id: "engine-a", provider: "codex", model: orchard }],
+              nextCursor: null,
+            };
           }
           return {
-            sessions: opts?.sessionId === "engine-b"
-              ? [{ id: "engine-b", provider: "openai", modelConnectionId: "native-model" }]
-              : [],
+            sessions:
+              opts?.sessionId === "engine-b"
+                ? [{ id: "engine-b", provider: "openai", modelConnectionId: "native-model" }]
+                : [],
             nextCursor: null,
           };
         },
@@ -1473,12 +1514,14 @@ describe("App quick-chat integration", () => {
       expect(chatProps?.draft).toBe("private follow-up");
       await act(async () => {
         if (model === "error") disk.reject(new Error("read failed"));
-        else disk.resolve({
-          sessions: model === "missing"
-            ? [{ id: "engine-b", provider: "openai", modelConnectionId: "native-model" }]
-            : [{ id: "engine-a", provider: "openai", model }],
-          nextCursor: null,
-        });
+        else
+          disk.resolve({
+            sessions:
+              model === "missing"
+                ? [{ id: "engine-b", provider: "openai", modelConnectionId: "native-model" }]
+                : [{ id: "engine-a", provider: "openai", model }],
+            nextCursor: null,
+          });
         await flushMicrotasks();
       });
       expect(chatProps!.onSend("private follow-up")).toBe(false);
@@ -1510,12 +1553,18 @@ describe("App quick-chat integration", () => {
       withSecondSession: true,
       panelTabs: [],
       sidebarCollapsed: false,
-      listDiskSessions: async ({ sessionId } = {}) => {
+      readModelRecords: async ({ sessionId } = {}) => {
         if (sessionId === "engine-a") {
           if (++aReads > 1) return disk.promise;
-          return { sessions: [{ id: "engine-a", provider: "codex", model: orchard }], nextCursor: null };
+          return {
+            sessions: [{ id: "engine-a", provider: "codex", model: orchard }],
+            nextCursor: null,
+          };
         }
-        return { sessions: sessionId ? [{ id: sessionId, modelConnectionId: "native-model" }] : [], nextCursor: null };
+        return {
+          sessions: sessionId ? [{ id: sessionId, modelConnectionId: "native-model" }] : [],
+          nextCursor: null,
+        };
       },
     });
     Object.assign(window.codeshell.externalRuntime, {
@@ -1551,7 +1600,10 @@ describe("App quick-chat integration", () => {
     expect(chatProps?.draft).toBe("pending launch draft");
 
     await act(async () => {
-      disk.resolve({ sessions: [{ id: "engine-a", provider: "openai", model: "" }], nextCursor: null });
+      disk.resolve({
+        sessions: [{ id: "engine-a", provider: "openai", model: "" }],
+        nextCursor: null,
+      });
       await flushMicrotasks();
     });
     expect(runCalls).toEqual([]);
@@ -1560,9 +1612,9 @@ describe("App quick-chat integration", () => {
       selectMainModel({ key: "native-model", label: "Native", provider: "test" });
       await flushMicrotasks();
     });
-    expect(runCalls.map(({ prompt, opts }) => [prompt, opts.bucket, opts.clientMessageId])).toEqual([
-      ["queued on A", "repoA::session-a", "revisit-queued"],
-    ]);
+    expect(runCalls.map(({ prompt, opts }) => [prompt, opts.bucket, opts.clientMessageId])).toEqual(
+      [["queued on A", "repoA::session-a", "revisit-queued"]],
+    );
     expect(chatProps?.draft).toBe("pending launch draft");
     expect(starts).toHaveLength(1);
     expect(sends).toEqual([]);
@@ -1574,7 +1626,11 @@ describe("App quick-chat integration", () => {
       const start = deferred<any>();
       const completion = deferred<void>();
       const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-      const sent: Array<{ text: string; clientMessageId: string; attachments?: InputAttachmentMeta[] }> = [];
+      const sent: Array<{
+        text: string;
+        clientMessageId: string;
+        attachments?: InputAttachmentMeta[];
+      }> = [];
       const file: InputAttachmentMeta = {
         id: "attachment-A",
         kind: "file",
@@ -1594,7 +1650,7 @@ describe("App quick-chat integration", () => {
         withSecondSession: true,
         panelTabs: [],
         sidebarCollapsed: false,
-        listDiskSessions: async ({ sessionId } = {}) => {
+        readModelRecords: async ({ sessionId } = {}) => {
           if (sessionId === "session-a" && mode === "same model")
             return { sessions: [{ ...orchardRow, id: sessionId }], nextCursor: null };
           if (sessionId === "engine-a") {
@@ -1678,9 +1734,14 @@ describe("App quick-chat integration", () => {
         }
         await flushMicrotasks();
       });
-      const delivered = () => target === orchard
-        ? sent.map(({ text, clientMessageId, attachments }) => [text, clientMessageId, attachments])
-        : runCalls.map(({ prompt, opts }) => [prompt, opts.clientMessageId, opts.attachments]);
+      const delivered = () =>
+        target === orchard
+          ? sent.map(({ text, clientMessageId, attachments }) => [
+              text,
+              clientMessageId,
+              attachments,
+            ])
+          : runCalls.map(({ prompt, opts }) => [prompt, opts.clientMessageId, opts.attachments]);
       const old = ["old text", "old-A", [file]];
       const newDraft = ["new draft", "new-A", undefined];
       expect(delivered()).toEqual([old]);
@@ -1710,129 +1771,158 @@ describe("App quick-chat integration", () => {
     "unknown delivery",
     "stopped launch",
     "superseded launch",
-  ] as const)("keeps undelivered direct drafts without replaying dispatched turns (%s)", async (mode) => {
-    const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-    const setup = deferred<any>();
-    const sent: Array<{ text: string; clientMessageId: string }> = [];
-    let startCalls = 0;
-    const isFirst = mode === "first launch failure result";
-    await mountApp({
-      withNormalSession: !isFirst,
-      startInDraft: isFirst,
-      panelTabs: [],
-      settings: { sessionDefaults: { model: orchard } },
-      listDiskSessions: async ({ sessionId } = {}) => ({
-        sessions: sessionId ? [{ id: sessionId, provider: "codex", model: orchard }] : [],
-        nextCursor: null,
-      }),
-    });
-    Object.assign(window.codeshell.externalRuntime, {
-      start: () => ++startCalls === 1
-        ? setup.promise
-        : Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] }),
-      send: async (payload: (typeof sent)[number]) => {
-        sent.push(payload);
-        if (mode === "send rejection") throw new Error("send connection reset");
-        if (mode === "send failure result") return { ok: false, reason: "external_runtime_error" };
-        if (mode === "unknown delivery") return { ok: false, reason: "unknown" };
-        return { ok: true };
-      },
-    });
-    await act(async () => chatProps!.onDraftChange("unsent direct text"));
-    let first: ReturnType<NonNullable<typeof chatProps>["onSend"]>;
-    await act(async () => {
-      first = chatProps!.onSend("unsent direct text", { clientMessageId: "direct-A" });
-      chatProps!.onDraftChange("");
-      await flushMicrotasks();
-    });
-    expect(startCalls).toBe(1);
-    if (mode === "stopped launch") {
-      await act(async () => { chatProps!.onStop(); });
-    }
-    if (mode === "superseded launch") {
-      await act(async () => { void chatProps!.onSend("successor", { clientMessageId: "new-A" }); });
-    }
-    await act(async () => {
-      if (isFirst) setup.resolve({ ok: false, text: "cannot open this project" });
-      else if (mode === "start rejection" || mode.endsWith("launch")) setup.reject(new Error("cannot open this project"));
-      else setup.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
-      await first;
-      await flushMicrotasks();
-    });
-    if (isFirst || mode === "start rejection") {
-      expect(sent).toEqual([]);
-      expect(markAttachmentsSentCalls).toEqual([]);
-      expect(chatProps?.draft).toBe("unsent direct text");
+  ] as const)(
+    "keeps undelivered direct drafts without replaying dispatched turns (%s)",
+    async (mode) => {
+      const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
+      const setup = deferred<any>();
+      const sent: Array<{ text: string; clientMessageId: string }> = [];
+      let startCalls = 0;
+      const isFirst = mode === "first launch failure result";
+      await mountApp({
+        withNormalSession: !isFirst,
+        startInDraft: isFirst,
+        panelTabs: [],
+        settings: { sessionDefaults: { model: orchard } },
+        readModelRecords: async ({ sessionId } = {}) => ({
+          sessions: sessionId ? [{ id: sessionId, provider: "codex", model: orchard }] : [],
+          nextCursor: null,
+        }),
+      });
+      Object.assign(window.codeshell.externalRuntime, {
+        start: () =>
+          ++startCalls === 1
+            ? setup.promise
+            : Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] }),
+        send: async (payload: (typeof sent)[number]) => {
+          sent.push(payload);
+          if (mode === "send rejection") throw new Error("send connection reset");
+          if (mode === "send failure result")
+            return { ok: false, reason: "external_runtime_error" };
+          if (mode === "unknown delivery") return { ok: false, reason: "unknown" };
+          return { ok: true };
+        },
+      });
+      await act(async () => chatProps!.onDraftChange("unsent direct text"));
+      let first: ReturnType<NonNullable<typeof chatProps>["onSend"]>;
       await act(async () => {
-        await chatProps!.onSend("unsent direct text");
+        first = chatProps!.onSend("unsent direct text", { clientMessageId: "direct-A" });
+        chatProps!.onDraftChange("");
         await flushMicrotasks();
       });
-      expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual(["direct-A"]);
-    } else {
-      expect(chatProps?.queuedInputCount).toBe(0);
-      expect(chatProps?.draft).toBe("");
-      const ids = mode === "stopped launch" ? [] : [mode === "superseded launch" ? "new-A" : "direct-A"];
-      expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual(ids);
-    }
-  });
-
-  test.each(["queued", "removed", "editable"] as const)("preserves later input during a direct start failure (%s)", async (later) => {
-    const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
-    const setup = deferred<never>();
-    const sent: Array<{ text: string; clientMessageId: string }> = [];
-    let starts = 0;
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      settings: { sessionDefaults: { model: orchard } },
-      listDiskSessions: async ({ sessionId } = {}) => ({
-        sessions: sessionId ? [{ id: sessionId, provider: "codex", model: orchard }] : [],
-        nextCursor: null,
-      }),
-    });
-    Object.assign(window.codeshell.externalRuntime, {
-      start: () => ++starts === 1
-        ? setup.promise
-        : Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] }),
-      send: async (item: (typeof sent)[number]) => {
-        sent.push(item);
-        return { ok: true };
-      },
-    });
-    await act(async () => { chatProps!.onDraftChange("first draft"); });
-    await act(async () => {
-      void chatProps!.onSend("first draft", { clientMessageId: "first-A" });
-      chatProps!.onDraftChange("");
-      await flushMicrotasks();
-    });
-    expect(starts).toBe(1);
-    expect(chatProps?.busy).toBe(true);
-    if (later === "removed") {
+      expect(startCalls).toBe(1);
+      if (mode === "stopped launch") {
+        await act(async () => {
+          chatProps!.onStop();
+        });
+      }
+      if (mode === "superseded launch") {
+        await act(async () => {
+          void chatProps!.onSend("successor", { clientMessageId: "new-A" });
+        });
+      }
       await act(async () => {
-        chatProps!.onQueueInput?.("later draft", { clientMessageId: "later-A" });
+        if (isFirst) setup.resolve({ ok: false, text: "cannot open this project" });
+        else if (mode === "start rejection" || mode.endsWith("launch"))
+          setup.reject(new Error("cannot open this project"));
+        else setup.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
+        await first;
+        await flushMicrotasks();
       });
-      expect(chatProps?.queuedInputCount).toBe(1);
-      await act(async () => { chatProps!.onRemoveQueuedInput?.(0); });
-    }
-    await act(async () => {
-      if (later === "queued") chatProps!.onQueueInput?.("later draft", { clientMessageId: "later-A" });
-      if (later === "editable") chatProps!.onDraftChange("still writing");
-      setup.reject(new Error("dir_missing"));
-      await flushMicrotasks();
-    });
-    expect(sent).toEqual([]);
-    expect(starts).toBe(1);
-    expect(chatProps?.queuedInputCount).toBe(later === "removed" ? 0 : later === "editable" ? 1 : 2);
-    expect(chatProps?.draft).toBe(later === "removed" ? "first draft" : later === "editable" ? "still writing" : "");
-    await act(async () => {
-      if (later === "removed") await chatProps!.onSend("first draft");
-      else await selectMainModel({ key: orchard, label: "Orchard", provider: "test" });
-    });
-    await flushApp();
-    expect(sent.map(({ text, clientMessageId }) => [text, clientMessageId])).toEqual(
-      later === "queued" ? [["first draft", "first-A"], ["later draft", "later-A"]] : [["first draft", "first-A"]],
-    );
-  });
+      if (isFirst || mode === "start rejection") {
+        expect(sent).toEqual([]);
+        expect(markAttachmentsSentCalls).toEqual([]);
+        expect(chatProps?.draft).toBe("unsent direct text");
+        await act(async () => {
+          await chatProps!.onSend("unsent direct text");
+          await flushMicrotasks();
+        });
+        expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual(["direct-A"]);
+      } else {
+        expect(chatProps?.queuedInputCount).toBe(0);
+        expect(chatProps?.draft).toBe("");
+        const ids =
+          mode === "stopped launch" ? [] : [mode === "superseded launch" ? "new-A" : "direct-A"];
+        expect(sent.map(({ clientMessageId }) => clientMessageId)).toEqual(ids);
+      }
+    },
+  );
+
+  test.each(["queued", "removed", "editable"] as const)(
+    "preserves later input during a direct start failure (%s)",
+    async (later) => {
+      const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
+      const setup = deferred<never>();
+      const sent: Array<{ text: string; clientMessageId: string }> = [];
+      let starts = 0;
+      await mountApp({
+        withNormalSession: true,
+        panelTabs: [],
+        settings: { sessionDefaults: { model: orchard } },
+        readModelRecords: async ({ sessionId } = {}) => ({
+          sessions: sessionId ? [{ id: sessionId, provider: "codex", model: orchard }] : [],
+          nextCursor: null,
+        }),
+      });
+      Object.assign(window.codeshell.externalRuntime, {
+        start: () =>
+          ++starts === 1
+            ? setup.promise
+            : Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] }),
+        send: async (item: (typeof sent)[number]) => {
+          sent.push(item);
+          return { ok: true };
+        },
+      });
+      await act(async () => {
+        chatProps!.onDraftChange("first draft");
+      });
+      await act(async () => {
+        void chatProps!.onSend("first draft", { clientMessageId: "first-A" });
+        chatProps!.onDraftChange("");
+        await flushMicrotasks();
+      });
+      expect(starts).toBe(1);
+      expect(chatProps?.busy).toBe(true);
+      if (later === "removed") {
+        await act(async () => {
+          chatProps!.onQueueInput?.("later draft", { clientMessageId: "later-A" });
+        });
+        expect(chatProps?.queuedInputCount).toBe(1);
+        await act(async () => {
+          chatProps!.onRemoveQueuedInput?.(0);
+        });
+      }
+      await act(async () => {
+        if (later === "queued")
+          chatProps!.onQueueInput?.("later draft", { clientMessageId: "later-A" });
+        if (later === "editable") chatProps!.onDraftChange("still writing");
+        setup.reject(new Error("dir_missing"));
+        await flushMicrotasks();
+      });
+      expect(sent).toEqual([]);
+      expect(starts).toBe(1);
+      expect(chatProps?.queuedInputCount).toBe(
+        later === "removed" ? 0 : later === "editable" ? 1 : 2,
+      );
+      expect(chatProps?.draft).toBe(
+        later === "removed" ? "first draft" : later === "editable" ? "still writing" : "",
+      );
+      await act(async () => {
+        if (later === "removed") await chatProps!.onSend("first draft");
+        else await selectMainModel({ key: orchard, label: "Orchard", provider: "test" });
+      });
+      await flushApp();
+      expect(sent.map(({ text, clientMessageId }) => [text, clientMessageId])).toEqual(
+        later === "queued"
+          ? [
+              ["first draft", "first-A"],
+              ["later draft", "later-A"],
+            ]
+          : [["first draft", "first-A"]],
+      );
+    },
+  );
 
   test.each([
     "same without revisit",
@@ -1847,7 +1937,11 @@ describe("App quick-chat integration", () => {
       const orchard = "external-runtime/codex-app-server/orchard/orchard-spark";
       const initial = deferred<any>();
       const failed = deferred<any>();
-      const sent: Array<{ text: string; clientMessageId: string; attachments?: InputAttachmentMeta[] }> = [];
+      const sent: Array<{
+        text: string;
+        clientMessageId: string;
+        attachments?: InputAttachmentMeta[];
+      }> = [];
       let startCalls = 0;
       const file: InputAttachmentMeta = {
         id: "picker-A",
@@ -1865,11 +1959,13 @@ describe("App quick-chat integration", () => {
         withNormalSession: true,
         withSecondSession: true,
         panelTabs: [],
-        listDiskSessions: async ({ sessionId } = {}) => ({
+        readModelRecords: async ({ sessionId } = {}) => ({
           sessions: sessionId
-            ? [sessionId === "engine-b"
-              ? { id: sessionId, provider: "openai", modelConnectionId: "native-model" }
-              : { id: sessionId, provider: "codex", model: orchard }]
+            ? [
+                sessionId === "engine-b"
+                  ? { id: sessionId, provider: "openai", modelConnectionId: "native-model" }
+                  : { id: sessionId, provider: "codex", model: orchard },
+              ]
             : [],
           nextCursor: null,
         }),
@@ -1877,9 +1973,12 @@ describe("App quick-chat integration", () => {
       Object.assign(window.codeshell.externalRuntime, {
         start: () => {
           switch (++startCalls) {
-            case 1: return initial.promise;
-            case 2: return failed.promise;
-            default: return Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
+            case 1:
+              return initial.promise;
+            case 2:
+              return failed.promise;
+            default:
+              return Promise.resolve({ kind: "codex", runtimeSessionId: "fixture", tools: [] });
           }
         },
         send: async (payload: (typeof sent)[number]) => {
@@ -1928,7 +2027,9 @@ describe("App quick-chat integration", () => {
       expect(typeof chatProps?.onStop).toBe("function");
       if (mode.endsWith("after revisit")) {
         await switchTo("session-b");
-        await act(async () => { select("native-model"); });
+        await act(async () => {
+          select("native-model");
+        });
         await switchTo("session-a");
       }
       await act(async () => {
@@ -1985,7 +2086,11 @@ describe("App quick-chat integration", () => {
       await flushApp();
       const deliveries = native
         ? runCalls.map(({ prompt, opts }) => [prompt, opts.clientMessageId, opts.attachments])
-        : sent.map(({ text, clientMessageId, attachments }) => [text, clientMessageId, attachments]);
+        : sent.map(({ text, clientMessageId, attachments }) => [
+            text,
+            clientMessageId,
+            attachments,
+          ]);
       const old = ["old PDF draft", "old", [file]];
       const queued = ["second text", "second", undefined];
       expect(deliveries).toEqual(removed ? [queued] : [old, queued]);
@@ -2749,15 +2854,13 @@ describe("App quick-chat integration", () => {
     expect(cleanupQuickChatSessionCalls).toContain(creating.sessionId);
   });
 
-  test("a delayed disk page never deletes quick chats owned by main or opened mid-scan", async () => {
-    const diskScan = deferred<any>();
+  test("a directory update never deletes quick chats owned by Main", async () => {
     const ownerBucket = await mountApp({
       withNormalSession: false,
       panelTabs: [{ id: "files-1", kind: "files" }],
-      listDiskSessions: () => diskScan.promise,
     });
 
-    expect(listDiskSessionsCalls).toBe(1);
+    expect(readModelRecordsCalls).toBe(0);
     const panel = panelAreaProps.get(ownerBucket);
     if (!panel) throw new Error("panel area was not rendered");
 
@@ -2770,31 +2873,7 @@ describe("App quick-chat integration", () => {
 
     const [livePanel] = currentQuickPanels();
     if (!livePanel) throw new Error("quick chat session was not created");
-    const staleSessionId = "qchat-crash-leftover";
-
-    diskScan.resolve({
-      sessions: [
-        {
-          id: livePanel.sessionId,
-          engineSessionId: livePanel.sessionId,
-          cwd: "/tmp/repo-a",
-          title: "live quick chat",
-          createdAt: 1,
-          updatedAt: 2,
-        },
-        {
-          id: staleSessionId,
-          engineSessionId: staleSessionId,
-          cwd: "/tmp/repo-a",
-          title: "stale quick chat",
-          createdAt: 1,
-          updatedAt: 2,
-        },
-      ],
-      nextCursor: null,
-    });
-    await flushApp();
-
+    await act(async () => view.publish([directoryRow("unrelated", "repoA")]));
     expect(claimQuickChatSessionCalls).toContain(livePanel.sessionId);
     // Crash-leftover cleanup is a main-process startup responsibility now.
     // The paged sidebar catalog must stay read-only even if an older/mock main

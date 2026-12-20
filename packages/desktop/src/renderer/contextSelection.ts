@@ -1,274 +1,99 @@
-import { TranscriptInputAdmissions } from "../shared/transcript-input-admission";
-import type { RawTranscriptEvent } from "../preload/types";
-import type { PermissionMode } from "./chat/PermissionPill";
+import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
+import type { SelectionForkSessionResult, SummaryForkSessionResult } from "../preload/types";
+import type { WorkbenchDirectory } from "./workbenchDirectory";
 
-export interface SelectableContextTurn {
-  turnNumber: number;
-  fromEventId: string;
-  toEventId: string;
-  eventIds: string[];
-  preview: string;
-  clientMessageId?: string;
-  /** Roughly what this turn costs of an external runtime's bounded handoff. */
-  handoffChars: number;
-  conversationChars: number;
+export interface ContextPackageCreatedOptions {
+  shouldActivate: () => boolean;
+}
+export type ContextPackageCreatedHandler = (
+  result: SelectionForkSessionResult | SummaryForkSessionResult,
+  options?: ContextPackageCreatedOptions,
+) => void | Promise<void>;
+export interface ContextSelectionActions {
+  request?: number;
+  busy?: boolean;
+  onCreated: ContextPackageCreatedHandler;
+  onChange: (open: boolean) => void;
+  onSummarize?: () => void;
+  handoffCharLimit?: number;
 }
 
-const HANDOFF_LINE_CHARS = 12_000;
+// Use the same per-line limit as the external runtime handoff. This is an
+// estimate from visible items, never a reason to fetch raw or hidden data.
+function chars(item: SessionItem) {
+  const limit = 12000;
+  if (item.type === "userMessage") return Math.min(limit, 6 + item.text.text.length);
+  if (item.type === "agentMessage") return Math.min(limit, 11 + item.text.text.length);
+  if (item.type === "notice") return Math.min(limit, 13 + item.text.text.length);
+  if ("toolName" in item && item.toolName && "result" in item && item.result?.text)
+    return Math.min(limit, 7 + item.toolName.length + item.result.text.length);
+  return 0;
+}
 
-/** Mirrors the handoff builders: each message or tool line is capped on its own. */
-function eventHandoffChars(event: RawTranscriptEvent, includeToolHistory: boolean): number {
-  if (!SELECTABLE_TYPES.has(event.type)) return 0;
-  let content = event.type === "message" ? event.data.content : event.data;
-  if (!includeToolHistory) {
-    if (
-      event.type === "tool_use" ||
-      event.type === "tool_result" ||
-      (event.type === "message" && event.data.role === "tool")
-    )
-      return 0;
-    if (Array.isArray(content)) {
-      const blocks = content.filter(
-        (block) => block?.type !== "tool_use" && block?.type !== "tool_result",
-      );
-      if (blocks.length === 0) return 0;
-      content = blocks;
-    }
+export function contextTurns(turns: readonly SessionTurn[], items: readonly SessionItem[]) {
+  const rows = new Map<string, SessionItem[]>();
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (item.parentItemId) continue;
+    const group = rows.get(item.turnId) ?? [];
+    group.push(item);
+    rows.set(item.turnId, group);
+    if (item.type === "userMessage" && item.clientMessageId && !item.steer && !item.withinRun)
+      counts.set(item.clientMessageId, (counts.get(item.clientMessageId) ?? 0) + 1);
   }
-  const size = typeof content === "string" ? content.length : JSON.stringify(content ?? "").length;
-  return Math.min(size, HANDOFF_LINE_CHARS);
+  const seen = new Set<string>();
+  const result: {
+    turnId: string;
+    preview: string;
+    conversationChars: number;
+    handoffChars: number;
+  }[] = [];
+  for (const [index, turn] of turns.entries()) {
+    if (seen.has(turn.turnId) || (index > 0 && turn.ordinal <= turns[index - 1]!.ordinal))
+      return [];
+    seen.add(turn.turnId);
+    if (turn.status === "inProgress" || turn.trigger === "backgroundWake" || !turn.firstUserItemId)
+      continue;
+    const group = rows.get(turn.turnId) ?? [];
+    const first = group.find((item) => item.itemId === turn.firstUserItemId);
+    if (
+      first?.type !== "userMessage" ||
+      first.steer ||
+      first.withinRun ||
+      !first.clientMessageId ||
+      counts.get(first.clientMessageId) !== 1
+    )
+      continue;
+    let conversationChars = 0,
+      handoffChars = 0;
+    for (const item of group) {
+      const size = chars(item);
+      handoffChars += size;
+      if (!("toolName" in item)) conversationChars += size;
+    }
+    result.push({ turnId: turn.turnId, preview: first.text.text, conversationChars, handoffChars });
+  }
+  return result;
 }
-
-const SELECTABLE_TYPES = new Set([
-  "message",
-  "tool_use",
-  "tool_result",
-  "summary",
-  "context_transfer",
-]);
-
 export function isSystemReminderText(value: unknown): boolean {
   return (
     typeof value === "string" && /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/.test(value)
   );
 }
 
-function isRealUserEvent(event: RawTranscriptEvent): boolean {
-  return (
-    event.type === "message" &&
-    event.data.role === "user" &&
-    event.data.injected !== true &&
-    !event.data.steerId &&
-    !isSystemReminderText(event.data.content)
-  );
-}
-
-/** Build selectable complete user turns from raw core events, never renderer ids. */
-export function buildSelectableContextTurns(
-  events: readonly RawTranscriptEvent[],
-  liveTurnActive: boolean,
-): SelectableContextTurn[] {
-  const turns: SelectableContextTurn[] = [];
-  let current: RawTranscriptEvent[] = [];
-
-  const finish = () => {
-    if (current.length === 0) return;
-    const segment = current;
-    current = [];
-    // A selectable task starts only at a real user message. Engine-injected
-    // role:user messages (including <system-reminder>) continue the preceding
-    // task instead of creating phantom user turns in the picker.
-    const userEventIndex = segment.findIndex(isRealUserEvent);
-    if (userEventIndex < 0) {
-      const previous = turns[turns.length - 1];
-      if (!previous) return;
-      const continuation = segment.filter((event) => event.type !== "session_meta");
-      if (continuation.length === 0) return;
-      previous.eventIds.push(...continuation.map((event) => event.id));
-      previous.handoffChars += continuation.reduce(
-        (total, event) => total + eventHandoffChars(event, true),
-        0,
-      );
-      previous.conversationChars += continuation.reduce(
-        (total, event) => total + eventHandoffChars(event, false),
-        0,
-      );
-      previous.toEventId = continuation[continuation.length - 1]!.id;
-      return;
-    }
-    const taskTurn = segment.slice(userEventIndex);
-    const selectable = taskTurn.filter((event) => SELECTABLE_TYPES.has(event.type));
-    if (selectable.length === 0) {
-      return;
-    }
-    const first = selectable[0]!;
-    const last = taskTurn[taskTurn.length - 1]!;
-    const previewEvent = taskTurn[0];
-    const realUserEvent = previewEvent && isRealUserEvent(previewEvent) ? previewEvent : first;
-    const previewContent = realUserEvent.data.content;
-    turns.push({
-      turnNumber: first.turnNumber,
-      fromEventId: first.id,
-      toEventId: last.id,
-      eventIds: taskTurn.map((event) => event.id),
-      handoffChars: taskTurn.reduce((total, event) => total + eventHandoffChars(event, true), 0),
-      conversationChars: taskTurn.reduce(
-        (total, event) => total + eventHandoffChars(event, false),
-        0,
-      ),
-      ...(typeof realUserEvent.data.clientMessageId === "string" &&
-      realUserEvent.data.clientMessageId
-        ? { clientMessageId: realUserEvent.data.clientMessageId }
-        : {}),
-      preview:
-        typeof previewContent === "string"
-          ? previewContent.slice(0, 160)
-          : `Turn ${first.turnNumber + 1}`,
-    });
-  };
-
-  // Raw history retains rejected attempts for audit. They cannot anchor a
-  // selection or consume any of its conversation or handoff budget.
-  const admissions = new TranscriptInputAdmissions();
-  events.forEach((event, index) => admissions.observe(event, index));
-  for (const [index, event] of events.entries()) {
-    if (admissions.pending(event, index)) continue;
-    if (event.type === "session_meta" && current.length === 0) continue;
-    current.push(event);
-    if (event.type === "turn_boundary") finish();
-  }
-  if (current.length > 0 && !liveTurnActive) finish();
-  return turns;
-}
-
-interface ContextSelectableDisplayItem {
-  id: string;
-  kind: string;
-  injected?: boolean;
-  text?: string;
-  sourceEventId?: string;
-  clientMessageId?: string;
-}
-
-export interface ContextSelectionDisplayGroup<T extends ContextSelectableDisplayItem> {
-  key: string;
-  selectionIndex: number | null;
-  items: T[];
-}
-
-/** Group the rendered transcript into whole task turns for inline selection. */
-export function groupStreamItemsIntoContextTurns<T extends ContextSelectableDisplayItem>(
-  items: readonly T[],
-): ContextSelectionDisplayGroup<T>[] {
-  const groups: ContextSelectionDisplayGroup<T>[] = [];
-  let current: T[] = [];
-  let selectionIndex: number | null = null;
-
-  const flush = () => {
-    if (current.length === 0) return;
-    groups.push({
-      key: `${selectionIndex === null ? "preamble" : `task-${selectionIndex}`}:${current[0]!.id}`,
-      selectionIndex,
-      items: current,
-    });
-    current = [];
-  };
-
-  for (const item of items) {
-    const startsTask =
-      item.kind === "user" && item.injected !== true && !isSystemReminderText(item.text);
-    if (startsTask) {
-      flush();
-      selectionIndex = selectionIndex === null ? 0 : selectionIndex + 1;
-    }
-    current.push(item);
-  }
-  flush();
-  return groups;
-}
-
-/** A display window may start anywhere in the raw transcript. Never infer its offset
- * from row positions or text, which can repeat. Refuse incomplete/ambiguous alignment. */
-export function alignContextSelectionGroups<T extends ContextSelectableDisplayItem>(
-  groups: readonly ContextSelectionDisplayGroup<T>[],
-  turns: readonly SelectableContextTurn[],
-): ContextSelectionDisplayGroup<T>[] | null {
-  const events = new Map<string, number | null>();
-  const clients = new Map<string, number | null>();
-  const add = (map: Map<string, number | null>, id: string, index: number) => {
-    map.set(id, map.has(id) && map.get(id) !== index ? null : index);
-  };
-  turns.forEach((turn, index) => {
-    for (const id of turn.eventIds) add(events, id, index);
-    if (turn.clientMessageId) add(clients, turn.clientMessageId, index);
-  });
-  const aligned: ContextSelectionDisplayGroup<T>[] = [];
-  let previous: number | undefined;
-  for (const group of groups) {
-    if (group.selectionIndex === null) {
-      aligned.push(group);
-      continue;
-    }
-    const user = group.items[0]!;
-    // Repeated submit identities cannot prove which rendered history owns a range.
-    if (user.clientMessageId && clients.get(user.clientMessageId) === null) return null;
-    const index = user.sourceEventId
-      ? events.get(user.sourceEventId)
-      : user.clientMessageId
-        ? clients.get(user.clientMessageId)
-        : undefined;
-    if (index === undefined || index === null || (previous !== undefined && index !== previous + 1))
-      return null;
-    aligned.push({ ...group, selectionIndex: index });
-    previous = index;
-  }
-  return aligned;
-}
-
-/** Picked turns as inclusive event ranges; adjacent picks merge into one range. */
-export function selectedTurnRanges(
-  turns: readonly SelectableContextTurn[],
-  indexes: Iterable<number>,
-): Array<{ fromEventId: string; toEventId: string }> {
-  const ordered = [...new Set(indexes)].sort((a, b) => a - b);
-  const ranges: Array<{ fromEventId: string; toEventId: string }> = [];
-  let previous: number | undefined;
-  for (const index of ordered) {
-    const turn = turns[index];
-    if (!turn) throw new Error("Selected turn is outside the available turns");
-    if (previous !== undefined && index === previous + 1) {
-      ranges[ranges.length - 1]!.toEventId = turn.toEventId;
-    } else {
-      ranges.push({ fromEventId: turn.fromEventId, toEventId: turn.toEventId });
-    }
-    previous = index;
-  }
-  return ranges;
-}
-
-export function copyContextPackageOverrides(options: {
-  sourceBucket: string;
-  targetBucket: string;
-  modelOverrides: Record<string, string>;
-  permissionOverrides: Record<string, PermissionMode>;
-  goalOverrides: Record<string, boolean>;
-  defaultModel: string | null;
-  defaultPermission: PermissionMode | null;
-}): {
-  modelOverrides: Record<string, string>;
-  permissionOverrides: Record<string, PermissionMode>;
-  goalOverrides: Record<string, boolean>;
-} {
-  const sourceModel = options.modelOverrides[options.sourceBucket] ?? options.defaultModel;
-  const sourcePermission =
-    options.permissionOverrides[options.sourceBucket] ?? options.defaultPermission;
-  return {
-    modelOverrides: sourceModel
-      ? { ...options.modelOverrides, [options.targetBucket]: sourceModel }
-      : options.modelOverrides,
-    permissionOverrides: sourcePermission
-      ? { ...options.permissionOverrides, [options.targetBucket]: sourcePermission }
-      : options.permissionOverrides,
-    goalOverrides: { ...options.goalOverrides, [options.targetBucket]: false },
-  };
+export async function finishContextPackage(
+  directory: WorkbenchDirectory,
+  projectId: string | null,
+  sessionId: string,
+  title: string,
+  select: (project: string | null, id: string, current?: () => boolean) => Promise<void>,
+  options?: ContextPackageCreatedOptions,
+) {
+  if (!(await directory.refreshAfterRegistration())) throw Error("Session unavailable");
+  const target = directory.project(projectId).sessions.find((row) => row.id === sessionId);
+  if (!target?.directory || target.archived) throw Error("Session unavailable");
+  if (title) await directory.meta(projectId, sessionId, { customTitle: title });
+  // Creation and title changes survive a late completion. Focus belongs to the live selection.
+  if (options?.shouldActivate() ?? true)
+    await select(projectId, sessionId, options?.shouldActivate);
 }

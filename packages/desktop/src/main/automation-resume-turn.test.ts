@@ -213,3 +213,16 @@ test("resume takes the directory model under the task mode and rechecks before w
   await expect(resume("s", "again")).rejects.toThrow("revoked");
   expect(calls).toHaveLength(1);
 });
+
+test("a scheduled native continuation carries its occurrence id into the admitted user item", async () => {
+  const { bridge, calls } = fakeBridge(async () => ({ ok: true, result: { reason: "completed" } }));
+  const resume = createAutomationResumeTurn({
+    bridge: () => bridge,
+    notifyMissingTarget: async () => {},
+  });
+  await resume("s", "continue", undefined, { id: "j", createdAt: 12, runCount: 3 } as never);
+  expect(calls[0]?.params).toMatchObject({
+    clientMessageId: "automation:j:12:3",
+    trigger: "host_message",
+  });
+});

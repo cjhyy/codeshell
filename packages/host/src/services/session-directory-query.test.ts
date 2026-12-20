@@ -954,3 +954,71 @@ test("刷新过程中再提交会继续刷新，多个信号合并为一次，�
     { n: 2, session: { title: "last" } },
   ]);
 });
+
+test("目录只发布核实后的身份和团队信息，不公开简报，换模型清除原模型来源", async () => {
+  const f = fixture();
+  const state = f.register("lead");
+  f.manager.saveStateOrUpdateFields(state, { sessionBrief: "private instructions" });
+  f.manager.setSessionProfileChoice("lead", { kind: "profile", name: "writer" });
+  const patch = { team: { id: "editors", role: "lead" as const }, modelSource: "profile" as const };
+  const first = await f.meta("lead", patch, "team-op");
+  expect(first.session).toMatchObject({
+    ...patch,
+    profileChoice: { kind: "profile", name: "writer" },
+  });
+  expect(JSON.stringify(first.session)).not.toContain("private instructions");
+  f.reopen();
+  expect(await f.meta("lead", patch, "team-op")).toEqual(first);
+  await expect(f.meta("lead", { modelSource: "default" }, "team-op")).rejects.toThrow();
+  await f.meta("lead", { pinned: true });
+  f.manager.setSessionProfileChoice("lead", { kind: "none" });
+  expect((await f.list()).sessions[0]).toMatchObject({ ...patch, profileChoice: { kind: "none" } });
+  await f.settings("lead", { model: "other" });
+  const next = (await f.list()).sessions[0]!;
+  expect(next.modelSource).toBeUndefined();
+  expect(next.team).toEqual(patch.team);
+  f.hidden.add("lead");
+  await expect(f.meta("lead", { team: null })).rejects.toThrow();
+  expect((await f.list()).sessions).toEqual([]);
+});
+
+test("Goal 状态不进入全局目录，只有单会话读取提供未回答的问题", async () => {
+  const f = fixture();
+  f.register("goal");
+  const lifecycle = {
+    version: 1 as const,
+    phase: "waiting" as const,
+    waitingFor: "finite_background_work" as const,
+    waitKind: "user" as const,
+    waitingSinceMs: 3,
+    updatedAtMs: 2,
+    goalId: "g",
+    revision: 2,
+    config: { objective: "private-goal-objective" },
+    question: { text: "choose", detail: { level: "preference" } },
+  };
+  const state = f.manager.readSessionState("goal")!;
+  const goal = { ...lifecycle.config, goalId: lifecycle.goalId, revision: lifecycle.revision };
+  expect(f.manager.saveActiveGoal(state, goal)).toBe(true);
+  expect(f.manager.markGoalWaiting(state, goal, "user", { question: lifecycle.question })).toBe(
+    true,
+  );
+  await f.list();
+  const coverage = readDirectoryActivity(f.db, "goal")!.coverage;
+  const single = await f.service.single(f.auth, "goal", coverage);
+  expect(single.activeGoal).toMatchObject({ goalId: "g", waitingForUser: "choose" });
+  const { activeGoalStatus } = await import("./session-goal-status.js");
+  expect(activeGoalStatus(lifecycle)).toMatchObject({
+    objective: "private-goal-objective",
+    goalId: "g",
+    waitingForUser: "choose",
+  });
+  expect(
+    activeGoalStatus({
+      ...lifecycle,
+      question: { text: "choose", answer: { text: "done", revision: 2 } },
+    })?.waitingForUser,
+  ).toBeUndefined();
+  expect(activeGoalStatus(undefined)).toBeNull();
+  expect(JSON.stringify(await f.list())).not.toContain("private-goal-objective");
+});

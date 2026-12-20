@@ -261,19 +261,10 @@ test("a fresh plan finishes failed snapshot retirement without another epoch", a
   );
 });
 
-test("backs up current and legacy projections for every Main catalog alias", async () => {
+test("recovery ignores old renderer caches even under the canonical Session id", async () => {
   const f = fixture();
-  const { SessionCatalogStore } = await import("./session-catalog-store.js");
-  await new SessionCatalogStore().importLegacy({
-    project: {
-      sessions: [
-        { id: "ui-alias", engineSessionId: f.id, title: "synthetic", createdAt: 1, updatedAt: 1 },
-      ],
-      activeSessionId: "ui-alias",
-    },
-  });
   const hash = createHash("sha256")
-    .update(JSON.stringify(["project", "ui-alias"]))
+    .update(JSON.stringify(["__no_repo__", f.id]))
     .digest("hex");
   for (const kind of ["transcript-cache", "legacy-transcript-cache"]) {
     const path = join(directory, "desktop", kind);
@@ -289,10 +280,12 @@ test("backs up current and legacy projections for every Main catalog alias", asy
   const record = new SessionManager().readSessionState(f.id)!.outputHistoryRecovery!;
   const archive = join(sessionsRoot(), f.id, ".output-history-recovery", record.recoveryId);
   const aliases = readdirSync(archive).filter((name) => /^(current|legacy)-/.test(name));
-  expect(aliases.length).toBe(2);
-  expect(
-    aliases.map((name) => JSON.parse(readFileSync(join(archive, name), "utf8")).synthetic).sort(),
-  ).toEqual(["legacy-transcript-cache", "transcript-cache"]);
+  expect(aliases).toEqual([]);
+  for (const kind of ["transcript-cache", "legacy-transcript-cache"]) {
+    expect(readFileSync(join(directory, "desktop", kind, hash + ".json"), "utf8")).toEqual(
+      JSON.stringify({ synthetic: kind }),
+    );
+  }
 });
 
 test.each(["throw", "blocked"])(

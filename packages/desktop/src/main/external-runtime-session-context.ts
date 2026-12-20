@@ -3,14 +3,26 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { canonicalKey } from "@cjhyy/code-shell-core/internal";
 import { externalRuntimeSessionInstructions } from "../shared/external-runtime-session-instructions.js";
-import { NO_REPO_KEY, type SessionCatalogSnapshot } from "../shared/session-catalog.js";
+import {
+  unassignedSessionProject,
+  type SessionDirectoryEntry,
+} from "@cjhyy/code-shell-core/session-v2";
 import type { ProjectStore } from "./project-store.js";
 import { assertWorkspaceProfileName } from "./external-runtime-profile.js";
 import { MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS } from "./external-runtime-renderer-commands.js";
 
 export function createExternalRuntimeSessionContext(
   projects: Pick<ProjectStore, "resolveExactRootSync">,
-  load: () => Promise<SessionCatalogSnapshot>,
+  load: (
+    projectId: string,
+    sessionId: string,
+  ) => Promise<{
+    rows: Pick<
+      SessionDirectoryEntry,
+      "projectId" | "sessionId" | "title" | "archivedAt" | "profileChoice"
+    >[];
+    brief?: string;
+  }>,
   noRepoPath = join(homedir(), ".code-shell", "no-repo"),
 ) {
   return async (sessionId: string, mainRoot: string) => {
@@ -19,31 +31,34 @@ export function createExternalRuntimeSessionContext(
     const project = projects.resolveExactRootSync(mainRoot)?.project;
     if (!project && canonicalKey(mainRoot) !== canonicalKey(await realpath(noRepoPath)))
       throw new Error("external runtime Session project is unavailable");
-    const catalog = await load();
+    const key = project?.id ?? unassignedSessionProject;
+    const catalog = await load(key, sessionId);
     if (project && projects.resolveExactRootSync(mainRoot)?.project.id !== project.id)
       throw new Error("external runtime Session project changed");
     const projectRoot = project?.roots.find((root) => root.id === project.primaryRootId)?.path;
-    const rows = catalog.indices[project?.id ?? NO_REPO_KEY]?.sessions ?? [];
-    const source = rows.find((row) => (row.engineSessionId ?? row.id) === sessionId);
+    const rows = catalog.rows.filter(
+      (row) => row.projectId === key && row.archivedAt === undefined,
+    );
+    const source = rows.find((row) => row.sessionId === sessionId);
     const targets = projectRoot
-      ? rows
-          .filter((row) => !row.archived)
-          .map((row) => ({
-            sessionId: row.engineSessionId ?? row.id,
-            title: row.title,
-            workspaceRoot: projectRoot,
-          }))
+      ? rows.map((row) => ({
+          sessionId: row.sessionId,
+          title: row.title,
+          workspaceRoot: projectRoot,
+        }))
       : [];
     const developerInstructions = externalRuntimeSessionInstructions(
       sessionId,
-      source?.sessionBrief,
+      source ? catalog.brief : undefined,
       targets,
     );
     if ((developerInstructions?.length ?? 0) > MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS)
       throw new Error("external runtime context is too large");
     return {
       developerInstructions,
-      workspaceProfile: assertWorkspaceProfileName(source?.workspaceProfile),
+      workspaceProfile: assertWorkspaceProfileName(
+        source?.profileChoice?.kind === "profile" ? source.profileChoice.name : undefined,
+      ),
     };
   };
 }

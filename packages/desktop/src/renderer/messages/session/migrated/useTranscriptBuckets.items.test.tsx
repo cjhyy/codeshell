@@ -722,6 +722,7 @@ test("a live turn arriving while an earlier page loads stays; a double click rea
     return list(p);
   };
   await f.click("data-page", "older");
+  expect(props(f.find("data-page", "older")[0]).disabled).toBe(true);
   await f.click("data-page", "older");
   await f.act(() => f.append("s", turnOf([user("New request", "new"), delta("Working")], "live")));
   expect(f.text()).toContain("Working");

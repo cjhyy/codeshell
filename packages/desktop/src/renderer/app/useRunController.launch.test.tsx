@@ -1,3 +1,4 @@
+import { seedDirectory } from "../test-utils/directory.fixture";
 import { useWorkbenchFeed } from "./useWorkbenchFeed";
 import { afterEach, expect, test } from "bun:test";
 import { historyBridge } from "../../../scripts/history-page-fixture";
@@ -5,7 +6,7 @@ import { installDesktopSessions } from "../session-connection";
 import { SESSION_INPUT_NOT_POSTED } from "../../shared/agent-delivery";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
 import { mainChatReducer } from "./mainChatLocal";
 
@@ -80,7 +81,7 @@ test.each([
     sessions: [{ id: "session", title: "Session", createdAt: 1, updatedAt: 1 }],
     activeSessionId: "session",
   };
-  saveSessionIndex(null, index);
+  seedDirectory(null, index);
   const bucket = `${NO_REPO_KEY}::session`;
   const params: Parameters<typeof useRunController>[0] = {
     shell: {

@@ -1,5 +1,3 @@
-import { reconcileCatalogArchives } from "./session-catalog.js";
-import type { SessionCatalogSnapshot } from "../../shared/session-catalog.js";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import {
   archiveDiskSession,
@@ -19,7 +17,6 @@ export function sessionFileOperations(
   changed: (id: string) => Promise<void>,
   /** Output runs on its own lane; let in-flight appends land before files move. */
   drainOutput: () => Promise<void> = async () => {},
-  catalogChanged?: (snapshot: SessionCatalogSnapshot) => void,
   release?: (sessionId: string) => Promise<void>,
 ) {
   const route = (command: Command) => async (input: Change, grant: BusinessGrant) => {
@@ -61,8 +58,6 @@ export function sessionFileOperations(
         throw Error("Session storage is unavailable");
     }
     await changed(input.sessionId);
-    if (command === "sessions/archive" && catalogChanged)
-      await reconcileCatalogArchives(storage, [input.sessionId], catalogChanged);
   };
   return {
     "sessions/archive": route("sessions/archive"),

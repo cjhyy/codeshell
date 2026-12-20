@@ -1,3 +1,4 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import { readTurnSource, type TurnReviewCapture } from "../../shared/turn-diff-source";
 import type { FileRevealRequest } from "../chat/fileReveal";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -28,9 +29,7 @@ import {
 } from "../quickChatSession";
 import {
   clearPanelState,
-  loadSessionIndex,
   bucketKey,
-  projectBucketSegment as projectBucketSegmentFor,
   savePanelState,
   setActiveSession,
   type SessionIndex,
@@ -63,7 +62,7 @@ interface Params {
     activeBucketRef: MutableRefObject<string>;
     sessionIndices: Record<string, SessionIndex>;
     sessionIndicesRef: MutableRefObject<Record<string, SessionIndex>>;
-    setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
+
     /** Materialize the active draft and return its real session bucket. */
     materializeActiveSessionForPanel: () => string | null;
     /** Write a review directly to its captured bucket, avoiding global seed races. */
@@ -127,7 +126,6 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     activeBucketRef,
     sessionIndices,
     sessionIndicesRef,
-    setSessionIndices,
     materializeActiveSessionForPanel,
     appendReviewDraft,
   } = sessions;
@@ -364,7 +362,9 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         ? (sessionIndices[projectBucketSegment]?.sessions.find(
             (item) => item.id === ownerUiSessionId,
           )?.title ??
-          loadSessionIndex(projectId).sessions.find((item) => item.id === ownerUiSessionId)?.title)
+          workbenchDirectory
+            .project(projectId)
+            .sessions.find((item) => item.id === ownerUiSessionId)?.title)
         : undefined;
       const contextMode: QuickChatContextMode = sourceSessionId ? "full" : "blank";
       const session: QuickChatSessionRef = {
@@ -704,7 +704,13 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
 
   const openSubagent = useCallback(
     (selection: SubagentSelection): void => {
-      if (!selection.agentId?.trim()) return;
+      if (
+        !selection.agentId?.trim() ||
+        !selection.turnId ||
+        !selection.childSessionId ||
+        !selection.parentSessionId
+      )
+        return;
       updatePanelBucket(activeBucketRef.current, (state) => ({
         ...state,
         open: true,
@@ -812,10 +818,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
     // happened to be active. Mirrors handleNewConversation: clear
     // activeSessionId so a brand-new session materializes on first send.
     const projectId = activeProjectId;
-    setSessionIndices((prev) => ({
-      ...prev,
-      [projectBucketSegmentFor(projectId)]: setActiveSession(projectId, null),
-    }));
+    setActiveSession(projectId, null);
     seedComposer(t("misc.app.automationSeed"));
     setViewMode("chat");
   };

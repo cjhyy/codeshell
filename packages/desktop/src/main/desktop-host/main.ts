@@ -372,7 +372,6 @@ export function createDesktopHost(
       return () => { if (supervisor.taskRefreshDue === listener) supervisor.taskRefreshDue = undefined; };
     },
     automation,
-    catalogListeners: supervisor.catalogListeners,
     externalRuntimeCatalogListeners: supervisor.externalRuntimeCatalogListeners,
     knownGitRoots: supervisor.knownGitRoots,
     projectRegistryListeners: supervisor.projectRegistryListeners,

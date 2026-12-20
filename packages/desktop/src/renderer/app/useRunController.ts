@@ -1,3 +1,4 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reportRunResult } from "./workbenchResult";
 import {
@@ -22,19 +23,16 @@ import {
   type WorkbenchModelRoute,
 } from "./useSessionModelReconcile";
 import { titleFromWire } from "../chat/attachments";
-import { flushSessionPersistence } from "../sessionPersistence";
+
 import {
   toCorePermissionMode,
   toExternalRuntimePermission,
   type PermissionMode,
 } from "../chat/PermissionPill";
 import {
-  bindEngineSession,
   bucketKey,
-  loadSessionIndex,
   migrateBucketOverride,
   projectBucketSegment as projectBucketSegmentFor,
-  touchSession,
   type SessionIndex,
 } from "../transcripts";
 import {
@@ -98,7 +96,7 @@ interface Params {
     activeBucket: string;
     projects: TrackedProject[];
     sessionIndices: Record<string, SessionIndex>;
-    setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
+
     ensureActiveSession: (projectId: string | null) => string;
   };
   preferences: {
@@ -166,7 +164,6 @@ export function useRunController({
     activeBucket,
     projects,
     sessionIndices,
-    setSessionIndices,
     ensureActiveSession,
   } = session;
   const {
@@ -615,7 +612,7 @@ export function useRunController({
     // sessionId so the engineToBucket route is populated synchronously.
     const summary =
       sessionIndices[projectBucketSegment]?.sessions.find((s) => s.id === sid) ??
-      loadSessionIndex(targetProjectId).sessions.find((s) => s.id === sid);
+      workbenchDirectory.project(targetProjectId).sessions.find((s) => s.id === sid);
     // Keep the first turn's target when the draft acquires a durable id.
     const firstRun = wasDraft || (summary?.pendingFirstRun === true && !summary.engineSessionId);
     if (sendModelKey && firstRun) {
@@ -670,17 +667,13 @@ export function useRunController({
     // overwrite with the engine-generated id for legacy sessions).
     engineToBucketRef.current.set(engineSessionId, bucket);
 
-    // Queue persistence outside React's updater: React can defer or replay an
-    // updater, which would otherwise let the run start before the write exists.
-    const touched = touchSession(
-      targetProjectId,
-      sid,
-      titleFromWire(displayText),
-      firstRun && modelSource ? { modelSource } : undefined,
-    );
-    const needsBinding = summary?.engineSessionId !== engineSessionId;
-    setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: touched }));
-
+    if (firstRun)
+      workbenchDirectory.edit(targetProjectId, sid, (row) => ({
+        ...row,
+        title: row.title === "新对话" ? titleFromWire(displayText) : row.title,
+        modelSource,
+      }));
+    const needsBinding = firstRun;
     const opts = workbenchOptions({
       engineSessionId,
       bucket,
@@ -711,7 +704,7 @@ export function useRunController({
     // choice can edit it. Never publish cached UI defaults over Host settings.
     const permissionEdit = preferences.pendingPermissions?.current.get(bucket);
     const modelEdit = pendingDesktopModelChoice(bucket, sendModelKey);
-    let directorySaved = false;
+
     let routeRevoked = false;
     let inputSubmitted = false;
     let startupFailed = false;
@@ -744,8 +737,41 @@ export function useRunController({
     const bind = () => {
       if (!needsBinding || registered) return;
       registered = true;
-      const bound = bindEngineSession(targetProjectId, sid, engineSessionId);
-      setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: bound }));
+      const draft = workbenchDirectory
+        .project(targetProjectId)
+        .sessions.find((row) => row.id === sid);
+      if (draft?.pendingFirstRun)
+        workbenchDirectory.edit(targetProjectId, sid, ({ pendingFirstRun: _draft, ...row }) => ({
+          ...row,
+          engineSessionId,
+        }));
+      if (port) {
+        const patch = {
+          ...(modelSource && { modelSource }),
+          ...(summary?.teamId &&
+            summary.teamRole && { team: { id: summary.teamId, role: summary.teamRole } }),
+          ...((draft?.titleManual || summary?.titleManual) && {
+            customTitle: draft?.titleManual ? draft.title : summary?.title,
+          }),
+          ...(draft?.pinned && { pinned: true }),
+        };
+        if (Object.keys(patch).length)
+          void port.client
+            .updateMeta({
+              hostId: port.hostId,
+              sessionId: engineSessionId,
+              operationId: crypto.randomUUID(),
+              ...patch,
+            })
+            .catch((error) =>
+              toast({
+                message: t("misc.session.saveFailed"),
+                detail: String(error),
+                variant: "error",
+              }),
+            );
+        void workbenchDirectory.refresh();
+      }
     };
     const publishInput = () => {
       pendingLaunchesRef.current.delete(bucket);
@@ -764,7 +790,9 @@ export function useRunController({
       inputSubmitted = true;
     };
     const restoreUnsentInput = () => {
-      const owner = loadSessionIndex(targetProjectId).sessions.find((entry) => entry.id === sid);
+      const owner = workbenchDirectory
+        .project(targetProjectId)
+        .sessions.find((entry) => entry.id === sid);
       if (!owner || owner.archived) return;
       const restored = sendOpts.onUnsent?.(
         bucket,
@@ -775,11 +803,9 @@ export function useRunController({
         returnToQueue(bucket, [inFlightItem]);
     };
     pendingLaunchesRef.current.set(bucket, pendingLaunch);
-    // Only this conversation (and the directory) must be durable before it
-    // starts; other conversations' snapshot writes never delay a send.
-    const startRun = flushSessionPersistence({ bucket, inlineFailure: !!staged }).then(async () => {
+    const startRun = Promise.resolve().then(async () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return null;
-      directorySaved = true;
+
       verifyTarget();
       // External runtimes have no effort channel yet: refuse with the exact reason.
       if (externalRuntime && sendModelKey !== null && sendEffort)
@@ -822,7 +848,10 @@ export function useRunController({
             runtime: {
               start: (payload) => {
                 verifyTarget();
-                return window.codeshell.externalRuntime.start(payload);
+                return window.codeshell.externalRuntime.start({
+                  ...payload,
+                  ...(firstRun && opts.sessionBrief && { sessionBrief: opts.sessionBrief }),
+                });
               },
               send: (payload) => {
                 // A successful external start has already registered the
@@ -901,8 +930,7 @@ export function useRunController({
           return;
         }
         // Put the confirmed unsent head back before the queue can observe idle.
-        if (routeRevoked || startupFailed || (port && directorySaved && !inputSubmitted))
-          restoreUnsentInput();
+        if (routeRevoked || startupFailed || (port && !inputSubmitted)) restoreUnsentInput();
         const delivery =
           inputSubmitted && !externalRuntime && readRunDelivery(err, clientMessageId);
         if (delivery) {
@@ -943,9 +971,7 @@ export function useRunController({
           return;
         }
         playThemeSound("error");
-        const detail = directorySaved
-          ? String((err as Error)?.message ?? err) || t("misc.app.requestRejected")
-          : t("misc.session.sendSaveFailed");
+        const detail = String((err as Error)?.message ?? err) || t("misc.app.requestRejected");
         toast({ message: detail, variant: "error" });
         if ((startupFailed && sendOpts.continueGoal) || goalReplyUnsent()) throw err;
       })
@@ -1690,7 +1716,7 @@ export function useRunController({
         return uiSessionId;
       const summary = uiSessionId
         ? (sessionIndices[projectBucketSegment]?.sessions.find((s) => s.id === uiSessionId) ??
-          loadSessionIndex(projectId).sessions.find((s) => s.id === uiSessionId))
+          workbenchDirectory.project(projectId).sessions.find((s) => s.id === uiSessionId))
         : undefined;
       return summary?.engineSessionId ?? uiSessionId ?? undefined;
     },

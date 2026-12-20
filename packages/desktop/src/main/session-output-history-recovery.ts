@@ -9,9 +9,7 @@ import {
   OutputHistoryRecovery,
   listBackgroundWorkForUI,
   notificationQueue,
-  type OutputHistoryRecoveryEvidence,
 } from "@cjhyy/code-shell-core/internal";
-import { outputHistoryCacheEvidence } from "./session-output-history-evidence.js";
 import type { AgentBridge } from "./agent-bridge.js";
 import type { ExternalRuntimeControl } from "./external-runtime-control.js";
 import {
@@ -40,7 +38,6 @@ type RecoveryExternal = Pick<
 
 /** Shared trusted Desktop/mobile endpoint. Client payloads never supply storage paths or authority. */
 export class SessionOutputHistoryRecovery {
-  private readonly evidenceFiles = new Map<string, OutputHistoryRecoveryEvidence[]>();
   private readonly recovery: OutputHistoryRecovery;
   private readonly pendingRetirement = new Map<string, () => void>();
   /** Prepared registrations whose settle is still owed under the held fence. */
@@ -73,9 +70,7 @@ export class SessionOutputHistoryRecovery {
       };
     },
   ) {
-    this.recovery = new OutputHistoryRecovery(() => sessionsRoot(), {
-      evidence: (sessionId) => this.evidenceFiles.get(sessionId) ?? [],
-    });
+    this.recovery = new OutputHistoryRecovery(() => sessionsRoot());
   }
   private async assertIdle(sessionId: string, owner?: number) {
     const bridge = this.deps.bridge();
@@ -212,17 +207,10 @@ export class SessionOutputHistoryRecovery {
       return { status: "blocked", sessionId, reason: "busy" };
     }
     try {
-      const files = await outputHistoryCacheEvidence(sessionId, authorized.projectId);
-      authorized.assertCurrent();
       assertOutputHistoryWriteAvailable(sessionId);
-      await this.assertIdle(sessionId, authorized.ownerWebContentsId);
-      authorized.assertCurrent();
-      this.evidenceFiles.set(sessionId, files);
       return this.recovery.plan(sessionId, this.authority(sessionId, authorized));
     } catch {
       return { status: "blocked", sessionId, reason: "unavailable" };
-    } finally {
-      this.evidenceFiles.delete(sessionId);
     }
   }
   async apply(
@@ -243,11 +231,6 @@ export class SessionOutputHistoryRecovery {
     try {
       await this.assertIdle(sessionId, authorized.ownerWebContentsId);
       authorized.assertCurrent();
-      const files = await outputHistoryCacheEvidence(sessionId, authorized.projectId);
-      authorized.assertCurrent();
-      await this.assertIdle(sessionId, authorized.ownerWebContentsId);
-      authorized.assertCurrent();
-      this.evidenceFiles.set(sessionId, files);
       const authority = this.authority(sessionId, authorized);
       const validated = this.recovery.validate(sessionId, input, authority);
       if (validated) {
@@ -332,7 +315,6 @@ export class SessionOutputHistoryRecovery {
     } catch {
       return { status: "blocked", sessionId, reason: "busy" };
     } finally {
-      this.evidenceFiles.delete(sessionId);
       // Only a retained fence can still settle a preparation in this process.
       if (!this.pendingRetirement.has(sessionId)) this.pendingRegistration.delete(sessionId);
       release?.();

@@ -1,11 +1,14 @@
+import type { AskUserMessage } from "../types";
+import { describeActivity } from "../topbar/liveActivity";
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
-import { loadSessionIndex, renameSessionLocal } from "../transcripts";
+
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/I18nProvider";
 import { openAfterRecoveryStatus } from "./workbenchRecoveryStatus";
 import type { SessionState } from "@cjhyy/code-shell-session-client";
 
 export type WorkbenchContext = NonNullable<NonNullable<SessionState["status"]>["context"]>;
+import { openChild, type SubagentSelection } from "../subagents/SubagentNavigation";
 import { workbenchClient } from "../session-connection";
 import { SessionMessages, type SessionMessageActions } from "../messages/session/SessionMessages";
 import { desktopBrowserActions } from "../messages/session/browserActions";
@@ -16,7 +19,7 @@ import {
   adoptPersistedGoalProgress,
   adoptPersistedGoalQuestion,
 } from "../goalClock";
-import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
+import type { MainChatAction } from "./mainChatLocal";
 
 type Controls = {
   search?: string;
@@ -30,44 +33,32 @@ type Controls = {
   setQueuedInputs: React.Dispatch<React.SetStateAction<QueuedInputState>>;
   steeredIdsRef: React.RefObject<Set<string>>;
   injectedSteerIdsRef: React.RefObject<Set<string>>;
-  mainChatRef: React.RefObject<MainChatLocalMap>;
   dispatchMain: React.Dispatch<MainChatAction>;
 };
 
-function reconcileGoal(c: Controls, current: () => boolean) {
-  const { bucket, sessionId } = c;
-  if (!sessionId || !window.codeshell.goalGet) return;
-  const shown = () => c.mainChatRef.current[bucket]?.activeGoal ?? null;
-  const expected = shown();
-  void window.codeshell
-    .goalGet(sessionId)
-    .then((r) => {
-      if (!current() || r.ok === false || shown() !== expected) return;
-      const goal = r.goal
-        ? adoptPersistedGoalPause(
-            adoptPersistedGoalProgress(
-              adoptPersistedGoalQuestion(
-                {
-                  objective: r.goal,
-                  goalId: r.goalId,
-                  revision: r.revision,
-                  paused: r.paused ?? false,
-                  round: 0,
-                  setAtMs: r.setAtMs,
-                },
-                r.waitingForUser,
-                r.waitingForUserDetail,
-                r.openQuestion,
-                r.openQuestionDetail,
-              ),
-              r.progress,
-            ),
-            r.pauseReason,
-          )
-        : null;
-      if (goal || expected) c.dispatchMain({ type: "goal_read", bucket, expected, goal });
-    })
-    .catch(() => {});
+export function goalFromStatus(r: NonNullable<SessionState["status"]>["activeGoal"]) {
+  return r
+    ? adoptPersistedGoalPause(
+        adoptPersistedGoalProgress(
+          adoptPersistedGoalQuestion(
+            {
+              objective: r.objective,
+              goalId: r.goalId,
+              revision: r.revision,
+              paused: r.paused,
+              round: 0,
+              setAtMs: r.setAtMs,
+            },
+            r.waitingForUser,
+            r.waitingForUserDetail,
+            r.openQuestion,
+            r.openQuestionDetail,
+          ),
+          r.progress,
+        ),
+        r.pauseReason,
+      )
+    : null;
 }
 
 function acknowledgeSteers(c: Controls, state: SessionState) {
@@ -143,40 +134,66 @@ export function useWorkbenchFeed(controls: Controls) {
   );
   // Bind interactive controls to the same live waiters as the item cards.
   // The separate approval channel owns the command payload, never history.
-  const actions = useSyncExternalStore(observe, () => {
+  function liveActions() {
     const view = client?.current;
     if (
       !view ||
       !hello ||
-      client?.hello !== hello ||
+      client.hello !== hello ||
       client.selectedSessionId !== sessionId ||
-      phase !== "ready"
+      phase !== "ready" ||
+      latest.current.bucket !== bucket
     )
-      return "";
+      return [];
     const state = view.state;
-    return JSON.stringify(state.pending);
-  });
+    if (
+      state.session?.projectId !== projectId ||
+      state.session?.sessionId !== sessionId ||
+      !state.pending ||
+      (!state.pending.questions.length && !state.pending.approvals.length)
+    )
+      return [];
+    return state.items.flatMap((item) => {
+      if (item.type !== "question" && item.type !== "approval") return [];
+      const request = view.action(item);
+      return request
+        ? [
+            {
+              kind: item.type,
+              requestId: request.requestId,
+              toolCallId: item.toolCallId,
+              itemId: item.itemId,
+            },
+          ]
+        : [];
+    });
+  }
+  // An item can arrive after its waiter or disappear before the next status.
+  useSyncExternalStore(observe, () => JSON.stringify(liveActions()));
   function actionable(kind: "question" | "approval", id: string) {
-    if (!client) return !window.codeshell.sessionV3;
-    const view = client.current;
-    if (!actions || !view || client.hello !== hello || client.selectedSessionId !== sessionId)
-      return false;
-    const state = view.state;
-    return (
-      state.session?.projectId === projectId &&
-      state.items.some((item) => item.type === kind && view.action(item)?.requestId === id)
-    );
+    return liveActions().some((a) => a.kind === kind && a.requestId === id);
+  }
+  function questions(cards: readonly AskUserMessage[]) {
+    return liveActions().flatMap((action) => {
+      if (action.kind !== "question") return [];
+      const card = cards.find(
+        (c) =>
+          c.requestId === action.requestId &&
+          c.engineSessionId === sessionId &&
+          (!c.toolCallId || !action.toolCallId || c.toolCallId === action.toolCallId) &&
+          c.answer === undefined,
+      );
+      return card ? [card] : [];
+    });
   }
   useLayoutEffect(() => {
     if (!client || !sessionId || pending || !projectId) return;
     let alive = true;
-    let goalRead = 0;
     let previous = "";
-    // The Goal read is merged per connection and view: a new connection that
-    // resumed this Session rereads once even if no turn or status changed.
-    let read: { connection: object; view: object; key: string } | undefined;
+    let goalKey: string | undefined;
+    let goalConnection: object | undefined;
     let running: string | undefined;
-    let title: string | undefined;
+
     const update = () => {
       if (!alive || latest.current.bucket !== bucket || client.selectedSessionId !== sessionId)
         return;
@@ -195,41 +212,24 @@ export function useWorkbenchFeed(controls: Controls) {
       )
         return;
       const c = latest.current;
-      if (
-        !state.syncing &&
-        state.session.titleSource === "generated" &&
-        title !== state.session.title
-      ) {
-        title = state.session.title;
-        const alias = loadSessionIndex(c.projectId).sessions.find(
-          (row) => (row.engineSessionId ?? row.id) === sessionId,
-        );
-        if (alias && !alias.titleManual && alias.title !== state.session.title)
-          renameSessionLocal(c.projectId, alias.id, state.session.title);
-      }
       acknowledgeSteers(c, state);
       const turn = state.turns.at(-1);
       if (state.syncing || state.phase === "failed" || state.hasNewer) return;
-      const goal = state.items
-        .slice()
-        .reverse()
-        .find((item) => item.type === "goal" && !item.parentItemId);
+      const activeGoal = state.status?.activeGoal;
+      if (activeGoal !== undefined) {
+        const current = JSON.stringify([state.incarnation, activeGoal]);
+        if (goalKey !== current || goalConnection !== connection) {
+          goalKey = current;
+          goalConnection = connection;
+          c.dispatchMain({ type: "goal_status", bucket, goal: goalFromStatus(activeGoal) });
+        }
+      }
       const key = JSON.stringify([
         state.incarnation,
         turn?.turnId,
         turn?.status,
-        goal?.updatedOrdinal,
         state.status?.runState,
       ]);
-      if (read?.connection !== connection || read.view !== view || read.key !== key) {
-        read = { connection, view: view!, key };
-        const check = ++goalRead;
-        reconcileGoal(
-          c,
-          () =>
-            alive && check === goalRead && client.hello === connection && client.current === view,
-        );
-      }
       if (previous === key) return;
       previous = key;
       const runState = state.status?.runState ?? state.session.runState;
@@ -318,7 +318,10 @@ export function useWorkbenchFeed(controls: Controls) {
     !client.localInputs(sessionId, projectId).length;
   const render =
     client && sessionId && projectId && phase && !empty
-      ? (onRetry?: (id: string) => void) =>
+      ? (
+          onRetry?: (id: string) => void,
+          onViewSubagent?: (target: SubagentSelection) => void,
+        ) =>
           (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) =>
             waiting ? (
               <AwaitingRecoveryStatus key={bucket} />
@@ -330,6 +333,7 @@ export function useWorkbenchFeed(controls: Controls) {
                 sendEpoch={sendEpoch}
                 actions={{
                   ...interaction,
+                  onChild: onViewSubagent && openChild(onViewSubagent),
                   browser: hello && desktopBrowserActions(hello.hostId),
                   onReview: controls.review
                     ? ({ item, path }) => {
@@ -360,7 +364,21 @@ export function useWorkbenchFeed(controls: Controls) {
                       }
                     : undefined,
                 }}
-                trailing={trailing}
+                trailing={
+                  overview?.showActivity ? (
+                    <>
+                      <div
+                        data-session-activity=""
+                        className="px-4 py-1 text-sm font-medium text-muted-foreground motion-safe:animate-pulse"
+                      >
+                        {describeActivity(overview.activity)}
+                      </div>
+                      {trailing}
+                    </>
+                  ) : (
+                    trailing
+                  )
+                }
                 onRetry={onRetry}
               />
             )
@@ -370,6 +388,7 @@ export function useWorkbenchFeed(controls: Controls) {
     overview,
     phase,
     actionable,
+    questions,
     context,
     offline: !!window.codeshell.sessionV3 && !hello,
   };

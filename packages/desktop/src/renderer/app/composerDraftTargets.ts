@@ -1,3 +1,4 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
 import { resolveAttachmentSessionId } from "../attachmentSession";
@@ -6,7 +7,7 @@ import { emptyComposerMetadata, type ComposerMetadata } from "../chat/composerMe
 import type { AttachmentSelection } from "../ChatView";
 import { loadProjects } from "../projects";
 import type { SessionUiAuthority } from "../sessionUiAuthority";
-import { loadSessionIndex, type SessionSummary } from "../transcripts";
+import { type SessionSummary } from "../transcripts";
 import { EMPTY_ATTACHMENTS, parsePanelBucket, type ComposerDraftsMap } from "./appUtils";
 
 /** Root captured when this App materialized a draft into a pre-send UI Session. */
@@ -132,9 +133,9 @@ export function createComposerDraftTargets(
       return false;
     }
     if (!target.sessionId) return true;
-    const owner = loadSessionIndex(target.projectId).sessions.find(
-      (session) => session.id === target.sessionId,
-    );
+    const owner = workbenchDirectory
+      .project(target.projectId)
+      .sessions.find((session) => session.id === target.sessionId);
     return Boolean(
       owner &&
       !owner.archived &&
@@ -216,7 +217,7 @@ export function createComposerDraftTargets(
     const origin = parsePanelBucket(targetBucket);
     let engineSessionId = resolveAttachmentSessionId(
       origin.sessionId,
-      loadSessionIndex(origin.projectId).sessions,
+      workbenchDirectory.project(origin.projectId).sessions,
     );
     let invalidated = false;
     const isCurrent = (): boolean => {

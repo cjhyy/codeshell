@@ -1,10 +1,7 @@
 import { advanceAutoCompaction, type AutoCompaction } from "./autoCompaction";
-import { noteDesktopModelChoice } from "./useSessionModelReconcile";
 import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import { flushSync } from "react-dom";
-import { runStateForReason } from "@cjhyy/code-shell-web";
 
 import {
   bgCompletionText,
@@ -14,35 +11,19 @@ import {
 } from "../types";
 import {
   bucketKey,
-  loadSessionIndex,
-  NO_REPO_KEY,
   projectBucketSegment as projectBucketSegmentFor,
-  renameSessionLocal,
-  touchSession,
-  updateSessionRunStatus,
-  upsertImportedSession,
   type SessionIndex,
 } from "../transcripts";
 import { findAskUserOrigin, resolveBucket } from "../streamRouting";
 import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
-import type { PermissionMode } from "../chat/PermissionPill";
 import {
   isQuickChatBucket,
   isQuickChatSessionId,
   type QuickChatSessionRef,
 } from "../quickChatSession";
-import {
-  makeCreateProjectForCwd,
-  loadProjects,
-  resolveProjectCwds,
-  type TrackedProject,
-} from "../projects";
-import { placeLiveAutomationSession } from "../automation/liveSession";
-import { planDiskRebuild } from "../automation/rebuildFromDisk";
-import { isCaseInsensitivePlatform } from "../automation/pathMatch";
-import { browserPartitionForBucket, fromMobilePermissionMode } from "./appUtils";
-import { titleFromWire } from "../chat/attachments";
-import { normalizeExternalRuntimeModelKey } from "../../shared/external-runtime-models";
+import { browserPartitionForBucket } from "./appUtils";
+import { workbenchDirectory } from "../workbenchDirectory";
+import { findNotificationSession } from "./notificationSessionNavigation";
 import {
   questionOrigin,
   syncQuestionCards,
@@ -59,8 +40,6 @@ import type {
   AgentLifecycleEvent,
   ApprovalRequestEnvelope,
   ApprovalResolvedEnvelope,
-  MobilePermissionMode,
-  MobileSessionSettingsEnvelope,
   StreamEventEnvelope,
 } from "../../preload/types";
 
@@ -86,19 +65,15 @@ interface Params {
     approvalBucketsRef: MutableRefObject<Map<string, string>>;
     setApprovalQueue: Dispatch<SetStateAction<ApprovalRequestEnvelope[]>>;
     setApproval: Dispatch<SetStateAction<ApprovalState>>;
-    setPermissionOverrides: Dispatch<SetStateAction<Record<string, PermissionMode>>>;
     /** Questions still waiting for a person, for the "needs you" page and badges. */
     setPendingQuestions?: Dispatch<SetStateAction<PendingQuestion[]>>;
   };
   sessions: {
     setQueuedInputs: Dispatch<SetStateAction<QueuedInputState>>;
     setUnreadBuckets: Dispatch<SetStateAction<Set<string>>>;
-    setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
-    setProjects: Dispatch<SetStateAction<TrackedProject[]>>;
     setQuickChatSessions: Dispatch<SetStateAction<Record<string, QuickChatSessionRef>>>;
     setCollapsedProjects: Dispatch<SetStateAction<Set<string>>>;
     setRevealedSessionIds: Dispatch<SetStateAction<Record<string, string>>>;
-    setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
   };
   activity: {
     setBusyForKey: (key: string, value: boolean) => void;
@@ -141,30 +116,17 @@ export function useHostSubscriptions({
     quickChatSessionsRef,
     questionHoldersRef,
   } = routing;
-  const {
-    approvalBucketsRef,
-    setApprovalQueue,
-    setApproval,
-    setPermissionOverrides,
-    setPendingQuestions,
-  } = permissions;
+  const { approvalBucketsRef, setApprovalQueue, setApproval, setPendingQuestions } = permissions;
   const publishedQuestionsRef = useRef<PendingQuestion[]>([]);
   const {
     setQueuedInputs,
     setUnreadBuckets,
-    setSessionIndices,
-    setProjects,
     setQuickChatSessions,
     setCollapsedProjects,
     setRevealedSessionIds,
-    setModelOverrides,
   } = sessions;
   const { setBusyForKey, setLifecycle, setBusyKeys } = activity;
   const pendingApprovalIdsRef = useRef(new Set<string>());
-  // Phone choices that arrived before Desktop placed their Session in a bucket.
-  const pendingMobileSettingsRef = useRef(
-    new Map<string, { permissionMode?: PermissionMode; modelKey?: string }>(),
-  );
   const coreApprovalIdsRef = useRef(new Set<string>());
   const externalRuntimeSessionIdsRef = useRef(new Set<string>());
   const externalApprovalsRef = useRef({
@@ -360,27 +322,6 @@ export function useHostSubscriptions({
         return;
       }
 
-      // session_title: LLM-generated sidebar title (first turn only).
-      // Reuse the session_started bucket-parse pattern. Never clobber a
-      // manual rename (titleManual flag set by handleRenameSession).
-      if (event.type === "session_title") {
-        if (isQuickChatBucket(target)) return;
-        const sep = target.indexOf("::");
-        if (sep > 0) {
-          const projectBucketSegment = target.slice(0, sep);
-          const uiSessionId = target.slice(sep + 2);
-          const projectId = projectBucketSegment === NO_REPO_KEY ? null : projectBucketSegment;
-          if (uiSessionId && uiSessionId !== "_none_") {
-            setSessionIndices((prev) => {
-              const cur = prev[projectBucketSegment]?.sessions.find((s) => s.id === uiSessionId);
-              if (!cur || cur.titleManual) return prev; // never clobber manual rename
-              const next = renameSessionLocal(projectId, uiSessionId, event.title);
-              return { ...prev, [projectBucketSegment]: next };
-            });
-          }
-        }
-      }
-
       // A *sub-agent's* turn_complete / error carries an agentId (engine.ts
       // injects it into every child stream event). It must NOT clear the main
       // bucket's busy flag, mark it unread, or terminate the automation run —
@@ -432,236 +373,41 @@ export function useHostSubscriptions({
         // Don't null runningBucketRef here — another concurrent send may
         // still be using it as a fallback. The ref is only a soft hint;
         // engineToBucketRef is the authoritative routing for in-flight runs.
-
-        // Flip a live automation session's runStatus from its frozen "running"
-        // to a terminal state. Without this it stays "running" forever, which
-        // (a) makes delete treat a long-finished run as in-flight, and (b)
-        // keeps it out of the backfill dedup skip-set. Find the owning session
-        // by engineSessionId (== local id for automation imports) and update it.
-        if (env.sessionId) {
-          const eid = env.sessionId;
-          const projectsNow = loadProjects();
-          for (const rid of [null as string | null, ...projectsNow.map((project) => project.id)]) {
-            const owner = loadSessionIndex(rid).sessions.find(
-              (s) => s.source === "automation" && s.engineSessionId === eid,
-            );
-            if (owner) {
-              const terminalState =
-                event.type === "error" ? "error" : runStateForReason(event.reason ?? "completed");
-              const nextIdx = updateSessionRunStatus(
-                rid,
-                owner.id,
-                terminalState === "error"
-                  ? "failed"
-                  : terminalState === "idle"
-                    ? "cancelled"
-                    : "completed",
-              );
-              setSessionIndices((prev) => ({ ...prev, [projectBucketSegmentFor(rid)]: nextIdx }));
-              break;
-            }
-          }
-        }
       }
     };
     const offStream = window.codeshell.onStreamEvent(handleStreamEvent);
-    // Live automation session: main announces {sessionId, cwd, title} once when
-    // an in-main automation run emits session_started. Stream events carry no
-    // cwd, so without this the run can't be attributed to a project until the
-    // next startup disk-backfill. We create the sidebar session immediately
-    // (reusing the source:"automation" import machinery) and register the route
-    // so this run's subsequent stream events land in the right bucket.
     const offAutomationSession = window.codeshell.onAutomationSession((meta) => {
-      window.codeshell.log("automation.session.announce", {
-        sessionId: meta.sessionId,
-        cwd: meta.cwd,
-      });
-      // Idempotency: if any repo already has this engine session (a prior
-      // announce, or a disk-backfilled import), don't duplicate.
-      const projectsNow = loadProjects();
-      const alreadyKnown = [
-        null as string | null,
-        ...projectsNow.map((project) => project.id),
-      ].some((rid) =>
-        loadSessionIndex(rid).sessions.some((s) => s.engineSessionId === meta.sessionId),
-      );
-      if (alreadyKnown) {
-        // Still (re)register the route in case the table was wiped by a remount.
-        const knownProjectId =
-          [null as string | null, ...projectsNow.map((project) => project.id)].find((rid) =>
-            loadSessionIndex(rid).sessions.some((s) => s.engineSessionId === meta.sessionId),
-          ) ?? null;
-        engineToBucketRef.current.set(meta.sessionId, bucketKey(knownProjectId, meta.sessionId));
-        replayUnboundStream(meta.sessionId);
-        return;
-      }
-      void (async () => {
-        const resolvedMeta = meta;
-        const projectsAfterResolve = loadProjects();
-        const existingProjectId = [
-          null as string | null,
-          ...projectsAfterResolve.map((project) => project.id),
-        ].find((rid) =>
-          loadSessionIndex(rid).sessions.some((s) => s.engineSessionId === meta.sessionId),
-        );
-        if (existingProjectId !== undefined) {
-          engineToBucketRef.current.set(
-            meta.sessionId,
-            bucketKey(existingProjectId, meta.sessionId),
-          );
-          replayUnboundStream(meta.sessionId);
-          return;
-        }
-        const projectFactory = makeCreateProjectForCwd(projectsAfterResolve);
-        const resolvedForCwd = await resolveProjectCwds([resolvedMeta.cwd], "live");
-        const placement = placeLiveAutomationSession(resolvedMeta, projectsAfterResolve, {
-          caseInsensitive: isCaseInsensitivePlatform(),
-          createProjectForCwd: projectFactory.createProjectForCwd,
-          resolvedForCwd,
-        });
-        if (!placement) return;
-        const { projectId, summary } = placement;
-        const nextIdx = upsertImportedSession(projectId, summary);
-        const bucket = bucketKey(projectId, summary.id);
-        // Register the route so this run's stream events (already arriving) bucket
-        // correctly. The session_started handler's reverse-lookup would also find
-        // it now that it's on disk, but setting the fast path is cheap.
-        engineToBucketRef.current.set(meta.sessionId, bucket);
-        // Mark the bucket busy NOW so the sidebar shows the running spinner
-        // immediately. Automation never goes through send() (it runs headless in
-        // main), so without this the run-now session would sit with no status
-        // indicator until — and only ever — turn_complete, which then clears busy
-        // and (if off-screen) flips it to the unread dot. The announce arrives
-        // before this run's session_started stream event (automation-host emits
-        // onSession() then emit() on the same ordered channel), so no turn_complete
-        // can clear this before we set it. asking>running>unread precedence then
-        // matches interactive chat.
-        // The triggering prompt is the Session's own first user item.
-        setBusyForKey(bucket, true);
-        if (projectFactory.changed()) setProjects(projectsAfterResolve.slice());
-        setSessionIndices((prev) => ({ ...prev, [projectBucketSegmentFor(projectId)]: nextIdx }));
-        replayUnboundStream(meta.sessionId);
-      })();
+      void announceHostSession(meta, "automation");
     });
     let hostAnnouncementSequence = 0;
     const revealedAnnouncementSequences = new Map<string, number>();
     const announceHostSession = async (
-      meta: {
-        sessionId: string;
-        cwd: string;
-        title: string;
-        prompt: string;
-        clientMessageId?: string;
-        permissionMode?: MobilePermissionMode;
-      },
-      source: "mobile" | "pet-delegation",
+      meta: { sessionId: string; clientMessageId?: string; cronJobId?: string },
+      source: "mobile" | "pet-delegation" | "automation",
     ): Promise<void> => {
       const announcementSequence = ++hostAnnouncementSequence;
-      window.codeshell.log(`${source}.session.announce`, {
-        sessionId: meta.sessionId,
-        cwd: meta.cwd,
-      });
-      const projectsNow = loadProjects();
-      const knownProjectId = [
-        null as string | null,
-        ...projectsNow.map((project) => project.id),
-      ].find((rid) =>
-        loadSessionIndex(rid).sessions.some(
-          (s) => s.engineSessionId === meta.sessionId || s.id === meta.sessionId,
-        ),
-      );
-      const known =
-        knownProjectId !== undefined
-          ? loadSessionIndex(knownProjectId).sessions.find(
-              (s) => s.engineSessionId === meta.sessionId || s.id === meta.sessionId,
-            )
-          : undefined;
-
-      let projectId: string | null;
-      let sessionId: string;
-      let nextIdx: SessionIndex;
-      const title = titleFromWire(meta.prompt || meta.title || meta.sessionId);
-
-      if (known) {
-        projectId = knownProjectId ?? null;
-        sessionId = known.id;
-        nextIdx = touchSession(projectId, sessionId, title);
-      } else {
-        const projectFactory = makeCreateProjectForCwd(projectsNow);
-        const now = Date.now();
-        const resolvedForCwd = await resolveProjectCwds([meta.cwd], "live");
-        const [placement] = planDiskRebuild(
-          [
-            {
-              id: meta.sessionId,
-              engineSessionId: meta.sessionId,
-              cwd: meta.cwd,
-              title,
-              updatedAt: now,
-              origin: "desktop",
-            },
-          ],
-          projectsNow,
-          {
-            caseInsensitive: isCaseInsensitivePlatform(),
-            createProjectForCwd: projectFactory.createProjectForCwd,
-            resolvedForCwd,
-          },
-        );
-        if (!placement) return;
-        projectId = placement.projectId;
-        sessionId = placement.summary.id;
-        nextIdx = upsertImportedSession(projectId, {
-          ...placement.summary,
-          title,
-          createdAt: now,
-          updatedAt: now,
-        });
-        if (projectFactory.changed()) setProjects(projectsNow.slice());
-      }
-
+      const lookup = () => findNotificationSession(workbenchDirectory.snapshot(), meta.sessionId);
+      if (!lookup()) await workbenchDirectory.refresh();
+      const entry = lookup();
+      if (!entry || entry.session.archived || !approvalHandlingActive) return;
+      const { projectId, session } = entry;
+      const sessionId = session.id;
+      if (source === "automation" && session.source === "automation" && meta.cronJobId)
+        workbenchDirectory.edit(projectId, sessionId, (row) => ({
+          ...row,
+          cronJobId: meta.cronJobId,
+        }));
       const bucket = bucketKey(projectId, sessionId);
-      if (source === "mobile") {
-        // Permission messages can precede both the announcement and its async
-        // project lookup. An explicit event wins over the announcement's copy.
-        const alreadyAdopted =
-          known ||
-          resolveBucket(meta.sessionId, engineToBucketRef.current, sessionIndicesRef.current, null);
-        const pending = pendingMobileSettingsRef.current.get(meta.sessionId);
-        pendingMobileSettingsRef.current.delete(meta.sessionId);
-        const mode =
-          pending?.permissionMode ??
-          (!alreadyAdopted && meta.permissionMode !== undefined
-            ? fromMobilePermissionMode(meta.permissionMode)
-            : undefined);
-        if (mode !== undefined) {
-          // Commit the override before publishing the new index: otherwise a
-          // Desktop permission snapshot can send its global default for this row.
-          flushSync(() => setPermissionOverrides((prev) => ({ ...prev, [bucket]: mode })));
-        }
-        const modelKey = pending?.modelKey;
-        if (modelKey !== undefined) {
-          noteDesktopModelChoice(bucket, modelKey);
-          setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
-        }
-      }
       engineToBucketRef.current.set(meta.sessionId, bucket);
       window.codeshell.registerBrowserSessionBucket({
         sessionId: meta.sessionId,
         bucket,
         partition: browserPartitionForBucket(bucket),
       });
-      // Both announcements follow Host acceptance on a different channel from
-      // the mirrored output, so a fast run can complete before either arrives.
-      // The announced prompt is the Session's own user item.
-      if (
-        !meta.clientMessageId ||
-        !finishedRuns.has(JSON.stringify([meta.sessionId, meta.clientMessageId]))
-      )
+      if (session.runStatus === "running" || session.runStatus === "waiting")
         setBusyForKey(bucket, true);
       const projectKey = projectBucketSegmentFor(projectId);
-      sessionIndicesRef.current = { ...sessionIndicesRef.current, [projectKey]: nextIdx };
-      setSessionIndices((prev) => ({ ...prev, [projectKey]: nextIdx }));
+      sessionIndicesRef.current = workbenchDirectory.snapshot();
       if (
         source === "pet-delegation" &&
         announcementSequence > (revealedAnnouncementSequences.get(projectKey) ?? 0)
@@ -1090,54 +836,6 @@ export function useHostSubscriptions({
       }
       previousHostStatus = status;
     });
-    const offMobileSessionSettings = window.codeshell.onMobileSessionSettings(
-      (env: MobileSessionSettingsEnvelope) => {
-        if (!env.sessionId) return;
-        const settings = {
-          ...(env.permissionMode !== undefined
-            ? { permissionMode: fromMobilePermissionMode(env.permissionMode) }
-            : {}),
-          ...(env.modelKey ? { modelKey: normalizeExternalRuntimeModelKey(env.modelKey) } : {}),
-        };
-        if (settings.permissionMode === undefined && settings.modelKey === undefined) return;
-        const bucketFromRoute =
-          engineToBucketRef.current.get(env.sessionId) ||
-          resolveBucket(
-            env.sessionId,
-            engineToBucketRef.current,
-            sessionIndicesRef.current,
-            runningBucketRef.current,
-          );
-        let bucket = bucketFromRoute;
-        if (!bucket) {
-          for (const [projectBucketSegment, index] of Object.entries(sessionIndicesRef.current)) {
-            const summary = index.sessions.find((s) => s.id === env.sessionId);
-            if (summary) {
-              bucket = bucketKey(
-                projectBucketSegment === NO_REPO_KEY ? null : projectBucketSegment,
-                summary.id,
-              );
-              break;
-            }
-          }
-        }
-        if (!bucket) {
-          const pending = pendingMobileSettingsRef.current.get(env.sessionId);
-          pendingMobileSettingsRef.current.set(env.sessionId, { ...pending, ...settings });
-          return;
-        }
-        pendingMobileSettingsRef.current.delete(env.sessionId);
-        // These are explicit choices for the target Session. Comparing them to
-        // the foreground project's defaults can erase a background restriction.
-        const { permissionMode, modelKey } = settings;
-        if (permissionMode !== undefined)
-          setPermissionOverrides((prev) => ({ ...prev, [bucket]: permissionMode }));
-        if (modelKey !== undefined) {
-          noteDesktopModelChoice(bucket, modelKey);
-          setModelOverrides((prev) => ({ ...prev, [bucket]: modelKey }));
-        }
-      },
-    );
     const offStatus = window.codeshell.onStatus((evt) => {
       window.codeshell.log("status", evt as Record<string, unknown>);
     });
@@ -1244,7 +942,7 @@ export function useHostSubscriptions({
       offApproval();
       offApprovalResolved();
       offHostReconnect?.();
-      offMobileSessionSettings();
+
       offStatus();
       offExternalSessionState?.();
       offLifecycle();

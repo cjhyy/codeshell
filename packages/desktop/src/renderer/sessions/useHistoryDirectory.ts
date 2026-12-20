@@ -20,7 +20,7 @@ function errorCode(error: unknown) {
 
 // Own the directory only for this page and physical binding. A mutation
 // already accepted by the bridge can finish after navigation.
-function connect(publish: (listing: Listing) => void) {
+export function connectDirectory(publish: (listing: Listing, projects?: string[]) => void) {
   const owner = installDesktopSessions(),
     client = owner.client;
   let hello: Hello | undefined, directory: Directory | undefined;
@@ -59,14 +59,17 @@ function connect(publish: (listing: Listing) => void) {
     const sessions = loaded
       ? (directory?.ids.flatMap((id) => directory!.view.rows(id)) ?? [])
       : null;
-    publish({
-      generation,
-      client,
-      sessions: unavailable && !sessions?.length ? null : sessions,
-      refreshing: loading || !!directory?.view.loading,
-      error,
-      unavailable,
-    });
+    publish(
+      {
+        generation,
+        client,
+        sessions: unavailable && !sessions?.length ? null : sessions,
+        refreshing: loading || !!directory?.view.loading,
+        error,
+        unavailable,
+      },
+      directory?.ids ?? [],
+    );
   }
   async function refresh() {
     if (loading || !hello || disposed) return false;
@@ -187,10 +190,10 @@ function connect(publish: (listing: Listing) => void) {
 export function useHistoryDirectory() {
   const [listing, set] = useState(initial);
   const [attempt, retry] = useState(0);
-  const ref = useRef<ReturnType<typeof connect> | null>(null);
+  const ref = useRef<ReturnType<typeof connectDirectory> | null>(null);
   useEffect(() => {
     try {
-      const handle = connect(set);
+      const handle = connectDirectory((listing) => set(listing));
       ref.current = handle;
       return () => {
         ref.current = null;

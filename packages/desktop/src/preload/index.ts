@@ -75,7 +75,6 @@ import { createPetApi } from "./pet-api";
 import { createProjectAuthorityApi } from "./project-authority-api";
 import { createProjectPanelVersionApi } from "./project-panel-version-api";
 import { createPanelMutationApi } from "./panel-mutation-api";
-import { createSessionCatalogApi } from "./session-catalog-api";
 import { createApprovalLogApi } from "./approval-log-api";
 import { createPreloadRpcIdFactory, takePreloadRpcResponse } from "./rpc-identity";
 import {
@@ -96,9 +95,9 @@ import type { PanelAppWindowTarget } from "../shared/panel-apps";
 import type { GoalConfig, MobileServerEvent, RunResult } from "@cjhyy/code-shell-core";
 import type {
   CodeshellApi,
-  DesktopHostStatus,
   RpcResponse,
   ForkSessionResult,
+  ForkSessionParams,
   StreamEventEnvelope,
   ApprovalRequestEnvelope,
   ApprovalResolvedEnvelope,
@@ -111,6 +110,7 @@ import type {
 } from "./types";
 import { createNativePluginsApi } from "./native-plugins-api";
 import { forwardAgentSideEffectEvent } from "./agent-side-effect-events";
+import { createSessionBridgeApi } from "./session-bridge-api";
 import { sessionAttachmentSaveBridge } from "./session-attachment-save";
 type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
 
@@ -452,7 +452,10 @@ function rpc(
   timeoutMs: number = RPC_TIMEOUT_MS,
 ): Promise<RpcResponse> {
   const id = nextRpcId();
-  const sendIpc = () => rpcIpc(id, method, params, timeoutMs);
+  const sendIpc = () =>
+    method === "agent/forkSession" && (params?.mode === "summary" || params?.mode === "selection")
+      ? Promise.reject(new Error("Context packages require the workbench Host"))
+      : rpcIpc(id, method, params, timeoutMs);
   return agentCommandsHost && isDesktopAgentMethod(method)
     ? agentCommandsHost.agentCommand(method, params, timeoutMs, id, sendIpc)
     : sendIpc();
@@ -692,21 +695,7 @@ function browserActivity(sessionId: string, ids: string[], view: "title" | "page
 }
 
 contextBridge.exposeInMainWorld("codeshell", {
-  ...(desktopHost && {
-    sessionV3: desktopHost.sessionV3,
-    sessionV2: {
-      initialize: () => desktopHost.initializeSessionV2(),
-      listProjects: desktopHost.sessionV2.listProjects.bind(desktopHost.sessionV2),
-      listSessions: desktopHost.sessionV2.listSessions.bind(desktopHost.sessionV2),
-      readOutput: desktopHost.sessionV2.readOutput.bind(desktopHost.sessionV2),
-      readItem: desktopHost.sessionV2.readItem.bind(desktopHost.sessionV2),
-      output: desktopHost.sessionV2.output.bind(desktopHost.sessionV2),
-      resolveSession: desktopHost.sessionV2.resolveSession.bind(desktopHost.sessionV2),
-      submitInput: desktopHost.sessionV2.submitInput.bind(desktopHost.sessionV2),
-      getInputReceipt: desktopHost.sessionV2.getInputReceipt.bind(desktopHost.sessionV2),
-    },
-    onDesktopHostStatus: (cb: (status: DesktopHostStatus) => void) => desktopHost.subscribe(cb),
-  }),
+  ...(desktopHost && createSessionBridgeApi(desktopHost)),
   ...createNotificationNavigationApi(ipcRenderer),
   onNotificationFallback: (receive: (notice: NotificationFallback) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, notice: NotificationFallback) =>
@@ -719,11 +708,10 @@ contextBridge.exposeInMainWorld("codeshell", {
   },
   ...createProfilePluginExportApi(ipcRenderer),
   ...createProfileMemoryPromotionApi(ipcRenderer, configurationHost),
-  /** Main-process platform, exposed explicitly so renderer layout doesn't infer it from UA strings. */
   platform: process.platform,
   hasWindowTitleBarOverlay:
     process.platform === "win32" && process.argv.includes("--codeshell-titlebar-overlay"),
-  sessionCatalog: createSessionCatalogApi(ipcRenderer, configurationHost),
+  workbenchSlot: process.argv.find((arg) => arg.startsWith("--codeshell-workbench-slot="))?.split("=")[1],
   approvalLog: createApprovalLogApi(desktopHost),
   /**
    * Resolve a browser File created by an explicit picker/drop to its local
@@ -871,17 +859,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   keepWaitingForQuestion: (sessionId: string, requestId: string) =>
     rpc("agent/approvalKeepWaiting", { sessionId, requestId }),
   closeSession: (sessionId: string) => rpc("agent/closeSession", { sessionId }),
-  forkSession: (params: {
-    sourceSessionId: string;
-    targetSessionId?: string;
-    mode: "full" | "summary" | "selection";
-    forkKind?: "side";
-    throughEventId?: string;
-    ranges?: Array<{ fromEventId: string; toEventId: string }>;
-    includeToolHistory?: boolean;
-    summary?: string;
-    quickChatClaimId?: string;
-  }) => rpc("agent/forkSession", params).then(rpcResult<ForkSessionResult>),
+  forkSession: (params: ForkSessionParams) =>
+    rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>),
   compactSession: (sessionId: string) =>
     rpc("agent/query", { type: "compact", sessionId }).then(rpcResult) as Promise<{
       type: "compact";
@@ -1717,6 +1696,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       hasGoal?: boolean;
       initialContext?: string;
       developerInstructions?: string;
+      sessionBrief?: string;
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
     }): Promise<ExternalStartReceipt> =>

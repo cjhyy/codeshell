@@ -1,8 +1,9 @@
+import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import type { ActiveGoal } from "../types";
-import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import { NO_REPO_KEY } from "../transcripts";
 import { goalReplyKey } from "../../shared/goal-questions";
 import { useRunController } from "./useRunController";
 import { mainChatReducer } from "./mainChatLocal";
@@ -89,7 +90,7 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     ],
     activeSessionId: "A",
   };
-  saveSessionIndex(null, index);
+  seedDirectory(null, index);
   const params: Parameters<typeof useRunController>[0] = {
     shell: {
       t: ((key: string) => key) as any,

@@ -11,6 +11,7 @@ import { compareIds, utf8Length } from "../session/item-fold/utf8.js";
 import { sessionItemLimits as limits } from "../session/item-fold/limits.js";
 import {
   byteString,
+  goalQuestion,
   itemsView,
   largeText,
   sessionItem,
@@ -72,7 +73,22 @@ const settingsPatch = {
   model: sessionSettings.shape.model.unwrap().nullable().optional(),
   effort: sessionSettings.shape.effort.unwrap().nullable().optional(),
 };
+const teamBinding = z.strictObject({
+  id: z.string().min(1).max(256),
+  role: z.enum(["lead", "member"]),
+});
+const modelSource = z.enum(["session", "profile", "default"]);
+const profileChoice = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("inherit") }),
+  z.strictObject({ kind: z.literal("none") }),
+  z.strictObject({
+    kind: z.literal("profile"),
+    name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  }),
+]);
 const metaPatch = {
+  team: teamBinding.nullable().optional(),
+  modelSource: modelSource.nullable().optional(),
   /** `null` clears a custom title and falls back to the generated one. */
   customTitle: z.string().min(1).max(512).nullable().optional(),
   pinned: z.boolean().optional(),
@@ -81,6 +97,8 @@ const metaPatch = {
 /** An omitted field is left alone. `null` clears it back to the defaults. */
 export type SessionSettingsPatch = { [K in keyof SessionSettingChoices]?: string | null };
 export type SessionMetaPatch = {
+  team?: z.infer<typeof teamBinding> | null;
+  modelSource?: z.infer<typeof modelSource> | null;
   customTitle?: string | null;
   pinned?: boolean;
   archived?: boolean;
@@ -118,6 +136,9 @@ export const directoryEntry = z.strictObject({
   kind: z.literal("work"),
   source: sessionSource,
   title: z.string().max(512),
+  profileChoice: profileChoice.optional(),
+  team: teamBinding.optional(),
+  modelSource: modelSource.optional(),
   titleSource: z.enum(["custom", "generated", "firstMessage", "sessionId"]),
   createdAt: time,
   /** Time of the newest indexed item, never a file modification time. */
@@ -452,6 +473,8 @@ export const sessionV3Methods = {
       })
       .refine(
         (value) =>
+          value.team !== undefined ||
+          value.modelSource !== undefined ||
           value.customTitle !== undefined ||
           value.pinned !== undefined ||
           value.archived !== undefined,
@@ -571,6 +594,27 @@ export const sessionStatus = z.strictObject({
       cumulativeCacheReadTokens: count.optional(),
       cumulativeCacheCreationTokens: count.optional(),
     })
+    .optional(),
+  /** Only the authorized live session gets its private Goal. Null explicitly clears it. */
+  activeGoal: z
+    .strictObject({
+      objective: byteString(limits.largeField),
+      goalId: v3Id,
+      revision: count,
+      paused: z.boolean(),
+      setAtMs: time.optional(),
+      pauseReason: z
+        .enum(["time_budget", "token_budget", "turn_limit", "no_progress", "user_stop"])
+        .optional(),
+      progress: z
+        .strictObject({ rounds: count, activeMs: time, runningSinceMs: time.optional() })
+        .optional(),
+      waitingForUser: byteString(limits.largeField).optional(),
+      waitingForUserDetail: goalQuestion.optional(),
+      openQuestion: byteString(limits.largeField).optional(),
+      openQuestionDetail: goalQuestion.optional(),
+    })
+    .nullable()
     .optional(),
   pending: sessionPending,
   link: linkState.optional(),

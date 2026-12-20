@@ -1,3 +1,4 @@
+import { externalRuntimeSessionInstructions } from "../shared/external-runtime-session-instructions.js";
 import { assertWorkspaceProfileName } from "./external-runtime-profile.js";
 import { parseExternalRuntimeProfileChoice } from "./external-runtime-profile-choice.js";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models.js";
@@ -83,7 +84,15 @@ export async function startExternalRendererSession(
   );
   const planMode = settings ? settings.admission.planMode : payload?.planMode === true;
   const context = await readSessionContext(sessionId, workspace.mainRoot);
-  const instructions = [context.developerInstructions, developerInstructions]
+  const sessionBrief =
+    settings?.admission.creating && typeof payload.sessionBrief === "string"
+      ? payload.sessionBrief
+      : undefined;
+  const instructions = [
+    externalRuntimeSessionInstructions(sessionId, sessionBrief),
+    context.developerInstructions,
+    developerInstructions,
+  ]
     .filter(Boolean)
     .join("\n\n");
   if (instructions.length > MAX_EXTERNAL_RUNTIME_CONTEXT_CHARS)
@@ -92,6 +101,7 @@ export async function startExternalRendererSession(
   const started = await control.ensure({
     creation: {
       origin: "desktop",
+      ...(sessionBrief && { sessionBrief }),
       settings: settings?.admission.initial ?? {},
     },
     kind: parsed.kind,

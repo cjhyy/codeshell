@@ -132,6 +132,7 @@ export function createAutomationResumeTurn(deps: {
         requireExisting: true,
         requireUnarchived: true,
         trigger: "host_message",
+        ...(job ? { clientMessageId: automationOccurrenceId(job) } : {}),
         // Narrow-only: the Session's own grants cannot lift the task's tier.
         ...(plan.kind === "bound" && plan.permissionCeiling
           ? { permissionCeiling: plan.permissionCeiling }

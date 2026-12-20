@@ -20,9 +20,8 @@ import {
   Plug,
   X,
 } from "lucide-react";
-import { MessageStream, type ContextPackageCreatedHandler } from "./MessageStream";
-import type { SubagentSelection } from "./subagents/SubagentNavigation";
-import type { ActiveGoal, Message } from "./types";
+import type { ContextPackageCreatedHandler } from "./contextSelection";
+import type { ActiveGoal } from "./types";
 import { loadHistory, pushHistory } from "./promptHistory";
 import { PermissionPill, type PermissionMode } from "./chat/PermissionPill";
 import { RunPermissionProfileButton } from "./chat/RunPermissionProfileButton";
@@ -109,6 +108,7 @@ import {
   chatLinkRequiredMcpRequest,
   composerLinkResources,
   type ChatLinkResourceIntent,
+  type LinkEvidence,
 } from "./chat/linkResourceIntents";
 import { isDraftBucket } from "./transcripts";
 
@@ -123,6 +123,8 @@ export interface AttachmentSelection {
   ) => void;
   updateMetadata?: React.Dispatch<React.SetStateAction<ComposerMetadata>>;
 }
+
+const NO_LINK_EVIDENCE: readonly LinkEvidence[] = [];
 
 interface Props {
   /** Quick chats reuse the normal composer but omit durable-session controls. */
@@ -141,31 +143,14 @@ interface Props {
     trailing: React.ReactNode,
     actions: import("./messages/session/SessionMessages").SessionMessageActions,
   ) => React.ReactNode;
-  messages: Message[];
-  /** Recent read-only projection shown before the durable journal catches up. */
-  displayMessages?: Message[];
-  /** Show completed history in pages in the transcript. */
-  pageHistory?: boolean;
-  /**
-   * True while an EXISTING session picked from the sidebar is being hydrated
-   * (no localStorage projection yet). `messages` is empty in this frame, but it
-   * is NOT a fresh draft — show a loading placeholder instead of the "新建对话"
-   * welcome hero so we don't flash "new chat" before history paints.
-   */
-  awaitingHydration?: boolean;
-  historyHasMore?: boolean;
-  historyLoading?: boolean;
-  historyFailed?: boolean;
-  historyLimitReached?: boolean;
-  onLoadEarlierHistory?: () => Promise<void>;
-  turnEpoch?: number;
+  /** Only live question controls. All conversation rows belong to sessionFeed. */
+  messages: readonly AskUserMessage[];
+  linkEvidence?: readonly LinkEvidence[];
   /** Engine session id — lets the Files-Changed card do turn-level undo/redo. */
   engineSessionId?: string | null;
-  liveTurnActive?: boolean;
   onContextPackageCreated?: ContextPackageCreatedHandler;
   onSummarizeToNewSession?: () => void;
   handoffCharLimit?: number;
-  onViewSubagent?: (selection: SubagentSelection) => void;
   contextSelectionRequest?: number;
   sendBucket?: string;
   /** Retain the operation ID of a draft restored before delivery. */
@@ -347,24 +332,14 @@ export function ChatView({
   onRemoveRemoteFile,
   messages,
   sessionFeed,
-  displayMessages,
-  pageHistory = false,
-  awaitingHydration = false,
-  historyHasMore = false,
-  historyLoading = false,
-  outputHistoryRecovery,
-  deliveryEpoch = 0,
-  historyFailed = false,
-  historyLimitReached = false,
-  onLoadEarlierHistory,
-  turnEpoch,
-  engineSessionId,
-  liveTurnActive,
   onContextPackageCreated,
   onSummarizeToNewSession,
   handoffCharLimit,
-  onViewSubagent,
   contextSelectionRequest,
+  linkEvidence = NO_LINK_EVIDENCE,
+  outputHistoryRecovery,
+  deliveryEpoch = 0,
+  engineSessionId,
   sendBucket,
   draftClientMessageId,
   onReadLinkResource,
@@ -498,8 +473,7 @@ export function ChatView({
     updateMetadataField("localFilePaths", next);
   const [dragOver, setDragOver] = useState(false);
   const [contextSelectionOpen, setContextSelectionOpen] = useState(false);
-  // Lightbox for staged attachment thumbnails (click to zoom). Mirrors
-  // MessageStream's gallery zoom.
+  // Lightbox for staged attachment thumbnails.
   const [zoomed, setZoomed] = useState<{ items: LightboxItem[]; index: number } | null>(null);
   const historyAttachment = useHistoryAttachment();
   const setDraft = useCallback<Props["onDraftChange"]>(
@@ -1325,8 +1299,7 @@ export function ChatView({
           // Not sent: the question is still open, so give the answer back.
           setFailedGoalReply(question);
           // (Unless the user has already typed something else meanwhile.)
-          if (!sessionFeed && (!latestDraft.current || latestDraft.current === draft))
-            setDraft(draft);
+          if (!latestDraft.current || latestDraft.current === draft) setDraft(draft);
         });
       }
     }
@@ -1711,16 +1684,8 @@ export function ChatView({
     }
   }, [openAsk?.requestId]);
 
-  // A truly new/draft chat has no messages AND isn't mid-hydration. An existing
-  // session being hydrated also has messages.length === 0 for a frame, but must
-  // NOT render as the welcome hero (see awaitingHydration) — it shows a loading
-  // placeholder below instead.
-  const isNewChat =
-    !sessionFeed &&
-    (displayMessages ?? messages).length === 0 &&
-    !awaitingHydration &&
-    !historyFailed &&
-    !historyHasMore;
+  // The shared feed owns loading, retry and paging. Only a draft has no view.
+  const isNewChat = !sessionFeed && !openAsk && !openAsyncAsks.length && !pendingApproval;
 
   // Codex-style inline approvals: when an approval is pending, drop
   // the full ApprovalCard at the tail of the chat stream so it scrolls
@@ -1728,7 +1693,7 @@ export function ChatView({
   // composer only when the inline card scrolls out of the viewport.
   const inlineApprovalRef = useRef<HTMLDivElement>(null);
   const [inlineApprovalVisible, setInlineApprovalVisible] = useState(true);
-  // Bumped on each user send so the MessageStream unconditionally snaps to the
+  // Bumped on each user send so the session view snaps to the
   // bottom + re-arms follow — the user always sees their own message, even if
   // they had scrolled up to read history.
   const [sendEpoch, setSendEpoch] = useState(0);
@@ -1767,9 +1732,9 @@ export function ChatView({
       new Map(
         linkIntents
           .filter((intent) => intent.bucket === sendBucket && intent.cwd === conversationRoot)
-          .map((intent) => [intent, chatLinkReadOutcome(intent, messages)]),
+          .map((intent) => [intent, chatLinkReadOutcome(intent, linkEvidence)]),
       ),
-    [linkIntents, messages, sendBucket, conversationRoot],
+    [linkIntents, linkEvidence, sendBucket, conversationRoot],
   );
   useEffect(() => {
     const consumed = new Set(
@@ -1789,7 +1754,7 @@ export function ChatView({
       });
       for (const source of linkProvenance.current) {
         if (source.bucket !== sendBucket || source.cwd !== conversationRoot) continue;
-        const request = chatLinkRequiredMcpRequest(source, messages);
+        const request = chatLinkRequiredMcpRequest(source, linkEvidence);
         if (!request) continue;
         const candidate = { ...source, backend: "mcp" as const, mcpRequest: request };
         if (resolvedMcpRequests.current.has(mcpRequestKey(candidate))) continue;
@@ -1808,13 +1773,13 @@ export function ChatView({
       }
       return changed ? next : previous;
     });
-  }, [linkReadOutcomes, sendBucket, conversationRoot, messages]);
+  }, [linkReadOutcomes, sendBucket, conversationRoot, linkEvidence]);
   const visibleLinkIntents = linkIntents.filter(
     (intent) =>
       intent.bucket === sendBucket &&
       intent.cwd === conversationRoot &&
       linkReadOutcomes.get(intent) !== "succeeded" &&
-      messages.some(
+      linkEvidence.some(
         (message) =>
           message.kind === "user" &&
           // Queued human submissions are echoed as injected steering messages too. The
@@ -2002,90 +1967,44 @@ export function ChatView({
         The welcome block below owns the flex-1 and centers itself instead.
       */}
       {outputHistoryRecovery}
-      {sessionFeed ? (
-        sessionFeed(
-          sendEpoch,
-          <>
-            {inlineApproval}
-            {chatLinkResources}
-          </>,
-          {
-            onAttachment: historyAttachment.onAttachment,
-            onApproval: pendingApproval
-              ? ({ request }) => {
-                  if (request.requestId !== pendingApproval.requestId) return;
-                  inlineApprovalRef.current?.querySelector<HTMLElement>("button:enabled")?.focus();
+      {sessionFeed?.(
+        sendEpoch,
+        <>
+          {inlineApproval}
+          {chatLinkResources}
+        </>,
+        {
+          onExtendGoal,
+          contextSelection:
+            localRuntime && onContextPackageCreated
+              ? {
+                  request: contextSelectionRequest,
+                  busy,
+                  onCreated: onContextPackageCreated,
+                  onChange: setContextSelectionOpen,
+                  onSummarize: onSummarizeToNewSession,
+                  handoffCharLimit,
                 }
               : undefined,
-            onQuestion: hasQuestions
-              ? ({ request }) => {
-                  const dock = questionDockRef.current;
-                  const card = Array.from(
-                    dock?.querySelectorAll<HTMLElement>("[data-question-request]") ?? [],
-                  ).find((el) => el.dataset.questionRequest === request.requestId);
-                  card
-                    ?.querySelector<HTMLElement>("textarea:enabled, input:enabled, button:enabled")
-                    ?.focus();
-                }
-              : undefined,
-          },
-        )
-      ) : awaitingHydration ? (
-        // Existing session picked from the sidebar, not hydrated yet: owns the
-        // flex-1 stream space with a centered spinner so the pane isn't blank
-        // and doesn't flash the new-chat hero before history paints.
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
-          <Loader2 className="size-5 animate-spin" />
-          <span className="text-sm">{t("chat.loadingSession")}</span>
-        </div>
-      ) : (
-        !isNewChat && (
-          <MessageStream
-            messages={messages}
-            displayMessages={displayMessages}
-            pageHistory={pageHistory}
-            historyKey={sendBucket}
-            readOnly={displayMessages !== undefined}
-            history={
-              onLoadEarlierHistory && {
-                hasMore: historyHasMore,
-                loading: historyLoading,
-                failed: historyFailed,
-                limitReached: historyLimitReached,
-                loadEarlier: onLoadEarlierHistory,
+          onAttachment: historyAttachment.onAttachment,
+          onApproval: pendingApproval
+            ? ({ request }) => {
+                if (request.requestId !== pendingApproval.requestId) return;
+                inlineApprovalRef.current?.querySelector<HTMLElement>("button:enabled")?.focus();
               }
-            }
-            turnEpoch={turnEpoch}
-            localRuntime={localRuntime}
-            engineSessionId={engineSessionId}
-            liveTurnActive={liveTurnActive}
-            onExtendGoal={displayMessages === undefined ? onExtendGoal : undefined}
-            trailing={
-              <>
-                {inlineApproval}
-                {chatLinkResources}
-              </>
-            }
-            trailingKey={
-              [
-                pendingApproval?.requestId,
-                ...visibleLinkIntents.map((intent) => intent.clientMessageId),
-              ]
-                .filter(Boolean)
-                .join(":") || null
-            }
-            cwd={conversationRoot}
-            rootId={conversationRootId}
-            rootStatus={conversationRootStatus}
-            sendEpoch={sendEpoch}
-            onContextPackageCreated={onContextPackageCreated}
-            onSummarizeToNewSession={onSummarizeToNewSession}
-            handoffCharLimit={handoffCharLimit}
-            onViewSubagent={onViewSubagent}
-            onContextSelectionChange={setContextSelectionOpen}
-            contextSelectionRequest={contextSelectionRequest}
-          />
-        )
+            : undefined,
+          onQuestion: hasQuestions
+            ? ({ request }) => {
+                const dock = questionDockRef.current;
+                const card = Array.from(
+                  dock?.querySelectorAll<HTMLElement>("[data-question-request]") ?? [],
+                ).find((el) => el.dataset.questionRequest === request.requestId);
+                card
+                  ?.querySelector<HTMLElement>("textarea:enabled, input:enabled, button:enabled")
+                  ?.focus();
+              }
+            : undefined,
+        },
       )}
 
       {!contextSelectionOpen && showStickyApproval && (

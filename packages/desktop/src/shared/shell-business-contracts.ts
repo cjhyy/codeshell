@@ -32,7 +32,6 @@ import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type { CatalogEdits } from "./catalog-edits.js";
 import type { ProjectRegistryOperations } from "./project-registry-operations.js";
 import type { RendererConfigurationTarget } from "./renderer-configuration.js";
-import type { SessionCatalogApi } from "./session-catalog.js";
 
 type Operation<F extends (...args: any[]) => Promise<unknown>> = {
   input: Parameters<F>[0];
@@ -262,9 +261,13 @@ export interface ShellBusinessOperations
     result: void;
   };
 
-  "catalog/load": Operation<SessionCatalogApi["load"]>;
-  "catalog/importLegacy": Operation<SessionCatalogApi["importLegacy"]>;
-  "catalog/apply": Operation<SessionCatalogApi["apply"]>;
+  "session/workbenchDirectory": {
+    input: { projectId?: string; sessionId?: string };
+    result: {
+      rows: import("@cjhyy/code-shell-core/session-v2").SessionDirectoryEntry[];
+      brief?: string;
+    };
+  };
 }
 
 export type CallShellBusiness = <K extends keyof ShellBusinessOperations>(

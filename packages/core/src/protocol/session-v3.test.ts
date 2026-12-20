@@ -644,3 +644,20 @@ test("every item carries its position inside the frame that created it", () => {
   expect(sessionItem.safeParse(missing).success).toBe(false);
   expect(base.ordinalInFrame).toBe(0);
 });
+
+test("目录元数据要求团队与角色成对，拒绝注入简报或身份", () => {
+  const params = sessionV3["session-v2/sessions/updateMeta"].params;
+  const key = { hostId: "host", sessionId: "lead", operationId: "update" };
+  expect(
+    params.safeParse({ ...key, team: { id: "edit", role: "lead" }, modelSource: "profile" })
+      .success,
+  ).toBe(true);
+  for (const patch of [
+    { team: { id: "edit" } },
+    { team: { role: "lead" } },
+    { sessionBrief: "private" },
+    { profileChoice: { kind: "none" } },
+    { modelSource: "other" },
+  ])
+    expect(params.safeParse({ ...key, pinned: true, ...patch }).success).toBe(false);
+});

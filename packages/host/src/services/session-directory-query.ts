@@ -1,3 +1,4 @@
+import { activeGoalStatus } from "./session-goal-status.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import type { SessionState } from "@cjhyy/code-shell-core";
@@ -85,6 +86,7 @@ export type DirectoryAnswer =
       scope: string;
       session: SessionDirectoryEntry;
       activity: DirectoryActivity;
+      activeGoal?: ReturnType<typeof activeGoalStatus>;
     }
   | { kind: "dirty"; ids: string[] }
   | { kind: "release"; token: string }
@@ -191,7 +193,10 @@ export class SessionDirectoryQuery {
 
   private entry(view: DirectoryView, state: SessionState, activity: DirectoryActivity) {
     const { sessionId, projectId, createdAt, pendingQuestions, pendingApprovals, link } = view;
-    const { customTitle, pinnedAt, archivedAt } = storedSessionMeta(this.db, sessionId);
+    const { customTitle, pinnedAt, archivedAt, team, modelSource } = storedSessionMeta(
+      this.db,
+      sessionId,
+    );
     const { settings } = storedSessionSettings(this.db, sessionId);
     const branch = state.workspace?.worktree?.branch;
     return directoryEntry.parse({
@@ -201,6 +206,13 @@ export class SessionDirectoryQuery {
       createdAt,
       kind: "work",
       source: sourceFor(this.db, view, state),
+      ...(team && { team }),
+      ...(modelSource && { modelSource }),
+      ...(state.profileChoice || state.workspaceProfile
+        ? {
+            profileChoice: state.profileChoice ?? { kind: "profile", name: state.workspaceProfile },
+          }
+        : {}),
       ...titleFor(sessionId, customTitle, state.title, activity.firstMessage),
       lastActivityAt: activity.activity ?? createdAt,
       settings,
@@ -284,6 +296,7 @@ export class SessionDirectoryQuery {
           epoch: this.epoch,
           scope,
           session: entry,
+          activeGoal: activeGoalStatus(state.goalLifecycle),
           activity,
         };
       }

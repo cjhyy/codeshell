@@ -73,9 +73,8 @@ describe("trust-store", () => {
     expect(paths.every((projectPath) => parsed[projectPath] === "trusted")).toBe(true);
   });
 
-  test("trust and catalog mutations sharing the desktop directory cannot steal their own lock", async () => {
+  test("concurrent trust mutations sharing the desktop directory cannot steal their own lock", async () => {
     const trustUrl = pathToFileURL(join(import.meta.dir, "trust-store.ts")).href;
-    const catalogUrl = pathToFileURL(join(import.meta.dir, "session-catalog-store.ts")).href;
     const corePackage = join(import.meta.dir, "../../../core/package.json");
     // Run the actual stores in an isolated process so a regressed orphaned
     // heartbeat cannot contaminate the surrounding test runner.
@@ -87,7 +86,6 @@ describe("trust-store", () => {
         import { createRequire } from "node:module";
         import { setImmediate as immediate } from "node:timers/promises";
         import { __setTrustFileForTest, setTrust } from ${JSON.stringify(trustUrl)};
-        import { SessionCatalogStore } from ${JSON.stringify(catalogUrl)};
         const { getLocks } = createRequire(${JSON.stringify(corePackage)})("proper-lockfile/lib/lockfile");
         __setTrustFileForTest(${JSON.stringify(file)});
         const errors = [];
@@ -106,8 +104,7 @@ describe("trust-store", () => {
           await immediate();
         }
         const started = Date.now();
-        const catalog = new SessionCatalogStore({ file: ${JSON.stringify(join(root, "desktop", "session-catalog.json"))} });
-        await catalog.apply({ projectKey: "fixture", upserts: [{ id: "s1", values: { title: "saved", createdAt: 1, updatedAt: 1 } }] });
+        await setTrust(${JSON.stringify(join(root, "other"))},"trusted");
         await pending;
         await new Promise(resolve => setTimeout(resolve, 25));
         console.log(JSON.stringify({ observedAsyncHolder, durationMs: Date.now() - started, errors }));
@@ -128,10 +125,7 @@ describe("trust-store", () => {
     expect(result.observedAsyncHolder).toBe(false);
     expect(result.durationMs).toBeLessThan(2000);
     expect(JSON.parse(await readFile(file, "utf8"))[await realpath(root)]).toBe("untrusted");
-    expect(
-      JSON.parse(await readFile(join(root, "desktop", "session-catalog.json"), "utf8")).indices
-        .fixture.sessions[0].title,
-    ).toBe("saved");
+    expect(Object.values(JSON.parse(await readFile(file, "utf8")))).toContain("trusted");
   }, 20_000);
 
   test("clears a previously trusted sync cache when disk becomes corrupt", async () => {

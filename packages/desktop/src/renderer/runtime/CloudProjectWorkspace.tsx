@@ -232,11 +232,8 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
             }
             sessionFeed={sessionFeed}
             messages={runtime.questions}
-            awaitingHydration={runtime.loading}
-            historyFailed={runtime.historyFailed}
             engineSessionId={runtime.remoteSessionId}
             busy={runtime.busy}
-            liveTurnActive={runtime.busy}
             onSend={(text) => {
               void runtime.send(text);
             }}

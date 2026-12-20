@@ -168,7 +168,7 @@ export const automation = {
       projectOptions: {
         noProject: "无项目(对话)",
       },
-      // foldTranscript orphan-agent seal note
+      // orphan-agent seal note
       transcript: {
         agentInterrupted: "代理未收到完成事件(进程可能已重启或中断)",
       },
