@@ -8,7 +8,6 @@ import {
   getSessionTranscriptPage,
 } from "./transcript-reader";
 import { foldTranscript } from "../renderer/automation/foldTranscript";
-import { buildSessionHistory } from "@cjhyy/code-shell-server/mobile-remote";
 import {
   CONTEXT_CANARY,
   PUBLIC_PROMPT,
@@ -1312,15 +1311,14 @@ describe("getSessionTranscript", () => {
   });
 });
 
-it("native mobile history keeps public conversation and a notes boundary without local context", async () => {
+it("transcript projection keeps public conversation and a notes boundary without local context", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-mobile-privacy-"));
   try {
     const { bundle } = contextPrivacySession(root, root);
     const raw = fs.readFileSync(bundle.transcript.getFilePath(), "utf8");
-    const events = await buildSessionHistory(bundle.state.sessionId, async () =>
-      transcriptToFoldItems(raw),
-    );
-    const wire = JSON.stringify(events);
+    const items = transcriptToFoldItems(raw);
+    const events = items.flatMap((item) => (item.kind === "stream" ? [item.event] : []));
+    const wire = JSON.stringify(items);
     expect(wire).not.toContain(CONTEXT_CANARY);
     expect(wire).toContain(PUBLIC_PROMPT);
     expect(wire).toContain(PUBLIC_ANSWER);
@@ -1363,25 +1361,24 @@ it("cold Goal history and both previews require an admission for the exact attem
       const disk = new SessionManager(root);
       const events = disk.resume(sid).transcript.getEvents();
       const page = await getSessionTranscriptPage(sid, {}, root);
-      const mobile = await buildSessionHistory(sid, async () => page.items);
       return {
         detail: withoutContextEvents(events).filter((e) => e.type === "message").map((e) => e.id),
         desktop: page.items.filter((i) => i.kind === "user").map((i) => i.sourceEventId),
-        mobile: mobile.filter((e: any) => e.type === "user_message").map((e: any) => e.text),
+        display: page.items.filter((item) => item.kind === "user").map((item) => item.text),
         preview: disk.list()[0]?.preview,
         last: (await readTranscriptLastMessage(file))?.text,
       };
     };
     const visible = [ordinary.id, admitted.id];
     expect(await check()).toEqual({
-      detail: visible, desktop: visible, mobile: ["same", "visible"], preview: "visible", last: "visible",
+      detail: visible, desktop: visible, display: ["same", "visible"], preview: "visible", last: "visible",
     });
     expect(fs.readFileSync(file).equals(bytes)).toBe(true);
     transcript.admitRunInput(pending.id);
     transcript.sync();
     expect(await check()).toEqual({
       detail: [...visible, pending.id], desktop: [...visible, pending.id],
-      mobile: ["same", "visible", "refused"], preview: "refused", last: "refused",
+      display: ["same", "visible", "refused"], preview: "refused", last: "refused",
     });
     expect(fs.readFileSync(file).subarray(0, bytes.length).equals(bytes)).toBe(true);
   } finally {

@@ -133,7 +133,10 @@ test("ordinary messages retain the existing text and transcript precedence", () 
     transcriptMessage: { displayText: "shown", content: "body" },
   };
   expect(view(plain).item).toMatchObject({ text: { text: "shown" } });
-  expect(view({ ...plain, text: "typed" }).item).toMatchObject({ text: { text: "typed" } });
+  const typed = "please explain <attached-image-paths>x</attached-image-paths>";
+  const result = view({ ...plain, text: typed });
+  expect(result.item).toMatchObject({ text: { text: typed } });
+  expect(result.summary).toEqual([result.item]);
   expect(view({ ...plain, transcriptMessage: { content: "body" } }).item).toMatchObject({
     text: { text: "body" },
   });

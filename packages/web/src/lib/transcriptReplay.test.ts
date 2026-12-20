@@ -118,6 +118,28 @@ describe("Core transcript browser replay", () => {
     expect(JSON.stringify(replay.items)).not.toContain("eA==");
   });
 
+  test("legacy image envelopes retain the public caption, image summary and next reply", () => {
+    const envelope =
+      "look at this\n\n<attached-image-paths>\n/repo/.code-shell/attachments/s/0123456789abcdef-shot.png\n</attached-image-paths>\n(上面附带的图片在工作区的真实路径，如需把它们作为工具输入，直接使用这些路径。)";
+    const events = transcriptToStreamEvents([
+      {
+        type: "message",
+        data: {
+          role: "user",
+          content: [{ type: "text", text: envelope }, { type: "image", source: {} }],
+        },
+      },
+      { type: "message", data: { role: "assistant", content: "a cat" } },
+    ]);
+    expect(events[0]).toMatchObject({
+      type: "user_message",
+      text: "look at this",
+      attachments: [{ name: "shot.png", size: 0, mime: "image/png" }],
+    });
+    expect(JSON.stringify(events)).not.toContain("attached-image-paths");
+    expect(events).toContainEqual(expect.objectContaining({ type: "text_delta", text: "a cat" }));
+  });
+
   test("marks path-only attached images as images so they can be previewed", () => {
     // External runtimes persist only the paths; the image bytes went to the CLI.
     const display = transcriptUserDisplay(
