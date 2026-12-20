@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import type { AskUserAnswerHandler, Message } from "../types";
+import type { AskUserAnswerHandler, AskUserMessage } from "../types";
 import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload/types";
 import type { ApproveChoice, ApprovePathScope } from "../approvals/approvalDecision";
 import { useT } from "../i18n/I18nProvider";
@@ -20,7 +20,7 @@ interface Props {
   sessionId: string;
   creationNonce: string;
   /** Live question cards only; the history is `sessionFeed`. */
-  messages: Message[];
+  messages: AskUserMessage[];
   sessionFeed?: React.ComponentProps<typeof ChatView>["sessionFeed"];
   cwd?: string | null;
   busy: boolean;

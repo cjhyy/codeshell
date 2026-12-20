@@ -1,3 +1,4 @@
+import { GoalProgressView } from "../GoalProgressView";
 import { BrowserActivity } from "./BrowserActivity";
 import { browserStep, browserGroups } from "./browserGroups";
 import React from "react";
@@ -254,6 +255,41 @@ function Decision({ item }: { item: Question | SessionItemOf<"approval"> }) {
 
 function Goal({ item }: { item: SessionItemOf<"goal"> }) {
   const { t } = useT();
+  const { actions, active, view, identity } = useScope();
+  function canExtend() {
+    if (!active() || item.parentItemId || !item.goalId || item.revision === undefined) return false;
+    const state = view.state;
+    const goal = state.status?.activeGoal;
+    return (
+      !!goal &&
+      !goal.paused &&
+      goal.goalId === item.goalId &&
+      goal.revision === item.revision &&
+      state.status?.runState === "running" &&
+      state.turns.at(-1)?.turnId === item.turnId &&
+      state.items.some((i) => i.itemId === item.itemId)
+    );
+  }
+  if (item.progress === "approaching_limit" && actions.onExtendGoal && canExtend()) {
+    return (
+      <GoalProgressView
+        sessionId={identity.sessionId}
+        message={{
+          kind: "goal_progress",
+          id: item.itemId,
+          goalId: item.goalId,
+          status: item.progress,
+          round: item.round ?? 0,
+          turnsRemaining: item.turnsRemaining,
+          stopBlocksRemaining: item.stopBlocksRemaining,
+          nearest: item.nearest,
+        }}
+        onExtend={(opts) => {
+          if (canExtend()) actions.onExtendGoal?.(opts);
+        }}
+      />
+    );
+  }
   const label = item.progress ?? item.event;
   const details = item.waitingForUserDetail ?? item.openQuestionDetail;
   return (

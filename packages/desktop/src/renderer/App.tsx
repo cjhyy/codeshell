@@ -1059,8 +1059,7 @@ function App() {
     activeSessionId,
     feed.phase,
   );
-  // A preview can render before the canonical transcript joins it. External
-  // startup must not build a handoff from that incomplete projection.
+  // Only the selected v3 view may supply external handoff context.
   const externalHandoffPending =
     !!activeEngineSessionId &&
     !pendingFirstRun &&
@@ -2866,10 +2865,9 @@ function App() {
               ) : (
                 <>
                   <ChatView
+                    linkEvidence={feed.overview?.linkEvidence}
                     sessionFeed={feed.render?.(busy ? undefined : runController.retryInput)}
-                    messages={mainLocal.messages.filter((m) =>
-                      feed.actionable("question", m.requestId),
-                    )}
+                    messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending}
                     recoveryPending={recovery.outputRecoveryPending}
                     deliveryEpoch={runController.deliveryEpoch}

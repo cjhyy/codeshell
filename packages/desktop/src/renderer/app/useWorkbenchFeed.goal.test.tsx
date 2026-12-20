@@ -8,7 +8,7 @@ import {
   cachedB,
   streaming,
   completed,
-} from "./workbenchGoal.fixture";
+} from "../test-utils/workbenchGoal.fixture";
 afterEach(cleanupWorkbench);
 // 11.1
 test("11.1 an authoritative empty status clears the cached Goal", async () => {
@@ -93,4 +93,34 @@ test("duplicate statuses keep one subscription and a parked question clears on r
   await h.sendStatus({ ...cachedA, paused: false });
   expect(h.goal()?.waitingForUser).toBeUndefined();
   expect(h.errors).toEqual([]);
+});
+
+test("提问停靠区必须同时有当前会话的条目、待答请求和匹配的命令", async () => {
+  const { tool, user } = await import("../../../scripts/session-items-fixture");
+  const h = await mount([user("ask"), tool("q", "question", { question: "Which?" })]);
+  const row = h.client.current!.state.items.find((item) => item.type === "question")!;
+  const card = {
+    kind: "ask_user" as const,
+    id: "card",
+    engineSessionId: A,
+    requestId: "same",
+    question: "Which?",
+    toolCallId: "q",
+    multiSelect: false,
+  };
+  const read = () =>
+    h.feed().questions([{ ...card, engineSessionId: B }, { ...card, toolCallId: "other" }, card]);
+  expect(read()).toEqual([]);
+  const pending = {
+    questions: [{ itemId: row.itemId, turnId: row.turnId, requestId: card.requestId }],
+    approvals: [],
+  };
+  await h.notify("session-v2/session/status", {
+    status: { sessionId: A, runState: "waiting", pending },
+  });
+  expect(read()).toEqual([card]);
+  expect(h.feed().actionable("question", card.requestId)).toBe(true);
+  await h.sendStatus(undefined);
+  expect(read()).toEqual([]);
+  expect(h.feed().actionable("question", card.requestId)).toBe(false);
 });

@@ -1,9 +1,15 @@
+import { linkEvidenceFromItems, type LinkEvidence } from "../chat/linkResourceIntents";
 import { useMemo, useSyncExternalStore } from "react";
 import type { SessionClient, SessionState } from "@cjhyy/code-shell-session-client";
 import type { LiveActivity } from "../topbar/liveActivity";
 import type { Message, TaskListMessage } from "../types";
 
-type Overview = { activity: LiveActivity; tasks: TaskListMessage | null; matches: number };
+type Overview = {
+  linkEvidence: LinkEvidence[];
+  activity: LiveActivity;
+  tasks: TaskListMessage | null;
+  matches: number;
+};
 const counts = new WeakMap<object, { query: string; count: number }>();
 function countMatches(item: object, raw: string, query: string) {
   if (!query || !raw) return 0;
@@ -61,7 +67,7 @@ function summarize(state: SessionState, query: string): Overview {
     if (!activity.toolInFlight || item.status === "inProgress")
       activity.lastToolName = item.toolName;
   }
-  return { activity, tasks, matches };
+  return { activity, tasks, matches, linkEvidence: linkEvidenceFromItems(state.visibleItems) };
 }
 
 // Notify the app shell only when its counters or task snapshot change.
@@ -89,6 +95,7 @@ export function useWorkbenchOverview(
       if (
         !last ||
         last.matches !== next.matches ||
+        JSON.stringify(last.linkEvidence) !== JSON.stringify(next.linkEvidence) ||
         last.tasks?.tasks !== next.tasks?.tasks ||
         last.tasks?.id !== next.tasks?.id ||
         JSON.stringify(last.activity) !== JSON.stringify(next.activity)

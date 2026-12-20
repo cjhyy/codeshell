@@ -4,7 +4,7 @@ import { persistedWorkbenchModelKey } from "../shared/external-runtime-models";
 let restoreModel: (() => void) | undefined;
 import { seedDirectory, directoryProject } from "./test-utils/directory.fixture";
 import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, mock, test, spyOn } from "bun:test";
 import React, { act } from "react";
 import { ToastProvider } from "./ui/ToastProvider";
 import { createRoot, type Root } from "react-dom/client";
@@ -281,7 +281,9 @@ mock.module("./TopBar", () => ({
   },
 }));
 
+const feedModule = await import("./app/useWorkbenchFeed");
 const { App } = await import("./App");
+let restoreFeed: (() => void) | undefined;
 
 class MemoryLocalStorage {
   private readonly store = new Map<string, string>();
@@ -740,6 +742,18 @@ async function mountApp(options: {
   });
   view.disconnect();
   const bucket = seedApp(options);
+  // This harness controls approval delivery, without a Host transport. The real
+  // pending-item binding is exercised by useWorkbenchFeed.goal.test.tsx.
+  const feedSpy = spyOn(feedModule, "useWorkbenchFeed").mockImplementation(() => ({
+    render: undefined,
+    phase: undefined,
+    overview: undefined,
+    context: undefined,
+    offline: false,
+    actionable: () => true,
+    questions: (cards) => cards,
+  }));
+  restoreFeed = () => feedSpy.mockRestore();
   installCodeshellStub(
     options.readModelRecords ??
       (async (opts) => ({
@@ -860,6 +874,8 @@ afterAll(() => {
 });
 
 afterEach(async () => {
+  restoreFeed?.();
+  restoreFeed = undefined;
   restoreModel?.();
   restoreModel = undefined;
   if (root) {

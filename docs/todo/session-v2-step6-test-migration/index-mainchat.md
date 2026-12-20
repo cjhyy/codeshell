@@ -152,3 +152,14 @@
 | reconnect rereads、连续两次重连、已完成轮重连后空读、同连接重复通知 | 11.5–6、11.8–9 和 duplicate statuses 校验每次只订阅一次，旧连接通知失效，明确空值和重复通知按序处理 |
 | 撤权时有未完成读取 | 撤权后旧订阅的 Goal 无法重新显示，已撤权的通知不能改动目标 |
 | mainChatLocal 的目标读取围栏 | 同文件验证有序状态替换问题字段、旧的操作回执不能回滚新目标 |
+
+## 主聊天显示和翻页
+
+| 原测试 | 新测试或删除原因 |
+| --- | --- |
+| renderer/ChatView.composer-variant.test.tsx · keeps the earlier-history action inside the conversation stream | 同文件验证只渲染一次客户端视图。messages/session/migrated/useTranscriptBuckets.items.test.tsx 的 only the newest page 验证翻页、顺序和去重。 |
+| 同文件 · shows retry after an initial history failure instead of a fresh-chat welcome | 同文件验证 loading、failed 不闪欢迎页。messages/session/SessionMessages.test.tsx 的 loading, unpublished, empty, failed retry and revoked 验证重试。 |
+| 同文件 · disables an in-progress page request | messages/session/migrated/useTranscriptBuckets.items.test.tsx 的 a live turn arriving while an earlier page loads 增加按钮禁用断言，保留双击只请求一次及实时消息顺序。 |
+| renderer/ChatView.attachment-quantity-fallback.test.tsx 的 MessageStream 桩 | 只移除无调用方的模块桩，原数量限制与附件回退测试保留。 |
+| renderer/chat/linkResourceIntents.test.ts 的子代理工具结果及伪造文本 | 同文件改为独立工具条目，增加 v3 提交身份、父子位置、截断和状态的验证。 |
+| renderer/AppQuickChat.test.tsx 的主会话问答 | 同文件保留主会话与两份快聊的路由及回执测试。useWorkbenchFeed.goal.test.tsx 用真实客户端验证停靠区必须同时匹配请求、工具、会话和未完成条目。 |

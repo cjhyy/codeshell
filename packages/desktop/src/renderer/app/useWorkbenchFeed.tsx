@@ -1,3 +1,4 @@
+import type { AskUserMessage } from "../types";
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
 
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -131,29 +132,57 @@ export function useWorkbenchFeed(controls: Controls) {
   );
   // Bind interactive controls to the same live waiters as the item cards.
   // The separate approval channel owns the command payload, never history.
-  const actions = useSyncExternalStore(observe, () => {
+  function liveActions() {
     const view = client?.current;
     if (
       !view ||
       !hello ||
-      client?.hello !== hello ||
+      client.hello !== hello ||
       client.selectedSessionId !== sessionId ||
-      phase !== "ready"
+      phase !== "ready" ||
+      latest.current.bucket !== bucket
     )
-      return "";
+      return [];
     const state = view.state;
-    return JSON.stringify(state.pending);
-  });
+    if (
+      state.session?.projectId !== projectId ||
+      state.session?.sessionId !== sessionId ||
+      !state.pending ||
+      (!state.pending.questions.length && !state.pending.approvals.length)
+    )
+      return [];
+    return state.items.flatMap((item) => {
+      if (item.type !== "question" && item.type !== "approval") return [];
+      const request = view.action(item);
+      return request
+        ? [
+            {
+              kind: item.type,
+              requestId: request.requestId,
+              toolCallId: item.toolCallId,
+              itemId: item.itemId,
+            },
+          ]
+        : [];
+    });
+  }
+  // An item can arrive after its waiter or disappear before the next status.
+  useSyncExternalStore(observe, () => JSON.stringify(liveActions()));
   function actionable(kind: "question" | "approval", id: string) {
-    if (!client) return !window.codeshell.sessionV3;
-    const view = client.current;
-    if (!actions || !view || client.hello !== hello || client.selectedSessionId !== sessionId)
-      return false;
-    const state = view.state;
-    return (
-      state.session?.projectId === projectId &&
-      state.items.some((item) => item.type === kind && view.action(item)?.requestId === id)
-    );
+    return liveActions().some((a) => a.kind === kind && a.requestId === id);
+  }
+  function questions(cards: readonly AskUserMessage[]) {
+    return liveActions().flatMap((action) => {
+      if (action.kind !== "question") return [];
+      const card = cards.find(
+        (c) =>
+          c.requestId === action.requestId &&
+          c.engineSessionId === sessionId &&
+          (!c.toolCallId || !action.toolCallId || c.toolCallId === action.toolCallId) &&
+          c.answer === undefined,
+      );
+      return card ? [card] : [];
+    });
   }
   useLayoutEffect(() => {
     if (!client || !sessionId || pending || !projectId) return;
@@ -339,6 +368,7 @@ export function useWorkbenchFeed(controls: Controls) {
     overview,
     phase,
     actionable,
+    questions,
     context,
     offline: !!window.codeshell.sessionV3 && !hello,
   };

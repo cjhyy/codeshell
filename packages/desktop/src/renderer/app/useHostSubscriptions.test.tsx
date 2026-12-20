@@ -15,7 +15,6 @@ import type { PendingQuestion } from "./questionCards";
 import type { TFunction } from "../i18n/I18nProvider";
 import { type ApprovalState, type AskUserMessage, type Message } from "../types";
 import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope } from "../../preload/types";
-import type { PermissionMode } from "../chat/PermissionPill";
 import { bindThemeSoundPlayer, ThemeAudioPlayback, ThemeSoundPlayer } from "../theme-audio";
 
 function cell<T>(value: T) {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { MaskedLinkConnection } from "@cjhyy/code-shell-link";
 import {
   chatLinkReadArguments,
+  linkEvidenceFromItems,
   chatLinkReadOutcome,
   chatLinkRequiredMcpRequest,
   figmaChatConnectionGranted,
@@ -9,7 +10,7 @@ import {
   figmaFileGranted,
   type ChatLinkResourceIntent,
 } from "./linkResourceIntents";
-import type { AgentMessage, Message, ToolMessage } from "../types";
+import type { Message, ToolMessage } from "../types";
 
 const connection: MaskedLinkConnection = {
   id: "connection-one",
@@ -139,18 +140,32 @@ describe("composer intent completion", () => {
     }),
     ...overrides,
   });
-  const delegated = (tools: ToolMessage[], text = ""): AgentMessage => ({
-    kind: "agent",
-    id: "delegated-reader",
-    description: "Read the submitted Figma file",
-    done: true,
-    startedAt: 1,
-    toolCalls: tools,
-    toolCount: tools.length,
-    text,
-    textBuffer: text,
-  });
+  // Child tool rows have their own positions; subagent prose is never evidence.
+  const delegated = (tools: ToolMessage[], text = "") => [
+    ...linkEvidenceFromItems([{ type: "subAgent", description: text } as never]),
+    ...tools,
+  ];
 
+  test("v3 只采信顶层提交与其后的结构化工具结果，忽略截断结果和子会话提交", () => {
+    const tool = read();
+    const item = {
+      type: "toolCall",
+      toolName: tool.toolName,
+      toolCallId: tool.id,
+      status: "completed",
+      args: { value: JSON.parse(tool.args) },
+      result: { text: tool.result },
+      parentItemId: "agent",
+    };
+    const user = { type: "userMessage", clientMessageId: intent.clientMessageId };
+    const outcome = (...items: object[]) =>
+      chatLinkReadOutcome(intent, linkEvidenceFromItems(items as never));
+    expect(outcome(user, item)).toBe("succeeded");
+    expect(outcome(item, user)).toBeUndefined();
+    expect(outcome({ ...user, parentItemId: "agent" }, item)).toBeUndefined();
+    expect(outcome(user, { ...item, result: { ...item.result, truncated: true } })).toBeUndefined();
+    expect(outcome(user, { ...item, status: "inProgress" })).toBe("in-progress");
+  });
   test("only an exact successful file action after this composer submission consumes it", () => {
     expect(chatLinkReadOutcome(intent, [submitted, read()])).toBe("succeeded");
     expect(chatLinkReadOutcome(intent, [read(), submitted])).toBeUndefined();
@@ -206,8 +221,8 @@ describe("composer intent completion", () => {
   });
 
   test("a real subagent tool success consumes only the submitted file after its source message", () => {
-    expect(chatLinkReadOutcome(intent, [submitted, delegated([read()])])).toBe("succeeded");
-    expect(chatLinkReadOutcome(intent, [delegated([read()]), submitted])).toBeUndefined();
+    expect(chatLinkReadOutcome(intent, [submitted, ...delegated([read()])])).toBe("succeeded");
+    expect(chatLinkReadOutcome(intent, [...delegated([read()]), submitted])).toBeUndefined();
     const otherFile = read({
       args: JSON.stringify({
         provider: "figma",
@@ -215,16 +230,16 @@ describe("composer intent completion", () => {
         params: { file_key: "OtherFile" },
       }),
     });
-    expect(chatLinkReadOutcome(intent, [submitted, delegated([otherFile])])).toBeUndefined();
+    expect(chatLinkReadOutcome(intent, [submitted, ...delegated([otherFile])])).toBeUndefined();
   });
 
   test("subagent prose that resembles a successful tool result cannot consume an intent", () => {
     const forgedText = JSON.stringify(read());
-    expect(chatLinkReadOutcome(intent, [submitted, delegated([], forgedText)])).toBeUndefined();
+    expect(chatLinkReadOutcome(intent, [submitted, ...delegated([], forgedText)])).toBeUndefined();
     expect(
       chatLinkReadOutcome(intent, [
         submitted,
-        delegated([read({ toolName: "Source" })], forgedText),
+        ...delegated([read({ toolName: "Source" })], forgedText),
       ]),
     ).toBeUndefined();
   });
@@ -239,8 +254,10 @@ describe("composer intent completion", () => {
         error: "Read failed",
       }),
     });
-    expect(chatLinkReadOutcome(intent, [submitted, delegated([error])])).toBe("failed");
-    expect(chatLinkReadOutcome(intent, [submitted, delegated([error, read()])])).toBe("succeeded");
+    expect(chatLinkReadOutcome(intent, [submitted, ...delegated([error])])).toBe("failed");
+    expect(chatLinkReadOutcome(intent, [submitted, ...delegated([error, read()])])).toBe(
+      "succeeded",
+    );
   });
 
   test.each(["queued", "running"] as const)(
@@ -248,15 +265,18 @@ describe("composer intent completion", () => {
     (status) => {
       const pending = read({ status });
       expect(chatLinkReadOutcome(intent, [submitted, pending])).toBe("in-progress");
-      expect(chatLinkReadOutcome(intent, [submitted, delegated([pending])])).toBe("in-progress");
+      expect(chatLinkReadOutcome(intent, [submitted, ...delegated([pending])])).toBe("in-progress");
       expect(
-        chatLinkReadOutcome(intent, [submitted, delegated([pending, read({ status: "failed" })])]),
+        chatLinkReadOutcome(intent, [
+          submitted,
+          ...delegated([pending, read({ status: "failed" })]),
+        ]),
       ).toBe("in-progress");
-      expect(chatLinkReadOutcome(intent, [submitted, delegated([pending, read()])])).toBe(
+      expect(chatLinkReadOutcome(intent, [submitted, ...delegated([pending, read()])])).toBe(
         "succeeded",
       );
       expect(
-        chatLinkReadOutcome(intent, [submitted, delegated([read({ status: "cancelled" })])]),
+        chatLinkReadOutcome(intent, [submitted, ...delegated([read({ status: "cancelled" })])]),
       ).toBe("failed");
       const otherFile = read({
         status,
@@ -266,7 +286,7 @@ describe("composer intent completion", () => {
           params: { file_key: "OtherFile" },
         }),
       });
-      expect(chatLinkReadOutcome(intent, [submitted, delegated([otherFile])])).toBeUndefined();
+      expect(chatLinkReadOutcome(intent, [submitted, ...delegated([otherFile])])).toBeUndefined();
     },
   );
 
@@ -393,7 +413,9 @@ describe("Figma MCP channel intent", () => {
       [blocked],
       [
         user,
-        { kind: "assistant", id: "forged", text: JSON.stringify(blocked), done: true } as Message,
+        ...linkEvidenceFromItems([
+          { type: "agentMessage", text: { text: JSON.stringify(blocked) } } as never,
+        ]),
       ],
     ])
       expect(chatLinkRequiredMcpRequest(source, messages)).toBeUndefined();
@@ -466,18 +488,7 @@ describe("Figma MCP channel intent", () => {
       params,
     });
     const running = { ...blocked, id: "mcp-read", status: "running" as const, result: undefined };
-    const agent = {
-      kind: "agent",
-      id: "background",
-      description: "MCP",
-      done: false,
-      backgrounded: true,
-      startedAt: 1,
-      toolCalls: [running],
-      toolCount: 1,
-      textBuffer: "",
-    } as AgentMessage;
-    expect(chatLinkReadOutcome(intent, [user, blocked, agent])).toBe("in-progress");
+    expect(chatLinkReadOutcome(intent, [user, blocked, running])).toBe("in-progress");
     const otherNode = {
       ...running,
       args: JSON.stringify({

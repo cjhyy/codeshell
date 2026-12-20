@@ -14,7 +14,7 @@ import {
   props,
   content,
   all,
-} from "../../../app/workbenchGoal.fixture";
+} from "../../../test-utils/workbenchGoal.fixture";
 afterEach(cleanupWorkbench);
 const mount = (frames: Frame[]) => openWorkbench(frames, false);
 const goalFrame = (fields: Record<string, unknown>, type = "goal_set"): Frame =>

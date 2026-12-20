@@ -1,9 +1,6 @@
 import { test, expect, afterEach } from "bun:test";
-import React, { act } from "react";
-import { createRoot } from "react-dom/client";
-import { ensureMiniDom } from "../../test-utils/renderHook";
+import { act } from "react";
 import {
-  fixture,
   project,
   user,
   delta,
@@ -12,60 +9,8 @@ import {
   done,
   type Frame,
 } from "../../../../scripts/session-items-fixture";
-import { SessionMessages, type SessionMessageActions } from "./SessionMessages";
-
-const cleanup: (() => void)[] = [];
-afterEach(() => {
-  for (const stop of cleanup.splice(0)) stop();
-});
-function props(el: any) {
-  return el[Object.keys(el).find((i) => i.startsWith("__reactProps$"))!] ?? {};
-}
-function all(el: any): any[] {
-  return [el, ...Array.from(el.childNodes ?? []).flatMap(all)];
-}
-function content(el: any): string {
-  return el.childNodes?.length
-    ? Array.from(el.childNodes).map(content).join("")
-    : (el.nodeValue ?? el.textContent ?? "");
-}
-async function mount(
-  frames: Frame[],
-  options: Parameters<typeof fixture>[1] = {},
-  actions?: SessionMessageActions,
-) {
-  ensureMiniDom();
-  const f = await fixture(frames, options);
-  const el = document.createElement("div"),
-    root = createRoot(el);
-  cleanup.push(() => {
-    act(() => root.unmount());
-    f.client.dispose();
-  });
-  await act(async () => {
-    root.render(<SessionMessages client={f.client} actions={actions} />);
-    await f.client.open("s");
-  });
-  const find = (key: string, value?: string) =>
-    all(el).filter((x) =>
-      value === undefined ? props(x)[key] !== undefined : props(x)[key] === value,
-    );
-  const click = async (key: string, value?: string, index = 0) => {
-    const node = find(key, value)[index];
-    if (!node) throw Error("No " + key + " " + value + " in " + content(el));
-    await act(async () => {
-      props(node).onClick({ currentTarget: node, stopPropagation() {} });
-    });
-  };
-  return {
-    ...f,
-    detach: () => act(() => root.render(null)),
-    el,
-    text: () => content(el),
-    find,
-    click,
-  };
-}
+import { mount, props, content, all, unmountAll } from "./SessionMessages.fixture";
+afterEach(unmountAll);
 
 test("folded report keeps the confirmed steer and Markdown outside the collapsible process", async () => {
   const f = await mount([
@@ -1500,4 +1445,42 @@ test("a linked asynchronous reply is visible only once even when the next turn o
   expect(f.text()).toContain("已回答");
   expect(content(f.find("data-turn-id", "next")[0])).toContain("第二项");
   expect(f.text().split("第二项")).toHaveLength(2);
+});
+
+test("Goal 续跑按钮只作用于状态中仍在运行的相同修订", async () => {
+  const calls: unknown[] = [];
+  const f = await mount(
+    [
+      user("input"),
+      {
+        type: "goal_progress",
+        goalId: "g",
+        revision: 2,
+        status: "approaching_limit",
+        round: 2,
+        turnsRemaining: 3,
+        nearest: "turns",
+      },
+    ],
+    {},
+    { onExtendGoal: (opts) => calls.push(opts) },
+  );
+  const status = (revision: number) =>
+    f.send("session-v2/session/status", {
+      status: {
+        sessionId: "s",
+        runState: "running",
+        pending: { questions: [], approvals: [] },
+        activeGoal: { goalId: "g", revision, objective: "objective", paused: false },
+      },
+    });
+  await act(async () => status(2));
+  const button = all(f.el).find((el) => el.nodeName === "BUTTON" && content(el).includes("50"));
+  expect(button).toBeDefined();
+  const click = props(button).onClick;
+  await act(async () => click());
+  expect(calls).toEqual([{ addTurns: 50 }]);
+  await act(async () => status(3));
+  await act(async () => click());
+  expect(calls).toHaveLength(1);
 });

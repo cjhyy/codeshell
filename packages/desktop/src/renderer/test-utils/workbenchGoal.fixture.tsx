@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 // public v3 schemas, as scripts/session-items-fixture already does.
 // eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import { sessionV3, sessionV3Notifications } from "@cjhyy/code-shell-core/session-v2";
-import { ensureMiniDom } from "../test-utils/renderHook";
+import { ensureMiniDom } from "./renderHook";
 import {
   delta,
   done,
@@ -18,10 +18,10 @@ import {
 } from "../../../scripts/session-items-fixture";
 import { installDesktopSessions } from "../session-connection";
 import { bucketKey } from "../transcripts";
-import { mainChatReducer, type MainChatLocalMap } from "./mainChatLocal";
+import { mainChatReducer, type MainChatLocalMap } from "../app/mainChatLocal";
 import { type ActiveGoal } from "../types";
 import { GoalBar } from "../chat/GoalBar";
-import { useWorkbenchFeed } from "./useWorkbenchFeed";
+import { useWorkbenchFeed } from "../app/useWorkbenchFeed";
 
 const cleanups: (() => void)[] = [];
 export function cleanupWorkbench() {
@@ -141,7 +141,7 @@ export async function mount(initial: Frame[], cached = true) {
   const selection = { sessionId: A };
   const steeredIdsRef = { current: new Set<string>() };
   const injectedSteerIdsRef = { current: new Set<string>() };
-  const state: { mainChat?: MainChatLocalMap } = {};
+  const state: { feed?: ReturnType<typeof useWorkbenchFeed>; mainChat?: MainChatLocalMap } = {};
   const paused: boolean[] = [];
   const seeded: MainChatLocalMap = cached
     ? {
@@ -166,6 +166,7 @@ export async function mount(initial: Frame[], cached = true) {
       injectedSteerIdsRef,
       dispatchMain,
     });
+    state.feed = feed;
     const goal = mainChat[bucket]?.activeGoal ?? null;
     return (
       <div>
@@ -236,6 +237,7 @@ export async function mount(initial: Frame[], cached = true) {
     await settle();
   };
   return {
+    feed: () => state.feed!,
     client: shell.client,
     node,
     sendStatus,
