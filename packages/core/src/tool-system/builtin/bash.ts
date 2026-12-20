@@ -338,6 +338,7 @@ async function runInBackground(
     waitForExit: behavior === "wait_for_exit",
     observeOnly: behavior === "observe_only",
     servicePort,
+    ...(ctx?.originClientMessageId ? { originClientMessageId: ctx.originClientMessageId } : {}),
   };
   const r = prepare
     ? await mgr.spawnTask(options, prepare, ctx?.signal)
@@ -345,6 +346,18 @@ async function runInBackground(
   if (!r.ok) {
     return `Error: ${r.error}`;
   }
+  if (ctx?.toolCallId)
+    ctx.streamCallback?.({
+      type: "background_work_started",
+      workId: r.shellId,
+      toolCallId: ctx.toolCallId,
+      workKind: "shell",
+      description: command,
+      background: true,
+      cwd: mgr.get(r.shellId)?.cwd ?? options.cwd,
+      ...(prepare ? { isolation: "worktree" as const } : {}),
+      ...(ctx.originClientMessageId ? { originClientMessageId: ctx.originClientMessageId } : {}),
+    });
   const workRef = mgr.waitSnapshot(r.shellId, sessionId)?.work_ref;
   const readinessRef =
     servicePort !== undefined && workRef

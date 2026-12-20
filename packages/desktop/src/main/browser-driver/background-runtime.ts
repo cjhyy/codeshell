@@ -28,6 +28,7 @@ import type {
   BrowserTab,
 } from "@cjhyy/code-shell-core";
 import type { WebContents } from "electron";
+import { manualFieldResult, protectedFieldRefs } from "./manual-fields.js";
 import { randomUUID } from "node:crypto";
 import {
   openBrowserHost,
@@ -88,6 +89,7 @@ export interface BackgroundBrowserRuntimeLike {
 }
 
 interface BackgroundTarget {
+  protectedRefs?: Set<string>;
   host: BrowserHostHandle;
   driver: BrowserDriver;
 }
@@ -350,6 +352,20 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
       return `background browser domain not allowed by whitelist: ${hostOf(url)}`;
     };
 
+    const fieldAction = (
+      ref: string | undefined,
+      run: (driver: BrowserDriver) => Promise<BrowserResult> | BrowserResult,
+    ) =>
+      safely<BrowserResult>(
+        () =>
+          use(async (target) => {
+            if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
+            if (ref && target.protectedRefs?.has(ref)) return manualFieldResult;
+            return run(target.driver);
+          }),
+        failResult,
+      );
+
     return {
       recoverTransport: (signal) =>
         queue(async (epoch) => {
@@ -404,73 +420,43 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
       snapshot: () =>
         safely(
           () =>
-            use(async ({ driver, ...target }) => {
-              const full = { driver, ...target };
-              if (!allowed(full)) {
-                const page = currentPage(full);
+            use(async (target) => {
+              if (!allowed(target)) {
                 return {
-                  ...page,
+                  ...currentPage(target),
                   elements: [],
-                  detail: deniedDetail(full),
+                  detail: deniedDetail(target),
                 } satisfies BrowserSnapshot;
               }
-              const snapshot = await driver.snapshot();
+              const snapshot = await target.driver.snapshot();
+              target.protectedRefs = protectedFieldRefs(snapshot);
+              // Only unattended jobs promote a field instruction to a page handoff.
+              // A popup or an explicit page request always takes precedence.
               if (entry.popupNeedsHuman) snapshot.needsHuman = "Login popup requires human input";
-              if (snapshot.needsHuman) this.pauseTarget(entry, full);
+              else if (entry.unattended && target.protectedRefs.size)
+                snapshot.needsHuman ??= "This page requires sign-in or another sensitive input";
+              if (snapshot.needsHuman) this.pauseTarget(entry, target);
               return snapshot;
             }),
           (detail) => ({ url: "", elements: [], detail }),
         ),
-      click: (ref) =>
-        safely(
-          () =>
-            use(async (target) => {
-              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              return target.driver.click(ref);
-            }),
-          failResult,
-        ),
-      type: (ref, text) =>
-        safely(
-          () =>
-            use(async (target) => {
-              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              return target.driver.type(ref, text);
-            }),
-          failResult,
-        ),
+      click: (ref) => fieldAction(ref, (driver) => driver.click(ref)),
+      type: (ref, text) => fieldAction(ref, (driver) => driver.type(ref, text)),
       upload: (ref) =>
-        safely(
-          () =>
-            use(async (target) => {
-              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              return (
-                target.driver.upload?.(ref) ?? { ok: false, detail: "File selection unavailable" }
-              );
-            }),
-          failResult,
+        fieldAction(
+          ref,
+          (driver) => driver.upload?.(ref) ?? { ok: false, detail: "File selection unavailable" },
         ),
       download: (ref) =>
-        safely(
-          () =>
-            use(async (target) => {
-              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              return (
-                target.driver.download?.(ref) ?? { ok: false, detail: "Downloads unavailable" }
-              );
-            }),
-          failResult,
+        fieldAction(
+          ref,
+          (driver) => driver.download?.(ref) ?? { ok: false, detail: "Downloads unavailable" },
         ),
       insertText: (ref, text) =>
-        safely(
-          () =>
-            use(async (target) => {
-              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              return target.driver.insertText
-                ? target.driver.insertText(ref, text)
-                : { ok: false, detail: "Text insertion unavailable" };
-            }),
-          failResult,
+        fieldAction(
+          ref,
+          (driver) =>
+            driver.insertText?.(ref, text) ?? { ok: false, detail: "Text insertion unavailable" },
         ),
       navigate: (url) =>
         safely(
@@ -545,26 +531,8 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             ),
           failResult,
         ),
-      hover: (ref) =>
-        safely(
-          () =>
-            use(async (target) =>
-              allowed(target)
-                ? target.driver.hover(ref)
-                : { ok: false, detail: deniedDetail(target) },
-            ),
-          failResult,
-        ),
-      selectOption: (ref, value) =>
-        safely(
-          () =>
-            use(async (target) =>
-              allowed(target)
-                ? target.driver.selectOption(ref, value)
-                : { ok: false, detail: deniedDetail(target) },
-            ),
-          failResult,
-        ),
+      hover: (ref) => fieldAction(ref, (driver) => driver.hover(ref)),
+      selectOption: (ref, value) => fieldAction(ref, (driver) => driver.selectOption(ref, value)),
       respondToDialog: (ref, accept, text) =>
         safely(
           () =>
@@ -578,15 +546,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
             ),
           failResult,
         ),
-      pressKey: (key, ref) =>
-        safely(
-          () =>
-            use(async (target) => {
-              if (!allowed(target)) return { ok: false, detail: deniedDetail(target) };
-              return target.driver.pressKey(key, ref);
-            }),
-          failResult,
-        ),
+      pressKey: (key, ref) => fieldAction(ref, (driver) => driver.pressKey(key, ref)),
       fetchImages: (refs) =>
         safely(
           () =>
@@ -607,11 +567,11 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
       screenshot: (ref) =>
         safely(
           () =>
-            use(async (target) =>
-              allowed(target)
-                ? target.driver.screenshot(ref)
-                : { ok: false, detail: deniedDetail(target) },
-            ),
+            use(async (target) => {
+              if (!allowed(target)) return failImage(deniedDetail(target));
+              if (target.protectedRefs?.size) return manualFieldResult;
+              return target.driver.screenshot(ref);
+            }),
           failImage,
         ),
       listTabs: () =>
@@ -703,6 +663,7 @@ export class BackgroundBrowserRuntime implements BackgroundBrowserRuntimeLike {
         title: entry.title,
         show: false,
         backgroundThrottling: false,
+        useChromiumUserAgent: true,
         humanOperating: () => entry.humanOperating === true,
         onUnattendedPopup: entry.unattended
           ? () => {

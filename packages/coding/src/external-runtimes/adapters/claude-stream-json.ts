@@ -91,7 +91,13 @@ export const claudeStreamJsonAdapter: ProtocolAdapter = {
                     admission.assertLaunchCurrent?.();
                   },
                 }
-              : {}),
+              : {
+                  // Built-in stream-json carries MCP image blocks without an extension
+                  // handshake. Only explicit catalog rows attest to model support.
+                  builtinVisionModels: descriptor.models
+                    .filter((model) => model.supportsVision === true)
+                    .map((model) => model.id),
+                }),
             log,
           },
           options.hooks ?? {},

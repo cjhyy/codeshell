@@ -22,6 +22,9 @@ export interface BrowserElement {
   name: string;
   /** True for password/sensitive inputs — value is never captured (security). */
   sensitive?: boolean;
+  /** Only a human may operate this field. Unlike snapshot.needsHuman this does
+   *  not suspend other fields. Its value must also be omitted. */
+  requiresHumanInput?: boolean;
   /** Optional value for non-sensitive inputs (e.g. current textbox text). */
   value?: string;
 }
@@ -529,12 +532,14 @@ export function renderElementList(elements: BrowserElement[]): string {
   return elements
     .map((e) => {
       const namePart = e.name ? ` "${e.name}"` : "";
-      const valuePart = e.sensitive
-        ? " [sensitive]"
-        : e.value
-          ? ` =${JSON.stringify(e.value)}`
-          : "";
-      return `[ref=${e.ref}] ${e.role}${namePart}${valuePart}`;
+      const valuePart =
+        e.sensitive || e.requiresHumanInput
+          ? " [sensitive]"
+          : e.value
+            ? ` =${JSON.stringify(e.value)}`
+            : "";
+      const manual = e.requiresHumanInput ? " [human input required]" : "";
+      return `[ref=${e.ref}] ${e.role}${namePart}${valuePart}${manual}`;
     })
     .join("\n");
 }

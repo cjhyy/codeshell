@@ -1,3 +1,4 @@
+import { importSessionHistory } from "./session-history-import.js";
 import { DirectoryArchives } from "./session-directory-archive.js";
 import { SessionDirectoryQuery } from "./session-directory-query.js";
 import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
@@ -133,6 +134,7 @@ export class SessionV2Directory {
     private readonly root: string,
     private readonly unassignedRoot?: string,
     private readonly now: () => number = Date.now,
+    private readonly offline?: { historyDirectory?: string },
   ) {
     const open = sqliteDriver();
     if (!open) throw new Error("Session v2 requires SQLite");
@@ -146,11 +148,11 @@ export class SessionV2Directory {
       throw error;
     }
     this.db = db;
-    this.archives = new DirectoryArchives(db, root, (sessionId, coverage) => {
+    this.archives = new DirectoryArchives(db, offline ? undefined : root, (sessionId, coverage) => {
       const row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [sessionId]);
       return row?.incarnation === coverage ? this.current(row) : undefined;
     });
-    this.archives.resume();
+    if (!offline) this.archives.resume();
     this.directory = new SessionDirectoryQuery(db, root, this.hostId, (row) => this.current(row), this.archives, now);
   }
 
@@ -169,6 +171,68 @@ export class SessionV2Directory {
     return this.commit(input) === "created";
   }
 
+  /** Offline only. A rebuild may replace history but never issue a registration
+   * or touch settings, receipts, archives or project versions. */
+  importHistory(
+    input: SessionV2Registration & {
+      rootId: string;
+      cwd: string;
+      coverage: string;
+      revision: number;
+      meta?: SessionMetaPatch;
+      rebuild: boolean;
+    },
+  ) {
+    if (!this.offline) throw Error("Offline history import required");
+    const { sessionId, projectId, coverage, settings, meta, rebuild } = input;
+    return importSessionHistory(
+      this.db,
+      this.offline.historyDirectory,
+      this.root,
+      sessionId,
+      coverage,
+      (publish) => {
+        const check = (row: Registration) => {
+          const state = this.current(row, [input.rootId], input.cwd);
+          return row.incarnation === coverage &&
+            state &&
+            state.stateRevision === input.revision &&
+            !state.outputRecoveryIncomplete &&
+            !this.archives.pending(sessionId)
+            ? state
+            : undefined;
+        };
+        if (rebuild)
+          return this.db.transaction(() => {
+            const row = this.lookup({ hostId: this.hostId, projectId, sessionId });
+            if (!row || !check(row)) return false;
+            publish(true);
+            return true;
+          });
+        return (
+          this.commit({ ...input, settings: undefined }, undefined, (row) => {
+            const state = check(row);
+            if (!state) throw Error("Session changed during registration");
+            const target = { sessionId, projectId, initial: true } as const;
+            const now = this.now();
+            if (
+              settings &&
+              writeSessionSettings(this.db, target, settings, now).kind !== "committed"
+            )
+              throw Error("Invalid imported settings");
+            // The ordinary archive command would also rewrite the source state.
+            if (
+              meta &&
+              writeSessionMeta(this.db, target, meta, state.archivedAt ?? now).kind !== "committed"
+            )
+              throw Error("Invalid imported metadata");
+            publish(false);
+          }) === "created"
+        );
+      },
+    );
+  }
+
   /** Only the private Host creation channel knows the original proof id. */
   commitCreation(
     input: SessionV2Registration & {
@@ -185,6 +249,7 @@ export class SessionV2Directory {
   private commit(
     { sessionId, projectId, createdAt, source, settings }: SessionV2Registration,
     expected?: Parameters<SessionV2Directory["commitCreation"]>[0],
+    finish?: (row: Registration) => void,
   ): "created" | "duplicate" | "conflict" {
     return this.db.transaction(() => {
       if (this.draft(sessionId)) return "conflict";
@@ -228,7 +293,9 @@ export class SessionV2Directory {
           ? "duplicate"
           : "conflict";
       }
-      this.insert({ sessionId, projectId, createdAt, incarnation }, source, settings);
+      const row = { sessionId, projectId, createdAt, incarnation };
+      this.insert(row, source, settings);
+      finish?.(row);
       if (expected) {
         const visible =
           expected.source.origin === "desktop" &&

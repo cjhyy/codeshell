@@ -27,6 +27,8 @@ export type DirectoryWriteTarget = {
   principal: string;
   operationId: string;
 };
+// Inside registration, explicit choices share its version and have no RPC receipt.
+type WriteTarget = DirectoryWriteTarget | { sessionId: string; projectId: string; initial: true };
 export type DirectoryWrite<T> =
   | {
       kind: "committed";
@@ -162,7 +164,7 @@ export function recordInitialSettings(
  */
 export function writeSessionSettings(
   db: StorageDatabase,
-  target: DirectoryWriteTarget,
+  target: WriteTarget,
   patch: SessionSettingsPatch,
   now: number,
 ): DirectoryWrite<SessionSettingChoices> {
@@ -206,7 +208,7 @@ export function writeSessionSettings(
  */
 export function writeSessionMeta(
   db: StorageDatabase,
-  target: DirectoryWriteTarget,
+  target: WriteTarget,
   patch: SessionMetaPatch,
   now: number,
 ): DirectoryWrite<SessionMeta> {
@@ -254,12 +256,21 @@ export function writeSessionMeta(
  */
 function replayable<T>(
   db: StorageDatabase,
-  { sessionId, projectId, incarnation, principal, operationId }: DirectoryWriteTarget,
+  target: WriteTarget,
   method: "updateSettings" | "updateMeta",
   intent: unknown,
   now: number,
   apply: () => { changed: boolean; value: T },
 ): DirectoryWrite<T> {
+  const { sessionId, projectId } = target;
+  if ("initial" in target)
+    return {
+      kind: "committed",
+      ...apply(),
+      replayed: false,
+      directoryVersion: projectVersion(db, projectId),
+    };
+  const { incarnation, principal, operationId } = target;
   const scope = [sessionId, incarnation, principal, method, operationId];
   const digest = createHash("sha256").update(JSON.stringify(intent)).digest("hex");
   const prior = db.get<{ digest: string; result: string }>(

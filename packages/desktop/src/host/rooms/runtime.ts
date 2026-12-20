@@ -19,6 +19,7 @@ import { claudeProcessOwner } from "../composition/claude-session-writer.js";
 import { publishRoomEnded } from "./lifecycle.js";
 import { CodexSessionRoomAgent, type CodexRoomLaunch } from "./codex-session-agent.js";
 import { ClaudeSessionRoomAgent, type ClaudeRoomLaunch } from "./claude-session-agent.js";
+import type { RoomSessionJournal } from "./room-journal.js";
 import { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { assertExternalSessionIdle } from "../../main/cc-room/background-work-ipc.js";
 import { resolveLinkedSessionFromDisk } from "../../main/cc-room/linked-session-resolver.js";
@@ -64,6 +65,8 @@ export function createOwnedRooms(
     claudeRoomLaunch?: ClaudeRoomLaunch;
     codexThreadWriter?: (room?: { directory: string; identities: string[] }) => CodexThreadWriter;
     launchRoomProcess?: (directory: string, owners: string[]) => RoomProcessLauncher;
+    /** The room Session's output journal; without it only room messages are kept. */
+    journal?: (roomId: string) => RoomSessionJournal;
   },
 ) {
   const { emit } = options;
@@ -100,6 +103,8 @@ export function createOwnedRooms(
         createWriter && (() => createWriter({
           directory: processDirectory, identities: [sharedRoomClaim],
         })),
+        undefined,
+        options.journal?.(room.id),
       );
 
     const currentRoom = (thread?: string) => {
@@ -126,6 +131,8 @@ export function createOwnedRooms(
         ),
         approvals,
         onEvent,
+        undefined,
+        options.journal?.(room.id),
       );
     const process = roomProcessTransport((command, args, spawnOptions) => {
       const thread = args.at(-3) === "resume" ? args.at(-2) : undefined;
@@ -202,6 +209,7 @@ export function createOwnedRooms(
     roomManager: manager,
     checkpointDir: join(options.directory, "transcript-checkpoints"),
     broadcast: emit,
+    ...(options.journal && { journal: (roomId) => options.journal!(roomId).transcript() }),
   });
   function publicRoom(room: RoomMeta): RoomPublic {
     return {

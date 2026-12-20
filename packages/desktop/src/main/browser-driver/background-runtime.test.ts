@@ -520,6 +520,7 @@ describe("BackgroundBrowserRuntime", () => {
       url: "about:blank",
       show: false,
       backgroundThrottling: false,
+      useChromiumUserAgent: true,
       partition: "persist:browser:automation:job-1",
     });
     expect(h.calls).toEqual(["navigate:https://example.com/"]);
@@ -586,6 +587,60 @@ describe("BackgroundBrowserRuntime", () => {
     expect(typed).toBe(true);
     lease.release();
     h.runtime.closeAll();
+  });
+
+  test("field-only snapshots guard their refs without suspending unrelated actions", async () => {
+    const h = harness({
+      overrides: {
+        snapshot: async () => ({
+          url: "about:blank",
+          elements: [
+            { ref: "name", role: "textbox", name: "Name" },
+            { ref: "private", role: "textbox", name: "Private", sensitive: true },
+            { ref: "manual", role: "textbox", name: "Manual", requiresHumanInput: true },
+          ],
+        }),
+      },
+    });
+    const lease = h.runtime.acquire({ ownerId: "mixed", partition: "fixture" });
+    try {
+      const { bridge } = lease;
+      await bridge.snapshot();
+      for (const ref of ["private", "manual"]) {
+        expect((await bridge.click(ref)).code).toBe("NEEDS_HUMAN");
+        expect((await bridge.type(ref, "ignored")).code).toBe("NEEDS_HUMAN");
+        expect((await bridge.pressKey("Enter", ref)).code).toBe("NEEDS_HUMAN");
+      }
+      expect((await bridge.type("name", "Ada")).ok).toBe(true);
+      expect(h.calls).toEqual([]);
+      expect(h.state.visible).toBe(false);
+    } finally {
+      lease.release();
+      h.runtime.closeAll();
+    }
+  });
+
+  test("an unattended login popup overrides field guidance and stays hidden", async () => {
+    const h = harness({
+      overrides: {
+        snapshot: async () => ({
+          url: "about:blank",
+          elements: [{ ref: "manual", role: "textbox", name: "Code", requiresHumanInput: true }],
+        }),
+      },
+    });
+    const lease = h.runtime.acquire({ ownerId: "popup", partition: "fixture", unattended: true });
+    try {
+      await lease.bridge.readContent();
+      h.openOptions[0]!.onUnattendedPopup!();
+      expect((await lease.bridge.snapshot()).needsHuman).toBe("Login popup requires human input");
+      expect(h.calls).toEqual(["detach"]);
+      expect(h.state.visible).toBe(false);
+      expect((await lease.bridge.click("other")).ok).toBe(false);
+    } finally {
+      lease.release();
+      h.runtime.closeAll();
+    }
   });
 
   test("reveals a login wall and waits for explicit resume", async () => {

@@ -10,3 +10,4 @@ export * from "./claude-session-list.js";
 export * from "./relevance-judge.js";
 export * from "./session-history.js";
 export * from "./codex-session-history.js";
+export { TranscriptStreamEvents } from "./transcript-stream-events.js";

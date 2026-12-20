@@ -18,6 +18,15 @@ function registryFor(tool: BuiltinTool) {
 }
 
 describe("reviewed external tool declarations", () => {
+  test("the reviewed Bash command stays available with its execution permission gate", () => {
+    const bash = BUILTIN_TOOLS.find((tool) => tool.definition.name === "Bash")!;
+    expect(bash.definition.presentation).toBe("commandExecution");
+    expect(bash.definition.permissionDefault).toBe("ask");
+    expect(deriveExternalToolExposure(registryFor(bash)).toolNames.has("Bash")).toBe(true);
+    const changed = { ...bash, definition: { ...bash.definition, isReadOnly: true } };
+    expect(deriveExternalToolExposure(registryFor(changed)).toolNames.has("Bash")).toBe(false);
+  });
+
   test("the core catalog exactly matches its checked-in review", () => {
     const names = new Set(BUILTIN_TOOLS.map((tool) => tool.definition.name));
     const expected = REVIEWED_EXTERNAL_TOOL_EXPOSURE.filter(

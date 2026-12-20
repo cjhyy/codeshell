@@ -21,10 +21,11 @@ import {
   codexTranscriptEvents,
   encodeCwd,
   findCodexRolloutFile,
+  TranscriptStreamEvents,
   type HistoryMessage,
   type SessionTailEvent,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
-import type { CcTranscriptSnapshot } from "@cjhyy/code-shell-core";
+import type { CcTranscriptSnapshot, StreamEvent } from "@cjhyy/code-shell-core";
 import type { RoomKind, RoomManager, RoomMessage } from "@cjhyy/code-shell-host/external-rooms";
 import { TranscriptCheckpointStore, type TranscriptCheckpoint } from "./transcript-checkpoints.js";
 
@@ -41,8 +42,10 @@ export function createRoomTranscriptSubscriptions(options: {
   >;
   checkpointDir: string;
   broadcast(event: { type: "room.recovery"; roomId: string; message: string }): void;
+  /** The room Session's journal for what the CLI's own transcript shows. */
+  journal?(roomId: string): { write(events: readonly StreamEvent[]): void } | undefined;
 }): TranscriptSubscriptionManager {
-  const { roomManager, checkpointDir, broadcast } = options;
+  const { roomManager, checkpointDir, broadcast, journal } = options;
   return new TranscriptSubscriptionManager({
     checkpointDir,
     hasTranscriptHistory: (roomId) => roomManager.hasTranscriptHistory(roomId),
@@ -51,7 +54,11 @@ export function createRoomTranscriptSubscriptions(options: {
     roomCursor: (roomId) => roomManager.latestSeq(roomId),
     roomActivity: (target, throughSeq) =>
       roomManager.getTranscriptActivity(target.roomId, target.sessionId, throughSeq),
-    onMessages: (roomId, messages) => roomManager.ingestTranscriptMessages(roomId, messages),
+    onMessages: (roomId, messages, events) => {
+      // While the room's driver runs a turn, the driver journals that output.
+      if (roomManager.ingestTranscriptMessages(roomId, messages) && events.length)
+        journal?.(roomId)?.write(events);
+    },
     onFailure: (roomId, message) => {
       broadcast({ type: "room.recovery", roomId, message });
     },
@@ -81,7 +88,8 @@ export interface TranscriptSubscriptionOptions {
   onStop(roomId: string): void;
   roomCursor(roomId: string): number;
   roomActivity?(target: TranscriptTarget, throughSeq: number): CcTranscriptSnapshot["roomActivity"];
-  onMessages(roomId: string, messages: RoomMessageInput[]): void;
+  /** `events` are the same records as stream events with the CLI's own ids. */
+  onMessages(roomId: string, messages: RoomMessageInput[], events: StreamEvent[]): void;
   /** Production supplies owned Host state; tests may deliberately use RAM only. */
   checkpointDir?: string;
   hasTranscriptHistory?(roomId: string): boolean;
@@ -129,6 +137,7 @@ interface FollowRecord extends TranscriptTarget {
   polling?: Promise<void>;
   pollAgain?: boolean;
   history: History;
+  stream: TranscriptStreamEvents;
 }
 /** A stopped follower's proven position, reused by the next open in this Host. */
 interface RetainedFollow extends TranscriptTarget {
@@ -136,6 +145,7 @@ interface RetainedFollow extends TranscriptTarget {
   checkpoint: TranscriptCheckpoint;
   prefix: VerifiedPrefix;
   history: History;
+  stream: TranscriptStreamEvents;
 }
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 const MAX_LINE_BYTES = 4 * 1024 * 1024;
@@ -193,6 +203,7 @@ export class TranscriptSubscriptionManager {
     if (!checkpoint && this.opts.hasTranscriptHistory?.(request.roomId))
       throw new Error("transcript checkpoint is missing; recovery is required");
     const kept = this.takeRetained(request, file, checkpoint);
+    const stream = kept?.stream ?? new TranscriptStreamEvents(request.kind);
     let opened: { prefix: VerifiedPrefix; history: History };
     try {
       opened = kept ?? openTranscript(file, request.kind, request.limit, checkpoint);
@@ -226,6 +237,8 @@ export class TranscriptSubscriptionManager {
             prefix: advance(kept.prefix, current),
             history: foldHistory(kept.history, current.records, request.kind),
           };
+          // Records skipped into the baseline still number later Claude blocks.
+          for (const { value } of current.records) stream.events(value);
         } catch {
           opened = openTranscript(file, request.kind, request.limit);
         }
@@ -260,6 +273,7 @@ export class TranscriptSubscriptionManager {
       subscribers: new Set([request.subscriberId]),
       listener,
       history: opened.history,
+      stream,
     };
     this.opts.onStart(request.roomId);
     this.follows.set(request.roomId, record);
@@ -337,7 +351,7 @@ export class TranscriptSubscriptionManager {
     request: TranscriptTarget,
     file: string,
     checkpoint: TranscriptCheckpoint | undefined,
-  ): { prefix: VerifiedPrefix; history: History } | undefined {
+  ): { prefix: VerifiedPrefix; history: History; stream: TranscriptStreamEvents } | undefined {
     const kept = this.retained.get(request.roomId);
     if (!kept) return undefined;
     this.retained.delete(request.roomId);
@@ -350,7 +364,7 @@ export class TranscriptSubscriptionManager {
         checkpoint.digest !== kept.checkpoint.digest)
     )
       return undefined;
-    return { prefix: kept.prefix, history: kept.history };
+    return { prefix: kept.prefix, history: kept.history, stream: kept.stream };
   }
   private poll(record: FollowRecord): Promise<void> {
     record.pollAgain = true;
@@ -403,8 +417,10 @@ export class TranscriptSubscriptionManager {
       return;
     }
     const messages: RoomMessageInput[] = [];
+    const stream: StreamEvent[] = [];
     try {
       for (const { end, value } of current.records) {
+        stream.push(...record.stream.events(value));
         const events =
           record.kind === "codex" ? codexTranscriptEvents(value) : claudeTranscriptEvents(value);
         messages.push(
@@ -422,7 +438,7 @@ export class TranscriptSubscriptionManager {
     }
     try {
       this.checkpoints?.save({ ...before, status: "pending" });
-      if (messages.length) this.opts.onMessages(record.roomId, messages);
+      if (messages.length || stream.length) this.opts.onMessages(record.roomId, messages, stream);
       const prefix = advance(record.prefix, current);
       const history = foldHistory(record.history, current.records, record.kind);
       const committed: TranscriptCheckpoint = {
@@ -482,6 +498,7 @@ export class TranscriptSubscriptionManager {
         checkpoint: record.checkpoint,
         prefix: record.prefix,
         history: record.history,
+        stream: record.stream,
       });
       for (const roomId of this.retained.keys()) {
         if (this.retained.size <= MAX_RETAINED_FOLLOWS) break;

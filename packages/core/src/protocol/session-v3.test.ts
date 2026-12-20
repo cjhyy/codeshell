@@ -569,6 +569,18 @@ test("cumulative argument notifications require a replacement offset", () => {
   expect(args.safeParse({ ...body, offset: -1 }).success).toBe(false);
 });
 
+test("file changes retain the destination and distinguish whole content from unified diffs", () => {
+  const parse = (file: object) =>
+    sessionItem.safeParse({ ...base, type: "fileChange", scope: "tool", files: [file] });
+  const file = { path: "a.ts", movePath: "b.ts", diff: { text: "x" } };
+  for (const diffFormat of ["content", "unified"]) {
+    const change = { ...file, diffFormat };
+    expect(parse(change)).toMatchObject({ success: true, data: { files: [change] } });
+  }
+  expect(parse({ ...file, movePath: "" }).success).toBe(false);
+  expect(parse({ ...file, diffFormat: "unknown" }).success).toBe(false);
+});
+
 test("schema enforces UTF-8 field, argument, and diff limits", () => {
   const big = "中".repeat(30000);
   const check = (fields: object) =>

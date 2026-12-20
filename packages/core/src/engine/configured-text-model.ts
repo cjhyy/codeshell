@@ -7,7 +7,7 @@ import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
 import { readSessionProfileChoice, type ProfileChoice } from "../session/profile-choice.js";
 import { modelEntriesFromConnections } from "./model-connections-pool.js";
 import { ModelPool, type ModelEntry } from "../llm/model-pool.js";
-import { withReasoningEffort } from "../llm/reasoning-effort.js";
+import { keepExplicitEffort, withReasoningEffort } from "../llm/reasoning-effort.js";
 import { capabilitiesForConfig } from "../llm/capabilities/index.js";
 import { ConfigError } from "../exceptions.js";
 
@@ -56,6 +56,30 @@ export function resolveWorkspaceModelEntry(
     throw new ConfigError(`Selected model connection "${key}" is incomplete`);
   if (entry.needsKey === false && !entry.apiKey?.trim()) entry.apiKey = "codeshell-keyless";
   return entry;
+}
+
+/** Resolve the live request and its durable identity from the same workspace entry. */
+export function prepareWorkspaceModel(
+  key: string,
+  current: import("../types.js").LLMConfig,
+  pool: ModelPool,
+  manager: SettingsManager,
+) {
+  const entry = resolveWorkspaceModelEntry(key, pool, manager);
+  if (!entry)
+    throw new ConfigError(
+      `Selected model connection "${key}" is unavailable (no longer configured in this workspace)`,
+    );
+  const llm = keepExplicitEffort(current, pool.toLLMConfig(entry));
+  // An SDK entry can have a pool key without a configured connection.
+  const modelConnectionId = entry.configuredConnectionId;
+  const assertCurrent = modelConnectionId
+    ? () => {
+        if (!isDeepStrictEqual(resolveWorkspaceModelEntry(key, pool, manager), entry))
+          throw new ConfigError("Selected model connection changed before execution");
+      }
+    : undefined;
+  return { llm, modelConnectionId, assertCurrent };
 }
 
 /** Internal host-to-engine consistency proof; never substitutes for workspace authorization. */

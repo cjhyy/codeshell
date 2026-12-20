@@ -439,7 +439,18 @@ export async function generateVideoTool(
     maxPollMs,
     requestTimeoutMs,
     observeOnly,
+    { jobKey, originClientMessageId: ctx?.originClientMessageId },
   );
+  if (ctx?.toolCallId)
+    ctx.streamCallback?.({
+      type: "background_work_started",
+      workId: jobKey,
+      toolCallId: ctx.toolCallId,
+      workKind: "video",
+      description: promptPreview,
+      background: true,
+      ...(ctx.originClientMessageId ? { originClientMessageId: ctx.originClientMessageId } : {}),
+    });
   backgroundJobRegistry.start(jobKey, sessionId ?? "", `生成视频中:${promptPreview}`, {
     kind: "video",
     observeOnly,
@@ -491,10 +502,11 @@ async function pollToCompletion(
   totalTimeoutMs: number,
   perRequestTimeoutMs: number,
   observeOnly: boolean,
+  work: VideoWork,
 ): Promise<BackgroundJobOutcome> {
-  const notify: (...args: Parameters<typeof notifyVideo>) => void = observeOnly
-    ? () => {}
-    : notifyVideo;
+  const notify = (...args: VideoNotice): void => {
+    if (!observeOnly) notifyVideo(work, ...args);
+  };
   let knownVideoUrl: string | undefined;
 
   const retainedUrlOutcome = (): BackgroundJobOutcome | undefined => {
@@ -625,14 +637,23 @@ async function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function notifyVideo(
+/** The registry id the completion reports under, so it returns to the launching call. */
+interface VideoWork {
+  jobKey: string;
+  originClientMessageId?: string;
+}
+
+type VideoNotice = [
   sessionId: string | undefined,
   status: "completed" | "failed" | "cancelled",
   prompt: string,
   path?: string,
   error?: string,
   url?: string,
-): void {
+];
+
+function notifyVideo(work: VideoWork, ...notice: VideoNotice): void {
+  const [sessionId, status, prompt, path, error, url] = notice;
   if (!sessionId) {
     logger.warn("video_completion_without_session", { status });
     return;
@@ -644,8 +665,10 @@ function notifyVideo(
     : "";
   notificationQueue.enqueue(
     {
-      agentId: `video-${Date.now()}`,
+      agentId: work.jobKey,
       name: "video generation",
+      workKind: "video",
+      ...(work.originClientMessageId ? { originClientMessageId: work.originClientMessageId } : {}),
       description:
         status === "completed"
           ? path

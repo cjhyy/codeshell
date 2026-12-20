@@ -857,6 +857,8 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
     }
 
     case "background_agent_completed": {
+      // A foreground DriveAgent's record: its tool card already holds the answer.
+      if (event.foreground) return s;
       const agentId = typeof event.agentId === "string" ? event.agentId : "";
       const failed = event.status === "failed";
       const status = failed ? "error" : event.status === "cancelled" ? "cancelled" : "completed";

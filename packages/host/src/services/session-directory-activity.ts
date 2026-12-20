@@ -180,45 +180,49 @@ export function applyDirectoryActivity(
   root: string,
   value: DirectoryActivity,
 ) {
+  return db.transaction(() => recordDirectoryActivity(db, root, value));
+}
+
+/** Inside the caller's directory transaction. */
+export function recordDirectoryActivity(
+  db: StorageDatabase,
+  root: string,
+  value: DirectoryActivity,
+) {
   const { sessionId, coverage, incarnation, watermark, head, firstMessage, activity } = value;
-  return db.transaction(() => {
-    const registration = db.get<{ projectId: string; createdAt: number }>(
-      "SELECT projectId, createdAt FROM registered_sessions WHERE sessionId=? AND incarnation=?",
-      [sessionId, coverage],
-    );
-    if (!registration || !matchesHead(value, publishedHead(root, sessionId))) return false;
-    const prior = readDirectoryActivity(db, sessionId);
-    if (
-      prior?.coverage === coverage &&
-      prior.incarnation === incarnation &&
-      prior.watermark > watermark
-    )
-      return false;
-    if (
-      prior &&
-      matchesHead(prior, value) &&
-      prior.firstMessage === firstMessage &&
-      prior.activity === activity
-    )
-      return true;
-    db.run("INSERT OR REPLACE INTO directory_activity VALUES(?,?,?,?,?,?,?)", [
-      sessionId,
-      coverage,
-      incarnation,
-      watermark,
-      head,
-      activity,
-      firstMessage,
-    ]);
-    // A first materialization belongs to registration. With an existing row,
-    // the query compares the final title (including custom/generated overrides).
-    if (
-      prior &&
-      (prior.activity ?? registration.createdAt) !== (activity ?? registration.createdAt)
-    )
-      advanceProjectVersion(db, registration.projectId, sessionId);
+  const registration = db.get<{ projectId: string; createdAt: number }>(
+    "SELECT projectId, createdAt FROM registered_sessions WHERE sessionId=? AND incarnation=?",
+    [sessionId, coverage],
+  );
+  if (!registration || !matchesHead(value, publishedHead(root, sessionId))) return false;
+  const prior = readDirectoryActivity(db, sessionId);
+  if (
+    prior?.coverage === coverage &&
+    prior.incarnation === incarnation &&
+    prior.watermark > watermark
+  )
+    return false;
+  if (
+    prior &&
+    matchesHead(prior, value) &&
+    prior.firstMessage === firstMessage &&
+    prior.activity === activity
+  )
     return true;
-  });
+  db.run("INSERT OR REPLACE INTO directory_activity VALUES(?,?,?,?,?,?,?)", [
+    sessionId,
+    coverage,
+    incarnation,
+    watermark,
+    head,
+    activity,
+    firstMessage,
+  ]);
+  // A first materialization belongs to registration. With an existing row,
+  // the query compares the final title (including custom/generated overrides).
+  if (prior && (prior.activity ?? registration.createdAt) !== (activity ?? registration.createdAt))
+    advanceProjectVersion(db, registration.projectId, sessionId);
+  return true;
 }
 
 /** The business worker owns the history connection. A failed cache update

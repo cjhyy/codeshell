@@ -313,6 +313,31 @@ describe("browser_observe", () => {
     expect(out).toContain("login required");
   });
 
+  test("manual input is a field instruction, not a page handoff", async () => {
+    const out = await browserObserveTool(
+      {},
+      ctxWith({
+        snapshot: async () => ({
+          url: "about:blank",
+          elements: [
+            { ref: "e1", role: "textbox", name: "Name" },
+            {
+              ref: "e2",
+              role: "textbox",
+              name: "Code",
+              requiresHumanInput: true,
+              value: "fixture-private",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(out).toContain('[ref=e1] textbox "Name"');
+    expect(out).toContain('[ref=e2] textbox "Code" [sensitive] [human input required]');
+    expect(out).not.toContain("fixture-private");
+    expect(out).not.toContain("please complete it in the browser window");
+  });
+
   test("snapshot reports operational failures without asking for human takeover", async () => {
     const ctx = ctxWith({
       snapshot: async () => ({

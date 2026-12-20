@@ -531,7 +531,11 @@ setOnLine((m) => {
       "text_delta",
       "turn_complete",
     ]);
-    expect(events[2]).toEqual({ type: "text_delta", text: "hello" });
+    expect(events[2]).toEqual({
+      type: "text_delta",
+      text: "hello",
+      itemSource: { channel: "externalRuntime", itemId: "i1" },
+    });
     expect(events[3]).toEqual({ type: "turn_complete", reason: "completed" });
   });
 

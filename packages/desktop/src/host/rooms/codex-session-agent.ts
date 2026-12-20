@@ -24,6 +24,7 @@ import {
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { codexRoomToolResult } from "./codex-room-items.js";
+import type { RoomSessionJournal } from "./room-journal.js";
 
 type CodexLaunchOptions = Pick<
   ExternalRuntimeSessionOptions,
@@ -62,7 +63,6 @@ export class CodexSessionRoomAgent implements RoomAgent {
   private closing?: Promise<void>;
   private lease?: Awaited<ReturnType<CodexRoomLaunch>>;
   private approvals = 0;
-  private announcedTurnId?: string;
   private runtimeTurnId?: string;
 
   constructor(
@@ -72,6 +72,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
     private readonly onEvent: (event: RoomAgentEvent) => void,
     private readonly threadWriter?: () => CodexThreadWriter,
     private readonly startSession: StartRoomSession = startExternalRuntimeSession,
+    private readonly journal?: RoomSessionJournal,
   ) {}
 
   start(): void {
@@ -97,10 +98,11 @@ export class CodexSessionRoomAgent implements RoomAgent {
   async submitTurn(input: RoomTurnInput, context: RoomTurnContext): Promise<RoomTurnDelivery> {
     if (!this.running || this.active) return "rejected";
     this.active = context;
-    this.announcedTurnId = this.runtimeTurnId = undefined;
+    this.runtimeTurnId = undefined;
     let readyForHandoff = false;
     let handedOff = false;
     let providerStarted = false;
+    const journal = this.journal?.turn(input);
     try {
       const attachments = await roomInputAttachments(this.room, input);
       await context.authorize();
@@ -110,7 +112,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
       this.lease?.assertCurrent();
       context.handoff(session.runtimeSessionId);
       handedOff = true;
-      const output = sessionRoomOutput(context, codexRoomToolResult);
+      const output = sessionRoomOutput(context, codexRoomToolResult, journal);
       const turn = await session.send(
         {
           text: input.text,
@@ -118,15 +120,13 @@ export class CodexSessionRoomAgent implements RoomAgent {
           attachments,
         },
         (event) => {
-          if (event.type === "stream_request_start" && !providerStarted) {
-            providerStarted = true;
-            this.runtimeTurnId = this.announcedTurnId;
-          }
+          if (event.type === "stream_request_start") providerStarted = true;
           output.observe(event);
         },
       );
       if (turn.accepted !== true) {
         void turn.done.catch(() => {});
+        journal?.finish("replay_incomplete");
         this.stop();
         return "unknown";
       }
@@ -147,6 +147,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
         throw error;
       }
       if (providerStarted || error instanceof UnknownExternalRuntimeDelivery) {
+        journal?.finish("replay_incomplete");
         this.stop();
         return "unknown";
       }
@@ -232,14 +233,9 @@ export class CodexSessionRoomAgent implements RoomAgent {
             : "read-only",
         approvalPolicy: !bypass && this.lease.canApproveNative ? "on-request" : "never",
         hooks: {
-          onNotification: (method, params) => {
-            if (method !== "turn/started" || !this.active || this.runtimeTurnId) return;
-            const notification = params as { threadId?: unknown; turn?: { id?: unknown } } | null;
-            if (
-              notification?.threadId === this.session?.runtimeSessionId &&
-              typeof notification?.turn?.id === "string"
-            )
-              this.announcedTurnId = notification.turn.id;
+          onTurnStarted: (threadId, turnId) => {
+            if (this.active && !this.runtimeTurnId && threadId === this.session?.runtimeSessionId)
+              this.runtimeTurnId = turnId;
           },
           onNativeApproval: (request) => this.approve(request),
         },

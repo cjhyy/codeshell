@@ -28,9 +28,23 @@ import { execFileSync } from "node:child_process";
 import { resolveGit } from "../../utils/exec.js";
 import { backgroundJobHistory, permissionProgressFields } from "./background-job-history.js";
 import type { SubAgentWorktree, SubAgentDelivery } from "../../types.js";
+import type { BackgroundWorktree } from "../../session/item-fold/events.js";
 import { notificationQueue } from "./agent-notifications.js";
 
 export type BackgroundWorktreeDelivery = SubAgentWorktree & Omit<SubAgentDelivery, "id">;
+
+/** Where an isolated job ran and, once settled, whether its worktree was kept. */
+export function jobWorktree(entry: BackgroundJobEntry): BackgroundWorktree | undefined {
+  if (!entry.worktreePath && !entry.worktreeBranch) return undefined;
+  const lifecycle = entry.worktreeLifecycle;
+  return {
+    ...(entry.worktreePath ? { path: entry.worktreePath } : {}),
+    ...(entry.worktreeBranch ? { branch: entry.worktreeBranch } : {}),
+    ...(lifecycle === "kept" || lifecycle === "detached" || lifecycle === "discarded"
+      ? { disposition: lifecycle }
+      : {}),
+  };
+}
 function isValidSessionId(sid: unknown): sid is string {
   return typeof sid === "string" && sid.length > 0;
 }
@@ -368,6 +382,7 @@ class BackgroundJobRegistry {
         ...(entry.changedFiles?.length ? { cwd: entry.launchCwd } : {}),
         permissionDenials: entry.progress?.permissionDenials,
         sandboxBlocked: entry.progress?.sandboxBlocked,
+        worktree: jobWorktree(entry),
         enqueuedAt: finishedAt,
       },
       sessionId,
