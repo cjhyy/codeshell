@@ -371,7 +371,6 @@ let waitingTakeovers: unknown[] = [];
 let waitingPanels: unknown[] = [];
 let takeoversChanged: (() => void) | null = null;
 let forkSessionCalls: Array<Record<string, unknown>> = [];
-let getSessionTranscriptCalls: string[] = [];
 let runCalls: Array<{ prompt: string; opts: Record<string, unknown> }> = [];
 let markAttachmentsSentCalls: Array<Record<string, unknown>> = [];
 let browserSessionRegistrations: Array<Record<string, unknown>> = [];
@@ -507,7 +506,6 @@ function seedApp(options: {
 function installCodeshellStub(
   readModelRecords: (opts?: { sessionId?: string }) => Promise<any>,
   forkSession: (params: Record<string, unknown>) => Promise<any>,
-  getSessionTranscript: (sessionId: string) => Promise<any> = async () => [],
   subscribeSession: (sessionId: string, sinceSeq?: number) => Promise<any> = async () => ({
     events: [],
     nextSeq: 1,
@@ -610,10 +608,6 @@ function installCodeshellStub(
       aheadCommits: 0,
       hasUncommittedChanges: false,
     }),
-    getSessionTranscript: async (sessionId: string) => {
-      getSessionTranscriptCalls.push(sessionId);
-      return getSessionTranscript(sessionId);
-    },
     subscribeSession,
     goalGet,
     listRuns: async () => [],
@@ -720,7 +714,6 @@ async function mountApp(options: {
   persistedModel?: { provider: string; model?: string; modelConnectionId?: string };
   readModelRecords?: (opts?: { sessionId?: string }) => Promise<any>;
   forkSession?: (params: Record<string, unknown>) => Promise<any>;
-  getSessionTranscript?: (sessionId: string) => Promise<any>;
   subscribeSession?: (sessionId: string, sinceSeq?: number) => Promise<any>;
   goalGet?: (sessionId: string) => Promise<any>;
   settings?: Record<string, unknown>;
@@ -783,7 +776,6 @@ async function mountApp(options: {
         workspace: { root: "/tmp/repo-a", kind: "main" },
         copiedEventCount: 0,
       })),
-    options.getSessionTranscript,
     options.subscribeSession,
     options.goalGet,
     async () => options.settings ?? {},
@@ -902,7 +894,6 @@ afterEach(async () => {
   waitingPanels = [];
   takeoversChanged = null;
   forkSessionCalls = [];
-  getSessionTranscriptCalls = [];
   runCalls = [];
   markAttachmentsSentCalls = [];
   browserSessionRegistrations = [];
@@ -2689,16 +2680,12 @@ describe("App quick-chat integration", () => {
     await mountApp({
       withNormalSession: true,
       panelTabs: [{ id: "quickChat-hidden-parent-history", kind: "quickChat" }],
-      getSessionTranscript: async () => [
-        { kind: "user", text: "parent request still running", clientMessageId: "parent-live" },
-      ],
     });
 
     const [panel] = currentQuickPanels();
     if (!panel) throw new Error("quick chat session was not created");
     expect(panel.creationStatus).toBe("ready");
     expect(panel.messages).toEqual([]);
-    expect(getSessionTranscriptCalls).not.toContain(panel.sessionId);
   });
 
   test("keeps parent turns emitted after opening out of the existing quick chat", async () => {

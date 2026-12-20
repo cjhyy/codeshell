@@ -90,26 +90,13 @@ function requestedChoices(
   return choices;
 }
 
-/** A v2 snapshot can restrict the stored mode, never promote it. */
-function restrictPermission(mode: RunPermissionMode, request?: string): RunPermissionMode {
-  const wanted = sessionPermissionModes.find((value) => value === request);
-  if (!wanted || mode === "plan") return mode;
-  if (mode === "bypassPermissions" || wanted === "plan") return wanted;
-  if (wanted === "default" && (mode === "acceptEdits" || mode === "auto")) return wanted;
-  return mode;
-}
-
 /**
  * Decide the permission and model of one turn.
  *
  * - A creating request supplies the new Session's initial choices.
  * - A registered Session runs with its directory row. A v3 request cannot
  *   change that: its permission, model and effort fields are ignored.
- * - A v2 request on a registered Session is still a per-call choice, as those
- *   clients keep their own selection until they move to v3. It may replace a
- *   creation model, never a later Host write, and is never written back.
- * - An unregistered existing Session has no row, so the request is the only
- *   choice there is, for either version.
+ * - Existing unregistered inputs have no stored choices.
  *
  * `hostMode` is a trusted caller's own mode for the turn (an unattended task,
  * a delegated job). It replaces whatever the layers resolved, so a project
@@ -119,37 +106,22 @@ function restrictPermission(mode: RunPermissionMode, request?: string): RunPermi
  */
 export function admitRunSettings(input: {
   session: RunSettingsSession;
-  version: 2 | 3;
+  version: 3;
   requested: RunSettingsRequest;
   defaults: SessionSettingDefaults;
   hostMode?: RunPermissionMode;
 }): RunAdmissionResult {
-  const { session, version, defaults, hostMode } = input;
+  const { session, defaults, hostMode } = input;
   const stored = session.state === "registered" ? session.settings : {};
   const written = session.state === "registered" ? session.writtenSettings : undefined;
   const committed = (field: keyof SessionSettingChoices) =>
     written?.includes(field) ?? stored[field] !== undefined;
-  let requestedPermission: string | undefined;
   let choices: SessionSettingChoices = stored;
   let initial: SessionSettingChoices | undefined;
-  if (session.state !== "registered" || version === 2) {
+  if (session.state !== "registered") {
     const requested = requestedChoices(input.requested);
     if ("invalid" in requested) return { kind: "invalid", field: requested.invalid };
-    requestedPermission = requested.permission;
-    choices = { ...stored };
-    if (stored.permission === undefined && !committed("permission") && requested.permission)
-      choices.permission = requested.permission;
-    if (!committed("model") && requested.model !== undefined && requested.model !== stored.model) {
-      choices.model = requested.model;
-      delete choices.effort;
-    }
-    // Never attach the effort of a rejected model to the admitted one.
-    if (
-      requested.effort &&
-      !committed("effort") &&
-      (requested.model === undefined || requested.model === choices.model)
-    )
-      choices.effort = requested.effort;
+    choices = requested;
     if (session.state === "created" && Object.keys(requested).length) initial = requested;
   }
   const resolved = resolveSessionSettings(choices, defaults);
@@ -158,10 +130,8 @@ export function admitRunSettings(input: {
   if (blocking.length) return { kind: "unresolved", fields: blocking };
   const permission =
     hostMode ??
-    restrictPermission(
-      sessionPermissionModes.find((mode) => mode === resolved.effective.permission) ?? "default",
-      requestedPermission,
-    );
+    sessionPermissionModes.find((mode) => mode === resolved.effective.permission) ??
+    "default";
   const { model, effort } = resolved.effective;
   return {
     kind: "admitted",

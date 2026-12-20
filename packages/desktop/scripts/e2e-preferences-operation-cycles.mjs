@@ -17,10 +17,10 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   navigateSettingsMenu,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
   seedViewOnlyWorkbench,
   waitForAsyncFunction,
-  waitForSessionCatalogSelection,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { getElectronKeychainPreflightDiagnostic } from "./electron-keychain-preflight.mjs";
@@ -265,7 +265,7 @@ async function deletePausedGoal() {
   await app.evaluate(() => {
     globalThis.__preferenceOperations.goalDelete.armed = true;
   });
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     [ownedProject.id]: {
       sessions: seeded.map((state) => ({
         id: state.sessionId,
@@ -287,7 +287,7 @@ async function deletePausedGoal() {
   });
   if ((await projectButton.getAttribute("aria-expanded")) === "false") await projectButton.click();
   await win.getByRole("button", { name: a.title, exact: true }).click();
-  await waitForSessionCatalogSelection(win, ownedProject.id, a.sessionId);
+  await waitForWorkbenchSelection(win, ownedProject.id, a.sessionId);
   const composer = () => win.locator('textarea[aria-autocomplete="list"]:visible');
   await composer().waitFor();
   const prefix = "OWNED_PAUSED_GOAL_UNSENT 中文";
@@ -361,7 +361,7 @@ async function deletePausedGoal() {
   await win.reload();
   await observe(win);
   await viewOnly();
-  await waitForSessionCatalogSelection(win, ownedProject.id, a.sessionId);
+  await waitForWorkbenchSelection(win, ownedProject.id, a.sessionId);
   await composer().waitFor();
   const restored = await win.evaluate((id) => window.codeshell.goalGet(id), a.sessionId);
   assert.deepEqual(restored, { ok: true, goal: null, paused: false });

@@ -21,7 +21,6 @@ import { redoTurn, turnUndoState, undoTurn } from "./file-history-service.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
 import { claimBusinessCommit } from "../host/composition/business-calls.js";
 import type { ActivityReads } from "../shared/activity-history-contracts.js";
-import { listTitles, setTitle } from "./session-titles-store.js";
 import { tailLog } from "./logs-service.js";
 import { listRunsForUi, getRunHistory } from "./run-history-service.js";
 import { parentPort, workerData } from "node:worker_threads";
@@ -176,7 +175,6 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
         const { query } = input as ActivityReads["activity/searchTranscripts"]["params"];
         value = await searchSessionTranscripts(options.sessionsDir, query, { budgetMs: 5000 });
       }
-      else if (method === "activity/titles") value = await listTitles();
       else if (method === "activity/logTail") {
         const { bucket, lines } = input as ActivityReads["activity/logTail"]["params"];
         value = await tailLog(bucket, lines);
@@ -227,10 +225,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
           value = (action === "undo" ? undoTurn : redoTurn)(sessionId, () => claimBusinessCommit(permit), options.sessionsDir);
         } else throw Error("Invalid file history action");
       }
-      else if (method === "activity/setTitle") {
-        const { id, title } = input as { id: string; title: string };
-        await setTitle(id, title, () => claimBusinessCommit(permit!));
-      } else if (method === "list") value = history.list(input);
+      else if (method === "list") value = history.list(input);
       else if (method === "sessions") value = history.sessions(input);
       else if (method === "executionEvents") value = await history.executionEvents(input);
       else if (method === "get") value = history.get(input);

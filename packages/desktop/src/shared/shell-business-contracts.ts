@@ -94,7 +94,7 @@ export interface ShellBusinessOperations
     input: {
       deviceId: string;
       viewerId?: string;
-      sessionVersion?: 2 | 3;
+      sessionVersion?: 3;
       push?: boolean;
       sessionPush?: boolean;
       method: import("@cjhyy/code-shell-core/session-v2").MobileHostReadMethod;
@@ -114,13 +114,6 @@ export interface ShellBusinessOperations
   "mobile/sessionV2Reject": {
     input: [import("@cjhyy/code-shell-core/session-v2").SessionInputKey, string, string];
     result: void;
-  };
-  "mobile/sessionAttachment": {
-    input: {
-      deviceId: string;
-      params: import("@cjhyy/code-shell-core/session-v2").SessionAttachmentParams;
-    };
-    result: import("@cjhyy/code-shell-host/session-v2").SessionAttachmentRead;
   };
   "mobile/sessionAttachmentV3": {
     input: {

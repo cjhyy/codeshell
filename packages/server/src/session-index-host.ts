@@ -1,7 +1,6 @@
 import { isAbsolute } from "node:path";
 import { assertSessionFileId } from "@cjhyy/code-shell-host/session-files";
 import type { createSessionHistoryWorker } from "@cjhyy/code-shell-host/session-v2";
-import { listSessions } from "./sessions-service.js";
 import { reconcileSessionHistory } from "./session-history-index.js";
 import {
   isBusy,
@@ -71,7 +70,6 @@ export function serveSessionIndexWorker(
 export function serveSessionIndexMaintenance(): Promise<void> {
   return serveStorageWorker({
     async handle(ctx, command, payload) {
-      if (command === "sessions/historyFallback") return listSessions(ctx.sessionsRoot);
       if (command === "sessions/reconcile") {
         if (!ctx.db) return false;
         if (

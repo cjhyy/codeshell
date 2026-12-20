@@ -15,7 +15,6 @@ import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import {
   type MobileHostReadMethod,
   sessionHistoryEnvelopeBytes,
-  sessionReadMethods,
   sessionV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import { randomUUID } from "node:crypto";
@@ -40,14 +39,10 @@ const read = "session-v2/items/read";
 const changes = "session-v2/sessions/changes";
 const history = [turns, items, read] as const;
 const { fixture, cleanup, connect, storage } = historyPorts();
-test("未接首屏的桌面端口和手机独立公布已接通的历史读，独立的 v2 端口仍能列目录", async () => {
+test("未接首屏的桌面端口和手机独立公布已接通的历史读，旧端口必须升级", async () => {
   const f = await fixture();
   const v2 = connect(f.server, 2);
-  const legacy = result(await v2("initialize", { sessionVersions: [2] }));
-  expect(legacy).toMatchObject({
-    sessionVersion: 2,
-    capabilities: { methods: sessionReadMethods },
-  });
+  failure(await v2("initialize", { sessionVersions: [2] }), -32020);
   for (const call of [f.desktop, f.mobile]) {
     const selected = sessionV3.initialize.result.parse(result(await call("initialize", hello)));
     expect(selected).toEqual({
@@ -63,19 +58,12 @@ test("未接首屏的桌面端口和手机独立公布已接通的历史读，�
       },
     });
   }
-  for (const method of [...history, changes]) failure(await v2(method, f.address), -32601);
-  const listing = { hostId: f.address.hostId, projectId: f.scope.projectId };
-  expect(result(await v2("session-v2/sessions/list", listing))).toMatchObject({
-    sessions: [{ sessionId: f.address.sessionId }],
-  });
+  for (const method of [...history, changes]) failure(await v2(method, f.address), -32600);
   for (const method of [
     "sessions/open",
     "sessions/list",
     "sessions/subscribe",
     "sessions/subscribeDirectory",
-    "sessions/readOutput",
-    "sessions/readItem",
-    "resolve",
   ])
     failure(await f.desktop("session-v2/" + method, f.address), -32601);
   failure(await f.mobile("session-v2/sessions/open", f.address), -32601);
@@ -401,19 +389,16 @@ test("同 Host 桌面双端口和手机按协商读写，旁观窗口和中途�
     old("initialize", { sessionVersions: [2] }),
   ]);
   expect(result(a)).toMatchObject({ sessionVersion: 3, capabilities: { push: true } });
-  expect(result(b)).toMatchObject({ sessionVersion: 2 });
-  const [v3, v2] = await Promise.all([
-    desktop(list, { hostId, projectId }),
-    old(list, { hostId, projectId }),
-  ]);
-  expect(result(v2)).toMatchObject({ sessions: [{ source: "native" }] });
+  failure(b, -32020);
+  const v3 = await desktop(list, { hostId, projectId });
+  failure(await old(list, { hostId, projectId }), -32600);
   expect(result(v3)).toMatchObject({
     sessions: [{ kind: "work", titleSource: "sessionId", settings: {} }],
   });
   const key = { ...f.address, operationId: "same" };
-  failure(await old(meta, { ...key, pinned: true }), -32601);
+  failure(await old(meta, { ...key, pinned: true }), -32600);
   expect(await desktop("initialize", { sessionVersions: [4] })).toMatchObject({
-    error: { code: -32020, data: { supportedSessionVersions: [2, 3] } },
+    error: { code: -32020, data: { supportedSessionVersions: [3] } },
   });
   const changed = sessionV3[meta].result.parse(
     result(await desktop(meta, { ...key, pinned: true })),
@@ -460,13 +445,13 @@ test("同 Host 桌面双端口和手机按协商读写，旁观窗口和中途�
   expect(result(await desktop(list, { hostId, projectId }))).toMatchObject({
     sessions: [{ title: f.address.sessionId }],
   });
-  result(await desktop("initialize", { sessionVersions: [2] }));
+  failure(await desktop("initialize", { sessionVersions: [2] }), -32020);
   expect(result(await desktop(list, { hostId, projectId }))).toMatchObject({
-    sessions: [{ source: "native" }],
+    sessions: [{ kind: "work" }],
   });
 });
 
-test("桌面订阅由端口持有，确认后读列表，连续握手不丢通知，降级结束订阅", async () => {
+test("桌面订阅由端口持有，确认后读列表，连续握手不丢通知，失败协商不影响订阅", async () => {
   const f = await fixture();
   const { server, desktop } = f.endpoints(f.adapter, true, true);
   const notices: unknown[] = [];
@@ -492,10 +477,10 @@ test("桌面订阅由端口持有，确认后读列表，连续握手不丢通�
       params: { subscriptionId: watch.subscriptionId, n: 1, ...response },
     },
   ]);
-  result(await viewer("initialize", { sessionVersions: [2] }));
+  failure(await viewer("initialize", { sessionVersions: [2] }), -32020);
   result(await desktop(meta, { ...f.address, operationId: "b", pinned: false }));
-  await Bun.sleep(500);
-  expect(notices).toHaveLength(1);
+  for (let i = 0; i < 100 && notices.length < 2; i++) await Bun.sleep(25);
+  expect(notices).toHaveLength(2);
 });
 
 for (const mode of ["withoutAck", "withAck", "mixed"] as const)
@@ -603,7 +588,7 @@ test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的�
   const old = connect(server, 3);
   const { sessionId } = f.address;
   await Promise.all([desktop("initialize", hello), old("initialize", { sessionVersions: [2] })]);
-  failure(await old(open, f.address), -32601);
+  failure(await old(open, f.address), -32600);
   const runId = "r";
   f.manager.startSessionRun(f.state, runId);
   const journal = new SessionOutputJournal(f.manager.getStorageDir(), sessionId, runId);
@@ -728,7 +713,7 @@ test("MessagePort 首屏核对审批碰撞、同名子代理和仍在等待的�
   announce({ requestId: "later" }, "agent/approvalResolved");
   for (let i = 0; i < 100 && latest()?.questions.length !== 2; i++) await Bun.sleep(20);
   expect(latest()).toEqual(first.pending);
-  result(await watch("initialize", { sessionVersions: [2] }));
+  failure(await watch("initialize", { sessionVersions: [2] }), -32020);
   f.decisions.open({
     sessionId,
     generation: 1,
@@ -913,12 +898,12 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
     b.ask("initialize", { sessionVersions: [2] }),
   ]);
   expect(one.reply.result.capabilities.methods).toContain(open);
-  expect(two.reply.result.capabilities.methods).not.toContain(open);
+  expect(two.reply.error.code).toBe(-32020);
   const [first, legacy] = await Promise.all([
     a.ask(open, { ...f.address, initialTurnsPage: { limit: 20 } }),
     b.ask(open),
   ]);
-  expect(legacy.reply.error.code).toBe(-32601);
+  expect(legacy.reply.error.code).toBe(-32600);
   console.log(JSON.stringify({ mode, limit: 20, wireBytes: first.bytes }));
   expect(first.bytes).toBeLessThanOrEqual(100 * 1024);
   expect(first.reply.result.turns).toHaveLength(20);
@@ -931,7 +916,7 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
     incarnation: first.reply.result.incarnation,
     since: first.reply.result.watermark,
   };
-  expect((await b.ask(changes, input)).reply.error.code).toBe(-32601);
+  expect((await b.ask(changes, input)).reply.error.code).toBe(-32600);
   f.turn("last", "增量\n".repeat(100));
   const delta = await a.ask(changes, input);
   expect(delta.bytes).toBeLessThanOrEqual(1024 * 1024);
@@ -991,7 +976,7 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
       return { seen, done: end.promise };
     };
     const summary = capture(a.ws),
-      v2 = capture(b.ws);
+      unnegotiated = capture(b.ws);
     const stream = (seq: number, id = sessionId) => ({
       jsonrpc: "2.0",
       method: "agent/streamEvent",
@@ -1002,9 +987,9 @@ test.each(["lan", "relay"] as const)("手机 %s 实际 WS 协商、整包校验�
     host.broadcastRaw(JSON.stringify(stream(4, "other")));
     host.sendRawToDevice(device.id, JSON.stringify(stream(6)));
     host.broadcastRaw(JSON.stringify({ method: "end" }));
-    await Promise.all([summary.done, v2.done]);
+    await Promise.all([summary.done, unnegotiated.done]);
     expect(summary.seen).toEqual([]);
-    expect(v2.seen).toEqual([1, 4, 6]);
+    expect(unnegotiated.seen).toEqual([1, 4, 6]);
     expect(
       (
         await a.ask("session-v2/sessions/unsubscribe", {

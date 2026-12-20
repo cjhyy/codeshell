@@ -77,7 +77,7 @@ export interface SessionInputDispatchContext {
 }
 
 interface SessionInputDispatch {
-  sessionVersion?: 2 | 3;
+  sessionVersion?: 3;
   sessionId: string;
   clientMessageId?: string;
   viewerId?: string;
@@ -168,7 +168,7 @@ export async function dispatchSessionInput(
       try {
         settings = await ctx.admitRun({
           sessionId,
-          version: command.sessionVersion ?? 2,
+          version: 3,
           requested: {
             permission: requestedPermission,
             model: selected,
@@ -182,7 +182,7 @@ export async function dispatchSessionInput(
       }
       const { admission } = settings;
       // A stored choice wins over the phone's snapshot; the phone must reload the row.
-      const fromDirectory = command.sessionVersion === 3 && admission.registration !== undefined;
+      const fromDirectory = admission.registration !== undefined;
       if (
         ((fromDirectory || admission.modelExplicit || admission.modelCleared) &&
           selected &&

@@ -19,9 +19,9 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
   waitForAsyncFunction,
-  waitForSessionCatalogSelection,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import { watchElectronTestProcess } from "./electron-test-watchdog.mjs";
@@ -128,7 +128,7 @@ async function openSession(session) {
   if ((await project.getAttribute("aria-expanded")) === "false") await project.click();
   await win.getByRole("button", { name: session.title, exact: true }).click();
   await chooseViewOnlyIfPrompted(win);
-  await waitForSessionCatalogSelection(win, session.project.id, session.id);
+  await waitForWorkbenchSelection(win, session.project.id, session.id);
   await composer().waitFor();
 }
 function installReviewSeedObserver() {
@@ -555,7 +555,7 @@ state.probing=false;
       }) + "\n",
     );
   }
-  await seedSessionCatalog(
+  await seedWorkbenchSessions(
     win,
     Object.fromEntries(
       sessions.map((session) => [

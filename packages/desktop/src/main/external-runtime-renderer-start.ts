@@ -31,7 +31,7 @@ export async function startExternalRendererSession(
   resolveWorkspace = resolveExternalRuntimeStartWorkspace,
   /** The Host's decision of this Session's permission and model. */
   admitRun?: AdmitRun,
-  version: 2 | 3 = 2,
+  version: 3 = 3,
 ) {
   if (!control) throw Error("External runtime service unavailable");
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : "";
@@ -72,7 +72,7 @@ export async function startExternalRendererSession(
     created: { mainRoot: workspace.mainRoot },
   });
   assertCurrent();
-  const directoryOnly = version === 3 && settings?.admission.registration !== undefined;
+  const directoryOnly = settings?.admission.registration !== undefined;
   const modelKey =
     settings?.admission.model ??
     (directoryOnly || settings?.admission.modelCleared ? "" : requestedKey);

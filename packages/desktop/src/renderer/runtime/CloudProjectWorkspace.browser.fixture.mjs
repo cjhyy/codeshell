@@ -1,5 +1,5 @@
 /* Production CloudProjectWorkspace metadata; isolated bridge and exact-origin network guard. */
-/* global document, window, requestAnimationFrame */
+/* global document, window, requestAnimationFrame, getComputedStyle */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -30,6 +30,7 @@ const noop = () => {};
 window.unexpected = [];
 window.calls = [];
 const bridge = {
+  sessionV3: undefined, // This cloud surface has no local workbench session port.
   onDesktopHostStatus(listener) {
     listener("ready");
     return noop;
@@ -280,7 +281,13 @@ async function bounded(page, lang) {
       viewportHeight: window.innerHeight,
       mainTop: main.scrollTop,
       mainOverflows: main.scrollHeight > main.clientHeight + 1,
-      stream: root.querySelector(".cs-chat-transcript")?.parentElement.clientHeight,
+      stream: (() => {
+        const input = chat.querySelector('[data-optimistic][data-input-id="human"]');
+        for (let node = input?.parentElement; node && node !== chat; node = node.parentElement) {
+          if (getComputedStyle(node).overflowY === "auto") return node.clientHeight;
+        }
+        return 0;
+      })(),
     };
   });
   assert.ok(result.metadata <= result.height * 0.4 + 1, "Metadata stays within 40% of the pane");
@@ -288,7 +295,7 @@ async function bounded(page, lang) {
     result.chat >= result.height * 0.6 - 1,
     "The conversation retains at least 60% of the pane",
   );
-  assert.ok(result.stream > 0, "Transcript retains a reading area");
+  assert.ok(result.stream > 0, "The pending input retains a scrollable reading area");
   assert.equal(result.regionHorizontal, false);
   assert.deepEqual(
     result.hiddenAncestors,

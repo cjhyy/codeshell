@@ -13,7 +13,7 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -75,7 +75,7 @@ try {
   )
     await trust.click();
 
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     __no_repo__: {
       sessions: [
         {

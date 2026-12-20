@@ -1,3 +1,4 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -237,22 +238,26 @@ describe("model trace observability", () => {
       configurable: true,
       value: {
         modelTraces: api,
-        listSessions: async () => [
-          { id: "session-a", title: "Planning the next release" },
-          { id: "session-b", title: "Reviewing the change" },
-        ],
-        listSessionTitles: async () => ({
-          "session-a": "Planning the next release",
-          "session-b": "Reviewing the change",
-        }),
       },
     });
+    workbenchDirectory.publish(
+      ["Planning the next release", "Reviewing the change"].map(
+        (title, i) =>
+          ({
+            sessionId: i ? "session-b" : "session-a",
+            projectId: "project",
+            title,
+            source: { origin: "unknown" },
+          }) as Parameters<typeof workbenchDirectory.publish>[0][number],
+      ),
+    );
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    workbenchDirectory.publish([]);
     document.body.removeChild(container);
     if (bridgeBefore) Object.defineProperty(window, "codeshell", bridgeBefore);
     else Reflect.deleteProperty(window, "codeshell");
@@ -541,9 +546,8 @@ describe("model trace observability", () => {
     expect(textOf(selectedDetail()!)).toContain("System snapshot at request time");
   });
 
-  test("missing session-title APIs retain session identity without blocking prompts", async () => {
-    Reflect.deleteProperty(window.codeshell, "listSessions");
-    Reflect.deleteProperty(window.codeshell, "listSessionTitles");
+  test("missing directory entries retain session identity without blocking prompts", async () => {
+    workbenchDirectory.publish([]);
     await render();
     expect(textOf(attr("data-trace-session", "session:session-a"))).toContain("session-a");
     expect(textOf(selectedDetail()!)).toContain("System snapshot at request time");

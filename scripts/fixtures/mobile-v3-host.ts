@@ -130,11 +130,6 @@ export async function openV3Host(workers: ReturnType<typeof v3Workers>) {
     inputReservation: (...args) => db.request("session-v2/inputReservation", args) as never,
     inputEvidence: (key, token) =>
       db.request("session-v2/inputEvidence", { ...key, token }) as never,
-    list: (input, access) => db.request("session-v2/list", [input, access]) as never,
-    output: (input, roots, mobile) =>
-      db.request("session-v2/output", [input, roots, undefined, mobile]) as never,
-    attachment: (input, roots) => db.request("session-v2/attachment", [input, roots]) as never,
-    item: (input, roots) => db.request("session-v2/item", [input, roots]) as never,
   };
   const directoryService = new SessionDirectoryService({
     hostId: hostIdOf,

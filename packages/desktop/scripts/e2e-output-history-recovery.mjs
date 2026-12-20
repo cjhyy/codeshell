@@ -134,17 +134,16 @@ async function seedRecords(...args) {
   assert.deepEqual(seedExit, { code: 0, signal: null });
 }
 async function verifyRecoveredAnswer(seed) {
-  const items = await win.evaluate((id) => window.codeshell.getSessionTranscript(id), seed.id);
-  const answers = items.filter(
-    (item) =>
-      item.kind === "stream" &&
-      item.event.type === "text_delta" &&
-      item.event.text.startsWith("OWNED ANSWER 0 "),
-  );
-  assert.equal(answers.length, 1, "production transcript IPC retains the original answer once");
-  const expected = answers[0].event.text;
+  const expected =
+    Array.from({ length: 1200 }, (_, i) => `OWNED ANSWER ${i} ` + "synthetic ".repeat(100)).join(
+      "\n",
+    ) + "\n";
   assert.equal(expected.length, seed.answer.chars);
-  assert.equal(hash(expected), seed.answer.sha256, "IPC retains every original answer byte");
+  assert.equal(
+    hash(expected),
+    seed.answer.sha256,
+    "the expected answer matches the original fixture",
+  );
 
   // The v3 reader pages byte ranges. Each range is also paged into
   // bounded Markdown source views. Exercise both sets of controls.

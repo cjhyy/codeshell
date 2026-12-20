@@ -7,7 +7,7 @@ import {
   bindExternalRuntimeOutput,
   ExternalRuntimeSessionRecorder,
 } from "./external-runtime-state.js";
-import { transcriptToFoldItems } from "./transcript-reader.js";
+import { project } from "../../scripts/session-items-fixture";
 import { ExternalRuntimeApprovals } from "./external-runtime-approvals.js";
 import { externalRuntimeApprovalOptions } from "./external-runtime-native-approvals.js";
 
@@ -269,15 +269,13 @@ test("a real Desktop question result survives the recorder and a cold transcript
       { type: "tool_use_start", toolCall: { id: args.toolCallId } },
       result,
     ]);
-    const folded = transcriptToFoldItems(
-      transcript
-        .getEvents()
-        .map((event) => JSON.stringify(event))
-        .join("\n"),
+    const folded = project(
+      journal.map((row) => JSON.parse(row).event),
+      sessionId,
     );
-    expect(
-      folded.filter((item) => item.kind === "stream" && item.event.type === "tool_result"),
-    ).toMatchObject([{ kind: "stream", event: result }]);
+    expect(folded.open.turns.flatMap((t) => t.items ?? [])).toMatchObject([
+      { type: "question", status: "completed", outcome: "answered", answer: { text: answer } },
+    ]);
     expect(transcript.getEvents("tool_use")).toMatchObject([
       { data: { toolCallId: args.toolCallId, args: { requestId: request.id } } },
     ]);

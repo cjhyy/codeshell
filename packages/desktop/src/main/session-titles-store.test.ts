@@ -4,24 +4,23 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  __setSessionTitlesFileForTest,
-  listTitles,
-  setTitle,
-} from "./session-titles-store.js";
+import { createSessionTitlesStore } from "@cjhyy/code-shell-server/storage";
 
 describe("session-titles-store", () => {
   let root: string;
   let file: string;
+  let store: ReturnType<typeof createSessionTitlesStore>;
+  const listTitles = () => store.listTitles();
+  const setTitle = (id: string, title: string, beforeCommit?: () => void) =>
+    store.setTitle(id, title, { beforeCommit });
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "codeshell-session-titles-"));
     file = join(root, "desktop", "session-titles.json");
-    __setSessionTitlesFileForTest(file);
+    store = createSessionTitlesStore(file, { strictMutations: true });
   });
 
   afterEach(async () => {
-    __setSessionTitlesFileForTest(null);
     await rm(root, { recursive: true, force: true });
   });
 
@@ -66,20 +65,20 @@ describe("session-titles-store", () => {
     expect(await listTitles()).toEqual({ old: "Keep", new: "New" });
   });
 
-  test("the default store also refuses to overwrite a partially invalid registry", async () => {
+  test("a fresh process also refuses to overwrite a partially invalid registry", async () => {
     await mkdir(join(root, "desktop"));
     const original = Buffer.from('{"old":"Keep","constructor":"invalid"}');
     await writeFile(file, original);
-    // The default store captures its path at import time, before any test override.
     execFileSync(
       process.execPath,
       [
         "-e",
         `import assert from "node:assert/strict";
-         import { listTitles, setTitle } from "./session-titles-store.ts";
+         import {createSessionTitlesStore} from "@cjhyy/code-shell-server/storage";
+         const {listTitles,setTitle}=createSessionTitlesStore(${JSON.stringify(file)},{strictMutations:true});
          assert.deepEqual({ ...await listTitles() }, { old: "Keep" });
          let called = false;
-         await assert.rejects(setTitle("new", "New", () => { called = true; }));
+         await assert.rejects(setTitle("new", "New", {beforeCommit:()=>{called=true;}}));
          assert.equal(called, false);`,
       ],
       {

@@ -18,7 +18,8 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
+  waitForAsyncFunction,
   seedViewOnlyWorkbench,
 } from "./electron-harness.mjs";
 
@@ -357,21 +358,14 @@ async function checkSessions() {
     .getByRole("region", { name: "导航", exact: true })
     .getByRole("button", { name: "已整理的工作进度", exact: true })
     .waitFor();
-  const localTitle = await win.evaluate(
-    async () =>
-      (await window.codeshell.sessionCatalog.load()).indices.__no_repo__.sessions.find(
-        (session) => session.id === "ui-local-daily",
-      )?.title,
-  );
-  assert(
-    localTitle === "工作进度与计划",
-    "The loaded sidebar changes without writing a second title registry",
-  );
-  assert(
-    (await app.evaluate(() => globalThis.__operationsFixture.titles["ui-history-daily"])) ===
-      "已整理的工作进度",
-    "The Host has the renamed title",
-  );
+  await waitForAsyncFunction(win, async () => {
+    const api = window.codeshell.sessionV3;
+    const page = await api.listProject(api.unassignedProject, 64);
+    return (
+      page?.sessions.find((row) => row.sessionId === "ui-history-daily")?.title ===
+      "已整理的工作进度"
+    );
+  });
   await row.getByRole("button", { name: "删除会话：已整理的工作进度", exact: true }).click();
   await row.getByRole("button", { name: "取消", exact: true }).click();
   assert(
@@ -407,9 +401,9 @@ async function checkSessions() {
     .getByRole("button", { name: "可移除的临时记录", exact: true })
     .waitFor({ state: "hidden" });
   const deleted = await win.evaluate(async () =>
-    (await window.codeshell.sessionCatalog.load()).indices.__no_repo__.sessions.every(
-      (session) => session.id !== "ui-local-delete",
-    ),
+    (
+      await window.codeshell.sessionV3.listProject(window.codeshell.sessionV3.unassignedProject, 64)
+    ).sessions.every((session) => session.sessionId !== "ui-history-delete"),
   );
   assert(deleted, "History deletion removes its mapped sidebar record from storage");
   assert(
@@ -844,7 +838,7 @@ try {
   await app.evaluate(installWorkbenchReadFixture);
   await seedMetadata();
   const fixtureNow = Date.now();
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     __no_repo__: {
       activeSessionId: null,
       sessions: [

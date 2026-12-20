@@ -29,7 +29,7 @@ export function createExternalRendererCommands(deps: {
     payload: Record<string, unknown>,
     ownerId: number,
     assertCurrent: () => void,
-    version: 2 | 3 = 2,
+    version: 3 = 3,
   ): Promise<unknown> => {
     assertCurrent();
     const { sessionId } = payload;
@@ -150,7 +150,6 @@ export function createExternalRendererCommands(deps: {
             ownerId,
             undefined,
             {
-              sessionProtocol: version,
               beforeInput: async () => {
                 await settings?.assertCurrent();
                 assertCurrent();

@@ -14,8 +14,8 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
-  waitForSessionCatalogSelection,
+  seedWorkbenchSessions,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -80,7 +80,7 @@ try {
     updatedAt: 1,
     archived: true,
   });
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     __no_repo__: { sessions, activeSessionId: null },
   });
   await win.reload();
@@ -159,7 +159,7 @@ try {
   await input.press("ArrowDown");
   await input.press("Enter");
   await dialog.waitFor({ state: "hidden" });
-  await waitForSessionCatalogSelection(win, "__no_repo__", "ui-search-2");
+  await waitForWorkbenchSelection(win, "__no_repo__", "ui-search-2");
 
   dialog = await openSearch();
   input = dialog.getByRole("combobox");
@@ -207,7 +207,7 @@ try {
   await input.focus();
   await input.press("Enter");
   await dialog.waitFor({ state: "hidden" });
-  await waitForSessionCatalogSelection(win, "__no_repo__", "ui-search-3");
+  await waitForWorkbenchSelection(win, "__no_repo__", "ui-search-3");
 
   for (const width of [680, 390]) {
     await win.setViewportSize({ width, height: 620 });

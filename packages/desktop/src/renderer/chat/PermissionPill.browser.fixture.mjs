@@ -27,7 +27,8 @@ import React from 'react';import {createRoot} from 'react-dom/client';import {fl
 import {ChatView} from './ChatView';import {toCorePermissionMode,toExternalRuntimePermission} from './chat/PermissionPill';
 import {I18nProvider} from './i18n/I18nProvider';import {saveUILanguage} from './uiLanguage';import {applyTheme} from './theme';
 const noop=()=>{};window.unexpected=[];window.calls=[];window.composers=[];
-window.codeshell=new Proxy({sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,
+// The standalone composer has no workbench session port.
+window.codeshell=new Proxy({sessionV3:undefined,sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,
  listSkills:async()=>[],inspectAttachments:async()=>[],getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']}),log:noop},
  {get(target,key){if(key in target)return target[key];window.unexpected.push(String(key));throw new Error('Unexpected bridge '+String(key));}});
 const models=[{key:'owned',label:'Owned model',provider:'Owned provider'}];

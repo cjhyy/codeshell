@@ -1,3 +1,4 @@
+import { startSessionReader } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { cp, mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -94,22 +95,25 @@ try {
   const window = await findCodeShellWindow(app);
   await fixture.assertWorker(app, { requireWorker: false });
   const journal = readOutputJournal(exportSessions, id);
+  const { hostId } = await startSessionReader(window);
   const actual = {
     journal: journal.status,
     frames: journal.frames.length,
-    reasons: await window.evaluate(async (sessionId) => {
-      const items = await globalThis.window.codeshell.getSessionTranscript(sessionId);
-      return items.flatMap((item) =>
-        item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
-      );
-    }, id),
+    denied: await window.evaluate(
+      async (key) =>
+        globalThis.window.readSession("session-v2/sessions/open", key).then(
+          () => false,
+          (error) => error.message === "-32010",
+        ),
+      { hostId, sessionId: id },
+    ),
   };
   const after = await stat(transcript, { bigint: true });
   assert.equal(after.mtimeNs, before.mtimeNs);
   assert.equal(after.ctimeNs, before.ctimeNs);
   assert.deepEqual(await readFile(transcript), raw);
-  console.log("Native receipt in Electron transcript page", JSON.stringify(actual));
-  assert.deepEqual(actual, { journal: "cursor_invalid", frames: 0, reasons: ["model_error"] });
+  console.log("Unregistered receipt in Electron", JSON.stringify(actual));
+  assert.deepEqual(actual, { journal: "cursor_invalid", frames: 0, denied: true });
 } finally {
   try {
     await app?.close();

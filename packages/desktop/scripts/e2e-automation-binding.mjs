@@ -17,8 +17,8 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   seedOfflinePluginBootstrap,
-  seedSessionCatalog,
-  waitForSessionCatalogSelection,
+  seedWorkbenchSessions,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -281,28 +281,23 @@ async function installFixture() {
       throw new Error("Automation execution is forbidden in this metadata-only fixture");
     });
     replace("runs:list", () => []);
-    replace("sessions:titles", () => ({}));
-    replace("sessions:transcript", (_event, sessionId) => {
-      fixture.transcriptReads.push(sessionId);
-      return [];
-    });
     replace("agent:subscribe", () => ({ events: [], nextSeq: 0, topLevelRunning: false }));
   });
   const fixtureNow = Date.now();
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     __no_repo__: {
       activeSessionId: null,
       sessions: [
         {
-          id: "ui-binding-local",
+          id: "engine-binding-local",
           engineSessionId: "engine-binding-local",
           title: "工作进度与计划",
           createdAt: fixtureNow - 3_600_000,
           updatedAt: fixtureNow,
         },
         {
-          id: "ui-binding-draft",
-          title: "尚未开始的草稿对话",
+          id: "engine-binding-review",
+          title: diskTitle,
           createdAt: fixtureNow,
           updatedAt: fixtureNow,
         },
@@ -529,7 +524,7 @@ async function checkBinding() {
   await detail()
     .getByRole("button", { name: /打开对话/ })
     .click();
-  await waitForSessionCatalogSelection(win, "__no_repo__", "ui-binding-local");
+  await waitForWorkbenchSelection(win, "__no_repo__", "engine-binding-local");
   await win.waitForFunction(() => {
     const view = JSON.parse(localStorage.getItem("codeshell.view") || "{}");
     return view.viewMode === "chat";
@@ -614,29 +609,7 @@ async function checkNoResumableSessions() {
   for (const id of ["engine-binding-review", "engine-binding-child"]) {
     await rm(join(isolated.codeShellHome, "sessions", id), { recursive: true });
   }
-  await win.waitForFunction(
-    async () =>
-      !(await window.codeshell.listDiskSessions({ limit: 200 })).sessions.some(
-        (row) => row.id === "engine-binding-review",
-      ),
-  );
-  await seedSessionCatalog(
-    win,
-    {
-      __no_repo__: {
-        activeSessionId: null,
-        sessions: [
-          {
-            id: "ui-only-draft",
-            title: "尚未开始的草稿对话",
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-        ],
-      },
-    },
-    { replace: true },
-  );
+  await win.evaluate(() => window.codeshell.setSessionArchived("engine-binding-local", true));
   await win.reload();
   await execution().waitFor();
   await mode("续接已有对话").click();
@@ -704,11 +677,6 @@ require("node:module").syncBuiltinESMExports();
   await dismissTrustDialog();
   await checkStartupReminder(startupReminder);
   await seedDiskSessions();
-  await win.waitForFunction(async () =>
-    (await window.codeshell.listDiskSessions({ limit: 200 })).sessions.some(
-      (row) => row.id === "engine-binding-review",
-    ),
-  );
   await installFixture();
   await win.reload();
   await openAutomations();

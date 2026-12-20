@@ -29,22 +29,24 @@ test("history preserves flat files, directory precedence and private sessions ac
     await writeFile(join(root, "bad", "state.json"), "invalid JSON");
     if (process.platform !== "win32") await symlink(dir, join(root, "alias"));
     await catalog.reconcile();
-    expect(await catalog.history()).toEqual(await listSessions(root));
-    expect((await catalog.history()).map((r) => r.id).sort()).toEqual(["current", "legacy"]);
+    expect((await listSessions(root)).map((r) => r.id).sort()).toEqual(["current", "legacy"]);
     await writeFile(join(dir, "transcript.jsonl"), "longer transcript");
     await catalog.changed("current");
-    expect(await catalog.history()).toEqual(await listSessions(root));
+    expect(
+      (await listSessions(root)).find((row) => row.id === "current")?.size,
+    ).toBeGreaterThanOrEqual("longer transcript".length);
     await rm(dir, { recursive: true });
     await catalog.changed("current");
-    expect((await catalog.history()).find((row) => row.id === "current")?.file).toBe(
+    expect((await listSessions(root)).find((row) => row.id === "current")?.file).toBe(
       join(root, "current.jsonl"),
     );
     await rm(join(root, "legacy.json"));
     await catalog.changed("legacy.json");
-    expect((await catalog.history()).map((row) => row.id)).toEqual(["current"]);
+    expect((await listSessions(root)).map((row) => row.id)).toEqual(["current"]);
     await catalog.close();
     catalog = createSessionIndex(root, { workerUrl: entry });
-    expect(await catalog.history()).toEqual(await listSessions(root));
+    await catalog.reconcile();
+    expect((await listSessions(root)).map((row) => row.id)).toEqual(["current"]);
     expect(await readFile(join(root, "current.jsonl"), "utf8")).toBe("older copy");
   } finally {
     await catalog.close();
@@ -102,15 +104,15 @@ test("opening history finds the first SDK session published after its directory 
     workerUrl: new URL("./session-index-worker.ts", import.meta.url),
   });
   try {
-    expect(await catalog.history()).toEqual([]);
+    expect(await listSessions(root)).toEqual([]);
     const dir = join(root, "external-session");
     await mkdir(dir, { recursive: true });
     await catalog.changed("external-session");
     // An external SDK writes inside an existing directory. No Desktop commit
     // notification and no change to the watched parent accompanies this write.
     await writeFile(join(dir, "state.json"), JSON.stringify({ title: "External SDK" }));
-    expect(await catalog.history()).toEqual(await listSessions(root));
-    expect((await catalog.history()).map((row) => row.title)).toEqual(["External SDK"]);
+    await catalog.reconcile();
+    expect((await listSessions(root)).map((row) => row.title)).toEqual(["External SDK"]);
   } finally {
     await catalog.close();
     await rm(home, { recursive: true, force: true });
@@ -200,7 +202,6 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
           })
         )?.map((row) => row.id);
       expect(await ids()).toEqual(["readable"]);
-      expect((await catalog.history()).map((row) => row.id)).toEqual(["readable"]);
       await chmod(hidden, 0o700);
       await catalog.changed("private");
       expect(await ids()).toEqual(["private", "readable"]);
@@ -298,14 +299,24 @@ test("index maintenance and reads do not queue behind a busy business lane", asy
   const catalog = createSessionIndex(sessions, { storage });
   try {
     await mkdir(join(sessions, "lane"), { recursive: true });
-    await writeFile(join(sessions, "lane", "state.json"), JSON.stringify({ title: "独立通道" }));
+    await writeFile(
+      join(sessions, "lane", "state.json"),
+      JSON.stringify({
+        title: "独立通道",
+        origin: "desktop",
+        parentSessionId: null,
+        cwd: root,
+        startedAt: 1,
+        status: "completed",
+      }),
+    );
     const db = await storage;
     expect(db.mode).toBe("sqlite");
     await expect(db.request("sessions/reconcile")).rejects.toThrow("Unknown storage command");
     const held = db.request("hold");
     const started = Date.now();
     await catalog.reconcile();
-    expect((await catalog.history()).map((row) => row.title)).toEqual(["独立通道"]);
+    expect((await catalog.list({ limit: 10 })).sessions.map((row) => row.id)).toContain("lane");
     expect(Date.now() - started).toBeLessThan(2000);
     expect(await held).toBe("held");
   } finally {

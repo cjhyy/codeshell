@@ -25,7 +25,7 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   observeElectronDiagnostic,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
   seedOfflinePluginBootstrap,
 } from "./electron-harness.mjs";
 
@@ -454,7 +454,7 @@ try {
     }),
     { mode: 0o600 },
   );
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     [project.id]: {
       sessions: [
         {

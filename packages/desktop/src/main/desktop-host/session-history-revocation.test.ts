@@ -7,42 +7,22 @@ import {
   sessionHistoryReadMethods,
   sessionHistorySizeError,
   sessionHostInitialize,
-  sessionV2,
   sessionV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { RpcNotification, RpcResponse } from "../../shared/desktop-host-protocol.js";
 import { DesktopHostServer, type DesktopHostMethod } from "./server.js";
 
 const hostId = "host";
-const output = "session-v2/sessions/readOutput";
-const legacyItem = "session-v2/sessions/readItem";
 const changes = "session-v2/sessions/changes";
 const open = "session-v2/sessions/open";
 const turns = "session-v2/turns/list";
 const items = "session-v2/items/list";
 const read = "session-v2/items/read";
-type Read = SessionHistoryReadMethod | typeof output | typeof legacyItem;
-const history = [output, ...sessionHistoryReadMethods] satisfies Read[];
+type Read = SessionHistoryReadMethod;
+const history = sessionHistoryReadMethods;
 
 function page(method: Read, sessionId: string) {
   const scope = { hostId, sessionId, projectId: "project" };
-  if (method === output)
-    return sessionV2[method].result.parse({
-      ...scope,
-      state: { stateVersion: 1, status: { kind: "paused" } },
-      journal: {
-        status: "ok",
-        from: "a",
-        through: "b",
-        next: "c",
-        complete: true,
-        historicalGap: false,
-      },
-      turns: [],
-      items: [],
-    });
-  if (method === legacyItem)
-    return sessionV2[method].result.parse({ ...scope, itemId: "i", status: "missing" });
   if (method === changes)
     return { reset: false, turns: [], items: [], removed: [], next: 0, more: false };
   if (method === open)
@@ -71,9 +51,8 @@ function page(method: Read, sessionId: string) {
 
 function setup(result: (method: Read, sessionId: string) => unknown = page) {
   const reads = new Map<string, DesktopHostMethod>();
-  for (const method of [...history, legacyItem] as const) {
-    const schema =
-      method === output || method === legacyItem ? sessionV2[method] : sessionV3[method];
+  for (const method of history) {
+    const schema = sessionV3[method];
     reads.set(method, {
       historyRead: "session-v2",
       sessionId: (params) => schema.params.parse(params).sessionId,
@@ -83,7 +62,7 @@ function setup(result: (method: Read, sessionId: string) => unknown = page) {
   return new DesktopHostServer("test", new Map(), undefined, {
     initialize: {
       run(_, params) {
-        const { sessionVersions } = sessionV2.initialize.params.parse(params);
+        const { sessionVersions } = sessionV3.initialize.params.parse(params);
         const version = negotiateSessionVersion(sessionVersions);
         if (!version) throw new Error("Unsupported session version");
         return sessionHostInitialize(version, hostId, {}, sessionHistoryReadMethods);
@@ -113,7 +92,7 @@ class TestPort extends EventEmitter {
   request(id: number | string, method: string, params: Record<string, unknown>) {
     this.emit("message", { data: { jsonrpc: "2.0", id, method, params }, ports: [] });
   }
-  async initialize(version: 2 | 3) {
+  async initialize(version: 3) {
     this.request(1, "initialize", { sessionVersions: [version] });
     await setImmediate();
     const reply = this.responses.pop();
@@ -124,22 +103,15 @@ class TestPort extends EventEmitter {
   }
   read(method: Read, sessionId: string, id: number | string = 2) {
     const address = { hostId, sessionId };
-    if (method === output || method === legacyItem)
-      this.request(id, method, {
-        ...address,
-        projectId: "project",
-        ...(method === legacyItem && { after: "a", itemId: "i" }),
-      });
-    else
-      this.request(
-        id,
-        method,
-        method === changes
-          ? { ...address, incarnation: "first", since: 0 }
-          : method === read
-            ? { ...address, turnId: "t", itemIds: ["i"] }
-            : address,
-      );
+    this.request(
+      id,
+      method,
+      method === changes
+        ? { ...address, incarnation: "first", since: 0 }
+        : method === read
+          ? { ...address, turnId: "t", itemIds: ["i"] }
+          : address,
+    );
   }
   async success(method: Read, sessionId: string) {
     this.read(method, sessionId);
@@ -150,7 +122,7 @@ class TestPort extends EventEmitter {
   }
 }
 
-async function connect(server: DesktopHostServer, webContentsId: number, version: 2 | 3 = 3) {
+async function connect(server: DesktopHostServer, webContentsId: number, version: 3 = 3) {
   const port = new TestPort();
   server.bind(
     {
@@ -177,7 +149,7 @@ for (const [change, revoke] of [
 ] as const) {
   test.each(history)(`%s 成功后${change}，仅通知读过该会话的端口一次`, async (method) => {
     const server = setup();
-    const version = method === output ? 2 : 3;
+    const version = 3;
     const a = await connect(server, 1, version);
     const b = await connect(server, 2, version);
     await a.success(method, "a");
@@ -196,7 +168,7 @@ for (const [change, revoke] of [
     async (method) => {
       const pending = Promise.withResolvers<unknown>();
       const server = setup(() => pending.promise);
-      const port = await connect(server, 1, method === output ? 2 : 3);
+      const port = await connect(server, 1, 3);
       port.read(method, "s");
       expect(port.responses).toEqual([]);
       revoke(server, "s");
@@ -236,21 +208,19 @@ test("同一会话的多次读取去重，失去共享访问权只通知失权�
   expect(viewer.notifications).toEqual([revoked("s"), revoked("s")]);
 });
 
-test("v2 仅 readOutput 登记，未协商的读取与重握手前的迟到响应不登记", async () => {
+test("无共同版本的握手失败不清掉先前的有效读取", async () => {
   const pending = Promise.withResolvers<unknown>();
-  const server = setup((method, id) => (method === turns ? pending.promise : page(method, id)));
+  const server = setup(() => pending.promise);
   const port = await connect(server, 1);
   port.read(turns, "pending", 4);
-  await port.initialize(2);
-  port.read(items, "unavailable", 3);
-  expect(port.responses.pop()?.error?.code).toBe(-32601);
-  await port.success(legacyItem, "legacy");
-  await port.initialize(3);
+  port.request(5, "initialize", { sessionVersions: [2] });
+  await setImmediate();
+  expect(port.responses.pop()?.error).toBeDefined();
   pending.resolve(page(turns, "pending"));
   await setImmediate();
-  expect(port.responses.map((r) => [r.id, r.error?.code])).toEqual([[4, -32601]]);
-  server.sessionV2WorkspaceChanged();
-  expect(port.notifications).toEqual([]);
+  expect(port.responses.pop()?.result).toEqual(page(turns, "pending"));
+  server.sessionV2WorkspaceChanged("pending");
+  expect(port.notifications).toEqual([revoked("pending")]);
 });
 
 test("处理器异常、非法结果和整包超限都不登记，也不清除已成功读取的会话", async () => {
@@ -274,9 +244,9 @@ test("处理器异常、非法结果和整包超限都不登记，也不清除�
   expect(port.notifications).toEqual([revoked("ok")]);
 });
 
-test.each([output, turns] as const)("%s 成功结果未能发出时不登记", async (method) => {
+test.each([open, turns] as const)("%s 成功结果未能发出时不登记", async (method) => {
   const server = setup();
-  const port = await connect(server, 1, method === output ? 2 : 3);
+  const port = await connect(server, 1, 3);
   port.failNextResult = true;
   port.read(method, "s");
   await setImmediate();
@@ -285,11 +255,11 @@ test.each([output, turns] as const)("%s 成功结果未能发出时不登记", a
   expect(port.notifications).toEqual([]);
 });
 
-test("同一端口的 v2 和 v3 共用 128 个名额，重复读取刷新淘汰顺序", async () => {
+test("同一端口不同读方法 共用 128 个名额，重复读取刷新淘汰顺序", async () => {
   const server = setup();
-  const port = await connect(server, 1, 2);
+  const port = await connect(server, 1);
   const ids = Array.from({ length: 129 }, (_, i) => `s${i}`);
-  for (const id of ids.slice(0, 3)) await port.success(output, id);
+  for (const id of ids.slice(0, 3)) await port.success(open, id);
   await port.initialize(3);
   for (const id of ids.slice(3, 128)) await port.success(turns, id);
   await port.success(items, "s0");

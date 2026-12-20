@@ -8,9 +8,7 @@ import {
 } from "./session-child-links.js";
 import { recoveredEpoch } from "./session-directory-recovery.js";
 import { SessionDirectoryQuery } from "./session-directory-query.js";
-import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
-import type { MobileActivity } from "@cjhyy/code-shell-core/session-v2";
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   unassignedSessionProject,
   type SessionInputKey,
@@ -25,17 +23,8 @@ import {
   creationMount,
   isQuickChatSessionId,
   outputCoverageIncarnation,
-  parseHistoryAttachmentInput,
-  readOutputJournal,
-  readOutputJournalLegacyBase,
-  type OutputJournalFrame,
 } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
-import type {
-  SessionAttachmentParams,
-  SessionV2Params,
-  SessionV2Result,
-} from "@cjhyy/code-shell-core/session-v2";
 import {
   readSessionFileRangeSync,
   readSessionFileSync,
@@ -59,25 +48,6 @@ import {
   type DirectoryWriteTarget,
   type RegisteredSource,
 } from "./session-directory-writes.js";
-import {
-  itemId,
-  itemText,
-  journalFailure,
-  projectJournal,
-  projectWorkbenchInputs,
-  recoverWorkbenchInputs,
-  sessionState,
-  workbenchInputLimit,
-  workbenchTranscriptBytes,
-} from "./session-v2-output.js";
-
-type DirectoryAccess = {
-  mobile?: boolean;
-  rootIds: readonly string[];
-  scope: string;
-  cwd?: string;
-};
-const DIRECTORY_PAGE_SIZE = 64;
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
 /** Every directory table keyed by one Session id (`session_input_offsets` follows its inputs). */
 const purgedTables = [
@@ -102,7 +72,6 @@ const LEGACY_CONFIRM_BYTES = 16 * 1024 * 1024;
 /** Bytes scanned after a reservation's recorded transcript offset. */
 const INPUT_CONFIRM_WINDOW_BYTES = 16 * 1024 * 1024;
 
-type SessionList = SessionV2Result<"session-v2/sessions/list">;
 type Registration = {
   sessionId: string;
   projectId: string;
@@ -153,7 +122,6 @@ export class SessionV2Directory {
   readonly hostId: string;
   readonly directory: SessionDirectoryQuery;
   private readonly archives: DirectoryArchives;
-  private readonly cursorKey = randomBytes(32);
 
   constructor(
     directory: string,
@@ -1105,176 +1073,6 @@ export class SessionV2Directory {
     );
   }
 
-  list(
-    params: SessionV2Params<"session-v2/sessions/list">,
-    access?: DirectoryAccess,
-  ): (SessionList & { activity?: MobileActivity }) | null {
-    const { hostId, projectId, after } = params;
-    if (hostId !== this.hostId) return null;
-    const snapshot = this.db.transaction(() => {
-      const version = projectVersion(this.db, projectId);
-      const scope = Buffer.from(JSON.stringify([hostId, projectId, version, access?.scope]));
-      const boundary = after === undefined ? "" : this.openCursor(after, scope);
-      if (boundary === undefined) return null;
-      const rows = this.db.all<Registration>(
-        `SELECT r.* FROM registered_sessions r WHERE projectId = ? AND r.sessionId > ?
-          AND NOT EXISTS (SELECT 1 FROM session_creation_receipts c
-            WHERE c.sessionId=r.sessionId AND c.incarnation=r.incarnation AND c.hiddenV2=1)
-          ORDER BY r.sessionId LIMIT ?`,
-        [projectId, boundary, DIRECTORY_PAGE_SIZE + 1],
-      );
-      return { version, scope, rows };
-    });
-    if (!snapshot) return null;
-    const { version, scope, rows } = snapshot;
-    const scanned = rows.slice(0, DIRECTORY_PAGE_SIZE);
-    const next =
-      rows.length > DIRECTORY_PAGE_SIZE
-        ? this.sealCursor(scanned.at(-1)!.sessionId, scope)
-        : undefined;
-    const activity: NonNullable<MobileActivity["sessions"]> = [];
-    const sessions = scanned.flatMap((row): SessionList["sessions"] => {
-      const current = this.current(row, access?.rootIds, access?.cwd);
-      if (current && access?.mobile) activity.push(mobileActivityRow(current));
-      return current
-        ? [
-            {
-              hostId,
-              projectId,
-              sessionId: row.sessionId,
-              source: "native",
-              createdAt: row.createdAt,
-              title:
-                typeof current.title === "string" ? current.title.slice(0, 512) : row.sessionId,
-            },
-          ]
-        : [];
-    });
-    return {
-      hostId,
-      projectId,
-      directoryVersion: version,
-      sessions,
-      ...(access?.mobile && { activity: { sessions: activity } }),
-      ...(next && { next }),
-    };
-  }
-
-  private sealCursor(boundary: string, scope: Buffer): string {
-    const nonce = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.cursorKey, nonce);
-    cipher.setAAD(scope);
-    // Fixed length keeps the size of a filtered scan boundary private, too.
-    const body = Buffer.alloc(128);
-    body.write(boundary, "ascii");
-    return Buffer.concat([
-      nonce,
-      cipher.update(body),
-      cipher.final(),
-      cipher.getAuthTag(),
-    ]).toString("base64url");
-  }
-
-  private openCursor(token: string, scope: Buffer): string | undefined {
-    if (!/^[A-Za-z0-9_-]{208}$/.test(token)) return undefined;
-    try {
-      const bytes = Buffer.from(token, "base64url");
-      const cipher = createDecipheriv("aes-256-gcm", this.cursorKey, bytes.subarray(0, 12));
-      cipher.setAAD(scope);
-      cipher.setAuthTag(bytes.subarray(-16));
-      const body = Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]);
-      const boundary = body.toString("ascii").replace(/\0+$/, "");
-      return SESSION_ID.test(boundary) ? boundary : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  output(
-    params: SessionV2Params<"session-v2/sessions/readOutput">,
-    rootIds?: readonly string[],
-    cwd?: string,
-    mobile = false,
-  ): (SessionV2Result<"session-v2/sessions/readOutput"> & { activity?: MobileActivity }) | null {
-    const output = this.outputPage(params, rootIds, cwd, true);
-    if (!output) return null;
-    return mobile
-      ? { ...output.projection, activity: { steps: mobileSteps(output.page), media: mobileMedia(output.page) } }
-      : output.projection;
-  }
-
-  /** The Workbench folds the original frames, including fragments and tool
-   * results. Project those same verified bytes without another journal read. */
-  outputPage(
-    params: SessionV2Params<"session-v2/sessions/readOutput">,
-    rootIds?: readonly string[],
-    cwd?: string,
-    restoreUserMessages = false,
-  ) {
-    const row = this.lookup(params);
-    if (!row || !this.current(row, rootIds, cwd)) return null;
-    const { hostId, projectId, sessionId, after, through, history, limit } = params;
-    const page = readOutputJournal(this.root, sessionId, {
-      after,
-      through,
-      backward: history,
-      retainedStart: true,
-      restoreUserMessages,
-      maxFrames: limit ?? 64,
-    });
-    const current = this.current(row, rootIds, cwd);
-    if (!current || (page.status === "ok" && page.coverageIdentity !== row.incarnation))
-      return null;
-    const scope = { hostId, projectId, sessionId };
-    return { projection: { ...scope, state: sessionState(current), ...projectJournal(scope, page) }, page };
-  }
-
-  workbenchOutputPage(
-    params: SessionV2Params<"session-v2/sessions/readOutput">,
-    rootIds: readonly string[],
-    cwd: string,
-    principal: string,
-  ) {
-    const output = this.outputPage(params, rootIds, cwd);
-    if (!output || params.after || params.through || params.history?.before) return output;
-    const { page } = output;
-    const anchor = page.legacyBaseThroughEventId;
-    if (page.status !== "unavailable" && !(page.status === "ok" && anchor)) return output;
-    const row = this.lookup(params);
-    if (!row || !this.current(row, rootIds, cwd)) return null;
-    const { sessionId } = params;
-    const receipts = () =>
-      this.db.all<Pick<SessionInputReservation, "inputId" | "token" | "turnId" | "rejection">>(
-        "SELECT inputId, token, turnId, rejection FROM session_inputs " +
-        "WHERE sessionId = ? AND incarnation = ? AND principal = ? ORDER BY rowid LIMIT ?",
-        [sessionId, row.incarnation, principal, workbenchInputLimit],
-      );
-    if (page.status === "ok" && anchor) {
-      if (page.coverageIdentity !== row.incarnation) return null;
-      const base = readOutputJournalLegacyBase(this.root, sessionId, anchor, {
-        maxBytes: workbenchTranscriptBytes,
-      });
-      const { items, complete } = projectWorkbenchInputs(base.events, receipts(), sessionId, cwd);
-      // Reuse the frozen endpoint to recheck the journal identity without
-      // rescanning the transcript or projecting a second page of frames.
-      const checked = readOutputJournal(this.root, sessionId, {
-        after: page.through, through: page.through, maxFrames: 1,
-      });
-      if (checked.status !== "ok" || checked.coverageStart !== page.coverageStart ||
-          checked.coverageIdentity !== row.incarnation || checked.legacyBaseThroughEventId !== anchor ||
-          !this.current(row, rootIds, cwd)) return null;
-      return { ...output, historyPrefix: { anchor, complete: base.complete && complete, items } };
-    }
-    let inputRecovery: ReturnType<typeof recoverWorkbenchInputs> = { kind: "unavailable" };
-    try {
-      const transcript = readSessionFileSync(this.root, sessionId, "transcript.jsonl", workbenchTranscriptBytes);
-      inputRecovery = recoverWorkbenchInputs(transcript, receipts(), sessionId, cwd);
-    } catch {
-      // Unknown or damaged storage does not represent an empty conversation.
-    }
-    return this.current(row, rootIds, cwd) ? { ...output, inputRecovery } : null;
-  }
-
   canRead(
     scope: Pick<SessionInputKey, "hostId" | "projectId" | "sessionId">,
     rootIds: readonly string[],
@@ -1343,65 +1141,6 @@ export class SessionV2Directory {
     return link?.childSessionId === childSessionId && rootIds.includes(link.rootId)
       ? link.incarnation
       : null;
-  }
-
-  item(
-    params: SessionV2Params<"session-v2/sessions/readItem">,
-    rootIds?: readonly string[],
-    cwd?: string,
-  ): SessionV2Result<"session-v2/sessions/readItem"> | null {
-    const result = this.itemFrame(params, rootIds, cwd);
-    if (!result) return null;
-    const { hostId, projectId, sessionId, itemId } = params;
-    const scope = { hostId, projectId, sessionId, itemId };
-    if (result.status !== "ok") return { ...scope, status: result.status };
-    const { frame } = result;
-    const text = itemText(frame);
-    return {
-      ...scope,
-      status: "ok",
-      ...(text !== undefined && { text: text.slice(0, 65536), truncated: text.length > 65536 }),
-      ...(frame.fragment && { truncated: true }),
-    };
-  }
-
-  attachment(params: SessionAttachmentParams, rootIds: readonly string[]) {
-    const result = this.itemFrame(params, rootIds);
-    if (!result) return null;
-    const event = result.status === "ok" ? result.frame.event : undefined;
-    const file =
-      event?.type === "session_user_message" && !event.injected
-        ? parseHistoryAttachmentInput(event.historyAttachments)?.files.find(
-            ({ attachmentId }) => attachmentId === params.attachmentId,
-          )
-        : undefined;
-    return file ? { status: "ok" as const, file } : { status: "missing" as const };
-  }
-
-  private itemFrame(
-    params: SessionV2Params<"session-v2/sessions/readItem">,
-    rootIds?: readonly string[],
-    cwd?: string,
-  ):
-    | { status: "ok"; frame: OutputJournalFrame }
-    | { status: ReturnType<typeof journalFailure> | "missing" }
-    | null {
-    const row = this.lookup(params);
-    if (!row || !this.current(row, rootIds, cwd)) return null;
-    const page = readOutputJournal(this.root, params.sessionId, {
-      after: params.after,
-      restoreUserMessages: true,
-      maxFrames: 1,
-    });
-    if (
-      !this.current(row, rootIds, cwd) ||
-      (page.status === "ok" && page.coverageIdentity !== row.incarnation)
-    )
-      return null;
-    if (page.status !== "ok") return { status: journalFailure(page) };
-    const frame = page.frames[0];
-    if (!frame || itemId(frame) !== params.itemId) return { status: "missing" as const };
-    return { status: "ok" as const, frame };
   }
 
   private lookup({

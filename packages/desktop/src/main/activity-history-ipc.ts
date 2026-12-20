@@ -6,7 +6,6 @@ import { configureModelTracing } from "@cjhyy/code-shell-core/internal";
 import { archiveDiskSession } from "@cjhyy/code-shell-server/storage";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
 import { assertDesktopSessionId } from "./session-validation.js";
-import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
 import { registerModelTraceIpc } from "./model-trace-ipc.js";
 
 /** Activity history keeps its validation and store ownership outside the Desktop composition root. */
@@ -24,12 +23,6 @@ export function registerActivityHistoryIpc(
     await (archive ?? archiveDiskSession)(id, archived ? Date.now() : undefined);
     await getSessionCwdIndex().refresh(id);
   });
-  ipcMain.handle("sessions:titles", (event) =>
-    callBusiness("activity/titles", {}, documentSignal(event)),
-  );
-  ipcMain.handle("sessions:rename", (event, id, title) =>
-    callBusiness("activity/setTitle", { id, title }, documentSignal(event)),
-  );
   ipcMain.handle("logs:tail", (event, bucket, lines) =>
     callBusiness("activity/logTail", { bucket, lines }, documentSignal(event)),
   );
@@ -46,7 +39,6 @@ export function registerActivityHistoryIpc(
   ipcMain.handle("runs:get", (event, runId) =>
     callBusiness("activity/run", { runId }, documentSignal(event)),
   );
-  registerSessionTranscriptIpc(ipcMain);
   const traces = registerModelTraceIpc(ipcMain, windows, (event) => {
     const signal = documentSignal(event);
     return {

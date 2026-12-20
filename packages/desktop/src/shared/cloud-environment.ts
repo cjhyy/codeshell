@@ -55,8 +55,7 @@ export type CloudAgentMethod =
   | "agent/run"
   | "agent/cancel"
   | "agent/approve"
-  | "agent/approvalKeepWaiting"
-  | "agent/query";
+  | "agent/approvalKeepWaiting";
 /** Agent commands plus the Hub's session protocol (`initialize` and the v3 reads). */
 export type CloudRequestMethod = CloudAgentMethod | SessionV3Method;
 export type CloudRequestErrorKind = "response" | "transport" | "timeout" | "not-sent";

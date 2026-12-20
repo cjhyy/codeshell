@@ -608,9 +608,7 @@ test("the linked child gains no ordinary directory, draft or input ability", () 
   );
   const key = { ...scope, operationId: "op", inputId: "in" };
   expect(directory.inputReservation(key, [rootId], "desktop:a", "digest", true)).toBeNull();
-  expect(directory.list({ hostId, projectId })?.sessions.map((s) => s.sessionId)).toEqual([
-    parentId,
-  ]);
+  expect(directory.registeredProject(parentId)).toBe(projectId);
 });
 
 const refusals: [string, (f: ReturnType<typeof fixture>) => Record<string, unknown> | void][] = [

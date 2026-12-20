@@ -9,14 +9,12 @@ import {
   isSessionMethod,
   negotiateSessionVersion,
   sessionAccessRevoked,
-  sessionDirectoryChanged,
   sessionHostInitialize,
   sessionHostMethodAvailable,
   sessionInputConflict,
   SessionNegotiation,
   sessionUpgradeRequired,
-  sessionV2,
-  sessionVersion,
+  sessionV3,
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
@@ -33,10 +31,6 @@ import { hubRunSettings, hubSettingDefaults } from "./hub-run-settings.js";
 const submitMethod = "session-v2/sessions/submitInput";
 const receiptMethod = "session-v2/sessions/getInputReceipt";
 const projectsMethod = "session-v2/projects/list";
-const resolveMethod = "session-v2/resolve";
-const listMethod = "session-v2/sessions/list";
-const outputMethod = "session-v2/sessions/readOutput";
-const itemMethod = "session-v2/sessions/readItem";
 const inputFields = new Set(["task", "displayText", "modelTraceSource", "uploadIds"]);
 
 export function isHubSessionMethod(method: unknown): method is string {
@@ -44,8 +38,7 @@ export function isHubSessionMethod(method: unknown): method is string {
 }
 
 export interface HubSessionConnection {
-  /** Legacy tabs can send v2 requests without a hello. A failed first hello grants nothing. */
-  version?: SupportedSessionVersion | null;
+  version?: SupportedSessionVersion;
   negotiation?: SessionNegotiation;
   directory?: ReturnType<ReturnType<typeof hubDirectory>>;
 }
@@ -281,10 +274,9 @@ export function createHubSessionInput(
       connection: HubSessionConnection = {},
     ) {
       if (!isHubSessionMethod(method)) return;
-      if (method === "initialize") connection.version ??= null;
       if (!current()) return denied();
       if (method === "initialize") {
-        const parsed = sessionV2.initialize.params.safeParse(params);
+        const parsed = sessionV3.initialize.params.safeParse(params);
         if (!parsed.success) return invalid();
         const version = negotiateSessionVersion(parsed.data.sessionVersions);
         if (!version)
@@ -303,69 +295,22 @@ export function createHubSessionInput(
           negotiation.begin(parsed.data)(result, hostId);
         }
         connection.directory?.sessions?.close();
-        if (version !== 3) connection.directory?.close();
         connection.version = version;
         return { result };
       }
-      if (connection.version === null)
-        return error(-32600, "Initialize the session protocol first");
-      const version = connection.version ?? sessionVersion;
+      if (!connection.version) return error(-32600, "Initialize the session protocol first");
+      const version = connection.version;
       if (!sessionHostMethodAvailable(method, version))
         return error(-32601, "Session method is not available in Hub");
       if (method === projectsMethod) {
-        const parsed = sessionV2[projectsMethod].params.safeParse(params);
+        const parsed = sessionV3[projectsMethod].params.safeParse(params);
         if (!parsed.success) return invalid();
         if (parsed.data.hostId !== hostId) return denied();
         return { result: { hostId, projects: [{ projectId, name: "Hub" }] } };
       }
       const principal = `hub:${username}`;
-      if (method === listMethod) {
-        const parsed = sessionV2[listMethod].params.safeParse(params);
-        if (!parsed.success) return invalid();
-        if (parsed.data.hostId !== hostId || parsed.data.projectId !== projectId) return denied();
-        const result = directory.list(parsed.data, {
-          rootIds,
-          scope: JSON.stringify([principal, identity]),
-          cwd: workspaceCwd,
-        });
-        return result
-          ? { result }
-          : error(sessionDirectoryChanged, "Hub session directory changed");
-      }
-      if (method === outputMethod || method === itemMethod) {
-        const parsed =
-          sessionV2[method === itemMethod ? itemMethod : outputMethod].params.safeParse(params);
-        if (!parsed.success) return invalid();
-        if (parsed.data.hostId !== hostId || parsed.data.projectId !== projectId) return denied();
-        if (!directory.registeredProject(parsed.data.sessionId))
-          recover(parsed.data.sessionId, principal);
-        const result =
-          "itemId" in parsed.data
-            ? directory.item(parsed.data, rootIds, workspaceCwd)
-            : directory.output(parsed.data, rootIds, workspaceCwd);
-        return result && current() ? { result } : denied();
-      }
-      if (method === resolveMethod) {
-        const parsed = sessionV2[resolveMethod].params.safeParse(params);
-        if (!parsed.success) return invalid();
-        if (parsed.data.hostId !== hostId) return denied();
-        const { sessionId, allowFresh } = parsed.data;
-        if (
-          !allowFresh &&
-          directory.canRead({ hostId, projectId, sessionId }, rootIds, workspaceCwd)
-        )
-          return { result: { kind: "v2", projectId } };
-        const state = recover(sessionId, principal);
-        if (state === "registered") return { result: { kind: "v2", projectId } };
-        if (state === "denied") return denied();
-        if (state === "pending") return error(-32009, "首次消息的送达结果待核对，请稍后重试。");
-        return {
-          result:
-            allowFresh && fresh(sessionId) ? { kind: "fresh", projectId } : { kind: "legacy" },
-        };
-      }
       if (method === receiptMethod) {
-        const parsed = sessionV2[receiptMethod].params.safeParse(params);
+        const parsed = sessionV3[receiptMethod].params.safeParse(params);
         if (!parsed.success) return invalid();
         const { inputDigest, ...key } = parsed.data;
         if (key.hostId !== hostId || key.projectId !== projectId) return denied();
@@ -373,7 +318,7 @@ export function createHubSessionInput(
         return "error" in result ? result : { result };
       }
       if (method !== submitMethod) return error(-32601, "Session method is not available in Hub");
-      const parsed = sessionV2[submitMethod].params.safeParse(params);
+      const parsed = sessionV3[submitMethod].params.safeParse(params);
       if (!parsed.success || parsed.data.channel !== "native") return invalid();
       const { input, channel, ...key } = parsed.data;
       const command = nativeInput(input);
@@ -388,7 +333,7 @@ export function createHubSessionInput(
         return "error" in result ? result : { result: { receipt: result } };
       }
       const { token } = row;
-      const prepare = () => runSettings(key.sessionId, connection.version === 3 ? 3 : 2);
+      const prepare = () => runSettings(key.sessionId, 3);
       const settings = prepare();
       if (
         !settings.admission ||

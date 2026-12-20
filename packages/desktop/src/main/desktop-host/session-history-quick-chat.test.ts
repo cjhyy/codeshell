@@ -146,9 +146,9 @@ test("blank and forked quick chats are readable through Host v3 but never listed
   const listed = (reply: unknown) =>
     (reply as { sessions: { sessionId: string }[] }).sessions.map((row) => row.sessionId);
   expect(listed(result(await desktop(list, { hostId, projectId })))).toEqual([f.address.sessionId]);
-  const legacy = connect(server, 2);
-  result(await legacy("initialize", { sessionVersions: [2] }));
-  expect(listed(result(await legacy(list, { hostId, projectId })))).toEqual([f.address.sessionId]);
+  const peer = connect(server, 2);
+  result(await peer("initialize", hello));
+  expect(listed(result(await peer(list, { hostId, projectId })))).toEqual([f.address.sessionId]);
   result(await desktop(subscribe, { hostId, projectId }));
   expect(snapshots.length).toBeGreaterThan(0);
   for (const value of snapshots)

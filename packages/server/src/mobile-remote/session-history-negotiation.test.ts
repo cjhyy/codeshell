@@ -128,9 +128,9 @@ test("all five history methods validate successful replies, while v2 and other v
     return { result };
   });
   const peer = await connect();
-  result = sessionHostInitialize(2, hostId, {});
-  expect((await peer.init(2)).result).toEqual(result);
-  for (const method of history) expect((await peer.call(method)).error?.code).toBe(-32601);
+  result = { ...offer(), sessionVersion: 2 };
+  expect((await peer.init(2)).error).toBeDefined();
+  for (const method of history) expect((await peer.call(method)).error).toBeDefined();
   const nonDirectory = sessionV3ReadMethods.filter(
     (name) =>
       ![
@@ -210,12 +210,12 @@ test("an empty read offer still routes input, receipts and both mobile-only meth
     receipt,
   });
   expect((await peer.call(lookup, key)).result).toEqual(receipt);
-  for (const method of [mobilePrepareInputAttachments, mobileReadWorkspaceFile] as const)
-    expect((await peer.call(method, {})).error?.code).toBe(-32602);
-  expect(calls).toEqual([submit, lookup, mobilePrepareInputAttachments, mobileReadWorkspaceFile]);
+  expect((await peer.call(mobilePrepareInputAttachments, {})).error?.code).toBe(-32602);
+  expect((await peer.call(mobileReadWorkspaceFile, {})).error?.code).toBe(-32601);
+  expect(calls).toEqual([submit, lookup, mobilePrepareInputAttachments]);
 });
 
-test.each(["withdraw", "version", "failed hello", "revoked"] as const)(
+test.each(["withdraw", "restore", "failed hello", "revoked"] as const)(
   "pending socket results respect the current grant (%s)",
   async (change) => {
     const entered = Promise.withResolvers<void>();
@@ -237,10 +237,9 @@ test.each(["withdraw", "version", "failed hello", "revoked"] as const)(
       hello = { ...offer(items), hostId: "other" };
       expect((await peer.init()).error?.code).toBe(-32603);
     } else {
-      const version = change === "version" ? 2 : 3;
-      hello = sessionHostInitialize(version, hostId, {});
-      expect((await peer.init(version)).result).toEqual(hello);
-      if (version === 2) {
+      hello = sessionHostInitialize(3, hostId, {});
+      expect((await peer.init()).result).toEqual(hello);
+      if (change === "restore") {
         hello = offer(turns);
         expect((await peer.init()).result).toEqual(hello);
       }
@@ -330,26 +329,22 @@ test("同设备两条连接独立选择同名目录，只有已订阅的 viewer 
   };
   let version = 1;
   const { connect } = await listen(
-    async ({ method, sessionVersion, params, push }) => {
+    async ({ method, push, params }) => {
+      if (
+        method === "initialize" &&
+        (params as { sessionVersions: number[] }).sessionVersions[0] !== 3
+      )
+        return { error: { code: -32020, message: "upgrade" } };
       if (method === "initialize")
         return {
-          result: sessionHostInitialize(
-            (params as { sessionVersions: [2 | 3] }).sessionVersions[0],
-            hostId,
-            {},
-            [],
-            { push: !!push },
-          ),
+          result: sessionHostInitialize(3, hostId, {}, [], { push: !!push }),
         };
       if (method === list)
         return {
           result: {
             ...project,
             directoryVersion: version,
-            sessions:
-              sessionVersion === 3
-                ? [row]
-                : [{ ...address, source: "native", createdAt: 1, title: "v2", projectId: "p" }],
+            sessions: [row],
           },
         };
       return { error: { code: -32601, message: "unknown" } };
@@ -367,9 +362,9 @@ test("同设备两条连接独立选择同名目录，只有已订阅的 viewer 
     b = await connect();
   await Promise.all([a.init(2), b.init(3)]);
   const [two, three] = await Promise.all([a.call(list, project), b.call(list, project)]);
-  expect(two.result).toMatchObject({ sessions: [{ title: "v2" }] });
+  expect(two.error).toBeDefined();
   expect(three.result).toMatchObject({ sessions: [row] });
-  expect((await a.call(subscribe, project)).error?.code).toBe(-32601);
+  expect((await a.call(subscribe, project)).error).toBeDefined();
   const sub = (await b.call(subscribe, project)).result as { subscriptionId: string };
   const notice = b.next();
   row.title = "after";
@@ -379,7 +374,11 @@ test("同设备两条连接独立选择同名目录，只有已订阅的 viewer 
     method: "session-v2/session/upserted",
     params: { subscriptionId: sub.subscriptionId, n: 1, directoryVersion: version, session: row },
   });
-  await b.init(2);
+  expect((await b.init(2)).error?.code).toBe(-32020);
+  await b.call("session-v2/sessions/unsubscribeDirectory", {
+    hostId,
+    subscriptionId: sub.subscriptionId,
+  });
   row.title = "later";
   version++;
   await Bun.sleep(550);
@@ -387,21 +386,16 @@ test("同设备两条连接独立选择同名目录，只有已订阅的 viewer 
   expect(b.frames.filter((f) => f.type === "session.v2.notification")).toHaveLength(1);
 });
 
-test("手机写入的 operationId 原样透传，同连接降级撤销在途写权", async () => {
+test("手机写入的 operationId 原样透传，同连接收回能力撤销在途写权", async () => {
   const meta = "session-v2/sessions/updateMeta";
   const entered = Promise.withResolvers<AbortSignal>(),
     resume = Promise.withResolvers<void>();
   const payload = { ...address, operationId: "same-id", pinned: true };
+  let writable = true;
   const { connect } = await listen(async ({ method, params }, signal) => {
     if (method === "initialize")
       return {
-        result: sessionHostInitialize(
-          (params as { sessionVersions: [2 | 3] }).sessionVersions[0],
-          hostId,
-          {},
-          [],
-          { push: false },
-        ),
+        result: sessionHostInitialize(3, hostId, {}, [], writable ? { push: false } : undefined),
       };
     expect(params).toEqual(payload);
     entered.resolve(signal);
@@ -413,7 +407,8 @@ test("手机写入的 operationId 原样透传，同连接降级撤销在途写�
   viewer.send(meta, payload);
   const signal = await entered.promise;
   expect(signal.aborted).toBe(false);
-  await viewer.init(2);
+  writable = false;
+  await viewer.init();
   expect(signal.aborted).toBe(true);
   const completed = viewer.next();
   resume.resolve();

@@ -66,7 +66,7 @@ test("真实桌面任务线程隔离损坏的历史库，目录与任务继续�
   const file = join(historyDirectory, "history-2.sqlite");
   const manager = new SessionManager(sessions);
   const id = "session-one";
-  const { state } = manager.create(home, "fixture", "fixture", id);
+  const { state } = manager.create(home, "fixture", "fixture", id, null, "desktop");
   manager.startSessionRun(state, "run");
   const journal = new SessionOutputJournal(sessions, id, "run");
   const event = { type: "text_delta", text: "首段", runId: "run" } as const;
@@ -84,7 +84,9 @@ test("真实桌面任务线程隔离损坏的历史库，目录与任务继续�
   const db = await storage;
   async function verifyState(title: string) {
     expect(db.mode).toBe("sqlite");
-    expect(await db.query("sessions/history")).toContainEqual(expect.objectContaining({ id }));
+    expect(await db.query("sessions/list", { sessionId: id, limit: 1 })).toMatchObject({
+      sessions: [{ id }],
+    });
     const task = mapTaskInboxRecord({
       source: "session",
       sourceId: title,

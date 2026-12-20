@@ -88,6 +88,7 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
     return { sessions, index, input };
   };
   let stack = start();
+  const fixtureConnection: HubSessionConnection = {};
   const stop = async () => {
     stack.input.close();
     await stack.index.close();
@@ -144,7 +145,7 @@ function realHub(root: string, running: (sessionId: string) => boolean) {
       return stack.sessions;
     },
     ask: (method: string, params: unknown) =>
-      stack.input.handle(method, params, "fixture") as Reply,
+      stack.input.handle(method, params, "fixture", fixtureConnection) as Reply,
     restart: async () => {
       await stop();
       stack = start();
@@ -230,7 +231,7 @@ async function interruptedHub(terminal: boolean, cold: boolean) {
   const real = realHub(root, (id) => id === sessionId && live);
   const { cwd, ask } = real;
   const hello = ask("initialize", {
-    sessionVersions: [2],
+    sessionVersions: [3],
     ordinaryInput: true,
     inputReceipts: true,
   })!.result as { hostId: string };

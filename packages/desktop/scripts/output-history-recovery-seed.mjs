@@ -78,30 +78,6 @@ if (process.argv.includes("--append-after-checkpoint")) {
     { mode: 0o600 },
   );
   mkdirSync(join(root, "desktop", "transcript-cache"), { recursive: true });
-  const now = Date.now();
-  writeFileSync(
-    join(root, "desktop", "session-catalog.json"),
-    JSON.stringify({
-      version: 1,
-      revision: 1,
-      indices: {
-        __no_repo__: {
-          activeSessionId: id,
-          sessions: [
-            {
-              id,
-              engineSessionId: id,
-              title: "Owned history recovery",
-              createdAt: now,
-              updatedAt: now,
-            },
-          ],
-        },
-      },
-      deletedSessionIds: {},
-    }),
-    { mode: 0o600 },
-  );
   const attachment = join(cwd, "held-attachment.txt");
   writeFileSync(attachment, "OWNED ATTACHMENT PRESERVED", { mode: 0o600 });
   const cached = {

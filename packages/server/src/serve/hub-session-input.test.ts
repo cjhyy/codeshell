@@ -28,10 +28,11 @@ function hub() {
   const sessions = new SessionManager(join(root, "sessions"));
   const handler = createHubSessionInput(dataDir, workspace, "hub-project", sessions);
   if (!handler) throw new Error("SQLite is required for Hub input");
+  const connection = {};
   const call = (method: string, params: unknown) =>
-    handler.handle(method, params, "synthetic") as any;
+    handler.handle(method, params, "synthetic", connection) as any;
   const hello = call("initialize", {
-    sessionVersions: [2],
+    sessionVersions: [3],
     inputReceipts: true,
     ordinaryInput: true,
   });
@@ -51,7 +52,7 @@ function hub() {
     });
   const receipt = (sessionId: string, name: string) =>
     call("session-v2/sessions/getInputReceipt", key(sessionId, name)).result;
-  return { root, workspace, sessions, handler, submit, receipt };
+  return { root, workspace, sessions, handler, submit, receipt, call, hostId };
 }
 
 test("Hub accepts exact protocol names and only offers ordinary input with receipts", () => {
@@ -61,7 +62,6 @@ test("Hub accepts exact protocol names and only offers ordinary input with recei
   for (const method of [
     "serve/sessionOutputPage",
     "session-v2/unknown",
-    "session-v2/resolve/",
     "toString",
     ["initialize"],
   ])
@@ -222,9 +222,10 @@ test("Hub settings storage follows the workspace authority and is not reachable 
     ).toBeNull();
 
     // No connection dispatches the write methods in this step.
+    const connection = {};
     const call = (method: string, params: unknown) =>
-      h.handler.handle(method, params, "synthetic") as any;
-    const hostId: string = call("initialize", { sessionVersions: [2] }).result.hostId;
+      h.handler.handle(method, params, "synthetic", connection) as any;
+    const hostId: string = call("initialize", { sessionVersions: [3] }).result.hostId;
     for (const method of ["session-v2/sessions/updateSettings", "session-v2/sessions/updateMeta"])
       expect(
         call(method, { hostId, sessionId, operationId: "socket", model: "m" }).error.code,
@@ -341,23 +342,18 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
     expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted" });
 
     // A browser cannot put a permission or a model on its input at all.
-    const smuggled = h.handler.handle(
-      "session-v2/sessions/submitInput",
-      {
-        hostId: (h.handler.handle("initialize", { sessionVersions: [2] }, "synthetic") as any)
-          .result.hostId,
-        projectId: "hub-project",
-        sessionId,
-        operationId: "op-smuggled",
-        inputId: "in-smuggled",
-        channel: "native",
-        input: { task: "x", permissionMode: "bypassPermissions", model: "other" },
-      },
-      "synthetic",
-    ) as any;
+    const smuggled = h.call("session-v2/sessions/submitInput", {
+      hostId: h.hostId,
+      projectId: "hub-project",
+      sessionId,
+      operationId: "op-smuggled",
+      inputId: "in-smuggled",
+      channel: "native",
+      input: { task: "x", permissionMode: "bypassPermissions", model: "other" },
+    }) as any;
     expect(smuggled.error.code).toBe(-32602);
 
-    // The Session's own choice is put on the next turn, for a v2 and a v3 socket alike.
+    // The Session's own choice is put on the next turn.
     const op = (operationId: string) => ({ sessionId, operationId });
     // Even clearing a field already following the defaults transfers its authority.
     const pending = h.handler.hostRun(sessionId, "default");
@@ -462,9 +458,10 @@ test("a Hub input is refused while a default its Session follows cannot be read"
     () => defaults,
   );
   try {
+    const connection = {};
     const call = (method: string, params: unknown) =>
-      handler.handle(method, params, "synthetic") as any;
-    const hostId = call("initialize", { sessionVersions: [2], ordinaryInput: true }).result.hostId;
+      handler.handle(method, params, "synthetic", connection) as any;
+    const hostId = call("initialize", { sessionVersions: [3], ordinaryInput: true }).result.hostId;
     const submit = (name: string) =>
       call("session-v2/sessions/submitInput", {
         hostId,

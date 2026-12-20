@@ -78,13 +78,9 @@ export function validateCloudRequest(
       "agent/cancel",
       "agent/approve",
       "agent/approvalKeepWaiting",
-      "agent/query",
     ].includes(String(method))
   )
     throw new Error("云端不支持这个操作。");
-  if (method === "agent/query" && params.type === "sessions") {
-    only(params, ["type"]);
-  } else {
     if (typeof params.sessionId !== "string" || !CLOUD_SESSION_ID.test(params.sessionId))
       throw new Error("会话标识无效。");
     if (method === "agent/run") {
@@ -133,31 +129,6 @@ export function validateCloudRequest(
         (decision.reason !== undefined && !text(decision.reason, 64 * 1024, true))
       )
         throw new Error("云端审批参数无效。");
-    } else {
-      only(params, [
-        "type",
-        "sessionId",
-        "outputRecovery",
-        "after",
-        "through",
-        "maxBytes",
-        "maxFrames",
-      ]);
-      if (
-        !["session_detail", "output_coverage", "output_journal"].includes(String(params.type)) ||
-        (params.outputRecovery !== undefined && typeof params.outputRecovery !== "boolean") ||
-        ["after", "through"].some((key) => params[key] !== undefined && !text(params[key], 1024)) ||
-        (params.maxBytes !== undefined &&
-          (!Number.isSafeInteger(params.maxBytes) ||
-            Number(params.maxBytes) < 1 ||
-            Number(params.maxBytes) > 8 * 1024 * 1024)) ||
-        (params.maxFrames !== undefined &&
-          (!Number.isSafeInteger(params.maxFrames) ||
-            Number(params.maxFrames) < 1 ||
-            Number(params.maxFrames) > 8192))
-      )
-        throw new Error("云端历史查询参数无效。");
     }
-  }
   return { method: method as CloudAgentMethod, params };
 }

@@ -2,9 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
-  sessionAttachmentParams,
   sessionAttachmentParamsV3,
-  type SessionAttachmentParams,
   type SessionAttachmentParamsV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionAttachmentRead } from "@cjhyy/code-shell-host/session-v2";
@@ -18,7 +16,6 @@ type AttachmentLoader<Input> = (
   input: Input,
   signal: AbortSignal,
 ) => Promise<SessionAttachmentRead>;
-export type SessionAttachmentLoader = AttachmentLoader<SessionAttachmentParams>;
 export type SessionAttachmentLoaderV3 = AttachmentLoader<SessionAttachmentParamsV3>;
 export type SessionAttachmentThumbnail = (image: {
   bytes: Uint8Array;
@@ -26,9 +23,8 @@ export type SessionAttachmentThumbnail = (image: {
 }) => { bytes: Uint8Array; mime: string } | undefined;
 
 export function createSessionAttachmentHttp(
-  load: SessionAttachmentLoader | undefined,
+  load: SessionAttachmentLoaderV3 | undefined,
   thumbnail?: SessionAttachmentThumbnail,
-  loadV3?: SessionAttachmentLoaderV3,
 ) {
   let active = 0;
   return async (
@@ -47,9 +43,9 @@ export function createSessionAttachmentHttp(
     const params = new URLSearchParams(url.searchParams);
     const variants = params.getAll("variant");
     params.delete("variant");
-    const schema = params.has("turnId") ? sessionAttachmentParamsV3 : sessionAttachmentParams;
+    const schema = sessionAttachmentParamsV3;
     const parsed = schema.safeParse(Object.fromEntries(params));
-    // 三种严格地址的字段均为必填，按原始参数总数检查被 fromEntries 合并的重复键。
+    // 条目地址的字段均为必填，按原始参数总数检查被 fromEntries 合并的重复键。
     if (
       !parsed.success ||
       params.size !== Object.keys(schema.shape).length ||
@@ -69,10 +65,7 @@ export function createSessionAttachmentHttp(
     try {
       if (res.destroyed) return;
       if (!isAuthorized()) throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");
-      const result =
-        "turnId" in parsed.data
-          ? await loadV3?.(deviceId, parsed.data, controller.signal)
-          : await load?.(deviceId, parsed.data, controller.signal);
+      const result = await load?.(deviceId, parsed.data, controller.signal);
       if (!result) throw new HubConfigurationError(404, "这台电脑尚未提供会话附件读取。");
       if (res.destroyed) return;
       if (!isAuthorized()) throw new HubConfigurationError(401, "设备连接已失效，请重新连接桌面。");

@@ -24,25 +24,39 @@ const submit = "session-v2/sessions/submitInput",
   lookup = "session-v2/sessions/getInputReceipt";
 const open = "session-v2/sessions/open";
 
+// A refusal after agent/run would already have consumed the one-use draft.
+// Stop at the renderer's submit boundary, before the real preload takes it.
+function holdFirstSend({ contextBridge, ipcRenderer }) {
+  const expose = contextBridge.exposeInMainWorld;
+  contextBridge.exposeInMainWorld = function (name, api) {
+    if (name !== "codeshell") return expose.apply(this, arguments);
+    const run = api.run;
+    return expose.call(this, name, {
+      ...api,
+      run: async (...args) => {
+        if (await ipcRenderer.invoke("fixture:beforeRun", args[1]?.clientMessageId))
+          throw new Error("Session input could not be posted to the Host");
+        return run(...args);
+      },
+    });
+  };
+}
+
 // Install before the first document. Forward both directions verbatim. Retain
 // only public addressing and receipt fields, never message or credential data.
-function observePorts({ app, MessageChannelMain, ipcMain }) {
-  const gate = (globalThis.catalogGate = { armed: false, hit: false });
+function observePorts({ app, MessageChannelMain, session, ipcMain }, preload) {
+  app.whenReady().then(() => session.defaultSession.setPreloads([preload]));
+  const gate = (globalThis.draftGate = { armed: false, hit: false });
   const hold = new Promise((resolve) => {
     gate.release = resolve;
   });
-  const handle = ipcMain.handle;
-  ipcMain.handle = function (name, handler) {
-    if (name !== "sessionCatalog:apply") return handle.apply(this, arguments);
-    return handle.call(this, name, async function (...args) {
-      if (gate.armed) {
-        gate.hit = true;
-        await hold;
-        if (gate.fail) throw Error("Fixture directory failure");
-      }
-      return handler.apply(this, args);
-    });
-  };
+  ipcMain.handle("fixture:beforeRun", async (_, id) => {
+    if (!gate.armed) return false;
+    gate.hit = true;
+    gate.inputId = id;
+    await hold;
+    return gate.fail;
+  });
   const ports = (globalThis.workbenchPorts = []);
   app.once("browser-window-created", (_, win) => {
     const proto = Object.getPrototypeOf(win.webContents.mainFrame);
@@ -139,7 +153,12 @@ async function exercise(order) {
       origin: model.origin,
     });
     const mainBootstrap = join(isolated.home, "watch.cjs");
-    await writeFile(mainBootstrap, `(${observePorts.toString()})(require("electron"));`);
+    const gatePreload = join(isolated.home, "before-run.cjs");
+    await writeFile(gatePreload, `(${holdFirstSend.toString()})(require("electron"));`);
+    await writeFile(
+      mainBootstrap,
+      `(${observePorts.toString()})(require("electron"), ${JSON.stringify(gatePreload)});`,
+    );
     await seedOfflinePluginBootstrap(isolated.codeShellHome);
     await seedViewOnlyWorkbench(isolated);
     await seedHistory(isolated, "history-proof", title, "Archived fixture input", reply);
@@ -211,11 +230,11 @@ async function exercise(order) {
       await box.fill(inputs[i]);
       if (!i)
         await app.evaluate((_, fail) => {
-          Object.assign(globalThis.catalogGate, { armed: true, fail });
+          Object.assign(globalThis.draftGate, { armed: true, fail });
         }, switchModel);
       await button(chat, "发送").click();
       if (!i) {
-        await waitForAsyncFunction(app, () => globalThis.catalogGate.hit, null, { timeout: 10000 });
+        await waitForAsyncFunction(app, () => globalThis.draftGate.hit, null, { timeout: 10000 });
         assert.equal(await box.inputValue(), "");
         assert.equal(await chat.getAttribute("data-mode"), "active");
         const own = chat.getByText(inputs[i], { exact: true });
@@ -225,7 +244,7 @@ async function exercise(order) {
           false,
         );
         await shot("gate");
-        await app.evaluate(() => globalThis.catalogGate.release());
+        await app.evaluate(() => globalThis.draftGate.release());
         if (switchModel) {
           const resend = button(chat, "重新发送");
           await resend.waitFor();
@@ -233,10 +252,11 @@ async function exercise(order) {
           assert.equal(await box.inputValue(), "");
           const id = await chat.locator('[data-optimistic="unsent"]').getAttribute("data-input-id");
           assert.ok(id);
+          assert.equal(id, await app.evaluate(() => globalThis.draftGate.inputId));
           report.retry = id;
           await shot("unsent");
           await app.evaluate(() => {
-            globalThis.catalogGate.armed = false;
+            globalThis.draftGate.armed = false;
           });
           await resend.focus();
           await win.keyboard.press("Enter");
@@ -365,7 +385,6 @@ async function exercise(order) {
     assert.ok(all("session-v2/sessions/list").some((c) => c.host === hello[0].host));
     assert.ok(all(open).some((c) => c.session === "history-proof" && c.host === hello[0].host));
     assert.ok(hello[0].host);
-    assert.equal(all("session-v2/resolve").length, 0);
     const create = only("agent/run"),
       next = only(submit),
       check = only(lookup);
@@ -436,8 +455,8 @@ async function exercise(order) {
     if (app)
       await app
         .evaluate(() => {
-          globalThis.catalogGate.armed = false;
-          globalThis.catalogGate.release();
+          globalThis.draftGate.armed = false;
+          globalThis.draftGate.release();
         })
         .catch(() => {});
     if (app) report.ports = await app.evaluate(() => globalThis.workbenchPorts).catch(() => []);

@@ -15,7 +15,7 @@ const targetTitle = "Synthetic confirmation target";
 const cwd = join(isolated.codeShellHome, "no-repo");
 await mkdir(cwd, { recursive: true });
 const manager = new SessionManager(sessionsRoot);
-const now = Date.now();
+
 for (const [id, title] of [
   [home, "Synthetic confirmation home"],
   [target, targetTitle],
@@ -46,32 +46,5 @@ await writeFile(
     externalRuntimes: { enabled: false },
   }),
 );
-await writeFile(
-  join(isolated.codeShellHome, "desktop/session-catalog.json"),
-  JSON.stringify({
-    version: 1,
-    revision: 1,
-    indices: {
-      __no_repo__: {
-        activeSessionId: home,
-        sessions: [
-          {
-            id: home,
-            engineSessionId: home,
-            title: "Synthetic confirmation home",
-            createdAt: now,
-            updatedAt: now,
-          },
-          {
-            id: target,
-            engineSessionId: target,
-            title: targetTitle,
-            createdAt: now,
-            updatedAt: now - 1,
-          },
-        ],
-      },
-    },
-    deletedSessionIds: {},
-  }),
-);
+const { registerFixtureSessions } = await import("./workbench-directory-fixture.mjs");
+await registerFixtureSessions(isolated.codeShellHome, [{ id: home }, { id: target }]);

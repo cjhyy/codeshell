@@ -128,7 +128,7 @@ export class MobileSessionReads {
   private readonly inputs = new Map<string, SessionInputKey>();
   private readonly listeners = new Set<() => void>();
   private snapshot: WorkSessionSnapshot = EMPTY_WORK_DIRECTORY;
-  private auth?: { hostId: string; deviceId: string; uploads: boolean };
+  private auth?: { hostId: string; deviceId: string; uploads: boolean; files: boolean };
   /** The pair whose cache the link still holds while offline. */
   private identity?: { hostId: string; deviceId: string };
   private selected?: Selected;
@@ -278,7 +278,12 @@ export class MobileSessionReads {
       this.loadInputs(hostId, deviceId);
       this.catalogError = false;
     }
-    this.auth = { hostId, deviceId, uploads: event.workAttachmentUploads === 1 };
+    this.auth = {
+      hostId,
+      deviceId,
+      uploads: event.workAttachmentUploads === 1,
+      files: event.workFilePreview === 1,
+    };
     this.identity = { hostId, deviceId };
     this.socket = this.link.connect(event, send);
     this.publish();
@@ -823,13 +828,31 @@ export class MobileSessionReads {
     return item;
   };
 
-  /**
-   * Workspace files linked from a v3 item. The Host addresses them by a
-   * version 2 cursor only, so a v3 reader reports that the Host must update.
-   */
   readFile = async (
-    _item: WorkItemAddress,
-    _workspace: string,
-    _target: string,
-  ): Promise<MobileFilePreview | { status: "upgrade" }> => ({ status: "upgrade" });
+    item: WorkItemAddress,
+    workspace: string,
+    target: string,
+  ): Promise<MobileFilePreview | { status: "upgrade" }> => {
+    const auth = this.auth;
+    const port = this.link.connection;
+    const selected = this.selected;
+    const projectId = this.snapshot.selection?.projectId;
+    const unavailable = { status: "unavailable" } as const;
+    if (!port || !auth || !projectId || !this.isBound(item.sessionId)) return unavailable;
+    if (!auth.files) return { status: "upgrade" };
+    try {
+      const result = await port.readFile({
+        ...item,
+        hostId: auth.hostId,
+        projectId,
+        workspace,
+        target,
+      });
+      return this.selected === selected && this.auth === auth && this.isBound(item.sessionId)
+        ? result
+        : unavailable;
+    } catch {
+      return unavailable;
+    }
+  };
 }

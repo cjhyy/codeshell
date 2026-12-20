@@ -16,15 +16,6 @@ export * from "./session-v3-items.js";
 // and the shared client reach it through this one entry.
 export * from "../session/item-fold/index.js";
 
-export const sessionVersion = 2;
-export const sessionReadMethods = [
-  "session-v2/projects/list",
-  "session-v2/sessions/list",
-  "session-v2/sessions/readOutput",
-  "session-v2/sessions/readItem",
-] as const;
-export type SessionReadMethod = (typeof sessionReadMethods)[number];
-
 /** The v3 history handlers a Host may opt into independently of the directory. */
 export const sessionHistoryReadMethods = Object.freeze([
   "session-v2/sessions/open",
@@ -99,11 +90,13 @@ export const sessionAccessRevoked = -32010;
 /** Host-private workspace for ordinary Sessions explicitly created without a project. */
 export const unassignedSessionProject = "session-v2:unassigned";
 
-/** Mobile transport routing. The Host alone decides if a Session has a v2 registration. */
+/** Methods available only on a paired mobile transport. */
 export const mobilePrepareInputAttachments = "session-v2/sessions/prepareAttachments";
 export const mobileReadWorkspaceFile = "session-v2/sessions/readWorkspaceFile";
 export type MobileHostReadMethod =
-  | SessionV2Method
+  | "initialize"
+  | "session-v2/projects/list"
+  | SessionInputMethod
   | SessionHistoryReadMethod
   | SessionDirectoryMethod
   | typeof mobileReadWorkspaceFile;
@@ -111,8 +104,6 @@ export type MobileSessionReadMethod =
   | MobileHostReadMethod
   | SessionV3Method
   | typeof mobilePrepareInputAttachments;
-// Optional metadata on the phone transport envelope only. The strict method
-// results and their published Session v2 schema remain byte-compatible.
 export const mobileActivity = z.strictObject({
   sessions: z
     .array(
@@ -140,65 +131,18 @@ export const mobileActivity = z.strictObject({
     )
     .max(768)
     .optional(),
-  steps: z
-    .array(
-      z.strictObject({
-        itemId: z.string().min(1).max(256),
-        stepId: z.string().length(64),
-        name: z.string().min(1).max(128),
-        status: z.enum(["started", "succeeded", "failed"]),
-      }),
-    )
-    .max(64)
-    .optional(),
-  live: z.boolean().optional(),
 });
 export type MobileActivity = z.infer<typeof mobileActivity>;
-export type MobileSessionReadReply =
-  | { result: unknown; activity?: MobileActivity }
-  | { error: { code: number; message: string } };
+export type MobileSessionReadReply = { result: unknown } | { error: { code: number; message: string } };
 
 const id = z.string().min(1).max(256);
 const sessionId = z.string().regex(/^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/);
-export const mobileSessionReadRoute = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("legacy") }),
-  z.strictObject({ kind: z.literal("fresh"), projectId: id }),
-  z.strictObject({
-    kind: z.literal("v2"),
-    projectId: id,
-    cwd: z.string().min(1).max(32_768).optional(),
-  }),
-]);
-export type MobileSessionReadRoute = z.infer<typeof mobileSessionReadRoute>;
-export const mobileSessionResolveParams = z.strictObject({
-  hostId: id,
-  sessionId,
-  allowFresh: z.literal(true).optional(),
-});
-const cursor = z.string().min(1).max(1024);
 const revision = z.number().int().nonnegative();
 const scope = { hostId: id, projectId: id, sessionId };
-const outputPosition = {
-  after: cursor.optional(),
-  through: cursor.optional(),
-};
-const attachmentId = z.string().regex(/^att_[0-9a-f]{16}_[0-9a-f-]{36}$/);
-
-export const sessionAttachmentParams = z.strictObject({
+export const mobileWorkspaceFile = z.strictObject({
   ...scope,
-  after: cursor,
-  itemId: id,
-  attachmentId,
-});
-export type SessionAttachmentParams = z.infer<typeof sessionAttachmentParams>;
-const sessionAttachment = z.strictObject({
-  attachmentId,
-  name: z.string().min(1).max(512),
-  mime: z.string().max(128),
-  size: revision,
-});
-const scopedItem = z.strictObject({ ...scope, after: cursor, itemId: id });
-export const mobileWorkspaceFile = scopedItem.extend({
+  turnId: z.string().min(1).max(512),
+  itemId: z.string().min(1).max(512),
   workspace: z.string().min(1).max(32768),
   target: z.string().min(1).max(4096),
 });
@@ -285,78 +229,40 @@ const inputReceipt = z.discriminatedUnion("status", [
   z.strictObject({ ...receiptScope, status: z.literal("rejected"), message: z.string().max(1024) }),
 ]);
 
-const outputState = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("active") }),
-  z.strictObject({ kind: z.literal("paused") }),
-  z.strictObject({
-    kind: z.literal("terminal"),
-    reason: z.string(),
-    completionKind: z.string().optional(),
-  }),
-  z.strictObject({ kind: z.literal("unknown"), reported: z.string().optional() }),
-]);
-const source = z.strictObject({
-  runtime: z.literal("native"),
-  producer: z.enum(["protocol", "host", "unknown"]),
-  producerId: id.optional(),
-  agentId: id.optional(),
-});
 const project = z.strictObject({ projectId: id, name: z.string().max(512) });
-const session = z.strictObject({
-  ...scope,
-  source: z.literal("native"),
-  title: z.string().max(512),
-  createdAt: revision,
-});
-const item = z.strictObject({
-  itemId: id,
-  turnId: id.optional(),
-  sequence: revision,
-  source,
-  kind: z.string().max(128),
-  preview: z.string().max(2048).optional(),
-  detail: scopedItem,
-  attachments: z.array(sessionAttachment).max(12).optional(),
-  attachmentsUnavailable: z.literal(true).optional(),
-});
-const turn = z.strictObject({
-  turnId: id,
-  sequence: revision,
-  source,
-  status: outputState,
-});
-const outputCoverage = z.discriminatedUnion("status", [
-  z.strictObject({
-    status: z.literal("ok"),
-    from: cursor,
-    through: cursor,
-    next: cursor,
-    complete: z.boolean(),
-    historicalGap: z.boolean(),
-    earlier: z.boolean().optional(),
-  }),
-  z.strictObject({
-    status: z.enum(["gap", "expired", "invalid_cursor", "unavailable"]),
-  }),
-]);
-const capabilities = z.strictObject({
-  methods: z.array(z.enum(sessionReadMethods)),
-  maxPageFrames: z.literal(64),
-  inputReceipts: z.literal(true).optional(),
-  ordinaryInput: z.literal(true).optional(),
-});
-export const sessionV2 = {
+export type SessionInput = SessionV3Params<"session-v2/sessions/submitInput">;
+export type SessionInputKey = z.infer<typeof inputKey>;
+export type SessionInputReceipt = SessionV3Result<"session-v2/sessions/getInputReceipt">;
+
+/** Canonical intent encoding shared by receipt lookup and admission. */
+export function encodeSessionInputIntent({
+  channel,
+  input,
+}: Pick<SessionInput, "channel" | "input">) {
+  return JSON.stringify([channel, input], (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : value,
+  );
+}
+
+export const sessionV3 = {
   initialize: {
     params: z.strictObject({
       sessionVersions: z.array(revision).min(1).max(16),
       inputReceipts: z.literal(true).optional(),
       ordinaryInput: z.literal(true).optional(),
     }),
-    result: z.strictObject({ sessionVersion: z.literal(sessionVersion), hostId: id, capabilities }),
-  },
-  "session-v2/resolve": {
-    params: mobileSessionResolveParams,
-    result: mobileSessionReadRoute,
+    result: z.strictObject({
+      sessionVersion: z.literal(sessionVersion3),
+      hostId: id,
+      capabilities: z.strictObject({
+        methods: z.array(z.enum(["session-v2/projects/list", ...sessionV3ReadMethods])),
+        ...sessionV3CapabilityFields,
+        inputReceipts: z.literal(true).optional(),
+        ordinaryInput: z.literal(true).optional(),
+      }),
+    }),
   },
   "session-v2/sessions/submitInput": {
     params: z.strictObject({
@@ -379,134 +285,23 @@ export const sessionV2 = {
     params: z.strictObject({ hostId: id }),
     result: z.strictObject({ hostId: id, projects: z.array(project) }),
   },
-  "session-v2/sessions/list": {
-    params: z.strictObject({ hostId: id, projectId: id, after: cursor.optional() }),
-    result: z.strictObject({
-      hostId: id,
-      projectId: id,
-      directoryVersion: revision,
-      sessions: z.array(session).max(64),
-      next: cursor.optional(),
-    }),
-  },
-  "session-v2/sessions/readOutput": {
-    params: z
-      .strictObject({
-        ...scope,
-        ...outputPosition,
-        history: z.strictObject({ before: cursor.optional() }).optional(),
-        limit: z.number().int().min(1).max(64).optional(),
-      })
-      .refine(
-        ({ history, after, through }) => !history || (after === undefined && through === undefined),
-      ),
-    result: z.strictObject({
-      ...scope,
-      state: z.strictObject({ stateVersion: revision, status: outputState }),
-      journal: outputCoverage,
-      turns: z.array(turn).max(64),
-      items: z.array(item).max(64),
-    }),
-  },
-  "session-v2/sessions/readItem": {
-    params: scopedItem,
-    result: z.strictObject({
-      ...scope,
-      itemId: id,
-      status: z.enum(["ok", "gap", "expired", "invalid_cursor", "unavailable", "missing"]),
-      text: z.string().max(65536).optional(),
-      truncated: z.boolean().optional(),
-    }),
-  },
-} as const;
-
-export type SessionV2Method = keyof typeof sessionV2;
-export type SessionV2Params<M extends SessionV2Method> = z.infer<(typeof sessionV2)[M]["params"]>;
-export type SessionV2Result<M extends SessionV2Method> = z.infer<(typeof sessionV2)[M]["result"]>;
-export type SessionOutputPage = SessionV2Result<"session-v2/sessions/readOutput">;
-export type SessionInput = SessionV2Params<"session-v2/sessions/submitInput">;
-export type SessionInputKey = z.infer<typeof inputKey>;
-export type SessionInputReceipt = SessionV2Result<"session-v2/sessions/getInputReceipt">;
-
-/** Canonical intent encoding shared by receipt lookup and admission. */
-export function encodeSessionInputIntent({
-  channel,
-  input,
-}: Pick<SessionInput, "channel" | "input">) {
-  return JSON.stringify([channel, input], (_key, value: unknown) =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : value,
-  );
-}
-
-/**
- * The complete version 3 surface: the turn and item methods, plus the input
- * and project methods that are the same in both versions. `sessions/list`
- * keeps its name but returns v3 directory rows. Version 2's `resolve`,
- * `readOutput` and `readItem` are not part of it.
- */
-export const sessionV3 = {
-  initialize: {
-    params: sessionV2.initialize.params,
-    result: z.strictObject({
-      sessionVersion: z.literal(sessionVersion3),
-      hostId: id,
-      capabilities: z.strictObject({
-        methods: z.array(z.enum(["session-v2/projects/list", ...sessionV3ReadMethods])),
-        ...sessionV3CapabilityFields,
-        inputReceipts: z.literal(true).optional(),
-        ordinaryInput: z.literal(true).optional(),
-      }),
-    }),
-  },
-  "session-v2/sessions/submitInput": sessionV2["session-v2/sessions/submitInput"],
-  "session-v2/sessions/getInputReceipt": sessionV2["session-v2/sessions/getInputReceipt"],
-  "session-v2/projects/list": sessionV2["session-v2/projects/list"],
   ...sessionV3Methods,
 } as const;
 export type SessionV3Method = keyof typeof sessionV3;
 export type SessionV3Params<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["params"]>;
 export type SessionV3Result<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["result"]>;
 
-/** Versions this build can speak while clients move from 2 to 3. */
-export const supportedSessionVersions = [sessionVersion, sessionVersion3] as const;
-export type SupportedSessionVersion = (typeof supportedSessionVersions)[number];
+export const supportedSessionVersions = [sessionVersion3] as const;
+export type SupportedSessionVersion = typeof sessionVersion3;
 
-/**
- * The version an `initialize` settles on: the highest one both sides list.
- * `undefined` means answer with `sessionUpgradeRequired`. A Host or client
- * that has not moved yet passes its own `supported` list (`[2]`).
- */
-export function negotiateSessionVersion(
-  offered: readonly number[],
-  supported: readonly SupportedSessionVersion[] = supportedSessionVersions,
-): SupportedSessionVersion | undefined {
-  return [...supported].sort((a, b) => b - a).find((version) => offered.includes(version));
+export function negotiateSessionVersion(offered: readonly number[]) {
+  return offered.includes(sessionVersion3) ? sessionVersion3 : undefined;
 }
 
-const sessionTables = { [sessionVersion]: sessionV2, [sessionVersion3]: sessionV3 } as const;
-
-/** Request methods of one version, without `initialize`. */
-export function sessionMethodsForVersion(version: SupportedSessionVersion): string[] {
-  return Object.keys(sessionTables[version]).filter((method) => method !== "initialize");
+export function isSessionMethod(method: unknown): method is SessionV3Method {
+  return typeof method === "string" && Object.hasOwn(sessionV3, method);
 }
 
-/** The gate a dispatcher applies after `initialize`: a method outside the version is unknown. */
-export function sessionMethodAvailable(method: string, version: SupportedSessionVersion): boolean {
-  return method !== "initialize" && Object.hasOwn(sessionTables[version], method);
-}
-
-/** Recognize wire requests even when this Host cannot dispatch them yet. */
-export function isSessionMethod(method: unknown): method is SessionV2Method | SessionV3Method {
-  return (
-    typeof method === "string" &&
-    (method === "initialize" ||
-      supportedSessionVersions.some((version) => sessionMethodAvailable(method, version)))
-  );
-}
-
-// The v2 sessions/list handler cannot serve the directory contract with the same name in v3.
 const projectsMethod = "session-v2/projects/list";
 // Independently enabled by a trusted directory adapter, never by a history method list.
 const directoryMethods = [
@@ -532,11 +327,7 @@ const hostV3Reads = [
   ...sessionSubscriptionMethods,
 ] as const;
 const hostV3Methods = [...hostV3Reads, ...sessionInputMethods];
-type SessionHostMethod =
-  | Exclude<SessionV2Method, "initialize">
-  | SessionHistoryReadMethod
-  | SessionDirectoryMethod
-  | SessionSubscriptionMethod;
+type SessionHostMethod = (typeof hostV3Methods)[number];
 
 /** Synchronous Hosts use the same enabled history subset here and in initialize. */
 export function sessionHostMethodAvailable(
@@ -546,7 +337,6 @@ export function sessionHostMethodAvailable(
   directory?: { push: boolean },
   live = false,
 ): method is SessionHostMethod {
-  if (version === sessionVersion) return sessionMethodAvailable(method, version);
   return (
     version === sessionVersion3 &&
     (method === projectsMethod ||
@@ -571,7 +361,7 @@ export function sessionHostInitialize(
   {
     inputReceipts,
     ordinaryInput,
-  }: Pick<SessionV2Params<"initialize">, "inputReceipts" | "ordinaryInput">,
+  }: Pick<SessionV3Params<"initialize">, "inputReceipts" | "ordinaryInput">,
   history: readonly SessionHistoryReadMethod[] = [],
   directory?: { push: boolean },
   live = false,
@@ -580,19 +370,16 @@ export function sessionHostInitialize(
     ...(inputReceipts && { inputReceipts }),
     ...(ordinaryInput && { ordinaryInput }),
   };
-  const capabilities =
-    version === sessionVersion
-      ? { methods: sessionReadMethods, maxPageFrames: 64, ...input }
-      : {
-          methods: hostV3Reads.filter((m) =>
-            sessionHostMethodAvailable(m, version, history, directory, live),
-          ),
-          push: live === true || directory?.push === true,
-          maxTurnsPage: sessionItemLimits.turnsPageMax,
-          maxItemsPage: sessionItemLimits.itemsPageMax,
-          ...input,
-        };
-  return sessionTables[version].initialize.result.parse({
+  const capabilities = {
+    methods: hostV3Reads.filter((m) =>
+      sessionHostMethodAvailable(m, version, history, directory, live),
+    ),
+    push: live === true || directory?.push === true,
+    maxTurnsPage: sessionItemLimits.turnsPageMax,
+    maxItemsPage: sessionItemLimits.itemsPageMax,
+    ...input,
+  };
+  return sessionV3.initialize.result.parse({
     sessionVersion: version,
     hostId,
     capabilities,
@@ -612,7 +399,7 @@ export class SessionNegotiation {
   }
 
   methodAvailable(method: string): method is SessionHostMethod {
-    if (this.selected !== sessionVersion3) return sessionHostMethodAvailable(method, this.selected);
+    if (!this.selected) return false;
     return this.reads.has(method) || sessionInputMethods.some((name) => name === method);
   }
 
@@ -625,7 +412,7 @@ export class SessionNegotiation {
   acceptsResult(method: string, result: unknown, grant?: symbol): boolean {
     if (grant !== undefined && grant !== this.reads.get(method)) return false;
     if (!this.methodAvailable(method)) return false;
-    if (this.selected === sessionVersion3) validateSessionV3HostResult(method, result);
+    validateSessionV3HostResult(method, result);
     return true;
   }
 
@@ -633,14 +420,13 @@ export class SessionNegotiation {
     const attempt = ++this.attempt;
     return (result: unknown, expectedHostId?: string) => {
       if (attempt !== this.attempt) return false;
-      const hello = sessionV2.initialize.params.parse(params);
+      const hello = sessionV3.initialize.params.parse(params);
       const version = negotiateSessionVersion(hello.sessionVersions);
       if (!version) throw new Error("Unexpected session version");
-      const reply = sessionTables[version].initialize.result.parse(result);
+      const reply = sessionV3.initialize.result.parse(result);
       if (expectedHostId !== undefined && reply.hostId !== expectedHostId)
         throw new Error("Unexpected session Host");
       const reads = new Map<string, symbol>();
-      if (reply.sessionVersion === sessionVersion3) {
         for (const method of hostV3Reads) {
           if (
             !reply.capabilities.push &&
@@ -657,7 +443,6 @@ export class SessionNegotiation {
                 Symbol(method),
             );
         }
-      }
       this.hostId = reply.hostId;
       this.reads = reads;
       this.selected = version;
@@ -675,17 +460,16 @@ function methodTableSchema(table: Record<string, { params: z.ZodType; result: z.
 }
 
 /**
- * Snapshot of the payloads of both versions and the v3 notifications
- * (`tests/fixtures/session-v2.schema.json`). JSON-RPC framing is inherited
+ * Snapshot of the session methods and notifications
+ * (`tests/fixtures/session-v3.schema.json`). JSON-RPC framing is inherited
  * from Desktop Host. Regenerate after a contract change with:
  *
- *   bun -e 'import {sessionV2JsonSchema as s} from "./packages/core/src/protocol/session-v2.ts";
- *   await Bun.write("tests/fixtures/session-v2.schema.json", JSON.stringify(s(), null, 2) + "\n")'
+ *   bun -e 'import {sessionV3JsonSchema as s} from "./packages/core/src/protocol/session-v2.ts";
+ *   await Bun.write("tests/fixtures/session-v3.schema.json", JSON.stringify(s(), null, 2) + "\n")'
  */
-export function sessionV2JsonSchema() {
+export function sessionV3JsonSchema() {
   return z.toJSONSchema(
     z.strictObject({
-      version2: methodTableSchema(sessionV2),
       version3: methodTableSchema(sessionV3),
       notifications3: z.strictObject(sessionV3Notifications),
     }),

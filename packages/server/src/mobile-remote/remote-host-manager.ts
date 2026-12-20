@@ -122,7 +122,7 @@ export interface RemoteHostManagerOptions {
         deviceId: string;
         viewerId: string;
         /** The negotiated socket version, never supplied by the input payload. */
-        sessionVersion?: 2 | 3;
+        sessionVersion?: 3;
         push?: boolean;
         sessionPush?: boolean;
         method: MobileHostReadMethod | typeof mobilePrepareInputAttachments;
@@ -1231,7 +1231,10 @@ export class RemoteHostManager extends EventEmitter {
     reader.pending.add(event.requestId);
     try {
       const finish = method === "initialize" ? session.begin(params) : undefined;
-      const grant = session.readGrant(method);
+      const readMethod = method === mobileReadWorkspaceFile ? "session-v2/items/read" : method;
+      const grant = session.readGrant(readMethod);
+      if (method === mobileReadWorkspaceFile && !grant)
+        return refuse(-32601, "Session method not available");
       const version = session.version;
       const push = !!service.directorySnapshot && this.started?.mode !== "relay";
       const sessionPush = !!service.openLive && this.started?.mode !== "relay";
@@ -1276,8 +1279,8 @@ export class RemoteHostManager extends EventEmitter {
       }
       if (
         !finish &&
-        !mobileOnly &&
-        (session.version !== version || session.readGrant(method) !== grant)
+        method !== mobilePrepareInputAttachments &&
+        (session.version !== version || session.readGrant(readMethod) !== grant)
       ) {
         refuse(-32601, "Session method not available");
         return;

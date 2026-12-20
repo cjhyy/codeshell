@@ -15,7 +15,9 @@ test("the desktop v3 port rejects a mixed hello before it can select or replace 
     code: -32602,
   });
   await read("initialize", { sessionVersions: [3] });
-  await expect(host.initializeSessionV2()).rejects.toThrow();
+  await expect(read("initialize", { sessionVersions: [2] })).rejects.toMatchObject({
+    code: -32602,
+  });
 });
 
 test("SessionClient reads, writes and recovers a production DesktopHostServer over MessagePort", async () => {

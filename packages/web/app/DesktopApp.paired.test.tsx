@@ -106,7 +106,7 @@ async function pairedController(
     ? { id: "paired", username: "owned", deviceName: "Phone" }
     : undefined;
   const hook = await renderHook(() => {
-    const app = useRemoteApp({ sessionCatalog: "all" });
+    const app = useRemoteApp({});
     return {
       app,
       controller: useDesktopController(app, session, () => {}),

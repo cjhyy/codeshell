@@ -20,7 +20,7 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
 } from "./electron-harness.mjs";
 
 assert.ok(process.env.CODE_SHELL_TEST_HOME, "Run through run-isolated-node-smoke.mjs");
@@ -312,7 +312,7 @@ try {
       )
       .join("\n") + "\n",
   );
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     [project.id]: {
       sessions: [
         {

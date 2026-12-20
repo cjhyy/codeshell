@@ -62,7 +62,7 @@ test("the phone's permission and model are a request the Host decides on", async
   expect(asked).toEqual([
     {
       sessionId: "s-1",
-      version: 2,
+      version: 3,
       requested: { permission: "default", model: "codex/gpt-6" },
       created: { mainRoot: "/repo" },
     },

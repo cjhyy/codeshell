@@ -176,9 +176,6 @@ test("a library from before the settings tables keeps its host id, drafts, recei
       turnId: null,
       rejection: null,
     });
-    expect(
-      directory.list({ hostId, projectId: projectA })?.sessions.map((s) => s.sessionId),
-    ).toEqual(["registered"]);
     // Already registered, so directly usable: nothing stored, origin not provable.
     expect(directory.sessionRecord({ hostId, sessionId: "registered" }, [rootId])).toEqual({
       projectId: projectA,
@@ -235,15 +232,7 @@ test("a registration records its proven source in the same change", () => {
   ).toThrow("proven source");
   expect(f.directory.registeredProject("unproven")).toBeUndefined();
   expect(f.version()).toBe(2);
-  // The v2 row is the same six fields as before, whatever was recorded.
-  expect(f.directory.list({ hostId, projectId: projectA })?.sessions[0]).toEqual({
-    hostId,
-    projectId: projectA,
-    sessionId: "external",
-    source: "native",
-    createdAt,
-    title: "external",
-  });
+  expect(f.directory.registeredProject("external")).toBe(projectA);
 });
 
 test("settings distinguish omitted, cleared and explicit values and only real changes move the version", () => {

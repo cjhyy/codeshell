@@ -95,11 +95,13 @@ try {
       second.dispose();
       second.dispose();
       await owner.ready();
-      const refused = await window.codeshell.sessionV2.initialize().then(
-        () => false,
-        () => true,
-      );
-      if (!refused) throw new Error("competing reader");
+      let refused = false;
+      try {
+        window.codeshell.sessionV3.listen(() => {})();
+      } catch {
+        refused = true;
+      }
+      if (!refused) throw Error("Competing session listener was admitted");
       const view = await owner.client.open("s");
       const detail = await view.readItems({ turnId: "turn", itemIds: ["a", "b", "a"] });
       const error = await owner.client
@@ -131,7 +133,6 @@ try {
   }
   const calls = await app.evaluate(() => globalThis.calls);
   assert.equal(calls.filter((c) => c.method === "session-v2/sessions/submitInput").length, 1);
-  assert.equal(calls.filter((c) => c.method === "session-v2/resolve").length, 0);
   assert.deepEqual(
     calls.filter((c) => c.params.sessionVersions).map((c) => c.params.sessionVersions),
     [[3], [3]],

@@ -193,14 +193,6 @@ await serveSessionIndexWorker({
           );
         case "session-v2/updateMeta":
           return sessionV2.updateMeta(...(payload as Parameters<SessionV2Directory["updateMeta"]>));
-        case "session-v2/list":
-          return sessionV2.list(...(payload as Parameters<SessionV2Directory["list"]>));
-        case "session-v2/output":
-          return sessionV2.output(...(payload as Parameters<SessionV2Directory["output"]>));
-        case "session-v2/attachment":
-          return sessionV2.attachment(...(payload as Parameters<SessionV2Directory["attachment"]>));
-        case "session-v2/item":
-          return sessionV2.item(...(payload as Parameters<SessionV2Directory["item"]>));
         default:
           throw new Error("Unknown Session v2 storage command");
       }

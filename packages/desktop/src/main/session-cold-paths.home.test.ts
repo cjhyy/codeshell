@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { FileHistory, SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { turnUndoState } from "./file-history-service";
 import { getSessionEvents } from "./rawTranscript";
-import { getSessionTranscript } from "./transcript-reader";
+import { readOutputJournal, SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { project } from "../../scripts/session-items-fixture";
 
 describe("desktop cold session paths honor CODE_SHELL_HOME", () => {
   let previousCodeShellHome: string | undefined;
@@ -75,10 +76,22 @@ describe("desktop cold session paths honor CODE_SHELL_HOME", () => {
     const session = manager.create(cwd, "model", "provider", sessionId, null, "desktop");
     session.transcript.appendMessage("user", "message from configured home");
 
-    const replay = await getSessionTranscript(sessionId);
-    expect(replay).toContainEqual(
-      expect.objectContaining({ kind: "user", text: "message from configured home" }),
+    manager.startSessionRun(session.state, "run");
+    const journal = new SessionOutputJournal(sessionsRoot(), sessionId, "run");
+    journal.append({
+      type: "session_user_message",
+      sessionId,
+      runId: "run",
+      clientMessageId: "input",
+      text: "message from configured home",
+    });
+    const replay = project(
+      readOutputJournal(sessionsRoot(), sessionId).frames.map(({ event }) => event),
+      sessionId,
     );
+    expect(replay.open.turns[0]?.items).toMatchObject([
+      { type: "userMessage", text: { text: "message from configured home" } },
+    ]);
     const raw = await getSessionEvents(sessionId);
     expect(raw.some((event) => event.data.content === "message from configured home")).toBe(true);
 

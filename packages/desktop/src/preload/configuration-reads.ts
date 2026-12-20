@@ -19,7 +19,6 @@ export function createConfigurationReads(
     return Promise.reject(new Error("Configuration reads require the workbench Host"));
   }
   return {
-    listSessions: () => read("sessions/history", {}),
     listMarketplaces: () => read("marketplace/list", {}),
     loadMarketplace: (name: string) => read("marketplace/load", { name }),
     listRecommendedMarketplaces: () => read("marketplace/recommended", {}),
@@ -36,8 +35,6 @@ export function createConfigurationReads(
       read("profiles/previewDeletion", { name, target }, () =>
         ipcRenderer.invoke("profiles:previewDeletion", name, target),
       ),
-    listSessionTitles: () =>
-      read("activity/titles", {}, () => ipcRenderer.invoke("sessions:titles")),
     tailLog: (bucket: "ui-ink" | "engine" | "desktop", lines?: number) =>
       read("activity/logTail", { bucket, lines }, () =>
         ipcRenderer.invoke("logs:tail", bucket, lines),

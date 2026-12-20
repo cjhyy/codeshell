@@ -7,7 +7,6 @@ import {
   sessionHostInitialize,
   sessionHostMethodAvailable,
   sessionInputMethods,
-  sessionReadMethods,
   sessionV3ReadMethods,
   type SessionV3Result,
   validateSessionV3HostResult,
@@ -63,17 +62,11 @@ test("a Host opts into only the history methods it serves, independently of inpu
     [projects, ...sessionV3ReadMethods, ...sessionInputMethods].filter(isSessionHistoryReadMethod),
   ).toEqual([...history]);
   const input = { inputReceipts: true, ordinaryInput: true } as const;
-  const v2 = sessionHostInitialize(2, hostId, input, history);
-  expect(v2.capabilities).toEqual({
-    methods: [...sessionReadMethods],
-    maxPageFrames: 64,
-    ...input,
-  });
   for (const subset of [[], [open, items], history] as const) {
     const result = sessionHostInitialize(3, hostId, input, subset);
     expect(result.capabilities).toEqual({ ...offer(projects, ...subset).capabilities, ...input });
     for (const method of history) {
-      expect(sessionHostMethodAvailable(method, 2, subset)).toBe(false);
+      expect(sessionHostMethodAvailable(method, undefined, subset)).toBe(false);
       expect(sessionHostMethodAvailable(method, 3)).toBe(false);
       expect(sessionHostMethodAvailable(method, 3, subset)).toBe(subset.some((m) => m === method));
     }
@@ -83,8 +76,8 @@ test("a Host opts into only the history methods it serves, independently of inpu
   }
 });
 
-test("even an untyped Host cannot enable the whole v3 table or reuse v2 sessions/list", () => {
-  const methods = [...sessionV3ReadMethods, turns, "session-v2/resolve"];
+test("even an untyped Host cannot enable the whole v3 table or enable directory reads via history", () => {
+  const methods = [...sessionV3ReadMethods, turns, "session-v2/unknown"];
   // @ts-expect-error A string containing a method name is not a method list.
   expect(sessionHostInitialize(3, hostId, {}, "session-v2/sessions/openLinked")).toEqual(
     offer(projects),
@@ -147,10 +140,10 @@ test("only a validated, current hello replaces the connection's snapshot", () =>
   for (const [params, result] of [
     [{ sessionVersions: [] }, offer(items)],
     [{ sessionVersions: [4] }, offer(items)],
-    [hello, sessionHostInitialize(2, hostId, {})],
+    [hello, { ...offer(items), sessionVersion: 2 }],
     [
       hello,
-      { ...offer(), capabilities: { ...offer().capabilities, methods: ["session-v2/resolve"] } },
+      { ...offer(), capabilities: { ...offer().capabilities, methods: ["session-v2/unknown"] } },
     ],
     [hello, { ...offer(items), extra: true }],
   ]) {
@@ -162,9 +155,9 @@ test("only a validated, current hello replaces the connection's snapshot", () =>
   expect(stale(offer(turns))).toBe(false);
   expect(session.acceptsResult(items, { data: [] })).toBe(true);
   expect(session.acceptsResult(turns, { data: [] })).toBe(false);
-  expect(session.begin({ sessionVersions: [2] })(sessionHostInitialize(2, hostId, {}))).toBe(true);
-  expect(session.acceptsResult("session-v2/sessions/list", {})).toBe(true);
-  expect(session.acceptsResult(items, { data: [] })).toBe(false);
+  expect(() => session.begin({ sessionVersions: [2] })(offer(items))).toThrow();
+  expect(session.acceptsResult("session-v2/sessions/list", {})).toBe(false);
+  expect(session.acceptsResult(items, { data: [] })).toBe(true);
 });
 
 test("turn pages, item pages, open and detail results use their own strict schema", () => {

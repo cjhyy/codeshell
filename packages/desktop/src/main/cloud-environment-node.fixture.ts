@@ -313,13 +313,20 @@ test("native login binds an existing project and runs, streams, approves, stops 
   expect(result.echo.cwd).toBe(connection.configuration.workspace.path);
   expect(result.echo.projectId).toBeUndefined();
   expect(result.echo.attachments.length).toBe(1);
-  const detail = (await f.service.request(1, {
+  const { hostId } = (await f.service.request(1, {
     connectionId: connection.connectionId,
-    method: "agent/query",
-    params: { type: "session_detail", sessionId: params.sessionId, outputRecovery: true },
-  })) as any;
-  expect(detail.data.state.sessionId).toBe(params.sessionId);
-  expect(detail.data.running).toBe(false);
+    link: connection.link,
+    method: "initialize",
+    params: { sessionVersions: [3] },
+  })) as { hostId: string };
+  await expect(
+    f.service.request(1, {
+      connectionId: connection.connectionId,
+      link: connection.link,
+      method: "session-v2/sessions/open",
+      params: { hostId, sessionId: params.sessionId },
+    }),
+  ).rejects.toMatchObject({ kind: "response", code: -32010 });
   const listing = (await f.service.listSessions(1, {
     connectionId: connection.connectionId,
   })) as any;
@@ -379,8 +386,8 @@ test("remote identity, local project authority, window ownership and method poli
   await expect(
     f.service.request(2, {
       connectionId: connection.connectionId,
-      method: "agent/query",
-      params: { type: "sessions" },
+      method: "initialize",
+      params: { sessionVersions: [3] },
     }),
   ).rejects.toMatchObject({ status: 403 });
   await expect(
@@ -401,8 +408,8 @@ test("remote identity, local project authority, window ownership and method poli
   await expect(
     f.service.request(1, {
       connectionId: connection.connectionId,
-      method: "agent/query",
-      params: { type: "sessions" },
+      method: "initialize",
+      params: { sessionVersions: [3] },
     }),
   ).rejects.toMatchObject({ status: 403 });
 });
@@ -429,12 +436,20 @@ test("lost replies stay uncertain and reconnect never resends a run", async () =
   socket.terminate();
   await rejected;
   await until(() => f.statuses.filter((status) => status.status === "connected").length === 2);
-  const detail = (await f.service.request(1, {
+  const { hostId } = (await f.service.request(1, {
     connectionId: connection.connectionId,
-    method: "agent/query",
-    params: { type: "session_detail", sessionId: "uncertain" },
-  })) as any;
-  expect(detail.data.running).toBe(true);
+    link: 2,
+    method: "initialize",
+    params: { sessionVersions: [3] },
+  })) as { hostId: string };
+  await expect(
+    f.service.request(1, {
+      connectionId: connection.connectionId,
+      link: 2,
+      method: "session-v2/sessions/open",
+      params: { hostId, sessionId: "uncertain" },
+    }),
+  ).rejects.toMatchObject({ kind: "response", code: -32010 });
   expect(f.events.filter((event) => event.method === "agent/runAccepted")).toHaveLength(1);
   await f.service.request(1, {
     connectionId: connection.connectionId,
