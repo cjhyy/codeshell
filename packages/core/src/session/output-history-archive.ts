@@ -30,6 +30,7 @@ import {
   type FoldSnapshot,
   type FoldState,
 } from "./item-fold/index.js";
+import { turnItems } from "./item-fold/apply.js";
 import type { LargeText } from "./item-fold/types.js";
 import { utf8Length } from "./item-fold/utf8.js";
 import {
@@ -267,14 +268,16 @@ export function applyHistoryArchiveOps(
       applyFoldOps(snapshot, [op]);
       continue;
     }
-    const item = snapshot.items[op.turnId]?.[op.itemId];
+    const items = turnItems(snapshot, op.turnId);
+    const item = items?.[op.itemId];
     if (
+      !items ||
       !item ||
       item.updatedOrdinal > op.updatedOrdinal ||
       (item.type !== "agentMessage" && item.type !== "reasoning")
     )
       continue;
-    snapshot.items[op.turnId]![op.itemId] = {
+    items[op.itemId] = {
       ...item,
       text: archivedText(item.text, op),
       updatedOrdinal: Math.max(item.updatedOrdinal, op.updatedOrdinal),

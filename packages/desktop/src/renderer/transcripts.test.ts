@@ -61,6 +61,25 @@ describe("session index persistence", () => {
     expect(bucketKey("stable-project-id", "session-1")).toBe("stable-project-id::session-1");
   });
 
+  it("returns a full Web Crypto UUID for a renderer-created session", () => {
+    const { sessionId, index } = createSession("draft-id");
+    expect(sessionId).toMatch(
+      /^s-[a-z0-9]+-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
+    );
+    expect(index.activeSessionId).toBe(sessionId);
+  });
+
+  it("never activates a weak draft id when Web Crypto fails", () => {
+    const crypto = globalThis.crypto;
+    Reflect.set(globalThis, "crypto", undefined);
+    try {
+      expect(() => createSession("draft-failure")).toThrow(TypeError);
+      expect(directoryProject("draft-failure").activeSessionId).toBeNull();
+    } finally {
+      Reflect.set(globalThis, "crypto", crypto);
+    }
+  });
+
   it("creates a background session without replacing the active conversation", () => {
     seedDirectory("repo-a", {
       activeSessionId: "current",

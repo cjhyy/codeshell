@@ -55,6 +55,12 @@ function setup(beforeTurn?: () => Promise<void>) {
   return { rooms, room, receipt, open, entered, deliveries };
 }
 
+test("room journal identities retain the full UUID in a valid room id", () => {
+  const { room, rooms } = setup();
+  expect(room.id).toMatch(/^room_[a-z0-9]+_[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}$/);
+  expect(rooms.listRooms().map((entry) => entry.id)).toEqual([room.id]);
+});
+
 test("asynchronous receipt records one user before early completion, and cold replay does not send", async () => {
   const h = setup();
   const id = h.room.id;

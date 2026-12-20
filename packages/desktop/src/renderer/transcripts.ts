@@ -207,16 +207,8 @@ export function savePanelState<K extends string>(
   }
 }
 export function makeSessionId(): string {
-  // crypto.randomUUID() is collision-proof across renderer processes;
-  // a module-level counter would reset on reload and run independently
-  // per BrowserWindow, so two windows opening "新对话" in the same
-  // millisecond used to produce identical ids that then clobbered each
-  // other's localStorage bucket.
-  const rand =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID().slice(0, 8)
-      : Math.random().toString(36).slice(2, 10);
-  return `s-${Date.now().toString(36)}-${rand}`;
+  // Match the preload draft format even when two windows create drafts in the same millisecond.
+  return `s-${Date.now().toString(36)}-${globalThis.crypto.randomUUID()}`;
 }
 
 export interface CreateSessionOptions {

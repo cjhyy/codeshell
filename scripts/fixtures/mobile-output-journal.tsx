@@ -406,6 +406,16 @@ export async function run(origin: string, root: string, port: number, workerDir:
     fuller.set(at(viaHost.data[0]!), viaHost.data[0]!);
     // Whole body through the actual Host forwarding on a paired socket.
     const wire = await pairedSocket(wsUrl, device.id, "synthetic-mobile-secret");
+    for (const method of ["unknown", "__proto__", "constructor", "toString"]) {
+      await assert.rejects(wire.call(method as never, {}), /Unknown mobile session method/);
+      const reply = await read(
+        { deviceId: device.id, viewerId: "fixture", method: method as never, params: {} },
+        new AbortController().signal,
+      );
+      assert.deepEqual(reply, {
+        error: { code: -32601, message: "Unknown mobile session method" },
+      });
+    }
     const wholeViaWire = await host.readWhole(wire.call, replyAt);
     assert.equal(hash(wholeViaWire.text), hash(expected));
     const wireBytes = wire.maxReplyBytes();

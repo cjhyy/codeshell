@@ -9,6 +9,9 @@ import { join } from "node:path";
 import { codeShellHome, sessionsRoot, type StreamEvent } from "@cjhyy/code-shell-core";
 import { openStateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import {
+  mobileReadWorkspaceFile,
+  sessionHistoryReadMethods,
+  sessionHostMethodAvailable,
   sessionV3,
   unassignedSessionProject,
   type MobileHostReadMethod,
@@ -50,6 +53,15 @@ export const itemsRead = "session-v2/items/read";
 export const turnsList = "session-v2/turns/list";
 export const changes = "session-v2/sessions/changes";
 export const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true };
+
+function isHostRead(method: unknown): method is MobileHostReadMethod {
+  return (
+    method === "initialize" ||
+    method === mobileReadWorkspaceFile ||
+    (typeof method === "string" &&
+      sessionHostMethodAvailable(method, 3, sessionHistoryReadMethods, { push: true }))
+  );
+}
 
 /** Wire-identical normalized fields the phone and the Host must agree on. */
 export function itemKey(item: SessionItem) {
@@ -206,8 +218,10 @@ export async function openV3Host(workers: ReturnType<typeof v3Workers>) {
       return connectMobileLive(adapt(port2), send, resync);
     },
     async read(input, signal) {
+      if (!isHostRead(input.method))
+        return { error: { code: -32601, message: "Unknown mobile session method" } };
       reads++;
-      return methods.mobileRead(input.method as MobileHostReadMethod, input.params, {
+      return methods.mobileRead(input.method, input.params, {
         ...mobile(input.deviceId, () => signal.throwIfAborted()),
         key: input.viewerId,
         version: input.sessionVersion,
@@ -218,6 +232,7 @@ export async function openV3Host(workers: ReturnType<typeof v3Workers>) {
   };
   /** The same Host read a second, independent authority makes directly. */
   const direct = async (method: MobileHostReadMethod, params: object) => {
+    if (!isHostRead(method)) throw new Error("Unknown mobile session method");
     const reply: MobileSessionReadReply = await methods.mobileRead(method, params, {
       ...mobile("direct-host"),
       version: 3,
@@ -289,7 +304,9 @@ export async function openV3Host(workers: ReturnType<typeof v3Workers>) {
 /** An authenticated phone socket reading through `session.v2.read` only. */
 export async function pairedSocket(url: string, deviceId: string, secretHash: string) {
   const socket = new WebSocket(url);
-  const waiting = new Map<string, (frame: any) => void>();
+  const waiting = new Map<string, { resolve(frame: MobileSessionReadReply): void }>();
+  let acceptAuth!: () => void;
+  const authenticated = new Promise<void>((resolve) => (acceptAuth = resolve));
   const notices: any[] = [];
   let maxReplyBytes = 0,
     next = 0;
@@ -298,29 +315,33 @@ export async function pairedSocket(url: string, deviceId: string, secretHash: st
     const frame = JSON.parse(raw);
     if (frame.type === "session.v2.reply") {
       maxReplyBytes = Math.max(maxReplyBytes, Buffer.byteLength(raw));
-      waiting.get(frame.requestId)?.(frame);
-    } else if (frame.type === "auth.ok") waiting.get("auth")?.(frame);
+      const pending = waiting.get(frame.requestId);
+      if (!pending) return;
+      waiting.delete(frame.requestId);
+      pending.resolve(frame);
+    } else if (frame.type === "auth.ok") acceptAuth();
     else notices.push(frame);
   });
   await new Promise<void>((done, fail) => {
     socket.addEventListener("open", () => done(), { once: true });
     socket.addEventListener("error", fail, { once: true });
   });
-  const authenticated = new Promise((done) => waiting.set("auth", done));
   socket.send(JSON.stringify({ type: "auth.device", deviceId, secretHash }));
   await authenticated;
-  const call = async (method: string, params: object) => {
+  const call = async (method: MobileHostReadMethod, params: object) => {
+    if (!isHostRead(method)) throw new Error("Unknown mobile session method");
     const requestId = "paired-" + ++next;
-    const answer = new Promise<any>((done) => waiting.set(requestId, done));
+    const answer = new Promise<MobileSessionReadReply>((resolve) =>
+      waiting.set(requestId, { resolve }),
+    );
     socket.send(JSON.stringify({ type: "session.v2.read", requestId, method, params }));
     const frame = await answer;
-    waiting.delete(requestId);
-    if (frame.error) throw new Error(method + ": " + frame.error.message);
-    return frame.result as unknown;
+    if ("error" in frame) throw new Error(method + ": " + frame.error.message);
+    return frame.result;
   };
   await call("initialize", hello);
   return {
-    call: call as (method: MobileHostReadMethod, params: object) => Promise<unknown>,
+    call,
     notices,
     maxReplyBytes: () => maxReplyBytes,
     close: () => socket.close(),
