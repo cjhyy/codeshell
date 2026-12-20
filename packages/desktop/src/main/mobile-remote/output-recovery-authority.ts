@@ -62,6 +62,15 @@ export async function mobileSessionReadAuthority(sessionId: string) {
   return sessionAuthority(sessionId, true);
 }
 
+// Every read below goes to the files; only the constructor's directory setup
+// and fork-staging sweep are skipped after the first use of a root.
+let reader: { root: string; manager: SessionManager } | undefined;
+function sessionReader() {
+  const root = sessionsRoot();
+  if (reader?.root !== root) reader = { root, manager: new SessionManager(root) };
+  return reader.manager;
+}
+
 async function sessionAuthority(
   sessionId: string,
   readsMimi: boolean,
@@ -76,7 +85,7 @@ async function sessionAuthority(
   assertDesktopSessionId(sessionId);
   const directory = lstatSync(join(sessionsRoot(), sessionId));
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("invalid Session");
-  const manager = new SessionManager();
+  const manager = sessionReader();
   const state = manager.readSessionState(sessionId);
   if (!state || state.parentSessionId || refused(state) || state.outputRecoveryIncomplete)
     throw new Error("Session recovery unavailable");

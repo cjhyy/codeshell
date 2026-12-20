@@ -64,6 +64,15 @@ function fixture() {
     link: undefined as SessionDirectoryEntry["link"],
   };
   const projects = ["a", "b"];
+  let captures = 0;
+  const view = (row: import("./session-directory-query.js").DirectoryCandidate) => ({
+    ...row,
+    defaults: { user: { ...config } },
+    unavailableModels: state.unavailableModels,
+    pendingApprovals: 0,
+    pendingQuestions: state.pendingQuestions,
+    ...(state.link && { link: state.link }),
+  });
   const auth: DirectoryAuthority = {
     principal: "tester",
     assertCurrent() {
@@ -73,18 +82,13 @@ function fixture() {
       return { ids: id ? projects.filter((p) => p === id) : projects, scope: state.scope };
     },
     async authorize(row, write) {
+      captures++;
       if (hidden.has(row.sessionId) || (write && !state.allowWrite)) return;
-      return {
-        view: {
-          ...row,
-          defaults: { user: { ...config } },
-          unavailableModels: state.unavailableModels,
-          pendingApprovals: 0,
-          pendingQuestions: state.pendingQuestions,
-          ...(state.link && { link: state.link }),
-        },
-        assertCurrent: () => auth.assertCurrent(),
-      };
+      return { view: view(row), assertCurrent: () => auth.assertCurrent() };
+    },
+    async present(row) {
+      if (hidden.has(row.sessionId)) return;
+      return view(row);
     },
     async release() {},
   };
@@ -120,6 +124,8 @@ function fixture() {
   const start = (id: string, text: string, timestamp = 10, empty = false) => {
     const runId = "run";
     manager.startSessionRun(manager.readSessionState(id)!, runId);
+    // The state.json commit notification. Output below is not yet announced.
+    store.directory.run({ kind: "refresh", ids: [id] });
     const output = new SessionOutputJournal(sessions, id, runId);
     const append = (event: object) => output.append({ ...event, runId } as StreamEvent);
     append({ type: "session_started", sessionId: id, promptTokens: 0 });
@@ -209,6 +215,9 @@ function fixture() {
     get inventories() {
       return inventories;
     },
+    get captures() {
+      return captures;
+    },
     get store() {
       return store;
     },
@@ -222,6 +231,18 @@ function fixture() {
     project(id: string) {
       return worker.project(id);
     },
+    /** A state.json commit notification. */
+    refresh: (id: string) => service.refresh([id]),
+    /** `sessions/open`: proves and repairs one Session. */
+    open: (id: string) =>
+      service.single(
+        auth,
+        id,
+        db.get<{ incarnation: string }>(
+          "SELECT incarnation FROM registered_sessions WHERE sessionId=?",
+          [id],
+        )!.incarnation,
+      ),
     rebuild() {
       worker.close();
       rmSync(join(path, "history-2.sqlite"));
@@ -231,20 +252,32 @@ function fixture() {
   };
 }
 
-test("重复读页只复用候选键，仍按当前登记、可见性、设置及运行状态重新取行", async () => {
+test("列表只读已提交行，每次按当前可见性、设置及运行状态呈现，不核验文件也不抓取工作区", async () => {
   const f = fixture();
   f.register("a");
-  await f.list({});
-  const before = f.inventories;
-  f.state.pendingQuestions = 2;
-  f.config.permission = "acceptEdits";
-  const next = await f.list({});
-  expect(next.sessions[0]).toMatchObject({
-    sessionId: "a",
-    pendingQuestions: 2,
-    effective: { permission: "acceptEdits" },
-  });
-  expect(f.inventories).toBe(before);
+  f.start("a", "a");
+  f.project("a");
+  const first = await f.list({});
+  // No Session file is opened: the whole sessions root can be gone.
+  const probe = spyOn(activity, "publishedHead");
+  renameSync(f.sessions, f.sessions + ".away");
+  try {
+    expect(await f.list({})).toEqual(first);
+    f.state.pendingQuestions = 2;
+    f.config.permission = "acceptEdits";
+    const next = await f.list({});
+    expect(next.sessions[0]).toMatchObject({
+      sessionId: "a",
+      pendingQuestions: 2,
+      effective: { permission: "acceptEdits" },
+    });
+    expect(probe).not.toHaveBeenCalled();
+  } finally {
+    renameSync(f.sessions + ".away", f.sessions);
+    probe.mockRestore();
+  }
+  expect(f.inventories).toBe(0);
+  expect(f.captures).toBe(0);
   f.hidden.add("a");
   expect((await f.list({})).sessions).toEqual([]);
   f.hidden.clear();
@@ -301,6 +334,8 @@ test("首条展示正文按 Unicode 取 80 字，空展示不读取模型文本�
   f.start("s", text + "末尾");
   f.register("empty");
   f.start("empty", "private", 11, true);
+  f.project("s");
+  f.project("empty");
   const rows = (await f.list()).sessions;
   expect(rows[0]).toMatchObject({ title: "empty", titleSource: "sessionId" });
   expect(rows[1]).toMatchObject({ title: text, titleSource: "firstMessage" });
@@ -315,17 +350,27 @@ test("首条展示正文按 Unicode 取 80 字，空展示不读取模型文本�
   });
 });
 
-test("通知丢失补投、撤销后时间回退、陈旧及其他流摘要拒收、删库重建", async () => {
+test("通知丢失由打开补投并通知订阅，列表不补；撤销后时间回退、陈旧及其他流摘要拒收、删库重建", async () => {
   const f = fixture();
-  f.register("s");
+  const { startedAt } = f.register("s");
   const append = f.start("s", "标题");
   append({ type: "stream_request_start", turnNumber: 1, messageId: "m" });
   append({ type: "text_delta", text: "中间", timestamp: 55 });
+  const stale = await f.list();
+  expect(stale.sessions[0]?.lastActivityAt).toBe(startedAt);
+  const w = await f.watch("a");
+  w.sub.listed(stale);
+  expect(await f.list()).toEqual(stale);
+  expect(f.state.repairs).toBe(0);
+  // Opening the Session proves its journal and repairs the directory.
+  expect((await f.open("s")).session.lastActivityAt).toBe(55);
+  expect(f.state.repairs).toBe(1);
+  await w.sub.flush();
+  expect(w.notices[0]?.params.session).toMatchObject({ sessionId: "s", lastActivityAt: 55 });
   expect((await f.list()).sessions[0]?.lastActivityAt).toBe(55);
   const old = readDirectoryActivity(f.db, "s")!;
-  const repairs = f.state.repairs;
-  await f.list();
-  expect(f.state.repairs).toBe(repairs);
+  await f.open("s");
+  expect(f.state.repairs).toBe(1);
   append({ type: "tombstone", messageId: "m", timestamp: 99 });
   f.project("s");
   const after = await f.list();
@@ -340,7 +385,9 @@ test("通知丢失补投、撤销后时间回退、陈旧及其他流摘要拒�
   }
   expect(readDirectoryActivity(f.db, "s")).toEqual(latest);
   f.rebuild();
-  expect(await f.list()).toEqual(after);
+  // A rebuilt index is caught up by the Host's startup reconcile.
+  await f.service.reconcile();
+  expect((await f.list()).sessions).toEqual(after.sessions);
 });
 
 test("写入复核根与身份，重试返回第一次完整结果，冲突及未确认的提权被拒绝", async () => {
@@ -630,20 +677,34 @@ test("回执清理按七天限时，每次最多 64 条，近期高频写不会�
   expect(await f.meta("s", { pinned: false }, "retry")).toEqual(answer);
 });
 
-test("缺摘要的项目分批补投，同一页重读不回放已就绪历史", async () => {
+test("启动对账分批补投漏通知的项目并修正事实，列表从不补投，再次对账不回放已就绪历史", async () => {
   const f = fixture();
   for (let i = 0; i < 10; i++) {
     const id = "s" + i;
     f.register(id);
     f.start(id, id, 100 + i);
   }
-  await expect(f.list({ limit: 1 })).rejects.toMatchObject({ code: -32012 });
-  expect(f.state.repairs).toBe(8);
+  // More Sessions than one page: the list is still one committed read.
+  const stale = await f.list({ limit: 1 });
+  expect(stale.nextCursor).toBeTruthy();
+  expect(f.state.repairs).toBe(0);
+  f.manager.saveGeneratedTitle("s3", "生成", () => {});
+  rmSync(join(f.sessions, "s4", "state.json"));
+  const w = await f.watch("a");
+  w.sub.listed(await f.list());
+  await f.service.reconcile();
+  // s4 no longer proves its registration, so it is removed, not replayed.
+  expect(f.state.repairs).toBe(9);
   const page = await f.list({ limit: 1 });
   expect(page.sessions[0]?.sessionId).toBe("s9");
-  expect(f.state.repairs).toBe(10);
+  const all = (await f.list()).sessions;
+  expect(all.map((row) => row.sessionId)).not.toContain("s4");
+  expect(all.find((row) => row.sessionId === "s3")).toMatchObject({ title: "生成" });
+  await w.sub.flush();
+  expect(w.notices.map((n) => n.method)).toContain("session-v2/session/removed");
   await f.list({ cursor: page.nextCursor });
-  expect(f.state.repairs).toBe(10);
+  await f.service.reconcile();
+  expect(f.state.repairs).toBe(9);
 });
 
 test("撤销写许可和旧命令的未提交中断都不留下归档，已登记的磁盘标志没有独立决定权", async () => {
@@ -667,7 +728,7 @@ test("撤销写许可和旧命令的未提交中断都不留下归档，已登�
   expect((await f.list()).sessions).toEqual([]);
 });
 
-test("模型配置变更同时重算跟随默认值和显式指定模型的行，重复读取保持同版本", async () => {
+test("模型配置变更同时重算跟随默认值和显式指定模型的行，版本只随已提交行变化", async () => {
   const f = fixture();
   f.register("a");
   f.register("b");
@@ -680,7 +741,8 @@ test("模型配置变更同时重算跟随默认值和显式指定模型的行�
   const explicit = after.sessions.find((s) => s.sessionId === "b")!;
   expect(explicit.settings.model).toBe("two");
   expect(explicit.effective.model).toBeUndefined();
-  expect(after.directoryVersion).toBeGreaterThan(before.directoryVersion);
+  // Defaults are presented per read; only committed rows move the version.
+  expect(after.directoryVersion).toBe(before.directoryVersion);
   expect(await f.list()).toEqual(after);
 });
 
@@ -730,12 +792,23 @@ for (const fault of ["missing", "replaced", "truncated"] as const) {
       expect(fresh.notices[0]?.params.session).toMatchObject({ title: "second" });
       expect(f.store.registeredProject("s")).toBe("a");
       expect(f.state.repairs).toBe(0);
-      expect(readDirectoryActivity(f.db, "s")).toEqual(saved);
+      // The projection records the rejection in place of the verified head.
+      const rejected = readDirectoryActivity(f.db, "s")!;
+      expect(rejected).toMatchObject({
+        coverage: saved!.coverage,
+        incarnation: saved!.incarnation,
+        watermark: saved!.watermark,
+      });
+      expect(rejected.head.startsWith("damaged:")).toBe(true);
       expect(indexed()).toEqual(before);
       await expect(f.meta("s", { pinned: true })).rejects.toMatchObject({ code: -32010 });
+      await f.service.reconcile();
+      expect(readDirectoryActivity(f.db, "s")).toEqual(rejected);
     } finally {
       renameSync(file + ".bak", file);
     }
+    // The restored journal is proved again, here by the startup reconcile.
+    await f.service.reconcile();
     expect((await f.list()).sessions.find((row) => row.sessionId === "s")).toMatchObject({
       title: "s",
       titleSource: "firstMessage",
@@ -792,9 +865,9 @@ test("空闲的百行目录无重复授权，项目与全局同连接合并刷�
   const f = fixture();
   for (let i = 0; i < 100; i++) f.register("s" + i);
   const w = await f.watch("a");
-  const original = f.auth.authorize;
+  const original = f.auth.present;
   let calls = 0;
-  f.auth.authorize = async (...args) => {
+  f.auth.present = async (...args) => {
     calls++;
     return original(...args);
   };
@@ -866,18 +939,25 @@ test("已发布的增量记录损坏不重复补投，修复后从原断点恢�
   bad[bad.length - 2] = 0xff;
   writeFileSync(file, bad);
   try {
+    // The list trusts the last committed row and never reads the journal.
+    expect((await f.list()).sessions.map((item) => item.sessionId)).toEqual(["ok", "s"]);
+    // The publication's projection rejects the record and hides the row.
+    expect(f.project("s").status).toBe("damaged");
     for (let i = 0; i < 3; i++)
       expect((await f.list()).sessions.map((item) => item.sessionId)).toEqual(["ok"]);
-    expect(f.state.repairs).toBe(1);
+    await expect(f.open("s")).rejects.toMatchObject({ code: -32012 });
+    await f.service.reconcile();
+    expect(f.state.repairs).toBe(0);
     await expect(f.meta("s", { pinned: true })).rejects.toMatchObject({ code: -32010 });
   } finally {
     writeFileSync(file, intact);
   }
+  expect((await f.open("s")).session).toMatchObject({ title: "first", lastActivityAt: 88 });
   expect((await f.list()).sessions.find((row) => row.sessionId === "s")).toMatchObject({
     title: "first",
     lastActivityAt: 88,
   });
-  expect(f.state.repairs).toBe(2);
+  expect(f.state.repairs).toBe(1);
 });
 
 for (const status of ["changed", "unavailable"] as const)
@@ -894,7 +974,9 @@ for (const status of ["changed", "unavailable"] as const)
     w.sub.listed(page);
     const probe = spyOn(activity, "publishedHead").mockReturnValue({ status });
     try {
-      await expect(f.list()).rejects.toMatchObject({ code: -32012 });
+      // Lists never probe; an open waits for the journal instead.
+      expect(await f.list()).toEqual(page);
+      await expect(f.open("s")).rejects.toMatchObject({ code: -32012 });
       await w.sub.flush(true);
       expect(w.notices).toEqual([]);
       expect(f.state.repairs).toBe(0);
@@ -1008,6 +1090,7 @@ test("目录只发布核实后的身份和团队信息，不公开简报，换�
   await expect(f.meta("lead", { modelSource: "default" }, "team-op")).rejects.toThrow();
   await f.meta("lead", { pinned: true });
   f.manager.setSessionProfileChoice("lead", { kind: "none" });
+  await f.refresh("lead");
   expect((await f.list()).sessions[0]).toMatchObject({ ...patch, profileChoice: { kind: "none" } });
   await f.settings("lead", { model: "other" });
   const next = (await f.list()).sessions[0]!;
@@ -1039,9 +1122,7 @@ test("Goal 状态不进入全局目录，只有单会话读取提供未回答的
   expect(f.manager.markGoalWaiting(state, goal, "user", { question: lifecycle.question })).toBe(
     true,
   );
-  await f.list();
-  const coverage = readDirectoryActivity(f.db, "goal")!.coverage;
-  const single = await f.service.single(f.auth, "goal", coverage);
+  const single = await f.open("goal");
   expect(single.activeGoal).toMatchObject({ goalId: "g", waitingForUser: "choose" });
   const { activeGoalStatus } = await import("./session-goal-status.js");
   expect(activeGoalStatus(lifecycle)).toMatchObject({
@@ -1059,25 +1140,61 @@ test("Goal 状态不进入全局目录，只有单会话读取提供未回答的
   expect(JSON.stringify(await f.list())).not.toContain("private-goal-objective");
 });
 
-test("the storage reader serves only a complete committed page and rejects changed membership or defaults", async () => {
+test("存储读线程只读已提交行，与写线程同一结果，新登记提交即可见，读不到时回到写线程", async () => {
   const f = fixture();
   f.register("one");
-  await f.list();
-  const expected = await f.list();
   const reader = new SessionV2Directory(f.path, f.sessions, undefined, Date.now, {
     readOnly: true,
   });
   cleanups.push(() => reader.close());
-  const cmd = f.command;
+  const command = { kind: "rows" as const, projects: ["a"] };
   expect(reader.hostId).toEqual(f.hostId);
-  expect(reader.directory.readPage(cmd)).toMatchObject({ kind: "result", result: expected });
-  if (cmd.kind !== "snapshot") throw Error("expected snapshot");
-  expect(
-    reader.directory.readPage({
-      ...cmd,
-      views: cmd.views.map((view) => ({ ...view, pendingQuestions: 2 })),
-    }),
-  ).toBeNull();
+  expect(reader.directory.readRows(command)).toEqual(f.store.directory.run(command));
   f.register("two");
-  expect(reader.directory.readPage(cmd)).toBeNull();
+  const rows = reader.directory.readRows(command);
+  expect(rows?.kind === "rows" && rows.rows.map((row) => row.candidate.sessionId)).toEqual([
+    "one",
+    "two",
+  ]);
+  expect(reader.directory.readRows({ kind: "refresh", ids: ["one"] })).toBeNull();
+});
+
+test("打开时发现目录事实与文件不一致，就修投影并通知订阅，列表随后更新", async () => {
+  const f = fixture();
+  f.register("s");
+  const stale = await f.list();
+  const w = await f.watch("a");
+  w.sub.listed(stale);
+  // A state.json write whose commit notification was lost.
+  f.manager.saveGeneratedTitle("s", "生成的标题", () => {});
+  expect(await f.list()).toEqual(stale);
+  const opened = await f.open("s");
+  expect(opened.session).toMatchObject({ title: "生成的标题", titleSource: "generated" });
+  await w.sub.flush();
+  expect(w.notices).toHaveLength(1);
+  expect(w.notices[0]?.params.session).toEqual(opened.session);
+  const listed = await f.list();
+  expect(listed.sessions).toEqual([opened.session]);
+  expect(listed.directoryVersion).toBeGreaterThan(stale.directoryVersion);
+});
+
+test("项目授权撤销后，下一次列表和快照立即不再返回该项目的会话", async () => {
+  const f = fixture();
+  f.register("s");
+  f.register("other", "b");
+  expect((await f.list()).sessions).toHaveLength(1);
+  expect((await f.service.snapshot(f.auth)).sessions).toHaveLength(2);
+  f.projects.shift();
+  await expect(f.list()).rejects.toMatchObject({ code: -32010 });
+  const snapshot = await f.service.snapshot(f.auth);
+  expect(snapshot.sessions.map((row) => row.sessionId)).toEqual(["other"]);
+  expect(Object.keys(snapshot.versions)).toEqual(["b"]);
+  // A revocation between the committed read and the reply also denies.
+  f.projects.unshift("a");
+  const present = f.auth.present;
+  f.auth.present = async (row) => {
+    f.state.scope = "revoked";
+    return present(row);
+  };
+  await expect(f.list()).rejects.toMatchObject({ code: -32010 });
 });

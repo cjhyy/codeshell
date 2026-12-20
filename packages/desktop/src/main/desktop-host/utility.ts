@@ -846,7 +846,10 @@ const business = new HostBusinessCalls({
   "focus/digests": focusDigestOperation((options) => catalog.list(options), historyWorker),
   ...sessionFileOperations(
     storage,
-    (id) => index.changed(id),
+    (id) => {
+      void directoryService.refresh([id]).catch(() => {});
+      return index.changed(id);
+    },
     () => output.drain(),
     id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
   ),
@@ -864,6 +867,11 @@ const index = createSessionIndex(sessionsRoot(), {
   historyDirectory,
   maintenanceUrl: new URL("./session-index-maintenance.mjs", import.meta.url),
 });
+// One startup pass proves every registered Session's directory facts and
+// projects publications a notification missed. Lists never open those files.
+void directoryService.reconcile().catch((error) =>
+  console.warn("[Desktop Host] session directory reconcile", error),
+);
 const catalog = new DesktopSessionListVisibility(index);
 const terminals = hostedTerminals(
   () => server!,
@@ -1281,6 +1289,10 @@ parent.on("message", ({ data, ports }) => {
       },
       sessionReads,
     );
+    // The Host-owned no-repo root is the unassigned project's only grant. Make
+    // it before reporting ready, so a first read waits for it instead of
+    // seeing a missing mount as revoked access.
+    resolveNoRepoCwd();
     parent.postMessage({ type: "ready" });
     startupMemory.schedule();
     return;
@@ -1465,6 +1477,8 @@ parent.on("message", ({ data, ports }) => {
         sessionReads.liveSource?.invalidate(id);
         void index.changed(id).catch(() => {});
       }
+      // Lists trust the directory; the commit is where its facts are proved.
+      void directoryService.refresh(data.ids).catch(() => {});
       break;
     case "stream-view":
       server.setStreamView(data.sessionId, data.enabled);

@@ -7,6 +7,7 @@ import {
   directoryModels,
   sessionSettingDefaults,
   type DirectoryAuthority,
+  type DirectoryCandidate,
   type DirectoryAnswer,
   type DirectoryCommand,
   type DirectoryView,
@@ -53,6 +54,39 @@ export function desktopDirectoryAuthority(
   const defaultsByRoot = new Map<string, ReturnType<typeof sessionSettingDefaults>>();
   const externalByRoot = new Map<string, string[]>();
   const unavailable = new Map<string, string[]>();
+  const canonicalPaths = new Map<string, string | undefined>();
+  function canonical(path: string) {
+    if (!canonicalPaths.has(path)) {
+      let actual: string | undefined;
+      try {
+        actual = realpathSync.native(path);
+      } catch {
+        actual = undefined;
+      }
+      canonicalPaths.set(path, actual);
+    }
+    return canonicalPaths.get(path);
+  }
+  async function presentation(candidate: DirectoryCandidate, model?: string) {
+    const { sessionId, mainRoot, cwd } = candidate;
+    const defaults =
+      defaultsByRoot.get(mainRoot) ??
+      sessionSettingDefaults(candidate, {
+        user: () => settingsFileLayer(join(codeShellHome(), "settings.json")),
+        project: (path) => settingsFileLayer(join(path, ".code-shell", "settings.json")),
+      });
+    defaultsByRoot.set(mainRoot, defaults);
+    const keys = [model, candidate.model, defaults.user?.model, defaults.project?.model];
+    if (keys.some((key) => key && parseExternalRuntimeModelKey(key)) && !externalByRoot.has(cwd)) {
+      externalByRoot.set(cwd, await directory.external(cwd));
+    }
+    const cacheKey = JSON.stringify([mainRoot, cwd, keys]);
+    const unavailableModels =
+      unavailable.get(cacheKey) ??
+      directoryModels(mainRoot, keys, (key) => externalByRoot.get(cwd)?.includes(key) === true);
+    unavailable.set(cacheKey, unavailableModels);
+    return { ...candidate, ...directory.live(sessionId), defaults, unavailableModels };
+  }
   return {
     principal: ctx.principal,
     permit: ctx.permit,
@@ -61,6 +95,7 @@ export function desktopDirectoryAuthority(
       defaultsByRoot.clear();
       externalByRoot.clear();
       unavailable.clear();
+      canonicalPaths.clear();
       const projects = await ctx.projects(id);
       // Discovery only needs one root and v2 Desktop discovery omits no-repo.
       if (id === undefined) {
@@ -99,35 +134,22 @@ export function desktopDirectoryAuthority(
       } catch {
         return;
       }
-      const defaults =
-        defaultsByRoot.get(mainRoot) ??
-        sessionSettingDefaults(candidate, {
-          user: () => settingsFileLayer(join(codeShellHome(), "settings.json")),
-          project: (path) => settingsFileLayer(join(path, ".code-shell", "settings.json")),
-        });
-      defaultsByRoot.set(mainRoot, defaults);
-      const keys = [model, candidate.model, defaults.user?.model, defaults.project?.model];
-      if (
-        keys.some((key) => key && parseExternalRuntimeModelKey(key)) &&
-        !externalByRoot.has(cwd)
-      ) {
-        externalByRoot.set(cwd, await directory.external(cwd));
-      }
-      const cacheKey = JSON.stringify([mainRoot, cwd, keys]);
-      const unavailableModels =
-        unavailable.get(cacheKey) ??
-        directoryModels(mainRoot, keys, (key) => externalByRoot.get(cwd)?.includes(key) === true);
-      unavailable.set(cacheKey, unavailableModels);
       const assertCurrent = () => {
         ctx.assertCurrent();
         if (!ctx.visible(sessionId) || (write && ctx.writable && !ctx.writable(sessionId)))
           throw new HostRevokedError();
         bound.assertCurrent();
       };
-      return {
-        view: { ...candidate, ...directory.live(sessionId), defaults, unavailableModels },
-        assertCurrent,
-      };
+      return { view: await presentation(candidate, model), assertCurrent };
+    },
+    async present(candidate) {
+      const { sessionId, projectId, rootId, mainRoot } = candidate;
+      const root = grants.find((p) => p.id === projectId)?.roots.find((r) => r.id === rootId);
+      if (!root || !ctx.visible(sessionId) || !ctx.capture) return;
+      if (ctx.historyVisible && !(await ctx.historyVisible(sessionId))) return;
+      // Committed facts name the mounted root; the grant decides access.
+      if (canonical(mainRoot) === undefined || canonical(mainRoot) !== canonical(root.path)) return;
+      return presentation(candidate);
     },
     async release(view) {
       ctx.assertCurrent();
@@ -137,15 +159,15 @@ export function desktopDirectoryAuthority(
   };
 }
 
-// Reads of committed pages don't have to wait behind business writes to
-// state.sqlite. The directory writer still owns changes and signed cursors.
+// Lists read committed rows on the WAL reader, never waiting behind business
+// writes to state.sqlite. Opens, writes and file proofs go to the writer.
 export function directoryStorage(
   storage: Promise<StateStorage>,
   sessionReadHostId: () => Promise<string>,
 ) {
   return {
     hostId: async () =>
-      (await (await storage).query<string>("session-v2/committedPage", null)) ??
+      (await (await storage).query<string>("session-v2/directoryRows", null)) ??
       sessionReadHostId(),
     async project(id: string) {
       const answer = await (
@@ -155,12 +177,9 @@ export function directoryStorage(
     },
     async request(command: DirectoryCommand) {
       const db = await storage;
-      if (
-        command.kind === "inventory" ||
-        (command.kind === "snapshot" && command.list && command.completeInventory)
-      ) {
-        const page = await db.query<DirectoryAnswer>("session-v2/committedPage", command);
-        if (page) return page;
+      if (command.kind === "rows") {
+        const rows = await db.query<DirectoryAnswer>("session-v2/directoryRows", command);
+        if (rows) return rows;
       }
       return db.request<DirectoryAnswer>("session-v2/directory", command);
     },
