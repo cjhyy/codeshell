@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadReaderDocument } from "./workbench-session-fixture.mjs";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
   findCodeShellWindow,
@@ -68,6 +69,7 @@ try {
     mainEntry: fixture.mainEntry,
   });
   const win = await findCodeShellWindow(app);
+  await loadReaderDocument(win);
   await win.evaluate(() =>
     window.codeshell.onDesktopHostStatus((status) => {
       window.__roomsHostStatus = status;
@@ -192,10 +194,6 @@ try {
         "codex",
         50,
       );
-      window.__linkedEvents = [];
-      ccRoom.onRoomMessage((event) => {
-        if (event.roomId === linked.roomId) window.__linkedEvents.push(event.msg);
-      });
       return { ...linked, subscription };
     },
     { cwd, sessionId },
@@ -219,6 +217,7 @@ try {
         type: "response_item",
         payload: {
           type: "message",
+          id: "observed-reply",
           role: "assistant",
           content: [{ type: "output_text", text: suffix }],
         },
@@ -228,10 +227,40 @@ try {
       .map((item) => JSON.stringify(item) + "\n")
       .join(""),
   );
-  await win.waitForFunction(
-    (suffix) => window.__linkedEvents.some((msg) => msg.text === suffix),
-    suffix,
+  await win.waitForFunction(() => window.__roomsHostStatus === "ready");
+  await win.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        window.__stopReader = window.codeshell.sessionV3.listen(async (event) => {
+          if (event.type !== "ready") return;
+          const hello = await event.request("initialize", {
+            sessionVersions: [3],
+            inputReceipts: true,
+            ordinaryInput: true,
+          });
+          if (!hello.ok) return reject(Error(String(hello.code)));
+          window.__readRoom = (sessionId) =>
+            event.request("session-v2/items/list", { hostId: hello.result.hostId, sessionId });
+          resolve();
+        });
+      }),
   );
+  const restored = await win.waitForFunction(
+    async ({ sessionId, suffix }) => {
+      const page = await window.__readRoom(sessionId);
+      if (!page.ok) return false;
+      const matches = page.result.data.filter(
+        (item) => item.type === "agentMessage" && item.text.text === suffix,
+      );
+      return matches.some((item) => item.final) && matches.map((item) => item.itemId);
+    },
+    { sessionId: "room-" + linked.roomId, suffix },
+  );
+  assert.deepEqual(await restored.jsonValue(), ["observed-reply"]);
+  await win.evaluate(async (roomId) => {
+    window.__stopReader();
+    await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
+  }, linked.roomId);
   const replacement = await app.evaluate(
     ({ app }) =>
       app
@@ -239,18 +268,6 @@ try {
         .find((entry) => entry.type === "Utility" && entry.name === "CodeShell Desktop Host")?.pid,
   );
   assert.ok(replacement && replacement !== originalHost);
-  const restored = await win.evaluate(
-    async ({ roomId, roomCursor }) => {
-      const messages = await window.codeshell.rooms.history(roomId, roomCursor);
-      await window.codeshell.ccRoom.unsubscribeTranscript(roomId);
-      return messages;
-    },
-    { roomId: linked.roomId, roomCursor: linked.subscription.roomCursor },
-  );
-  assert.deepEqual(
-    restored.filter((msg) => msg.text === suffix).map((msg) => msg.text),
-    [suffix],
-  );
   await fixture.assertWorker(app, { requireWorker: false });
   console.log(
     "PASS workbench Room routes and linked transcript recovery across a real Host restart",

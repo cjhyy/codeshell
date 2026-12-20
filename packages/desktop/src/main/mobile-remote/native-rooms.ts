@@ -40,10 +40,6 @@ export function bindNativeRooms(
           if (!window.isDestroyed()) window.webContents.send(channel, data);
       };
       switch (event.type) {
-        case "room.message":
-          remote.broadcast(event);
-          publishToWindows("room:message", { roomId: event.roomId, msg: event.msg });
-          return;
         case "room.changed":
           publishToWindows("ccRoom:roomState", event.room);
           return;
