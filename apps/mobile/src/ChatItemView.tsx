@@ -1,6 +1,5 @@
 import { Brand } from "./WorkspaceArt";
-import { HistoryAttachment } from "./WorkSessionAttachment";
-import { ChatImage, useChatScope } from "./ChatImage";
+import { ChatImage } from "./ChatImage";
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
 import { memo, useState } from "react";
@@ -338,54 +337,17 @@ type AttachmentPreview = { name: string; uri?: string; fullImage?: () => Promise
 export function ChatAttachments({
   attachments,
   previews,
-  visible,
 }: {
   attachments: readonly (Partial<UserAttachmentSummary> & { name: string })[];
   previews?: AttachmentPreview[];
-  visible?: boolean;
 }) {
-  const { t } = usePhoneLanguage();
-  const scope = useChatScope();
   return (
     <View style={styles.attachments}>
       {attachments.map((attachment, index) => {
         const preview = previews?.[index];
         const local = preview?.name === attachment.name ? preview : undefined;
         const path = attachment.path ?? attachment.absPath;
-        const { roomSeq, offset, attachmentId, mime, preview: kind } = attachment;
-        if (
-          scope?.roomThread !== undefined &&
-          mime &&
-          attachmentId &&
-          roomSeq &&
-          offset !== undefined &&
-          scope.roomHost &&
-          scope.cwd
-        )
-          return (
-            <HistoryAttachment
-              key={attachmentId}
-              name={attachment.name}
-              mime={mime}
-              visible={!!visible}
-              media={kind && { preview: kind, width: attachment.width, height: attachment.height }}
-              reference={{
-                hostId: scope.roomHost,
-                roomId: scope.id,
-                workspace: scope.cwd,
-                thread: scope.roomThread,
-                seq: roomSeq,
-                offset,
-                attachmentId,
-              }}
-            />
-          );
-        if (scope?.roomThread !== undefined && /^image\//.test(mime ?? ""))
-          return (
-            <Text key={index} style={ui.muted}>
-              {attachment.name} {t("roomAttachmentUnverified")}
-            </Text>
-          );
+        const { mime } = attachment;
         return local?.uri ||
           /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
           (!mime && /\.(png|jpe?g|gif|webp)$/i.test(attachment.name)) ? (
@@ -414,9 +376,7 @@ export const ChatItemView = memo(function ChatItemView({
   observedQuestionHint,
   previews,
   hideBrand,
-  visible,
 }: {
-  visible?: boolean;
   item: TranscriptRow;
   observedQuestionHint?: ObservedQuestionHint;
   previews?: AttachmentPreview[];
@@ -435,7 +395,6 @@ export const ChatItemView = memo(function ChatItemView({
               <ChatAttachments
                 attachments={item.attachments}
                 previews={previews}
-                visible={visible}
               />
             )}
           </View>

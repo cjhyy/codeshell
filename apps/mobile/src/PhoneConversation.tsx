@@ -109,20 +109,10 @@ export function PhoneConversation({
       ? "terminalThenTakeOver"
       : "terminal"
     : undefined;
-  const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
-  const onViewableItemsChanged = useRef(
-    ({ viewableItems }: { viewableItems: { item: TranscriptRow }[] }) => {
-      const keys = viewableItems.map(({ item }) => transcriptKey(item));
-      setVisible((old) =>
-        old.size === keys.length && keys.every((key) => old.has(key)) ? old : new Set(keys),
-      );
-    },
-  ).current;
   const renderItem = useCallback(
     ({ item }: { item: TranscriptRow }) => (
       <ChatItemView
         item={item}
-        visible={visible.has(transcriptKey(item))}
         previews={
           item.kind === "user" && item.clientMessageId
             ? composer.sentPreviews.get(item.clientMessageId)
@@ -131,7 +121,7 @@ export function PhoneConversation({
         observedQuestionHint={observedQuestionHint}
       />
     ),
-    [observedQuestionHint, composer, visible],
+    [observedQuestionHint, composer],
   );
 
   const send = () => {
@@ -180,7 +170,6 @@ export function PhoneConversation({
           contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end", paddingVertical: 8 }}
           keyExtractor={transcriptKey}
           renderItem={renderItem}
-          onViewableItemsChanged={onViewableItemsChanged}
           keyboardShouldPersistTaps="handled"
           onScroll={scroll.onScroll}
           scrollEventThrottle={64}

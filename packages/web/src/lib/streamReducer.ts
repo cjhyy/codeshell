@@ -925,17 +925,6 @@ export function reduceStream(state: ChatState, raw: unknown): ChatState {
             .map((item) => ({
               name: item.name,
               size: item.size,
-              ...(Number.isSafeInteger(event.roomSeq) &&
-                typeof item.attachmentId === "string" &&
-                /^att_[0-9a-f]{16}_[0-9a-f-]{36}$/.test(item.attachmentId) &&
-                Number.isSafeInteger(item.offset) && {
-                  roomSeq: event.roomSeq as number,
-                  offset: item.offset,
-                  attachmentId: item.attachmentId,
-                  preview: item.preview,
-                  width: item.width,
-                  height: item.height,
-                }),
               ...(typeof item.mime === "string" ? { mime: item.mime } : {}),
               ...(typeof item.path === "string" ? { path: item.path } : {}),
             }))

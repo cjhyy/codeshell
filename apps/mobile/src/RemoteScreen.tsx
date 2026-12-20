@@ -1115,13 +1115,7 @@ export function RemoteScreen({
               {quick.launch(app.activeRoom?.cwd, true, !app.activeRoom)}
             </View>
             {app.notice && <WorkbenchNotice text={app.notice} />}
-            <ChatImageScope
-              api={api}
-              cwd={app.activeRoom?.cwd}
-              id={roomId}
-              roomHost={app.status === "online" ? app.workSessionRead?.hostId : undefined}
-              roomThread={app.activeRoom?.sessionId ?? ""}
-            >
+            <ChatImageScope api={api} cwd={app.activeRoom?.cwd} id={"room-" + roomId}>
               <PhoneConversation
                 key={roomKey}
                 app={app}

@@ -6,19 +6,13 @@
  */
 import type { PermissionMode as CorePermissionMode } from "../types.js";
 
-/** Attachment summary shown on a phone conversation row (also stored on CLI room messages). */
+/** Attachment summary shown on a phone conversation row. */
 export interface MobileHistoryAttachment {
   name: string;
   mime?: string;
   size: number;
   path?: string;
   absPath?: string;
-  attachmentId?: string;
-  offset?: number;
-  roomSeq?: number;
-  width?: number;
-  height?: number;
-  preview?: "thumbnail" | "original" | "file" | "unavailable";
 }
 
 /** Permission modes supported by the mobile remote wire protocol. */

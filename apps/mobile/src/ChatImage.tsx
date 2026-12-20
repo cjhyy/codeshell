@@ -11,27 +11,19 @@ type Scope = {
   api: WorkbenchApi;
   cwd?: string;
   id: string;
-  roomHost?: string;
-  roomThread?: string;
 };
 const ImageContext = createContext<Scope | undefined>(undefined);
 export function ChatImageScope({
   api,
   cwd,
   id,
-  roomHost,
-  roomThread,
   children,
 }: Scope & { children: ReactNode }) {
   const scope = useMemo(
-    () => ({ api, cwd, id, roomHost, roomThread }),
-    [api, cwd, id, roomHost, roomThread],
+    () => ({ api, cwd, id }),
+    [api, cwd, id],
   );
   return <ImageContext.Provider value={scope}>{children}</ImageContext.Provider>;
-}
-
-export function useChatScope() {
-  return useContext(ImageContext);
 }
 
 export function useChatWorkbenchApi() {
@@ -59,7 +51,6 @@ export function ChatImage({
   const scope = useContext(ImageContext);
   const relative =
     scope &&
-    scope.roomThread === undefined &&
     !markdown &&
     chatAttachmentPath(path, scope.cwd, scope.id);
   const [requested, setRequested] = useState(false);
