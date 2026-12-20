@@ -2869,26 +2869,38 @@ test("a subagent row in the parent feed opens its read-only detail, and back ret
     refresh: noop,
     observe: noop,
   };
-  const chat = {
-    ...initialChatState(),
-    items: [
-      { kind: "assistant" as const, id: "a1", text: "parent text", reasoning: "", done: true },
-      {
-        kind: "subagent" as const,
-        id: "sub-child",
-        agentId: "child",
-        label: "Explorer",
-        status: "running",
-        toolCount: 2,
-      },
-    ],
+  const child = {
+    type: "subAgent",
+    itemId: "child",
+    turnId: "t",
+    agentKind: "native",
+    description: "Explorer",
+    childCount: 2,
+    status: "inProgress",
+    ordinal: 1,
+    ordinalInFrame: 0,
+    updatedOrdinal: 1,
+    source: { channel: "native" },
   };
-  const parent = remoteApp({ activeSessionId: "parent", chat, subagents });
+  const workSessionRead = {
+    ...noWorkRead,
+    selection: {
+      sessionId: "parent",
+      phase: "ready",
+      session: {
+        phase: "ready",
+        visibleItems: [child],
+        optimistic: [],
+        turns: [{ turnId: "t", status: "inProgress", stats: { subAgents: 1 } }],
+      },
+    },
+  } as unknown as RemoteApp["workSessionRead"];
+  const parent = remoteApp({ activeSessionId: "parent", workSessionRead, subagents });
   const hook = await renderHook(() => useDesktopController(parent, undefined, noop));
   try {
     const markup = renderToStaticMarkup(<Workbench controller={hook.result.current} />);
     expect(markup).toContain('aria-label="查看子代理 Explorer"');
-    expect(markup).toContain("2 次工具调用");
+    expect(markup).toContain("inProgress · 2");
     expect(markup).toContain("子代理 · 1");
     expect(markup).not.toContain('data-subagent-view="detail"');
     hook.result.current.openSubagent!("child");
@@ -2902,15 +2914,26 @@ test("a subagent row in the parent feed opens its read-only detail, and back ret
     trail: [],
     parentSessionId: "parent",
     selectedId: "child",
-    catalog: [{ sessionId: "child", title: "Explorer", status: "active" }],
+    catalog: [{ id: "child", title: "Explorer", status: "active" }],
     listLoading: false,
     transcriptLoading: false,
     transcript: {
-      ...initialChatState(),
-      items: [{ kind: "assistant", id: "c1", text: "child prose", reasoning: "", done: true }],
+      items: [
+        {
+          type: "agentMessage",
+          itemId: "c1",
+          turnId: "t",
+          text: { text: "child prose" },
+          status: "completed",
+          source: { channel: "native" },
+          ordinal: 2,
+          ordinalInFrame: 0,
+          updatedOrdinal: 2,
+        },
+      ],
     },
   };
-  const detailApp = remoteApp({ activeSessionId: "parent", chat, subagents });
+  const detailApp = remoteApp({ activeSessionId: "parent", workSessionRead, subagents });
   const detailHook = await renderHook(() => useDesktopController(detailApp, undefined, noop));
   try {
     const markup = renderToStaticMarkup(<Workbench controller={detailHook.result.current} />);

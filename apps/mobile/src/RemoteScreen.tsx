@@ -1023,8 +1023,7 @@ export function RemoteScreen({
             <SubagentScreen
               agents={app.subagents}
               view={app.subagents.view}
-              parentItems={app.chat.items}
-              activeSessionId={app.activeSessionId}
+              read={app.workSessionRead}
               online={app.status === "online"}
             />
           ) : sessionId && sessionId === app.activeSessionId && draft && draftKey ? (
@@ -1883,7 +1882,7 @@ function ChatView({
         read={read}
         selection={selectedRead}
         openSubagent={
-          app.subagents ? (item) => app.subagents?.open(sessionId, item.childSessionId) : undefined
+          app.subagents ? (item) => app.subagents?.open(sessionId, item.itemId) : undefined
         }
       />
       {app.goalConsent?.sessionId === sessionId && app.replyGoalConsent && (

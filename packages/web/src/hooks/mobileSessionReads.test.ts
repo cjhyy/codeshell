@@ -106,15 +106,29 @@ class Host {
       "session-v2/projects/list": ok({ hostId, projects: [{ projectId, name: "P" }] }),
       [dir + "list"]: ok({ hostId, projectId, directoryVersion: 1, sessions: [row()] }),
       [dir + "open"]: (p) => ({ result: opened(p.sessionId) }),
-      [dir + "subscribeDirectory"]: ok({ subscriptionId: "directory", epoch: "d", directoryVersion: 1 }),
+      [dir + "subscribeDirectory"]: ok({
+        subscriptionId: "directory",
+        epoch: "d",
+        directoryVersion: 1,
+      }),
       [dir + "unsubscribeDirectory"]: ok({}),
       [dir + "subscribe"]: () => ({
         result: { subscriptionId: "body" + ++subscription, epoch: "b", watermark: 3 },
       }),
       [dir + "unsubscribe"]: ok({}),
-      [dir + "changes"]: ok({ reset: false, turns: [], items: [], removed: [], next: 3, more: false }),
+      [dir + "changes"]: ok({
+        reset: false,
+        turns: [],
+        items: [],
+        removed: [],
+        next: 3,
+        more: false,
+      }),
       "session-v2/items/list": ok({ data: [command] }),
-      "session-v2/items/read": ok({ data: [{ ...command, result: { text: "file\n" } }], missing: [] }),
+      "session-v2/items/read": ok({
+        data: [{ ...command, result: { text: "file\n" } }],
+        missing: [],
+      }),
       [dir + "submitInput"]: (p) => ({
         result: {
           receipt: {
@@ -128,7 +142,9 @@ class Host {
           },
         },
       }),
-      [dir + "getInputReceipt"]: (p) => ({ result: { ...p, status: "accepted", turnId: "turn-2" } }),
+      [dir + "getInputReceipt"]: (p) => ({
+        result: { ...p, status: "accepted", turnId: "turn-2" },
+      }),
       [mobilePrepareInputAttachments]: (p) => ({
         result: p.uploads.map((upload: { clientId: string }, index: number) => ({
           clientId: upload.clientId,
@@ -227,7 +243,9 @@ for (const push of [true, false]) {
         await settle();
         expect(host.count("initialize")).toBe(1);
         expect(host.methods()).not.toContain(dir + "open");
-        expect(host.methods().some((m) => m === "session-v2/resolve" || m.includes("readOutput"))).toBe(false);
+        expect(
+          host.methods().some((m) => m === "session-v2/resolve" || m.includes("readOutput")),
+        ).toBe(false);
       } finally {
         reads.disconnect(true);
       }
@@ -249,7 +267,9 @@ for (const push of [true, false]) {
         expect(selection.session?.phase).toBe("ready");
         expect(selection.cwd).toBe("/fixture/root");
         expect(binds).toEqual([sessionId]);
-        const open = host.sent.find((e) => e.type === "session.v2.read" && e.method === dir + "open");
+        const open = host.sent.find(
+          (e) => e.type === "session.v2.read" && e.method === dir + "open",
+        );
         expect(open).toMatchObject({ params: { initialTurnsPage: { itemsView: "summary" } } });
         expect(
           host.sent.flatMap((e) =>
@@ -267,7 +287,10 @@ for (const push of [true, false]) {
         host.answers[dir + "open"] = () => fail(-32603, "Journal unavailable");
         await select();
         await settle();
-        expect(reads.getSnapshot().selection).toMatchObject({ phase: "error", error: "Journal unavailable" });
+        expect(reads.getSnapshot().selection).toMatchObject({
+          phase: "error",
+          error: "Journal unavailable",
+        });
         expect(reads.getSnapshot().selection?.session).toBeUndefined();
         host.answers[dir + "open"] = (p) => ({ result: opened(p.sessionId) });
         host.park.add(dir + "open");
@@ -289,7 +312,10 @@ for (const push of [true, false]) {
         host.answers[dir + "open"] = () => fail(-32010, "Session access revoked");
         await select("unknown-id");
         await settle();
-        expect(reads.getSnapshot().selection).toMatchObject({ sessionId: "unknown-id", phase: "unregistered" });
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "unknown-id",
+          phase: "unregistered",
+        });
         expect(unregistered).toEqual(["unknown-id"]);
         await select(sessionId);
         await settle();
@@ -311,7 +337,10 @@ for (const push of [true, false]) {
         host.answers[dir + "open"] = (p) => ({ result: opened(p.sessionId, [], 0) });
         await select("second");
         await settle();
-        expect(reads.getSnapshot().selection).toMatchObject({ sessionId: "second", phase: "ready" });
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "second",
+          phase: "ready",
+        });
         expect(reads.getSnapshot().selection?.session?.phase).toBe("unpublished");
       } finally {
         reads.disconnect(true);
@@ -329,7 +358,10 @@ for (const push of [true, false]) {
         await settle();
         host.release(dir + "open");
         await settle();
-        expect(reads.getSnapshot().selection).toMatchObject({ sessionId: "second", phase: "ready" });
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "second",
+          phase: "ready",
+        });
         expect(binds).toEqual(["second"]);
       } finally {
         reads.disconnect(true);
@@ -373,10 +405,17 @@ for (const push of [true, false]) {
           {},
         );
         expect(tickets?.map((t) => t.clientId)).toEqual(["c1"]);
-        const receipt = await reads.submitInput(scope, "input-1", { text: "hello", attachments: [] });
+        const receipt = await reads.submitInput(scope, "input-1", {
+          text: "hello",
+          attachments: [],
+        });
         expect(receipt.status).toBe("accepted");
-        const submit = host.sent.find((e) => e.type === "session.v2.read" && e.method === dir + "submitInput");
-        expect(submit).toMatchObject({ params: { channel: "mobile", inputId: "input-1", projectId } });
+        const submit = host.sent.find(
+          (e) => e.type === "session.v2.read" && e.method === dir + "submitInput",
+        );
+        expect(submit).toMatchObject({
+          params: { channel: "mobile", inputId: "input-1", projectId },
+        });
         expect([...kept.store.keys()]).toContain(`cs.sessionInputAttempts.${hostId}.device-a`);
         reads.disconnect();
         await settle();
@@ -386,7 +425,9 @@ for (const push of [true, false]) {
       }
       const again = await fixture(push, new Host(push), kept);
       try {
-        expect(await again.reads.recoverInput(sessionId, "input-1")).toMatchObject({ status: "accepted" });
+        expect(await again.reads.recoverInput(sessionId, "input-1")).toMatchObject({
+          status: "accepted",
+        });
         expect(again.host.count(dir + "getInputReceipt")).toBe(1);
       } finally {
         again.reads.disconnect(true);
@@ -399,13 +440,19 @@ for (const push of [true, false]) {
         reads.pinDraftTarget("fresh-id", { projectId, cwd: "/fixture/root" });
         await select("fresh-id");
         await settle();
-        expect(reads.getSnapshot().selection).toMatchObject({ sessionId: "fresh-id", phase: "fresh" });
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "fresh-id",
+          phase: "fresh",
+        });
         expect(host.count(dir + "open")).toBe(0);
         const scope = await reads.inputScope("fresh-id", reads.getSnapshot().draftTarget!.key);
         await reads.submitInput(scope, "first", { text: "start", attachments: [] });
         await settle();
         expect(host.count(dir + "open")).toBe(1);
-        expect(reads.getSnapshot().selection).toMatchObject({ sessionId: "fresh-id", phase: "ready" });
+        expect(reads.getSnapshot().selection).toMatchObject({
+          sessionId: "fresh-id",
+          phase: "ready",
+        });
       } finally {
         reads.disconnect(true);
       }
@@ -418,12 +465,18 @@ for (const push of [true, false]) {
         await settle();
         await reads.expand("turn");
         await settle();
-        const list = host.sent.find((e) => e.type === "session.v2.read" && e.method === "session-v2/items/list");
+        const list = host.sent.find(
+          (e) => e.type === "session.v2.read" && e.method === "session-v2/items/list",
+        );
         expect(list).toMatchObject({ params: { turnId: "turn", deferOutput: true } });
         expect(reads.getSnapshot().selection?.session?.expanded).toEqual(["turn"]);
         const read = await reads.readItem("turn", "c");
         expect(read).toMatchObject({ itemId: "c", result: { text: "file\n" } });
-        const file = await reads.readFile({ sessionId, turnId: "turn", itemId: "a" }, "/fixture/root", "a.md");
+        const file = await reads.readFile(
+          { sessionId, turnId: "turn", itemId: "a" },
+          "/fixture/root",
+          "a.md",
+        );
         expect(file).toEqual({ status: "upgrade" });
         expect(host.methods()).not.toContain("session-v2/sessions/readWorkspaceFile");
       } finally {
@@ -498,7 +551,11 @@ test("before the reader is ready a selection waits without sending and loads aft
   try {
     reads.connect(auth(), host.send);
     await settle();
-    void reads.select(sessionId, () => {}, () => true);
+    void reads.select(
+      sessionId,
+      () => {},
+      () => true,
+    );
     await settle();
     expect(reads.getSnapshot().selection?.phase).toBe("loading");
     expect(host.methods()).toEqual(["initialize"]);
@@ -539,7 +596,9 @@ test("revocation clears rows, selection and draft and ignores later frames", asy
 test("listed rows come only from the directory with the next turn's model", async () => {
   const { reads } = await fixture(true);
   try {
-    const [listed] = listedWorkSessions(reads.getSnapshot(), [{ id: projectId, path: "/p" }] as never);
+    const [listed] = listedWorkSessions(reads.getSnapshot(), [
+      { id: projectId, path: "/p" },
+    ] as never);
     expect(listed).toMatchObject({
       id: sessionId,
       model: "model-choice",
@@ -547,6 +606,73 @@ test("listed rows come only from the directory with the next turn's model", asyn
       effective: { model: "model-live" },
       cwd: "/fixture/root",
     });
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("directory pushes set and clear badges without another list request", async () => {
+  const updates: string[][] = [];
+  const host = new Host(true);
+  const reads = new MobileSessionReads(
+    storage().get,
+    { clock },
+    {
+      mark: () => 1,
+      snapshot(ids) {
+        updates.push(ids);
+        return false;
+      },
+    },
+  );
+  host.reads = reads;
+  reads.connect(auth(), host.send);
+  try {
+    await settle();
+    const before = host.count(dir + "list");
+    for (const n of [1, 2]) {
+      reads.observe({
+        type: "session.v2.notification",
+        method: "session-v2/session/upserted",
+        params: sessionV3Notifications["session-v2/session/upserted"].parse({
+          subscriptionId: "directory",
+          n,
+          directoryVersion: n + 1,
+          session: row(sessionId, { pendingApprovals: n === 1 ? 1 : 0 }),
+        }),
+      } as MobileServerEvent);
+      await settle();
+      expect(updates.at(-1)).toEqual(n === 1 ? [sessionId] : []);
+    }
+    expect(host.count(dir + "list")).toBe(before);
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
+test("project removal retires an open input scope and held changes, including on a cold phone", async () => {
+  const { reads, host, select, kept } = await fixture(false);
+  try {
+    await select();
+    const scope = await reads.inputScope(sessionId);
+    await reads.refresh();
+    reads.assertInputScope(scope);
+    host.park.add(dir + "changes");
+    const outstanding = reads.refresh();
+    await settle();
+    expect(host.held).toHaveLength(1);
+    host.answers["session-v2/projects/list"] = () => ({ result: { hostId, projects: [] } });
+    await reads.refreshCatalog();
+    host.release();
+    await outstanding;
+    expect(reads.getSnapshot().selection?.phase).toBe("denied");
+    expect(reads.getSnapshot().selection?.session).toBeUndefined();
+    await expect(reads.submitInput(scope, "revoked", { task: "ignored" })).rejects.toThrow();
+    expect(host.count(dir + "submitInput")).toBe(0);
+    expect(kept.store.has("cs.sessionReadCheckpoints")).toBe(false);
+    const cold = await fixture(false, host, kept);
+    expect(cold.reads.getSnapshot().sessions).toEqual([]);
+    cold.reads.disconnect(true);
   } finally {
     reads.disconnect(true);
   }

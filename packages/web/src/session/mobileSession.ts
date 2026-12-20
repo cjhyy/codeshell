@@ -190,7 +190,7 @@ export class MobileSessionLink {
         ? error.reason === "host"
           ? "denied"
           : "upgrade"
-        : code === -32020
+        : code === -32020 || code === -32601 || code === -32602
           ? "upgrade"
           : code === -32010
             ? "denied"

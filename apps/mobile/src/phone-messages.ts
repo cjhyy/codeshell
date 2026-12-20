@@ -480,6 +480,7 @@ const messages = {
   loadingSession: ["正在载入会话…", "Loading session…"],
   loading: ["载入中…", "Loading…"],
   retryEarlier: ["载入失败，重试更早的消息", "Couldn’t load earlier messages. Retry"],
+  moreAgentItems: ["加载更多", "Load more"],
   loadEarlier: ["载入更早的消息", "Load earlier messages"],
   startWithMessage: ["发一条消息开始", "Send a message to get started."],
   draftToRetry: ["待重发的草稿", "Draft to retry"],

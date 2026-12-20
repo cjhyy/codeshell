@@ -3,6 +3,7 @@ import { interpolate, type WebTranslateParams } from "../../src/i18n/translate.j
 import { useWebsiteLanguage } from "../website-language.js";
 
 const messages = {
+  loadMore: ["加载更多", "Load more"],
   loading: ["正在打开会话…", "Opening conversation…"],
   failed: ["会话读取失败：{error}", "The conversation could not be read: {error}"],
   failedUnknown: ["会话读取失败。", "The conversation could not be read."],

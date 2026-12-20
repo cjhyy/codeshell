@@ -341,6 +341,8 @@ export function useDesktopController(
   const sessionFeed = app.activeRoom
     ? undefined
     : remoteSessionFeed(app.workSessionRead, app.activeSessionId);
+  if (sessionFeed && app.subagents)
+    sessionFeed.openSubAgent = (item) => app.subagents?.open(sessionFeed.sessionId, item.itemId);
   const feedHasInput = (clientMessageId: string) =>
     !!sessionFeed?.items.some(
       (item) => item.type === "userMessage" && item.clientMessageId === clientMessageId,

@@ -171,8 +171,8 @@ test("the phone lists CodeShell sessions across providers and ignores standalone
     expect(host.reads("session-v2/sessions/open").map((frame) => frame.params.sessionId)).toEqual(
       providers.map((runtime) => `owned-${runtime}`),
     );
-    // The legacy list only feeds approval badges; only the last open binds the viewer.
-    expect(sent().filter((e) => e.type === "session.list" && !e.legacyOnly)).toEqual([]);
+    // Only the last open binds the viewer.
+    expect(sent().filter((e) => e.type === "session.list")).toEqual([]);
     expect(sent().filter((e) => e.type === "session.select")).toEqual([
       { type: "session.select", sessionId: "owned-codex" },
     ]);
@@ -542,14 +542,7 @@ test("the initial active external session establishes viewer selection before it
         sessionReadHostId: v3HostId,
       });
       await host.drain(settle);
-      const list = sent().findLast((event) => event.type === "session.list");
-      ws.message({
-        type: "session.list.ok",
-        requestId: list?.requestId,
-        nextCursor: null,
-        activeSessionId: "saved-codex",
-        sessions: [],
-      });
+      hook.result.current.selectSession("saved-codex");
       await host.drain(settle);
     });
     expect(hook.result.current.activeSessionId).toBe("saved-codex");
@@ -563,12 +556,9 @@ test("the initial active external session establishes viewer selection before it
     expect(hook.result.current.workSessionRead.selection?.phase).toBe("ready");
     const before = ws.sent.length;
     await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        nextCursor: null,
-        activeSessionId: "other-tab",
-        sessions: [],
-      });
+      host.rows.unshift(v3Row("other-tab"));
+      host.directoryVersion++;
+      hook.result.current.refreshSessions();
       await host.drain(settle);
     });
     // Another tab's active Session never moves this phone's selection.
@@ -745,17 +735,6 @@ describe("selected Desktop management workspace", () => {
         host.directoryVersion++;
         hook.result.current.app.refreshSessions();
         await host.drain(settle);
-        const pending = ws.sent
-          .map((line) => JSON.parse(line))
-          .findLast((event) => event.type === "session.list");
-        if (pending)
-          ws.message({
-            type: "session.list.ok",
-            requestId: pending.requestId,
-            nextCursor: null,
-            activeSessionId: activeId,
-            sessions: [],
-          });
         await host.drain(settle);
       });
     };
@@ -845,17 +824,7 @@ describe("selected Desktop management workspace", () => {
         await again.drain(f.settle);
       });
       await act(async () => {
-        const request = reconnected.sent
-          .map((line) => JSON.parse(line))
-          .findLast((event) => event.type === "session.list");
-        expect(request?.requestId).toBeString();
-        reconnected.message({
-          type: "session.list.ok",
-          requestId: request.requestId,
-          nextCursor: null,
-          activeSessionId: "s1",
-          sessions: [],
-        });
+        f.hook.result.current.app.refreshSessions();
         await again.drain(f.settle);
       });
       expect(f.hook.result.current.controller.workspaceCwd).toBe("/secondary");
@@ -903,7 +872,7 @@ describe("selected Desktop management workspace", () => {
         await flushMicrotasks();
       });
       await f.list("s1", "/secondary");
-      expect(f.hook.result.current.app.activeCwd).toBe("/secondary");
+      expect(f.hook.result.current.app.activeSessionId).toBeUndefined();
       expect(f.hook.result.current.controller.workspaceCwd).toBe("/link-project");
       await f.select("s1");
       expect(f.hook.result.current.controller.workspaceCwd).toBe("/secondary");
@@ -1841,7 +1810,7 @@ describe("confirmed empty draft reconnect", () => {
       await hook.unmount();
     }
   });
-  for (const evidence of ["uncertain-send", "persisted-row", "stream", "directory"] as const) {
+  for (const evidence of ["uncertain-send", "directory"] as const) {
     test(`${evidence} retires empty proof and reconnect reads the registered session`, async () => {
       const { hook, first } = await draft();
       const restoreFetch = defineTestProperty(window, "fetch", {
@@ -1869,25 +1838,6 @@ describe("confirmed empty draft reconnect", () => {
             await settle();
           });
           expect(await send).toBe(false);
-        } else if (evidence !== "directory") {
-          await act(async () => {
-            first.message(
-              evidence === "persisted-row"
-                ? {
-                    type: "session.list.ok",
-                    sessions: [{ id: "empty-old", cwd: "/original-root", title: "fixture" }],
-                  }
-                : {
-                    jsonrpc: "2.0",
-                    method: "agent/streamEvent",
-                    params: {
-                      sessionId: "empty-old",
-                      event: { type: "text_delta", agentId: "main", text: "fixture" },
-                    },
-                  },
-            );
-            await flushMicrotasks();
-          });
         }
         // The new socket's directory lists the Session the Host registered.
         const row = v3Row("empty-old", { projectId: unassignedSessionProject });
@@ -1926,11 +1876,6 @@ describe("empty draft replacement authority", () => {
   };
   const listMethod = "session-v2/sessions/list";
   const openMethod = "session-v2/sessions/open";
-  const workerStream = {
-    jsonrpc: "2.0",
-    method: "agent/streamEvent",
-    params: { sessionId: "old", event: { type: "session_started", sessionId: "old" } },
-  };
   const original = (projectId = root.projectId, cwd = root.cwd) =>
     v3Row("old", { projectId, root: cwd });
   const frames = (ws: FakeWebSocket) => ws.sent.map((line) => JSON.parse(line));
@@ -2033,13 +1978,14 @@ describe("empty draft replacement authority", () => {
     return { hook, next };
   }
   /** The directory misses "old", a replacement starts, then the Host proves "old" registered. */
-  async function interruptReplacement(next: FakeWebSocket) {
+  async function interruptReplacement(next: FakeWebSocket, refresh: () => void) {
     await act(async () => {
       expect(probe(next)).toBeDefined();
       await directory(next, false);
       await settle();
       expect(creates(next)).toHaveLength(1);
-      next.message(workerStream);
+      refresh();
+      await directory(next, true);
       await settle();
     });
     return currentOpen(next);
@@ -2061,7 +2007,7 @@ describe("empty draft replacement authority", () => {
       const { hook, next } = await reconnect();
       const key = hook.result.current.workSessionRead?.draftTarget?.key;
       try {
-        const restore = await interruptReplacement(next);
+        const restore = await interruptReplacement(next, hook.result.current.refreshSessions);
         expect(key).toBeDefined();
         // The Host now reports the same ID registered under another project.
         await act(async () => {
@@ -2124,7 +2070,7 @@ describe("empty draft replacement authority", () => {
         writable: true,
       });
       try {
-        await grant(next, await interruptReplacement(next));
+        await grant(next, await interruptReplacement(next, hook.result.current.refreshSessions));
         const key = hook.result.current.workSessionRead?.draftTarget?.key;
         expect(key).toBeDefined();
         hosts.get(next)!.answers[mobilePrepareInputAttachments] = () => undefined;
@@ -2180,7 +2126,7 @@ describe("empty draft replacement authority", () => {
   test("navigation while checking an input receipt ends the old send before preparing attachments", async () => {
     const { hook, next } = await reconnect();
     try {
-      await grant(next, await interruptReplacement(next));
+      await grant(next, await interruptReplacement(next, hook.result.current.refreshSessions));
       let send!: Promise<boolean>;
       await act(async () => {
         const app = hook.result.current;
@@ -2219,11 +2165,11 @@ describe("empty draft replacement authority", () => {
     });
   }
 
-  for (const notification of ["worker stream", "catalog", "directory", "stream before probe"]) {
+  for (const notification of ["directory", "refreshed directory"]) {
     test(`restores the registered original after ${notification} interrupts replacement`, async () => {
       const { hook, next } = await reconnect();
       try {
-        if (notification !== "stream before probe" && notification !== "directory") {
+        if (notification === "refreshed directory") {
           await act(async () => {
             await directory(next, false);
             await settle();
@@ -2231,20 +2177,9 @@ describe("empty draft replacement authority", () => {
           expect(creates(next)).toHaveLength(1);
         }
         const replacement = creates(next)[0];
-        const list = frames(next).findLast(
-          (frame) => frame.type === "session.list" && frame.requestId,
-        );
         await act(async () => {
-          if (notification === "catalog")
-            next.message({
-              type: "session.list.ok",
-              requestId: list.requestId,
-              activeSessionId: "old",
-              sessions: [{ id: "old", cwd: root.cwd, title: "Original" }],
-            });
-          else if (notification === "directory") await directory(next, true);
-          else next.message(workerStream);
-          if (notification === "stream before probe") await directory(next, false);
+          if (replacement) hook.result.current.refreshSessions();
+          await directory(next, true);
           if (replacement)
             next.message({
               type: "chat.accepted",
@@ -2303,7 +2238,7 @@ describe("empty draft replacement authority", () => {
     test(`registered original recovery rejects ${label}`, async () => {
       const { hook, next } = await reconnect();
       try {
-        const restore = await interruptReplacement(next);
+        const restore = await interruptReplacement(next, hook.result.current.refreshSessions);
         await act(async () => {
           answer(next, restore, payload);
           await settle();
@@ -2339,7 +2274,7 @@ describe("empty draft replacement authority", () => {
     test(`registered original recovery cannot reselect after ${action}`, async () => {
       const { hook, next } = await reconnect();
       try {
-        const restore = await interruptReplacement(next);
+        const restore = await interruptReplacement(next, hook.result.current.refreshSessions);
         await act(async () => {
           const app = hook.result.current;
           if (action === "back") app.cancelPendingCreation?.();
@@ -3186,7 +3121,7 @@ describe("useRemoteApp approval replay", () => {
     }
   });
 
-  // The phone consumes no session.stream or session.snapshot frames; raw lines remain.
+  // Raw stream notifications cannot settle approval requests.
   for (const source of ["raw"] as const) {
     test(`keeps asynchronous questions across ${source} terminal events and acknowledges a late answer`, async () => {
       setupBrowser();
@@ -3220,6 +3155,9 @@ describe("useRemoteApp approval replay", () => {
         }
         const event = { type: "turn_complete", reason: "completed" };
         ws.message({ method: "agent/streamEvent", params: { sessionId: "s1", event } });
+        await flushMicrotasks();
+        for (const requestId of ["ask-now", "ordinary"])
+          ws.message({ method: "agent/approvalResolved", params: { sessionId: "s1", requestId } });
         await flushMicrotasks();
       });
       expect(hook.result.current.approvals.map((approval) => approval.requestId)).toEqual([
@@ -3298,17 +3236,6 @@ describe("useRemoteApp approval replay", () => {
     });
     await act(async () => {
       ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      ws.message({
-        type: "session.list.ok",
-        activeSessionId: "s1",
-        sessions: [
-          { id: "s1", title: "Current", cwd: "/repo", updatedAt: 1, origin: "desktop" },
-          { id: "s2", title: "Pending approval", cwd: "/repo", updatedAt: 2, origin: "desktop" },
-        ],
-      });
       await flushMicrotasks();
     });
     await act(async () => {
@@ -4872,7 +4799,7 @@ describe("useRemoteApp correlated session creation", () => {
         sessionId: "late-created",
         cwd: "/late",
       });
-      ws.message({ type: "session.list.ok", activeSessionId: "late-created", sessions: [] });
+      hook.result.current.refreshSessions();
       await flushMicrotasks();
     });
     expect(hook.result.current.activeSessionId).toBe("chosen");
@@ -6908,324 +6835,176 @@ describe("useRemoteApp CLI room controls", () => {
 });
 
 describe("remote subagents", () => {
-  async function parentWithChild() {
+  const list = "session-v2/items/list";
+  const base = {
+    turnId: "turn",
+    ordinal: 1,
+    updatedOrdinal: 1,
+    ordinalInFrame: 0,
+    status: "inProgress",
+    source: { channel: "native" },
+  };
+  const child = {
+    ...base,
+    type: "subAgent",
+    itemId: "agent",
+    agentKind: "native",
+    description: "Explorer",
+    childCount: 2,
+  };
+  const item = {
+    ...base,
+    type: "agentMessage",
+    parentItemId: "agent",
+    itemId: "a",
+    text: { text: "child output" },
+  };
+  const control = {
+    itemId: "agent",
+    parentSessionId: "parent",
+    childSessionId: "resumed-child",
+    attempt: crypto.randomUUID(),
+    canStop: true,
+    canGuide: true,
+  };
+  async function mount() {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
-    const sent = () => ws.sent.map((line) => JSON.parse(line));
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", capabilities: {} });
-      await flushMicrotasks();
-      hook.result.current.selectSession("parent");
-      await flushMicrotasks();
+    const host = new V3Host(ws);
+    host.rows = [v3Row("parent")];
+    host.answers["session-v2/sessions/open"] = () => ({
+      result: {
+        ...v3Opened(host.rows[0]!).result,
+        pending: { questions: [], approvals: [], subagents: [control] },
+      },
     });
-    return { hook, ws, sent };
+    host.answers[list] = ({ parentItemId, cursor }) => ({
+      result: !parentItemId
+        ? { data: [child] }
+        : cursor
+          ? { data: [{ ...item, itemId: "b", ordinalInFrame: 1 }] }
+          : { data: [item], nextCursor: "next" },
+    });
+    const agents = () => hook.result.current.subagents!;
+    const run = async (action: () => unknown) =>
+      act(async () => {
+        action();
+        await host.drain(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      });
+    await run(() => {
+      ws.open();
+      ws.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId });
+    });
+    await run(() => hook.result.current.selectSession("parent"));
+    await run(() => agents().open("parent", "agent"));
+    const view = () => {
+      const v = agents().view;
+      if (v?.kind !== "session") throw new Error("missing child view");
+      return v;
+    };
+    return { agents, run, view, ws, host, hook };
   }
-
-  test("a denied child refresh retires the last catalog, transcript and controls", async () => {
-    const { hook, ws, sent } = await parentWithChild();
+  test("child detail pages use the parent item id and back returns to the typed list", async () => {
+    const { hook, run, view, host, agents } = await mount();
     try {
-      const agents = () => hook.result.current.subagents!;
-      const read = async (error?: string) => {
-        await act(async () => {
-          if (error) agents().refresh();
-          else agents().open("parent", "child");
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          ws.message({
-            type: "session.subagents.ok",
-            requestId: sent().findLast((event) => event.type === "session.subagents")!.requestId,
-            sessionId: "parent",
-            agents: error ? [] : [{ sessionId: "child", title: "Explorer", status: "active" }],
-            error,
+      expect(view().transcript?.items).toEqual([item]);
+      await run(agents().more);
+      expect(view().transcript?.items.map((i) => i.itemId)).toEqual(["a", "b"]);
+      expect(host.reads(list).at(-1)?.params).toMatchObject({
+        sessionId: "parent",
+        parentItemId: "agent",
+        cursor: "next",
+        deferOutput: true,
+      });
+      await run(agents().back);
+      expect(view().catalog).toEqual([{ id: "agent", title: "Explorer", status: "active" }]);
+      expect(view().control).toBeUndefined();
+      await run(agents().back);
+      expect(agents().view).toBeUndefined();
+    } finally {
+      await hook.unmount();
+    }
+  });
+  for (const action of ["guide", "stop"] as const) {
+    test(
+      action + " uses only the matching live attempt and ignores late or foreign replies",
+      async () => {
+        const { hook, run, view, ws, agents } = await mount();
+        try {
+          expect(view().control).toEqual(control);
+          await run(() => {
+            expect(agents().act("other", action, "hello")).toBe(false);
+            expect(agents().act(control.attempt, action, "hello")).toBe(true);
+            expect(agents().act(control.attempt, action, "hello")).toBe(false);
           });
-          ws.message({
-            type: "session.subagentTranscript.ok",
-            requestId: sent().findLast((event) => event.type === "session.subagentTranscript")!
-              .requestId,
+          const commands = ws.sent
+            .map((line) => JSON.parse(line))
+            .filter((f) => f.type === "session.subagentControl");
+          expect(commands).toHaveLength(1);
+          expect(commands[0]).toMatchObject({
+            action,
+            sessionId: "resumed-child",
             parentSessionId: "parent",
-            sessionId: "child",
-            events: error ? [] : [{ type: "text_delta", text: "child prose" }],
-            control: { attempt: "f5f38948-7855-47ac-9b65-a4d7b5c5f19d", canGuide: true },
-            error,
+            attempt: control.attempt,
           });
-          await flushMicrotasks();
-        });
-      };
-      await read();
-      expect(agents().view).toMatchObject({
-        catalog: [{ title: "Explorer", sessionId: "child", status: "active" }],
-        control: { canGuide: true },
-        transcript: expect.anything(),
-      });
-      await read("Access denied");
-      expect(agents().view).toMatchObject({
-        catalog: [],
-        transcript: undefined,
-        control: undefined,
-      });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("a refused child catalog invalidates the parallel transcript and its controls", async () => {
-    const { hook, ws, sent } = await parentWithChild();
-    try {
-      const agents = () => hook.result.current.subagents!;
-      await act(async () => {
-        agents().open("parent", "child");
-        await flushMicrotasks();
-      });
-      const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
-      const reply = () => ({
-        type: "session.subagentTranscript.ok",
-        requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!.requestId,
-        sessionId: "child",
-        parentSessionId: "parent",
-        events: [{ type: "text_delta", text: "old text" }],
-        control: { attempt, canGuide: true },
-      });
-      await act(async () => {
-        ws.message(reply());
-        await flushMicrotasks();
-        agents().refresh();
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({ control: { attempt } });
-      await act(async () => {
-        ws.message({
-          type: "session.subagents.ok",
-          requestId: sent().findLast((e) => e.type === "session.subagents")!.requestId,
-          sessionId: "parent",
-          error: "denied",
-          agents: [],
-        });
-        ws.message(reply());
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({ transcript: undefined, control: undefined });
-      expect(agents().act(attempt, "stop")).toBe(false);
-      expect(agents().act(attempt, "guide", "old")).toBe(false);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test.each(["catalog", "transcript"])(
-    "a refused %s retires the pending child action before a late acknowledgement",
-    async (source) => {
-      const { hook, ws, sent } = await parentWithChild();
+          const reply = {
+            ...commands[0],
+            type: "session.subagentControl.ok",
+            status: action === "stop" ? "stopping" : "queued",
+          };
+          await run(() => ws.message({ ...reply, sessionId: "elsewhere" }));
+          expect(view().pendingControl).toBe(reply.requestId);
+          await run(() => ws.message(reply));
+          expect(view().controlStatus).toBe(reply.status);
+          expect(view().control).toBeUndefined();
+          await run(() => ws.message({ ...reply, status: "stale" }));
+          expect(view().controlStatus).toBe(reply.status);
+        } finally {
+          await hook.unmount();
+        }
+      },
+    );
+    test("a refused read retires " + action + " and its pending reply", async () => {
+      const { hook, run, view, ws, agents, host } = await mount();
       try {
-        const agents = () => hook.result.current.subagents!;
-        const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
-        await act(async () => {
-          agents().open("parent", "child");
-          await flushMicrotasks();
-          ws.message({
-            type: "session.subagentTranscript.ok",
-            parentSessionId: "parent",
-            sessionId: "child",
-            requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!.requestId,
-            events: [],
-            control: { attempt, canGuide: true },
-          });
-          await flushMicrotasks();
-          expect(agents().act(attempt, "stop")).toBe(true);
-          await flushMicrotasks();
-        });
-        expect(agents().view).toMatchObject({ controlStatus: "pending" });
-        await act(async () => {
-          agents().refresh();
-          await flushMicrotasks();
-        });
-        const before = sent().length;
-        await act(async () => {
-          ws.message(
-            source === "transcript"
-              ? {
-                  type: "session.subagentTranscript.ok",
-                  parentSessionId: "parent",
-                  sessionId: "child",
-                  requestId: sent().findLast((e) => e.type === "session.subagentTranscript")!
-                    .requestId,
-                  events: [],
-                  error: "revoked",
-                }
-              : {
-                  type: "session.subagents.ok",
-                  requestId: sent().findLast((e) => e.type === "session.subagents")!.requestId,
-                  sessionId: "parent",
-                  agents: [],
-                  error: "revoked",
-                },
-          );
+        await run(() => agents().act(control.attempt, action, "hello"));
+        const requestId = view().pendingControl;
+        host.answers[list] = () => v3Error(-32603, "refused");
+        await run(agents().refresh);
+        expect(view().transcriptError).toBeDefined();
+        expect(view().transcript).toBeUndefined();
+        expect(view().control).toBeUndefined();
+        const before = host.reads(list).length;
+        await run(() =>
           ws.message({
             type: "session.subagentControl.ok",
+            requestId,
             parentSessionId: "parent",
-            sessionId: "child",
-            requestId: sent().findLast((e) => e.type === "session.subagentControl")!.requestId,
-            status: "stopping",
-          });
-          // Retired slots must not match an empty or omitted request identity.
-          ws.message({
-            type: "session.subagentTranscript.ok",
-            parentSessionId: "parent",
-            sessionId: "child",
-            requestId: "",
-            events: [],
-            control: { attempt, canGuide: true },
-          });
-          ws.message({
-            type: "session.subagentControl.ok",
-            parentSessionId: "parent",
-            sessionId: "child",
-            status: "stopping",
-          });
-          await flushMicrotasks();
-        });
-        expect(sent().slice(before)).toEqual([]);
-        expect(agents().view).toMatchObject({
-          pendingControl: undefined,
-          control: undefined,
-          controlNotice: undefined,
-          controlStatus: undefined,
-          transcriptError: "revoked",
-        });
+            sessionId: "resumed-child",
+            status: "queued",
+          }),
+        );
+        expect(host.reads(list)).toHaveLength(before);
+        expect(view().controlStatus).toBeUndefined();
       } finally {
         await hook.unmount();
       }
-    },
-  );
-
-  test("child controls track the current attempt and wait for its own acknowledgement", async () => {
-    const { hook, ws, sent } = await parentWithChild();
+    });
+  }
+  test("a late detail cannot resurrect history after a refused directory read", async () => {
+    const { hook, run, view, host, agents } = await mount();
     try {
-      const agents = () => hook.result.current.subagents!;
-      await act(async () => {
-        agents().open("parent", "child");
-        await flushMicrotasks();
-      });
-      const tx = sent().findLast((event) => event.type === "session.subagentTranscript")!;
-      const attempt = "f5f38948-7855-47ac-9b65-a4d7b5c5f19d";
-      await act(async () => {
-        ws.message({
-          type: "session.subagentTranscript.ok",
-          parentSessionId: "parent",
-          sessionId: "child",
-          requestId: tx.requestId,
-          events: [],
-          control: { attempt, canGuide: true },
-        });
-        await flushMicrotasks();
-        expect(agents().act("other-attempt", "stop")).toBe(false);
-        expect(agents().act(attempt, "guide", "Use the index")).toBe(true);
-        expect(agents().act(attempt, "stop")).toBe(false);
-        await flushMicrotasks();
-      });
-      const actions = sent().filter((event) => event.type === "session.subagentControl");
-      expect(actions).toHaveLength(1);
-      expect(actions[0]).toMatchObject({
-        action: "guide",
-        attempt,
-        parentSessionId: "parent",
-        sessionId: "child",
-        prompt: "Use the index",
-      });
-      const receipt = {
-        type: "session.subagentControl.ok",
-        requestId: actions[0]!.requestId,
-        parentSessionId: "parent",
-        sessionId: "child",
-        status: "queued",
-      };
-      await act(async () => {
-        ws.message({ ...receipt, sessionId: "other" });
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({ pendingControl: actions[0]!.requestId });
-      await act(async () => {
-        ws.message(receipt);
-        await flushMicrotasks();
-      });
-      expect(agents().view).toMatchObject({
-        pendingControl: undefined,
-        controlStatus: "queued",
-        controlNotice: expect.stringContaining("引导已提交"),
-      });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  // The parent feed is now the Session's v3 items, where a child is one
-  // subAgent item (apps/mobile/tests/work-item-kind.test.ts).
-  test("the child row opens a read-only child view and back returns", async () => {
-    const { hook, ws, sent } = await parentWithChild();
-    try {
-      await act(async () => {
-        hook.result.current.subagents!.open("parent", "child");
-        await flushMicrotasks();
-      });
-      const list = sent().findLast((event) => event.type === "session.subagents");
-      const detail = sent().findLast((event) => event.type === "session.subagentTranscript");
-      expect(list).toMatchObject({ sessionId: "parent" });
-      expect(detail).toMatchObject({ parentSessionId: "parent", sessionId: "child" });
-      await act(async () => {
-        ws.message({
-          type: "session.subagents.ok",
-          requestId: list.requestId,
-          sessionId: "parent",
-          agents: [{ sessionId: "child", title: "Explorer", status: "active" }],
-        });
-        // A stale reply for an older request is ignored.
-        ws.message({
-          type: "session.subagentTranscript.ok",
-          requestId: "old",
-          parentSessionId: "parent",
-          sessionId: "child",
-          events: [{ type: "text_delta", text: "stale" }],
-        });
-        ws.message({
-          type: "session.subagentTranscript.ok",
-          requestId: detail.requestId,
-          parentSessionId: "parent",
-          sessionId: "child",
-          events: [
-            { type: "stream_request_start", messageId: "c" },
-            { type: "text_delta", text: "child prose" },
-            { type: "tool_use_start", toolCall: { id: "t1", toolName: "Read", args: {} } },
-          ],
-        });
-        await flushMicrotasks();
-      });
-      const view = hook.result.current.subagents!.view;
-      expect(view).toMatchObject({
-        kind: "session",
-        parentSessionId: "parent",
-        selectedId: "child",
-      });
-      expect(view?.kind === "session" && view.transcript?.items.map((item) => item.kind)).toEqual([
-        "assistant",
-        "tool",
-      ]);
-
-      await act(async () => {
-        hook.result.current.subagents!.back();
-        await flushMicrotasks();
-      });
-      const listView = hook.result.current.subagents!.view;
-      expect(listView?.kind === "session" && listView.selectedId).toBeUndefined();
-      expect(
-        listView?.kind === "session" && listView.catalog.map((agent) => agent.sessionId),
-      ).toEqual(["child"]);
-      await act(async () => {
-        hook.result.current.subagents!.back();
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.subagents!.view).toBeUndefined();
+      host.answers[list] = () => undefined;
+      await run(agents().refresh);
+      const late = host.pending(list)[0]!;
+      host.answers[list] = () => v3Error(-32603, "refused");
+      await run(agents().back);
+      await run(() => host.reply(late, { result: { data: [item] } }));
+      expect(view().listError).toBeDefined();
+      expect(view().catalog).toEqual([]);
+      expect(view().control).toBeUndefined();
+      expect(view().transcript).toBeUndefined();
     } finally {
       await hook.unmount();
     }

@@ -6,14 +6,11 @@ import {
   markSessionUnread,
   markRoomSeqApplied,
   maxRoomSeq,
-  noteSessionSeq,
   pruneUnreadSessions,
   rawApprovalResolvedRequestId,
   removeResolvedApproval,
   rawApprovalResolvedRoute,
   approvalMatchesRoute,
-  selectSessionReplayEntries,
-  mergeSessionListPage,
 } from "./remoteAppSync";
 import {
   MAX_ROOMS_WITH_APPROVALS,
@@ -49,23 +46,6 @@ describe("mobile remote app sync helpers", () => {
       ),
     ).toBe(true);
   });
-  test("session snapshot replay appends only entries past the applied cursor", () => {
-    const selected = selectSessionReplayEntries(
-      [
-        { seq: 1, event: { type: "text_delta", text: "old" } },
-        { seq: 2, event: { type: "text_delta", text: "new" } },
-        { seq: 3, event: { type: "turn_complete" } },
-      ],
-      1,
-    );
-
-    expect(selected.events).toEqual([
-      { type: "text_delta", text: "new" },
-      { type: "turn_complete" },
-    ]);
-    expect(selected.cursor).toBe(3);
-  });
-
   test("raw agent/approvalResolved extracts requestId and clears only that card", () => {
     const requestId = rawApprovalResolvedRequestId({
       method: "agent/approvalResolved",
@@ -114,22 +94,9 @@ describe("mobile remote app sync helpers", () => {
     );
   });
 
-  test("session unread state uses monotonically increasing seq and clears on open", () => {
-    const latestSeqs = new Map<string, number>();
-    let unread = new Set<string>();
-
-    if (noteSessionSeq(latestSeqs, "s2", 1)) {
-      unread = markSessionUnread(unread, "s2", "s1");
-    }
-
-    expect([...unread]).toEqual(["s2"]);
-    expect(noteSessionSeq(latestSeqs, "s2", 1)).toBe(false);
-    expect(noteSessionSeq(latestSeqs, "s2", 0)).toBe(false);
-
-    unread = clearUnreadSession(unread, "s2");
-    expect([...unread]).toEqual([]);
+  test("opening a session clears only its own unread marker", () => {
+    expect([...clearUnreadSession(new Set(["s1", "s2"]), "s2")]).toEqual(["s1"]);
   });
-
   test("session unread state does not mark active sessions and prunes removed rows", () => {
     let unread = new Set<string>(["s2", "stale"]);
 
@@ -200,7 +167,7 @@ describe("remote terminal channel", () => {
     channel.subscribe((event) => seen.push(event.type));
     channel.onReconnect(() => reconnects++);
     expect(channel.accept({ type: "terminal.data", terminalId: "term:x", data: "a" })).toBe(true);
-    expect(channel.accept({ type: "session.list.ok", sessions: [] } as never)).toBe(false);
+    expect(channel.accept({ type: "pong" } as never)).toBe(false);
     expect(seen).toEqual(["terminal.data"]);
 
     const sent: unknown[] = [];
@@ -223,66 +190,5 @@ describe("remote terminal channel", () => {
     expect(ctrlSequence("[")).toBe("\x1b");
     expect(ctrlSequence("1")).toBe("1");
     expect(ctrlSequence("ab")).toBe("ab");
-  });
-});
-
-describe("mergeSessionListPage", () => {
-  const row = (id: string, awaitingApproval?: boolean) => ({
-    id,
-    title: id,
-    cwd: "/p",
-    updatedAt: 1,
-    origin: "desktop" as const,
-    ...(awaitingApproval ? { awaitingApproval } : {}),
-  });
-  const badges = (rows: ReturnType<typeof row>[]) =>
-    rows.map((session) => [session.id, Boolean(session.awaitingApproval)]);
-
-  test("a refreshed first page replaces the catalog unless older rows are kept", () => {
-    const previous = [row("a"), row("old")];
-    const replace = { append: false, retain: false };
-    const keep = { append: false, retain: true };
-    expect(mergeSessionListPage(previous, { sessions: [row("b")] }, replace)).toEqual([row("b")]);
-    expect(
-      mergeSessionListPage(previous, { sessions: [row("a"), row("b")] }, keep).map((s) => s.id),
-    ).toEqual(["a", "b", "old"]);
-  });
-
-  test("kept rows take their approval badge from the host's complete waiting set", () => {
-    const previous = [row("a"), row("stale", true), row("old")];
-    const merged = mergeSessionListPage(
-      previous,
-      { sessions: [row("a")], awaitingApprovalSessionIds: ["old"] },
-      { append: false, retain: true },
-    );
-    expect(badges(merged)).toEqual([
-      ["a", false],
-      ["stale", false],
-      ["old", true],
-    ]);
-  });
-
-  test("an older host without the waiting set leaves kept rows as they were", () => {
-    const previous = [row("stale", true)];
-    const merged = mergeSessionListPage(
-      previous,
-      { sessions: [row("a")] },
-      { append: false, retain: true },
-    );
-    expect(merged[1]).toBe(previous[0]);
-  });
-
-  test("an appended page refreshes the badges of rows loaded before it", () => {
-    const previous = [row("a", true), row("b")];
-    const merged = mergeSessionListPage(
-      previous,
-      { sessions: [row("c", true)], awaitingApprovalSessionIds: ["b", "c"] },
-      { append: true, retain: false },
-    );
-    expect(badges(merged)).toEqual([
-      ["a", false],
-      ["b", true],
-      ["c", true],
-    ]);
   });
 });

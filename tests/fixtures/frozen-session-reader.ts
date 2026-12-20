@@ -1,4 +1,4 @@
-import { SessionV2Reader, type SessionV2Request } from "@codeshell/web/session-v2";
+import { SessionV2Reader, type SessionV2Request } from "../../packages/web/src/session-v2.js";
 
 /** Bound by the caller to the Host identity from the authenticated connection.
  * Replacing the message connection keeps only this reader's scoped progress. */

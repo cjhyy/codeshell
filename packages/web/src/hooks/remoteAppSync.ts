@@ -1,53 +1,5 @@
 import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 
-export interface SessionReplayEntry {
-  seq: number;
-  event: unknown;
-}
-
-export interface SessionReplaySelection {
-  events: unknown[];
-  cursor: number;
-}
-
-/** The Main process owns one sequence domain; legacy peers omit its epoch. */
-export interface SessionStreamCursor {
-  epoch?: string;
-  appliedSeq: number;
-  observedSeq: number;
-  awaitingSnapshot: boolean;
-  /** A selected durable history has no cursor linking it to this live log. */
-  historyUnpaired?: boolean;
-}
-
-export function alignSessionEpoch(cursor: SessionStreamCursor, epoch?: string): boolean {
-  if (!epoch || epoch === cursor.epoch) return false;
-  // A legacy cursor is also untrusted when the peer first supplies an epoch.
-  // Missing epoch on a later legacy packet must not erase a known domain.
-  cursor.epoch = epoch;
-  cursor.appliedSeq = 0;
-  cursor.observedSeq = 0;
-  // A history read without an associated cursor remains unpaired even when
-  // the next packet is the first one to identify another Main lifetime.
-  if (!cursor.historyUnpaired) cursor.historyUnpaired = undefined;
-  return true;
-}
-
-export function selectSessionReplayEntries(
-  entries: SessionReplayEntry[],
-  appliedSeq: number,
-): SessionReplaySelection {
-  let cursor = appliedSeq;
-  const events: unknown[] = [];
-  for (const entry of entries) {
-    if (entry.seq > appliedSeq) {
-      events.push(entry.event);
-      if (entry.seq > cursor) cursor = entry.seq;
-    }
-  }
-  return { events, cursor };
-}
-
 export function rawApprovalResolvedRequestId(raw: unknown): string | null {
   const obj = raw as Record<string, unknown> | null;
   if (!obj || obj.method !== "agent/approvalResolved") return null;
@@ -156,18 +108,6 @@ export function maxRoomSeq(current: number, messages: unknown[], latestSeq?: num
   return next;
 }
 
-export function noteSessionSeq(
-  latestSeqs: Map<string, number>,
-  sessionId: string,
-  seq: number,
-): boolean {
-  if (!Number.isFinite(seq)) return false;
-  const current = latestSeqs.get(sessionId) ?? 0;
-  if (seq <= current) return false;
-  latestSeqs.set(sessionId, seq);
-  return true;
-}
-
 export function markSessionUnread(
   unreadSessionIds: Set<string>,
   sessionId: string,
@@ -206,35 +146,6 @@ export function pruneUnreadSessions(
     if (known.has(id)) next.add(id);
   }
   return next;
-}
-
-/**
- * Merge one session-list page into the rows already shown. A first page
- * replaces the list unless `retain` keeps older loaded rows (new activity may
- * have moved them to a later page); an appended page adds to it. Rows the page
- * does not carry take their approval badge from the host's complete waiting
- * set, so a handled approval stops showing; an older host without that set
- * leaves them as they were.
- */
-export function mergeSessionListPage<T extends { id: string; awaitingApproval?: boolean }>(
-  previous: readonly T[],
-  page: { sessions: readonly T[]; awaitingApprovalSessionIds?: readonly string[] },
-  { append, retain }: { append: boolean; retain: boolean },
-): T[] {
-  if (!append && !retain) return [...page.sessions];
-  const waiting = page.awaitingApprovalSessionIds && new Set(page.awaitingApprovalSessionIds);
-  const withBadge = (row: T): T => {
-    if (!waiting || waiting.has(row.id) === Boolean(row.awaitingApproval)) return row;
-    const { awaitingApproval: _stale, ...rest } = row;
-    return (waiting.has(row.id) ? { ...rest, awaitingApproval: true } : rest) as T;
-  };
-  if (append) {
-    const byId = new Map(previous.map((row) => [row.id, withBadge(row)]));
-    for (const row of page.sessions) byId.set(row.id, row);
-    return [...byId.values()];
-  }
-  const refreshed = new Set(page.sessions.map((row) => row.id));
-  return [...page.sessions, ...previous.filter((row) => !refreshed.has(row.id)).map(withBadge)];
 }
 
 export interface RemoteAppOptions {

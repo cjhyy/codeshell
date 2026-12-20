@@ -226,13 +226,15 @@ async function mount(
                 hostId,
                 projectId,
                 directoryVersion: 1,
-                sessions: [workRow(sessionId)],
+                sessions: [
+                  { ...workRow(sessionId), pendingApprovals: hook.result.current.approvals.length },
+                ],
               };
       await send(index, { type: "session.v2.reply", requestId: request.requestId, result });
     }
   };
   const lists = (index: number) =>
-    events(index).filter((event) => event.type === "session.list" && event.requestId);
+    events(index).filter((event) => event.method === "session-v2/sessions/list");
   const reconnect = async () => {
     await act(async () => {
       FakeWebSocket.instances.at(-1)!.close();
@@ -300,20 +302,10 @@ describe("useRemoteApp when auth.ok arrives before the authenticating render's e
       await f.connect(0);
       await f.answerReads(0, "sample-0");
       expect(f.hook.result.current.approvals.map((a) => a.requestId)).toEqual(["replayed"]);
-      const [list] = f.lists(0);
       expect(f.lists(0)).toHaveLength(1);
-      await f.send(0, {
-        type: "session.list.ok",
-        requestId: list.requestId,
-        sessions: [
-          { id: "old-a", cwd: "/fixture", title: "old-a", updatedAt: 1, origin: "desktop" },
-        ],
-        awaitingApprovalSessionIds: [],
-      });
       const rows = f.hook.result.current.sessions;
-      // Legacy pages only feed badges; the phone lists registered Sessions.
       expect(rows.map((row) => row.id)).toEqual(["sample-0"]);
-      // Observed after the list was requested: still waiting on this connection.
+      // A replayed request counted by the authorized directory remains visible.
       expect(rows.find((row) => row.id === "sample-0")?.awaitingApproval).toBe(true);
       expect(f.hook.result.current.loading.sessions).toBe(false);
     } finally {
@@ -337,12 +329,9 @@ describe("useRemoteApp when auth.ok arrives before the authenticating render's e
       await f.connect(1);
       // Late frames of the lost socket: an approval and the reply to its list request.
       await f.send(0, approval("sample-0", "late"), {
-        type: "session.list.ok",
+        type: "session.v2.reply",
         requestId: oldList.requestId,
-        sessions: [
-          { id: "stale", cwd: "/fixture", title: "stale", updatedAt: 1, origin: "desktop" },
-        ],
-        awaitingApprovalSessionIds: ["sample-0"],
+        result: { hostId, projectId, directoryVersion: 2, sessions: [workRow("stale")] },
       });
       await f.answerReads(1, "sample-1");
       expect(f.hook.result.current.approvals).toEqual([]);

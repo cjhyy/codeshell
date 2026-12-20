@@ -139,10 +139,26 @@ export class MobileSessionReads {
   private loaded?: MobileSessionPort;
   private catalog?: Promise<void>;
   private catalogError = false;
+  private waitingKey = "";
+
+  private updateBadges(mark?: number) {
+    if (!this.badges || !this.link.connection) return false;
+    const { directory, sessions } = this.link.getSnapshot();
+    if (!directory) return false;
+    // Pushes can update a row without advancing the pagination cursor's version.
+    const waiting = sessions
+      .filter((s) => s.pendingApprovals + s.pendingQuestions > 0)
+      .map((s) => s.sessionId);
+    const key = JSON.stringify(waiting);
+    if (mark === undefined && key === this.waitingKey) return false;
+    this.waitingKey = key;
+    return this.badges.snapshot(waiting, mark ?? this.badges.mark());
+  }
 
   constructor(
     private readonly storage: () => RemoteKeyValueStore | undefined,
     options?: MobileSessionOptions,
+    private readonly badges?: { mark(): number; snapshot(ids: string[], mark: number): boolean },
   ) {
     this.link = new MobileSessionLink(options);
     this.link.subscribe(() => this.linkChanged());
@@ -208,6 +224,7 @@ export class MobileSessionReads {
       void this.refreshCatalog({ reconnected: true });
       if (selected) this.resume(selected, port);
     }
+    if (port && !this.catalog) this.updateBadges();
     if (!port && selected && (link.phase === "offline" || link.phase === "connecting")) {
       if (selected.phase === "loading" || selected.phase === "error")
         selected.phase = link.phase === "offline" ? "disconnected" : "loading";
@@ -387,18 +404,27 @@ export class MobileSessionReads {
    */
   refreshCatalog(options?: { reconnected?: boolean }) {
     if (!this.link.connection) return Promise.resolve();
-    const run = (this.catalog ??= this.link
+    if (this.catalog) return this.catalog;
+    const mark = this.badges?.mark();
+    let recheck = false;
+    const run = (this.catalog = this.link
       .refreshCatalog(options)
       .then(
         () => {
-          if (this.catalog === run) this.catalogError = false;
+          if (this.catalog === run) {
+            this.catalogError = false;
+            if (mark !== undefined) recheck = this.updateBadges(mark);
+          }
         },
         () => {
           if (this.catalog === run && this.link.connection) this.catalogError = true;
         },
       )
       .finally(() => {
-        if (this.catalog === run) this.catalog = undefined;
+        if (this.catalog === run) {
+          this.catalog = undefined;
+          if (recheck) void this.refreshCatalog();
+        }
         this.publish();
       }));
     return run;
@@ -542,9 +568,15 @@ export class MobileSessionReads {
     this.publish();
   }
 
-  /** While a work Session is shown no other reader may draw it. */
-  blocksLegacy(sessionId?: string) {
-    return !!sessionId && this.selected?.sessionId === sessionId;
+  /** Cached content survives reconnect. Its old binding does not. */
+  isBound(sessionId: string) {
+    const selected = this.selected;
+    return (
+      selected?.sessionId === sessionId &&
+      selected.phase === "ready" &&
+      !!selected.bound &&
+      selected.bound === this.link.connection
+    );
   }
 
   /** Read the selected Session again: retry a failed open, or refresh an open one. */
@@ -744,6 +776,11 @@ export class MobileSessionReads {
       throw new Error("Session Item unavailable");
     return view;
   }
+
+  listItems = (sessionId: string, parentItemId?: string, cursor?: string) => {
+    if (!this.isBound(sessionId)) throw new Error("Session unavailable");
+    return this.view().listItems({ parentItemId, cursor, deferOutput: true });
+  };
 
   /** Load one turn's items, results deferred. */
   expand = async (turnId: string) => {

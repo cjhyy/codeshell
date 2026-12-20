@@ -367,7 +367,10 @@ describe("useRemoteSocket resync", () => {
     const target = { kind: "room", roomId: "a" } as const;
     const roomB = { kind: "room", roomId: "b" } as const;
     const queue = (epoch: string, revision: number): MobileTurnQueueState => ({
-      target, epoch, revision, entries: [],
+      target,
+      epoch,
+      revision,
+      entries: [],
     });
     const one = queue("old", 8);
     const two = queue("new", 2);
@@ -376,9 +379,11 @@ describe("useRemoteSocket resync", () => {
       const socket = useRemoteSocket({
         onResyncNeeded: (reason) => resync.push(reason),
         onServerEvent: (event, generation) => {
-          receipts.push(event.type === "queue.state"
-            ? [event.type, generation, event.epoch]
-            : [event.type, generation]);
+          receipts.push(
+            event.type === "queue.state"
+              ? [event.type, generation, event.epoch]
+              : [event.type, generation],
+          );
         },
         onRawLine: (line) => raw.push(line),
       });
@@ -395,14 +400,19 @@ describe("useRemoteSocket resync", () => {
         await flushMicrotasks();
       });
       const generation = hook.result.current.connectionGeneration;
-      expect(receipts).toEqual([["auth.ok", generation], ["queue.state", generation, "old"]]);
+      expect(receipts).toEqual([
+        ["auth.ok", generation],
+        ["queue.state", generation, "old"],
+      ]);
       const click = (state: MobileTurnQueueState, next: MobileTurnQueueState["target"] = target) =>
         invokeRoomQueueControl(state, { type: "queue.resume" }, () => {
           hook.result.current.send({ type: "queue.resume", target: next });
           hook.result.current.send({ type: "queue.resume", target: next });
         });
       const queued = (socket: FakeWebSocket) =>
-        socket.sent.map((line) => JSON.parse(line)).filter((event) => event.type === "queue.resume");
+        socket.sent
+          .map((line) => JSON.parse(line))
+          .filter((event) => event.type === "queue.resume");
       const lateOldFrame = old.onmessage!;
       expect(hook.result.current.send({ type: "chat.send", text: "one request" }, generation)).toBe(
         true,
@@ -428,22 +438,22 @@ describe("useRemoteSocket resync", () => {
       await act(async () => {
         current.open();
         // Replacement output before authentication is never surfaced.
-        current.message({ type: "session.list.ok", sessions: [] });
+        current.message({ type: "pong" });
         current.message(publish(queue("premature", 99)));
         current.message({ method: "agent/streamEvent", params: { premature: true } });
         await flushMicrotasks();
       });
       expect(hook.result.current.status).toBe("online");
       expect(old.readyState).toBe(FakeWebSocket.OPEN);
-      expect(hook.result.current.send({ type: "session.list" }, generation)).toBe(true);
-      expect(old.sent.map((line) => JSON.parse(line).type)).toContain("session.list");
+      expect(hook.result.current.send({ type: "ping" }, generation)).toBe(true);
+      expect(old.sent.map((line) => JSON.parse(line).type)).toContain("ping");
       await act(async () => {
         current.message({ type: "auth.ok" });
         expect(click(one)).toBe(false);
         lateOldFrame({ data: JSON.stringify(publish(queue("late-old-socket", 99))) });
         current.message(publish(two));
         current.message(publish(queue("new", 1)));
-        current.message({ type: "session.list.ok", sessions: [] });
+        current.message({ type: "pong" });
         current.message({ method: "agent/streamEvent", params: { current: true } });
         await flushMicrotasks();
       });
@@ -465,7 +475,7 @@ describe("useRemoteSocket resync", () => {
         ["queue.state", generation, "old"],
         ["auth.ok", generation + 1],
         ["queue.state", generation + 1, "new"],
-        ["session.list.ok", generation + 1],
+        ["pong", generation + 1],
       ]);
       expect(raw).toEqual([{ method: "agent/streamEvent", params: { current: true } }]);
       expect(click(one)).toBe(false);
@@ -536,7 +546,7 @@ describe("useRemoteSocket resync", () => {
       expect(failed.readyState).toBe(FakeWebSocket.CLOSED);
       expect(old.readyState).toBe(FakeWebSocket.OPEN);
       expect(hook.result.current.status).toBe("online");
-      expect(hook.result.current.send({ type: "session.list" })).toBe(true);
+      expect(hook.result.current.send({ type: "ping" })).toBe(true);
       await act(async () => {
         backoff!();
         await flushMicrotasks();
@@ -1077,7 +1087,7 @@ describe("useRemoteSocket resync", () => {
     expect(ws.sent.map((line) => JSON.parse(line).type)).toEqual(["pair.complete"]);
     expect(hook.result.current.status).toBe("unpaired");
     expect(localStorage.getItem("cs.deviceId")).toBeNull();
-    expect(hook.result.current.send({ type: "session.list" })).toBe(false);
+    expect(hook.result.current.send({ type: "ping" })).toBe(false);
     await hook.unmount();
   });
 
@@ -1129,19 +1139,19 @@ describe("useRemoteSocket resync", () => {
     const hook = await renderHook(() => useRemoteSocket({}));
     const first = FakeWebSocket.instances[0]!;
 
-    expect(hook.result.current.send({ type: "session.list" })).toBe(false);
+    expect(hook.result.current.send({ type: "ping" })).toBe(false);
     await act(async () => {
       first.open();
       await flushMicrotasks();
     });
-    expect(hook.result.current.send({ type: "session.list" })).toBe(false);
+    expect(hook.result.current.send({ type: "ping" })).toBe(false);
     await act(async () => {
       first.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
       await flushMicrotasks();
     });
     const firstGeneration = hook.result.current.connectionGeneration;
     expect(firstGeneration).toBeGreaterThan(0);
-    expect(hook.result.current.send({ type: "session.list" }, firstGeneration)).toBe(true);
+    expect(hook.result.current.send({ type: "ping" }, firstGeneration)).toBe(true);
 
     await act(async () => {
       first.close();
@@ -1156,9 +1166,9 @@ describe("useRemoteSocket resync", () => {
     });
 
     expect(hook.result.current.connectionGeneration).toBeGreaterThan(firstGeneration);
-    expect(hook.result.current.send({ type: "session.list" }, firstGeneration)).toBe(false);
+    expect(hook.result.current.send({ type: "ping" }, firstGeneration)).toBe(false);
     expect(
-      hook.result.current.send({ type: "session.list" }, hook.result.current.connectionGeneration),
+      hook.result.current.send({ type: "ping" }, hook.result.current.connectionGeneration),
     ).toBe(true);
     await hook.unmount();
   });
