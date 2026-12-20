@@ -528,7 +528,7 @@ export class AgentClient {
    */
   onBackgroundAgentCompleted(handler: BackgroundAgentCompletedHandler): void {
     const wrapper = (envelope: AgentStreamEventNotification) => {
-      if (envelope.event.type === "background_agent_completed") {
+      if (envelope.event.type === "background_agent_completed" && !envelope.event.foreground) {
         handler(envelope.sessionId, envelope.event);
       }
     };

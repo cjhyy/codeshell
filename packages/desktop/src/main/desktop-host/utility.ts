@@ -990,6 +990,11 @@ parent.on("message", ({ data, ports }) => {
       },
       codexRoomLaunch: desktopCodexRoomLaunch(runtimeDirectory),
       claudeRoomLaunch: desktopClaudeRoomLaunch(runtimeDirectory),
+      output: (sessionId, event) => {
+        void output
+          .mutate({ type: "publish", owned: true, sessionId, event })
+          .catch((error) => console.warn("[Rooms] Session output publication failed", error));
+      },
     });
     return;
   }

@@ -13,7 +13,8 @@ const projectRoot = __dirname;
 const repoRoot = path.resolve(projectRoot, "../..");
 const webSrc = path.join(repoRoot, "packages/web/src");
 const webApp = path.join(repoRoot, "packages/web/app");
-const sessionProtocol = path.join(repoRoot, "packages/core/src/protocol/session-v2.ts");
+const coreSrc = path.join(repoRoot, "packages/core/src");
+const sessionProtocol = path.join(coreSrc, "protocol/session-v2.ts");
 const coreZod = require.resolve("zod", { paths: [path.join(repoRoot, "packages/core")] });
 const WEB_ALIAS = "@codeshell/web/";
 
@@ -22,7 +23,9 @@ const config = getDefaultConfig(projectRoot);
 config.watchFolders = [
   webSrc,
   webApp,
-  path.dirname(sessionProtocol),
+  // The protocol imports its item-fold limits and types from sibling Core
+  // directories, all pure TypeScript with Zod as the only package.
+  coreSrc,
   // The protocol uses the workspace's locked Zod version.
   path.resolve(coreZod, "../.."),
 ];
@@ -35,8 +38,8 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   let name = moduleName;
   if (name === "@cjhyy/code-shell-core/session-v2")
     return resolve(context, sessionProtocol, platform);
-  if (context.originModulePath === sessionProtocol && name === "zod")
-    return resolve(context, coreZod, platform);
+  const fromCore = context.originModulePath.startsWith(coreSrc + path.sep);
+  if (fromCore && name === "zod") return resolve(context, coreZod, platform);
   if (name.startsWith(WEB_ALIAS)) name = path.join(webSrc, name.slice(WEB_ALIAS.length));
   if (name.startsWith("@codeshell/account-ui/"))
     name = path.join(webApp, name.slice("@codeshell/account-ui/".length));
@@ -46,7 +49,11 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (fromWeb && !name.startsWith(".") && !path.isAbsolute(name)) {
     return resolve({ ...context, originModulePath: appOrigin }, name, platform);
   }
-  if ((fromWeb && name.startsWith(".")) || name.startsWith(webSrc) || name.startsWith(webApp)) {
+  if (
+    ((fromWeb || fromCore) && name.startsWith(".")) ||
+    name.startsWith(webSrc) ||
+    name.startsWith(webApp)
+  ) {
     if (name.endsWith(".js")) {
       try {
         return resolve(context, name.slice(0, -3), platform);

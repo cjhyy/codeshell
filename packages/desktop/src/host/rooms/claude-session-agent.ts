@@ -25,6 +25,7 @@ import {
 } from "../composition/claude-session-writer.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { claudeRoomToolResult } from "./codex-room-items.js";
+import type { RoomSessionJournal } from "./room-journal.js";
 import {
   roomInputAttachments,
   sessionRoomOutput,
@@ -143,6 +144,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
     private readonly approvalBridge: Pick<ApprovalBridge, "cancelRoom" | "respond">,
     private readonly onEvent: (event: RoomAgentEvent) => void,
     private readonly startSession: StartRoomSession = startExternalRuntimeSession,
+    private readonly journal?: RoomSessionJournal,
   ) {}
 
   start(): void {
@@ -173,6 +175,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
     let handedOff = false;
     let child: ChildProcess | undefined;
     let launchError: unknown;
+    const journal = this.journal?.turn(input);
     try {
       const attachments = await roomInputAttachments(this.room, input);
       await context.authorize();
@@ -186,7 +189,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
       const resumed = session.runtimeSessionId;
       context.handoff(resumed);
       handedOff = true;
-      const output = sessionRoomOutput(context, claudeRoomToolResult);
+      const output = sessionRoomOutput(context, claudeRoomToolResult, journal);
       let decide!: (delivery: RoomTurnDelivery) => void;
       const decided = new Promise<RoomTurnDelivery>((resolve) => (decide = resolve));
       let decision: RoomTurnDelivery | undefined;
@@ -288,6 +291,7 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
           this.onEvent({ type: "error", error: launchError.message });
         return "rejected";
       }
+      journal?.finish("replay_incomplete");
       this.stop();
       return "unknown";
     } finally {

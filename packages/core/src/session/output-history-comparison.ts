@@ -40,6 +40,9 @@ const observational = new Set([
   "agent_start",
   "agent_end",
   "background_agent_completed",
+  // Bind background work to its launching tool call; no legacy counterpart.
+  "background_work_started",
+  "background_work_updated",
   "turn_diff",
   "session_title",
   // Records of who was asked and how it ended; never conversation content.
