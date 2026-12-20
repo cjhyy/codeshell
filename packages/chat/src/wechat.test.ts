@@ -382,6 +382,77 @@ describe("personal WeChat ClawBot", () => {
     }
   });
 
+  test.each(["fetch", "body"])(
+    "resumes a WeChat poll from the saved cursor when %s ignores cancellation",
+    async (stage) => {
+      const controller = new AbortController();
+      const store = memoryStore({ cursor: "start" });
+      const cursors: string[] = [];
+      const late = Promise.withResolvers<void>();
+      let stuckSignal: AbortSignal | undefined;
+      const adapter = new WechatAdapter(
+        { accountId: `stuck-poll-${stage}`, token: "fixture" },
+        {
+          stateStore: {
+            load: store.load,
+            save: async (state) => {
+              await store.save(state);
+              if (state.cursor === "done") controller.abort();
+            },
+          },
+          fetch: async (input, init) => {
+            if (!String(input).endsWith("/getupdates")) return Response.json({ ret: 0 });
+            cursors.push(JSON.parse(String(init?.body)).get_updates_buf);
+            if (cursors.length === 1)
+              return Response.json({ get_updates_buf: "resume", longpolling_timeout_ms: 20 });
+            if (cursors.length === 2) {
+              stuckSignal = init?.signal ?? undefined;
+              if (stage === "fetch") await late.promise;
+              const response = Response.json({ get_updates_buf: "late" });
+              response.json = async () => {
+                await late.promise;
+                return { get_updates_buf: "late" };
+              };
+              return response;
+            }
+            late.resolve();
+            return Response.json({ get_updates_buf: "done" });
+          },
+        },
+      );
+      await adapter.run(async () => undefined, controller.signal);
+      expect(stuckSignal?.aborted).toBe(true);
+      expect(cursors).toEqual(["start", "resume", "resume"]);
+      expect(store.current().cursor).toBe("done");
+    },
+    2_000,
+  );
+
+  test("stopping the gateway releases a poll even if its transport never settles", async () => {
+    const controller = new AbortController();
+    const polling = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const adapter = new WechatAdapter(
+      { accountId: "poll-stop", token: "fixture" },
+      {
+        fetch: async (input) => {
+          const action = new URL(String(input)).pathname.split("/").at(-1)!;
+          calls.push(action);
+          if (action === "getupdates") {
+            polling.resolve();
+            return new Promise<Response>(() => {});
+          }
+          return Response.json({ ret: 0 });
+        },
+      },
+    );
+    const running = adapter.run(async () => undefined, controller.signal);
+    await polling.promise;
+    controller.abort();
+    await running;
+    expect(calls).toEqual(["notifystart", "getupdates", "notifystop"]);
+  }, 2_000);
+
   test("retries cursor persistence without redelivering an already accepted inbound message", async () => {
     const controller = new AbortController();
     let persisted: WechatAdapterState = { cursor: "cursor-1", contextTokens: {} };

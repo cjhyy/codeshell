@@ -1,4 +1,5 @@
 import { codeShellHome } from "@cjhyy/code-shell-core";
+import { stat } from "node:fs/promises";
 import {
   createSessionHistoryWorker,
   SessionV2Directory,
@@ -105,6 +106,14 @@ await serveSessionIndexWorker({
     return tasks.close?.(ctx);
   },
   async handle(ctx, command, payload) {
+    // Go through the serial business queue. A direct MessagePort pong can
+    // still succeed while every command is waiting on an unresolved write.
+    if (command === "host/health") {
+      // Exercise asynchronous I/O as well. Any completion proves progress,
+      // including a missing sessions directory on a fresh installation.
+      await stat(ctx.sessionsRoot).catch(() => undefined);
+      return true;
+    }
     const directory = () =>
       (sessionV2 ??= new SessionV2Directory(
         join(codeShellHome(), "session-v2"),

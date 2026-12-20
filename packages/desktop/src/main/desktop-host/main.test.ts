@@ -3,7 +3,13 @@ import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
 import type { MessageChannelMain, UtilityProcess, WebContents, WebFrameMain } from "electron";
 import type { RoomModeApproval } from "../cc-room/room-mode-authority.js";
-import { DesktopHostIpc, type DesktopHostControl } from "../../shared/desktop-host-protocol.js";
+import {
+  DesktopHostIpc,
+  isDesktopHostControl,
+  isRpcRequest,
+  type DesktopHostControl,
+} from "../../shared/desktop-host-protocol.js";
+import type { AudienceOutput } from "../../shared/output-audiences.js";
 import { DesktopHostWorkerClient } from "./main-worker.js";
 import type { WorkerCommand, WorkerNotice } from "./worker-wire.js";
 import { DesktopHostSupervisor } from "./main-supervisor.js";
@@ -149,6 +155,7 @@ class TestChild extends EventEmitter {
 function processFixture() {
   let now = 0;
   let timer: { run(): void; delay: number } | undefined;
+  const logs: Array<{ event: string; details: Record<string, unknown> }> = [];
   const statuses: string[] = [];
   const children: TestChild[] = [];
   const supervisor = new DesktopHostSupervisor(
@@ -159,7 +166,7 @@ function processFixture() {
     },
     () => "0.12.0",
     (status) => statuses.push(status),
-    () => {},
+    (event, details) => logs.push({ event, details }),
     (callback, delay) => {
       const registration = { run: callback, delay };
       timer = registration;
@@ -169,18 +176,127 @@ function processFixture() {
     },
     () => now,
   );
-  const advance = () => {
+  const advance = (suspendedMs = 0) => {
     const next = timer!;
     timer = undefined;
-    now += next.delay;
+    now += next.delay + suspendedMs;
     next.run();
     return next.delay;
   };
   supervisor.start();
-  return { supervisor, statuses, children, advance, timer: () => timer };
+  return { supervisor, statuses, children, advance, logs, timer: () => timer };
 }
 
 describe("Desktop Host process", () => {
+  test("health checks accept only a positive sequence and no caller-provided operation", () => {
+    const probe = { type: "health-check", id: 42 };
+    expect(isDesktopHostControl(probe)).toBe(true);
+    expect(isDesktopHostControl({ ...probe, command: "session/workbenchDirectory" })).toBe(false);
+    for (const id of [0, -1, "1", 1.2, Infinity, Number.MAX_SAFE_INTEGER + 1])
+      expect(isDesktopHostControl({ ...probe, id })).toBe(false);
+  });
+
+  test.each(["ipc", "timer", "storage", "unavailable", "business"])(
+    "recovers a live Host stuck at %s without trusting stale replies or replaying work",
+    async (stage) => {
+      const { supervisor, children, logs, statuses, advance } = processFixture();
+      const child = children[0]!;
+      child.emit("message", { type: "ready" });
+      const generation = await supervisor.generationSignal(new AbortController().signal);
+      const work = supervisor
+        .callBusiness("session/workbenchDirectory", {})
+        .catch((e) => e.message);
+      expect(advance()).toBe(30_000);
+      for (let i = 0; i < 4; i++) {
+        const probe = child.messages.at(-1) as { type: string; id: number };
+        expect(probe.type).toBe("health-check");
+        child.emit("message", { type: "health", id: probe.id - 1, stage: "done" });
+        if (stage !== "ipc") {
+          child.emit("message", {
+            type: "health",
+            id: probe.id,
+            ...(stage === "business" ? { stage: "done", blocked: "mimi/noticeLedger" } : { stage }),
+          });
+        }
+        expect(child.killed).toBe(false);
+        advance();
+      }
+      expect(child.killed).toBe(true);
+      expect(generation.aborted).toBe(true);
+      expect(await work).toContain("unavailable");
+      expect(logs.at(-1)).toMatchObject({ event: "health_stalled", details: { stage } });
+      // Never accumulate probes behind a blocked operation.
+      if (stage === "storage" || stage === "timer" || stage === "ipc")
+        expect(child.messages).toHaveLength(2);
+      child.emit("exit", 15);
+      expect(advance()).toBe(250);
+      const next = children[1]!;
+      next.emit("message", { type: "ready" });
+      expect(next.messages).toEqual([]);
+      expect(statuses.at(-1)).toBe("ready");
+      advance();
+      const { id } = next.messages.at(-1) as { id: number };
+      child.emit("message", { type: "health", id, stage: "done" });
+      advance();
+      expect(next.messages).toHaveLength(1);
+      next.emit("message", { type: "health", id, stage: "done" });
+      expect(logs.at(-1)?.event).toBe("health_recovered");
+    },
+  );
+
+  test("backs off repeated stalls until a replacement completes a full check", () => {
+    const { children, advance } = processFixture();
+    const stall = (limit: number, initiallyHealthy = false) => {
+      const child = children.at(-1)!;
+      child.emit("message", { type: "ready" });
+      advance();
+      if (initiallyHealthy) {
+        const { id } = child.messages.at(-1) as { id: number };
+        child.emit("message", { type: "health", id, stage: "done" });
+        advance();
+      }
+      for (let i = 0; i < limit; i++) {
+        expect(child.killed).toBe(false);
+        expect(advance()).toBe(30_000);
+      }
+      expect(child.killed).toBe(true);
+      child.emit("exit", 15);
+      expect(advance()).toBe(250);
+    };
+    for (const limit of [4, 8, 16, 32, 32]) stall(limit);
+    stall(4, true);
+  });
+
+  test("sleep, temporary storage delays, ordinary long runs and quit do not trigger recovery", async () => {
+    const { supervisor, children, advance, timer } = processFixture();
+    const child = children[0]!;
+    child.emit("message", { type: "ready" });
+    const work = supervisor.callBusiness("automation/command", { method: "cancel", input: "job" });
+    const request = child.messages.at(-1) as { id: string };
+    advance();
+    const { id } = child.messages.at(-1) as { id: number };
+    child.emit("message", { type: "health", id, stage: "storage" });
+    for (let i = 0; i < 3; i++) advance();
+    advance(8 * 60 * 60 * 1000);
+    advance();
+    child.emit("message", { type: "health", id, stage: "done" });
+    for (let i = 0; i < 8; i++) {
+      advance();
+      const probe = child.messages.at(-1) as { id: number };
+      child.emit("message", { type: "health", id: probe.id, stage: "done", pending: 1 });
+    }
+    child.emit("message", { jsonrpc: "2.0", id: request.id, result: true });
+    expect(await work).toBe(true);
+    expect(child.killed).toBe(false);
+    const stale = timer()!;
+    const shutdown = supervisor.dispose();
+    stale.run();
+    expect(child.messages.at(-1)).toEqual({ type: "shutdown" });
+    child.emit("exit", 0);
+    await shutdown;
+    expect(timer()).toBeUndefined();
+  });
+
   test("only answers the version reverse RPC, including before ready", () => {
     const { children } = processFixture();
     const child = children[0]!;
@@ -227,7 +343,9 @@ describe("Desktop Host process", () => {
       if (cause === "timeout") expire();
       controller.abort();
       await expect(read).rejects.toThrow("expired or document changed");
-      expect(child.messages.slice(sent)).toEqual([{ type: "withdraw-business", id: request.id }]);
+      expect(child.messages.slice(sent)).toEqual([
+        { type: "withdraw-business", id: request.id, ...(cause === "timeout" && { timedOut: true }) },
+      ]);
     },
   );
 
@@ -382,7 +500,7 @@ test("only a connected, current, committed workbench main frame gets a port", ()
   const first = fakeFrame("one");
   const guest = fakeFrame("guest");
   const { sender, contents } = fakeWindow(11, first.frame);
-  const controls: DesktopHostControl[] = [];
+  const controls: Extract<DesktopHostControl, { type: "bind" | "revoke" }>[] = [];
   let trustedDocument = true;
   const windows = new HostWorkbenchPorts(
     () => {
@@ -390,6 +508,8 @@ test("only a connected, current, committed workbench main frame gets a port", ()
     },
     () => ({ port1: { close() {} }, port2: { close() {} } }) as unknown as MessageChannelMain,
     (control) => {
+      if (control.type !== "bind" && control.type !== "revoke")
+        throw new Error(`Unexpected workbench control: ${control.type}`);
       controls.push(control);
       return true;
     },
@@ -455,7 +575,8 @@ test("Main keeps the authorized catalog query intact and settles every read on e
   await expect(supervisor.listDiskSessions(query)).rejects.toThrow("unavailable");
   child.emit("message", { type: "ready" });
   const first = supervisor.listDiskSessions(query);
-  const sent = child.messages.at(-1) as { id: string };
+  const sent = child.messages.at(-1);
+  if (!isRpcRequest(sent)) throw new Error("Expected a Host request");
   expect(sent).toEqual({
     id: expect.any(String),
     jsonrpc: "2.0",
@@ -532,11 +653,11 @@ test("the successor Host receives current audiences and delayed notices from the
   expect(second.commands).toEqual([{ type: "output-audiences", bindings }]);
   const delivered: unknown[] = [];
   client.onAudienceOutput((outputs) => delivered.push(...outputs));
-  const output = {
+  const output: AudienceOutput = {
     target: "mobile",
     viewers: ["phone"],
     output: { type: "raw", line: "hello" },
-  } as const;
+  };
   first.notice({ type: "audience-output", outputs: [output] });
   second.notice({ type: "audience-output", outputs: [output] });
   expect(delivered).toEqual([output]);

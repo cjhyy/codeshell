@@ -47,6 +47,7 @@ export type DesktopHostControl =
   | { type: "mobile-session-live"; deviceId: string; viewerId: string; hostId: string }
   | { type: "remote-services-port" }
   | { type: "im-gateway-port" }
+  | { type: "health-check"; id: number }
   | { type: "shutdown" }
   | { type: "remote-terminal-port" }
   | { type: "window-closed"; webContentsId: number }
@@ -118,6 +119,8 @@ export function isDesktopHostControl(value: unknown): value is DesktopHostContro
         (v) => typeof v === "string" && v.length > 0 && v.length <= 512,
       )
     );
+  if (value.type === "health-check")
+    return hasOnly(value, ["type", "id"]) && positiveId(value.id);
   if (value.type === "external-runtime-control-port" || value.type === "mimi-dispatch-port" || value.type === "mimi-tasks-port" || value.type === "remote-services-port" || value.type === "im-gateway-port")
     return hasOnly(value, ["type"]);
   if (value.type === "output-recovery-fence")
