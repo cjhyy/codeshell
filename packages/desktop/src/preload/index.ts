@@ -95,7 +95,6 @@ import type { PanelAppWindowTarget } from "../shared/panel-apps";
 import type { GoalConfig, MobileServerEvent, RunResult } from "@cjhyy/code-shell-core";
 import type {
   CodeshellApi,
-  DesktopHostStatus,
   RpcResponse,
   ForkSessionResult,
   ForkSessionParams,
@@ -111,6 +110,7 @@ import type {
 } from "./types";
 import { createNativePluginsApi } from "./native-plugins-api";
 import { forwardAgentSideEffectEvent } from "./agent-side-effect-events";
+import { createSessionBridgeApi } from "./session-bridge-api";
 import { sessionAttachmentSaveBridge } from "./session-attachment-save";
 type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
 
@@ -695,21 +695,7 @@ function browserActivity(sessionId: string, ids: string[], view: "title" | "page
 }
 
 contextBridge.exposeInMainWorld("codeshell", {
-  ...(desktopHost && {
-    sessionV3: desktopHost.sessionV3,
-    sessionV2: {
-      initialize: () => desktopHost.initializeSessionV2(),
-      listProjects: desktopHost.sessionV2.listProjects.bind(desktopHost.sessionV2),
-      listSessions: desktopHost.sessionV2.listSessions.bind(desktopHost.sessionV2),
-      readOutput: desktopHost.sessionV2.readOutput.bind(desktopHost.sessionV2),
-      readItem: desktopHost.sessionV2.readItem.bind(desktopHost.sessionV2),
-      output: desktopHost.sessionV2.output.bind(desktopHost.sessionV2),
-      resolveSession: desktopHost.sessionV2.resolveSession.bind(desktopHost.sessionV2),
-      submitInput: desktopHost.sessionV2.submitInput.bind(desktopHost.sessionV2),
-      getInputReceipt: desktopHost.sessionV2.getInputReceipt.bind(desktopHost.sessionV2),
-    },
-    onDesktopHostStatus: (cb: (status: DesktopHostStatus) => void) => desktopHost.subscribe(cb),
-  }),
+  ...(desktopHost && createSessionBridgeApi(desktopHost)),
   ...createNotificationNavigationApi(ipcRenderer),
   onNotificationFallback: (receive: (notice: NotificationFallback) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, notice: NotificationFallback) =>
