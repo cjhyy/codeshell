@@ -546,15 +546,10 @@ export async function run(origin: string, root: string, port: number, workerDir:
       remote.revokeDevice(device.id);
     });
     await until(() => !remote.onlineDeviceIds().length, "device revoked");
-    const legacy = routed.filter((type) =>
-      [
-        "session.outputJournal",
-        "session.sync",
-        "session.history",
-        "session.recovery.cancel",
-      ].includes(type),
+    assert.deepEqual(
+      [...new Set(routed.filter((type) => type.startsWith("session.")))],
+      ["session.select"],
     );
-    assert.deepEqual(legacy, [], "phone used a retired output path");
     console.log(
       JSON.stringify({
         mobileV3Read: true,

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -100,6 +101,37 @@ try {
     },
   );
   if (build.status !== 0) throw new Error(build.stderr || "fixture adapter compilation failed");
+  // The phone's shared Session client is a Web dependency, not a Desktop one:
+  // point its one external import at the package's built entry.
+  const client = '"@cjhyy/code-shell-session-client"';
+  const source = readFileSync(adapters, "utf8");
+  assert.equal(source.split(client).length, 2, "one shared Session client import");
+  const entry = pathToFileURL(join(repo, "packages/session-client/dist/index.js")).href;
+  writeFileSync(adapters, source.replace(client, JSON.stringify(entry)));
+  // The production Desktop storage lanes behind the Session v3 read surface.
+  for (const [name, entry] of [
+    ["storage-worker.mjs", "packages/desktop/src/main/task-inbox/task-storage-worker.ts"],
+    ["storage-reader.mjs", "packages/desktop/src/main/desktop-host/storage-reader.ts"],
+    [
+      "maintenance-worker.mjs",
+      "packages/desktop/src/main/desktop-host/session-index-maintenance-worker.ts",
+    ],
+  ]) {
+    const worker = spawnSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=node",
+        "--packages=external",
+        "--external=@cjhyy/*",
+        "--outfile",
+        join(cache, name),
+      ],
+      { cwd: repo, env: process.env, encoding: "utf8", timeout: 30_000 },
+    );
+    assert.equal(worker.status, 0, worker.stderr);
+  }
   env.CODESHELL_OUTPUT_ROOT = root;
   env.CODESHELL_OUTPUT_ADAPTERS = adapters;
   env.CODESHELL_OUTPUT_HOME_HASH = createHash("sha256").update(env.HOME).digest("hex");

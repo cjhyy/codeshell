@@ -279,6 +279,7 @@ export async function openV3Host(workers: ReturnType<typeof v3Workers>) {
     index,
     methods,
     sessionRead,
+    mobile,
     direct,
     observe,
     readWhole,
