@@ -11,6 +11,7 @@ import { compareIds, utf8Length } from "../session/item-fold/utf8.js";
 import { sessionItemLimits as limits } from "../session/item-fold/limits.js";
 import {
   byteString,
+  goalQuestion,
   itemsView,
   largeText,
   sessionItem,
@@ -578,6 +579,27 @@ export const sessionStatus = z.strictObject({
       cumulativeCacheReadTokens: count.optional(),
       cumulativeCacheCreationTokens: count.optional(),
     })
+    .optional(),
+  /** Only the authorized live session gets its private Goal. Null explicitly clears it. */
+  activeGoal: z
+    .strictObject({
+      objective: byteString(limits.largeField),
+      goalId: v3Id,
+      revision: count,
+      paused: z.boolean(),
+      setAtMs: time.optional(),
+      pauseReason: z
+        .enum(["time_budget", "token_budget", "turn_limit", "no_progress", "user_stop"])
+        .optional(),
+      progress: z
+        .strictObject({ rounds: count, activeMs: time, runningSinceMs: time.optional() })
+        .optional(),
+      waitingForUser: byteString(limits.largeField).optional(),
+      waitingForUserDetail: goalQuestion.optional(),
+      openQuestion: byteString(limits.largeField).optional(),
+      openQuestionDetail: goalQuestion.optional(),
+    })
+    .nullable()
     .optional(),
   pending: sessionPending,
   link: linkState.optional(),

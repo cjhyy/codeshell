@@ -1803,6 +1803,87 @@
                   },
                   "additionalProperties": false
                 },
+                "activeGoal": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "objective": {
+                          "type": "string",
+                          "maxLength": 65536,
+                          "description": "At most 65536 UTF-8 bytes"
+                        },
+                        "goalId": {
+                          "$ref": "#/$defs/__schema47"
+                        },
+                        "revision": {
+                          "$ref": "#/$defs/__schema41"
+                        },
+                        "paused": {
+                          "type": "boolean"
+                        },
+                        "setAtMs": {
+                          "$ref": "#/$defs/__schema35"
+                        },
+                        "pauseReason": {
+                          "type": "string",
+                          "enum": [
+                            "time_budget",
+                            "token_budget",
+                            "turn_limit",
+                            "no_progress",
+                            "user_stop"
+                          ]
+                        },
+                        "progress": {
+                          "type": "object",
+                          "properties": {
+                            "rounds": {
+                              "$ref": "#/$defs/__schema41"
+                            },
+                            "activeMs": {
+                              "$ref": "#/$defs/__schema35"
+                            },
+                            "runningSinceMs": {
+                              "$ref": "#/$defs/__schema35"
+                            }
+                          },
+                          "required": [
+                            "rounds",
+                            "activeMs"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "waitingForUser": {
+                          "type": "string",
+                          "maxLength": 65536,
+                          "description": "At most 65536 UTF-8 bytes"
+                        },
+                        "waitingForUserDetail": {
+                          "$ref": "#/$defs/__schema135"
+                        },
+                        "openQuestion": {
+                          "type": "string",
+                          "maxLength": 65536,
+                          "description": "At most 65536 UTF-8 bytes"
+                        },
+                        "openQuestionDetail": {
+                          "$ref": "#/$defs/__schema135"
+                        }
+                      },
+                      "required": [
+                        "objective",
+                        "goalId",
+                        "revision",
+                        "paused"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "pending": {
                   "$ref": "#/$defs/__schema142"
                 },

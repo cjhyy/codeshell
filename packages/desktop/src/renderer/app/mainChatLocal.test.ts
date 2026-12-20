@@ -43,18 +43,17 @@ test("a republished question moves only its deadline", () => {
 });
 
 test("a Goal read replaces the question fields only for the Goal it was asked about", () => {
-  const seeded = run({ type: "goal_read", bucket, expected: null, goal });
+  const seeded = run({ type: "goal_status", bucket, goal });
   expect(seeded[bucket]?.activeGoal?.waitingForUser).toBe("which?");
   const answered = mainChatReducer(seeded, {
-    type: "goal_read",
+    type: "goal_status",
     bucket,
-    expected: { goalId: "g", revision: 2 },
     goal: { ...goal, waitingForUser: undefined },
   });
   expect(answered[bucket]?.activeGoal?.waitingForUser).toBeUndefined();
   // An answer fenced on an older revision cannot replace the current Goal.
   const stale = mainChatReducer(seeded, {
-    type: "goal_read",
+    type: "goal_reconcile",
     bucket,
     expected: { goalId: "g", revision: 1 },
     goal: null,
@@ -63,7 +62,7 @@ test("a Goal read replaces the question fields only for the Goal it was asked ab
 });
 
 test("goal updates from an older revision are ignored; pause stops the clock", () => {
-  const seeded = run({ type: "goal_read", bucket, expected: null, goal });
+  const seeded = run({ type: "goal_status", bucket, goal });
   const older = mainChatReducer(seeded, {
     type: "goal_updated",
     bucket,
@@ -95,7 +94,7 @@ test("forget drops the conversation and is a no-op for an unknown one", () => {
 });
 
 test("a failed optimistic edit rolls back only while no newer edit superseded it", () => {
-  const seeded = run({ type: "goal_read", bucket, expected: null, goal });
+  const seeded = run({ type: "goal_status", bucket, goal });
   const edited = mainChatReducer(seeded, {
     type: "goal_updated",
     bucket,
@@ -133,10 +132,21 @@ test("a failed optimistic edit rolls back only while no newer edit superseded it
   const restore = { type: "goal_reconcile" as const, bucket, expected: null, goal };
   expect(mainChatReducer(deleted, restore)[bucket]?.activeGoal).toMatchObject({ goalId: "g" });
   const replaced = mainChatReducer(deleted, {
-    type: "goal_read",
+    type: "goal_status",
     bucket,
-    expected: null,
     goal: { ...goal, goalId: "h" },
   });
   expect(mainChatReducer(replaced, restore)).toBe(replaced);
+});
+
+test("同一批到达的状态按订阅顺序应用，迟到的旧修订无法覆盖", () => {
+  const current = run(
+    { type: "goal_status", bucket, goal },
+    { type: "goal_status", bucket, goal: { ...goal, revision: 3 } },
+    { type: "goal_status", bucket, goal },
+  );
+  expect(current[bucket]?.activeGoal?.revision).toBe(3);
+  expect(
+    mainChatReducer(current, { type: "goal_status", bucket, goal: null })[bucket]?.activeGoal,
+  ).toBeNull();
 });

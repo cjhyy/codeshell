@@ -124,7 +124,7 @@ import { toCorePermissionMode } from "./chat/PermissionPill";
 import { captureWorkbenchPort, workbenchClient } from "./session-connection";
 import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
 import { useCloudMatchCount } from "./runtime/useCloudMatchCount";
-import { useWorkbenchFeed } from "./app/useWorkbenchFeed";
+import { goalFromStatus, useWorkbenchFeed } from "./app/useWorkbenchFeed";
 import { workbenchDirectory } from "./workbenchDirectory";
 import { useMimiPresence } from "./app/useMimiPresence";
 import { useSessionNavigation } from "./app/useSessionNavigation";
@@ -1049,7 +1049,6 @@ function App() {
     setQueuedInputs,
     steeredIdsRef,
     injectedSteerIdsRef,
-    mainChatRef,
     dispatchMain,
   });
 
@@ -2065,8 +2064,7 @@ function App() {
     ],
   );
 
-  /** After an RPC rejection/CAS miss, ask disk for the authoritative Goal.
-   *  Roll back to the local snapshot only when that reconciliation also fails. */
+  /** Only a still-selected view may confirm a rejected optimistic edit. */
   const reconcileGoalMutation = async (
     eid: string,
     bucket: string,
@@ -2076,47 +2074,21 @@ function App() {
   ): Promise<"active" | "deleted" | "superseded"> => {
     if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
     try {
-      const persisted = await window.codeshell.goalGet(eid);
-      if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
-      if (persisted.ok === false) throw new Error("goal reconciliation rejected");
-      if (persisted.goal) {
-        const persistedGoalId = persisted.goalId ?? before.goalId;
-        const sameGoal = persistedGoalId === before.goalId;
-        dispatchMain({
-          type: "goal_reconcile",
-          bucket,
-          expected: expectedProjection
-            ? {
-                goalId: expectedProjection.goalId,
-                revision: expectedProjection.revision,
-              }
-            : null,
-          goal: {
-            goalId: persistedGoalId,
-            revision: persisted.revision ?? (sameGoal ? before.revision : undefined),
-            objective: persisted.goal,
-            paused: persisted.paused ?? false,
-            round: sameGoal ? before.round : 0,
-            ...((persisted.setAtMs ?? (sameGoal ? before.setAtMs : undefined))
-              ? { setAtMs: persisted.setAtMs ?? before.setAtMs }
-              : {}),
-          },
-        });
-        return "active";
-      } else {
-        dispatchMain({
-          type: "goal_reconcile",
-          bucket,
-          expected: expectedProjection
-            ? {
-                goalId: expectedProjection.goalId,
-                revision: expectedProjection.revision,
-              }
-            : null,
-          goal: null,
-        });
-        return "deleted";
-      }
+      const client = workbenchClient();
+      const view = client?.current;
+      if (!view || !client || client.selectedSessionId !== eid) throw Error("Session changed");
+      await view.refresh();
+      if (goalMutationSeqRef.current.get(bucket) !== mutationSeq || client.current !== view)
+        return "superseded";
+      const verified = view.state.status?.activeGoal;
+      if (verified === undefined) throw Error("Goal status unavailable");
+      dispatchMain({
+        type: "goal_reconcile",
+        bucket,
+        expected: expectedProjection,
+        goal: goalFromStatus(verified),
+      });
+      return verified === null ? "deleted" : "active";
     } catch (error) {
       window.codeshell.log("goal.reconcile.failed", {
         sessionId: eid,

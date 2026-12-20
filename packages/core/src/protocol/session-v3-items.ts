@@ -184,7 +184,7 @@ const changedFile = z.strictObject({
   removed: count.optional(),
 });
 
-const goalQuestion = z.strictObject({
+export const goalQuestion = z.strictObject({
   level: z.enum(["preference", "consent"]),
   questions: z
     .array(

@@ -4288,24 +4288,7 @@ export class Engine {
     this.lastAppliedConfigVersion = version;
   }
 
-  /**
-   * Inject context into a session's transcript without triggering a LLM turn.
-   * The injected content appears as an assistant message so the LLM can see it
-   * in subsequent conversations. The transcript auto-flushes to disk.
-   *
-   * Also updates the in-memory compacted message cache so the next
-   * engine.run() call for this session picks up the injected content
-   * instead of a stale snapshot from the previous run.
-   */
-  /**
-   * Read a session's persisted active goal WITHOUT resuming it (cheap — reads
-   * only state.json via SessionManager.readActiveGoal). The desktop host calls
-   * this on session load to re-surface the goal block + its Cancel button: a
-   * persistent goal lives only in state.goalLifecycle and is never replayed from
-   * the transcript, so after a reload of an aborted goal run the UI would
-   * otherwise show nothing (the "goal 还在但页面不显示、取消不了" bug). Returns
-   * undefined when the session is unknown or has no active goal.
-   */
+  /** Read the durable goal without resuming a session. */
   getGoal(sessionId: string): GoalConfig | undefined {
     return this.sessionManager.readActiveGoal(sessionId);
   }
@@ -4331,15 +4314,7 @@ export class Engine {
    * Edit or pause/resume a persisted goal. Mid-run edits reach the live run at
    * the next step boundary (see {@link LiveGoalControl.update}).
    */
-  updateGoal(
-    sessionId: string,
-    patch: {
-      objective?: string;
-      paused?: boolean;
-      expectedGoalId?: string;
-      expectedRevision?: number;
-    },
-  ): GoalConfig | undefined {
+  updateGoal(sessionId: string, patch: Parameters<LiveGoalControl["update"]>[1]): GoalConfig | undefined {
     return this.goalControl.update(sessionId, patch);
   }
 

@@ -1,3 +1,4 @@
+import { activeGoalStatus } from "./session-goal-status.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import type { SessionState } from "@cjhyy/code-shell-core";
@@ -85,6 +86,7 @@ export type DirectoryAnswer =
       scope: string;
       session: SessionDirectoryEntry;
       activity: DirectoryActivity;
+      activeGoal?: ReturnType<typeof activeGoalStatus>;
     }
   | { kind: "dirty"; ids: string[] }
   | { kind: "release"; token: string }
@@ -294,6 +296,7 @@ export class SessionDirectoryQuery {
           epoch: this.epoch,
           scope,
           session: entry,
+          activeGoal: activeGoalStatus(state.goalLifecycle),
           activity,
         };
       }

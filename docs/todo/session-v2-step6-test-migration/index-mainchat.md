@@ -136,3 +136,19 @@
 | renderer/AppCodexSession.test.tsx · waits for Main to persist the session before starting Codex with a full browser cache | 同文件验证配额不足时打开授权目录及 Codex 首发。已取消本地目录写入前置条件，删除其延迟、失败与等待中停止的模拟。登记和未送达分别见 useRunController.launch.test.tsx 和 useRunController.delivery.test.tsx。 |
 | renderer/AppCodexSession.test.tsx · keeps a failed session save visible and never starts Codex | 同文件验证配额不足时打开授权目录及 Codex 首发。已取消本地目录写入前置条件，删除其延迟、失败与等待中停止的模拟。登记和未送达分别见 useRunController.launch.test.tsx 和 useRunController.delivery.test.tsx。 |
 | renderer/AppCodexSession.test.tsx · honors Stop while the new session is waiting for its durable save | 同文件验证配额不足时打开授权目录及 Codex 首发。已取消本地目录写入前置条件，删除其延迟、失败与等待中停止的模拟。登记和未送达分别见 useRunController.launch.test.tsx 和 useRunController.delivery.test.tsx。 |
+
+## 主聊天 Goal
+
+下表同时覆盖 renderer/app/useWorkbenchFeed.goal.test.tsx 和 renderer/messages/session/migrated/workbenchGoal.items.test.tsx。两者共用 workbenchGoal.fixture.tsx，分别验证已有窗口内状态和初次打开时的视图。旧的并发读取已删除，更新顺序由订阅编号和连接决定。
+
+| 原测试 | 新测试或删除原因 |
+| --- | --- |
+| 11.1 首读为空 | 11.1 明确的空状态清除控制栏，历史 Goal 条目仍可见 |
+| 11.2 同一暂停目标 | 11.2 保留修订、计时和恢复按钮 |
+| 11.3 新目标、11.4 新修订与空读竞态、旧修订迟到 | 11.3–4、11.3–6 覆盖两种顺序和身份，mainChatLocal.test.ts 验证同批通知顺序及旧修订被拒 |
+| 11.5 换流、新目标，11.6 换流、同一目标 | 11.5–6 流式和已完成轮分别覆盖重连，旧订阅不能清除新目标 |
+| 11.7 切换会话，离线时不读 | 11.7 在连接和断线两种情况下切至 B，A 的迟到通知被拒 |
+| 11.8 读取拒绝、11.9 返回失败，重连失败不重试 | 11.8–9 缺失状态时保留最近核实的目标。独立读取的 reject 和失败回执已无对应接口 |
+| reconnect rereads、连续两次重连、已完成轮重连后空读、同连接重复通知 | 11.5–6、11.8–9 和 duplicate statuses 校验每次只订阅一次，旧连接通知失效，明确空值和重复通知按序处理 |
+| 撤权时有未完成读取 | 撤权后旧订阅的 Goal 无法重新显示，已撤权的通知不能改动目标 |
+| mainChatLocal 的目标读取围栏 | 同文件验证有序状态替换问题字段、旧的操作回执不能回滚新目标 |

@@ -16,7 +16,7 @@ import {
   adoptPersistedGoalProgress,
   adoptPersistedGoalQuestion,
 } from "../goalClock";
-import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
+import type { MainChatAction } from "./mainChatLocal";
 
 type Controls = {
   search?: string;
@@ -30,44 +30,32 @@ type Controls = {
   setQueuedInputs: React.Dispatch<React.SetStateAction<QueuedInputState>>;
   steeredIdsRef: React.RefObject<Set<string>>;
   injectedSteerIdsRef: React.RefObject<Set<string>>;
-  mainChatRef: React.RefObject<MainChatLocalMap>;
   dispatchMain: React.Dispatch<MainChatAction>;
 };
 
-function reconcileGoal(c: Controls, current: () => boolean) {
-  const { bucket, sessionId } = c;
-  if (!sessionId || !window.codeshell.goalGet) return;
-  const shown = () => c.mainChatRef.current[bucket]?.activeGoal ?? null;
-  const expected = shown();
-  void window.codeshell
-    .goalGet(sessionId)
-    .then((r) => {
-      if (!current() || r.ok === false || shown() !== expected) return;
-      const goal = r.goal
-        ? adoptPersistedGoalPause(
-            adoptPersistedGoalProgress(
-              adoptPersistedGoalQuestion(
-                {
-                  objective: r.goal,
-                  goalId: r.goalId,
-                  revision: r.revision,
-                  paused: r.paused ?? false,
-                  round: 0,
-                  setAtMs: r.setAtMs,
-                },
-                r.waitingForUser,
-                r.waitingForUserDetail,
-                r.openQuestion,
-                r.openQuestionDetail,
-              ),
-              r.progress,
-            ),
-            r.pauseReason,
-          )
-        : null;
-      if (goal || expected) c.dispatchMain({ type: "goal_read", bucket, expected, goal });
-    })
-    .catch(() => {});
+export function goalFromStatus(r: NonNullable<SessionState["status"]>["activeGoal"]) {
+  return r
+    ? adoptPersistedGoalPause(
+        adoptPersistedGoalProgress(
+          adoptPersistedGoalQuestion(
+            {
+              objective: r.objective,
+              goalId: r.goalId,
+              revision: r.revision,
+              paused: r.paused,
+              round: 0,
+              setAtMs: r.setAtMs,
+            },
+            r.waitingForUser,
+            r.waitingForUserDetail,
+            r.openQuestion,
+            r.openQuestionDetail,
+          ),
+          r.progress,
+        ),
+        r.pauseReason,
+      )
+    : null;
 }
 
 function acknowledgeSteers(c: Controls, state: SessionState) {
@@ -170,11 +158,9 @@ export function useWorkbenchFeed(controls: Controls) {
   useLayoutEffect(() => {
     if (!client || !sessionId || pending || !projectId) return;
     let alive = true;
-    let goalRead = 0;
     let previous = "";
-    // The Goal read is merged per connection and view: a new connection that
-    // resumed this Session rereads once even if no turn or status changed.
-    let read: { connection: object; view: object; key: string } | undefined;
+    let goalKey: string | undefined;
+    let goalConnection: object | undefined;
     let running: string | undefined;
 
     const update = () => {
@@ -198,26 +184,21 @@ export function useWorkbenchFeed(controls: Controls) {
       acknowledgeSteers(c, state);
       const turn = state.turns.at(-1);
       if (state.syncing || state.phase === "failed" || state.hasNewer) return;
-      const goal = state.items
-        .slice()
-        .reverse()
-        .find((item) => item.type === "goal" && !item.parentItemId);
+      const activeGoal = state.status?.activeGoal;
+      if (activeGoal !== undefined) {
+        const current = JSON.stringify([state.incarnation, activeGoal]);
+        if (goalKey !== current || goalConnection !== connection) {
+          goalKey = current;
+          goalConnection = connection;
+          c.dispatchMain({ type: "goal_status", bucket, goal: goalFromStatus(activeGoal) });
+        }
+      }
       const key = JSON.stringify([
         state.incarnation,
         turn?.turnId,
         turn?.status,
-        goal?.updatedOrdinal,
         state.status?.runState,
       ]);
-      if (read?.connection !== connection || read.view !== view || read.key !== key) {
-        read = { connection, view: view!, key };
-        const check = ++goalRead;
-        reconcileGoal(
-          c,
-          () =>
-            alive && check === goalRead && client.hello === connection && client.current === view,
-        );
-      }
       if (previous === key) return;
       previous = key;
       const runState = state.status?.runState ?? state.session.runState;

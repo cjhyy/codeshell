@@ -90,6 +90,7 @@ export async function openSessionHistory(options: {
     const answer = sessionHistoryReply(command, reply);
     return {
       answer,
+      activeGoal: after.activeGoal,
       assertCurrent() {
         authority.assertCurrent();
         if (!current()) throw changed();

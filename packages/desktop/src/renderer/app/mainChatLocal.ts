@@ -6,7 +6,7 @@ import type { QuestionProjection } from "./questionCards";
  * What the main chat keeps locally for one conversation. History, turns and
  * run state come from the shared Session client; this holds only the live
  * question cards of the approval channel and the Goal control state (the
- * `goalGet` read plus optimistic edits).
+ * last verified status plus optimistic edits).
  */
 export interface MainChatLocal {
   /** Live question cards, named `messages` so card lookups treat it like a transcript. */
@@ -20,8 +20,8 @@ type GoalFence = Pick<ActiveGoal, "goalId" | "revision"> | null;
 export type MainChatAction =
   | QuestionProjection
   | { type: "ask_user_answered"; bucket: string; requestId: string; answer: string }
-  /** The Goal control read; its question fields replace the shown ones. */
-  | { type: "goal_read"; bucket: string; expected: GoalFence; goal: ActiveGoal | null }
+  /** Ordered session status replaces the shown question fields. */
+  | { type: "goal_status"; bucket: string; goal: ActiveGoal | null }
   /** Roll back or confirm an optimistic edit; ignored when a newer one superseded it. */
   | { type: "goal_reconcile"; bucket: string; expected: GoalFence; goal: ActiveGoal | null }
   | {
@@ -84,8 +84,14 @@ function reduce(current: MainChatLocal, action: MainChatAction): MainChatLocal {
         ),
       };
     }
-    case "goal_read": {
-      if (!matches(goal, action.expected)) return current;
+    case "goal_status": {
+      if (
+        goal &&
+        action.goal &&
+        goal.goalId === action.goal.goalId &&
+        stale(goal, action.goal.goalId, action.goal.revision)
+      )
+        return current;
       const next = action.goal && {
         ...carryGoalClock(goal, action.goal),
         waitingForUser: action.goal.waitingForUser,
