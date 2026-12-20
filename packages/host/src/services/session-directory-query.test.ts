@@ -954,3 +954,30 @@ test("刷新过程中再提交会继续刷新，多个信号合并为一次，�
     { n: 2, session: { title: "last" } },
   ]);
 });
+
+test("目录只发布核实后的身份和团队信息，不公开简报，换模型清除原模型来源", async () => {
+  const f = fixture();
+  const state = f.register("lead");
+  f.manager.saveStateOrUpdateFields(state, { sessionBrief: "private instructions" });
+  f.manager.setSessionProfileChoice("lead", { kind: "profile", name: "writer" });
+  const patch = { team: { id: "editors", role: "lead" as const }, modelSource: "profile" as const };
+  const first = await f.meta("lead", patch, "team-op");
+  expect(first.session).toMatchObject({
+    ...patch,
+    profileChoice: { kind: "profile", name: "writer" },
+  });
+  expect(JSON.stringify(first.session)).not.toContain("private instructions");
+  f.reopen();
+  expect(await f.meta("lead", patch, "team-op")).toEqual(first);
+  await expect(f.meta("lead", { modelSource: "default" }, "team-op")).rejects.toThrow();
+  await f.meta("lead", { pinned: true });
+  f.manager.setSessionProfileChoice("lead", { kind: "none" });
+  expect((await f.list()).sessions[0]).toMatchObject({ ...patch, profileChoice: { kind: "none" } });
+  await f.settings("lead", { model: "other" });
+  const next = (await f.list()).sessions[0]!;
+  expect(next.modelSource).toBeUndefined();
+  expect(next.team).toEqual(patch.team);
+  f.hidden.add("lead");
+  await expect(f.meta("lead", { team: null })).rejects.toThrow();
+  expect((await f.list()).sessions).toEqual([]);
+});

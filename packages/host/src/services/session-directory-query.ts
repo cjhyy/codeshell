@@ -191,7 +191,10 @@ export class SessionDirectoryQuery {
 
   private entry(view: DirectoryView, state: SessionState, activity: DirectoryActivity) {
     const { sessionId, projectId, createdAt, pendingQuestions, pendingApprovals, link } = view;
-    const { customTitle, pinnedAt, archivedAt } = storedSessionMeta(this.db, sessionId);
+    const { customTitle, pinnedAt, archivedAt, team, modelSource } = storedSessionMeta(
+      this.db,
+      sessionId,
+    );
     const { settings } = storedSessionSettings(this.db, sessionId);
     const branch = state.workspace?.worktree?.branch;
     return directoryEntry.parse({
@@ -201,6 +204,13 @@ export class SessionDirectoryQuery {
       createdAt,
       kind: "work",
       source: sourceFor(this.db, view, state),
+      ...(team && { team }),
+      ...(modelSource && { modelSource }),
+      ...(state.profileChoice || state.workspaceProfile
+        ? {
+            profileChoice: state.profileChoice ?? { kind: "profile", name: state.workspaceProfile },
+          }
+        : {}),
       ...titleFor(sessionId, customTitle, state.title, activity.firstMessage),
       lastActivityAt: activity.activity ?? createdAt,
       settings,

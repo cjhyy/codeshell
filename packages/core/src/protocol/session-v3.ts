@@ -72,7 +72,22 @@ const settingsPatch = {
   model: sessionSettings.shape.model.unwrap().nullable().optional(),
   effort: sessionSettings.shape.effort.unwrap().nullable().optional(),
 };
+const teamBinding = z.strictObject({
+  id: z.string().min(1).max(256),
+  role: z.enum(["lead", "member"]),
+});
+const modelSource = z.enum(["session", "profile", "default"]);
+const profileChoice = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("inherit") }),
+  z.strictObject({ kind: z.literal("none") }),
+  z.strictObject({
+    kind: z.literal("profile"),
+    name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  }),
+]);
 const metaPatch = {
+  team: teamBinding.nullable().optional(),
+  modelSource: modelSource.nullable().optional(),
   /** `null` clears a custom title and falls back to the generated one. */
   customTitle: z.string().min(1).max(512).nullable().optional(),
   pinned: z.boolean().optional(),
@@ -81,6 +96,8 @@ const metaPatch = {
 /** An omitted field is left alone. `null` clears it back to the defaults. */
 export type SessionSettingsPatch = { [K in keyof SessionSettingChoices]?: string | null };
 export type SessionMetaPatch = {
+  team?: z.infer<typeof teamBinding> | null;
+  modelSource?: z.infer<typeof modelSource> | null;
   customTitle?: string | null;
   pinned?: boolean;
   archived?: boolean;
@@ -103,6 +120,9 @@ export const directoryEntry = z.strictObject({
   kind: z.literal("work"),
   source: sessionSource,
   title: z.string().max(512),
+  profileChoice: profileChoice.optional(),
+  team: teamBinding.optional(),
+  modelSource: modelSource.optional(),
   titleSource: z.enum(["custom", "generated", "firstMessage", "sessionId"]),
   createdAt: time,
   /** Time of the newest indexed item, never a file modification time. */
@@ -437,6 +457,8 @@ export const sessionV3Methods = {
       })
       .refine(
         (value) =>
+          value.team !== undefined ||
+          value.modelSource !== undefined ||
           value.customTitle !== undefined ||
           value.pinned !== undefined ||
           value.archived !== undefined,

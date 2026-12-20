@@ -17,7 +17,15 @@ export type RegisteredSource = SessionSource & {
 /** A registered Session with no creation record only states that fact. The
  * runtime comes from separate evidence; nothing here guesses either part. */
 export type DirectorySource = RegisteredSource | { origin: "unknown" };
-export type SessionMeta = { customTitle?: string; pinnedAt?: number; archivedAt?: number };
+type Context = {
+  team?: NonNullable<SessionMetaPatch["team"]>;
+  modelSource?: NonNullable<SessionMetaPatch["modelSource"]>;
+};
+export type SessionMeta = Context & {
+  customTitle?: string;
+  pinnedAt?: number;
+  archivedAt?: number;
+};
 
 /** The registration a write was admitted under, already checked against disk. */
 export type DirectoryWriteTarget = {
@@ -83,7 +91,19 @@ function settingsRow(db: StorageDatabase, sessionId: string) {
 }
 
 export function storedSessionMeta(db: StorageDatabase, sessionId: string): SessionMeta {
-  return present(metaRow(db, sessionId));
+  return { ...present(metaRow(db, sessionId)), ...readContext(db, sessionId) };
+}
+
+function readContext(db: StorageDatabase, id: string): Context {
+  const row = db.get<{
+    teamId: string | null;
+    teamRole: "lead" | "member" | null;
+    modelSource: Context["modelSource"] | null;
+  }>("SELECT teamId,teamRole,modelSource FROM session_meta_context WHERE sessionId=?", [id]);
+  return {
+    ...(row?.teamId && row.teamRole ? { team: { id: row.teamId, role: row.teamRole } } : {}),
+    ...(row?.modelSource && { modelSource: row.modelSource }),
+  };
 }
 
 function metaRow(db: StorageDatabase, sessionId: string): MetaRow {
@@ -183,7 +203,13 @@ export function writeSessionSettings(
     for (const [field, value] of intent) after[field] = value!;
     if (patch.model !== undefined && patch.model !== before.model && patch.effort === undefined)
       after.effort = null;
-    const changed = SETTING_FIELDS.some((field) => after[field] !== before[field]);
+    const clearSource =
+      patch.model !== undefined && !!readContext(db, target.sessionId).modelSource;
+    if (clearSource)
+      db.run("UPDATE session_meta_context SET modelSource=NULL WHERE sessionId=?", [
+        target.sessionId,
+      ]);
+    const changed = clearSource || SETTING_FIELDS.some((field) => after[field] !== before[field]);
     if (changed || next !== written)
       db.run(
         "INSERT INTO session_settings VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(sessionId) DO UPDATE SET " +
@@ -212,18 +238,32 @@ export function writeSessionMeta(
   patch: SessionMetaPatch,
   now: number,
 ): DirectoryWrite<SessionMeta> {
-  const { customTitle, pinned, archived } = patch;
+  const { customTitle, pinned, archived, team, modelSource } = patch;
   if (
-    (customTitle === undefined && pinned === undefined && archived === undefined) ||
+    (customTitle === undefined &&
+      pinned === undefined &&
+      archived === undefined &&
+      team === undefined &&
+      modelSource === undefined) ||
+    (team != null &&
+      (typeof team.id !== "string" ||
+        !team.id ||
+        team.id.length > 256 ||
+        !["lead", "member"].includes(team.role))) ||
+    (modelSource != null && !["profile", "session", "default"].includes(modelSource)) ||
     (customTitle != null &&
       (typeof customTitle !== "string" || !customTitle.length || customTitle.length > 512)) ||
     (pinned !== undefined && typeof pinned !== "boolean") ||
     (archived !== undefined && typeof archived !== "boolean")
   )
     return { kind: "invalid" };
-  const intent = Object.entries({ customTitle, pinned, archived }).filter(
-    ([, value]) => value !== undefined,
-  );
+  const intent = Object.entries({
+    customTitle,
+    pinned,
+    archived,
+    team: team ? [team.id, team.role] : team,
+    modelSource,
+  }).filter(([, value]) => value !== undefined);
   return replayable(db, target, "updateMeta", intent, now, () => {
     const before = metaRow(db, target.sessionId);
     const flag = (wanted: boolean | undefined, at: number | null) =>
@@ -233,7 +273,22 @@ export function writeSessionMeta(
       pinnedAt: flag(pinned, before.pinnedAt),
       archivedAt: flag(archived, before.archivedAt),
     };
+    const context = readContext(db, target.sessionId);
+    const selection = team === undefined ? context.team : team;
+    const source = modelSource === undefined ? context.modelSource : modelSource;
+    const contextChanged =
+      context.team?.id !== selection?.id ||
+      context.team?.role !== selection?.role ||
+      context.modelSource !== (source ?? undefined);
+    if (contextChanged)
+      db.run("INSERT OR REPLACE INTO session_meta_context VALUES (?,?,?,?)", [
+        target.sessionId,
+        selection?.id ?? null,
+        selection?.role ?? null,
+        source ?? null,
+      ]);
     const changed =
+      contextChanged ||
       after.customTitle !== before.customTitle ||
       after.pinnedAt !== before.pinnedAt ||
       after.archivedAt !== before.archivedAt;
@@ -244,7 +299,7 @@ export function writeSessionMeta(
           "archivedAt = excluded.archivedAt, updatedAt = excluded.updatedAt",
         [target.sessionId, after.customTitle, after.pinnedAt, after.archivedAt, now],
       );
-    return { changed, value: present(after) };
+    return { changed, value: storedSessionMeta(db, target.sessionId) };
   });
 }
 
