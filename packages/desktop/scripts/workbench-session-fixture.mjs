@@ -26,11 +26,6 @@ export async function loadReaderDocument(page) {
     await page.reload();
     assert.equal(await page.locator("#root > *").count(), 0);
     await page.waitForFunction(() => !!window.codeshell?.sessionV3);
-    // This document has no React catalog projection or buffered writes.
-    // Main still flushes every live document on quit.
-    await page.evaluate(() => {
-      window.codeshell.sessionCatalog.onFlushRequested(async () => {});
-    });
   } finally {
     await cdp.detach();
   }

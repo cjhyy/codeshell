@@ -16,3 +16,5 @@
 | 仓库级可见输出覆盖 | visible-output-coverage.integration.test.ts 使用真实配对和未配对输出、Host 条目及后台完成判断，覆盖压缩通知与交付边界 |
 | 外部房间生命周期与远端子代理操作 | transcript-subscriptions.test.ts 使用真实房间日志，handle-client-event.test.ts 验证当前凭据原样提交及过期后拒绝，不再从历史详情换取操作凭据 |
 | 原生 CLI 历史路径及 Codex 桌面审批 | cc-room-reads.test.ts 核对两端只暴露发现接口，非法会话选择和页长均在读文件前被拒绝。codex-session-agent.test.ts 核对当前真实等待项的轮次和审批后撤销 |
+| 旧目录应用与窗口冲刷 | smoke-host-storage-crashes.mjs 在真实登记的会话上置顶、改名，四次故障恢复后重放旧操作并核对当前值不回滚。草稿和选中会话属于窗口，独立读者不再登记冲刷回调 |
+| 工作台房间重启 | e2e-workbench-rooms.mjs 在关联为只读房间前验证拒绝全放行，重启后授权重新打开，用 v3 按原始标识核实只有一条终答 |

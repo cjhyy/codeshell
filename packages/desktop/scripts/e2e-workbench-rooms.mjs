@@ -77,10 +77,8 @@ try {
     }),
   );
   await win.waitForFunction(() => window.__roomsHostStatus === "ready");
-  await win.evaluate(
-    ({ sessionId, cwd }) => window.codeshell.ccRoom.openLinkedSession(sessionId, cwd, "codex"),
-    { sessionId, cwd },
-  );
+  // First exercise an editable target. Once linked below, its observe-only
+  // mode deliberately has no permission escalation dialog.
   await app.evaluate(({ dialog }) => {
     globalThis.__roomDialogs = [];
     dialog.showMessageBox = async (owner, options) => {
@@ -144,11 +142,11 @@ try {
   const dialogs = await app.evaluate(() => globalThis.__roomDialogs);
   assert.equal(dialogs.length, 1, result.rejectedModeChange);
   assert.equal(dialogs[0].owner, await owner);
-  assert.match(dialogs[0].title, /全放行/);
+  assert.ok(dialogs[0].title.includes("全放行"));
   assert.ok(dialogs[0].detail.includes(sessionId));
-  assert.match(result.rejectedModeChange, /全放行未获批准/);
+  assert.ok(result.rejectedModeChange.includes("全放行未获批准"));
   assert.equal(result.observed.status, "observing");
-  assert.match(result.rejectedTakeover, /linked session transcript was not found/);
+  assert.ok(result.rejectedTakeover.includes("linked session transcript was not found"));
   assert.equal(result.send, false);
   assert.equal(result.ccSend, false);
   assert.equal(result.denied, false);

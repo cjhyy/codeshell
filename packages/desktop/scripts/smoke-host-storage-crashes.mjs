@@ -9,6 +9,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread, workerData } from "node:worker_threads";
+import { unassignedSessionProject as projectId } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { openStateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
@@ -39,14 +41,47 @@ const removed = {
   sessionId: "removed",
   title: "Deleted task",
 };
-const draft = {
-  id: "ui-draft",
-  title: "Pinned draft",
-  pendingFirstRun: true,
-  pinned: true,
-  createdAt: 1,
-  updatedAt: 2,
-};
+const pinnedId = "base-one";
+// Drafts now belong to a window. Verify durable metadata on an actual
+// registered Session instead, including replay of an older operation.
+async function checkDirectory(hostId, request, seed = false) {
+  const inventory = await request({ kind: "inventory", projects: [projectId] });
+  assert.equal(inventory.kind, "inventory");
+  assert.deepEqual(
+    inventory.rows.map((r) => r.sessionId),
+    [pinnedId],
+  );
+  const view = { ...inventory.rows[0], defaults: {}, pendingQuestions: 0, pendingApprovals: 0 };
+  const write = async (operationId, patch) => {
+    const change = {
+      method: "updateMeta",
+      input: { hostId, sessionId: pinnedId, operationId, ...patch },
+    };
+    const reply = await request({
+      kind: "write",
+      view,
+      change,
+      principal: "desktop",
+      permit: permit(),
+    });
+    assert.equal(reply.kind, "result");
+    return reply.result.session;
+  };
+  const first = await write("first", { customTitle: "First" });
+  assert.equal(first.title, "First");
+  if (seed) await write("pin", { customTitle: "Pinned", pinned: true });
+  const current = await request({
+    kind: "snapshot",
+    views: [view],
+    single: pinnedId,
+    projects: [projectId],
+    scope: "desktop",
+    versions: inventory.versions,
+  });
+  assert.equal(current.kind, "single");
+  assert.equal(current.session.title, "Pinned");
+  assert(current.session.pinnedAt > 0);
+}
 const permit = () => new Int32Array(new SharedArrayBuffer(4));
 function stopAt(home, stage) {
   fs.writeFileSync(join(home, stage + ".receipt"), JSON.stringify({ stage, pid: process.pid }), {
@@ -58,7 +93,14 @@ function stopAt(home, stage) {
 }
 function source(home, id) {
   const manager = new SessionManager(join(home, "sessions"));
-  const { state, transcript } = manager.create(home, "fixture", "fixture", id, null, "desktop");
+  const { state, transcript } = manager.create(
+    join(home, "no-repo"),
+    "fixture",
+    "fixture",
+    id,
+    null,
+    "desktop",
+  );
   transcript.appendMessage("user", "Durable " + id);
   state.title = "Recovered " + id;
   assert(manager.saveState(state));
@@ -141,20 +183,8 @@ async function verify(home, stage, wantIds, deleted) {
   const db = await store(home);
   try {
     assert.equal(db.mode, "sqlite");
-    const { snapshot } = await db.request("catalog/load", {});
-    assert.deepEqual(
-      snapshot.indices.__no_repo__.sessions.find((s) => s.id === draft.id),
-      draft,
-    );
-    assert.equal(snapshot.indices.__no_repo__.activeSessionId, draft.id);
-    const late = { ...draft, id: "ui-removed" };
-    const replay = await db.request("catalog/apply", {
-      input: { projectKey: "__no_repo__", upserts: [{ id: late.id, values: late }] },
-      permit: permit(),
-    });
-    assert(
-      !replay.snapshot.indices.__no_repo__.sessions.some((row) => row.id === late.id),
-      "A stale catalog update resurrected a deleted row",
+    await checkDirectory(await db.request("session-v2/hostId"), (command) =>
+      db.request("session-v2/directory", command),
     );
     assert.equal((await keyRead(db)).file.credentials[0].secret, "owned-fixture-value");
     const tasks = await db.request("tasks/snapshot", { visibility: "all" });
@@ -197,7 +227,7 @@ async function verify(home, stage, wantIds, deleted) {
   console.log("PASS", stage, {
     sessions: wantIds.length,
     pages: wantIds.length,
-    pinnedDraft: draft.id,
+    pinnedSession: pinnedId,
     deletedTask: deleted,
   });
 }
@@ -208,8 +238,29 @@ async function run() {
   try {
     await writeFile(join(home, "fixture-owner"), String(process.pid));
     await mkdir(join(home, "tasks"));
+    await mkdir(join(home, "no-repo"));
     for (const id of ["base-one", "base-two"]) source(home, id);
-    // Seed the real catalog and credential paths via a different storage root.
+    const sessions = join(home, "sessions");
+    const directory = new SessionV2Directory(
+      join(home, "session-v2"),
+      sessions,
+      join(home, "no-repo"),
+    );
+    try {
+      const state = new SessionManager(sessions).readSessionState(pinnedId);
+      assert(
+        directory.register({
+          sessionId: pinnedId,
+          projectId,
+          createdAt: state.startedAt,
+          source: { origin: "desktop", runtime: "native" },
+        }),
+      );
+      await checkDirectory(directory.hostId, (cmd) => directory.directory.run(cmd), true);
+    } finally {
+      directory.close();
+    }
+    // Seed credentials via a different storage root.
     // The projection under test must still be unopened when v1 is published.
     const seed = await openStateStorage(join(home, "seed", "sessions"), {
       workerUrl: compiled("session-index-worker"),
@@ -220,15 +271,6 @@ async function run() {
       },
     });
     try {
-      await seed.request("catalog/apply", {
-        input: {
-          projectKey: "__no_repo__",
-          upserts: [{ id: draft.id, values: draft }],
-          activeSessionId: draft.id,
-          deletedSessionIds: ["ui-removed"],
-        },
-        permit: permit(),
-      });
       const before = await keyRead(seed);
       assert(
         await seed.request("credentials/commit", {
