@@ -143,7 +143,7 @@ export class Inputs {
     }
   }
 
-  retry(key: SessionInputKey) {
+  retry(key: SessionInputKey): SessionInput | undefined {
     const entry = this.entries.get(identity(key));
     if (entry?.local && !entry.seen && entry.status === "unsent")
       return JSON.parse(JSON.stringify(entry.request)) as SessionInput;

@@ -21,7 +21,11 @@ function validImage(image: Image) {
   );
 }
 
-export function imageRequest(options: Read, item?: SessionItem) {
+export function imageRequest(options: Read, item?: SessionItem): {
+  item: Extract<SessionItem, { toolCallId?: string }>;
+  images: Image[];
+  total: number;
+} | undefined {
   const { range: r, imagePage: page } = options;
   if (!page && r?.field !== "image") return;
   check(

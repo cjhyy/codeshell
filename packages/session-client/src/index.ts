@@ -575,7 +575,7 @@ export class SessionClient {
   localInputs(sessionId: string, projectId: string) {
     return this.inputs.visible(sessionId, [], projectId);
   }
-  retryInput(key: SessionInputKey) {
+  retryInput(key: SessionInputKey): SessionInput | undefined {
     if (this.hello?.hostId === key.hostId) return this.inputs.retry(key);
   }
   stageInput(p: SessionInput) {
