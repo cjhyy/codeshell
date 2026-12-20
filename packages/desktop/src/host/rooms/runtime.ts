@@ -44,6 +44,7 @@ export function createOwnedRooms(
       room: RoomMeta,
       emit: Parameters<AgentFactory>[1],
       confirmThread: (id: string) => void,
+      journal: RoomSessionJournal | undefined,
     ) => ReturnType<AgentFactory>;
     beforeTurn?: ConstructorParameters<typeof RoomManager>[0]["beforeTurn"];
     onRoomCreated?: ConstructorParameters<typeof RoomManager>[0]["onRoomCreated"];
@@ -150,7 +151,12 @@ export function createOwnedRooms(
     onRoomStateChanged: (roomId) => changed(roomId),
     createAgent: options.createAgent
       ? (room, emit) =>
-          options.createAgent!(room, emit, (id) => manager.setRoomSessionId(room.id, id))
+          options.createAgent!(
+            room,
+            emit,
+            (id) => manager.setRoomSessionId(room.id, id),
+            options.journal?.(room.id),
+          )
       : createAgent,
     onApprovalRequest: (roomId, event) => {
       const { toolName, displayName, input, description, askUser } = event;

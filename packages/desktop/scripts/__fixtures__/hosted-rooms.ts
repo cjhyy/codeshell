@@ -21,6 +21,7 @@ import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 import { RoomMetadata } from "@cjhyy/code-shell-host/external-rooms";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { PrivateHostPeer, type PrivatePort } from "../../src/host/native-peer.js";
+import { SessionLiveDecisions } from "@cjhyy/code-shell-host/session-v2";
 import { hostedRooms } from "../../src/host/rooms/service.js";
 import { NativeRooms } from "../../src/main/desktop-host/rooms-client.js";
 import type { DesktopHostIdentity } from "../../src/shared/desktop-host-protocol.js";
@@ -122,6 +123,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
   );
   const rooms: ReturnType<typeof hostedRooms> = hostedRooms(() => peer, root, {
     models: async () => [],
+    decisions: new SessionLiveDecisions({ publish: () => true }),
     creation: {
       room: async (room) => {
         new SessionManager(sessionsRoot()).create(
@@ -168,7 +170,7 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
           },
         }
       : {
-          createAgent: (room, emit) => {
+          createAgent: (room, emit, _confirm, session) => {
             let active = false;
             return {
               start() {
@@ -182,6 +184,8 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
               send(value) {
                 text("send " + value);
                 if (value === "needs-review") {
+                  const turn = session!.turn({ text: value });
+                  text("review-turn " + turn.runId);
                   emit({
                     type: "approval_request",
                     toolName: "Read",
@@ -350,12 +354,14 @@ if (process.argv[3] === "utility" || process.argv[3] === "cli-utility") {
     };
     assert.deepEqual((await inspect(room.id))?.input, { file_path: "private-test-path" });
     assert.equal(await inspect("different-room"), undefined);
-    await desktop({
-      op: "respond",
-      roomId: room.id,
-      requestId: "offline-card",
-      decision: { behavior: "deny", message: "skip" },
-    });
+    const turnId = observed().find((line) => line.startsWith("review-turn "))!.split(" ")[1]!;
+    const address = { roomId: room.id, requestId: "offline-card", turnId };
+    const decision = { behavior: "deny" as const, message: "skip" };
+    assert.equal(await desktop({ op: "approval", ...address, turnId: "old" }), null);
+    assert.equal(await desktop({ op: "respond", ...address, turnId: "old", decision }), false);
+    assert.deepEqual(await desktop({ op: "approval", ...address }), await inspect(room.id));
+    assert.equal(await desktop({ op: "respond", ...address, decision }), true);
+    assert.equal(await desktop({ op: "approval", ...address }), null);
     assert.deepEqual(await catalog(), []);
     assert.equal(await inspect(room.id), undefined);
     const packet = { type: "room.send", roomId: room.id, clientMessageId: "once", text: "first" };
