@@ -160,8 +160,7 @@ test("only an installed reader negotiates, once, after the port hello, with no v
   a.dispose();
   a.dispose();
   expect(b.client.hello?.hostId).toBe(hostId);
-  await expect(host.initializeSessionV2()).rejects.toThrow();
-  await expect(host.sessionV2.resolveSession(hostId, "session")).rejects.toThrow();
+  expect(() => host.sessionReadTransport()).toThrow();
   expect(p.calls.map((r) => r.params)).toEqual([
     { protocolVersions: ["2.0"], streamAck: true },
     hello,
@@ -174,10 +173,10 @@ test("only an installed reader negotiates, once, after the port hello, with no v
   expect(next.calls).toHaveLength(2);
 });
 
-test("a v2 port cannot be taken over by a second reader", async () => {
+test("a bound transport cannot be taken over by another reader", async () => {
   const { host, attach, install } = setup();
-  const p = await attach({ initialize: () => sessionHostInitialize(2, hostId, {}) });
-  expect((await host.initializeSessionV2()).sessionVersion).toBe(2);
+  const p = await attach();
+  await host.sessionReadTransport()("initialize", hello);
   await expect(install().ready()).rejects.toThrow();
   expect(p.calls).toHaveLength(2);
 });
@@ -209,7 +208,6 @@ test("session bridge rejects unbound, inherited, unadvertised, malformed and cro
     [receipt, key],
     [open, { ...address, hostId: "another" }],
     [open, { ...address, extra: true }],
-    ["session-v2/resolve", address],
   ] as const)
     expect(await raw(name, params)).toMatchObject({ ok: false });
   expect(p.calls).toHaveLength(2);
@@ -330,7 +328,6 @@ test("ordinary inputs use a proven row, one durable claim, and digest-scoped rec
   expect(await fresh.client.getInputReceipt(key)).toMatchObject({ status: "accepted" });
   expect(r.requests(receipt)[0]?.params).toEqual({ ...key, inputDigest: prior!.digest });
   expect(r.requests(submit)).toHaveLength(0);
-  expect(r.requests("session-v2/resolve")).toHaveLength(0);
 });
 
 test("receipt capability alone never permits submit or forged scope, even with a hand-crafted request", async () => {
@@ -372,7 +369,6 @@ test("input preflight cannot follow a replacement port or release a foreign clai
   );
   await host.submitWorkInput("native", { task: "first" }, special);
   expect(legacy).toBe(2);
-  expect(q.requests("session-v2/resolve")).toHaveLength(0);
 });
 
 test("native first turns require a fresh draft, never a failed read or a caller-supplied flag", async () => {
@@ -400,7 +396,6 @@ test("native first turns require a fresh draft, never a failed read or a caller-
   await run(id);
   await expect(run(id)).rejects.toThrow();
   expect(invoked).toEqual([id]);
-  expect(p.requests("session-v2/resolve")).toHaveLength(0);
   expect(p.requests(submit)).toHaveLength(0);
 });
 
@@ -537,7 +532,6 @@ test("the workbench submit path uses the open row and can confirm a prior claim 
   expect(q.requests(receipt)[0]?.params.inputDigest).toHaveLength(64);
   expect(q.requests(submit)).toHaveLength(0);
   expect(q.requests("initialize")).toHaveLength(2);
-  expect(q.requests("session-v2/resolve")).toHaveLength(0);
 });
 
 test("late subscription results are released only on the originating port; unknown pushes never cross the bridge", async () => {
@@ -1128,7 +1122,6 @@ test("workbench creates once, then opens before the next input and after a port 
   expect(create).toEqual([id]);
   for (const wire of [p, q]) {
     expect(wire.requests("initialize").filter((r) => r.params.sessionVersions)).toHaveLength(1);
-    expect(wire.requests("session-v2/resolve")).toHaveLength(0);
   }
 });
 
@@ -1333,7 +1326,6 @@ test("revocation invalidates drafts, and releasing the last owner never renegoti
       .catch((e) => e),
   ).toBeInstanceOf(Error);
   expect(q.requests("initialize").filter((r) => r.params.sessionVersions)).toHaveLength(1);
-  expect(q.requests("session-v2/resolve")).toHaveLength(0);
 });
 
 test("a replacement advertising v2 cannot inherit a workbench draft or accept its input", async () => {
@@ -1342,7 +1334,7 @@ test("a replacement advertising v2 cannot inherit a workbench draft or accept it
   await attach();
   await owner.ready();
   const sessionId = host.sessionV3.createDraftId();
-  const p = await attach({ initialize: () => sessionHostInitialize(2, hostId, {}) });
+  const p = await attach({ initialize: () => ({ ...full(), sessionVersion: 2 }) });
   expect(await owner.ready().catch((e) => e)).toBeInstanceOf(Error);
   expect(() => host.sessionV3.createDraftId()).toThrow();
   let creations = 0;

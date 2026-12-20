@@ -47,7 +47,7 @@ export function registerExternalRuntimeIpc(deps: ExternalRuntimeIpcDeps) {
     payload: Record<string, unknown>,
     ownerId: number,
     check: () => void,
-    version: 2 | 3 = 2,
+    version: 3 = 3,
   ) =>
     method === "external/start"
       ? startExternalRendererSession(

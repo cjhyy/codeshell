@@ -67,9 +67,6 @@ export async function recordRequests(app, win) {
   await app.evaluate(({ ipcMain }) => {
     const calls = (globalThis.historyRequests = []);
     for (const method of [
-      "sessions/history",
-      "activity/titles",
-      "session-v2/resolve",
       ...[
         "projects/list",
         "sessions/list",

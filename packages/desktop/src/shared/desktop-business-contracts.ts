@@ -57,7 +57,6 @@ export interface DesktopBusinessReads
     params: Record<string, never>;
     result: import("../main/pet/pet-journal-store.js").PetJournalEntry[];
   };
-  "sessions/history": { params: Record<string,never>; result: import("@cjhyy/code-shell-server/storage").DesktopSessionSummary[] };
   "models/catalog": {
     params: Record<string, never>;
     result: ReturnType<typeof import("@cjhyy/code-shell-core/internal").getMergedCatalog>;

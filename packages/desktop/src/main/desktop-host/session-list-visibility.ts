@@ -18,13 +18,6 @@ export class DesktopSessionListVisibility {
     });
   }
 
-  history(read: SessionIndex["history"]) {
-    return this.visibleRead(async (hidden) => {
-      const rows = await read();
-      return hidden.size ? rows.filter((row) => !hidden.has(row.id)) : rows;
-    });
-  }
-
   private async visibleRead<T>(read: (hidden: ReadonlySet<string>) => Promise<T>) {
     const hidden = new Set(this.deleting.keys());
     this.pending.add(hidden);

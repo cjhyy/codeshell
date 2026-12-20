@@ -235,7 +235,6 @@ async function setup(configured = true) {
     await index.reconcile();
     const listed = await index.list({ limit: 16, sessionId });
     expect(listed.sessions.map((row) => row.id)).toEqual([sessionId]);
-    expect((await index.history()).map((row) => row.id)).toContain(sessionId);
   }
 
   return {

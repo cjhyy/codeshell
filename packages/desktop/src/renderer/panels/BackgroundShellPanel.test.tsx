@@ -111,15 +111,10 @@ describe("BackgroundShellPanel request ownership", () => {
       sourceSession: { sessionId: "original-parent", shortId: "original", current: false },
     };
     const requests: unknown[] = [];
-    const transcriptReads: string[] = [];
     api({
       listBackgroundWork: async (sessionId: string, options: unknown) => {
         requests.push({ sessionId, options });
         return { items: [child] };
-      },
-      getSessionTranscript: async (id: string) => {
-        transcriptReads.push(id);
-        return [];
       },
     });
     const container = await mount("viewed-parent");
@@ -135,7 +130,6 @@ describe("BackgroundShellPanel request ownership", () => {
     await filesChanged();
     expect(text(row())).toMatch(/已完成|completed/i);
     expect(nodes(row(), "BUTTON")).toHaveLength(0);
-    expect(transcriptReads).toEqual([]);
   });
 
   test("a late output from the previous shell cannot replace the selected shell", async () => {

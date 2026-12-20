@@ -48,7 +48,6 @@ export function DesktopApp() {
   );
   const app = useRemoteApp({
     onNotification: (method, params) => notificationRef.current(method, params),
-    sessionCatalog: "all",
   });
   const [session, setSession] = React.useState<AuthSession>();
   const [authError, setAuthError] = React.useState("");

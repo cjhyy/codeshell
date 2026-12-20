@@ -145,7 +145,7 @@ const request = (
 async function mount() {
   setupBrowser();
   const hook = await renderHook(() =>
-    useRemoteApp({ workSessionV2: true, sessionCatalog: "all", externalCliSessions: false }),
+    useRemoteApp({ workSessionV2: true, externalCliSessions: false }),
   );
   let ws = FakeWebSocket.instances[0]!;
   const events = () => ws.sent.map((line) => JSON.parse(line));

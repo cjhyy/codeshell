@@ -1,14 +1,9 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import {
   negotiateSessionVersion,
-  sessionMethodAvailable,
-  sessionMethodsForVersion,
-  sessionReadMethods,
-  sessionV2,
-  sessionV2JsonSchema,
+  isSessionMethod,
+  sessionV3JsonSchema,
   sessionV3,
-  sessionVersion,
   supportedSessionVersions,
 } from "./session-v2.js";
 import {
@@ -20,7 +15,7 @@ import {
   sessionVersion3,
 } from "./session-v3.js";
 import { sessionItem, sessionTurn } from "./session-v3-items.js";
-import snapshot from "../../../../tests/fixtures/session-v2.schema.json";
+import snapshot from "../../../../tests/fixtures/session-v3.schema.json";
 
 const address = { hostId: "host-1", sessionId: "session-1" };
 const base = {
@@ -50,85 +45,23 @@ const entry = {
   pendingApprovals: 0,
 } as const;
 
-test("version 2 keeps its constant, method list and method table", () => {
-  expect(sessionVersion).toBe(2);
-  expect(sessionVersion3).toBe(3);
-  expect([...supportedSessionVersions]).toEqual([2, 3]);
-  expect([...sessionReadMethods]).toEqual([
-    "session-v2/projects/list",
-    "session-v2/sessions/list",
-    "session-v2/sessions/readOutput",
-    "session-v2/sessions/readItem",
-  ]);
-  expect(Object.keys(sessionV2).sort()).toEqual(
+test("only a peer offering version 3 can negotiate", () => {
+  expect(supportedSessionVersions).toEqual([sessionVersion3]);
+  for (const versions of [[3], [3, 2], [2, 3]]) expect(negotiateSessionVersion(versions)).toBe(3);
+  for (const versions of [[], [2], [1, 4]])
+    expect(negotiateSessionVersion(versions)).toBeUndefined();
+  expect(Object.keys(sessionV3).sort()).toEqual(
     [
       "initialize",
-      "session-v2/resolve",
+      "session-v2/projects/list",
       "session-v2/sessions/submitInput",
       "session-v2/sessions/getInputReceipt",
-      "session-v2/projects/list",
-      "session-v2/sessions/list",
-      "session-v2/sessions/readOutput",
-      "session-v2/sessions/readItem",
+      ...Object.keys(sessionV3Methods),
     ].sort(),
   );
-  expect(sessionV2.initialize.result.shape.sessionVersion.value).toBe(2);
-});
-
-test("a peer gets the highest version both sides support, or none", () => {
-  expect(negotiateSessionVersion([2])).toBe(2);
-  expect(negotiateSessionVersion([3, 2])).toBe(3);
-  expect(negotiateSessionVersion([2, 3], [2])).toBe(2);
-  expect(negotiateSessionVersion([3], [2])).toBeUndefined();
-  expect(negotiateSessionVersion([1, 4])).toBeUndefined();
-  expect(negotiateSessionVersion([])).toBeUndefined();
-});
-
-test("v3 methods are unavailable under version 2 and retired v2 reads under version 3", () => {
-  for (const method of [
-    "session-v2/sessions/open",
-    "session-v2/turns/list",
-    "session-v2/items/list",
-    "session-v2/items/read",
-    "session-v2/sessions/changes",
-    "session-v2/sessions/subscribe",
-    "session-v2/sessions/unsubscribe",
-    "session-v2/sessions/subscribeDirectory",
-    "session-v2/sessions/updateSettings",
-    "session-v2/sessions/updateMeta",
-    "session-v2/sessions/openLinked",
-  ]) {
-    expect(sessionMethodAvailable(method, 2)).toBe(false);
-    expect(sessionMethodAvailable(method, 3)).toBe(true);
-    expect(method in sessionV2).toBe(false);
-  }
-  for (const method of [
-    "session-v2/sessions/readOutput",
-    "session-v2/sessions/readItem",
-    "session-v2/resolve",
-  ]) {
-    expect(sessionMethodAvailable(method, 2)).toBe(true);
-    expect(sessionMethodAvailable(method, 3)).toBe(false);
-  }
-  for (const method of [
-    "session-v2/sessions/submitInput",
-    "session-v2/sessions/getInputReceipt",
-    "session-v2/projects/list",
-    "session-v2/sessions/list",
-  ]) {
-    expect(sessionMethodAvailable(method, 2)).toBe(true);
-    expect(sessionMethodAvailable(method, 3)).toBe(true);
-  }
-  expect(sessionMethodAvailable("session-v2/unknown", 3)).toBe(false);
-  expect(sessionMethodsForVersion(2)).toEqual(
-    Object.keys(sessionV2).filter((m) => m !== "initialize"),
-  );
-  // `sessions/list` has one name and two shapes: v2 rows are not v3 rows.
-  expect(sessionV3["session-v2/sessions/list"]).toBe(sessionV3Methods["session-v2/sessions/list"]);
-  expect(sessionV3["session-v2/sessions/list"]).not.toBe(sessionV2["session-v2/sessions/list"]);
-  expect(sessionV3["session-v2/sessions/submitInput"]).toBe(
-    sessionV2["session-v2/sessions/submitInput"],
-  );
+  for (const method of Object.keys(sessionV3)) expect(isSessionMethod(method)).toBe(true);
+  for (const invalid of ["__proto__", "constructor", "session-v2/unknown", null])
+    expect(isSessionMethod(invalid)).toBe(false);
 });
 
 test("v3 initialize reports version 3 with push and page capabilities", () => {
@@ -145,7 +78,7 @@ test("v3 initialize reports version 3 with push and page capabilities", () => {
     result.safeParse({
       sessionVersion: 3,
       hostId: "h",
-      capabilities: { ...capabilities, methods: ["session-v2/sessions/readOutput"] },
+      capabilities: { ...capabilities, methods: ["session-v2/unknown"] },
     }).success,
   ).toBe(false);
   expect(
@@ -486,21 +419,18 @@ test("notifications carry a per-subscription sequence and item addresses", () =>
 });
 
 // Regenerate after a contract change:
-//   bun -e 'import {sessionV2JsonSchema as s} from "./packages/core/src/protocol/session-v2.ts";
-//   await Bun.write("tests/fixtures/session-v2.schema.json", JSON.stringify(s(), null, 2) + "\n")'
-test("the published snapshot covers both protocol versions", () => {
-  const schema = sessionV2JsonSchema() as unknown as {
+//   bun -e 'import {sessionV3JsonSchema as s} from "./packages/core/src/protocol/session-v2.ts";
+//   await Bun.write("tests/fixtures/session-v3.schema.json", JSON.stringify(s(), null, 2) + "\n")'
+test("the published snapshot covers the negotiated methods and notifications", () => {
+  const schema = sessionV3JsonSchema() as unknown as {
     properties: Record<string, { properties?: Record<string, unknown> }>;
   };
   expect(schema).toEqual(snapshot as never);
-  const { version2, version3, notifications3 } = schema.properties;
-  expect(Object.keys(version2!.properties!).sort()).toEqual(Object.keys(sessionV2).sort());
+  const { version3, notifications3 } = schema.properties;
   expect(Object.keys(version3!.properties!).sort()).toEqual(Object.keys(sessionV3).sort());
   expect(Object.keys(notifications3!.properties!).sort()).toEqual(
     Object.keys(sessionV3Notifications).sort(),
   );
-  expect("session-v2/sessions/open" in version2!.properties!).toBe(false);
-  expect("session-v2/sessions/readOutput" in version3!.properties!).toBe(false);
 });
 
 test("an unprovable origin is stated as unknown and a source still names its runtime", () => {
@@ -522,31 +452,6 @@ test("an unprovable origin is stated as unknown and a source still names its run
 
 // Version 2 stays as published until step 9 removes it. Its payloads and every
 // definition they reference must not move when version 3 changes.
-test("the version 2 payloads of the snapshot are frozen", () => {
-  type Node = Record<string, unknown>;
-  const document = sessionV2JsonSchema() as unknown as {
-    properties: { version2: Node };
-    $defs: Record<string, Node>;
-  };
-  const inline = (node: unknown, seen: readonly string[] = []): unknown => {
-    if (Array.isArray(node)) return node.map((entry) => inline(entry, seen));
-    if (!node || typeof node !== "object") return node;
-    const ref = (node as Node).$ref;
-    if (typeof ref === "string") {
-      const name = ref.slice(ref.lastIndexOf("/") + 1);
-      // Definition names are renumbered by unrelated additions; contents are compared.
-      return seen.includes(name) ? { cycle: true } : inline(document.$defs[name], [...seen, name]);
-    }
-    return Object.fromEntries(
-      Object.entries(node).map(([key, value]) => [key, inline(value, seen)]),
-    );
-  };
-  const digest = createHash("sha256")
-    .update(JSON.stringify(inline(document.properties.version2)))
-    .digest("hex");
-  expect(digest).toBe("874bee6dc45c1d63bf0e51829c86be12becb3101f6c01bd6b5c6412321b577e5");
-});
-
 test("other runtimes carry their actual name", () => {
   const source = { runtime: "other", origin: "cli-room" };
   const check = (value: unknown) => sessionSource.safeParse(value).success;

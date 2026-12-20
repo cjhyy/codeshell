@@ -106,9 +106,6 @@ export interface RemoteAppOptions {
   /** Browser host features may observe notifications without opening a second
    * transport or changing the session/room reducer's ownership. */
   onNotification?: (method: string, params: Record<string, unknown>) => void;
-  /** Keep navigation across projects independent of the selected conversation.
-   * Omitted for legacy clients whose session catalog follows the selected project. */
-  sessionCatalog?: "all";
   /** Discover and open standalone CLI histories alongside CodeShell sessions. */
   externalCliSessions?: boolean;
   /** Scan the selected project for older CLI histories only while its browser is open. */

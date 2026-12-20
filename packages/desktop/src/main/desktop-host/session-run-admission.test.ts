@@ -77,7 +77,7 @@ const request = (
   sessionId: string,
   requested: RunAdmissionRequest["requested"] = {},
   rest: Partial<RunAdmissionRequest> = {},
-): RunAdmissionRequest => ({ sessionId, version: 2, requested, ...rest });
+): RunAdmissionRequest => ({ sessionId, version: 3, requested, ...rest });
 const refused = (run: Promise<unknown>) => expect(run).rejects.toBeInstanceOf(RunAdmissionError);
 
 test("two windows on one Session run with the directory's choice, whatever each one shows", async () => {

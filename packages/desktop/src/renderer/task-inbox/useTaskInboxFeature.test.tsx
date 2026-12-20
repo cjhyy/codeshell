@@ -74,7 +74,6 @@ beforeEach(() => {
     configurable: true,
     value: {
       getSettings: () => new Promise((resolve) => settings.push(resolve)),
-      listDiskSessions: async () => ({ sessions: [] }),
     },
   });
 });

@@ -8,7 +8,6 @@ type View<K extends keyof CodeshellApi, P> = {
 };
 export interface ActivityReads {
   "activity/searchTranscripts": View<"searchSessionContent", { query: string }>;
-  "activity/titles": View<"listSessionTitles", Record<string, never>>;
   "activity/logTail": View<"tailLog", { bucket: "ui-ink" | "engine" | "desktop"; lines?: number }>;
   "activity/usage": { params: { query?: UsageQuery }; result: UsageSummary };
   "activity/runs": View<"listRuns", { includeSessions?: boolean }>;
@@ -26,7 +25,6 @@ type PrivateReads = {
   };
 };
 export interface ActivityOperations extends PrivateReads {
-  "activity/setTitle": { input: { id: string; title: string }; result: void };
   "trace/list": Trace<"list">;
   "trace/sessions": Trace<"sessions">;
   "trace/executionEvents": Trace<"executionEvents">;

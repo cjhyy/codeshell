@@ -879,14 +879,8 @@ describe("ExternalRuntimeService", () => {
       externalRuntimeControl: () => ({ ...control, send: svc.sendWithHooks.bind(svc) }),
       externalRuntimeMirror: mirror,
     });
-    const send = (version: 2 | 3) =>
-      renderer(
-        "external/send",
-        { sessionId: request.sessionId, text: "go", sessionProtocol: 2 },
-        77,
-        () => {},
-        version,
-      );
+    const send = () =>
+      renderer("external/send", { sessionId: request.sessionId, text: "go" }, 77, () => {}, 3);
     try {
       await svc.start({
         ...request,
@@ -894,15 +888,16 @@ describe("ExternalRuntimeService", () => {
         model: "next",
         permissionMode: "default",
       });
-      await send(2);
-      expect(providerInputs).toHaveLength(1);
-      expect(await send(3)).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      expect(await send()).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
       writtenSettings.push("model");
-      expect(await send(2)).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      expect(await send()).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
       settings.model = "codex/next";
+      settings.permission = "default";
+      await send();
+      expect(providerInputs).toHaveLength(1);
       settings.permission = "plan";
       writtenSettings.push("permission");
-      expect(await send(2)).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
+      expect(await send()).toMatchObject({ ok: false, code: "EXTERNAL_RUNTIME_TARGET_CHANGED" });
       expect(providerInputs).toHaveLength(1);
     } finally {
       await svc.stopAll();
@@ -6141,7 +6136,7 @@ describe("ExternalRuntimeService", () => {
         const { admitRunSettings } = await import("@cjhyy/code-shell-host/session-v2");
         const result = admitRunSettings({
           session: { state: "registered", settings: { permission }, directoryVersion: 1 },
-          version: 2,
+          version: 3,
           requested: planMode ? { permission: "plan", planMode: true } : {},
           defaults: { user: {} },
         });
@@ -9285,7 +9280,7 @@ describe("Host creation authority", () => {
             settings: { model: modelKey, permission: kind === "claude-code" ? "plan" : "default" },
             projectId: projectBinding.projectId,
           });
-          expect(f.directory.list(scope)?.sessions).toEqual([]);
+          expect(f.directory.registeredProject(id)).toBe(projectBinding.projectId);
           const identity = f.directory.historyIdentity(scope, ["mounted"], f.cwd)!;
           expect(identity).toBe(created.sessionV2Creation!.coverage);
           const stream = () => readPublishedOutputStream(sessionsRoot(), id, {}, () => {});

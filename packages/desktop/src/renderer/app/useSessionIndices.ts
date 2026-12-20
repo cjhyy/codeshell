@@ -5,6 +5,7 @@ export function useSessionIndices() {
   const sessionIndices = useSyncExternalStore(
     workbenchDirectory.subscribe,
     workbenchDirectory.snapshot,
+    workbenchDirectory.snapshot,
   );
   const archivedPetSessionIds = useMemo(
     () =>

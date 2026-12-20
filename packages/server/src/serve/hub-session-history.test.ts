@@ -230,13 +230,10 @@ async function loopback(worker?: string, extraSessions?: string[]) {
 test("同一登录的两条连接分别授权，完整连接提供五种历史读，失败握手不覆盖上次成功", async () => {
   const f = await loopback();
   const old = await f.connect();
-  assert.deepEqual((await old.ask("session-v2/resolve", f.at)).result, {
-    kind: "v2",
-    projectId: f.projectId,
-  });
+  assert.equal((await old.hello(2)).error?.code, -32020);
   assert.equal((await f.ask(items, f.at)).error?.code, -32601);
   assert.equal((await f.hello(1)).error?.code, -32020);
-  assert.equal((await f.ask(items, f.at)).error?.code, -32600);
+  assert.equal((await f.ask(items, f.at)).error?.code, -32601);
   const hello = f.sessionV3.initialize.result.parse((await f.hello()).result);
   assert.deepEqual(hello.capabilities, {
     methods: [
@@ -262,7 +259,6 @@ test("同一登录的两条连接分别授权，完整连接提供五种历史�
   for (const method of [turns, items, read])
     assert.equal((await old.ask(method, f.at)).error?.code, -32601);
   assert.equal((await old.ask("initialize", { sessionVersions: [3] }, null)).error?.code, -32600);
-  assert.equal((await old.ask("session-v2/resolve", f.at)).error?.code, -32600);
   const open = "session-v2/sessions/open";
   await old.hello(2);
   const [legacy, first] = await Promise.all([old.ask(open, f.at), f.ask(open, f.at)]);
@@ -285,7 +281,7 @@ test("同一登录的两条连接分别授权，完整连接提供五种历史�
   });
   for (const name of ["subscribe", "unsubscribe"]) {
     assert.equal((await f.ask("session-v2/sessions/" + name, f.at)).error?.code, -32602);
-    assert.equal((await old.ask("session-v2/sessions/" + name, f.at)).error?.code, -32601);
+    assert.equal((await old.ask("session-v2/sessions/" + name, f.at)).error?.code, -32600);
   }
   for (const method of [turns, items])
     assert.deepEqual((await f.ask(method, f.at)).result, { data: [] });
@@ -301,8 +297,8 @@ test("同一登录的两条连接分别授权，完整连接提供五种历史�
     ).result,
     { data: [], missing: [itemId], range: { status: "missing" } },
   );
-  await f.hello(2);
-  assert.equal((await f.ask(items, f.at)).error?.code, -32601);
+  assert.equal((await f.hello(2)).error?.code, -32020);
+  assert.deepEqual((await f.ask(items, f.at)).result, { data: [] });
   assert.equal(f.server.bridge.hasChild(), false);
 });
 
@@ -574,7 +570,7 @@ test("附件按已登记条目读取，核对同源、文件摘要、展示名�
     itemId: "a".repeat(64),
     attachmentId: f.file.id,
   };
-  await refused(404, await f.get(legacy));
+  await refused(400, await f.get(legacy));
   for (const extra of [{ hostId: "other" }, { sessionId: "wrong-root" }, { sessionId: "draft" }])
     await refused(403, await f.get({ ...f.address, ...extra }));
   for (const extra of [
@@ -656,16 +652,14 @@ async function controlled() {
   return { ...f, hello, ask, login, history, state, commands, handler, connection };
 }
 
-test("同一连接降级再升回 v3 不得交付旧结果，失败握手保留授权，游标按用户隔离", async () => {
+test("同一连接再次协商、失败握手保留授权，游标按用户隔离", async () => {
   const f = await controlled();
   f.publish("私有正文");
   f.state.onReply = () => {
     f.hello(2);
     f.hello(3);
   };
-  const stale = await f.ask();
-  assert.equal(stale.error?.code, -32601);
-  assert.ok(!("result" in stale));
+  assert.ok("result" in (await f.ask()));
   f.state.onReply = () => {
     f.hello(1);
   };
@@ -785,7 +779,7 @@ test("未接入历史读取的同步调用方只公布原能力，不触发存�
   assert.equal(existsSync(f.historyFile), false);
 });
 
-test("Hub 双 socket 对齐完整目录，越权、幂等冲突、退订、降级和重连", async () => {
+test("Hub 双 socket 对齐完整目录，越权、幂等冲突、退订和重连", async () => {
   const f = await loopback(),
     b = await f.connect();
   const project = { hostId: f.hostId, projectId: f.projectId };
@@ -804,11 +798,10 @@ test("Hub 双 socket 对齐完整目录，越权、幂等冲突、退订、降�
   };
   const aEvents = notices(f.ws),
     bEvents = notices(b.ws);
-  await Promise.all([f.hello(), b.hello(2)]);
-  const [v3, v2] = await Promise.all([f.ask(list, project), b.ask(list, project)]);
+  await Promise.all([f.hello(), b.hello()]);
+  const [v3, peer] = await Promise.all([f.ask(list, project), b.ask(list, project)]);
   assert.equal(f.sessionV3[list].result.parse(v3.result).sessions[0]?.titleSource, "sessionId");
-  assert.equal((v2.result as { sessions: { source: string }[] }).sessions[0]?.source, "native");
-  await b.hello();
+  assert.deepEqual(peer.result, v3.result);
   const aSub = f.sessionV3[subscribe].result.parse((await f.ask(subscribe, project)).result);
   const bSub = f.sessionV3[subscribe].result.parse((await b.ask(subscribe, project)).result);
   assert.equal(aSub.epoch, bSub.epoch);
@@ -827,7 +820,7 @@ test("Hub 双 socket 对齐完整目录，越权、幂等冲突、退订、降�
   assert.deepEqual(aEvents, [{ subscriptionId: aSub.subscriptionId, n: 1, ...result }]);
   assert.deepEqual(bEvents, [{ subscriptionId: bSub.subscriptionId, n: 1, ...result }]);
   await f.ask(unsubscribe, { hostId: f.hostId, subscriptionId: aSub.subscriptionId });
-  await b.hello(2);
+  await b.ask(unsubscribe, { hostId: f.hostId, subscriptionId: bSub.subscriptionId });
   const archive = { ...key, operationId: "archive", archived: true };
   assert.ok((await f.ask(meta, archive)).result);
   assert.deepEqual(
@@ -1029,7 +1022,7 @@ test("Hub 对账在交付前复核原连接能力、用户授权和实际日志"
     f.hello(2);
     f.hello(3);
   };
-  assert.equal((await ask(next)).error.code, -32601);
+  assert.ok((await ask(next)).result);
   f.state.onReply = () => {
     f.state.authorized = false;
   };
@@ -1045,7 +1038,7 @@ test("Hub 对账在交付前复核原连接能力、用户授权和实际日志"
 test("Hub WS sends the reply before bounded replay on the subscribing socket alone", async () => {
   const f = await loopback();
   const other = await f.connect();
-  await other.hello(2);
+  assert.equal((await other.hello(2)).error?.code, -32020);
   await f.hello();
   const sub = "session-v2/sessions/subscribe";
   f.publish("答案");
@@ -1058,7 +1051,7 @@ test("Hub WS sends the reply before bounded replay on the subscribing socket alo
   f.ws.on("message", (data) => frames.push(JSON.parse(String(data))));
   other.ws.on("message", (data) => foreign.push(JSON.parse(String(data))));
   const input = { ...f.at, incarnation: opened.incarnation, since: 0 };
-  assert.equal((await other.ask(sub, input)).error?.code, -32601);
+  assert.equal((await other.ask(sub, input)).error?.code, -32600);
   const ack = await f.ask(sub, input);
   const result = f.sessionV3[sub].result.parse(ack.result);
   assert.equal(result.watermark, opened.watermark);

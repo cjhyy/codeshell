@@ -11,10 +11,6 @@
       "import": "./dist/index.js"
     },
     "./package.json": "./package.json",
-    "./session-v2": {
-      "types": "./dist/session-v2.d.ts",
-      "import": "./dist/session-v2.js"
-    },
     "./mobile-session": {
       "types": "./dist/session/mobileSession.d.ts",
       "import": "./dist/session/mobileSession.js"

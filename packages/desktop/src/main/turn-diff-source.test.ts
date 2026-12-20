@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { captureTurn } from "./__tests__/turn-diff-fixture";
-import { getSessionTranscriptPage } from "./transcript-reader";
 import { project, type Frame } from "../../scripts/session-items-fixture";
 import type { SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
 
@@ -67,10 +66,7 @@ test("live, paged journal, cold fold and resume keep the linked checkout at capt
   } while (after);
   expect(snapshots).toHaveLength(1);
   expect(snapshots[0]?.captureSource).toEqual(source);
-  const tail = await getSessionTranscriptPage(sid, { maxBytes: 100 });
-  expect(tail.hasMore).toBe(true);
-  const full = await getSessionTranscriptPage(sid, { maxBytes: 1024 * 1024 });
-  expect(full.hasMore).toBe(false);
+  expect(readOutputJournal(sessionsRoot(), sid, { maxFrames: 1 }).complete).toBe(false);
   const card = reopened(sid);
   expect(card?.files?.[0]?.diff?.text).toBe(live.files[0]!.diff);
   expect(card?.captureSource).toEqual(source);

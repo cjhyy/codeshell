@@ -189,19 +189,13 @@ export async function runTurnExclusive({
   // submissions without a window own a separate per-task mode and beforeInput check.
   const mode = config.permissionMode ?? "default";
   // A foreground send rechecks the actual executor as this turn's choice.
-  // Workbench hooks carry the negotiated version. Main IPC is always v2.
-  const version =
-    !initialBackground && callerWebContentsId !== undefined && hooks
-      ? (hooks.sessionProtocol ?? 2)
-      : 3;
   const settings =
     initialBackground || callerWebContentsId !== undefined
       ? await deps.admitRun?.({
           sessionId,
-          version,
+          version: 3,
           requested: {
             planMode: config.planMode,
-            ...(version === 2 && { model: entry.modelKey, permission: mode }),
           },
           ...(initialBackground ? { hostMode: mode } : { identityOnly: true }),
         })

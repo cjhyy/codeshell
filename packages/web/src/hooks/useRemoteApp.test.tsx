@@ -224,7 +224,7 @@ describe("useRemoteApp session switching recovery", () => {
     setupBrowser();
     const hook = await renderHook(() =>
       useRemoteApp({
-        sessionCatalog: "all",
+
         externalCliSessions: mimi,
         externalRoomApprovals: mimi,
       }),
@@ -6044,9 +6044,7 @@ describe("remote subagents", () => {
 
 test("an external Goal consent reaches the native workbench on its selected connection", async () => {
   setupBrowser();
-  const hook = await renderHook(() =>
-    useRemoteApp({ sessionCatalog: "all", externalGoalConsent: true }),
-  );
+  const hook = await renderHook(() => useRemoteApp({ externalGoalConsent: true }));
   const ws = FakeWebSocket.instances[0]!;
   const host = new V3Host(ws);
   host.rows = [v3Row("codex-fixture", { runtime: "codex" })];

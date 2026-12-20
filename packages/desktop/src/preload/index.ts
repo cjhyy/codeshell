@@ -64,7 +64,7 @@ import { createNotificationNavigationApi } from "./notification-navigation-api";
 import { createOperationResolutionApi } from "./operation-resolution-api";
 import { createOptimizationLabApi } from "./optimization-lab-api";
 import { createComputerUseSettingsApi } from "./computer-use-api";
-import { createSessionTranscriptApi } from "./session-transcript-api";
+import { createSessionOutputRecoveryApi } from "./session-output-recovery-api";
 import { createBackgroundWorkApi, type BackgroundJobProgress } from "./background-work-api";
 import { createModelTraceApi } from "./model-trace-api";
 import { createQuotaApi } from "./quota-api";
@@ -1070,8 +1070,7 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("quickChat:isClaimActive", id, claimId),
   cleanupQuickChatSession: (id: string, claimId: string) =>
     ipcRenderer.invoke("quickChat:cleanupSession", id, claimId),
-  renameSession: (id: string, title: string) => ipcRenderer.invoke("sessions:rename", id, title),
-  ...createSessionTranscriptApi(ipcRenderer, desktopHost),
+  ...createSessionOutputRecoveryApi(ipcRenderer),
   modelTraces: createModelTraceApi(ipcRenderer),
   /**
    * Re-subscribe to a session's main-held event snapshot after a remount.

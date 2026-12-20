@@ -161,10 +161,6 @@ export function historyPorts() {
         commands.push(command);
         return index.readHistory(command);
       },
-      list: async (...args) => db.request("session-v2/list", args),
-      output: forbidden,
-      item: forbidden,
-      attachment: forbidden,
       recoverMobileProject: forbidden,
       inputReservation: forbidden,
       inputEvidence: forbidden,
@@ -298,6 +294,12 @@ export function result(reply: MobileSessionReadReply) {
 }
 
 export function failure(reply: MobileSessionReadReply, code: number) {
-  expect(reply).toEqual({ error: { code, message: expect.any(String) } });
+  expect(reply).toEqual({
+    error: {
+      code,
+      message: expect.any(String),
+      ...(code === -32020 && { data: { supportedSessionVersions: [3] } }),
+    },
+  });
   if ("error" in reply) expect(Buffer.byteLength(reply.error.message)).toBeLessThan(80);
 }

@@ -12,30 +12,24 @@ import {
   mobileWorkspaceFile,
   negotiateSessionVersion,
   type MobileHostReadMethod,
-  type SessionAttachmentParams,
   sessionAccessRevoked,
   sessionDirectoryChanged,
   sessionInputConflict,
   type SessionInput,
   type SessionInputKey,
   type SessionInputReceipt,
-  type MobileActivity,
   type MobileSessionReadReply,
-  type MobileSessionReadRoute,
   sessionHostInitialize,
   sessionUpgradeRequired,
   supportedSessionVersions,
   unassignedSessionProject,
-  sessionV2,
   sessionV3,
   type SessionHistoryReadMethod,
-  type SessionReadMethod,
-  type SessionV2Method,
-  type SessionV2Params,
-  type SessionV2Result,
+  type SessionV3Method,
+  type SessionV3Params,
+  type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
-  readSessionAttachment,
   sessionHistoryReply,
   openSessionHistory,
   recoverSessionHistory,
@@ -44,7 +38,6 @@ import {
   type LiveParams,
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
-  type SessionV2Directory,
 } from "@cjhyy/code-shell-host/session-v2";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { InvalidParams, WorkerCommandError, type DesktopHostMethod } from "./server.js";
@@ -66,8 +59,7 @@ interface ReadWorkspace {
 }
 
 export interface SessionReadAuthority {
-  activity?(value: MobileActivity): void;
-  version?: 2 | 3;
+  version?: 3;
   push?: boolean;
   sessionPush?: boolean;
   permit?: Int32Array;
@@ -135,24 +127,6 @@ export interface SessionV2Storage {
     rootsWithIdentity?: readonly MobileDraftRoot[],
   ): Promise<InputReservation | null>;
   inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
-  list(
-    params: SessionV2Params<"session-v2/sessions/list">,
-    access: { rootIds: readonly string[]; scope: string; mobile?: boolean },
-  ): Promise<(SessionV2Result<"session-v2/sessions/list"> & { activity?: MobileActivity }) | null>;
-  output(
-    params: SessionV2Params<"session-v2/sessions/readOutput">,
-    rootIds: readonly string[],
-    mobile?: boolean,
-  ): Promise<
-    (SessionV2Result<"session-v2/sessions/readOutput"> & { activity?: MobileActivity }) | null
-  >;
-  attachment: (
-    ...args: Parameters<SessionV2Directory["attachment"]>
-  ) => Promise<ReturnType<SessionV2Directory["attachment"]>>;
-  item(
-    params: SessionV2Params<"session-v2/sessions/readItem">,
-    rootIds: readonly string[],
-  ): Promise<SessionV2Result<"session-v2/sessions/readItem"> | null>;
 }
 
 export function sessionV2Methods(
@@ -197,10 +171,10 @@ export function sessionV2Methods(
     capture: workspace && ((scope) => workspace(scope, false, directoryRead)),
   });
 
-  function parse<M extends SessionV2Method>(method: M, params: unknown): SessionV2Params<M> {
-    const validated = sessionV2[method].params.safeParse(params);
+  function parse<M extends SessionV3Method>(method: M, params: unknown): SessionV3Params<M> {
+    const validated = sessionV3[method].params.safeParse(params);
     if (!validated.success) throw new InvalidParams();
-    return validated.data as SessionV2Params<M>;
+    return validated.data as SessionV3Params<M>;
   }
 
   async function assertHost(hostId: string, ctx: SessionReadAuthority) {
@@ -278,21 +252,16 @@ export function sessionV2Methods(
     return value;
   }
 
-  function read<M extends SessionReadMethod>(
+  function read<M extends "session-v2/projects/list">(
     method: M,
-    run: (input: SessionV2Params<M>, ctx: SessionReadAuthority) => Promise<SessionV2Result<M>>,
-    scoped = false,
+    run: (input: SessionV3Params<M>, ctx: SessionReadAuthority) => Promise<SessionV3Result<M>>,
   ): readonly [M, DesktopHostMethod] {
     const handle = async (ctx: SessionReadAuthority, params: unknown) =>
-      sessionV2[method].result.parse(await run(parse(method, params), ctx));
+      sessionV3[method].result.parse(await run(parse(method, params), ctx));
     handlers.set(method, handle);
     return [
       method,
       {
-        ...(scoped && {
-          historyRead: "session-v2" as const,
-          sessionId: (params) => (parse(method, params) as { sessionId?: string }).sessionId,
-        }),
         run: (ctx, params) => handle(desktop(ctx), params),
       },
     ];
@@ -352,8 +321,7 @@ export function sessionV2Methods(
     if (!version)
       throw new WorkerCommandError({
         code: sessionUpgradeRequired,
-        message:
-          "Session protocol version mismatch. Upgrade the client and Host to matching versions.",
+        message: "Session protocol mismatch. Upgrade the client or Host.",
         data: { supportedSessionVersions },
       });
     const hostId = await storage.hostId();
@@ -385,39 +353,6 @@ export function sessionV2Methods(
         projects: authorized.map(({ id, name }) => ({ projectId: id, name: name.slice(0, 512) })),
       };
     }),
-    read("session-v2/sessions/list", async (input, ctx) => {
-      const result = await projectRead(input, ctx, (rootIds, scope) =>
-        storage.list(input, { rootIds, scope, ...(ctx.activity && { mobile: true }) }),
-      );
-      if (!result) throw directoryChanged();
-      const { activity, ...page } = result;
-      const sessions = page.sessions.filter(({ sessionId }) => ctx.visible(sessionId));
-      const allowed = new Set(sessions.map((s) => s.sessionId));
-      if (activity?.sessions)
-        ctx.activity?.({ sessions: activity.sessions.filter((row) => allowed.has(row.sessionId)) });
-      return { ...page, sessions };
-    }),
-    read(
-      "session-v2/sessions/readOutput",
-      async (input, ctx) => {
-        const { activity, ...output } = await projectRead(input, ctx, (roots) =>
-          requireSession(storage.output(input, roots, !!ctx.activity)),
-        );
-        if (activity?.steps)
-          ctx.activity?.({
-            steps: activity.steps,
-            ...(activity.media?.length && { media: activity.media }),
-          });
-        return output;
-      },
-      true,
-    ),
-    read(
-      "session-v2/sessions/readItem",
-      (input, ctx) =>
-        projectRead(input, ctx, (roots) => requireSession(storage.item(input, roots))),
-      true,
-    ),
   ]);
   const deliveries = new WeakMap<object, () => void>();
   function checkDelivery(result: unknown) {
@@ -544,24 +479,6 @@ export function sessionV2Methods(
     return directory.service.snapshot(desktopDirectoryAuthority(directory, ctx), projectId);
   }
 
-  async function resolveSession(
-    ctx: SessionReadAuthority,
-    params: unknown,
-  ): Promise<MobileSessionReadRoute> {
-    const { hostId, sessionId } = parse("session-v2/resolve", params);
-    await assertHost(hostId, ctx);
-    const projectId = await storage.registeredProject(sessionId);
-    ctx.assertCurrent();
-    if (projectId === null) return { kind: "legacy" };
-    if (!ctx.visible(sessionId)) throw new HostRevokedError();
-    const cwd = await projectRead(
-      { hostId, projectId, sessionId },
-      ctx,
-      async (_roots, _scope, current) => current?.cwd,
-    );
-    return { kind: "v2", projectId, ...(cwd && { cwd }) };
-  }
-
   function keyOf({
     hostId,
     projectId,
@@ -649,9 +566,7 @@ export function sessionV2Methods(
     };
   }
 
-  handlers.set("session-v2/resolve", resolveSession);
   handlers.set("session-v2/sessions/getInputReceipt", getReceipt);
-  reads.set("session-v2/resolve", { run: (ctx, params) => resolveSession(desktop(ctx), params) });
   reads.set(
     "session-v2/sessions/getInputReceipt",
     command("session-v2/sessions/getInputReceipt", (ctx, params) =>
@@ -734,7 +649,7 @@ export function sessionV2Methods(
         const result = await projectRead(
           detail,
           authority,
-          async (roots, _scope, session, current) => {
+          async (_roots, _scope, session, current) => {
             const check = () => {
               current();
               if (
@@ -745,10 +660,26 @@ export function sessionV2Methods(
             };
             check();
             if (!session || session.cwd !== workspace) throw new HostRevokedError();
-            const item = await requireSession(storage.item(detail, roots));
+            const read = "session-v2/items/read";
+            const load = handlers.get(read);
+            if (!load || authority.version !== 3 || !canReadHistory(authority.capture))
+              throw new HostRevokedError();
+            const { hostId, sessionId, turnId, itemId } = detail;
+            const response = await load(authority, {
+              hostId,
+              sessionId,
+              turnId,
+              itemIds: [itemId],
+            });
+            checkDelivery(response);
             check();
-            if (item.status !== "ok" || !item.text) return { status: "denied" };
-            const file = await readLinkedText(session.cwd, item.text, target, check);
+            const item = sessionV3[read].result
+              .parse(response)
+              .data.find((row) => row.itemId === itemId && row.turnId === turnId);
+            if (!item || (item.type !== "userMessage" && item.type !== "agentMessage"))
+              return { status: "denied" };
+            const file = await readLinkedText(session.cwd, item.text.text, target, check);
+            checkDelivery(response);
             check();
             return file;
           },
@@ -784,21 +715,12 @@ export function sessionV2Methods(
         }
         return { result };
       }
-      let activity: MobileActivity | undefined;
       const result =
         method === "session-v2/sessions/getInputReceipt"
           ? await getReceipt(authority, params, draft)
-          : await run(
-              {
-                ...authority,
-                activity: (value) => {
-                  activity = value;
-                },
-              },
-              params,
-            );
+          : await run(authority, params);
       authority.assertCurrent();
-      return { result, ...(activity && { activity }) };
+      return { result };
     } catch (error) {
       return { error: mobileError(error) };
     }
@@ -845,36 +767,6 @@ export function sessionV2Methods(
     }
   }
 
-  async function mobileAttachment(
-    input: SessionAttachmentParams,
-    authority: SessionReadAuthority,
-    signal: AbortSignal,
-  ) {
-    try {
-      return await projectRead(
-        input,
-        authority,
-        async (roots, _scope, workspace, assertCurrent) => {
-          if (!workspace || !authority.visible(input.sessionId)) throw new HostRevokedError();
-          const resolved = await requireSession(storage.attachment(input, roots));
-          assertCurrent();
-          if (resolved.status !== "ok") return resolved;
-          const result = await readSessionAttachment(
-            workspace.cwd,
-            input.sessionId,
-            resolved.file,
-            signal,
-          );
-          assertCurrent();
-          if (!authority.visible(input.sessionId)) throw new HostRevokedError();
-          return result;
-        },
-      );
-    } catch (error) {
-      if (error instanceof HostRevokedError) return { status: "denied" as const };
-      throw error;
-    }
-  }
   return {
     initialize,
     liveSource,
@@ -889,7 +781,6 @@ export function sessionV2Methods(
     reads,
     mobileRead,
     mobileReserve,
-    mobileAttachment,
     desktopHistoryAuthority,
     ...history,
   };

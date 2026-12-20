@@ -1,9 +1,7 @@
 /**
  * Session v3: turns and typed items read through one surface.
  *
- * Only the methods that are new in v3 are declared here. `session-v2.ts`
- * composes the complete v3 table with the input methods both versions share,
- * and owns version selection. Nothing here is reachable under version 2.
+ * The public protocol entry combines these methods with projects and input receipts.
  */
 import { z } from "zod";
 import { permissionModes } from "../permission-mode.js";

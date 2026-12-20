@@ -1,3 +1,4 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -185,6 +186,7 @@ describe("Panel App update controls", () => {
   });
 
   afterEach(async () => {
+    workbenchDirectory.publish([]);
     await act(async () => {
       root.unmount();
       await flushMicrotasks();
@@ -750,10 +752,15 @@ describe("Panel App update controls", () => {
         { kind: "tool-job", count: 1, label: "editor-runtime" },
       ],
     };
+    workbenchDirectory.publish([
+      {
+        sessionId: "session-7",
+        projectId: "p",
+        source: { origin: "desktop" },
+        title: "视频剪辑评审",
+      } as Parameters<typeof workbenchDirectory.publish>[0][number],
+    ]);
     Object.assign(window.codeshell, {
-      listSessions: async () => [
-        { id: "session-7", title: "视频剪辑评审", file: "", size: 0, createdAt: 0, updatedAt: 0 },
-      ],
       installPanelAppUpdate: async (input: { force?: boolean }) => {
         installs.push(input);
         return input.force ? { ok: true, id: "video-studio" } : blocked;

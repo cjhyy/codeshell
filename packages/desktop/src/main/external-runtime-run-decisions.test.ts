@@ -132,7 +132,7 @@ describe("external start takes permission and model from the Host", () => {
     expect(run.asked).toEqual([
       {
         sessionId: "s-1",
-        version: 2,
+        version: 3,
         requested: {
           permission: "bypassPermissions",
           model: "claude-code/sonnet",

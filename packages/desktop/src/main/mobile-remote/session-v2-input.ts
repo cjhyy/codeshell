@@ -4,7 +4,7 @@ import {
   encodeSessionInputIntent,
   mobileInputAttachmentBatch,
   sessionAccessRevoked,
-  sessionV2,
+  sessionV3,
   type MobileSessionReadReply,
   type SessionInput,
   type SessionInputKey,
@@ -27,7 +27,7 @@ type PhoneRequest = {
   viewerId: string;
   deviceId: string;
   params: unknown;
-  sessionVersion?: 2 | 3;
+  sessionVersion?: 3;
 };
 
 interface PhoneSessionInputCommands {
@@ -59,7 +59,7 @@ interface PhoneSessionInputCommands {
     command: {
       viewerId: string;
       deviceId: string;
-      sessionVersion?: 2 | 3;
+      sessionVersion?: 3;
       key: SessionInputKey;
       input: MobileSessionInputFields;
     },
@@ -102,7 +102,7 @@ export async function preparePhoneInputAttachments(
     const prior = await deps.lookup(deviceId, key, lifetime, authority.draft);
     if ("error" in prior) return prior;
     if (
-      sessionV2["session-v2/sessions/getInputReceipt"].result.parse(prior.result).status !==
+      sessionV3["session-v2/sessions/getInputReceipt"].result.parse(prior.result).status !==
       "missing"
     )
       return { error: { code: -32602, message: "An input already exists for these attachments" } };
@@ -137,7 +137,7 @@ export async function submitPhoneSessionInput(
   request: PhoneRequest,
   lifetime: AbortSignal,
 ): Promise<MobileSessionReadReply> {
-  const parsed = sessionV2["session-v2/sessions/submitInput"].params.safeParse(request.params);
+  const parsed = sessionV3["session-v2/sessions/submitInput"].params.safeParse(request.params);
   if (!parsed.success || parsed.data.channel !== "mobile")
     return { error: { code: -32602, message: "Invalid session input" } };
   const submitted = parsed.data;
@@ -157,7 +157,7 @@ export async function submitPhoneSessionInput(
   if ("error" in prior) {
     if (prior.error.code !== sessionAccessRevoked) return prior;
   } else {
-    const receipt = sessionV2["session-v2/sessions/getInputReceipt"].result.parse(prior.result);
+    const receipt = sessionV3["session-v2/sessions/getInputReceipt"].result.parse(prior.result);
     if (receipt.status !== "missing") return { result: { receipt } };
   }
 
@@ -189,7 +189,7 @@ export async function submitPhoneSessionInput(
       await deps.reject(key, admitted.token, outcome.message, lifetime);
     let final = await lookup();
     if ("error" in final) return final;
-    const parseReceipt = sessionV2["session-v2/sessions/getInputReceipt"].result;
+    const parseReceipt = sessionV3["session-v2/sessions/getInputReceipt"].result;
     let confirmed = parseReceipt.parse(final.result);
     // The worker can acknowledge admission while its initial transcript and
     // journal are still being written. Retry the read only for a fresh input.

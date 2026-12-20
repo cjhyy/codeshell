@@ -15,7 +15,6 @@ import {
   ExternalRuntimeSessionRecorder,
   bindExternalRuntimeOutput,
 } from "./external-runtime-state";
-import { transcriptToFoldItems } from "./transcript-reader";
 import { project } from "../../scripts/session-items-fixture";
 import { projectAskUserToolCards } from "../renderer/messages/askUserToolProjection";
 import { readApprovalSubmission, externalDecisionPayload } from "../preload/approval-submission";
@@ -691,31 +690,24 @@ test("router fallback without owner, isolated from provider admission", async ()
   await f.complete();
   observation("fallback", { owner: 33, delivered: card.target, action: res.result.action });
 });
-test("malformed persisted metadata and legacy text do not create answers", () => {
-  const data = { toolName: "AskUserQuestion", toolCallId: "only", result: "文字" };
-  const answers = [
-    undefined,
-    { status: "answered", answer: "不一致" },
-    { status: "answered", answer: 4 },
-    { status: "cancelled", answer: "多余" },
-  ];
-  const items = transcriptToFoldItems(
-    answers
-      .map((question, i) =>
-        JSON.stringify({
+test("a result string is never interpreted as an answer without a structured outcome", () => {
+  const { open } = project(
+    [undefined, { status: "cancelled" }, { status: "answered", answer: "答复" }].map(
+      (question, i) => ({
+        type: "tool_result",
+        result: {
           id: String(i),
-          type: "tool_result",
-          turnNumber: 0,
-          timestamp: 1,
-          data: { ...data, question },
-        }),
-      )
-      .join("\n"),
+          toolName: "AskUserQuestion",
+          presentation: "question",
+          result: "文字",
+          question,
+        },
+      }),
+    ),
   );
-  const outcomes = items.flatMap((x: any) =>
-    x.event?.type === "tool_result" ? [x.event.result.question] : [],
-  );
-  expect(outcomes).toEqual([undefined, undefined, undefined, { status: "cancelled" }]);
+  const rows = open.turns.flatMap((t) => t.items ?? []).filter((row) => row.type === "question");
+  expect(rows.map((row) => row.answer?.text)).toEqual([undefined, undefined, "答复"]);
+  expect(rows.map((row) => row.outcome)).toEqual([undefined, "cancelled", "answered"]);
 });
 // Explicit consistency assertions below. Every failure is retained, independent of the original suites.
 for (const point of ["tool_use_start", "tool_result"]) {

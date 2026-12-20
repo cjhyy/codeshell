@@ -2,7 +2,6 @@ import { EventEmitter } from "node:events";
 import { describe, expect, spyOn, test } from "bun:test";
 import {
   type SessionHistoryReadMethod,
-  sessionHostInitialize,
   sessionV3,
   sessionV3ReadMethods,
   validateSessionV3HostResult,
@@ -97,7 +96,7 @@ test.each(["port", "workbench"] as const)(
     const log = spyOn(desktopLogger, "dlog").mockImplementation(() => {});
     const pending = Promise.withResolvers<void>();
     const methods = new Map<string, DesktopHostMethod>([
-      ["sessions/listDisk", { run: () => pending.promise }],
+      ["tasks/list", { run: () => pending.promise }],
       ["agent/subscribe", { sessionId: () => sessionId, run: () => pending.promise }],
       ["projects/trust", { run: () => "trusted" }],
     ]);
@@ -107,7 +106,7 @@ test.each(["port", "workbench"] as const)(
     server.setOwner(sessionId, 1);
     const read = () => server.readWorkbenchOutput(identity, { sessionId });
     try {
-      for (let id = 1; id <= 127; id++) port.request(id, "sessions/listDisk");
+      for (let id = 1; id <= 127; id++) port.request(id, "tasks/list");
       const compatibilityRead = read();
       expect(log).not.toHaveBeenCalled();
       if (route === "workbench") await expect(read()).rejects.toThrow("Too many pending");
@@ -127,7 +126,7 @@ test.each(["port", "workbench"] as const)(
             portRequests: 127,
             workbenchRequests: 1,
             byMethod: [
-              { method: "sessions/listDisk", count: 127, oldestMs: expect.any(Number) },
+              { method: "tasks/list", count: 127, oldestMs: expect.any(Number) },
               { method: "agent/subscribe", count: 1, oldestMs: expect.any(Number) },
             ],
           },
@@ -271,10 +270,7 @@ describe("Desktop Host grants", () => {
 
   test("the hosted read returns the existing catalog and rejects unrelated arguments", async () => {
     const { listDesktopLinkProviders } = await import("../link-provider-catalog.js");
-    const server = new DesktopHostServer(
-      "0.12-test",
-      desktopHostMethods(async () => ({ sessions: [], nextCursor: null })),
-    );
+    const server = new DesktopHostServer("0.12-test", desktopHostMethods());
     const port = connect(server, frame(1));
     port.request(1, "links/listLocalProviders", { sessionId });
     const reply = new Promise<void>((resolve) => port.once("result", resolve));
@@ -284,41 +280,15 @@ describe("Desktop Host grants", () => {
     expect(port.responses(2)[0]?.result).toEqual(await listDesktopLinkProviders());
   });
 
-  test("the workbench list uses the same bounded visible rows as the old IPC", async () => {
-    const queries: unknown[] = [];
-    const server = new DesktopHostServer(
-      "test",
-      desktopHostMethods(async (options) => {
-        queries.push(options);
-        return { sessions: [], nextCursor: null };
-      }),
-    );
-    const port = connect(server, frame(1));
-    port.request(1, "sessions/listDisk", {
-      limit: 500,
-      sessionId: "open",
-      cursor: "30",
-      cwds: ["another"],
-      baseDir: "other-root",
-      includeArchived: true,
-      includeSubagents: true,
-    });
-    port.request(2, "sessions/listDisk", { parentSessionId: "." });
-    port.request(3, "host/listDiskSessions", { limit: 200 });
+  test("the private storage query is not a workbench method", async () => {
+    const port = connect(new DesktopHostServer("test", desktopHostMethods()), frame(1));
+    port.request(1, "host/listDiskSessions", { limit: 200 });
     await tick();
-    expect(queries).toEqual([
-      { limit: 200, cursor: "30", parentSessionId: undefined, sessionId: "open" },
-    ]);
-    expect(port.responses(1)[0]?.result).toEqual({ sessions: [], nextCursor: null });
-    expect(port.responses(2)[0]?.error?.code).toBe(-32602);
-    expect(port.responses(3)[0]?.error?.code).toBe(-32601);
+    expect(port.responses(1)[0]?.error?.code).toBe(-32601);
   });
 
   test("initialization negotiates the protocol before discovery and rejects unexpected port transfer", () => {
-    const server = new DesktopHostServer(
-      "0.12-test",
-      desktopHostMethods(async () => ({ sessions: [], nextCursor: null })),
-    );
+    const server = new DesktopHostServer("0.12-test", desktopHostMethods());
     const port = new TestPort();
     server.bind(frame(1), port);
     expect(port.started).toBe(true);
@@ -330,7 +300,7 @@ describe("Desktop Host grants", () => {
     expect(port.responses(3)[0]?.result).toMatchObject({
       protocolVersion: "2.0",
       host: { kind: "electron", version: "0.12-test" },
-      methods: ["links/listLocalProviders", "sessions/listDisk"],
+      methods: ["links/listLocalProviders"],
       contracts: expect.any(Object),
     });
     const extraPort = new TestPort();
@@ -1028,7 +998,6 @@ describe("negotiated history on Desktop Host ports", () => {
   const items = "session-v2/items/list";
   const read = "session-v2/items/read";
   const open = "session-v2/sessions/open";
-  const legacy = "session-v2/sessions/readItem";
   const changes = "session-v2/sessions/changes";
   const history = [open, turns, items, read, changes];
   const address = { hostId, sessionId };
@@ -1045,7 +1014,7 @@ describe("negotiated history on Desktop Host ports", () => {
   ) {
     const calls: string[] = [];
     const reads = new Map<string, DesktopHostMethod>();
-    for (const method of [projects, legacy, ...sessionV3ReadMethods]) {
+    for (const method of [projects, ...sessionV3ReadMethods]) {
       reads.set(method, {
         ...(history.includes(method) && {
           historyRead: "session-v2" as const,
@@ -1257,15 +1226,10 @@ describe("negotiated history on Desktop Host ports", () => {
       },
     });
     const { server } = setup(
-      (_, params) =>
-        Array.isArray(params?.sessionVersions) && params.sessionVersions.includes(3)
-          ? offer(turns, projects)
-          : sessionHostInitialize(2, hostId, {}),
+      () => offer(turns, projects),
       (method, context) => {
         seen.push([method, "historyEnvelopeBytes" in context, context.historyEnvelopeBytes]);
         if (method === projects) return { hostId, projects: [] };
-        if (method === legacy)
-          return { ...address, projectId: "p", itemId: "i", status: "missing" };
         return result;
       },
     );
@@ -1282,18 +1246,10 @@ describe("negotiated history on Desktop Host ports", () => {
     expect(port.responses(2)[0]?.result).toBe(result);
     expect(port.responses(exact)[0]?.result).toBe(result);
     expect(port.responses(escaped)[0]?.result).toEqual({ hostId, projects: [] });
-    port.request(3, "initialize", { sessionVersions: [2] });
-    await tick();
-    port.request(4, turns, address);
-    port.request(escaped, legacy, { ...address, projectId: "p", itemId: "i", after: "a" });
-    await tick();
-    expect(port.responses(4)[0]?.error?.code).toBe(-32601);
-    expect(port.responses(escaped)[1]?.result).toHaveProperty("status", "missing");
     expect(seen).toEqual([
       [turns, true, 34],
       [turns, true, 1024],
       [projects, false, undefined],
-      [legacy, false, undefined],
     ]);
   });
 
@@ -1416,7 +1372,7 @@ describe("negotiated history on Desktop Host ports", () => {
     expect(calls).toEqual([items]);
   });
 
-  test.each(["withdraw", "restore", "version", "retain", "failure"] as const)(
+  test.each(["withdraw", "restore", "retain", "failure"] as const)(
     "a pending turn page requires uninterrupted access across hello (%s)",
     async (change) => {
       let reply: unknown = offer(turns);
@@ -1430,20 +1386,13 @@ describe("negotiated history on Desktop Host ports", () => {
       await tick();
       port.request(2, turns, address);
       expect(calls).toEqual([turns]);
-      if (change === "version") {
-        reply = sessionHostInitialize(2, hostId, {});
-        port.request(3, "initialize", { sessionVersions: [2] });
-        await tick();
-        expect(port.responses(3)[0]?.result).toEqual(reply);
-      } else {
-        reply = change === "retain" ? offer(turns, items) : offer(projects);
-        if (change === "failure") reply = { ...offer(projects), hostId: "" };
-        port.request(3, "initialize", hello);
-        await tick();
-        if (change === "failure") expect(port.responses(3)[0]?.error?.code).toBe(-32603);
-        else expect(port.responses(3)[0]?.result).toEqual(reply);
-      }
-      if (change === "version" || change === "restore") {
+      reply = change === "retain" ? offer(turns, items) : offer(projects);
+      if (change === "failure") reply = { ...offer(projects), hostId: "" };
+      port.request(3, "initialize", hello);
+      await tick();
+      if (change === "failure") expect(port.responses(3)[0]?.error?.code).toBe(-32603);
+      else expect(port.responses(3)[0]?.result).toEqual(reply);
+      if (change === "restore") {
         reply = offer(turns);
         port.request(4, "initialize", hello);
         await tick();

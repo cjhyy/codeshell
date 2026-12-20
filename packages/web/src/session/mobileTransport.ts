@@ -1,6 +1,8 @@
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import {
-  mobileActivity,
+  mobileReadWorkspaceFile,
+  mobileWorkspaceFile,
+  mobileFilePreview,
   mobileInputAttachmentBatch,
   mobilePrepareInputAttachments,
   sessionV3,
@@ -25,7 +27,10 @@ const required: readonly SessionV3Method[] = [
   "session-v2/items/read",
 ];
 /** Phone-only Host methods that share the socket's request budget. */
-const phoneMethods = { [mobilePrepareInputAttachments]: mobileInputAttachmentBatch } as const;
+const phoneMethods = {
+  [mobileReadWorkspaceFile]: { params: mobileWorkspaceFile, result: mobileFilePreview },
+  [mobilePrepareInputAttachments]: mobileInputAttachmentBatch,
+} as const;
 type PhoneMethod = keyof typeof phoneMethods;
 type Method = SessionV3Method | PhoneMethod;
 /** The upload slots the Host reserved, one per accepted file. */
@@ -109,10 +114,14 @@ export class MobileSessionPort implements SessionTransport {
   }
 
   /** Upload slots for one work input, under the same request limit as reads. */
-  prepareAttachments(
-    params: MobileInputAttachmentBatch,
-  ): Promise<MobilePreparedUploads> {
+  prepareAttachments(params: MobileInputAttachmentBatch): Promise<MobilePreparedUploads> {
     return this.enqueue(mobilePrepareInputAttachments, params) as Promise<MobilePreparedUploads>;
+  }
+
+  readFile(params: ReturnType<typeof mobileWorkspaceFile.parse>) {
+    return this.enqueue(mobileReadWorkspaceFile, params) as Promise<
+      ReturnType<typeof mobileFilePreview.parse>
+    >;
   }
 
   private enqueue(method: Method, params: unknown): Promise<unknown> {
@@ -209,12 +218,7 @@ export class MobileSessionPort implements SessionTransport {
         throw malformed();
       throw Object.assign(new Error(error.message), { code: error.code });
     }
-    if (
-      !("result" in event) ||
-      keys.some((key) => key !== "result" && key !== "activity") ||
-      ("activity" in event && !mobileActivity.safeParse(event.activity).success)
-    )
-      throw malformed();
+    if (!("result" in event) || keys.some((key) => key !== "result")) throw malformed();
     const parsed = schema(method).result.safeParse(event.result);
     if (!parsed.success) throw malformed();
     if (method === "initialize") {

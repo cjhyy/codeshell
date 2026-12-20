@@ -8,8 +8,8 @@ import {
   type SessionHistoryReadCommand,
   type SessionHistoryReadReply,
 } from "./session-history-read.js";
-import { listDiskSessions, listSessions, type DesktopSessionSummary } from "./sessions-service.js";
-import type { SessionHistoryRow, SessionIndexPage } from "./session-index-reads.js";
+import { listDiskSessions } from "./sessions-service.js";
+import type { SessionIndexPage } from "./session-index-reads.js";
 
 function rootIsDirectory(root: string): boolean {
   try {
@@ -28,7 +28,6 @@ const sibling = (name: string) => new URL(`./${name}${ext}`, import.meta.url);
 
 export interface SessionIndex {
   hubCandidates(): Promise<HubSessionCandidate[] | undefined>;
-  history(): Promise<DesktopSessionSummary[]>;
   list(options: ListOptions): ReturnType<typeof listDiskSessions>;
   changed(id: string): Promise<void>;
   outputPublished(sessionId: string): void;
@@ -198,30 +197,6 @@ export function createSessionIndex(
       } catch {
         return;
       }
-    },
-    async history() {
-      const db = await storage;
-      await initial;
-      if (!closed && usable && db.mode === "sqlite") {
-        const rows = await db.query<SessionHistoryRow[]>("sessions/history");
-        if (rows) {
-          if (!watcher) watchRoot();
-          const indexed = new Map<string, DesktopSessionSummary | null>();
-          for (const { file, title, ...row } of rows) {
-            indexed.set(row.id, file ? { ...row, file, ...(title !== null && { title }) } : null);
-          }
-          // A CLI/SDK can publish the first session after this Host starts. One
-          // non-recursive name listing finds it without reopening indexed files.
-          const summaries = await listSessions(sessionsRoot, indexed);
-          for (const row of summaries) if (!indexed.has(row.id)) void changed(row.id);
-          return summaries;
-        }
-      }
-      return (
-        (await (await maintenance)
-          .request<DesktopSessionSummary[]>("sessions/historyFallback")
-          .catch(() => undefined)) ?? listSessions(sessionsRoot)
-      );
     },
     async list(options) {
       const db = await storage;

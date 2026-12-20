@@ -18,7 +18,7 @@ import { ModelTraceRecording } from "./ModelTraceRecording";
 import { ModelTraceEvents } from "./ModelTraceEvents";
 import { TraceCallTypeFilter, traceCallTypeLabel } from "./TraceCallType";
 import { ModelTraceExecutions } from "./ModelTraceExecutions";
-import { useModelTraceSessionTitles } from "./useModelTraceSessionTitles";
+import { useSessionTitles } from "../app/useSessionTitles";
 import { eventRequestId, mergeTraceCalls, traceTime } from "./modelTracePresentation";
 
 type TraceDetail = NonNullable<Awaited<ReturnType<ModelTraceApi["get"]>>>;
@@ -87,7 +87,7 @@ export function ModelTracesView({
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const titles = useModelTraceSessionTitles(revision);
+  const titles = Object.fromEntries(useSessionTitles());
   const [selectedSession, setSelectedSession] = useState<SessionScope | null>(
     initialSessionId
       ? { key: `session:${initialSessionId}`, sessionId: initialSessionId }

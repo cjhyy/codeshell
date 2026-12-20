@@ -184,7 +184,6 @@ export function createHubSessionHistory(options: Options) {
     let access: ReturnType<typeof authorize>;
     let checkWaiters: (() => void) | undefined;
     const prepare = async () => {
-      if (connection.version === null) return hostQueryError(id, -32600, "请先协商会话协议");
       if (connection.version !== sessionVersion3 || !grant) return unavailable();
       const parsed = sessionV3[method].params.safeParse(params);
       if (!parsed.success) return hostQueryError(id, -32602, "会话历史读取参数无效");
@@ -280,8 +279,6 @@ export function createHubSessionHistory(options: Options) {
 
   // 每个 Hub 共享下载并发限制，复核登录的回调只属于当前请求。
   const download = createSessionAttachmentHttp(
-    undefined,
-    undefined,
     async (_id, params, signal) => {
       const login = attachmentLogin.getStore();
       return login ? attachment(params, signal, login) : { status: "denied" };

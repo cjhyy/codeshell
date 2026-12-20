@@ -15,7 +15,6 @@ import {
   type SessionLiveSource,
   type DirectorySnapshot,
 } from "@cjhyy/code-shell-host/session-v2";
-import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
 import { isTerminalCommand } from "../../shared/pty.js";
 import { desktopSessionAttachmentMethod } from "../../shared/session-transport.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
@@ -169,24 +168,8 @@ const catalog: DesktopHostMethod = {
   },
 };
 
-export function desktopHostMethods(list: ListSessions): ReadonlyMap<string, DesktopHostMethod> {
-  return new Map<string, DesktopHostMethod>([
-    ["links/listLocalProviders", catalog],
-    [
-      "sessions/listDisk",
-      {
-        run(_context, params) {
-          let options: ReturnType<typeof rendererDiskSessionQuery>;
-          try {
-            options = rendererDiskSessionQuery(params);
-          } catch (error) {
-            throw new InvalidParams(error instanceof Error ? error.message : undefined);
-          }
-          return list(options);
-        },
-      },
-    ],
-  ]);
+export function desktopHostMethods(): ReadonlyMap<string, DesktopHostMethod> {
+  return new Map<string, DesktopHostMethod>([["links/listLocalProviders", catalog]]);
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -968,7 +951,7 @@ export class DesktopHostServer {
       liveReply?.delivered();
       liveReply = undefined;
       delivered?.(result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
-      if (sessionId && (method === "session-v2/sessions/readOutput" || history)) {
+      if (sessionId && history) {
         const seen = (connection.sessionV2Sessions ??= new Set());
         seen.delete(sessionId);
         seen.add(sessionId);

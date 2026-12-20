@@ -209,7 +209,7 @@ test("私有存储线程按单个主根返回登记身份，工作树执行路�
   }
 });
 
-test("私有存储线程的设置与元数据写入核验登记和主根，按操作号重放，不动旧列表", async () => {
+test("私有存储线程的设置与元数据写入核验登记和主根，按操作号重放", async () => {
   const f = await fixture();
   const taskInboxDirectory = join(f.base, "task-inbox");
   mkdirSync(taskInboxDirectory);
@@ -224,7 +224,7 @@ test("私有存储线程的设置与元数据写入核验登记和主根，按�
     const key = (operationId: string) => ({ hostId, sessionId, operationId });
     const access = { principal: "desktop:fixture", rootIds: [f.rootId], cwd: f.main };
     const record = (rootIds = [f.rootId]) =>
-      db.request<Record<string, unknown>>("session-v2/sessionRecord", [
+      db.request<{ directoryVersion: number }>("session-v2/sessionRecord", [
         { hostId, sessionId },
         rootIds,
         f.main,
@@ -240,10 +240,7 @@ test("私有存储线程的设置与元数据写入核验登记和主根，按�
         source: { runtime: "native", origin: "desktop" },
       }),
     ).toBe(true);
-    const before = await db.request<{ directoryVersion: number; sessions: unknown[] }>(
-      "session-v2/list",
-      [{ hostId, projectId }],
-    );
+    const before = await record();
 
     const patch = { permission: "plan", model: "model-1", effort: "high" };
     const written = {
@@ -288,13 +285,6 @@ test("私有存储线程的设置与元数据写入核验登记和主根，按�
         await db.request("session-v2/updateMeta", [key("denied"), { archived: true }, denied]),
       ).toBeNull();
     expect(await record(["another-root"])).toBeNull();
-    // Version 2 rows keep their shape; only the directory version moved.
-    const after = await db.request<{ directoryVersion: number; sessions: unknown[] }>(
-      "session-v2/list",
-      [{ hostId, projectId }],
-    );
-    expect(after!.sessions).toEqual(before!.sessions);
-    expect(after!.directoryVersion).toBe(before!.directoryVersion + 2);
   } finally {
     await db.close();
   }

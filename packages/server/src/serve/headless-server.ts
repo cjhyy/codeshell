@@ -1179,7 +1179,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         if (!identity || !hubInputs || !isHubSessionMethod(parsed.method)) return routeMessage(parsed);
         const { id, method } = parsed;
         if (typeof id !== "string" && typeof id !== "number") {
-          if (method === "initialize") sessionProtocol.version ??= null;
           sendToTab(ws, hostQueryError(null, -32600, "request id required"), "session-input");
           return;
         }
@@ -1344,10 +1343,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           return;
         }
-        // This helper only serves legacy Session list, transcript and journal queries.
+        // Only the separate passcode service uses Core session queries.
         // Without that surface, the normal worker policy rejects them as unavailable.
         const hostReply =
-          sessionProtocol.version !== sessionVersion3 &&
+          !hubAuth &&
           replyToHostSessionQuery(parsed, {
             storage: sessionStorage,
             workspaceCwd,
@@ -1364,10 +1363,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           });
         if (hostReply) {
           const reply = typeof hostReply === "string" ? hostReply : await hostReply;
-          if (typeof hostReply !== "string" && hubAuth && !(await hubAuth.authenticate(req))) {
-            ws.close(4401, "session expired");
-            return;
-          }
           if (!closing && ws.readyState === ws.OPEN) routeReply(ws, reply, "host-session-query");
           return;
         }

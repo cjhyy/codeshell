@@ -65,47 +65,13 @@ test("a v3 request cannot raise the permission or change the model of a register
   expect(admission.creating).toBeUndefined();
 });
 
-test("a v2 request is a per-call choice that never overrides a stored one", () => {
-  const requested = { permission: "bypassPermissions", model: "other-model", effort: "max" };
-  // Nothing stored: the old client's own selection applies to this call only.
-  const perCall = admit({ session: registered(), version: 2, requested });
-  expect(perCall).toMatchObject({
-    permissionMode: "bypassPermissions",
-    model: "other-model",
-    effort: "max",
+test("an unregistered existing Session has only the request", () => {
+  const admission = admit({
+    session: { state: "unregistered" },
+    requested: { permission: "plan" },
   });
-  expect(perCall.initial).toBeUndefined();
-  // A stored choice wins field by field.
-  expect(
-    admit({ session: registered({ permission: "default" }), version: 2, requested }),
-  ).toMatchObject({ permissionMode: "default", model: "other-model", effort: "max" });
-  // A stored model keeps its own effort; the request's effort was for another model.
-  const kept = admit({
-    session: registered({ model: "own-model", effort: "low" }),
-    version: 2,
-    requested,
-  });
-  expect(kept).toMatchObject({ model: "own-model", effort: "low" });
-  // A requested model does not inherit an effort stored without a model.
-  const fresh = admit({
-    session: registered({ effort: "low" }),
-    version: 2,
-    requested: { model: "other-model" },
-  });
-  expect(fresh.model).toBe("other-model");
-  expect(fresh.effort).toBeUndefined();
-});
-
-test("an unregistered existing Session has only the request, for either version", () => {
-  for (const version of [2, 3] as const) {
-    const admission = admit({
-      session: { state: "unregistered" },
-      version,
-      requested: { permission: "plan" },
-    });
-    expect(admission).toMatchObject({ permissionMode: "plan", planMode: true });
-    expect(admission.initial).toBeUndefined();
-  }
+  expect(admission).toMatchObject({ permissionMode: "plan", planMode: true });
+  expect(admission.initial).toBeUndefined();
 });
 
 test("a value no layer may use is refused, never replaced by a default", () => {
@@ -117,7 +83,7 @@ test("a value no layer may use is refused, never replaced by a default", () => {
     ["effort", { effort: {} }],
   ] as const)
     expect(
-      admitRunSettings({ session: { state: "created" }, version: 2, requested, defaults }),
+      admitRunSettings({ session: { state: "created" }, version: 3, requested, defaults }),
     ).toEqual({ kind: "invalid", field });
   // The same garbage on a v3 request to a registered Session is not even read.
   expect(admit({ session: registered(), requested: { permission: "root" } }).permissionMode).toBe(
@@ -171,20 +137,20 @@ test("plan mode only narrows, so the request's flag is honoured on any Session",
 
 test("the revision follows the settings in force, not the Session getting its row", () => {
   const requested = { permission: "default", model: "own-model" };
-  const creating = admit({ version: 2, requested });
+  const creating = admit({ version: 3, requested });
   // The created Session is registered with the same initial choices.
-  const afterRegistration = admit({ session: registered(requested), version: 2, requested });
+  const afterRegistration = admit({ session: registered(requested), version: 3, requested });
   expect(afterRegistration.settingsRevision).toBe(creating.settingsRevision);
   // Another window changes the Session, or a default it follows changes.
   expect(
-    admit({ session: registered({ ...requested, permission: "plan" }), version: 2, requested })
+    admit({ session: registered({ ...requested, permission: "plan" }), version: 3, requested })
       .settingsRevision,
   ).not.toBe(creating.settingsRevision);
   expect(admit({}).settingsRevision).not.toBe(
     admit({ defaults: { user, project: { permission: "default" } } }).settingsRevision,
   );
   // The same request twice is the same decision.
-  expect(admit({ version: 2, requested })).toEqual(creating);
+  expect(admit({ version: 3, requested })).toEqual(creating);
 });
 
 const proof = (actual: RunPermissionMode, ceilings: RunPermissionMode[] = []): RunProof => ({
@@ -232,42 +198,21 @@ test("questions, forced reviews, old runs, replays and settled requests are neve
     expect(runProofAutoApproves(full, { ...request, ...change })).toBe(false);
 });
 
-test("v2 reads initial choices, respects individual Host writes and couples effort to its model", () => {
-  const settings = { model: "first", effort: "high", permission: "bypassPermissions" };
-  const run = (
-    writtenSettings: readonly ("model" | "effort" | "permission")[],
-    requested: Record<string, unknown>,
-    stored: Partial<typeof settings> = settings,
-  ) => admit({ session: { ...registered(stored), writtenSettings }, version: 2, requested });
-  const next = { model: "codex/next", effort: "low", permission: "default" };
-  expect(run([], next)).toMatchObject({
-    model: next.model,
-    effort: "low",
-    permissionMode: "default",
-  });
-  expect(run([], {})).toMatchObject({
-    model: "first",
-    effort: "high",
-    permissionMode: "bypassPermissions",
-  });
-  expect(run(["permission"], next)).toMatchObject({ model: next.model, permissionMode: "default" });
-  expect(run(["effort"], { effort: "low" }).effort).toBe("high");
-  expect(run(["effort"], next).effort).toBeUndefined();
-  expect(run(["effort"], next, { model: "first" }).effort).toBeUndefined();
-  expect(run(["model"], next, { model: "first" }).effort).toBeUndefined();
-  expect(run(["model"], { model: "first", effort: "low" }).effort).toBe("low");
-  expect(run(["model"], next, {})).toMatchObject({
+test("Host choices and explicit clears take precedence over input overrides", () => {
+  const session = {
+    ...registered({ effort: "high" }),
+    writtenSettings: ["model", "effort", "permission"] as const,
+  };
+  expect(
+    admit({
+      session,
+      requested: { model: "other", effort: "low", permission: "bypassPermissions" },
+    }),
+  ).toMatchObject({
     model: "user-model",
     modelExplicit: false,
     modelCleared: true,
+    effort: "high",
+    permissionMode: "acceptEdits",
   });
-  expect(run(["permission"], { permission: "bypass" }, {}).permissionMode).toBe("acceptEdits");
-  expect(run([], { permission: "plan" })).toMatchObject({ planMode: true, permissionMode: "plan" });
-  expect(run([], { model: "new", permission: "bypass" }, { permission: "plan" })).toMatchObject({
-    planMode: true,
-    permissionMode: "plan",
-  });
-  expect(run([], { permission: "bypass" }, { permission: "default" }).permissionMode).toBe(
-    "default",
-  );
 });

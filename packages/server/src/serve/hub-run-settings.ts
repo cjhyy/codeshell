@@ -49,7 +49,7 @@ export function hubRunSettings(
   fresh: (sessionId: string) => boolean,
   defaults: () => SessionSettingDefaults,
 ) {
-  return (sessionId: string, version: 2 | 3, hostMode?: RunPermissionMode) => {
+  return (sessionId: string, version: 3, hostMode?: RunPermissionMode) => {
     const row = record(sessionId);
     if (row?.meta.archivedAt !== undefined) return { rejection: "会话已归档，请恢复后再发送。" };
     const result = admitRunSettings({

@@ -21,10 +21,35 @@ const { startHeadlessServer } = await import(pathToFileURL(process.argv[2]).href
 const { WebSocket } = createRequire(process.argv[3])('ws');
 const dir = realpathSync(process.argv[4]);
 const cwd = join(dir,'workspace'); mkdirSync(cwd);
-const stored = join(dir,'data/worker/sessions/history'); mkdirSync(stored,{recursive:true});
-writeFileSync(join(stored,'state.json'),JSON.stringify({sessionId:'history',cwd,startedAt:1,status:'completed',turnCount:1}));
-const historyBytes = 9*1024*1024;
-writeFileSync(join(stored,'transcript.jsonl'),JSON.stringify({id:'one',type:'message',timestamp:1,turnNumber:1,data:{role:'assistant',content:'x'.repeat(historyBytes)}})+'\n');
+const load=async name=>import(JSON.parse(process.argv[5])[name]);
+const {SessionManager}=await load('@cjhyy/code-shell-core');
+const {SessionOutputJournal}=await load('@cjhyy/code-shell-core/internal');
+const {SessionV2Directory}=await load('@cjhyy/code-shell-host/session-v2');
+const {environmentIdentity}=await import(new URL('../environment-identity.js',pathToFileURL(process.argv[2])));
+const {statSync}=await import('node:fs');
+const {createHash}=await import('node:crypto');
+const data=join(dir,'data'),root=join(data,'worker','sessions'),sessionId='history';
+mkdirSync(root,{recursive:true});
+const projectId=await environmentIdentity(data);
+const {dev,ino}=statSync(cwd,{bigint:true});
+const mainRootId=createHash('sha256').update(JSON.stringify([cwd,String(dev),String(ino)])).digest('hex');
+const sessions=new SessionManager(root);
+const {state}=sessions.create(cwd,'fixture','fixture',sessionId);
+sessions.saveStateOrUpdateFields(state,{project:{projectId,mainRootId},sessionV2CreatedAt:state.startedAt});
+const directory=new SessionV2Directory(join(data,'session-v2'),root);
+assert(directory.register({sessionId,projectId,createdAt:state.startedAt}));
+const hostId=directory.hostId;
+directory.close();
+const historyBytes=60*1024;
+for(let i=0;i<14;i++){
+ const runId='run-'+i;
+ sessions.startSessionRun(state,runId);
+ const journal=new SessionOutputJournal(root,sessionId,runId);
+ journal.append({type:'session_started',sessionId,runId,promptTokens:0});
+ journal.append({type:'text_delta',runId,text:'x'.repeat(historyBytes)});
+ journal.append({type:'turn_complete',runId,reason:'completed'});
+}
+const query={method:'session-v2/items/list',params:{hostId,sessionId,limit:14}};
 const drops=[];
 const server = await startHeadlessServer({host:'127.0.0.1',port:0,cwd,dataDir:join(dir,'data'),workerEntryPath:join(dir,'unused-worker.cjs'),authMode:'hub',log:(event,data)=>{if(event==='tab.backpressure_drop')drops.push(data)}});
 let slow,healthy,slowPort=0,peak=0;
@@ -35,23 +60,28 @@ try {
  assert.equal(setup.status,200);
  const cookie=setup.headers.get('set-cookie').split(';')[0];
  const connect=async()=>{const ws=new WebSocket(server.url.replace('http:','ws:')+'/ws',{headers:{cookie,origin:server.url}});ws.on('error',()=>{});await new Promise((resolve,reject)=>{ws.once('open',resolve);ws.once('error',reject)});return ws};
- slow=await connect(); healthy=await connect(); slowPort=slow._socket.localPort; slow._socket.pause();
+ const init=ws=>new Promise((resolve,reject)=>{
+ ws.once('message',data=>{const reply=JSON.parse(data);if(reply.result?.sessionVersion===3) resolve();else reject(Error(String(data)))});
+ ws.send(JSON.stringify({jsonrpc:'2.0',id:'hello',method:'initialize',params:{sessionVersions:[3]}}));
+});
+slow=await connect(); healthy=await connect(); await Promise.all([init(slow),init(healthy)]);slowPort=slow._socket.localPort; slow._socket.pause();
  let healthyResult;
  healthy.on('message',data=>{const message=JSON.parse(data);if(message.id==='healthy')healthyResult=message});
- for(let i=0;i<6;i++) {
-  slow.send(JSON.stringify({jsonrpc:'2.0',id:'slow-'+i,method:'agent/query',params:{type:'session_detail',sessionId:'history'}}));
+ for(let i=0;i<50 && !drops.length;i++) {
+  slow.send(JSON.stringify({jsonrpc:'2.0',id:'slow-'+i,...query}));
   await new Promise(resolve=>setTimeout(resolve,50));
  }
- healthy.send(JSON.stringify({jsonrpc:'2.0',id:'healthy',method:'agent/query',params:{type:'session_detail',sessionId:'history'}}));
+ healthy.send(JSON.stringify({jsonrpc:'2.0',id:'healthy',...query}));
  const deadline=Date.now()+4000;
  while((!healthyResult||server.tabCount()!==1)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(healthyResult?.result?.data.length,14,JSON.stringify({error:healthyResult?.error,peak,size:healthyResult?.result?.data.length}));
  assert.equal(drops.length,1,'repeat snapshots must hit the same outbound guard as live events');
  assert.equal(drops[0].reason,'socket-backlog');
  assert(peak<20*1024*1024,'the paused peer must not queue every requested history');
  assert.equal(server.tabCount(),1);
  assert.equal(healthy.readyState,WebSocket.OPEN);
  assert.equal(healthyResult?.error,undefined);
- assert.equal(healthyResult?.result.data.transcript[0].data.content.length,historyBytes);
+ assert.equal(healthyResult?.result.data[0].text.text.length,historyBytes);
  assert.equal(server.bridge.hasChild(),false,'reading history must not start an agent worker');
  console.log(JSON.stringify({peakBufferedBytes:peak,healthyHistoryBytes:historyBytes,dropReason:drops[0].reason,workerStarted:false}));
 } finally {
@@ -70,16 +100,34 @@ test.skipIf(!existsSync(serverEntry))(
     try {
       const result = await new Promise<{ code: number | null; output: string }>(
         (resolve, reject) => {
-          const child = spawn("node", [entry, serverEntry, serverPackage, dir], {
-            // The deployment fixture must not discover a developer's user settings or plugins.
-            env: {
-              ...process.env,
-              HOME: isolatedHome,
-              USERPROFILE: isolatedHome,
-              CODE_SHELL_HOME: join(isolatedHome, ".code-shell"),
+          const child = spawn(
+            "node",
+            [
+              entry,
+              serverEntry,
+              serverPackage,
+              dir,
+              JSON.stringify(
+                Object.fromEntries(
+                  [
+                    "@cjhyy/code-shell-core",
+                    "@cjhyy/code-shell-core/internal",
+                    "@cjhyy/code-shell-host/session-v2",
+                  ].map((name) => [name, import.meta.resolve(name)]),
+                ),
+              ),
+            ],
+            {
+              // The deployment fixture must not discover a developer's user settings or plugins.
+              env: {
+                ...process.env,
+                HOME: isolatedHome,
+                USERPROFILE: isolatedHome,
+                CODE_SHELL_HOME: join(isolatedHome, ".code-shell"),
+              },
+              stdio: ["ignore", "pipe", "pipe"],
             },
-            stdio: ["ignore", "pipe", "pipe"],
-          });
+          );
           let output = "";
           const capture = (part: Buffer) => {
             output = (output + part.toString()).slice(-20_000);
@@ -98,7 +146,7 @@ test.skipIf(!existsSync(serverEntry))(
         },
       );
       expect(result.code, result.output).toBe(0);
-      expect(result.output).toContain('"healthyHistoryBytes":9437184');
+      expect(result.output).toContain('"healthyHistoryBytes":61440');
       expect(result.output).toContain('"workerStarted":false');
     } finally {
       rmSync(dir, { recursive: true, force: true });

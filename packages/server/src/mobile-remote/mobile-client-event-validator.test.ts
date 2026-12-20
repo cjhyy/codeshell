@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { sessionV2, sessionV3 } from "@cjhyy/code-shell-core/session-v2";
+import { sessionV3 } from "@cjhyy/code-shell-core/session-v2";
 import { parseMobileClientEvent } from "./mobile-client-event-validator.js";
 import { MAX_MOBILE_ATTACHMENTS, MAX_MOBILE_IMAGE_BYTES } from "./mobile-limits.js";
 
 describe("parseMobileClientEvent", () => {
   test("only known session methods and unmodified request envelopes reach the socket reader", () => {
     const frame = { type: "session.v2.read", requestId: "r", method: "initialize", params: {} };
-    for (const method of Object.keys({ ...sessionV2, ...sessionV3 })) {
+    for (const method of Object.keys(sessionV3)) {
       expect(parseMobileClientEvent({ ...frame, method })).toEqual({ ...frame, method });
     }
     for (const method of [

@@ -214,12 +214,12 @@ test("a new handshake or lost registration during the worker read cancels the ou
     port.postMessage({ jsonrpc: "2.0", method, id, params });
   send(sub, 80, { ...f.address, since: 0, incarnation: first.incarnation });
   await ready.promise;
-  send("initialize", 81, { sessionVersions: [2] });
+  send("initialize", 81, hello);
   for (let i = 0; i < 100 && !incoming.length; i++) await Bun.sleep(10);
   gate.resolve();
   for (let i = 0; i < 100 && incoming.length < 2; i++) await Bun.sleep(10);
   expect(incoming).toMatchObject([
-    { id: 81, result: { sessionVersion: 2 } },
+    { id: 81, result: { sessionVersion: 3 } },
     { id: 80, error: { code: -32010 } },
   ]);
   expect(JSON.stringify(incoming)).not.toContain("private");
@@ -359,7 +359,7 @@ test("preload pins opt-in v3 reads and notifications to one real MessagePort", a
     });
     await attach(13);
     await expect(read(sub, request)).rejects.toThrow();
-    expect((await client.initializeSessionV2()).sessionVersion).toBe(2);
+    expect((await client.sessionReadTransport()("initialize", hello)).sessionVersion).toBe(3);
   } finally {
     off();
     client.disconnect("unavailable");

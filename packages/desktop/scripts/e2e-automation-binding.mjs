@@ -7,9 +7,9 @@
  */
 /* global document, getComputedStyle, localStorage, window */
 import { seedFixtureProjects } from "./workbench-directory-fixture.mjs";
-import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
+import { createWorkbenchDraft, startSessionReader } from "./workbench-session-fixture.mjs";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -172,7 +172,9 @@ async function checkStartupReminder(reminder) {
     "Reminder waking creates no Work Session or long task",
   );
   await win.waitForFunction(({ title, text }) => {
-    const rows = JSON.parse(window.sessionStorage.getItem("codeshell.notificationHistory.v1") ?? "[]");
+    const rows = JSON.parse(
+      window.sessionStorage.getItem("codeshell.notificationHistory.v1") ?? "[]",
+    );
     return rows.filter((row) => row.message === title && row.detail?.includes(text)).length === 1;
   }, reminder.then);
   console.log(
@@ -243,7 +245,6 @@ async function installFixture() {
       holdNextSave: false,
       releaseSave: null,
       runAttempts: 0,
-      transcriptReads: [],
     };
     globalThis.__automationBindingFixture = fixture;
     const replace = (channel, handler) => {
@@ -277,11 +278,6 @@ async function installFixture() {
       throw new Error("Automation execution is forbidden in this metadata-only fixture");
     });
     replace("runs:list", () => []);
-    replace("sessions:titles", () => ({}));
-    replace("sessions:transcript", (_event, sessionId) => {
-      fixture.transcriptReads.push(sessionId);
-      return [];
-    });
     replace("agent:subscribe", () => ({ events: [], nextSeq: 0, topLevelRunning: false }));
   });
   const fixtureNow = Date.now();
@@ -603,17 +599,16 @@ async function checkBinding() {
 }
 
 async function checkNoResumableSessions() {
-  await win.evaluate(() => window.codeshell.setSessionArchived("engine-binding-review", true));
-  for (const id of ["engine-binding-review", "engine-binding-child"]) {
-    await rm(join(isolated.codeShellHome, "sessions", id), { recursive: true });
+  // Archive the registered rows in the Host. Removing state.json cannot
+  // invalidate an already committed directory projection.
+  const { hostId } = await startSessionReader(win);
+  for (const sessionId of ["engine-binding-review", "engine-binding-local"]) {
+    const archived = await win.evaluate(
+      (key) => window.readSession("session-v2/sessions/updateMeta", key),
+      { hostId, sessionId, archived: true, operationId: "archive-" + sessionId },
+    );
+    assert(archived.session.archivedAt !== undefined, "Host archived the bound session");
   }
-  await win.waitForFunction(
-    async () =>
-      !(await window.codeshell.listDiskSessions({ limit: 200 })).sessions.some(
-        (row) => row.id === "engine-binding-review",
-      ),
-  );
-  await win.evaluate(() => window.codeshell.setSessionArchived("engine-binding-local", true));
   await win.reload();
   await createWorkbenchDraft(win);
   await execution().waitFor();
@@ -691,14 +686,14 @@ require("node:module").syncBuiltinESMExports();
   await win.locator('[data-sidebar-action="toggle"]').waitFor();
   await checkStartupReminder(startupReminder);
   await seedDiskSessions();
-  await win.waitForFunction(async () =>
-    (await window.codeshell.listDiskSessions({ limit: 200 })).sessions.some(
-      (row) => row.id === "engine-binding-review",
-    ),
-  );
   await installFixture();
   await win.reload();
   await createWorkbenchDraft(win);
+  const review = await win.evaluate(
+    (projectId) => window.codeshell.sessionV3.listProject(projectId, 64),
+    reviewProject.id,
+  );
+  assert(review.sessions.some((row) => row.sessionId === "engine-binding-review"));
   await openAutomations();
   await checkBinding();
   await checkNoResumableSessions();

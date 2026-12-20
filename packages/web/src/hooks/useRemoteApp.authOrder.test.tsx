@@ -159,7 +159,7 @@ async function mount(
   const hook = await renderHook(() => {
     const app = useRemoteApp({
       workSessionV2: true,
-      sessionCatalog: "all",
+
       externalCliSessions,
       discoverExternalCliSessions: false,
     });

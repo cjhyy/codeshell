@@ -153,7 +153,6 @@ export function RemoteScreen({
     requestedSheet === "sessions" && (pairedOwner ? paired.source.external : transient.external);
   const mimiPushes = useMimiChatPushes();
   const app = useRemoteApp({
-    sessionCatalog: "all",
     externalGoalConsent: true,
     roomBrowser: true,
     externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,

@@ -15,7 +15,7 @@ const targetTitle = "Synthetic confirmation target";
 const cwd = join(isolated.codeShellHome, "no-repo");
 await mkdir(cwd, { recursive: true });
 const manager = new SessionManager(sessionsRoot);
-const now = Date.now();
+
 for (const [id, title] of [
   [home, "Synthetic confirmation home"],
   [target, targetTitle],
@@ -31,6 +31,23 @@ for (const [id, title] of [
   journal.append({ type: "session_started", sessionId: id, promptTokens: 0 });
   journal.append({ type: "stream_request_start", turnNumber: 1, messageId: `answer-${id}` });
   journal.append({ type: "text_delta", text: `OWNED DURABLE OUTPUT ${id}` });
+  if (id === target) {
+    const toolName = "AskUserQuestionAsync";
+    const call = "owned-background-question";
+    journal.append({
+      type: "tool_use_start",
+      toolCall: { id: call, toolName, presentation: "question", args: {} },
+    });
+    journal.append({
+      type: "tool_result",
+      result: {
+        id: call,
+        toolName,
+        result: "Awaiting a synthetic decision",
+        question: { status: "asked", requestId: "synthetic-confirmation-request" },
+      },
+    });
+  }
   journal.append({ type: "turn_complete", reason: "completed" });
   bundle.transcript.appendMessage("assistant", `OWNED DURABLE OUTPUT ${id}`);
   bundle.transcript.appendTurnBoundary();
@@ -46,32 +63,5 @@ await writeFile(
     externalRuntimes: { enabled: false },
   }),
 );
-await writeFile(
-  join(isolated.codeShellHome, "desktop/session-catalog.json"),
-  JSON.stringify({
-    version: 1,
-    revision: 1,
-    indices: {
-      __no_repo__: {
-        activeSessionId: home,
-        sessions: [
-          {
-            id: home,
-            engineSessionId: home,
-            title: "Synthetic confirmation home",
-            createdAt: now,
-            updatedAt: now,
-          },
-          {
-            id: target,
-            engineSessionId: target,
-            title: targetTitle,
-            createdAt: now,
-            updatedAt: now - 1,
-          },
-        ],
-      },
-    },
-    deletedSessionIds: {},
-  }),
-);
+const { registerFixtureSessions } = await import("./workbench-directory-fixture.mjs");
+await registerFixtureSessions(isolated.codeShellHome, [{ id: home }, { id: target }]);

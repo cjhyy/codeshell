@@ -48,7 +48,7 @@ function ChatFixture({variant,envelope,longDraft,message,queued}){
  window.replaceApproval=()=>setPending(current=>({...current,requestId:'approval-b',request:{...current.request,toolName:current.request.toolName+'_B'}}));
  const noop=()=>{};
  return <div data-owned-chat-pane style={{position:'fixed',inset:'0 auto auto 0',width:size.width,height:size.height,overflow:'hidden'}}>
-  <ChatView variant={variant} messages={[]} sessionFeed={(_,trailing)=><div className="min-h-0 flex-1 overflow-y-auto" ref={startAtTail} data-session-feed=""><div className="cs-chat-transcript">{Array.from({length:30},(_,index)=><p key={index}>Owned earlier question {index} {'Owned earlier conversation. '.repeat(12)}</p>)}<ToolCardShell message={message} summary="Owned tool"/>{trailing}</div></div>}
+  <ChatView variant={variant} messages={[]} sessionFeed={(_,trailing)=><div className="min-h-0 flex-1 overflow-y-auto" ref={startAtTail} data-session-feed=""><div>{Array.from({length:30},(_,index)=><p key={index}>Owned earlier question {index} {'Owned earlier conversation. '.repeat(12)}</p>)}<ToolCardShell message={message} summary="Owned tool"/>{trailing}</div></div>}
    queuedInputItems={queued?Array.from({length:12},(_,index)=>'Owned queued input '+index):[]}
    pendingApproval={pending} onApprovalDecide={(...wire)=>window.calls.decisions.push({requestId:pending.requestId,wire})}
    onSend={text=>window.calls.sends.push(text)} onStop={noop} busy={false} activeProjectId='fixture'
@@ -459,6 +459,8 @@ try {
         await mount({ language, allowScopes });
         await approval().getByRole("combobox").click();
         await page.getByRole("option", { name: "wrong target", exact: true }).click();
+        // Closing the Select restores focus asynchronously. Let it finish before moving to Deny.
+        await approval().locator('[role="combobox"][aria-expanded="false"]:focus').waitFor();
         const deny = approval().getByRole("button", {
           name: language === "zh" ? "拒绝" : "Deny",
           exact: true,

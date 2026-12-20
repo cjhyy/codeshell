@@ -8,7 +8,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import type {
   MobileActivity,
-  SessionAttachmentParams,
   SessionAttachmentParamsV3,
   SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -18,7 +17,7 @@ import { colors, ui } from "./theme";
 
 type Attachment = NonNullable<Extract<SessionItem, { type: "userMessage" }>["attachments"]>[number];
 
-type Ref = SessionAttachmentParams | SessionAttachmentParamsV3;
+type Ref = SessionAttachmentParamsV3;
 type Media = NonNullable<MobileActivity["media"]>[number];
 
 export function WorkSessionAttachment({

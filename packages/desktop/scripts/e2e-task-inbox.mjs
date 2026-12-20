@@ -218,10 +218,11 @@ try {
   });
   await win.reload();
   await win.locator('[data-sidebar-action="toggle"]').waitFor();
+  // Preload checks this capability on the workbench port. Session reads negotiate separately.
   assert(
     await app.evaluate(
       () =>
-        globalThis.__fixtureMethods.includes("sessions/listDisk") &&
+        globalThis.__fixtureMethods.includes("links/listLocalProviders") &&
         !globalThis.__fixtureMethods.includes("tasks/list") &&
         !globalThis.__fixtureMethods.includes("tasks/get"),
     ),

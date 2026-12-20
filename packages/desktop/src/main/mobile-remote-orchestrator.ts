@@ -891,7 +891,7 @@ export class MobileRemoteOrchestrator {
     }: {
       deviceId: string;
       viewerId: string;
-      sessionVersion?: 2 | 3;
+      sessionVersion?: 3;
       key: SessionInputKey;
       input: MobileSessionInputFields;
     },

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
-import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { registerHubFixtures } from "./hub-history.fixture.js";
+import { SessionOutputJournal, readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
 
 // A controlled stdio worker exposes the actual Core create() publication
@@ -161,53 +162,55 @@ async function connect(server: HeadlessServer, cookie: string) {
   };
   const send = (id: string, method: string, params: unknown) =>
     ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-  const detail = async (id: string, sessionId: string) => {
-    send(id, "agent/query", { type: "session_detail", sessionId });
+  let hostId: string | undefined;
+  const history = async (id: string, sessionId: string) => {
+    if (!hostId) {
+      send("hello", "initialize", { sessionVersions: [3] });
+      hostId = (await wait((message) => message.id === "hello")).result.hostId;
+    }
+    send(id, "session-v2/sessions/open", {
+      hostId,
+      sessionId,
+      initialTurnsPage: { itemsView: "full" },
+    });
     return wait((message) => message.id === id);
   };
-  return { ws, received, wait, send, detail };
+  return { ws, received, wait, send, history };
 }
 
 for (const stage of ["absent", "directory", "state"]) {
-  test(`refresh answers a tracked run durably while its ${stage} storage is being materialized`, async () => {
-    const { server, first, save, control } = await fixture();
+  test(`a tracked run has no readable history while its ${stage} storage is being materialized`, async () => {
+    const { dir, server, first, save, control } = await fixture();
     const origin = await connect(server, first.cookie);
     origin.send("run", "agent/run", { sessionId: "new-session", task: stage });
     await origin.wait((message) => message.method === "test/ready");
     origin.ws.terminate();
     const client = await connect(server, first.cookie);
-    const snapshot = await client.detail("refresh", "new-session");
-    expect(snapshot.error).toBeUndefined();
-    expect(snapshot.result.data.running).toBe(true);
-    expect(snapshot.result.data.transcript).toEqual([]);
+    const snapshot = await client.history("refresh", "new-session");
+    expect(snapshot.error.code).toBe(-32010);
     const published = origin.received.filter((message) => message.method === "agent/streamEvent");
-    // The Hub holds no copy of the live stream: a tracked run is answered from
-    // durable storage, with its live-only tail explicitly marked as not retained.
-    expect(snapshot.result.data.liveStream).toEqual({ events: [], truncated: true });
     if (stage === "state") {
       expect(published.map((message) => message.params.event.type)).toEqual([
         "session_user_message",
         "text_delta",
       ]);
-      // The snapshot cursor covers exactly the notifications already published.
-      expect(snapshot.result.data.streamCursor).toEqual({
-        epoch: published[1].params.hubEpoch,
-        sequence: published[1].params.hubSequence,
-      });
+      expect(published[1].params.hubEpoch).toBe(published[0].params.hubEpoch);
+      expect(published[1].params.hubSequence).toBe(published[0].params.hubSequence + 1);
     } else {
       expect(published).toEqual([]);
-      expect(snapshot.result.data.streamCursor.sequence).toBe(0);
-      expect(snapshot.result.data.outputCoverage.unpaired).toBe(false);
     }
     expect((await save()).status).toBe(409);
     control("finish", stage);
     await client.wait(
       (message) => message.method === "serve/sessionStatus" && !message.params.running,
     );
-    const final = await client.detail("completed", "new-session");
-    expect(final.result.data.running).toBe(false);
-    expect(final.result.data.liveStream).toBeUndefined();
-    expect(final.result.data.transcript).toHaveLength(2);
+    const final = await client.history("completed", "new-session");
+    expect(final.error.code).toBe(-32010);
+    expect(
+      new SessionManager(join(dir, "data", "worker", "sessions"))
+        .resume("new-session")
+        .transcript.getEvents(),
+    ).toHaveLength(2);
     expect((await save()).status).toBe(200);
   });
 }
@@ -258,26 +261,17 @@ test("queue acceptance during the first state transaction publishes the proven u
   sendWorker("output", { sessionId: id, events });
   await client.wait((message) => message.params?.event?.type === "text_delta");
   const viewer = await connect(server, first.cookie);
-  viewer.send("detail", "agent/query", {
-    type: "session_detail",
-    sessionId: id,
-    outputRecovery: true,
-  });
-  const { result } = await viewer.wait((message) => message.id === "detail");
-  const snapshot = result.data;
-  expect(snapshot.outputCoverage).toMatchObject({
-    unpaired: false,
-    incarnation: snapshot.outputJournal.coverageIdentity,
-    inputIds: [],
-    outputCursor: events[1].outputCursor,
-  });
-  expect(snapshot.outputJournal.status).toBe("ok");
+  await registerHubFixtures(join(dir, "data"), root, join(dir, "workspace"), [id]);
+  const { result } = await viewer.history("detail", id);
+  const items = result.turns.flatMap((turn: any) => turn.items);
+  expect(
+    items
+      .filter((item: any) => item.type === "userMessage")
+      .map((item: any) => item.clientMessageId),
+  ).toEqual([clientMessageId]);
+  expect(items.find((item: any) => item.type === "agentMessage").text.text).toBe("streamed");
   const cursors = [userCursor, ...events.map((event) => event.outputCursor)];
-  expect(snapshot.outputJournal.frames.map((frame: any) => frame.cursor)).toEqual(cursors);
-  // Durable frames carry every cursor; the Hub retains no event copy of its own.
-  expect(snapshot.liveStream).toEqual({ events: [], truncated: true });
-  const live = client.received.filter((message) => message.method === "agent/streamEvent");
-  expect(snapshot.streamCursor.sequence).toBe(live.at(-1).params.hubSequence);
+  expect(readOutputJournal(root, id).frames.map((frame) => frame.cursor)).toEqual(cursors);
   expect(
     client.received
       .filter((message) => message.method === "agent/streamEvent")
@@ -314,7 +308,6 @@ test("a Core-produced follow-up run keeps the session busy until its own complet
       message.params.sessionId === "answered" &&
       message.params.running,
   );
-  expect((await client.detail("busy", "answered")).result.data.running).toBe(true);
   expect((await archive(true)).status).toBe(409);
 
   const busyMark = client.received.length;
@@ -326,7 +319,6 @@ test("a Core-produced follow-up run keeps the session busy until its own complet
       message.params.sessionId === "answered" &&
       !message.params.running,
   );
-  expect((await client.detail("idle", "answered")).result.data.running).toBe(false);
   expect((await archive(true)).status).toBe(200);
 });
 
@@ -350,12 +342,12 @@ test("new-run replay recovery never hides corrupt state or a different workspace
   await client.wait((message) => message.method === "test/ready");
   const statePath = join(dir, "data", "worker", "sessions", "unsafe-active", "state.json");
   writeFileSync(statePath, "{broken");
-  expect((await client.detail("corrupt", "unsafe-active")).error).toBeDefined();
+  expect((await client.history("corrupt", "unsafe-active")).error).toBeDefined();
   writeFileSync(
     statePath,
     JSON.stringify({ sessionId: "unsafe-active", cwd: join(dir, "another-workspace") }),
   );
-  expect((await client.detail("foreign", "unsafe-active")).error).toBeDefined();
+  expect((await client.history("foreign", "unsafe-active")).error).toBeDefined();
 });
 
 test("disappearance of an existing conversation transcript does not become an empty replay", async () => {
@@ -368,11 +360,11 @@ test("disappearance of an existing conversation transcript does not become an em
   client.send("second", "agent/run", { sessionId: "existing", task: "complete:second" });
   await client.wait((message) => message.params?.task === "complete:second");
   rmSync(join(dir, "data", "worker", "sessions", "existing", "transcript.jsonl"));
-  expect((await client.detail("missing-history", "existing")).error).toBeDefined();
+  expect((await client.history("missing-history", "existing")).error).toBeDefined();
 });
 
 test("overlapping same-session requests retain the live marker and configuration gate until both settle", async () => {
-  const { server, first, save, control } = await fixture();
+  const { dir, server, first, save, control } = await fixture();
   const client = await connect(server, first.cookie);
   client.send("first", "agent/run", { sessionId: "shared", task: "complete:first" });
   await client.wait((message) => message.method === "test/ready");
@@ -380,21 +372,19 @@ test("overlapping same-session requests retain the live marker and configuration
   await client.wait((message) => message.params?.task === "complete:second");
   control("finish", "complete:second");
   await client.wait((message) => message.id === "second");
-  const middle = await client.detail("middle", "shared");
-  expect(middle.result.data.running).toBe(true);
-  // Both runs' durable records, not a cut prefix plus a Hub-held overlay.
-  expect(middle.result.data.transcript.map((record: any) => record.data.role)).toEqual([
+  const transcript = new SessionManager(join(dir, "data", "worker", "sessions")).resume(
+    "shared",
+  ).transcript;
+  expect(transcript.getEvents().map((record: any) => record.data.role)).toEqual([
     "user",
     "assistant",
   ]);
-  expect(middle.result.data.liveStream).toEqual({ events: [], truncated: true });
   const live = client.received.filter((message) => message.method === "agent/streamEvent");
   expect(live).toHaveLength(4);
-  expect(middle.result.data.streamCursor.sequence).toBe(live.at(-1).params.hubSequence);
+  expect(live.map((message) => message.params.hubSequence)).toEqual([1, 2, 3, 4]);
   expect((await save()).status).toBe(409);
   control("finish", "complete:first");
   await client.wait((message) => message.id === "first");
-  expect((await client.detail("final", "shared")).result.data.running).toBe(false);
   expect((await save()).status).toBe(200);
 });
 
@@ -403,24 +393,21 @@ test("worker exit releases detached runs and a replacement worker advances the e
   const origin = await connect(server, first.cookie);
   origin.send("before", "agent/run", { sessionId: "survivor", task: "complete:before" });
   await origin.wait((message) => message.method === "test/ready");
-  const initial = (await origin.detail("initial", "survivor")).result.data;
+  const initial = origin.received.filter((m) => m.method === "agent/streamEvent").at(-1).params;
   const generation = server.bridge.workerGeneration();
   origin.ws.terminate();
   const client = await connect(server, first.cookie);
   expect((await save()).status).toBe(409);
   control("crash");
   await client.wait((message) => message.method === "serve/workerExit");
-  const crashed = (await client.detail("crashed", "survivor")).result.data;
-  expect(crashed.running).toBe(false);
-  expect(crashed.liveStream).toBeUndefined();
   expect(server.pendingResponseCount()).toBe(0);
   expect((await save()).status).toBe(200);
   client.send("after", "agent/run", { sessionId: "survivor", task: "complete:after" });
   await client.wait((message) => message.method === "test/ready");
-  const restarted = (await client.detail("restarted", "survivor")).result.data;
-  expect(restarted.running).toBe(true);
-  expect(restarted.streamCursor.epoch).toBe(initial.streamCursor.epoch);
-  expect(restarted.streamCursor.sequence).toBeGreaterThan(initial.streamCursor.sequence);
+  const restarted = client.received.filter((m) => m.method === "agent/streamEvent").at(-1).params;
+  expect(await save().then((r) => r.status)).toBe(409);
+  expect(restarted.hubEpoch).toBe(initial.hubEpoch);
+  expect(restarted.hubSequence).toBeGreaterThan(initial.hubSequence);
   expect(server.bridge.workerGeneration()).toBeGreaterThan(generation);
   control("finish", "complete:after");
   await client.wait((message) => message.id === "after");
@@ -443,7 +430,6 @@ test("revoking a running device removes its access while another administrator c
   expect((await save(second.cookie)).status).toBe(401);
   expect((await save()).status).toBe(409);
   const controller = await connect(server, first.cookie);
-  expect((await controller.detail("active", "revoked-owner")).result.data.running).toBe(true);
   controller.send("stop", "agent/cancel", { sessionId: "revoked-owner" });
   expect((await controller.wait((message) => message.id === "stop")).result.cancelled).toBe(true);
   expect((await save()).status).toBe(200);

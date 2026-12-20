@@ -1228,29 +1228,37 @@ test("history attachment HTTP binds the current paired device and releases cance
   const oneCancelled = deferred();
   let hold = true;
   const f = await fixture({
-    async sessionAttachment(deviceId, input, signal) {
+    async sessionAttachmentV3(deviceId, input, signal) {
       expect(deviceId).toBe(f.device.id);
       expect(input.sessionId).toBe("bound-session");
       if (hold) {
         await new Promise<void>((release) => {
-          signal.addEventListener("abort", () => {
-            release();
-            oneCancelled.resolve();
-          }, { once: true });
+          signal.addEventListener(
+            "abort",
+            () => {
+              release();
+              oneCancelled.resolve();
+            },
+            { once: true },
+          );
           pending.push(signal);
           if (pending.length === 4) allStarted.resolve();
         });
       }
-      return { status: "ok", mime: "text/html", name: "sample.html", bytes: Buffer.from("<p>bytes</p>") };
+      return {
+        status: "ok",
+        mime: "text/html",
+        name: "sample.html",
+        bytes: Buffer.from("<p>bytes</p>"),
+      };
     },
   });
   const cookie = await f.authenticate();
   const query = new URLSearchParams({
     hostId: "host",
-    projectId: "project",
     sessionId: "bound-session",
     itemId: "item",
-    after: "previous",
+    turnId: "turn",
     attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
   });
   const path = "/api/v1/session-attachments/content?" + query;
@@ -1295,9 +1303,9 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   let conversions = 0;
   const original = Buffer.from("scoped original");
   const f = await fixture({
-    async sessionAttachment(deviceId, input) {
+    async sessionAttachmentV3(deviceId, input) {
       expect(deviceId).toBe(f.device.id);
-      if (input.projectId !== "owned-project") return { status: "denied" };
+      if (input.turnId !== "owned-turn") return { status: "denied" };
       if (input.itemId !== "owned-item") return { status: "missing" };
       expect(input).not.toHaveProperty("variant");
       return { status: "ok", name: "test.png", mime: "image/png", bytes: original };
@@ -1311,10 +1319,9 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   });
   const query = new URLSearchParams({
     hostId: "host",
-    projectId: "owned-project",
     sessionId: "session",
     itemId: "owned-item",
-    after: "after",
+    turnId: "owned-turn",
     attachmentId: "att_1111111111111111_11111111-1111-1111-1111-111111111111",
   });
   const contents = "/api/v1/session-attachments/content?";
@@ -1323,9 +1330,9 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   const cookie = await f.authenticate();
   expect((await f.request(thumbnail() + "&variant=thumbnail", cookie)).status).toBe(400);
   expect((await f.request(contents + query + "&variant=other", cookie)).status).toBe(400);
-  query.set("projectId", "another-project");
+  query.set("turnId", "another-turn");
   expect((await f.request(thumbnail(), cookie)).status).toBe(403);
-  query.set("projectId", "owned-project");
+  query.set("turnId", "owned-turn");
   query.set("itemId", "another-item");
   expect((await f.request(thumbnail(), cookie)).status).toBe(410);
   query.set("itemId", "owned-item");
@@ -1346,7 +1353,7 @@ test("thumbnail derives only from an authorized history Item and shares its refe
 test("old room coordinates cannot read originals or thumbnails", async () => {
   let calls = 0;
   const f = await fixture({
-    sessionAttachment: async () => {
+    sessionAttachmentV3: async () => {
       calls++;
       throw Error("wrong reader");
     },
@@ -1393,7 +1400,6 @@ test("桌面 HTTP 用已配对设备和完整 v3 地址读取原图与缩略图"
   }
   const f = await fixture({
     resolveWorkspace: wrongReader,
-    sessionAttachment: wrongReader,
     async sessionAttachmentV3(deviceId, input, signal) {
       reads.push([deviceId, input]);
       expect(signal.aborted).toBe(false);

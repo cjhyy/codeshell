@@ -61,7 +61,7 @@ export function deliveredPrefixMatches(answers, deliveredText) {
 }
 
 /** Renderer row ids can change when folded; durable intents and their order cannot. */
-export function cacheIntentsMatch(cached, canonical) {
+export function itemIntentsMatch(cached, canonical) {
   if (!Array.isArray(cached) || !Array.isArray(canonical) || cached.length !== canonical.length)
     return false;
   if (
@@ -72,7 +72,7 @@ export function cacheIntentsMatch(cached, canonical) {
   return cached.every(
     (user, index) =>
       user.clientMessageId === canonical[index].clientMessageId &&
-      (user.steerId ?? null) === (canonical[index].steerId ?? null),
+      !!user.steer === !!canonical[index].steer,
   );
 }
 
@@ -86,17 +86,17 @@ export function prefixDisplayMatches(replies, expected) {
   );
 }
 
-export function inspectPrefixCache(state, { sessionId, clientMessageId, rawPrefix, userCount }) {
-  const messages = state?.messages ?? [];
-  const users = messages.filter((message) => message.kind === "user");
+export function inspectPrefixItems(state, { sessionId, clientMessageId, rawPrefix, userCount }) {
+  const messages = state?.items ?? [];
+  const users = messages.filter((message) => message.type === "userMessage");
   const matches = messages.flatMap((message, index) =>
-    message.kind === "user" && message.clientMessageId === clientMessageId ? [index] : [],
+    message.type === "userMessage" && message.clientMessageId === clientMessageId ? [index] : [],
   );
   const start = matches.length === 1 ? matches[0] : -1;
   const following =
     start < 0
       ? -1
-      : messages.findIndex((message, index) => index > start && message.kind === "user");
+      : messages.findIndex((message, index) => index > start && message.type === "userMessage");
   const replies =
     start < 0
       ? []
@@ -104,11 +104,11 @@ export function inspectPrefixCache(state, { sessionId, clientMessageId, rawPrefi
           .slice(start + 1, following < 0 ? undefined : following)
           .filter(
             (message) =>
-              message.kind === "assistant" &&
-              typeof message.text === "string" &&
-              message.text.length > 0,
+              message.type === "agentMessage" &&
+              typeof message.text?.text === "string" &&
+              message.text.text.length > 0,
           )
-          .map(({ id, text, done }) => ({ id, text, done }));
+          .map(({ itemId, text }) => ({ itemId, text: text.text }));
   return {
     passed:
       state?.sessionId === sessionId &&
@@ -121,8 +121,8 @@ export function inspectPrefixCache(state, { sessionId, clientMessageId, rawPrefi
     sessionId: state?.sessionId,
     clientMessageId,
     userCount: users.length,
-    snapshotEpoch: state?.snapshotEpoch,
-    snapshotSeq: state?.snapshotSeq,
+    incarnation: state?.incarnation,
+    watermark: state?.watermark,
     replies,
   };
 }
@@ -250,24 +250,19 @@ async function queuedMimi(ctx, withFile) {
     !finalStatus.chatInputs?.some((input) => input.clientMessageId === accepted.clientMessageId),
     "completed-input-retired",
   );
-  const disk = await ctx.sessionEvidence(beforeStatus.petSessionId, "completed");
+  const users = await ctx.petInputs(beforeStatus.petSessionId);
   ctx.check(
-    disk.transcript.filter(
-      (item) => item.kind === "user" && item.clientMessageId === accepted.clientMessageId,
-    ).length === 1,
+    users.filter((id) => id === accepted.clientMessageId).length === 1,
     "durable-original-input-once",
   );
   await ctx.capture("completed-before-reload");
   await preserveCompleted(ctx, completed, "completed-reload-preserves-real-replies");
   ctx.report.answers = completed.answers;
   ctx.check(completed.answers.length === 2, "two-direct-model-answers-once", { completed });
-  const users = disk.transcript.filter((item) => item.kind === "user");
-  ctx.check(
-    users.length === 2 && new Set(users.map((item) => item.clientMessageId)).size === 2,
-    "two-durable-distinct-inputs",
-    { users },
-  );
-  ctx.report.facts.clientMessageIds = users.map((item) => item.clientMessageId);
+  ctx.check(users.length === 2 && new Set(users).size === 2, "two-durable-distinct-inputs", {
+    users,
+  });
+  ctx.report.facts.clientMessageIds = users;
   if (withFile) {
     ctx.canonical("actual-file-path", true);
     ctx.canonical("completed-once", true);
@@ -328,8 +323,10 @@ async function writeApproval(ctx, steer) {
   await ctx.idle(1);
   if (steer)
     await ctx.until(async () => {
-      const e = await ctx.readSnapshot(sessionId);
-      return e.events.some((entry) => entry.event.type === "steer_injected") && !e.topLevelRunning;
+      const e = await ctx.readItems(sessionId);
+      return (
+        e?.runState === "idle" && e.items.some((item) => item.type === "userMessage" && item.steer)
+      );
     }, "steered execution completed");
   ctx.check((await ctx.readTarget()) === s.writeContent, "actual-file-bytes-correct");
   const evidence = await ctx.sessionEvidence(sessionId, "completed");
@@ -351,22 +348,18 @@ async function writeApproval(ctx, steer) {
   const before = await ctx.conversation();
   ctx.check(before.users.length === (steer ? 2 : 1), "expected-user-turn-count", { before });
   if (steer) {
-    ctx.check(
-      evidence.snapshot.events.some((entry) => entry.event.type === "steer_injected"),
-      "snapshot-has-stable-steer",
-    );
-    ctx.report.facts.cachedCursor = await ctx.cachedCursor(sessionId);
-    const users = evidence.transcript.filter((item) => item.kind === "user");
-    const steers = evidence.snapshot.events.filter(
-      (entry) => entry.event.type === "steer_injected",
+    ctx.report.facts.itemCursor = await ctx.itemCursor(sessionId);
+    const users = evidence.items.filter((item) => item.type === "userMessage");
+    const steers = ctx.report.streamEvents.filter(
+      (entry) => entry.sessionId === sessionId && entry.event.type === "steer_injected",
     );
     ctx.report.facts.clientSteerMap = { users, steers };
     ctx.check(
       users.length === 2 &&
         users.every((item) => !!item.clientMessageId) &&
         users[0].clientMessageId !== users[1].clientMessageId &&
-        !!users[1].steerId &&
-        steers.some((entry) => entry.event.id === users[1].steerId),
+        !!users[1].steer &&
+        steers.some((entry) => entry.event.clientMessageId === users[1].clientMessageId),
       "canonical-steer-client-identity-aligned",
     );
   }
@@ -391,12 +384,8 @@ async function writeApproval(ctx, steer) {
       fingerprint,
       stableSince = 0;
     await ctx.until(async () => {
-      cached = await ctx.cachedCursor(sessionId);
-      if (
-        !cached?.snapshotEpoch ||
-        !Number.isSafeInteger(cached.snapshotSeq) ||
-        cached.snapshotSeq < 0
-      )
+      cached = await ctx.itemCursor(sessionId);
+      if (!cached?.incarnation || !Number.isSafeInteger(cached.watermark) || cached.watermark < 0)
         return false;
       const next = JSON.stringify(cached);
       if (next !== fingerprint) {
@@ -406,27 +395,27 @@ async function writeApproval(ctx, steer) {
       // Main saves are debounced. Inspect a stable persisted value after the
       // reload/restart writes, rather than treating a transient old prefix as final.
       return Date.now() - stableSince >= 1000;
-    }, "stable persisted session cache after recovery");
+    }, "stable session items after recovery");
     const expectedUsers = ctx.report.facts.clientSteerMap.users;
     ctx.report.facts.cacheUsers = cached.users;
     ctx.report.facts.cacheCursor = {
-      snapshotEpoch: cached.snapshotEpoch,
-      snapshotSeq: cached.snapshotSeq,
+      incarnation: cached.incarnation,
+      watermark: cached.watermark,
     };
-    const cacheMatches = cacheIntentsMatch(cached.users, expectedUsers);
+    const cacheMatches = itemIntentsMatch(cached.users, expectedUsers);
     ctx.canonical(
       "cache-alias-unique",
       cacheMatches,
-      "Persisted cache rows match the canonical ordered client/steer identities one-to-one after two reloads and a full restart.",
+      "Persisted session items match the canonical ordered client/steer identities one-to-one after two reloads and a full restart.",
     );
-    ctx.check(cacheMatches, "persisted-cache-has-one-row-per-canonical-intent", {
+    ctx.check(cacheMatches, "session-items-have-one-row-per-canonical-intent", {
       expected: expectedUsers,
       actual: cached,
     });
     ctx.canonical(
       "cursor-consistency",
       null,
-      "This live trial captures the actual cache cursor; missing-tail/empty-canonical prefix sweeps require the separate repository regression.",
+      "This live trial captures the actual session watermark; missing-tail/empty-canonical prefix sweeps require the separate repository regression.",
     );
   } else ctx.canonical("exact-write-once", true);
   ctx.report.answers = before.answers;
@@ -530,7 +519,7 @@ async function interrupted(ctx) {
   await ctx.verifyInterruptedPrefix("third-turn-keeps-interrupted-reply", 3);
   await restartPreserved(ctx, final, "third-restart-preserves-all-turns-once");
   const disk = await ctx.sessionEvidence(sessionId, "third-restart");
-  const users = disk.transcript.filter((item) => item.kind === "user");
+  const users = disk.items.filter((item) => item.type === "userMessage");
   ctx.report.facts.clientMessageIds = users.map((item) => item.clientMessageId);
   ctx.check(
     users.length === 3 &&

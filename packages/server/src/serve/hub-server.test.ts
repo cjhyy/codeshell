@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { nativeNodeWorkerFixture } from "../../test-utils/native-node-worker.js";
 import { CONTRACTS, SessionManager } from "@cjhyy/code-shell-core";
-import { sessionV2, sessionV3, sessionV3ReadMethods } from "@cjhyy/code-shell-core/session-v2";
+import { sessionV3, sessionV3ReadMethods } from "@cjhyy/code-shell-core/session-v2";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import {
   existsSync,
@@ -247,7 +247,7 @@ test.each(["before output", "after completion", "cold after user row"])(
     const {
       result: { hostId },
     } = await request(first, "hello", "initialize", {
-      sessionVersions: [2],
+      sessionVersions: [3],
       inputReceipts: true,
       ordinaryInput: true,
     });
@@ -272,12 +272,12 @@ test.each(["before output", "after completion", "cold after user row"])(
     expect(submit.result.receipt.status).toBe("unknown");
     first.ws.terminate();
     expect(existsSync(join(root, "sessions", key.sessionId))).toBe(false);
-    const stateOnly = await request(observer, "no-record", "session-v2/resolve", {
+    await request(observer, "observe", "initialize", { sessionVersions: [3] });
+    const stateOnly = await request(observer, "no-record", "session-v2/sessions/open", {
       hostId,
       sessionId: key.sessionId,
-      allowFresh: true,
     });
-    expect(stateOnly.error?.code).toBe(-32009);
+    expect(stateOnly.error?.code).toBe(-32010);
     writeFileSync(join(root, "persist-first-input"), "");
     await observer.wait((event) => event.method === "test/inputWritten");
     expect(observer.received.filter((event) => event.method === "agent/streamEvent")).toEqual([]);
@@ -298,11 +298,16 @@ test.each(["before output", "after completion", "cold after user row"])(
         window === "cold after user row" ? await boot() : server,
         cookie,
       );
-      const resolution = await request(second, "resolve", "session-v2/resolve", {
-        hostId,
-        sessionId: key.sessionId,
-        allowFresh: true,
+      await request(second, "negotiate", "initialize", {
+        sessionVersions: [3],
+        inputReceipts: true,
       });
+      const resolution = await request(
+        second,
+        "recover",
+        "session-v2/sessions/getInputReceipt",
+        key,
+      );
       const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8")
         .trim()
         .split("\n")
@@ -311,7 +316,7 @@ test.each(["before output", "after completion", "cold after user row"])(
         "SV13_REPAIR_WINDOWS",
         JSON.stringify({ window, key, before, resolution, dispatch }),
       );
-      expect(resolution.result).toEqual({ kind: "v2", projectId });
+      expect(resolution.result).toMatchObject({ status: "accepted", projectId });
       if (window === "after completion")
         expect(before).toEqual([{ sessionId: key.sessionId, projectId }]);
       else expect(before).toEqual([]);
@@ -343,7 +348,8 @@ test("Hub session versions are isolated across tabs sharing a login and across r
     ask(old, "initialize", { sessionVersions: [2] }),
     ask(next, "initialize", { sessionVersions: [3, 2], inputReceipts: true, ordinaryInput: true }),
   ]);
-  const { hostId } = sessionV2.initialize.result.parse(a.result);
+  expect(a.error.code).toBe(-32020);
+  const { hostId } = sessionV3.initialize.result.parse(b.result);
   const projects = "session-v2/projects/list";
   const list = "session-v2/sessions/list";
   expect(sessionV3.initialize.result.parse(b.result)).toEqual({
@@ -380,10 +386,6 @@ test("Hub session versions are isolated across tabs sharing a login and across r
     -32602,
   );
   const methods = [
-    "session-v2/resolve",
-    "session-v2/sessions/readOutput",
-    "session-v2/sessions/readItem",
-    "serve/sessionOutputPage",
     ...sessionV3ReadMethods.filter((m) => !b.result.capabilities.methods.includes(m)),
   ];
   const [legacy, ...unavailable] = await Promise.all([
@@ -393,7 +395,7 @@ test("Hub session versions are isolated across tabs sharing a login and across r
     ask(next, "session-v2/unknown", {}),
     ask(next, "constructor", {}),
   ]);
-  expect(legacy.result.sessions).toEqual([]);
+  expect(legacy.error.code).toBe(-32600);
   for (const reply of unavailable) expect(reply.error?.code).toBe(-32601);
   for (const type of ["session_detail", "output_journal", "output_coverage", "sessions"]) {
     expect((await ask(next, "agent/query", { type, sessionId: scope.sessionId })).error?.code).toBe(
@@ -411,10 +413,10 @@ test("Hub session versions are isolated across tabs sharing a login and across r
   expect((await ask(next, "session-v2/sessions/getInputReceipt", key)).result).toEqual(
     rejected.receipt,
   );
-  expect((await ask(old, submit, input)).result).toEqual(rejected);
+  expect((await ask(old, submit, input)).error.code).toBe(-32600);
   next.ws.terminate();
   const replacement = await connect(server, cookie);
-  expect((await ask(replacement, list, project)).result.sessions).toEqual([]);
+  expect((await ask(replacement, list, project)).error.code).toBe(-32600);
   expect((await ask(replacement, "initialize", { sessionVersions: [] })).error.code).toBe(-32602);
   expect((await ask(replacement, list, project)).error.code).toBe(-32600);
   expect(
@@ -443,12 +445,17 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
     return client.wait((message) => message.id === id);
   };
   const hello = await request(first, "hello", "initialize", {
-    sessionVersions: [2],
+    sessionVersions: [3],
     inputReceipts: true,
     ordinaryInput: true,
   });
   expect(hello.result?.capabilities).toMatchObject({ inputReceipts: true, ordinaryInput: true });
   const hostId = hello.result.hostId;
+  await request(second, "second-hello", "initialize", {
+    sessionVersions: [3],
+    inputReceipts: true,
+    ordinaryInput: true,
+  });
   const listing = await request(first, "projects", "session-v2/projects/list", { hostId });
   const projectId = listing.result.projects[0].projectId;
   const key = {
@@ -492,14 +499,11 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
   expect(listed.sessions.find((row) => row.sessionId === key.sessionId)?.inputProtocol).toBe(
     "session-v2",
   );
-  expect(
-    (
-      await request(second, "owned-detail", "agent/query", {
-        type: "session_detail",
-        sessionId: key.sessionId,
-      })
-    ).result.data.inputProtocol,
-  ).toBe("session-v2");
+  const opened = await request(second, "owned-detail", "session-v2/sessions/open", {
+    hostId,
+    sessionId: key.sessionId,
+  });
+  expect(opened.result.session).toMatchObject({ sessionId: key.sessionId, projectId });
   writeFileSync(join(root, "finish-input-a"), "");
   await second.wait(
     (message) =>
@@ -574,6 +578,10 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
   await server.close();
   const restarted = await boot();
   const replacement = await connect(restarted, cookie);
+  await request(replacement, "replacement-hello", "initialize", {
+    sessionVersions: [3],
+    inputReceipts: true,
+  });
   expect(await lookup(replacement, "recovered")).toEqual({
     ...key,
     status: "accepted",
@@ -624,7 +632,7 @@ test("Hub ordinary input receipts survive missing output, competing tabs and res
   );
 });
 
-test("Hub WS reads the registered journal through frozen output, history and full detail pages", async () => {
+test("Hub WS reads the registered journal through v3 across restart and login revocation", async () => {
   expect(realpathSync(process.execPath)).toBe(realpathSync(Bun.which("bun")!));
   const { server, dir, boot, cwd, workerEntryPath } = await fixture({
     script: receiptWorkerScript(),
@@ -643,12 +651,12 @@ test("Hub WS reads the registered journal through frozen output, history and ful
     tab.send(id, method, params);
     return tab.wait((message) => message.id === id);
   };
-  const read = "session-v2/sessions/readOutput";
-  const detail = "session-v2/sessions/readItem";
-  const retired = "serve/sessionOutputPage";
+  const read = "session-v2/sessions/open",
+    detail = "session-v2/items/read";
+  await ask(observer, "initialize", { sessionVersions: [3], inputReceipts: true });
   const hello = (
     await ask(first, "initialize", {
-      sessionVersions: [2],
+      sessionVersions: [3],
       inputReceipts: true,
       ordinaryInput: true,
     })
@@ -665,14 +673,16 @@ test("Hub WS reads the registered journal through frozen output, history and ful
     input: { task: "one physical dispatch" },
   });
   expect(submit.result.receipt.status).toBe("unknown");
-  const before = await ask(observer, read, scope);
+  const address = { hostId, sessionId: scope.sessionId };
+  const before = await ask(observer, read, address);
   console.log("SV13_OUTPUT_ADMISSION", JSON.stringify({ key, before, marker: marker.params }));
   expect(hello.capabilities.methods).toEqual(expect.arrayContaining([read, detail]));
   expect(before.error?.code).toBe(-32010);
   writeFileSync(join(root, "persist-output-input"), "");
   await observer.wait((message) => message.method === "test/inputWritten");
-  const unavailable = (await ask(observer, read, scope)).result;
-  expect(unavailable).toMatchObject({ ...scope, journal: { status: "unavailable" }, items: [] });
+  const receipt = await ask(observer, "session-v2/sessions/getInputReceipt", key);
+  expect(receipt.result).toMatchObject({ status: "accepted" });
+  expect((await ask(observer, read, address)).result.session).toMatchObject(scope);
   const sessions = new SessionManager(join(root, "sessions"));
   const state = sessions.readSessionState(scope.sessionId)!;
   sessions.startSessionRun(state, "row-output-input");
@@ -681,67 +691,38 @@ test("Hub WS reads the registered journal through frozen output, history and ful
     scope.sessionId,
     "row-output-input",
   );
-  output.append({ type: "text_delta", text: "first frame" });
+  const runId = "row-output-input";
+  output.append({ type: "session_started", sessionId: scope.sessionId, runId, promptTokens: 0 });
+  output.append({ type: "text_delta", text: "first frame", runId });
   const long = "verified-𠮷".repeat(10000);
-  const frozen = output.append({ type: "text_delta", text: long });
-  const page = (await ask(observer, read, { ...scope, limit: 1 })).result;
-  expect(page.journal).toMatchObject({ through: frozen, complete: false });
-  expect((await ask(observer, detail, page.items[0].detail)).result).toMatchObject({
-    status: "ok",
-    text: "first frame",
+  output.append({ type: "text_delta", text: long, runId });
+  const page = sessionV3[read].result.parse((await ask(observer, read, address)).result);
+  expect(page.turns).toHaveLength(1);
+  const turnId = "row-output-input";
+  const items = "session-v2/items/list";
+  const turn = { ...address, turnId };
+  const firstItems = sessionV3[items].result.parse((await ask(observer, items, turn)).result);
+  const answer = firstItems.data.find((row) => row.type === "agentMessage");
+  expect(answer).toBeDefined();
+  const body = await ask(observer, detail, {
+    ...turn,
+    itemIds: [answer!.itemId],
+    range: { field: "text", offset: 0, length: 11 },
   });
-  const newer = output.append({ type: "turn_complete", reason: "completed" });
-  // The Workbench render page is gone; the frozen bound still holds for readOutput,
-  // and the full long text is read through v3 items/read ranges (Core turn test).
+  expect(JSON.stringify(body.result)).toContain("first frame");
+  output.append({ type: "turn_complete", reason: "completed", runId });
+  expect((await ask(observer, detail, { ...turn, itemIds: ["absent"] })).result.missing).toEqual([
+    "absent",
+  ]);
+  expect((await ask(observer, items, { ...turn, cursor: "invalid" })).error.code).toBe(-32602);
   expect(
-    (
-      await ask(observer, retired, {
-        ...scope,
-        after: page.journal.next,
-        through: page.journal.through,
-      })
-    ).error?.code,
-  ).toBe(-32601);
-  const rest = (
-    await ask(observer, read, {
-      ...scope,
-      after: page.journal.next,
-      through: page.journal.through,
-    })
-  ).result;
-  expect(rest.journal).toMatchObject({ through: frozen, next: frozen, complete: true });
-  expect(rest.items.length).toBeGreaterThan(0);
-  expect((await ask(observer, detail, rest.items.at(-1).detail)).result).toMatchObject({
-    status: "ok",
-    truncated: true,
-  });
-  const last = (await ask(observer, read, { ...scope, history: {}, limit: 1 })).result;
-  expect(last.journal).toMatchObject({ through: newer, earlier: true });
-  expect(
-    (await ask(observer, read, { ...scope, history: { before: last.journal.from }, limit: 1 }))
-      .result.journal,
-  ).toMatchObject({ through: last.journal.from, earlier: true });
-  expect((await ask(observer, read, { ...scope, projectId: "foreign-project" })).error?.code).toBe(
-    -32010,
-  );
-  expect(
-    (await ask(observer, read, { ...scope, after: "invalid-cursor" })).result.journal.status,
-  ).toBe("invalid_cursor");
-  expect(
-    (await ask(observer, "session-v2/sessions/list", { hostId, projectId })).result,
-  ).toMatchObject({ directoryVersion: 1, sessions: [{ ...scope, source: "native" }] });
-  expect(
-    (await ask(observer, detail, { ...page.items[0].detail, itemId: "missing-item" })).result
-      .status,
-  ).toBe("missing");
+    (await ask(observer, "session-v2/sessions/list", { hostId, projectId })).result.sessions[0],
+  ).toMatchObject(scope);
   await server.close();
   const restarted = await boot();
   const replacement = await connect(restarted, cookie);
-  expect((await ask(replacement, read, { ...scope, after: frozen })).result.journal).toMatchObject({
-    from: frozen,
-    next: newer,
-    complete: true,
-  });
+  await ask(replacement, "initialize", { sessionVersions: [3] });
+  expect((await ask(replacement, read, address)).result.turns[0].turnId).toBe(turnId);
   const dispatch = readFileSync(join(root, "dispatch.jsonl"), "utf8")
     .trim()
     .split("\n")
@@ -749,7 +730,8 @@ test("Hub WS reads the registered journal through frozen output, history and ful
   expect(dispatch.map((row) => row.inputId)).toEqual([key.inputId]);
   const secondDevice = await login(restarted);
   const deniedTab = await connect(restarted, secondDevice.cookie);
-  expect((await ask(deniedTab, read, scope)).result.journal.status).toBe("ok");
+  await ask(deniedTab, "initialize", { sessionVersions: [3] });
+  expect((await ask(deniedTab, read, address)).result.session).toMatchObject(scope);
   const disconnected = once(deniedTab.ws, "close");
   expect(
     (
@@ -762,22 +744,8 @@ test("Hub WS reads the registered journal through frozen output, history and ful
   expect((await disconnected)[0]).toBe(4401);
   await expect(connect(restarted, secondDevice.cookie)).rejects.toBeDefined();
   truncateSync(join(root, "sessions", scope.sessionId, "output-journal.jsonl"), 0);
-  expect((await ask(replacement, read, { ...scope, after: frozen })).result).toMatchObject({
-    journal: { status: "gap" },
-    items: [],
-  });
-  console.log(
-    "SV13_OUTPUT_PAGES",
-    JSON.stringify({
-      key,
-      dispatch,
-      frozen,
-      newer,
-      items: rest.items.length,
-      server: import.meta.resolve("./headless-server.js"),
-      host: import.meta.resolve("@cjhyy/code-shell-host/session-v2"),
-    }),
-  );
+  const damaged = await ask(replacement, read, address);
+  expect(JSON.stringify(damaged)).not.toContain("first frame");
 });
 
 type BrowserFrame = { id: string; method: string; params: Record<string, string> };
@@ -1003,6 +971,8 @@ import(${JSON.stringify(pathToFileURL(coreEntry).href)}).then(() => {
           runtime: execPath,
           thread: 0,
         });
+        observation.send("init", "initialize", { sessionVersions: [3], inputReceipts: true });
+        await observation.wait((event) => event.id === "init");
         return observation;
       };
       const initial = await ready(server);
@@ -1069,24 +1039,9 @@ import(${JSON.stringify(pathToFileURL(coreEntry).href)}).then(() => {
       const endpoint = restart ? (await server.close(), await boot()) : server;
       const observation = restart ? await ready(endpoint) : initial;
       if (!restart) {
-        observation.send("native-history-proof", "session-v2/sessions/readOutput", {
-          hostId,
-          projectId,
-          sessionId,
-          history: {},
-        });
+        observation.send("native-history-proof", "session-v2/sessions/open", { hostId, sessionId });
         const proof = await observation.wait((event) => event.id === "native-history-proof");
-        console.log(
-          "SV13_NATIVE_HISTORY_HEAD",
-          JSON.stringify({
-            sessionId,
-            inputId,
-            journal: proof.result?.journal,
-            error: proof.error,
-            projectedFrames: proof.result?.items?.length,
-          }),
-        );
-        expect(proof.result?.journal.earlier).toBe(true);
+        expect(proof.result.turns.length).toBeGreaterThan(0);
       }
       browser = browserFixture(endpoint, cookie);
       page = await renderHook(() => useHubController({ hub: true }));
@@ -1488,6 +1443,8 @@ async function verifyColdHubOutput(
     const proof = (await observer.wait((event) => event.method === "test/fixtureReady")).params;
     expect(realpathSync(proof.entry)).toBe(realpathSync(workerEntryPath));
     expect(realpathSync(proof.runtime)).toBe(realpathSync(process.execPath));
+    observer.send("init", "initialize", { sessionVersions: [3], inputReceipts: true });
+    await observer.wait((event) => event.id === "init");
     return observer;
   };
   let observer = await prepare(server);
@@ -1711,23 +1668,12 @@ async function verifyColdHubOutput(
         rows: persisted.map((row) => [row.data.clientMessageId, row.id]),
       }),
     );
-    observer.send("foreign-cold-output", "session-v2/sessions/readOutput", {
-      hostId: key.hostId,
-      projectId: "other-project",
+    observer.send("foreign-cold-output", "session-v2/sessions/open", {
+      hostId: "other",
       sessionId,
-      history: {},
     });
     expect((await observer.wait((event) => event.id === "foreign-cold-output")).error.code).toBe(
       -32010,
-    );
-    observer.send("retired-cold-output", "serve/sessionOutputPage", {
-      hostId: key.hostId,
-      projectId: key.projectId,
-      sessionId,
-      history: {},
-    });
-    expect((await observer.wait((event) => event.id === "retired-cold-output")).error.code).toBe(
-      -32601,
     );
     const checkHistory = async (stage: string) => {
       await act(async () => {
@@ -2371,11 +2317,18 @@ test("long-running turns outlive response TTL and persistent sessions survive ho
   const restarted = await item.boot();
   expect(restarted.bootstrapToken).toBeUndefined();
   const resumed = await connect(restarted, cookie);
-  resumed.send("list", "agent/query", { type: "sessions" });
-  const list = await resumed.wait((m) => m.id === "list");
-  expect(list.result.data.map((s: any) => s.sessionId)).toContain("persisted");
-  resumed.send("detail", "agent/query", { type: "session_detail", sessionId: "persisted" });
-  expect((await resumed.wait((m) => m.id === "detail")).result.data.transcript).toHaveLength(1);
+  resumed.send("hello", "initialize", { sessionVersions: [3] });
+  const { hostId } = (await resumed.wait((m) => m.id === "hello")).result;
+  resumed.send("detail", "session-v2/sessions/open", { hostId, sessionId: "persisted" });
+  expect((await resumed.wait((m) => m.id === "detail")).error.code).toBe(-32010);
+  const listing = await fetch(restarted.url + "/api/v1/sessions", {
+    headers: { cookie, origin: restarted.url },
+  });
+  expect(
+    ((await listing.json()) as { sessions: Array<{ sessionId: string }> }).sessions.map(
+      (row) => row.sessionId,
+    ),
+  ).toContain("persisted");
 });
 
 test("reconnected tabs see pending approvals and simultaneous decisions reach the worker once", async () => {
@@ -2657,7 +2610,9 @@ test("Hub replay and run authorization reject unsafe or oversized persisted reco
   );
   rmSync(transcript);
   symlinkSync(outside, transcript);
-  tab.send("unsafe-detail", "agent/query", { type: "session_detail", sessionId });
+  tab.send("hello", "initialize", { sessionVersions: [3] });
+  const { hostId } = (await tab.wait((m) => m.id === "hello")).result;
+  tab.send("unsafe-detail", "session-v2/sessions/open", { hostId, sessionId });
   const unsafeDetail = await tab.wait((message) => message.id === "unsafe-detail");
   expect(unsafeDetail.error).toBeDefined();
   expect(JSON.stringify(unsafeDetail)).not.toContain("FOREIGN_PRIVATE_TEXT");
@@ -2667,10 +2622,8 @@ test("Hub replay and run authorization reject unsafe or oversized persisted reco
   rmSync(transcript);
   writeFileSync(transcript, originalTranscript);
   truncateSync(transcript, 33 * 1024 * 1024);
-  tab.send("oversized-detail", "agent/query", { type: "session_detail", sessionId });
-  expect((await tab.wait((message) => message.id === "oversized-detail")).error.message).toContain(
-    "32 MB",
-  );
+  tab.send("oversized-detail", "session-v2/sessions/open", { hostId, sessionId });
+  expect((await tab.wait((m) => m.id === "oversized-detail")).error.code).toBe(-32010);
   writeFileSync(transcript, originalTranscript);
   writeFileSync(state, "{broken");
   tab.send("broken-run", "agent/run", { sessionId, task: "Must not recreate corrupt session" });
@@ -2680,7 +2633,7 @@ test("Hub replay and run authorization reject unsafe or oversized persisted reco
     state,
     JSON.stringify({ ...JSON.parse(originalState.toString()), cwd: join(dir, "other-workspace") }),
   );
-  tab.send("foreign-detail", "agent/query", { type: "session_detail", sessionId });
+  tab.send("foreign-detail", "session-v2/sessions/open", { hostId, sessionId });
   expect((await tab.wait((message) => message.id === "foreign-detail")).error).toBeDefined();
   writeFileSync(state, originalState);
   tab.send("healthy-again", "agent/run", { sessionId, task: "Continues after repair" });

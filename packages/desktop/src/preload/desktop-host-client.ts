@@ -5,10 +5,10 @@ import {
 } from "../shared/session-transport.js";
 import type { Notice } from "@cjhyy/code-shell-session-client";
 import { DesktopSessionPort, SessionInputScopes } from "./session-port.js";
-import { deliverSessionInput, SessionInputNotSent } from "./session-input-delivery.js";
+import { SessionInputNotSent } from "./session-input-delivery.js";
 import { isDesktopSessionId } from "../shared/disk-session-query.js";
 import {
-  sessionV2,
+  sessionV3,
   unassignedSessionProject,
   isSessionHistoryReadMethod,
   sessionHistoryPageBytes,
@@ -19,9 +19,7 @@ import {
   sessionV3Notifications,
   type SessionV3Notification,
   type SessionV3NotificationName,
-  type SessionInputKey,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionHostConnectionError, SessionV2Reader } from "@cjhyy/code-shell-web/session-v2";
 import {
   memorySessionInputAttempts,
   type SessionInputAttempts,
@@ -47,9 +45,7 @@ import type { TaskInboxApi, TaskInboxQuery } from "./task-inbox-api";
 import { normalizeStreamEnvelope } from "../shared/stream-envelope";
 import type { SessionSnapshot, StreamEventEnvelope } from "./session-stream-types";
 import type { ApprovalRequestEnvelope } from "./types";
-import type { DiskSessionListOptions } from "./session-transcript-api";
 import type {
-  CodeshellApi,
   DesktopHostStatus,
   LocalLinkProviderView,
   RpcResponse as AgentResponse,
@@ -76,7 +72,6 @@ const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
 // These domains keep their original IPC handlers available for rollback.
 export const desktopHostRoutes: Record<
   | "localLinkProviders"
-  | "diskSessions"
   | "taskInbox"
   | "agentStream"
   | "configuration"
@@ -84,7 +79,6 @@ export const desktopHostRoutes: Record<
   "host" | "ipc"
 > = {
   localLinkProviders: "host",
-  diskSessions: "host",
   taskInbox: "host",
   configuration: "host",
   agentStream: "host",
@@ -150,10 +144,9 @@ type DirectoryListener = (notice: DirectoryNotice) => void;
 
 // The instance and its MessagePort live exclusively in the isolated preload world.
 export class DesktopHostClient {
-  readonly sessionV2 = new SessionV2Reader(true);
   private port?: MessagePort;
   private frameGeneration?: number;
-  private sessionReader?: 2 | 3;
+  private readerBound = false;
   private deniedSessions = new Set<string>();
   private sessionsRevoked = false;
   private sessionPort?: DesktopSessionPort;
@@ -238,17 +231,23 @@ export class DesktopHostClient {
     port.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (this.port !== port) return;
       if (
-        data && typeof data === "object" &&
-        "jsonrpc" in data && data.jsonrpc === "2.0" && !("id" in data) &&
-        "method" in data && data.method === "session-v2/accessRevoked" &&
-        "params" in data && data.params && typeof data.params === "object" &&
-        !Array.isArray(data.params) && Object.keys(data.params).every((key) => key === "sessionId")
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        data.method === "session-v2/accessRevoked" &&
+        "params" in data &&
+        data.params &&
+        typeof data.params === "object" &&
+        !Array.isArray(data.params) &&
+        Object.keys(data.params).every((key) => key === "sessionId")
       ) {
         const { sessionId } = data.params as { sessionId?: unknown };
         if (sessionId === undefined || isDesktopSessionId(sessionId)) {
           if (sessionId === undefined) this.sessionsRevoked = true;
           else this.deniedSessions.add(sessionId);
-          this.sessionV2.revoke(sessionId);
           this.sessionPort?.revoke(sessionId);
           this.sessionReceiver?.(
             sessionId === undefined
@@ -293,11 +292,22 @@ export class DesktopHostClient {
         const p = data.params;
         if (data.method === "pty/data" && "data" in p && typeof p.data === "string") {
           for (const cb of this.terminalData)
-            cb({ sessionId: data.params.sessionId, data: p.data, ...("replay" in p && p.replay === true ? {replay: true} : {}) });
+            cb({
+              sessionId: data.params.sessionId,
+              data: p.data,
+              ...("replay" in p && p.replay === true ? { replay: true } : {}),
+            });
           return;
         }
-        if (data.method === "pty/remoteViewers" && "count" in p && typeof p.count === "number" && Number.isSafeInteger(p.count) && p.count >= 0) {
-          for (const cb of this.terminalViewers) cb({sessionId: data.params.sessionId, count: p.count});
+        if (
+          data.method === "pty/remoteViewers" &&
+          "count" in p &&
+          typeof p.count === "number" &&
+          Number.isSafeInteger(p.count) &&
+          p.count >= 0
+        ) {
+          for (const cb of this.terminalViewers)
+            cb({ sessionId: data.params.sessionId, count: p.count });
           return;
         }
         if (data.method === "pty/exit" && "exitCode" in p && typeof p.exitCode === "number") {
@@ -349,9 +359,11 @@ export class DesktopHostClient {
           const parsed = sessionV3Notifications[method].safeParse(data.params);
           if (parsed.success) {
             const epoch = "epoch" in data ? data.epoch : undefined;
-            if (epoch !== undefined && (typeof epoch !== "string" || !epoch || epoch.length > 256)) return;
+            if (epoch !== undefined && (typeof epoch !== "string" || !epoch || epoch.length > 256))
+              return;
             const event = { method, params: parsed.data, ...(epoch && { epoch }) } as Notice;
-            if (this.sessionPort?.accepts(event)) this.sessionReceiver?.({ type: "notice", notice: event });
+            if (this.sessionPort?.accepts(event))
+              this.sessionReceiver?.({ type: "notice", notice: event });
             if (
               method !== "session-v2/session/upserted" &&
               method !== "session-v2/session/removed"
@@ -426,14 +438,6 @@ export class DesktopHostClient {
         this.methods.add(method);
         this.negotiatedMethods.add(method);
       }
-      this.sessionV2.attach(async (method, params) => {
-        if (this.port !== port || this.sessionReader === 3 || this.sessionReceiver)
-          throw rpcError(DesktopHostErrors.revoked, "Desktop Session reader unavailable");
-        this.sessionReader = 2;
-        return method === "session-v2/sessions/submitInput"
-          ? this.request(port, method, params, 0)
-          : this.readOnPort(port, method, params);
-      });
       this.publish("ready");
     } catch {
       if (this.port === port) this.disconnect("unavailable");
@@ -450,10 +454,9 @@ export class DesktopHostClient {
     clearTimeout(this.streamAckTimer);
     this.streamAckTimer = undefined;
     this.streamReceived = 0;
-    this.sessionV2.attach(undefined);
     this.sessionPort?.close();
     this.sessionPort = undefined;
-    this.sessionReader = undefined;
+    this.readerBound = false;
     this.methods.clear();
     if (code === DesktopHostErrors.revoked) this.approvals = undefined;
     if (port) {
@@ -483,7 +486,11 @@ export class DesktopHostClient {
       if (request.method === "settings/patch")
         reason = rpcError(code, "Settings delivery is unknown. Reconnect and read settings again.");
       const edit = workbenchEditLabel(request.method);
-      if (edit) reason = rpcError(code, `${edit} delivery is unknown. Reconnect and reload the current state.`);
+      if (edit)
+        reason = rpcError(
+          code,
+          `${edit} delivery is unknown. Reconnect and reload the current state.`,
+        );
       request.reject(reason);
     }
     this.pending.clear();
@@ -520,9 +527,9 @@ export class DesktopHostClient {
     generation: number | undefined,
     scopes: SessionInputScopes,
   ) {
-    if (this.sessionsRevoked || this.sessionReader !== undefined || this.sessionPort)
+    if (this.sessionsRevoked || this.readerBound || this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, "Desktop Session reader already bound");
-    this.sessionReader = 3;
+    this.readerBound = true;
     return (this.sessionPort = new DesktopSessionPort(
       generation,
       async (method, params, check) => {
@@ -548,7 +555,7 @@ export class DesktopHostClient {
   private listenSessions(receive: (event: DesktopSessionEvent) => void) {
     if (typeof receive !== "function" || this.sessionReceiver)
       throw new Error("Invalid Session listener");
-    if (this.sessionsRevoked || this.sessionReader !== undefined || this.sessionPort) {
+    if (this.sessionsRevoked || this.readerBound || this.sessionPort) {
       receive({ type: "unavailable" });
       return () => {};
     }
@@ -566,7 +573,7 @@ export class DesktopHostClient {
         !generation ||
         !Number.isSafeInteger(generation) ||
         generation < 1 ||
-        this.sessionReader !== undefined ||
+        this.readerBound ||
         this.sessionPort
       ) {
         receive({ type: "unavailable" });
@@ -610,11 +617,6 @@ export class DesktopHostClient {
       binding.run(method, params);
   }
 
-  async initializeSessionV2() {
-    if (this.initialPort) await this.initialPort;
-    return this.sessionV2.initialize();
-  }
-
   async listLocalProviders(): Promise<LocalLinkProviderView[]> {
     // Calls made while the first document is loading may precede the initial port.
     // Once that attempt completes a disconnected call fails immediately, without replay.
@@ -623,13 +625,6 @@ export class DesktopHostClient {
       throw rpcError(DesktopHostErrors.reconnecting, `Desktop Host ${this.status}`);
     }
     return (await this.readOnPort(port, providerMethod)) as LocalLinkProviderView[];
-  }
-
-  async listDiskSessions(
-    options: DiskSessionListOptions,
-    readIpc: CodeshellApi["listDiskSessions"],
-  ) {
-    return this.read("sessions/listDisk", { ...options }, () => readIpc(options));
   }
 
   listTasks(query: TaskInboxQuery | undefined, readIpc: TaskInboxApi["list"]) {
@@ -751,7 +746,13 @@ export class DesktopHostClient {
   }
 
   private async workbenchPort(
-    method: "agent/subscribe" | "agent/pendingApprovals" | DesktopAgentMethod | ExternalWorkbenchMethod | "settings/patch" | WorkbenchEdit,
+    method:
+      | "agent/subscribe"
+      | "agent/pendingApprovals"
+      | DesktopAgentMethod
+      | ExternalWorkbenchMethod
+      | "settings/patch"
+      | WorkbenchEdit,
   ): Promise<MessagePort | undefined> {
     // Historical v1 Main handlers are a compatibility path for a Host that
     // never offered this capability. Once negotiated, keep its document grant.
@@ -759,20 +760,31 @@ export class DesktopHostClient {
     if (this.status === "ready" && this.methods.has(method) && this.port) return this.port;
     if (this.negotiatedMethods.has(method)) {
       const edit = workbenchEditLabel(method);
-      throw rpcError(DesktopHostErrors.reconnecting, edit
-        ? `${edit} was not sent: Host is unavailable.` : `Desktop Host ${this.status}`);
+      throw rpcError(
+        DesktopHostErrors.reconnecting,
+        edit ? `${edit} was not sent: Host is unavailable.` : `Desktop Host ${this.status}`,
+      );
     }
     return undefined;
   }
 
-  async patchSettings(input: ShellBusinessOperations["settings/patch"]["input"], legacy: () => Promise<void>): Promise<void> {
+  async patchSettings(
+    input: ShellBusinessOperations["settings/patch"]["input"],
+    legacy: () => Promise<void>,
+  ): Promise<void> {
     const port = await this.workbenchPort("settings/patch");
     if (!port) return legacy();
-    if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, "Settings were not sent: document changed");
+    if (port !== this.port)
+      throw rpcError(DesktopHostErrors.revoked, "Settings were not sent: document changed");
     const response = await this.exchange(port, "settings/patch", input, 0);
     if (response.error) {
       const { code, message } = response.error;
-      throw rpcError(code, code === DesktopHostErrors.revoked ? "Settings delivery is unknown. Read settings again." : message);
+      throw rpcError(
+        code,
+        code === DesktopHostErrors.revoked
+          ? "Settings delivery is unknown. Read settings again."
+          : message,
+      );
     }
   }
 
@@ -784,13 +796,25 @@ export class DesktopHostClient {
     const port = await this.workbenchPort(method);
     if (!port) {
       if (legacy) return legacy();
-      throw rpcError(DesktopHostErrors.reconnecting, `${workbenchEditLabel(method)} was not sent: Host is unavailable.`);
+      throw rpcError(
+        DesktopHostErrors.reconnecting,
+        `${workbenchEditLabel(method)} was not sent: Host is unavailable.`,
+      );
     }
-    if (port !== this.port) throw rpcError(DesktopHostErrors.revoked, `${workbenchEditLabel(method)} was not sent: document changed.`);
+    if (port !== this.port)
+      throw rpcError(
+        DesktopHostErrors.revoked,
+        `${workbenchEditLabel(method)} was not sent: document changed.`,
+      );
     const response = await this.exchange(port, method, { ...input }, 0);
     if (response.error) {
       const { code, message } = response.error;
-      throw rpcError(code, code === DesktopHostErrors.revoked ? `${workbenchEditLabel(method)} delivery is unknown. Reload the current state.` : message);
+      throw rpcError(
+        code,
+        code === DesktopHostErrors.revoked
+          ? `${workbenchEditLabel(method)} delivery is unknown. Reload the current state.`
+          : message,
+      );
     }
     return response.result as WorkbenchEdits[K]["result"];
   }
@@ -807,17 +831,13 @@ export class DesktopHostClient {
       params.quickChatClaimId !== undefined ||
       params.behaviorMode !== undefined ||
       params.ephemeral !== undefined;
-    const usesLegacyInput =
+    const specialInput =
       transient ||
       params.goal !== undefined ||
       params.goalReplyKey !== undefined ||
       params.goalContinuation !== undefined;
     if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") {
-      if (
-        !transient &&
-        sessionId !== undefined &&
-        (this.sessionReader === 3 || this.sessionReceiver)
-      )
+      if (!transient && sessionId !== undefined && (this.readerBound || this.sessionReceiver))
         throw rpcError(-32602, "Missing Session input identity");
       return legacy();
     }
@@ -828,72 +848,50 @@ export class DesktopHostClient {
     if ((original && this.port !== original) || binding !== this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
     const fresh = channel === "native" && binding?.takeDraft(sessionId, params.projectId);
-    if (!prior && (fresh || transient || (!binding && !this.sessionReceiver && usesLegacyInput)))
+    if (!prior && (fresh || transient || (!binding && !this.sessionReceiver && specialInput)))
       return legacy();
-    if (!binding && (this.sessionReader === 3 || this.sessionReceiver))
-      throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-
-    // A disconnected reader alone cannot tell whether this input was posted.
-    // Only a fresh lookup or our own preflight can establish non-delivery.
-    const inputError = (error: unknown, delivery: DesktopHostDelivery) =>
-      channel === "native" && error instanceof SessionHostConnectionError
-        ? agentDeliveryError("agent/run", error, delivery)
-        : error;
-
+    if (!binding) {
+      const cause = rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
+      if (!prior) throw new SessionInputNotSent(cause);
+      throw cause;
+    }
     // A saved input keeps its Host and project. The receipt endpoint checks
     // that scope even when another window owns the live session.
     const key = prior
       ? {
           ...prior.key,
           sessionId,
-          operationId: binding ? prior.key.operationId : clientMessageId,
           inputId: clientMessageId,
         }
-      : binding
-        ? await binding.workKey(sessionId, clientMessageId).catch((error) => {
-            // Only Error.message crosses the context bridge. No command
-            // has left this preflight and there was no prior reservation.
-            throw new SessionInputNotSent(error);
-          })
-        : await this.workInputKey(sessionId, clientMessageId).catch((error) => {
-            throw inputError(error, "not_sent");
-          });
+      : await binding.workKey(sessionId, clientMessageId).catch((error) => {
+          // Only Error.message crosses the context bridge. No command
+          // has left this preflight and there was no prior reservation.
+          throw new SessionInputNotSent(error);
+        });
     if (original && this.port !== original)
       throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    if (!key) return legacy();
-    const port = this.port;
     const expectedProject =
       params.projectId ??
-      (binding && (params.bucket !== undefined || params.projectId === null)
+      (params.bucket !== undefined || params.projectId === null
         ? unassignedSessionProject
         : undefined);
     if (expectedProject !== undefined && expectedProject !== key.projectId)
       throw rpcError(DesktopHostErrors.revoked, "Session input project changed");
     // Goal control still uses its own command, after the same open and
     // project checks as an ordinary turn in a registered chat.
-    if (!prior && usesLegacyInput) return legacy();
-    if (channel === "external" && binding) delete payload.projectId;
-    const input = sessionV2["session-v2/sessions/submitInput"].params.parse({
+    if (!prior && specialInput) return legacy();
+    if (channel === "external") delete payload.projectId;
+    const input = sessionV3["session-v2/sessions/submitInput"].params.parse({
       ...key,
       channel,
       input: JSON.parse(JSON.stringify(payload)),
     });
-    const result = binding
-      ? await binding.run("session-v2/sessions/submitInput", input, prior).catch((error) => {
-          if (error?.delivery === "not_sent" && !prior) throw new SessionInputNotSent(error);
-          throw error;
-        })
-      : await deliverSessionInput(
-          this.sessionInputs,
-          prior,
-          input,
-          this.sessionV2,
-          () => {
-            if (this.port !== port)
-              throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-          },
-          inputError,
-        );
+    const result = await binding
+      .run("session-v2/sessions/submitInput", input, prior)
+      .catch((error) => {
+        if (error?.delivery === "not_sent" && !prior) throw new SessionInputNotSent(error);
+        throw error;
+      });
     const { receipt, execution } = result;
     if (execution !== undefined) return execution as T;
     if (receipt.status === "rejected") {
@@ -902,24 +900,6 @@ export class DesktopHostClient {
       throw new Error(receipt.message);
     }
     return { ok: false, reason: "replay_incomplete", streamed: true, receipt } as T;
-  }
-
-  private async workInputKey(sessionId: string, inputId: string): Promise<SessionInputKey | undefined> {
-    const hello = await this.initializeSessionV2().catch((error) => {
-      if (error?.code === -32601) return;
-      throw error;
-    });
-    if (!hello?.capabilities.inputReceipts) return;
-    const route = await this.sessionV2.resolveSession(hello.hostId, sessionId);
-    if (route.kind === "v2") {
-      return {
-        hostId: hello.hostId,
-        projectId: route.projectId,
-        sessionId,
-        operationId: inputId,
-        inputId,
-      };
-    }
   }
 
   async externalRuntime<T>(
@@ -936,7 +916,7 @@ export class DesktopHostClient {
       // creation capability behind for the same id.
       binding.startExternal(params.sessionId);
     }
-    return port ? (await this.request(port, method, params, 0)) as T : legacy();
+    return port ? ((await this.request(port, method, params, 0)) as T) : legacy();
   }
 
   async agentCommand(
@@ -1061,7 +1041,7 @@ export class DesktopHostClient {
   }
 
   private async read<T>(
-    method: "sessions/listDisk" | "tasks/list" | "tasks/get",
+    method: "tasks/list" | "tasks/get",
     params: Record<string, unknown>,
     readIpc: () => Promise<T>,
   ): Promise<T> {
@@ -1069,13 +1049,10 @@ export class DesktopHostClient {
     try {
       return (await this.readOnPort(this.port, method, params)) as T;
     } catch (error) {
-      // Keep the original session catalog's fallback for older Hosts. Revocation,
-      // validation and application errors from the task Host are authoritative.
       if (
         error instanceof Error &&
         "code" in error &&
-        (error.code === DesktopHostErrors.reconnecting ||
-          (method === "sessions/listDisk" && error.code === -32601))
+        error.code === DesktopHostErrors.reconnecting
       )
         return readIpc();
       throw error;
@@ -1186,7 +1163,10 @@ export class DesktopHostClient {
           method === "session-v2/sessions/submitInput"
             ? new SessionInputNotSent(error)
             : edit
-              ? rpcError(DesktopHostErrors.revoked, `${edit} was not sent: unable to post the request.`)
+              ? rpcError(
+                  DesktopHostErrors.revoked,
+                  `${edit} was not sent: unable to post the request.`,
+                )
               : error,
         );
       }

@@ -130,7 +130,7 @@ function admissions(f: ReturnType<typeof fixture>) {
 function workbench(f: ReturnType<typeof fixture>) {
   const service = admissions(f);
   const sessionId = "shared-work";
-  const prepare = async (params: Record<string, unknown>, version: 2 | 3 = 2) => {
+  const prepare = async (params: Record<string, unknown>, version: 3 = 3) => {
     const parsed = { jsonrpc: "2.0", id: 1, method: "agent/run", params: { sessionId, ...params } };
     const frame: PreparedAgentRunMetadata = {
       sessionId,
@@ -163,7 +163,7 @@ function workbench(f: ReturnType<typeof fixture>) {
   return { sessionId, service, create, prepare, update };
 }
 
-test("the same registered workbench Session can change the worker model for one v2 turn", async () => {
+test("a registered workbench Session ignores uncommitted model and permission changes", async () => {
   const f = fixture();
   const { sessionId, create, prepare } = workbench(f);
   const initial = { model: "mock-plain-text", effort: "high", permissionMode: "default" };
@@ -173,9 +173,7 @@ test("the same registered workbench Session can change the worker model for one 
   expect(stored?.settings).toEqual({ permission: "default", model: initial.model, effort: "high" });
   const tool = await prepare({ model: "mock-tool-call", permissionMode: "bypassPermissions" });
   await tool.assertCurrent();
-  expect(tool.params.model).toBe("mock-tool-call");
-  expect(tool.params.effort).toBeUndefined();
-  expect(tool.params.permissionMode).toBe("default");
+  expect(tool.params).toMatchObject(initial);
   expect((await prepare({})).params).toMatchObject(initial);
   expect(
     (await prepare({ model: "mock-tool-call", sessionVersion: 2, version: 2 }, 3)).params,
@@ -183,12 +181,12 @@ test("the same registered workbench Session can change the worker model for one 
   expect(f.record(sessionId)).toEqual(stored);
 });
 
-test("a same-value Host choice invalidates a queued v2 override even when the visible version stays put", async () => {
+test("a same-value Host choice invalidates a queued admission even when the visible version stays put", async () => {
   const f = fixture();
   const { create, prepare, update } = workbench(f);
   await create({ model: "first", permissionMode: "bypassPermissions", effort: "high" });
   const queued = await prepare({ model: "first", permissionMode: "default" });
-  expect(queued.params.permissionMode).toBe("default");
+  expect(queued.params.permissionMode).toBe("bypassPermissions");
   expect(update("pin", { model: "first" })).toMatchObject({ kind: "committed", changed: false });
   await expect(queued.assertCurrent()).rejects.toThrow("会话设置已改变");
   expect((await prepare({ model: "next", effort: "low" })).params).toMatchObject({
@@ -211,20 +209,21 @@ test("a same-value Host choice invalidates a queued v2 override even when the vi
   }
 });
 
-test("a v2 model change can cross executors, but each executor must match the admitted target", async () => {
+test("a committed model change can cross executors, but each executor must match the admitted target", async () => {
   const f = fixture();
   const { sessionId, service, create, prepare, update } = workbench(f);
   await create({ model: "native", effort: "high", permissionMode: "default" });
   const request = {
     sessionId,
-    version: 2 as const,
+    version: 3 as const,
     requested: { model: "codex/new", permission: "bypass" },
   };
   const { admission } = await service.admit(request);
-  expect(admission.model).toBe("codex/new");
-  expect(admission.effort).toBeUndefined();
+  expect(admission.model).toBe("native");
+  expect(admission.effort).toBe("high");
   expect(admission.permissionMode).toBe("default");
-  await expect(prepare({ model: "codex/new" })).rejects.toThrow("外部运行时模型");
+  update("external", { model: "codex/new" });
+  await expect(prepare({ model: "native" })).rejects.toThrow("外部运行时模型");
   update("protect", { permission: "plan" });
   await expect(service.assertCurrent(request, admission)).rejects.toThrow("会话设置已改变");
   expect((await service.admit(request)).admission).toMatchObject({
@@ -270,24 +269,26 @@ test("the external start takes its protocol from the port, including on a switch
       throw Error("unexpected live command");
     },
   );
-  const start = async (sessionProtocol: 2 | 3) =>
+  const start = async () =>
     methods
       .get("external/start")!
-      .run({ assertCurrent() {}, sessionProtocol, identity: {} } as never, {
+      .run({ assertCurrent() {}, sessionProtocol: 3, identity: {} } as never, {
         sessionId,
         modelKey: "codex/other",
         permissionMode: "default",
         sessionProtocol: 2,
         version: 2,
       });
-  await expect(start(3)).rejects.toThrow("不是外部运行时模型");
-  await start(2);
+  await expect(start()).rejects.toThrow("不是外部运行时模型");
+  update("external", { model: "codex/other", permission: "default" });
+  await start();
+  update("back", { model: "back" });
   expect((await prepare({ model: "back", permissionMode: "default" })).params).toMatchObject({
     model: "back",
     permissionMode: "default",
   });
   update("clear", { model: null });
-  await expect(start(2)).rejects.toThrow("不是外部运行时模型");
+  await expect(start()).rejects.toThrow("不是外部运行时模型");
   expect(started).toEqual(["codex/other"]);
 });
 
@@ -434,7 +435,7 @@ test("native event and drain agree on the nonce, root, time, and incarnation", a
     settings,
     directoryVersion: 1,
   });
-  expect(f.directory.list({ hostId: f.hostId, projectId: "project" })?.sessions).toHaveLength(1);
+  expect(f.directory.registeredProject(input.sessionId)).toBe("project");
   const receipt = f.writes[0];
   for (const patch of [
     { proofId: "fake" },
@@ -650,7 +651,7 @@ test("a confirmed provider switch preserves creation origin, choices and legacy 
     settings: { model: "explicit" },
     directoryVersion: 2,
   });
-  expect(f.directory.list({ hostId: f.hostId, projectId })?.sessions).toHaveLength(1);
+  expect(f.directory.registeredProject(sessionId)).toBe(projectId);
   f.sessions.startSessionRun(f.sessions.readSessionState(sessionId)!, "native-run");
   expect(f.directory.confirmRuntime({ sessionId, runtime: "native", runId: "stale" })).toBe(false);
   expect(f.directory.confirmRuntime({ sessionId, runtime: "native", runId: "native-run" })).toBe(
@@ -859,8 +860,6 @@ for (const race of ["failure", "cancel", "rename", "manual", "second", "revoked"
 
 test("Quick Chats register hidden: a blank one through its first run, a fork through Main", async () => {
   const f = fixture();
-  const listed = () =>
-    f.directory.list({ hostId: f.hostId, projectId: "project" })?.sessions.map((s) => s.sessionId);
   const parent = f.native("parent");
   expect(await f.creation.native(parent)).toBe(true);
   const blank = "qchat-blank";
@@ -891,7 +890,7 @@ test("Quick Chats register hidden: a blank one through its first run, a fork thr
   expect(await f.creation.quickChatFork("qchat-fork")).toBe("duplicate");
   for (const id of [blank, "qchat-fork"]) expect(f.directory.registeredProject(id)).toBe("project");
   expect(f.directory.registeredProject("qchat-plain")).toBeUndefined();
-  expect(listed()).toEqual(["parent"]);
+  expect(f.directory.registeredProject("parent")).toBe("project");
   // An ordinary Session cannot take the Quick Chat path.
   await expect(f.creation.quickChatFork("parent")).rejects.toThrow(SessionCreationConflict);
 });
@@ -988,7 +987,7 @@ test.each([
       { targetSessionId: "claimed" },
     ])
       await expect(method.run(ctx, { ...input, ...wrong })).rejects.toThrow();
-    await expect(method.run({ ...ctx, sessionProtocol: 2 }, input)).rejects.toThrow();
+    await expect(method.run({ ...ctx, sessionProtocol: undefined }, input)).rejects.toThrow();
     revoked = true;
     await expect(method.run(ctx, input)).rejects.toThrow();
     expect(sent).toBe(0);

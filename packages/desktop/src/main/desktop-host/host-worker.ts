@@ -496,10 +496,7 @@ export function bindHostWorker(
         rendererRunFactReader(admission.facts ?? {}),
       );
       // The Host fills permission and model; what the window sent is only a request.
-      const admit = () =>
-        refusal(
-          admitWorkbenchRun(observers.runAdmission, normalized, request.sessionProtocol ?? 2),
-        );
+      const admit = () => refusal(admitWorkbenchRun(observers.runAdmission, normalized, 3));
       let settings =
         request.method === "agent/run" && normalized.sessionId ? await admit() : undefined;
       const check = () => {

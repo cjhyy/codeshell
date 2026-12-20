@@ -6,10 +6,8 @@ import { ActivityHistoryWorker } from "../../main/activity-history-worker-client
 import {
   businessArguments,
   businessRead,
-  noBusinessArguments,
   textArgument,
 } from "../../main/desktop-host/business-read.js";
-import { assertDesktopSessionId } from "../../main/session-validation.js";
 import { indexedUsageReads } from "./usage-index.js";
 
 function logQuery(input: unknown): ActivityReads["activity/logTail"]["params"] {
@@ -77,7 +75,6 @@ export function hostedActivityHistory(
     if (query.length < 2 || query.length > 128) throw new Error("Invalid transcript search query");
     return { query };
   });
-  const titles = view("activity/titles", noBusinessArguments);
   const logs = view("activity/logTail", logQuery);
   const indexedUsage =
     storage && indexedUsageReads(storage, (params) => worker.view("activity/usage", params));
@@ -90,19 +87,12 @@ export function hostedActivityHistory(
   const runs = view("activity/runs", runList);
   const run = view("activity/run", runId);
   return {
-    reads: [search.port, titles.port, logs.port, usage.port, runs.port, run.port],
+    reads: [search.port, logs.port, usage.port, runs.port, run.port],
     operations: {
-      "activity/titles": titles.run,
       "activity/logTail": logs.run,
       "activity/usage": usage.run,
       "activity/runs": runs.run,
       "activity/run": run.run,
-      "activity/setTitle": ({ id, title }, grant) => {
-        assertDesktopSessionId(id);
-        if (typeof title !== "string" || title.length > 1024 || title.includes("\0"))
-          throw new Error("title must be a bounded string");
-        return worker.setTitle({ id, title }, grant.permit);
-      },
       "trace/list": (query) => worker.list(query),
       "trace/sessions": (query) => worker.sessions(query),
       "trace/executionEvents": (query) => worker.executionEvents(query),

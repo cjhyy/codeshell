@@ -13,8 +13,8 @@ import {
 } from "../evals/harness/desktop.mjs";
 import {
   DESKTOP_CASE_IDS,
-  cacheIntentsMatch,
-  inspectPrefixCache,
+  itemIntentsMatch,
+  inspectPrefixItems,
   prefixDisplayMatches,
   deliveredPrefixMatches,
   scenarioFor,
@@ -158,33 +158,30 @@ test("received-prefix baseline waits for animation to display every delivered ch
 test("cache acceptance rejects a second alias of the same durable steer", () => {
   const canonical = [
     { id: "fold-first", clientMessageId: "client-first" },
-    { id: "fold-second", clientMessageId: "client-second", steerId: "steer-second" },
+    { id: "fold-second", clientMessageId: "client-second", steer: true },
   ];
-  assert.equal(cacheIntentsMatch(canonical, canonical), true);
+  assert.equal(itemIntentsMatch(canonical, canonical), true);
   assert.equal(
-    cacheIntentsMatch(
+    itemIntentsMatch(
       canonical.map((user) => ({ ...user, id: `other-${user.id}` })),
       canonical,
     ),
     true,
   );
   assert.equal(
-    cacheIntentsMatch(
-      [canonical[0], { id: "live-second", steerId: "steer-second" }, canonical[1]],
-      canonical,
-    ),
+    itemIntentsMatch([canonical[0], { id: "live-second", steer: true }, canonical[1]], canonical),
     false,
   );
   assert.equal(
-    cacheIntentsMatch([canonical[0], { id: "live-second", steerId: "steer-second" }], canonical),
+    itemIntentsMatch([canonical[0], { id: "live-second", steer: true }], canonical),
     false,
   );
-  assert.equal(cacheIntentsMatch([canonical[1], canonical[0]], canonical), false);
+  assert.equal(itemIntentsMatch([canonical[1], canonical[0]], canonical), false);
   assert.equal(
-    cacheIntentsMatch([canonical[0], { ...canonical[1], steerId: "wrong-steer" }], canonical),
+    itemIntentsMatch([canonical[0], { ...canonical[1], steer: false }], canonical),
     false,
   );
-  assert.equal(cacheIntentsMatch([canonical[0], canonical[0]], canonical), false);
+  assert.equal(itemIntentsMatch([canonical[0], canonical[0]], canonical), false);
 });
 
 test("interrupted Markdown must remain exact in its original client turn", () => {
@@ -192,28 +189,28 @@ test("interrupted Markdown must remain exact in its original client turn", () =>
   const identity = { sessionId: "own", clientMessageId: "first-client", rawPrefix, userCount: 2 };
   const state = {
     sessionId: "own",
-    messages: [
-      { kind: "user", clientMessageId: "first-client" },
-      { kind: "assistant", id: "partial", text: rawPrefix, done: true },
-      { kind: "user", clientMessageId: "second-client" },
-      { kind: "assistant", id: "later", text: "维护建议", done: true },
+    items: [
+      { type: "userMessage", clientMessageId: "first-client" },
+      { type: "agentMessage", itemId: "partial", text: { text: rawPrefix } },
+      { type: "userMessage", clientMessageId: "second-client" },
+      { type: "agentMessage", itemId: "later", text: { text: "维护建议" } },
     ],
   };
-  assert.equal(inspectPrefixCache(state, identity).passed, true);
+  assert.equal(inspectPrefixItems(state, identity).passed, true);
   const shortened = structuredClone(state);
-  shortened.messages[1].text = rawPrefix.slice(0, -1);
-  assert.equal(inspectPrefixCache(shortened, identity).passed, false);
+  shortened.items[1].text.text = rawPrefix.slice(0, -1);
+  assert.equal(inspectPrefixItems(shortened, identity).passed, false);
   assert.equal(
-    inspectPrefixCache(state, { ...identity, clientMessageId: "wrong-client" }).passed,
+    inspectPrefixItems(state, { ...identity, clientMessageId: "wrong-client" }).passed,
     false,
   );
-  assert.equal(inspectPrefixCache({ ...state, sessionId: "other" }, identity).passed, false);
+  assert.equal(inspectPrefixItems({ ...state, sessionId: "other" }, identity).passed, false);
   const moved = structuredClone(state);
-  [moved.messages[1], moved.messages[3]] = [moved.messages[3], moved.messages[1]];
-  assert.equal(inspectPrefixCache(moved, identity).passed, false);
+  [moved.items[1], moved.items[3]] = [moved.items[3], moved.items[1]];
+  assert.equal(inspectPrefixItems(moved, identity).passed, false);
   const doubled = structuredClone(state);
-  doubled.messages.splice(2, 0, { ...doubled.messages[1], id: "duplicate" });
-  assert.equal(inspectPrefixCache(doubled, identity).passed, false);
+  doubled.items.splice(2, 0, { ...doubled.items[1], itemId: "duplicate" });
+  assert.equal(inspectPrefixItems(doubled, identity).passed, false);
 });
 
 test("visible prefix must match the exact official rendering, not merely nonempty prose", () => {

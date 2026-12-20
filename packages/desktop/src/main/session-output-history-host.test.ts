@@ -217,7 +217,6 @@ test.each(["workspace", "session"] as const)(
       },
     });
     expect(installed).toBe(shared);
-    expect(handlers.has("sessions:transcript")).toBe(true);
     expect(handlers.has("sessions:outputRecoveryApply")).toBe(true);
     const result = await handlers.get("sessions:outputRecoveryPlan")!(
       { sender: window.webContents, senderFrame: window.webContents.mainFrame },

@@ -1,7 +1,7 @@
 import type { AccountFeaturesApi } from "../shared/account-features.js";
 import type { CloudAccountApi } from "../shared/cloud-account.js";
 import type { AccountDeviceApi } from "../shared/account-device.js";
-import type { DiskSessionListOptions, SessionOutputRecoveryApi } from "./session-transcript-api.js";
+import type { SessionOutputRecoveryApi } from "./session-output-recovery-api.js";
 import type { ModelTraceApi } from "./model-trace-api.js";
 import type { GoalControlApi } from "./goal-control-api";
 import type { CcRoomModeApi } from "./cc-room-mode-types";
@@ -292,34 +292,6 @@ export type ForkSessionResult =
   | SummaryForkSessionResult
   | SelectionForkSessionResult;
 
-/** One step in replaying a persisted transcript into renderer state. */
-export type FoldItem =
-  | { kind: "stream"; event: RendererStreamEvent; timestamp?: number }
-  | {
-      kind: "user";
-      text: string;
-      /** Empty internal run anchor; its system prompt must never become a user bubble. */
-      injected?: boolean;
-      steerId?: string;
-      clientMessageId?: string;
-      /** Persisted user-event identity, independent of the loaded history window. */
-      sourceEventId?: string;
-      /** Image blocks of raw model-facing text (no displayText) whose envelope clients hide. */
-      images?: number;
-      /** Paths an external-runtime turn attached, split from its model-facing text. */
-      attachments?: import("../shared/pet-chat-attachments").PetChatAttachment[];
-      timestamp?: number;
-    }
-  // User interrupted this turn (Stop). Rebuilt from the core transcript's
-  // `turn_stopped` event so resume restores the "你停止了本轮" marker; without
-  // it the interrupted turn folds behind the process-card header on reload.
-  | { kind: "turn_stopped"; timestamp?: number };
-
-/**
- * The wire envelope the agent server sends for tool approvals. The
- * outer requestId is what the renderer echoes back via approve();
- * the inner request carries what the user actually needs to see.
- */
 /** One background shell surfaced to the dock panel (TODO 3.2). */
 export interface BackgroundShellInfo {
   shellDelivery?: import("../shared/review").ShellDeliverySelector;
@@ -1111,18 +1083,6 @@ export interface CodeshellApi
     ProfileMemoryPromotionApi,
     NativePluginsApi {
   sessionV3?: import("../shared/session-transport.js").DesktopSessionBridge;
-  sessionV2?: Pick<
-    import("@cjhyy/code-shell-web/session-v2").SessionV2Reader,
-    | "initialize"
-    | "listProjects"
-    | "listSessions"
-    | "readOutput"
-    | "readItem"
-    | "output"
-    | "resolveSession"
-    | "submitInput"
-    | "getInputReceipt"
-  >;
   /** Workbench only. Subscribers receive the current connection state immediately. */
   onDesktopHostStatus?(listener: (status: DesktopHostStatus) => void): () => void;
   /** Stable slot in workbench creation order, independent of popouts. */
@@ -1811,7 +1771,6 @@ export interface CodeshellApi
     target: RendererConfigurationTarget,
     patch: Record<string, unknown>,
   ): Promise<void>;
-  listSessions(): Promise<DesktopSessionSummary[]>;
   modelTraces: ModelTraceApi;
   setSessionArchived(id: string, archived: boolean): Promise<void>;
   deleteSession(id: string): Promise<void>;
@@ -1822,8 +1781,6 @@ export interface CodeshellApi
     claimId: string,
   ): Promise<{ deleted: boolean; deferred?: boolean }>;
   forkSession(params: ForkSessionParams): Promise<ForkSessionResult>;
-  listSessionTitles(): Promise<Record<string, string>>;
-  renameSession(id: string, title: string): Promise<void>;
   tailLog(bucket: "ui-ink" | "engine" | "desktop", lines?: number): Promise<string[]>;
   /** Session receipts are opt-in; automation migration consumes legacy managed runs only. */
   getUsageSummary(
@@ -1831,25 +1788,6 @@ export interface CodeshellApi
   ): Promise<import("@cjhyy/code-shell-core").UsageSummary>;
   listRuns(options?: { includeSessions?: boolean }): Promise<RunSummary[]>;
   getRun(runId: string): Promise<RunDetail | null>;
-  getSessionTranscript(sessionId: string): Promise<FoldItem[]>;
-  listDiskSessions(opts?: DiskSessionListOptions): Promise<{
-    sessions: Array<{
-      id: string;
-      engineSessionId: string;
-      cwd: string;
-      title: string;
-      model?: string;
-      provider?: string;
-      modelConnectionId?: string;
-      updatedAt: number;
-      clientMessageId?: string;
-      origin: "desktop" | "automation" | "subagent";
-      parentSessionId?: string;
-      status?: "active" | "paused" | "completed" | "failed" | "cancelled";
-      workspaceProfile?: string;
-    }>;
-    nextCursor: string | null;
-  }>;
   subscribeSession(sessionId: string, sinceSeq?: number): Promise<SessionSnapshot>;
   deleteRun(runId: string): Promise<void>;
   listAutomations(): Promise<AutomationSummary[]>;
@@ -2619,15 +2557,6 @@ export type UpdaterStatus =
   | { kind: "downloaded"; version: string }
   | { kind: "installing"; version: string }
   | { kind: "error"; message: string; reason?: "github-unreachable" };
-
-export interface DesktopSessionSummary {
-  id: string;
-  file: string;
-  title?: string;
-  size: number;
-  createdAt: number;
-  updatedAt: number;
-}
 
 export interface GithubUrlInfo {
   owner: string;

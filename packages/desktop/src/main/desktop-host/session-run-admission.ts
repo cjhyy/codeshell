@@ -17,8 +17,8 @@ import { requestedRunSettings, type PreparedAgentRunMetadata } from "../agent-ru
 /** One turn's request for settings, from any sender. */
 export type RunAdmissionRequest = {
   sessionId: string;
-  /** The session protocol the sender negotiated; legacy IPC senders are 2. */
-  version: 2 | 3;
+  /** The session protocol negotiated by the sender. */
+  version: 3;
   requested: RunSettingsRequest;
   /**
    * Set only by the path that creates the Session with this request, with the
@@ -280,7 +280,7 @@ export type SessionRunAdmissions = ReturnType<typeof sessionRunAdmissions>;
 export async function admitWorkbenchRun(
   service: SessionRunAdmissions | undefined,
   prepared: PreparedAgentRunMetadata,
-  version: 2 | 3 = 2,
+  version: 3 = 3,
 ) {
   const { sessionId, tentative } = prepared;
   const params = prepared.parsed.params;

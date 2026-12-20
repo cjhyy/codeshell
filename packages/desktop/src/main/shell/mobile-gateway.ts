@@ -25,8 +25,6 @@ import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
   sessionV3,
   mobilePrepareInputAttachments,
-  mobileSessionResolveParams,
-  mobileSessionReadRoute,
   type SessionInputKey,
 } from "@cjhyy/code-shell-core/session-v2";
 import { resolve } from "node:path";
@@ -190,30 +188,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             input,
             lifetime,
           );
-        if (method === "session-v2/resolve") {
-          const route = await desktopHost.callBusiness(
-            "mobile/sessionV2Read",
-            { deviceId, method, params },
-            lifetime,
-          );
-          const request = mobileSessionResolveParams.safeParse(params);
-          const resolved = "result" in route && mobileSessionReadRoute.safeParse(route.result);
-          if (
-            request.success &&
-            request.data.allowFresh &&
-            resolved &&
-            resolved.success &&
-            resolved.data.kind === "legacy"
-          ) {
-            const projectId = mobileOrchestrator.freshSessionProject(
-              input.viewerId,
-              deviceId,
-              request.data.sessionId,
-            );
-            if (projectId) return { result: { kind: "fresh", projectId } };
-          }
-          return route;
-        }
         if (method !== "session-v2/sessions/submitInput") {
           if (
             method === "session-v2/sessions/updateSettings" ||
@@ -245,7 +219,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
               return { error: { code: -32010, message: "Session write authority unavailable" } };
             }
           }
-          const reply = await desktopHost.callBusiness(
+          return desktopHost.callBusiness(
             "mobile/sessionV2Read",
             {
               deviceId,
@@ -258,21 +232,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             },
             lifetime,
           );
-          if ("result" in reply && reply.activity) {
-            const live = (id: string) =>
-              getBridge()?.isSessionRunning(id) === true ||
-              options.externalRuntimeMirror?.isRunActive(id) === true;
-            for (const row of reply.activity.sessions ?? []) row.live = live(row.sessionId);
-            if (
-              method === "session-v2/sessions/readOutput" &&
-              params &&
-              typeof params === "object" &&
-              "sessionId" in params &&
-              typeof params.sessionId === "string"
-            )
-              reply.activity.live = live(params.sessionId);
-          }
-          return reply;
         }
         return submitPhoneSessionInput(
           {
@@ -309,8 +268,6 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
     devices: mobileDevices,
     uploads: mobileUploads,
     webApi: createDesktopWebService({
-      sessionAttachment: (deviceId, params, signal) =>
-        desktopHost.callBusiness("mobile/sessionAttachment", { deviceId, params }, signal),
       sessionAttachmentV3: (deviceId, params, signal) =>
         desktopHost.callBusiness("mobile/sessionAttachmentV3", { deviceId, params }, signal),
       sessionAttachmentThumbnail,

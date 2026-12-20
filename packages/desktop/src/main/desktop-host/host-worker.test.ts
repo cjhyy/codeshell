@@ -583,12 +583,12 @@ test("a restarted workbench retries only the admitted creation before dispatchin
     directoryVersion: 1,
   });
   expect(next).toMatchObject({
-    model: "second",
+    model: "first",
     permissionMode: "default",
     task: "workbench:second",
   });
   expect(next.captureSessionV2Creation).toBeUndefined();
-  expect(next.effort).toBeUndefined();
+  expect(next.effort).toBe("high");
   expect(await restarted.run("workbench:third", {})).toMatchObject(initial);
   expect(writes).toEqual([sent.captureSessionV2Creation]);
   expect(record()?.directoryVersion).toBe(1);

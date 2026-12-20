@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import {
   mobileInputAttachmentBatch,
+  mobileFilePreview,
+  mobileWorkspaceFile,
   mobilePrepareInputAttachments,
   sessionHistoryReadMethods,
   sessionHostInitialize,
@@ -105,6 +107,7 @@ class Host {
           : fail(-32020, "upgrade required"),
       "session-v2/projects/list": ok({ hostId, projects: [{ projectId, name: "P" }] }),
       [dir + "list"]: ok({ hostId, projectId, directoryVersion: 1, sessions: [row()] }),
+      [dir + "readWorkspaceFile"]: ok({ status: "ok", text: "fixture" }),
       [dir + "open"]: (p) => ({ result: opened(p.sessionId) }),
       [dir + "subscribeDirectory"]: ok({
         subscriptionId: "directory",
@@ -164,6 +167,8 @@ class Host {
     return true;
   };
   schema(method: string) {
+    if (method === dir + "readWorkspaceFile")
+      return { params: mobileWorkspaceFile, result: mobileFilePreview };
     return method === mobilePrepareInputAttachments
       ? mobileInputAttachmentBatch
       : sessionV3[method as keyof typeof sessionV3];
@@ -196,6 +201,7 @@ const auth = (device = "device-a", uploads = true) =>
     type: "auth.ok",
     device: { id: device, name: "Phone" },
     sessionReadHostId: hostId,
+    workFilePreview: 1,
     ...(uploads && { workAttachmentUploads: 1 }),
   }) as Extract<MobileServerEvent, { type: "auth.ok" }>;
 const clock = { schedule: () => () => {} };
@@ -477,8 +483,21 @@ for (const push of [true, false]) {
           "/fixture/root",
           "a.md",
         );
-        expect(file).toEqual({ status: "upgrade" });
-        expect(host.methods()).not.toContain("session-v2/sessions/readWorkspaceFile");
+        expect(file).toEqual({ status: "ok", text: "fixture" });
+        expect(host.sent).toContainEqual(
+          expect.objectContaining({
+            method: dir + "readWorkspaceFile",
+            params: {
+              hostId,
+              projectId,
+              sessionId,
+              turnId: "turn",
+              itemId: "a",
+              workspace: "/fixture/root",
+              target: "a.md",
+            },
+          }),
+        );
       } finally {
         reads.disconnect(true);
       }

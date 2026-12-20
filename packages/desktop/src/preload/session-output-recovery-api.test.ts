@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createSessionTranscriptApi } from "./session-transcript-api.js";
+import { createSessionOutputRecoveryApi } from "./session-output-recovery-api.js";
 
 test("output reset subscription forwards only Session identity and releases its IPC listener", () => {
   const listeners = new Map<string, (...args: any[]) => void>();
@@ -15,7 +15,7 @@ test("output reset subscription forwards only Session identity and releases its 
     },
   };
   const seen: string[] = [];
-  const unsubscribe = createSessionTranscriptApi(ipc).onSessionOutputHistoryReset((id) =>
+  const unsubscribe = createSessionOutputRecoveryApi(ipc).onSessionOutputHistoryReset((id) =>
     seen.push(id),
   );
   const notify = listeners.get("sessions:outputHistoryReset")!;

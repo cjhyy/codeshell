@@ -149,17 +149,19 @@ async function selectedModel(key) {
   await win.locator(`[data-model-key="${key}"]`).click();
 }
 
-async function onlyDiskSession(model) {
-  await waitForAsyncFunction(
+async function selectedSession(model) {
+  return waitForAsyncFunction(
     win,
-    async (model) =>
-      (await window.codeshell.listDiskSessions({ limit: 10 })).sessions.some(
-        (row) => row.model === model,
-      ),
-    model,
+    async ({ path, model }) => {
+      const project = (await window.codeshell.projectRegistry.list()).find((p) =>
+        p.roots.some((r) => r.path === path),
+      );
+      if (!project) return;
+      const result = await window.codeshell.sessionV3.listProject(project.id, 64);
+      return result?.sessions.find((row) => (row.settings.model ?? row.effective.model) === model);
+    },
+    { path: project, model },
   );
-  const sessions = await win.evaluate(() => window.codeshell.listDiskSessions({ limit: 10 }));
-  return sessions.sessions.find((row) => row.model === model);
 }
 
 async function sendComposer(win, text) {
@@ -198,21 +200,17 @@ function nativeUserInputs(body) {
 }
 
 async function assertNativeRestart() {
-  const row = await onlyDiskSession(localKey);
-  assert.equal(row.provider, "openai");
-  const statePath = join(isolated.codeShellHome, "sessions", row.id, "state.json");
+  const row = await selectedSession(localKey);
+  assert.equal(row.source.runtime, "native");
+  const statePath = join(isolated.codeShellHome, "sessions", row.sessionId, "state.json");
   if (legacyModel) {
-    await win.evaluate(({ cachedRuntime, sessionId }) => {
-      const key = "codeshell.overrides.model";
-      if (!cachedRuntime) localStorage.removeItem(key);
-      else {
-        const overrides = JSON.parse(localStorage.getItem(key) ?? "{}");
-        const bucket = Object.keys(overrides).find((key) => key.endsWith(`::${sessionId}`));
-        if (!bucket) throw new Error("Expected a cached model for the fixture session");
-        overrides[bucket] = cachedRuntime;
-        localStorage.setItem(key, JSON.stringify(overrides));
-      }
-    }, { cachedRuntime: cachedRuntime ? localKey : null, sessionId: row.id });
+    // A stale per-window preference must not supersede the Host choice.
+    if (cachedRuntime)
+      await win.evaluate(
+        ({ model, id }) =>
+          localStorage.setItem("codeshell.overrides.model", JSON.stringify({ [id]: model })),
+        { model: localKey, id: row.sessionId },
+      );
   }
   await app.close();
   // Model selection was only written by some native run paths. Exercise both
@@ -272,7 +270,7 @@ async function assertNativeRestart() {
   assert.equal(requests.length, 1);
   assert.equal(requests[0].body.model, localKey);
   assert(nativeUserInputs(requests[0].body).includes("DK14 native workbench input"));
-  assert.equal((await onlyDiskSession(localKey)).provider, "openai");
+  assert.equal((await selectedSession(localKey)).source.runtime, "native");
   assert.equal((await cli.codexEvents()).filter((row) => row.event === "scripted-turn").length, 0);
   console.log(`PASS ${scenario}: native history and follow-up stayed on the loopback connection`);
 }
@@ -280,8 +278,8 @@ async function assertNativeRestart() {
 async function assertWorkbenchRevisit() {
   const named = process.argv.includes("--named");
   const hold = !process.argv.includes("--control");
-  const row = await onlyDiskSession(localKey);
-  const statePath = join(isolated.codeShellHome, "sessions", row.id, "state.json");
+  const row = await selectedSession(localKey);
+  const statePath = join(isolated.codeShellHome, "sessions", row.sessionId, "state.json");
   await win.evaluate(() => localStorage.removeItem("codeshell.overrides.model"));
   await app.close();
   const state = JSON.parse(await readFile(statePath, "utf8"));
@@ -296,23 +294,22 @@ async function assertWorkbenchRevisit() {
   // Keep the original Host reply and invoke the original receiver on explicit
   // release. The test can do a real click while that reply is still in transit.
   const driver = join(isolated.home, "defer-model.cjs");
-  await writeFile(driver, `
+  await writeFile(
+    driver,
+    `
     const original = MessagePort.prototype.postMessage;
     MessagePort.prototype.postMessage = function (request, ...rest) {
       const trace = document.documentElement?.dataset;
-      if (trace?.dk14Armed === "1" && request?.method === "sessions/listDisk" &&
-          request.params?.sessionId === ${JSON.stringify(row.id)} && request.params.limit === 1) {
+      if (trace?.dk14Armed === "1" && request?.method === "session-v2/sessions/open" &&
+          request.params?.sessionId === ${JSON.stringify(row.sessionId)}) {
         trace.dk14Armed = "0";
         const receiver = this.onmessage;
         if (!receiver) throw new Error("Missing fixture receiver");
         this.onmessage = (event) => {
           if (event.data?.id !== request.id) return receiver.call(this, event);
           this.onmessage = receiver;
-          const row = event.data.result?.sessions?.[0];
-          trace.dk14ModelReply = JSON.stringify({
-            id: row?.id, provider: row?.provider, model: row?.model,
-            modelConnectionId: row?.modelConnectionId,
-          });
+          const row=event.data.result?.session;
+          trace.dk14ModelReply=JSON.stringify({id:row?.sessionId,runtime:row?.source.runtime,model:row?.settings.model??row?.effective.model});
           const release = () => {
             trace.dk14Released = "1";
             receiver.call(this, event);
@@ -326,7 +323,8 @@ async function assertWorkbenchRevisit() {
     window.addEventListener("DOMContentLoaded", () => {
       document.documentElement.dataset.dk14ModelDriver = "1";
     });
-  `);
+  `,
+  );
   await app.evaluate(({ session }, filePath) =>
     session.defaultSession.registerPreloadScript({ type: "frame", filePath }), driver);
   await win.reload();
@@ -351,22 +349,24 @@ async function assertWorkbenchRevisit() {
   const db = new DatabaseSync(join(isolated.codeShellHome, ".codeshell-state",
     createHash("sha256").update("sessions").digest("hex"), "current", "state.sqlite"));
   try {
-    const metadata = JSON.parse(db.prepare("SELECT metadata_json FROM sessions WHERE id = ?")
-      .get(row.id).metadata_json);
+    const metadata = JSON.parse(
+      db.prepare("SELECT metadata_json FROM sessions WHERE id = ?").get(row.sessionId)
+        .metadata_json,
+    );
     Object.assign(metadata, { provider: "openai", model });
     delete metadata.modelConnectionId;
-    db.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?")
-      .run(JSON.stringify(metadata), row.id);
+    db.prepare("UPDATE sessions SET metadata_json = ? WHERE id = ?").run(
+      JSON.stringify(metadata),
+      row.sessionId,
+    );
   } finally {
     db.close();
   }
-  const identity = { id: row.id, provider: "openai", model };
-  const observed = await win.evaluate(async (id) => {
-    const { sessions } = await window.codeshell.listDiskSessions({ sessionId: id, limit: 10 });
-    const { provider, model, modelConnectionId } = sessions.find((row) => row.id === id) ?? {};
-    return { id, provider, model, ...(modelConnectionId ? { modelConnectionId } : {}) };
-  }, row.id);
-  assert.deepEqual(observed, identity);
+  const identity = {
+    id: row.sessionId,
+    runtime: row.source.runtime,
+    model: row.settings.model ?? row.effective.model,
+  };
   await cli.scriptCodex([{ text: "DK14 wrong target replied" }]);
   const before = (await cli.codexEvents()).length;
   await win.evaluate(() => { document.documentElement.dataset.dk14Armed = "1"; });
@@ -443,7 +443,7 @@ async function assertOrchardRestart() {
   await selectedModel(localKey);
   await sendComposer(win, "DK14 Orchard first input");
   await win.locator("p").filter({ hasText: /^DK14 Orchard first reply$/ }).waitFor();
-  const row = await onlyDiskSession(localKey);
+  const row = await selectedSession(localKey);
   const before = await cli.codexEvents();
   await restartWorkbench();
   await win.locator("p").filter({ hasText: /^DK14 Orchard first reply$/ }).waitFor();
@@ -459,7 +459,7 @@ async function assertOrchardRestart() {
   await win.keyboard.press("Escape");
   await sendComposer(win, "DK14 Orchard cold input");
   await win.locator("p").filter({ hasText: /^DK14 Orchard cold reply$/ }).waitFor();
-  assert.equal((await onlyDiskSession(localKey)).id, row.id);
+  assert.equal((await selectedSession(localKey)).sessionId, row.sessionId);
   const events = await cli.codexEvents();
   assert.equal(events.filter((event) => event.event === "thread/resume").length, 1);
   assert.equal(
@@ -483,10 +483,12 @@ async function assertQueueReselection() {
   await sendComposer(win, queueOriginal);
   const reply = (text) => win.locator('[data-chat-variant="main"]').getByText(text, { exact: true });
   await reply("DK14 queue original reply").waitFor();
-  const row = await onlyDiskSession(localKey);
+  const row = await selectedSession(localKey);
   await restartWorkbench();
   const driver = join(isolated.home, "queue-start.cjs");
-  await writeFile(driver, `
+  await writeFile(
+    driver,
+    `
     const { ipcRenderer } = require("electron");
     const append = (name, value) => {
       const data = document.documentElement?.dataset;
@@ -507,7 +509,7 @@ async function assertQueueReselection() {
           client: args.clientMessageId, attachments: args.attachments ?? [] });
       }
       if (data?.dk14Arm === "1" && request?.method === "external/start" &&
-          request.params?.sessionId === ${JSON.stringify(row.id)}) {
+          request.params?.sessionId === ${JSON.stringify(row.sessionId)}) {
         data.dk14Arm = "0";
         const receiver = this.onmessage;
         this.onmessage = (event) => {
@@ -522,7 +524,8 @@ async function assertQueueReselection() {
     window.addEventListener("DOMContentLoaded", () => {
       document.documentElement.dataset.dk14QueueDriver = "1";
     });
-  `);
+  `,
+  );
   await app.evaluate(({ session }, filePath) =>
     session.defaultSession.registerPreloadScript({ type: "frame", filePath }), driver);
   await win.reload();
@@ -582,8 +585,17 @@ async function assertQueueReselection() {
   const blocked = await physical();
   assert.deepEqual(blocked, { cli: [], http: [] });
   assert.deepEqual(await bridge(), []);
-  console.log("Queue blocked", JSON.stringify({ originalId, sessionId: row.id, cli: 0, http: 0,
-    draft: await field.inputValue(), sha256 }));
+  console.log(
+    "Queue blocked",
+    JSON.stringify({
+      originalId,
+      sessionId: row.sessionId,
+      cli: 0,
+      http: 0,
+      draft: await field.inputValue(),
+      sha256,
+    }),
+  );
 
   stage = "queue explicit reselection";
   const retained = reply("DK14 queued PDF reply");
@@ -607,14 +619,14 @@ async function assertQueueReselection() {
   assert.equal(sent.length, 2);
   assert.match(sent[0].text, new RegExp(queuedPdfInput));
   assert.equal(sent[1].text, replacementDraft);
-  assert.equal(sent[0].id, row.id);
-  assert.equal(sent[1].id, row.id);
+  assert.equal(sent[0].id, row.sessionId);
+  assert.equal(sent[1].id, row.sessionId);
   assert.equal(sent[0].client, originalId);
   assert.ok(sent[1].client && sent[1].client !== originalId);
   assert.deepEqual(sent[1].attachments, []);
   assert.equal(sent[0].attachments.length, 1);
   const attachment = sent[0].attachments[0];
-  assert.equal(attachment.sessionId, row.id);
+  assert.equal(attachment.sessionId, row.sessionId);
   assert.equal(attachment.absPath, pdf);
   assert.equal(attachment.origin, "picker");
   assert.equal(attachment.relPath, "owner-A.pdf");
@@ -654,7 +666,7 @@ async function assertFirstInput(key, useDefault = false) {
   assert.equal(turns.length, 1);
   assert.equal(turns[0].prompt.split(prompt).length - 1, 1, "Current input must be delivered once");
   if (key === capabilityless) {
-    await onlyDiskSession(key);
+    await selectedSession(key);
     await restartWorkbench();
     await reply().waitFor();
     await win.locator(`button[data-active-model="${key}"]`).waitFor();

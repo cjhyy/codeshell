@@ -623,18 +623,6 @@ const sessionReads = sessionV2Methods(
     async inputEvidence(key, token) {
       return (await storage).request("session-v2/inputEvidence", { ...key, token });
     },
-    async list(input, access) {
-      return (await storage).request("session-v2/list", [input, access]);
-    },
-    async output(input, roots, mobile) {
-      return (await storage).request("session-v2/output", [input, roots, undefined, mobile]);
-    },
-    async attachment(input, roots) {
-      return (await storage).request("session-v2/attachment", [input, roots]);
-    },
-    async item(input, roots) {
-      return (await storage).request("session-v2/item", [input, roots]);
-    },
   },
   (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
   (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
@@ -717,12 +705,6 @@ const business = new HostBusinessCalls({
     grant.assertCurrent();
     await (await storage).request("session-v2/rejectInput", params);
   },
-  "mobile/sessionAttachment": ({ deviceId, params }, grant) =>
-    sessionReads.mobileAttachment(
-      params,
-      mobileSessionAuthority(deviceId, grant.assertCurrent),
-      grant.signal,
-    ),
   ...sessionHistoryAttachmentOperation(sessionReads, mobileSessionAuthority, (command) =>
     index.readHistory(command),
   ),
@@ -1153,12 +1135,16 @@ parent.on("message", ({ data, ports }) => {
     server = new DesktopHostServer(
       data.result,
       new Map([
-        ...desktopHostMethods((options) => catalog.list(options)),
+        ...desktopHostMethods(),
         ...taskHostReads(storage),
         ["settings/patch", directSettings.method],
         ...workbenchMemoryEdits(memory, reserveWorkbenchCommit),
         ...workbenchMemoryPromotion(business),
-        ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
+        ...workbenchCatalogEdits(
+          storage,
+          (options) => catalog.list(options),
+          reserveWorkbenchCommit,
+        ),
         ...pluginEdits.methods,
         desktopSessionAttachment(sessionReads, (command) => index.readHistory(command)),
         ...approvalLogWorkbench(storage, reserveWorkbenchCommit),
@@ -1199,12 +1185,16 @@ parent.on("message", ({ data, ports }) => {
           runtimeCatalog["external-runtime/models"],
         ),
         workspaceRuntimeVersionMethod(
-          (options) => catalog.list(options), runtimeDirectory, externalRuntimeEnabled, hostRuntimePath.ready,
+          (options) => catalog.list(options),
+          runtimeDirectory,
+          externalRuntimeEnabled,
+          hostRuntimePath.ready,
         ),
         businessRead("mimi/projection", noBusinessArguments, () => projection.snapshot()),
         businessRead("mimi/longTasks", noBusinessArguments, () => mimiTasks.snapshot()),
-        businessRead("sessions/history", noBusinessArguments, () => catalog.history(() => index.history())),
-        businessRead("mimi/workInbox", noBusinessArguments, () => readMimiList(storage,"inboxSnapshot")),
+        businessRead("mimi/workInbox", noBusinessArguments, () =>
+          readMimiList(storage, "inboxSnapshot"),
+        ),
         businessRead("mimi/recentSessions", parseMimiRecentSessionsParams, (params) =>
           historyWorker.mimiRecentSessions(params),
         ),
@@ -1259,8 +1249,7 @@ parent.on("message", ({ data, ports }) => {
             return worker.rendererCommand(req, current, beforeDispatch, sent);
           },
           async (id) => {
-            if (await hostSessionVisible((options) => catalog.list(options), id))
-              return "visible";
+            if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
             try {
               await lstat(join(sessionsRoot(), id));
               return "hidden";

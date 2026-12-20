@@ -372,6 +372,7 @@ async function deletePausedGoal() {
   assert.equal(await win.locator('[data-status-popover="true"]:visible').count(), 0);
   assert.equal(await win.getByText(a.goalLifecycle.config.objective, { exact: true }).count(), 0);
   const reloadedControls = await controls();
+  const reloadedComposerValue = await composer().inputValue();
   assert.deepEqual(await readFile(sessionFile(a.sessionId, "state.json")), afterBytes);
   assert.deepEqual(await readFile(sessionFile(b.sessionId, "state.json")), before.b);
   assert.deepEqual(
@@ -405,7 +406,7 @@ async function deletePausedGoal() {
     draft: { before: beforeDeleteDraft, afterDelete: afterDeleteDraft },
     reloadGoal: restored,
     reloadedControls,
-    reloadedComposerValue: await composer().inputValue(),
+    reloadedComposerValue,
     boundary:
       "Real Delete click, preload, original no-child Goal fallback and SessionManager CAS; synthetic paused owned A/B only. Nonempty draft equality is before/after deletion in one renderer; reload proves durable Goal absence, not cross-reload draft persistence. No active run, Engine or model.",
   };

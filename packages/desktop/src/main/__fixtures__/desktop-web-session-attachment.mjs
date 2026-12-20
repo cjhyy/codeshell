@@ -47,7 +47,6 @@ try {
     sharedToolJobs: { bind: assert.fail, activeCount: assert.fail, invalidate: assert.fail },
     authorizePanelDirectory: assert.fail,
     onSessionsChanged: () => {},
-    sessionAttachment: loader("v2"),
     sessionAttachmentV3: loader("v3"),
     sessionAttachmentThumbnail: ({ bytes }) => ({
       mime: "image/png",
@@ -95,7 +94,7 @@ try {
   };
   const v2 = { ...shared, sessionId: "session", projectId: "p", itemId: "old", after: "cursor" };
   const v3 = { ...shared, sessionId: "session", turnId: "轮 +/&=", itemId: "条目?#%20" };
-  assert.deepEqual(await read(v2), [200, "v2"]);
+  assert.equal((await read(v2))[0], 400);
   assert.equal((await read(room))[0], 400);
   const original = await read(v3);
   const thumbnail = await read({ ...v3, variant: "thumbnail" });
@@ -105,7 +104,6 @@ try {
       original: [200, "v3"],
       thumbnail: [200, "v3-thumbnail"],
       reads: [
-        ["v2", v2],
         ["v3", v3],
         ["v3", v3],
       ],

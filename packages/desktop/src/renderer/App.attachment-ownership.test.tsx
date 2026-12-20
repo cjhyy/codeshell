@@ -238,7 +238,6 @@ function installBridge() {
         aheadCommits: 0,
         hasUncommittedChanges: false,
       }),
-      getSessionTranscript: async () => [],
       subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
       goalGet: async () => ({ goal: null }),
       listRuns: async () => [],
