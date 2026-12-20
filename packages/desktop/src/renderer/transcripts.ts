@@ -1,4 +1,3 @@
-import type { RendererStreamEvent } from "../preload/types";
 import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/workbench-session";
 import {
   sessionProfileChoice,
@@ -7,52 +6,8 @@ import {
 } from "./sessionProfileChoice";
 import { workbenchDirectory } from "./workbenchDirectory";
 export type { SessionIndex, SessionSummary } from "../shared/workbench-session";
-import type { MessagesReducerState } from "./types";
-import { applyStreamEvent } from "./types";
-import { compareOutputCursors } from "@cjhyy/code-shell-web";
-
 /** Legacy byte value for the no-project conversation bucket. */
 export { NO_REPO_KEY };
-
-/** Fold persisted transcript stream events through the renderer's canonical reducer. */
-export function applyTranscriptStreamEvent(
-  state: MessagesReducerState,
-  event: RendererStreamEvent,
-  clock: () => number | undefined = Date.now,
-): MessagesReducerState {
-  if (event.type !== "context_transfer") {
-    if (
-      event.outputCursor &&
-      state.outputCursor &&
-      compareOutputCursors(event.outputCursor, state.outputCursor) !== undefined &&
-      compareOutputCursors(event.outputCursor, state.outputCursor)! <= 0
-    )
-      return state;
-    const next = applyStreamEvent(state, event, clock);
-    return event.outputCursor ? { ...next, outputCursor: event.outputCursor } : next;
-  }
-  return {
-    ...state,
-    messages: [
-      ...state.messages,
-      {
-        kind: "context_boundary",
-        id: `context-transfer:${event.sourceSessionId}:${event.fromEventId}:${event.toEventId}`,
-        strategy: "summary",
-        before: 0,
-        after: 0,
-        contextTransfer: {
-          summary: event.summary,
-          sourceSessionId: event.sourceSessionId,
-          fromEventId: event.fromEventId,
-          toEventId: event.toEventId,
-          sourceEventCount: event.sourceEventCount,
-          estimatedTokens: event.estimatedTokens,
-        },
-      },
-    ],
-  };
-}
 
 /**
  * Placeholder title a session wears until auto-titled from the first user

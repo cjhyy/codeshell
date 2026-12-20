@@ -20,7 +20,6 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import type { PetLongTask, PetReportToMimiEvent } from "@cjhyy/code-shell-pet";
-import { INITIAL_STATE, applyStreamEvent } from "../../renderer/types.js";
 import { ExternalRunEnvelope, externalRunTrigger } from "../external-runtime-run-envelope.js";
 import {
   ExternalRuntimeService,
@@ -210,9 +209,6 @@ const untilInterrupted = (emit: (event: StreamEvent) => void) =>
     // A token budget interrupts synchronously, while the usage is reported.
     if (interrupted) onInterrupt();
   });
-/** The renderer's messages after folding these events, as on a journal replay. */
-const rendered = (events: readonly StreamEvent[]) =>
-  events.reduce((state, event) => applyStreamEvent(state, event, () => 1), INITIAL_STATE).messages;
 const goalIdentity = () => {
   const goal = svc.getGoal(CODEX);
   return { goalId: goal.goalId, revision: goal.revision };
@@ -278,11 +274,6 @@ describe("the external run envelope", () => {
       trigger: "host_message",
     });
     expect(ofType("turn_complete")[0]).toMatchObject({ clientMessageId: "cm-mimi" });
-    // Live: the run is folded under Mimi's message, not dropped.
-    expect(rendered(published).slice(0, 2)).toMatchObject([
-      { kind: "user", text: "Mimi 转来的", clientMessageId: "cm-mimi" },
-      { kind: "tool", toolName: "Bash", status: "succeeded" },
-    ]);
   });
 
   test("Goal rounds keep the prompt: hidden continuations keep their own (no) message id", async () => {
@@ -302,12 +293,6 @@ describe("the external run envelope", () => {
       [true, undefined],
       [true, undefined],
     ]);
-    // A reload replays the journal: the owner's prompt is still there.
-    const messages = rendered(frames);
-    expect(
-      messages.filter((message) => message.kind === "user" && !message.injected),
-    ).toMatchObject([{ text: "做迁移", clientMessageId: "cm-1" }]);
-    expect(messages.filter((message) => message.kind === "tool")).toHaveLength(3);
   });
 
   test("triggers follow native core: wakes are background_wake, a Goal resume has none", () => {
@@ -665,8 +650,6 @@ describe("Goal notices a restart lost", () => {
     unheard();
     providerTurn = ask;
     await svc.send(CODEX, { text: "做迁移", goal: { objective: "迁移" } });
-    const frames = readOutputJournal(sessionsRoot(), CODEX).frames.map((frame) => frame.event);
-
     await relaunch();
     expect(current.submitted).toMatchObject([
       { kind: "session.blocked", priority: "P0", sessionId: CODEX, facts: QUESTION },
@@ -682,17 +665,6 @@ describe("Goal notices a restart lost", () => {
       },
     };
     expect(svc.getGoal(CODEX)).toMatchObject(banner);
-    // ... and a reloaded window folds the same question out of the replayed journal.
-    const replayed = frames.reduce(
-      (state, event) => applyStreamEvent(state, event, () => 1),
-      INITIAL_STATE,
-    );
-    expect(replayed.activeGoal).toMatchObject({
-      paused: false,
-      waitingForUser: banner.waitingForUser,
-      waitingDetail: banner.waitingForUserDetail,
-    });
-
     await relaunch();
     expect(current.ownerSends).toEqual([]);
     expect(goalNotices()).toHaveLength(1);

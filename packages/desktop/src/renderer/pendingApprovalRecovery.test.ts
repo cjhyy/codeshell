@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
-import { appendAskUserMessage, INITIAL_STATE, markAskUserAnswered } from "./types";
+import { mainChatReducer } from "./app/mainChatLocal";
+import type { QuestionProjection } from "./app/questionCards";
 
-const question = {
+const question: QuestionProjection = {
+  type: "ask_user",
+  bucket: "room",
+  multiSelect: false,
   requestId: "pending-question",
   engineSessionId: "session",
   question: "Which check should run?",
@@ -9,33 +13,44 @@ const question = {
 };
 
 test("duplicate approval snapshots preserve the existing question card and its answer", () => {
-  const pending = appendAskUserMessage(INITIAL_STATE, question);
-  expect(appendAskUserMessage(pending, question)).toBe(pending);
-  const answered = markAskUserAnswered(pending, question.requestId, "Read only");
-  expect(appendAskUserMessage(answered, { ...question, question: "Stale question" })).toBe(
-    answered,
-  );
+  const pending = mainChatReducer({}, question);
+  expect(mainChatReducer(pending, question)).toBe(pending);
+  const answered = mainChatReducer(pending, {
+    type: "ask_user_answered",
+    bucket: "room",
+    requestId: question.requestId,
+    answer: "Read only",
+  });
+  expect(mainChatReducer(answered, { ...question, question: "Stale question" })).toBe(answered);
   expect(
-    appendAskUserMessage(answered, { ...question, requestId: "different-request" }).messages,
+    mainChatReducer(answered, { ...question, requestId: "different-request" }).room!.messages,
   ).toHaveLength(2);
 });
 
 test("a republished question moves only its deadline and never reopens an answered card", () => {
-  const dated = appendAskUserMessage(INITIAL_STATE, {
-    ...question,
-    expiresAt: 1_000,
-    keepWaitable: true,
-  });
-  const kept = appendAskUserMessage(dated, { ...question, keepWaitable: false });
+  const dated = mainChatReducer(
+    {},
+    {
+      ...question,
+      expiresAt: 1_000,
+      keepWaitable: true,
+    },
+  );
+  const kept = mainChatReducer(dated, { ...question, keepWaitable: false });
   expect(kept).not.toBe(dated);
-  expect(kept.messages).toHaveLength(1);
-  expect(kept.messages[0]).toMatchObject({
-    id: dated.messages[0]!.id,
+  expect(kept.room!.messages).toHaveLength(1);
+  expect(kept.room!.messages[0]).toMatchObject({
+    id: dated.room!.messages[0]!.id,
     question: question.question,
     expiresAt: undefined,
     keepWaitable: false,
   });
-  expect(appendAskUserMessage(kept, { ...question, keepWaitable: false })).toBe(kept);
-  const answered = markAskUserAnswered(dated, question.requestId, "Read only");
-  expect(appendAskUserMessage(answered, { ...question, keepWaitable: false })).toBe(answered);
+  expect(mainChatReducer(kept, { ...question, keepWaitable: false })).toBe(kept);
+  const answered = mainChatReducer(dated, {
+    type: "ask_user_answered",
+    bucket: "room",
+    requestId: question.requestId,
+    answer: "Read only",
+  });
+  expect(mainChatReducer(answered, { ...question, keepWaitable: false })).toBe(answered);
 });

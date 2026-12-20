@@ -3,12 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import {
-  bgCompletionText,
-  type ApprovalState,
-  type AskUserOption,
-  type AskUserMessage,
-} from "../types";
+import { bgCompletionText } from "./backgroundCompletion";
+import { type ApprovalState, type AskUserOption, type AskUserMessage } from "../types";
 import {
   bucketKey,
   projectBucketSegment as projectBucketSegmentFor,

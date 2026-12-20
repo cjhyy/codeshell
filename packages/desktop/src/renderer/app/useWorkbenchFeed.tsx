@@ -1,3 +1,4 @@
+import { reviewSessionChange } from "../messages/session/review";
 import type { AskUserMessage } from "../types";
 import { describeActivity } from "../topbar/liveActivity";
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
@@ -318,10 +319,7 @@ export function useWorkbenchFeed(controls: Controls) {
     !client.localInputs(sessionId, projectId).length;
   const render =
     client && sessionId && projectId && phase && !empty
-      ? (
-          onRetry?: (id: string) => void,
-          onViewSubagent?: (target: SubagentSelection) => void,
-        ) =>
+      ? (onRetry?: (id: string) => void, onViewSubagent?: (target: SubagentSelection) => void) =>
           (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) =>
             waiting ? (
               <AwaitingRecoveryStatus key={bucket} />
@@ -343,24 +341,7 @@ export function useWorkbenchFeed(controls: Controls) {
                           client.hello !== hello
                         )
                           return;
-                        const diff = item.files?.find((file) => file.path === path)?.diff;
-                        const capture =
-                          item.scope === "turn" && diff && !diff.truncated
-                            ? {
-                                diff: diff.text,
-                                capture: {
-                                  cwd: item.cwd,
-                                  complete: item.complete,
-                                  capturedAt: item.capturedAt,
-                                  captureSource: item.captureSource,
-                                },
-                              }
-                            : {};
-                        window.dispatchEvent(
-                          new CustomEvent("codeshell:review-files", {
-                            detail: { files: [path], ...capture },
-                          }),
-                        );
+                        reviewSessionChange(item, path);
                       }
                     : undefined,
                 }}

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { TurnDiffSnapshot } from "@cjhyy/code-shell-core";
 import { transcriptToFoldItems } from "./transcript-reader";
-import { foldTranscript } from "../renderer/automation/foldTranscript";
+import { project, user, type Frame } from "../../scripts/session-items-fixture";
 
 function record(type: string, data: Record<string, unknown>, id = "event") {
   return JSON.stringify({ id, type, timestamp: 1, turnNumber: 0, data });
@@ -17,6 +17,17 @@ const snapshot: TurnDiffSnapshot = {
   omissions: [],
   files: [{ path: "/repo/a.ts", status: "modified", diff, added: 1, removed: 1 }],
 };
+
+function turnFiles(items: ReturnType<typeof transcriptToFoldItems>) {
+  const captures = items.flatMap((item): Frame[] =>
+    item.kind === "stream" && item.event.type === "turn_diff"
+      ? [{ ...item.event, runId: snapshot.turnId }]
+      : [],
+  );
+  return project([{ ...user("change twice"), runId: snapshot.turnId }, ...captures])
+    .open.turns.flatMap((t) => t.items ?? [])
+    .filter((item) => item.type === "fileChange" && item.scope === "turn");
+}
 
 function prefix() {
   return [
@@ -48,15 +59,12 @@ describe("durable turn diff projection", () => {
     expect(
       items.filter((item) => item.kind === "stream" && item.event.type === "turn_diff"),
     ).toHaveLength(1);
-    const state = foldTranscript(items);
-    const cards = state.messages.filter((message) => message.kind === "files_changed");
-    expect(cards).toHaveLength(1);
-    expect(cards[0].kind === "files_changed" && cards[0].files).toEqual([
-      { path: "/repo/a.ts", added: 1, removed: 1, count: 2 },
+    expect(turnFiles(items)).toMatchObject([
+      {
+        files: [{ path: "/repo/a.ts", added: 1, removed: 1, diff: { text: diff } }],
+        toolCallIds: ["edit-1", "edit-2"],
+      },
     ]);
-    expect(
-      cards[0].kind === "files_changed" && cards[0].sessionDiffs?.map((item) => item.diff),
-    ).toEqual([diff]);
   });
 
   test("later persisted net-zero update removes the earlier aggregate after reopen", () => {
@@ -74,11 +82,7 @@ describe("durable turn diff projection", () => {
         record("turn_boundary", {}),
       ].join("\n"),
     );
-    const state = foldTranscript(items);
-    expect(state.messages.filter((message) => message.kind === "files_changed")).toHaveLength(0);
-    expect(
-      state.messages.filter((message) => message.kind === "system" && message.turnDiff),
-    ).toHaveLength(1);
+    expect(turnFiles(items)).toMatchObject([{ files: [], trackedPaths: ["/repo/a.ts"] }]);
   });
 
   test("a mirrored child snapshot cannot become its parent turn's file diff during replay", () => {
@@ -89,9 +93,7 @@ describe("durable turn diff projection", () => {
         record("turn_boundary", {}),
       ].join("\n"),
     );
-    expect(foldTranscript(items).messages.some((message) => message.kind === "files_changed")).toBe(
-      false,
-    );
+    expect(turnFiles(items)).toEqual([]);
   });
 
   test("retains actual capture time when reading a later delivered snapshot", () => {

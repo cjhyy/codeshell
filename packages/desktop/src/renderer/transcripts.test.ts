@@ -1,9 +1,8 @@
 import { directoryProject, seedDirectory } from "./test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { hydratePanelBucketState } from "./app/appUtils";
-import { INITIAL_STATE } from "./types";
+import { project } from "../../scripts/session-items-fixture";
 import {
-  applyTranscriptStreamEvent,
   bucketKey,
   createSession,
   loadPanelState,
@@ -107,23 +106,9 @@ describe("session index persistence", () => {
   });
 
   it("hydrates context_transfer as a background package card", () => {
-    const next = applyTranscriptStreamEvent(INITIAL_STATE, {
-      type: "context_transfer",
-      summary: "portable background",
-      sourceSessionId: "source",
-      fromEventId: "a",
-      toEventId: "z",
-      sourceEventCount: 12,
-      estimatedTokens: 1500,
-    });
-
-    expect(next.messages).toHaveLength(1);
-    expect(next.messages[0]).toMatchObject({
-      kind: "context_boundary",
-      strategy: "summary",
-      before: 0,
-      after: 0,
-      contextTransfer: {
+    const next = project([
+      {
+        type: "context_transfer",
         summary: "portable background",
         sourceSessionId: "source",
         fromEventId: "a",
@@ -131,7 +116,16 @@ describe("session index persistence", () => {
         sourceEventCount: 12,
         estimatedTokens: 1500,
       },
-    });
+    ]).open.turns[0]!.items;
+    expect(next).toMatchObject([
+      {
+        type: "contextCompaction",
+        boundary: "transfer",
+        transferSummary: { text: "portable background" },
+        sourceSessionId: "source",
+        sourceEventCount: 12,
+      },
+    ]);
   });
 });
 

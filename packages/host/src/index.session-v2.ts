@@ -27,6 +27,7 @@ import {
   type DirectoryView,
 } from "./services/session-directory-query.js";
 import { recoverSessionHistory } from "./services/session-history-recovery.js";
+import { SESSION_HISTORY_FILE } from "./services/session-history-store.js";
 import { openSessionHistory } from "./services/session-history-open.js";
 import {
   fitsSessionChanges,
@@ -131,6 +132,7 @@ export {
   sessionHistoryReply,
   recoverSessionHistory,
   openSessionHistory,
+  SESSION_HISTORY_FILE,
   sessionPermission,
   sessionSettingDefaults,
   settingDefaultsLayer,
@@ -147,5 +149,3 @@ export {
   type SessionHistoryReadReply,
   type SessionV2Registration,
 };
-
-export { SESSION_HISTORY_FILE } from "./services/session-history-store.js";
