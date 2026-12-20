@@ -89,11 +89,13 @@ export function workbenchRoomActions(
           if (grant.trustedBypass) rooms.modes.grantTrusted(room.id, room.cwd, room.kind);
           return rooms.publicRoom(room);
         }
-        case "open":
-          {const result=m.open(call.roomId);await rooms.opened(call.roomId,result.status);return result;}
+        case "open": {
+          const result = m.open(call.roomId);
+          await rooms.opened(call.roomId, result.status);
+          return result;
+        }
         case "end":
         case "close":
-          if (call.op === "end") rooms.transcripts.endRoom(call.roomId);
           m.close(call.roomId);
           return;
         case "send":
@@ -105,7 +107,7 @@ export function workbenchRoomActions(
         case "settings":
           return roomSettingsState(m, call.roomId);
         case "openSession": {
-          const result=await openRoomSettings(
+          const result = await openRoomSettings(
             { roomManager: m, roomModes: rooms.modes, broadcastRoomState: rooms.changed },
             call,
             {
@@ -115,7 +117,7 @@ export function workbenchRoomActions(
               assertCurrent: doc.assertCurrent,
             },
           );
-          await rooms.opened(result.roomId,result.status);
+          await rooms.opened(result.roomId, result.status);
           return result;
         }
         case "respond":
@@ -138,11 +140,11 @@ export function workbenchRoomActions(
               (target) => open(target.externalSessionId, target.cwd, target.kind),
             );
             doc.assertCurrent();
-            await rooms.opened(result.roomId,result.status);
+            await rooms.opened(result.roomId, result.status);
             return result;
           }
-          const result=open(call.sessionId,path,call.kind);
-          await rooms.opened(result.roomId,result.status);
+          const result = open(call.sessionId, path, call.kind);
+          await rooms.opened(result.roomId, result.status);
           return result;
         }
         case "takeOver":
@@ -162,7 +164,6 @@ export function workbenchRoomActions(
             call.cwd,
             call.kind,
           );
-
       }
     },
   };

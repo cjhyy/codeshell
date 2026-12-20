@@ -29,8 +29,7 @@ export interface RoomJournalOptions {
 
 /**
  * The output journal of one CLI room Session. Every provider event is written
- * here, so history and the
- * live view read the same items a native or external-runtime Session has.
+ * here. All readers use the same projection as native and external-runtime Sessions.
  * Item ids are the CLI's own (`itemSource.itemId`), so the same message from
  * the room driver and from the transcript follower is one item. One instance
  * serves one room: its driver and its transcript follower share the writer.
@@ -40,7 +39,7 @@ export class RoomSessionJournal {
   private broken = false;
   private readonly producer = { kind: "host" as const, id: randomUUID() };
   /** CLI item ids the room driver journaled; the follower never repeats them. */
-  private readonly driven = new Map<string, true>();
+  private readonly driven = new Set<string>();
   /** Prompts the room driver sent; the CLI echoes them into its transcript. */
   private readonly prompts: { text: string; at: number }[] = [];
   private readonly replies = { roomAgent: new RoomReply(), fileTracker: new RoomReply() };
@@ -64,17 +63,21 @@ export class RoomSessionJournal {
     for (;;) {
       for (const { event } of page.frames) {
         if (!event) continue;
-        if (event.type === "session_started") active = event.runId;
+        if (event.type === "session_started") active = undefined;
+        if (event.itemSource?.channel === "fileTracker" && event.runId) active = event.runId;
         if (event.type === "turn_complete" && event.agentId === undefined) active = undefined;
         if (event.itemSource?.channel === "fileTracker") {
           this.rememberObserved(event);
           this.replies.fileTracker.observe(event);
         } else if (event.itemSource?.channel === "roomAgent") {
-          const key = itemKey(event);
-          if (key !== undefined) this.driven.set(key, true);
+          const key = eventKey(event);
+          if (key !== undefined) this.driven.add(key);
         }
       }
-      if (page.complete || !page.next || page.status !== "ok") break;
+      if (page.status === "unavailable" && !page.from) break;
+      if (page.status !== "ok" || (!page.complete && !page.next))
+        throw Error("Could not restore room journal");
+      if (page.complete) break;
       page = readOutputJournal(root, sessionId, { after: page.next, through: page.through });
     }
     this.restored = true;
@@ -82,9 +85,8 @@ export class RoomSessionJournal {
   }
 
   rememberObserved(event: StreamEvent) {
-    const key = itemKey(event);
-    if (key === undefined) return true;
-    const marker = event.type + "\0" + key;
+    const marker = eventKey(event);
+    if (marker === undefined) return true;
     if (this.observed.has(marker)) return false;
     this.observed.add(marker);
     return true;
@@ -132,19 +134,16 @@ export class RoomSessionJournal {
 
   /** @internal The driver already journaled this CLI item. */
   driverWrote(event: StreamEvent): boolean {
-    const key = itemKey(event);
+    const key = eventKey(event);
     return key !== undefined && this.driven.has(key);
   }
 
   write(raw: StreamEvent, channel: RoomOutputChannel): void {
     if (this.broken) return;
-    if (channel === "roomAgent" && this.observed.has(raw.type + "\0" + itemKey(raw))) return;
+    const key = channel === "roomAgent" ? eventKey(raw) : undefined;
+    if (key !== undefined && this.observed.has(key)) return;
     const event = this.prepare(this.replies[channel].observe(raw), channel);
-    const key = channel === "roomAgent" ? itemKey(event) : undefined;
-    if (key !== undefined) {
-      this.driven.delete(key);
-      this.driven.set(key, true);
-    }
+    if (key !== undefined) this.driven.add(key);
     try {
       const deltas = this.open();
       if (isStreamDelta(event)) return deltas.push(event);
@@ -183,7 +182,7 @@ export class RoomSessionJournal {
     return {
       ...event,
       ...(typeof event.timestamp === "number" ? {} : { timestamp: Date.now() }),
-      ...(source && source.channel !== "native" ? { itemSource: { ...source, channel } } : {}),
+      ...(source?.channel !== "native" ? { itemSource: { ...source, channel } } : {}),
     };
   }
 
@@ -304,6 +303,12 @@ export class RoomTranscriptJournal {
     if (prompt) this.journal.write({ ...prompt, runId }, "fileTracker");
     return runId;
   }
+}
+
+// A tool call and its result share one item id but are distinct journal events.
+function eventKey(event: StreamEvent): string | undefined {
+  const key = itemKey(event);
+  return key === undefined ? undefined : event.type + "\0" + key;
 }
 
 /** The fold's id for a CLI item, when the event names one. */

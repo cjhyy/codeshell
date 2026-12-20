@@ -4,10 +4,8 @@ import { createInterface } from "node:readline";
 import { pathWithCommonBins } from "./path-bins.js";
 
 /**
- * Normalized event emitted from a resident stream-json claude process. The
- * raw stream-json is collapsed into a small, render-friendly union that the
- * room layer persists to messages.jsonl and mirrors to the phone. System
- * hook/init noise is dropped.
+ * Normalized event emitted by the resident stream-json process.
+ * System hook and initialization messages are omitted.
  */
 export type ResidentAgentEvent =
   | { type: "text"; text: string }

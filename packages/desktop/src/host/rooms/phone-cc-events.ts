@@ -11,7 +11,7 @@ export interface MobileCcRoomContext {
   roomManager: RoomManager;
   roomModes?: RoomModeAuthority;
   approvalBridge: Pick<ApprovalBridge, "respond" | "pendingRequests">;
-  opened?(id:string,status:string):Promise<void>;
+  opened?(id: string, status: string): Promise<void>;
   readCcRoom: ReadCcRoom;
   requireLinkedSessionPath?(cwd: unknown): Promise<string>;
   broadcastRoomState?(roomId: string): void;
@@ -119,7 +119,7 @@ export async function handleCcRoomEvent(
             },
           },
         });
-        await ctx.opened?.(result.roomId,result.status);
+        await ctx.opened?.(result.roomId, result.status);
         reply({
           type: "ccRoom.opened",
           roomId: result.roomId,

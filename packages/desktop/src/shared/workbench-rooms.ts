@@ -1,9 +1,5 @@
-import type {
-  RoomPublic,
-} from "@cjhyy/code-shell-core";
-import type {
-  RoomKind,
-} from "@cjhyy/code-shell-host/external-rooms";
+import type { RoomPublic } from "@cjhyy/code-shell-core";
+import type { RoomKind } from "@cjhyy/code-shell-host/external-rooms";
 import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type {
   CcRoomOpenResult,

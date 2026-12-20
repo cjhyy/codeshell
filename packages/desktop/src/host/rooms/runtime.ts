@@ -29,11 +29,7 @@ export type RoomRuntimeEvent =
   | Extract<
       MobileServerEvent,
       {
-        type:
-          | "room.list.ok"
-          | "room.closed"
-          | "ccRoom.approvalRequest"
-          | "ccRoom.approvalResolved";
+        type: "room.list.ok" | "room.closed" | "ccRoom.approvalRequest" | "ccRoom.approvalResolved";
       }
     >
   | { type: "room.changed"; room: RoomPublic };
@@ -90,9 +86,12 @@ export function createOwnedRooms(
         options.codexRoomLaunch,
         approvals,
         onEvent,
-        createWriter && (() => createWriter({
-          directory: processDirectory, identities: [sharedRoomClaim],
-        })),
+        createWriter &&
+          (() =>
+            createWriter({
+              directory: processDirectory,
+              identities: [sharedRoomClaim],
+            })),
         undefined,
         options.journal?.(room.id),
       );
@@ -100,9 +99,12 @@ export function createOwnedRooms(
     const currentRoom = (thread?: string) => {
       const target = manager.getRoom(room.id);
       if (
-        !target || target.kind !== room.kind || target.cwd !== room.cwd ||
+        !target ||
+        target.kind !== room.kind ||
+        target.cwd !== room.cwd ||
         (target.kind === "codex" && target.claudeSessionId !== thread)
-      ) throw new RoomStateChangedError();
+      )
+        throw new RoomStateChangedError();
       return target;
     };
     const launch = roomProcessLauncher;
@@ -144,7 +146,10 @@ export function createOwnedRooms(
       modes.authorizeStart(room);
       transcripts.endRoom(room.id);
     },
-    onRoomClosed: (roomId) => { transcripts.endRoom(roomId); modes.revoke(roomId); },
+    onRoomClosed: (roomId) => {
+      transcripts.endRoom(roomId);
+      modes.revoke(roomId);
+    },
     onRoomStateChanged: (roomId) => changed(roomId),
     createAgent: options.createAgent
       ? (room, emit) =>
@@ -165,17 +170,22 @@ export function createOwnedRooms(
     approvalBridge: approvals,
   });
   const transcripts = new RoomTranscriptTracker({
-    checkpointDir: join(options.directory,"session-transcript-checkpoints"),
-    write: (id,events) => options.journal!(id).recordTranscript(events),
-    onFailure: (id,reason) => console.warn("[Rooms] transcript stopped",id,reason),
+    checkpointDir: join(options.directory, "session-transcript-checkpoints"),
+    write: (id, events) => options.journal!(id).recordTranscript(events),
+    onFailure: (id, reason) => console.warn("[Rooms] transcript stopped", id, reason),
   });
-  async function opened(roomId:string,status:string) {
-    const revision=manager.roomRevision(roomId);
+  async function opened(roomId: string, status: string) {
+    const revision = manager.roomRevision(roomId);
     await options.ready?.();
-    if (!options.journal || (status!=="idle" && status!=="observing"))return;
-    const room=manager.getRoom(roomId);
-    if (!room?.claudeSessionId || manager.isOpen(roomId) || revision!==manager.roomRevision(roomId))return;
-    transcripts.start({roomId,cwd:room.cwd,kind:room.kind,sessionId:room.claudeSessionId});
+    if (!options.journal || (status !== "idle" && status !== "observing")) return;
+    const room = manager.getRoom(roomId);
+    if (
+      !room?.claudeSessionId ||
+      manager.isOpen(roomId) ||
+      revision !== manager.roomRevision(roomId)
+    )
+      return;
+    transcripts.start({ roomId, cwd: room.cwd, kind: room.kind, sessionId: room.claudeSessionId });
   }
   function publicRoom(room: RoomMeta): RoomPublic {
     return {

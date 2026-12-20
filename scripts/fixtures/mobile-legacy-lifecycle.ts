@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getProjectStore } from "../../packages/desktop/src/main/project-store.js";
 import { ccRoomReads } from "../../packages/desktop/src/host/composition/cc-room-reads.js";
-import {
-  externalSessions,
-} from "../../packages/desktop/src/host/composition/cc-room-history.js";
+import { externalSessions } from "../../packages/desktop/src/host/composition/cc-room-history.js";
 import { HostBusinessCalls } from "../../packages/desktop/src/host/composition/business-calls.js";
 // Legacy CLI rooms: real authenticated transport, production Main handlers,
 // RoomManager, resident processes, approval bridge and disk transcript follower.
@@ -330,6 +328,53 @@ export async function runLegacyLifecycle(root: string) {
       );
       cases.push(
         `${kind}: Host journals existing and appended CLI records once and refuses phone writes to an observed room`,
+      );
+
+      phase = `${kind} idle CLI via phone view`;
+      const viewedId = `legacy-${kind}-2`;
+      const view = () =>
+        ask(
+          {
+            type: "ccRoom.openSession",
+            sessionId: viewedId,
+            cwd,
+            kind,
+            view: true,
+            mode: "default",
+          },
+          (event) => event.type === "ccRoom.opened" && event.sessionId === viewedId,
+        );
+      const idle = await view();
+      assert.equal(idle.status, "idle");
+      assert.equal(roomManager.isOpen(idle.roomId), false);
+      const idleMessages = () =>
+        logs
+          .read(idle.roomId)
+          .filter((event) => event.type === "text_delta" || event.type === "session_user_message");
+      assert.equal(idleMessages().length, 12);
+      await ask(
+        { type: "room.close", roomId: idle.roomId },
+        (event) => event.type === "room.closed" && event.roomId === idle.roomId,
+      );
+      appendFileSync(
+        fileFor(kind, viewedId),
+        transcriptLine(kind, viewedId, "assistant", "written while closed"),
+      );
+      assert.equal(idleMessages().length, 12);
+      const again = await view();
+      assert.equal(again.roomId, idle.roomId);
+      assert.equal(again.status, "idle");
+      assert.equal(idleMessages().length, 13);
+      assert.equal(
+        log().filter((entry: any) => entry.event === "legacy-physical-turn").length,
+        countBefore,
+      );
+      await ask(
+        { type: "room.close", roomId: idle.roomId },
+        (event) => event.type === "room.closed" && event.roomId === idle.roomId,
+      );
+      cases.push(
+        `${kind}: phone view opens an idle room and resumes from its checkpoint without an agent`,
       );
 
       phase = `${kind} resume old CLI through Mobile room`;

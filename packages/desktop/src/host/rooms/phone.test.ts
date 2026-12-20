@@ -73,7 +73,7 @@ test("an uncorrelated room command still fails as before", async () => {
 });
 
 test("a view open starts tracking before the phone can open its v3 session", async () => {
-  const tracked:string[]=[];
+  const tracked: string[] = [];
   const sent: Array<{ scope: string; id?: string; event: MobileServerEvent }> = [];
   const rooms = {
     manager: { setHostTurnHooks() {} },
@@ -87,7 +87,9 @@ test("a view open starts tracking before the phone can open its v3 session", asy
       }),
     },
     approvals: { pendingRequests: () => [] },
-    opened: async (id:string,status:string)=>{tracked.push(id,status);},
+    opened: async (id: string, status: string) => {
+      tracked.push(id, status);
+    },
     changed: () => undefined,
   };
   const actions = roomPhoneActions(rooms as never, {
@@ -108,7 +110,7 @@ test("a view open starts tracking before the phone can open its v3 session", asy
     view: true,
   };
   await actions.handle(open as never, new AbortController().signal);
-  expect(tracked).toEqual(["room-v","idle"]);
+  expect(tracked).toEqual(["room-v", "idle"]);
   expect(sent.at(-1)?.event).toMatchObject({ type: "ccRoom.opened", status: "idle" });
   expect(sent.at(-1)?.event).not.toHaveProperty("transcript");
   actions.close();

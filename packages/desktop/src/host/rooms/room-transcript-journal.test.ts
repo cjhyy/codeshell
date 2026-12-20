@@ -65,7 +65,7 @@ function fold(sessionId: string) {
 }
 
 /** A follower on a real file, wired the way the room runtime wires it. */
-function follow(kind: "claude-code" | "codex", journal: RoomSessionJournal, driving = () => false) {
+function follow(kind: "claude-code" | "codex", journal: RoomSessionJournal) {
   const root = mkdtempSync(join(tmpdir(), "room-transcript-"));
   roots.push(root);
   const file = join(root, "transcript.jsonl");
@@ -74,7 +74,7 @@ function follow(kind: "claude-code" | "codex", journal: RoomSessionJournal, driv
     resolveFile: () => file,
     checkpointDir: join(root, "checkpoints"),
     write: (_roomId, events) => {
-      if (!driving() && events.length) journal.transcript().write(events);
+      journal.recordTranscript(events);
     },
     pollIntervalMs: 60_000,
   });
@@ -328,13 +328,21 @@ describe("an observed CLI's transcript lands in the room Session journal", () =>
     });
   });
 
-  test("while the room's driver runs a turn, the follower journals nothing", () => {
+  test("a reopened tracker does not resume an interrupted driver run", () => {
     const { sessionId, journal } = roomJournal();
-    let driving = true;
-    const follower = follow("claude-code", journal, () => driving);
-    follower.append(claudeTurn.slice(0, 3));
-    driving = false;
-    follower.close();
-    expect(readOutputJournal(sessionsRoot(), sessionId).frames).toHaveLength(0);
+    const turn = journal.turn({ text: "driver" });
+    turn.observe({ type: "text_delta", text: "partial" });
+    journal.flush();
+    const restarted = new RoomSessionJournal({ root: sessionsRoot(), sessionId, publish() {} });
+    restarted.recordTranscript([
+      {
+        type: "text_delta",
+        text: "other",
+        itemSource: { channel: "externalRuntime", itemId: "other-id" },
+      },
+    ]);
+    const deltas = fold(sessionId).events.filter((event) => event.type === "text_delta");
+    expect(deltas).toHaveLength(2);
+    expect(deltas[1]!.runId).not.toBe(turn.runId);
   });
 });

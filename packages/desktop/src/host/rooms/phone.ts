@@ -3,9 +3,7 @@ import {
   roomInputEvidence,
   roomInputReceipt,
 } from "@cjhyy/code-shell-host/external-rooms";
-import {
-  type TurnQueueDispatchResult,
-} from "@cjhyy/code-shell-server/mobile-remote";
+import { type TurnQueueDispatchResult } from "@cjhyy/code-shell-server/mobile-remote";
 import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 import type { createOwnedRooms } from "./runtime.js";
 import {
@@ -399,10 +397,7 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         event.type === "ccRoom.openSession"
       )
         proposals.revoke(viewerId);
-      if (
-        event.type === "room.open" ||
-        event.type === "room.create"
-      )
+      if (event.type === "room.open" || event.type === "room.create")
         rooms.modes.cancelRequester(mobileRoomModeRequesterKey(viewerId));
       if (
         queue.control(event) ||

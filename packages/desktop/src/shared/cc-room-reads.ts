@@ -3,13 +3,14 @@ import type {
   probeClaudeCli,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 
+import type { WorkbenchCliHistory } from "./workbench-rooms.js";
+
 export type CliKind = "claude-code" | "codex";
 export type CliList = {
   kind: CliKind;
   cwd: string;
   all?: boolean;
 };
-import type { WorkbenchCliHistory } from "./workbench-rooms.js";
 export type HostCcRoomRead = "ccRoom/probe" | "ccRoom/sessions";
 export interface CcRoomReads extends WorkbenchCliHistory {
   "ccRoom/probe": {
