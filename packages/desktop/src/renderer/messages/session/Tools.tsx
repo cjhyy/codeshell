@@ -297,10 +297,11 @@ export function SubAgent({ item, children }: { item: Agent; children: React.Reac
         {item.agentKind === "native" && children}
         <Output item={item} field="result" value={item.result} />
         <Output item={item} field="error" value={item.error} />
-        {childSessionId && actions.onChild && active() && (
+        {item.agentKind === "native" && childSessionId && actions.onChild && active() && (
           <button
-            className={linkClass}
+            className={`${linkClass} min-h-9`}
             type="button"
+            data-open-child={item.itemId}
             onClick={() => {
               if (active()) actions.onChild?.({ ...identity, item, childSessionId });
             }}

@@ -1,4 +1,4 @@
-/* Chat → real bucket hook → retained dock → registry → selected child transcript. */
+/* Chat → real bucket hook → retained dock → registry → selected child process. */
 /* global document, window, requestAnimationFrame */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -19,46 +19,24 @@ await mkdir(output, { recursive: true });
 const source = `
   import React from 'react';
   import {createRoot} from 'react-dom/client';
-  import {MessageStream} from './MessageStream';
+  import {useWorkbenchFeed} from './app/useWorkbenchFeed';
+  import {setupAgents} from '../../scripts/subagent-browser-fixture.mjs';
   import {usePanelBuckets} from './app/usePanelBuckets';
   import {SessionPanelDock} from './app/SessionPanelDock';
-  import {foldTranscript} from './automation/foldTranscript';
   import {bucketKey} from './transcripts';
   import {I18nProvider,useT} from './i18n/I18nProvider';
   import {saveUILanguage} from './uiLanguage';
   const noop=()=>{};
   const off=()=>()=>{};
   const ids=['first','second','third'];
-  function raw(parent){return [
-    {kind:'stream',event:{type:'session_started',sessionId:parent,promptTokens:0}},
-    {kind:'user',text:'Parent conversation '+parent},
-    ...ids.flatMap(id=>[
-      {kind:'stream',event:{type:'agent_start',agentId:parent+'-'+id,name:'Link '+id,description:id==='third'?'Investigate third source':'Repeated task'}},
-      {kind:'stream',event:{type:'agent_end',agentId:parent+'-'+id,description:id==='third'?'Investigate third source':'Repeated task'}},
-    ]),
-    ...[1,2].flatMap(index=>[
-      {kind:'stream',event:{type:'tool_use_start',toolCall:{id:'ambiguous-'+index,toolName:'Agent',args:{description:'Repeated task',subagent_type:'explorer'}}}},
-      {kind:'stream',event:{type:'tool_result',result:{id:'ambiguous-'+index,toolName:'Agent',result:'Completed repeated task'}}},
-    ]),
-    {kind:'turn_stopped'},
-  ];}
-  function childTranscript(id){return [
-    {kind:'stream',event:{type:'session_started',sessionId:id,promptTokens:0}},
-    {kind:'user',text:'Exact transcript '+id},
-    {kind:'stream',event:{type:'stream_request_start',turnNumber:0}},
-    {kind:'stream',event:{type:'text_delta',text:'Result from '+id}},
-    {kind:'stream',event:{type:'assistant_message',message:{role:'assistant',content:'Result from '+id}}},
-    {kind:'stream',event:{type:'turn_complete',reason:'completed'}},
-  ];}
   window.codeshell={
     onBrowserAnchorFromPopout:off,onBrowserAnchorRemoveFromPopout:off,onBrowserAnchorUpdateFromPopout:off,
     syncBrowserAnchors:noop,onWorkspaceChanged:off,onStreamEvent:off,
-    listDiskSessions:async(options)=>{
-      window.actions.push(['catalog',options]);
-      return {sessions:ids.map(id=>({engineSessionId:options.parentSessionId+'-'+id,title:'Link '+id,status:'completed'})),nextCursor:null};
-    },
-    getSessionTranscript:async(id)=>{window.actions.push(['transcript',id]);return childTranscript(id)},
   };
+  const ready=setupAgents(parent=>({agents:[
+    ...ids.map(id=>({itemId:parent+'-'+id,name:'Link '+id})),
+    ...[1,2].map(index=>({itemId:'ambiguous-'+index,name:'Repeated task',verified:false})),
+  ]}));
   function Fixture({paneWidth}){
     const {t}=useT();
     window.fixtureLabels={openFromChat:t('msg.agent.openFromChat')};
@@ -80,18 +58,23 @@ const source = `
       controls,stream,shell:{toast:noop,t,setViewMode:noop}});
     window.fixtureState={session,activeBucket,panelByBucket:panels.panelByBucket};
     window.tryGenericNavigation=()=>panels.openSubagent({parentSessionId:session,label:'Generic child list'});
-    const messages=React.useMemo(()=>foldTranscript(raw(session)).messages,[session]);
+    const feed=useWorkbenchFeed({
+      projectId:'project',sessionId:session,bucket:activeBucket,pending:false,
+      setBusyForKey:noop,queuedInputs:{},setQueuedInputs:noop,
+      steeredIdsRef:React.useRef(new Set()),injectedSteerIdsRef:React.useRef(new Set()),
+      mainChatRef:React.useRef({}),dispatchMain:noop,
+    });
     return <main id="dock-fixture" className="fixed inset-0 flex min-h-0 min-w-0 bg-background text-foreground">
       <section id="parent-chat" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex shrink-0 flex-wrap gap-2 border-b border-border p-3 text-xs">
           <button onClick={panels.togglePanel}>Toggle panels</button>
           <button onClick={()=>{const next=session==='parent-a'?'parent-b':'parent-a';setSession(next);setSessionIndices(current=>({...current,project:{...current.project,activeSessionId:next}}))}}>Switch parent</button>
         </header>
-        <MessageStream engineSessionId={session} messages={messages} onViewSubagent={panels.openSubagent}/>
+        {feed.render?.(undefined,panels.openSubagent)(0,null,{})}
         <textarea aria-label="Parent draft" value={draft} onChange={event=>setDraft(event.target.value)} className="m-3 h-16 shrink-0 rounded-lg border border-border bg-background p-2 text-sm"/>
       </section>
       <SessionPanelDock panelBuckets={panels.panelBuckets} panelByBucket={panels.panelByBucket} activeBucket={activeBucket} isChatView={true}
-        projects={[]} updatePanelBucket={panels.updatePanelBucket} onRevealConsumed={panels.onRevealConsumed} onOpenCliSessionConsumed={panels.onOpenCliSessionConsumed}
+        projects={[{id:'project',path:'/fixture',name:'Project'}]} updatePanelBucket={panels.updatePanelBucket} onRevealConsumed={panels.onRevealConsumed} onOpenCliSessionConsumed={panels.onOpenCliSessionConsumed}
         panelWidth={paneWidth} beginPanelResize={noop} onAttachImage={noop} anchorsByBucket={panels.anchorsByBucket} removeAnchor={panels.removeAnchor}
         updateAnchorComment={panels.updateAnchorComment} resolveEngineSessionIdForBucket={controls.resolveEngineSessionIdForBucket}
         quickChatSessions={quickChatSessions} mainChat={{}} setBusyForKey={noop} busyKeys={new Set()} approvalForBucket={()=>null} noRepoCwd={null}
@@ -102,7 +85,7 @@ const source = `
     </main>;
   }
   const root=createRoot(document.getElementById('root'));let generation=0;
-  window.renderFixture=props=>{
+  window.renderFixture=async props=>{await ready;
     root.render(null);localStorage.clear();saveUILanguage(props.lang);document.documentElement.classList.toggle('dark',props.mode==='dark');window.actions=[];
     if(props.legacy)localStorage.setItem('codeshell.panelState.'+bucketKey('project','parent-a'),JSON.stringify({open:true,tabs:[{id:'legacy-child-tab',kind:'subagent'}],activeId:'legacy-child-tab'}));
     root.render(<I18nProvider key={++generation}><Fixture {...props}/></I18nProvider>);
@@ -159,28 +142,37 @@ async function settle() {
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
 }
+function heading(id) {
+  return page.locator(`#parent-chat [data-item-id="${id}"] [data-disclosure="subAgent"]`);
+}
 async function reveal(id) {
-  const heading = page.locator(`#parent-chat [aria-controls="agent-body-${id}"]`);
-  for (let attempt = 0; !(await heading.count()) && attempt < 6; attempt++) {
-    const outer = page.locator(
-      '#parent-chat .cs-process-heading[aria-expanded="false"],#parent-chat .cs-agent-group-heading[aria-expanded="false"]',
-    );
-    assert.ok(await outer.count(), `parent fold can expose ${id}`);
-    await outer.first().click();
-    await settle();
-  }
-  await heading.waitFor();
-  return heading.locator("..").locator(".cs-agent-transcript");
+  const toggle = heading(id);
+  await toggle.waitFor();
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  const action = page.locator(`#parent-chat [data-open-child="${id}"]`);
+  await action.scrollIntoViewIfNeeded();
+  const geometry = await action.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return {
+      height: box.height,
+      hit: el === hit || el.contains(hit),
+      fits: el.scrollWidth <= el.clientWidth + 1,
+    };
+  });
+  assert.ok(geometry.height >= 36 && geometry.hit && geometry.fits, id + " reachable");
+  return action;
 }
 async function exactChild(parent, id, label) {
   const target = `${parent}-${id}`;
   const action = await reveal(target);
   await action.focus();
   await action.press("Enter");
+  await heading(target).click();
   const dock = page.locator(
     '[data-theme-surface="panel"]:not([aria-hidden="true"]) [data-panel-id="subagent"][data-panel-active="true"]',
   );
-  await dock.getByText(`Exact transcript ${target}`, { exact: true }).waitFor();
+  await dock.getByText(`Exact process ${target}`, { exact: true }).waitFor();
   assert.equal(
     await dock.getByRole("combobox").count(),
     0,
@@ -193,17 +185,16 @@ async function exactChild(parent, id, label) {
   assert.equal(selection.parentSessionId, parent, `${label}: real bucket retains parent identity`);
   const actions = await page.evaluate(() => window.actions);
   assert.ok(
-    actions.some((item) => item[0] === "transcript" && item[1] === target),
-    `${label}: bridge reads exact child`,
+    actions.some((item) => item[0] === "steps" && item[1] === target),
+    `${label}: bridge reads child items`,
   );
-  assert.ok(
-    actions.some((item) => item[0] === "catalog" && item[1].parentSessionId === parent),
-    `${label}: catalog uses parent identity`,
-  );
+  assert.equal(selection.childSessionId, "linked-" + target);
+  assert.equal(selection.turnId, "run");
+  assert.ok(actions.some((item) => item[0] === "read" && item[1] === parent && item[2] === target));
   assert.equal(
     await page
       .locator("#parent-chat")
-      .getByText(`Exact transcript ${target}`, { exact: true })
+      .getByText(`Exact process ${target}`, { exact: true })
       .count(),
     0,
     `${label}: child never replaces main conversation`,
@@ -231,31 +222,19 @@ try {
           paneWidth: lang === "zh" ? 420 : 320,
         });
         await page.getByRole("textbox", { name: "Parent draft" }).fill("Preserved draft");
-        for (
-          let attempt = 0;
-          (await page.locator('#parent-chat [data-tool-name="Agent"]').count()) < 2 && attempt < 6;
-          attempt++
-        ) {
-          const outer = page.locator(
-            '#parent-chat button[aria-expanded="false"]:not(.cs-agent-heading)',
-          );
-          assert.ok(await outer.count(), `${label}: ambiguous tools can be exposed`);
-          await outer.first().click();
+        for (const index of [1, 2]) {
+          const id = "ambiguous-" + index;
+          await heading(id).click();
+          await page
+            .locator("#parent-chat")
+            .getByText("Exact process " + id, { exact: true })
+            .waitFor();
+          assert.equal(await page.locator("#parent-chat [data-open-child]").count(), 0);
+          await heading(id).click();
         }
-        const ambiguous = page.locator('#parent-chat [data-tool-name="Agent"]');
-        assert.equal(
-          await ambiguous.count(),
-          2,
-          `${label}: two real folded ambiguous tools present`,
-        );
-        assert.equal(
-          await ambiguous.getByRole("button", { name: /^(完整对话|Full conversation)$/ }).count(),
-          0,
-          `${label}: ambiguous tools have no generic conversation action`,
-        );
         await page.evaluate(() => {
           window.parentDraftNode = document.querySelector("textarea");
-          window.parentStreamNode = document.querySelector("#parent-chat .cs-chat-transcript");
+          window.parentStreamNode = document.querySelector("#parent-chat [data-session-feed]");
         });
         await page.getByRole("button", { name: "Toggle panels", exact: true }).click();
         await settle();
@@ -264,11 +243,9 @@ try {
           0,
           `${label}: no generic landing action`,
         );
-        const landing = page.locator('[data-theme-surface="panel"]');
         assert.equal(
-          await landing.getByRole("button", { name: /子代理|Sub.?agents?/i }).count(),
+          await page.locator('[data-theme-surface="panel"] [data-panel-id="subagent"]').count(),
           0,
-          `${label}: no subagent landing card`,
         );
         await page.locator('[data-panel-action="new-tab"]').click();
         await page.locator("[data-panel-launcher]").waitFor();
@@ -297,7 +274,7 @@ try {
         await dock.locator('[data-subagent-action="back-to-list"]').click();
         await dock.locator('[data-subagent-list-id="parent-a-third"]').waitFor();
         const readsBeforeReopen = (await page.evaluate(() => window.actions)).filter(
-          (item) => item[0] === "transcript",
+          (item) => item[0] === "read",
         ).length;
         dock = await exactChild("parent-a", "second", `${label}-same-child-reopen`);
         assert.equal(
@@ -314,7 +291,7 @@ try {
           const state = window.fixtureState;
           return {
             nonce: state.panelByBucket[state.activeBucket].subagentSelection.navigationNonce,
-            reads: window.actions.filter((item) => item[0] === "transcript").length,
+            reads: window.actions.filter((item) => item[0] === "read").length,
           };
         });
         assert.ok(
@@ -324,7 +301,7 @@ try {
         assert.equal(
           repeated.reads,
           readsBeforeReopen + 1,
-          `${label}: repeated child gets one fresh transcript read`,
+          `${label}: repeated child gets one fresh verification`,
         );
         await dock.screenshot({
           path: path.join(output, `preview-${label}-second.png`),
@@ -337,7 +314,7 @@ try {
           `${label}: child switch reuses same tab`,
         );
         assert.equal(
-          await dock.getByText("Exact transcript parent-a-second", { exact: true }).count(),
+          await dock.getByText("Exact process parent-a-second", { exact: true }).count(),
           0,
           `${label}: old child content removed`,
         );
@@ -348,11 +325,20 @@ try {
           `${label}: dock closes`,
         );
         await page.getByRole("button", { name: "Toggle panels", exact: true }).click();
-        await dock.getByText("Exact transcript parent-a-third", { exact: true }).waitFor();
+        await dock.getByText("Exact process parent-a-third", { exact: true }).waitFor();
         assert.equal(
           await page.getByRole("tab").getAttribute("id"),
           firstTab,
           `${label}: close/reopen retains exact child`,
+        );
+        assert.ok(
+          await page.evaluate(
+            () =>
+              document.querySelector("textarea") === window.parentDraftNode &&
+              document.querySelector("#parent-chat [data-session-feed]") ===
+                window.parentStreamNode,
+          ),
+          `${label}: parent composer and stream remain mounted`,
         );
         await page.getByRole("button", { name: "Switch parent", exact: true }).click();
         await settle();
@@ -367,17 +353,8 @@ try {
           .locator(
             '[data-theme-surface="panel"]:not([aria-hidden="true"]) [data-panel-id="subagent"][data-panel-active="true"]',
           )
-          .getByText("Exact transcript parent-a-third", { exact: true })
+          .getByText("Exact process parent-a-third", { exact: true })
           .waitFor();
-        assert.ok(
-          await page.evaluate(
-            () =>
-              document.querySelector("textarea") === window.parentDraftNode &&
-              document.querySelector("#parent-chat .cs-chat-transcript") ===
-                window.parentStreamNode,
-          ),
-          `${label}: parent composer and stream remain mounted`,
-        );
         const geometry = await page.evaluate(() => ({
           width: window.innerWidth,
           scroll: document.documentElement.scrollWidth,
@@ -413,7 +390,7 @@ try {
       );
       assert.deepEqual(
         await page.evaluate(() =>
-          window.actions.filter((item) => item[0] === "catalog" || item[0] === "transcript"),
+          window.actions.filter((item) => item[0] === "catalog" || item[0] === "steps"),
         ),
         [],
         `${lang}: legacy tab never guesses or reads a child`,

@@ -288,10 +288,9 @@ export function TaskInboxPage({ onOpenTaskInboxRecord, onOpenTrace }: TaskInboxP
     return (
       <React.Suspense fallback={<p role="status">{t("taskInbox.loading")}</p>}>
         <SubagentSessionDetail
-          agentId={selectedSubagent.sessionId ?? selectedSubagent.sourceId}
+          childSessionId={selectedSubagent.sessionId ?? selectedSubagent.sourceId}
           parentSessionId={selectedSubagent.parentSessionId}
           label={selectedSubagent.title}
-          running={selectedSubagent.status === "running"}
           onBack={() => setSelectedSubagent(null)}
         />
       </React.Suspense>

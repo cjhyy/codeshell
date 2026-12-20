@@ -2,8 +2,6 @@ import React from "react";
 import type { ToolMessage } from "../types";
 import { ToolCardShell } from "./ToolCardShell";
 import { parsedArgs, truncate } from "./utils";
-import { useT } from "../i18n/I18nProvider";
-import { subagentIdForTool, useSubagentNavigation } from "../subagents/SubagentNavigation";
 
 interface Props {
   message: ToolMessage;
@@ -13,9 +11,6 @@ interface Props {
 }
 
 export function AgentToolCard({ message, onSelect, selected, turnEpoch }: Props) {
-  const { t } = useT();
-  const navigation = useSubagentNavigation();
-  const agentId = subagentIdForTool(message, navigation?.agents);
   const a = parsedArgs(message);
   const subagent = typeof a.subagent_type === "string" ? a.subagent_type : undefined;
   const description = typeof a.description === "string" ? a.description : undefined;
@@ -78,26 +73,6 @@ export function AgentToolCard({ message, onSelect, selected, turnEpoch }: Props)
       message={message}
       summary={summary}
       details={details}
-      headerAction={
-        navigation && agentId ? (
-          <button
-            type="button"
-            className="rounded px-2 py-1 text-xs text-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={(event) => {
-              event.stopPropagation();
-              navigation.onView({
-                agentId,
-                parentSessionId: navigation.sessionId,
-                label: description,
-                running: !navigation.agents.find((agent) => agent.id === agentId)?.done,
-                agents: navigation.agents,
-              });
-            }}
-          >
-            {t("msg.agent.transcript")}
-          </button>
-        ) : undefined
-      }
       onSelect={onSelect}
       selected={selected}
       turnEpoch={turnEpoch}

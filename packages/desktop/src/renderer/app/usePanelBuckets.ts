@@ -704,7 +704,13 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
 
   const openSubagent = useCallback(
     (selection: SubagentSelection): void => {
-      if (!selection.agentId?.trim()) return;
+      if (
+        !selection.agentId?.trim() ||
+        !selection.turnId ||
+        !selection.childSessionId ||
+        !selection.parentSessionId
+      )
+        return;
       updatePanelBucket(activeBucketRef.current, (state) => ({
         ...state,
         open: true,

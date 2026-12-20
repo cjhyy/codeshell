@@ -206,6 +206,7 @@ export async function host(sessions: Record<string, Frame[]>, page?: number) {
   };
   return {
     client,
+    wire,
     calls,
     handlers,
     streams,

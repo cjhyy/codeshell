@@ -34,12 +34,7 @@ import { timePhase } from "./perf";
 import { useT } from "./i18n/I18nProvider";
 import { DriveAgentJobsLoader } from "./tool-cards/DriveAgentJobsContext";
 import type { MarkdownRootStatus } from "./Markdown";
-import {
-  SubagentNavigationContext,
-  type SubagentSelection,
-  type SubagentSummary,
-} from "./subagents/SubagentNavigation";
-import { SubagentSessionDetail } from "./subagents/SubagentSessionDetail";
+import { SubagentNavigationContext, type SubagentSelection } from "./subagents/SubagentNavigation";
 
 // Resolved questions are read-only in the stream. ChatView owns the open cards.
 const NOOP_ON_ANSWER = (): void => undefined;
@@ -144,50 +139,12 @@ export function MessageStream({
   rootId,
   rootStatus,
   sendEpoch,
-  onViewSubagent,
 }: Props) {
   const { t } = useT();
-  const [selectedSubagent, setSelectedSubagent] = useState<SubagentSelection | null>(null);
-  // Context consumers only need identity, label, status and timing. Preserve the
-  // value across unrelated token deltas so memoized tool cards stay cheap.
-  const subagentSummariesRef = useRef<SubagentSummary[]>([]);
-  const nextSubagents: SubagentSummary[] = messages
-    .filter((message) => message.kind === "agent")
-    .map(({ id, name, description, done, error, startedAt, endedAt }) => ({
-      id,
-      name,
-      description,
-      done,
-      error,
-      startedAt,
-      endedAt,
-    }));
-  if (
-    nextSubagents.length !== subagentSummariesRef.current.length ||
-    nextSubagents.some((agent, index) => {
-      const previous = subagentSummariesRef.current[index];
-      return (
-        agent.id !== previous?.id ||
-        agent.description !== previous.description ||
-        agent.done !== previous.done ||
-        agent.name !== previous.name ||
-        agent.error !== previous.error ||
-        agent.startedAt !== previous.startedAt ||
-        agent.endedAt !== previous.endedAt
-      );
-    })
-  )
-    subagentSummariesRef.current = nextSubagents;
-  const subagents = subagentSummariesRef.current;
   const subagentNavigation = useMemo(
-    () => ({
-      sessionId: localRuntime ? engineSessionId : undefined,
-      agents: subagents,
-      onView: localRuntime ? (onViewSubagent ?? setSelectedSubagent) : () => undefined,
-    }),
-    [engineSessionId, subagents, localRuntime, onViewSubagent],
+    () => ({ sessionId: localRuntime ? engineSessionId : undefined }),
+    [engineSessionId, localRuntime],
   );
-  useEffect(() => setSelectedSubagent(null), [engineSessionId]);
   // The LAST files_changed message = the most recent turn's file edits. Only
   // that card gets interactive undo/redo (snapshots only peel newest-first);
   // older cards are informational. Computed from the raw message list (1:1 with
@@ -398,7 +355,6 @@ export function MessageStream({
 
   // Draft edits, trailing controls and scroll-follow state can rerender the
   // stream shell without changing history. Reuse the row elements in that case.
-  const showingSubagent = localRuntime && selectedSubagent !== null;
   const sessionKey = historyKey ?? engineSessionId ?? null;
   const preview = displayMessages !== undefined;
   const [pageStart, setPageStart] = useState<{ sessionKey: string | null; rowId: string }>();
@@ -439,23 +395,14 @@ export function MessageStream({
     }
     setPageStart((previous) => {
       const current = !preview && previous?.sessionKey === sessionKey ? previous : undefined;
-      if (!pageHistory || showingSubagent || preview || oldestRow === undefined) {
+      if (!pageHistory || preview || oldestRow === undefined) {
         return current;
       }
       // Pin the start of the page through appends and settle a disk prepend
       // before paint, so the next render cannot hide the rows again.
       return current?.rowId === oldestRow ? current : { sessionKey, rowId: oldestRow };
     });
-  }, [
-    diskPrepended,
-    diskRequest,
-    history?.failed,
-    oldestRow,
-    pageHistory,
-    preview,
-    sessionKey,
-    showingSubagent,
-  ]);
+  }, [diskPrepended, diskRequest, history?.failed, oldestRow, pageHistory, preview, sessionKey]);
 
   const hasEarlierRows = pageHistory && !preview && visibleStart > 0;
   const automaticAttemptRef = useRef<{
@@ -466,7 +413,7 @@ export function MessageStream({
     automaticAttemptRef.current = null;
   }, [sessionKey]);
   function requestEarlier(automatic: boolean) {
-    if (showingSubagent || preview) return;
+    if (preview) return;
     const canReadDisk =
       history &&
       !history.loading &&
@@ -523,7 +470,6 @@ export function MessageStream({
 
   const showHistoryControl = !preview && (hasEarlierRows || history?.hasMore || history?.failed);
   const normalRows = useMemo(() => {
-    if (showingSubagent) return null;
     return items.slice(visibleStart).map((item, index) => (
       <div
         key={`vc-${item.id}`}
@@ -535,11 +481,7 @@ export function MessageStream({
         {renderStreamItem(item)}
       </div>
     ));
-  }, [items, renderStreamItem, showingSubagent, visibleStart]);
-
-  if (localRuntime && selectedSubagent) {
-    return <SubagentSessionDetail {...selectedSubagent} onBack={() => setSelectedSubagent(null)} />;
-  }
+  }, [items, renderStreamItem, visibleStart]);
 
   const stream = (
     <DriveAgentJobsLoader

@@ -775,19 +775,10 @@ describe("TaskInboxPage", () => {
     await settle(() => pendingOpen.resolve({ status: "ok" }));
     expect(opened).toEqual([]);
   });
-  test("a durable child opens its exact transcript without a live observer or ordinary Session import", async () => {
-    const reads: string[] = [];
-    const queries: unknown[] = [];
-    Object.assign(window.codeshell, {
-      getSessionTranscript: async (id: string) => {
-        reads.push(id);
-        return [{ kind: "user", text: "持久子任务原始对话" }];
-      },
-      listDiskSessions: async (query: unknown) => {
-        queries.push(query);
-        return { sessions: [], nextCursor: null };
-      },
-    });
+  test("a durable child resolves the verified parent item without ordinary Session import", async () => {
+    const { frames, subagentHost } = await import("../subagents/subagentHost.fixture");
+    const h = await subagentHost({ "parent-engine": frames("launch") });
+    h.links.set("launch", "child-engine");
     await render();
     await settle(() =>
       requests[0].request.resolve(
@@ -807,9 +798,13 @@ describe("TaskInboxPage", () => {
       await import("../subagents/SubagentSessionDetail");
       await flushMicrotasks();
     });
-    expect(reads).toEqual(["child-engine"]);
-    expect(queries).toEqual([{ parentSessionId: "parent-engine", limit: 100, cursor: undefined }]);
-    expect(textOf(container)).toContain("持久子任务原始对话");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(h.reads()).toEqual(["launch"]);
+    expect(h.catalog().map(c => c.params.sessionId)).toEqual(["parent-engine"]);
+    expect(textOf(container)).toContain("Process launch");
+    expect(h.client.selectedSessionId).toBeUndefined();
     expect(opened).toEqual([]);
   });
   test("cancel and retry require explicit confirmation and denied confirmation sends nothing", async () => {

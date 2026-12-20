@@ -5,6 +5,7 @@ import { useT, type TFunction } from "../i18n/I18nProvider";
 
 export interface SubagentListItem {
   id: string;
+  key: string;
   title: string;
   status: "active" | "paused" | "completed" | "failed" | "cancelled";
   startedAt?: number;
@@ -207,12 +208,12 @@ export function SubagentList({ items, active = true, loading = false, error, onS
                 const title = item.title.trim() || t("msg.agent.fallbackName");
                 const time = itemTime(item, now, t, relative, absolute);
                 return (
-                  <li key={item.id} className="min-w-0">
+                  <li key={item.key} className="min-w-0">
                     <button
                       type="button"
                       data-subagent-list-id={item.id}
                       onClick={() => {
-                        if (active) onSelect(item.id);
+                        if (active) onSelect(item.key);
                       }}
                       disabled={!active}
                       aria-label={t("msg.agent.listOpenConversation", { title })}
