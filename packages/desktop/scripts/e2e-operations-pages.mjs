@@ -18,7 +18,7 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
   seedViewOnlyWorkbench,
 } from "./electron-harness.mjs";
 
@@ -177,7 +177,6 @@ async function checkLayouts(id, heading) {
 async function seedMetadata() {
   await app.evaluate(async ({ ipcMain }) => {
     const history = globalThis.__operationsTraceHistory;
-    const now = Date.now();
     const fixture = {
       titles: {
         "ui-history-daily": "工作进度与计划",
@@ -203,40 +202,19 @@ async function seedMetadata() {
       ipcMain.handle(channel, fn);
     };
     const reads = globalThis.__workbenchFixtureReads;
-    let directoryVersion = 1;
-    const entry = (hostId, sessionId) => ({
-      hostId,
-      sessionId,
-      projectId: "fixture",
-      kind: "work",
-      source: { runtime: "native", origin: "desktop" },
-      title: fixture.titles[sessionId],
-      titleSource: "custom",
-      createdAt: now - 86_400_000,
-      lastActivityAt: now - Object.keys(fixture.titles).indexOf(sessionId) * 3_600_000,
-      runState: "idle",
-      settings: {},
-      effective: {},
-      pendingQuestions: 0,
-      pendingApprovals: 0,
-    });
-    reads.set("session-v2/projects/list", ({ hostId }) => ({
-      hostId,
-      projects: [{ projectId: "fixture", name: "Synthetic" }],
-    }));
-    reads.set("session-v2/sessions/list", ({ hostId, projectId, includeArchived }) => {
-      if (fixture.sessionsFail || projectId !== "fixture" || !includeArchived)
+    reads.set("session-v2/sessions/list", ({ projectId, includeArchived }, forward) => {
+      // Only the post-delete storage check asks for a single, non-archived page.
+      if (
+        fixture.sessionsFail ||
+        projectId !== "session-v2:unassigned" ||
+        (!includeArchived && !fixture.deletionAllowedId)
+      )
         throw Error("synthetic session list failure");
-      return {
-        hostId,
-        projectId,
-        directoryVersion,
-        sessions: Object.keys(fixture.titles).map((id) => entry(hostId, id)),
-      };
+      forward();
     });
     reads.set(
       "session-v2/sessions/updateMeta",
-      ({ hostId, sessionId, customTitle, operationId }) => {
+      ({ sessionId, customTitle, operationId }, forward) => {
         fixture.renameCalls++;
         if (!Object.hasOwn(fixture.titles, sessionId)) throw Error("Unexpected rename");
         if (fixture.renameCalls === 1) {
@@ -245,7 +223,7 @@ async function seedMetadata() {
         }
         if (fixture.operationId !== operationId) throw Error("Retry changed operation");
         fixture.titles[sessionId] = customTitle;
-        return { session: entry(hostId, sessionId), directoryVersion: ++directoryVersion };
+        forward();
       },
     );
     globalThis.__workbenchFixtureReads.set("activity/logTail", ({ bucket, lines: limit }) => {
@@ -262,12 +240,13 @@ async function seedMetadata() {
       if (bucket === "ui-ink") return [];
       throw new Error("Unknown fixture log source");
     });
-    replace("sessions:delete", (_event, id) => {
+    const removeSession = ipcMain._invokeHandlers.get("sessions:delete");
+    replace("sessions:delete", (event, id) => {
       fixture.deleteCalls += 1;
       if (!Object.hasOwn(fixture.titles, id)) throw new Error("Unexpected non-fixture delete");
       if (fixture.deletionAllowedId === id) {
         delete fixture.titles[id];
-        return;
+        return removeSession(event, id);
       }
       throw new Error("synthetic delete failure");
     });
@@ -357,12 +336,12 @@ async function checkSessions() {
     .getByRole("region", { name: "导航", exact: true })
     .getByRole("button", { name: "已整理的工作进度", exact: true })
     .waitFor();
-  const localTitle = await win.evaluate(
-    async () =>
-      (await window.codeshell.sessionCatalog.load()).indices.__no_repo__.sessions.find(
-        (session) => session.id === "ui-local-daily",
-      )?.title,
-  );
+  const localTitle = JSON.parse(
+    await readFile(
+      join(isolated.codeShellHome, "sessions", "ui-history-daily", "state.json"),
+      "utf8",
+    ),
+  ).title;
   assert(
     localTitle === "工作进度与计划",
     "The loaded sidebar changes without writing a second title registry",
@@ -406,11 +385,14 @@ async function checkSessions() {
     .getByRole("region", { name: "导航", exact: true })
     .getByRole("button", { name: "可移除的临时记录", exact: true })
     .waitFor({ state: "hidden" });
-  const deleted = await win.evaluate(async () =>
-    (await window.codeshell.sessionCatalog.load()).indices.__no_repo__.sessions.every(
-      (session) => session.id !== "ui-local-delete",
-    ),
-  );
+  const deleted = await win.evaluate(async () => {
+    const api = window.codeshell.sessionV3;
+    const rows = (await api.listProject(api.unassignedProject, 64)).sessions;
+    return (
+      rows.every((row) => row.sessionId !== "ui-history-delete") &&
+      rows.some((row) => row.sessionId === "ui-history-daily" && row.title === "已整理的工作进度")
+    );
+  });
   assert(deleted, "History deletion removes its mapped sidebar record from storage");
   assert(
     (await app.evaluate(() => globalThis.__operationsFixture.deleteCalls)) === 2,
@@ -841,28 +823,19 @@ try {
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   await app.evaluate(installWorkbenchReadFixture);
   await seedMetadata();
   const fixtureNow = Date.now();
-  await seedSessionCatalog(win, {
+  const titles = await app.evaluate(() => globalThis.__operationsFixture.titles);
+  await seedWorkbenchSessions(win, {
     __no_repo__: {
+      sessions: Object.entries(titles).map(([id, title], index) => ({
+        id,
+        title,
+        createdAt: fixtureNow - index * 3_600_000,
+      })),
       activeSessionId: null,
-      sessions: [
-        {
-          id: "ui-local-daily",
-          engineSessionId: "ui-history-daily",
-          title: "工作进度与计划",
-          createdAt: fixtureNow,
-          updatedAt: fixtureNow,
-        },
-        {
-          id: "ui-local-delete",
-          engineSessionId: "ui-history-delete",
-          title: "可移除的临时记录",
-          createdAt: fixtureNow,
-          updatedAt: fixtureNow,
-        },
-      ],
     },
   });
   await win.reload();

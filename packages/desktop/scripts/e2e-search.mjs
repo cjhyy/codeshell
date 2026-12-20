@@ -13,9 +13,10 @@ import {
   captureRendererErrors,
   findCodeShellWindow,
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
-  waitForSessionCatalogSelection,
+  seedWorkbenchSessions,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -49,6 +50,7 @@ try {
     JSON.stringify({ autoUpdates: false }),
   );
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
@@ -57,16 +59,8 @@ try {
   const win = await findCodeShellWindow(app);
   await app.evaluate(installWorkbenchReadFixture);
   const errors = captureRendererErrors(win);
-  const trust = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await trust
-      .waitFor({ timeout: 5000 })
-      .then(() => true)
-      .catch(() => false)
-  )
-    await trust.click();
 
-  // These are local drafts, so selecting one needs no engine session or model.
+  // The synthetic sessions are registered in the same directory searched by the workbench.
   const sessions = Array.from({ length: 24 }, (_, index) => ({
     id: `ui-search-${index + 1}`,
     title: `界面任务 ${String(index + 1).padStart(2, "0")}`,
@@ -80,7 +74,7 @@ try {
     updatedAt: 1,
     archived: true,
   });
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     __no_repo__: { sessions, activeSessionId: null },
   });
   await win.reload();
@@ -159,7 +153,7 @@ try {
   await input.press("ArrowDown");
   await input.press("Enter");
   await dialog.waitFor({ state: "hidden" });
-  await waitForSessionCatalogSelection(win, "__no_repo__", "ui-search-2");
+  await waitForWorkbenchSelection(win, "__no_repo__", "ui-search-2");
 
   dialog = await openSearch();
   input = dialog.getByRole("combobox");
@@ -207,7 +201,7 @@ try {
   await input.focus();
   await input.press("Enter");
   await dialog.waitFor({ state: "hidden" });
-  await waitForSessionCatalogSelection(win, "__no_repo__", "ui-search-3");
+  await waitForWorkbenchSelection(win, "__no_repo__", "ui-search-3");
 
   for (const width of [680, 390]) {
     await win.setViewportSize({ width, height: 620 });

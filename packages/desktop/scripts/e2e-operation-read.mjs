@@ -584,10 +584,18 @@ try {
     }
   }
   core.registerProvider("operation-read-synthetic", SyntheticProvider);
+  const { createWorkspaceContext } = await import(internalCoreUrl);
+  const workspaceContext = createWorkspaceContext({
+    projectId: "read-project",
+    projectRevision: 1,
+    sessionMainRootId: "read-root",
+    roots: [{ id: "read-root", path: projectRoot, role: "primary" }],
+  });
   const createEngine = () => {
     const value = new core.Engine({
       llm: { provider: "operation-read-synthetic", model: "synthetic", apiKey: "synthetic" },
       cwd: projectRoot,
+      workspaceContext,
       sessionStorageDir: join(isolated.codeShellHome, "sessions"),
       settingsScope: "full",
       enabledBuiltinTools: ["LinkAction"],
@@ -655,6 +663,8 @@ try {
   }
   const ledgerPath = join(isolated.codeShellHome, "sessions/.operations/ledger.json");
   const originalLedger = JSON.parse(await readFile(ledgerPath, "utf8"));
+  const { registerEngineSession } = await import("./workbench-directory-fixture.mjs");
+  await registerEngineSession(isolated.codeShellHome, sessionId);
   const originalState = await readFile(join(sessionPath, "state.json"), "utf8");
   const originalTranscript = await readFile(join(sessionPath, "transcript.jsonl"), "utf8");
   const originalRuns = originalTranscript

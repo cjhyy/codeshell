@@ -25,7 +25,7 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   observeElectronDiagnostic,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
   seedOfflinePluginBootstrap,
 } from "./electron-harness.mjs";
 
@@ -329,6 +329,11 @@ async function submit(marker, expectRefs = []) {
   await win.waitForFunction(
     () => document.querySelector('textarea[aria-autocomplete="list"]')?.value === "",
   );
+  await win
+    .locator('[data-turn-status="completed"]')
+    .filter({ hasText: "[OWNED_" + marker + "]" })
+    .waitFor();
+  await waitProvider(marker);
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor({ state: "hidden" });
   assert.ok(
     (await mainState()).providers.some((row) => row.provider === marker),
@@ -336,18 +341,20 @@ async function submit(marker, expectRefs = []) {
   );
   return { text, payload: call };
 }
+async function waitProvider(marker) {
+  const deadline = Date.now() + 10_000;
+  while (!(await mainState()).providers.some((row) => row.provider === marker)) {
+    if (Date.now() > deadline) throw new Error("Turn did not reach the worker provider: " + marker);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 async function startHeld(marker) {
   const previous = await count("agent/run");
   await composer().focus();
   await win.keyboard.type(`[OWNED_${marker}]`);
   await composer().press("Enter");
   await waitCall("agent/run", previous);
-  const deadline = Date.now() + 10_000;
-  while (!(await mainState()).providers.some((row) => row.provider === marker)) {
-    if (Date.now() > deadline)
-      throw new Error("Held turn did not reach the worker provider: " + marker);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  await waitProvider(marker);
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor();
 }
 async function stopHeld() {
@@ -454,7 +461,7 @@ try {
     }),
     { mode: 0o600 },
   );
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
     [project.id]: {
       sessions: [
         {
@@ -545,6 +552,11 @@ try {
     const payload = await waitCall("agent/run", previous);
     assert.deepEqual(payload.params.attachments ?? [], []);
     assert.equal(payload.params.task, edit.after.trim());
+    await waitProvider("FORCE_" + kind);
+    await win
+      .locator('[data-turn-status="completed"]')
+      .filter({ hasText: "[OWNED_FORCE_" + kind + "]" })
+      .waitFor();
     await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor({ state: "hidden" });
     report.cases.push({ operation: stage, ...edit, payload });
   }
@@ -633,6 +645,7 @@ try {
     "All observed composer input events must be native trusted events",
   );
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor({ state: "hidden" });
+  await waitProvider("EXPLICIT");
   report.main = await mainState();
   assert.ok(
     report.main.calls.every((call) => String(call.id).startsWith("workbench:")),

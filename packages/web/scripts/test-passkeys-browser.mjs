@@ -323,7 +323,11 @@ try {
   );
   await settings.getByRole("button", { name: "移除", exact: true }).first().click();
   await settings.getByText("Passkey 已移除。", { exact: true }).waitFor();
-  assert.equal(await settings.getByRole("button", { name: "移除", exact: true }).count(), 1);
+  // DELETE confirms removal before the refreshed list arrives.
+  await settings.getByText("备用 Passkey", { exact: true }).waitFor();
+  const remaining = settings.getByRole("button", { name: "移除", exact: true });
+  assert.equal(await remaining.count(), 1);
+  assert.equal(await remaining.isDisabled(), true);
   await f.page.setViewportSize({ width: 390, height: 900 });
   await screenshot(f.page, "passkey-settings-mobile");
   await f.authenticator.cdp.send("WebAuthn.setAutomaticPresenceSimulation", {

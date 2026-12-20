@@ -321,10 +321,18 @@ try {
     }
   }
   core.registerProvider("operation-resolution-synthetic", SyntheticProvider);
+  const { createWorkspaceContext } = await import("@cjhyy/code-shell-core/internal");
+  const workspaceContext = createWorkspaceContext({
+    projectId: "operation-project",
+    projectRevision: 1,
+    sessionMainRootId: "operation-root",
+    roots: [{ id: "operation-root", path: projectRoot, role: "primary" }],
+  });
   const createEngine = () => {
     const value = new core.Engine({
       llm: { provider: "operation-resolution-synthetic", model: "synthetic", apiKey: "synthetic" },
       cwd: projectRoot,
+      workspaceContext,
       sessionStorageDir: join(isolated.codeShellHome, "sessions"),
       settingsScope: "project",
       enabledBuiltinTools: ["LinkAction"],
@@ -406,6 +414,8 @@ try {
       throw new Error("Actual auxiliary requests did not reach durable terminal accounting");
     await new Promise((done) => setTimeout(done, 100));
   }
+  const { registerEngineSession } = await import("./workbench-directory-fixture.mjs");
+  await registerEngineSession(isolated.codeShellHome, sessionId);
   let originalState = await readFile(join(sessionPath, "state.json"), "utf8");
   let originalTranscript = await readFile(join(sessionPath, "transcript.jsonl"), "utf8");
   const originalRuns = originalTranscript

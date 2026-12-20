@@ -8,6 +8,7 @@
  * CODESHELL_DIGITAL_HUMANS_SCREENSHOT_DIR is set.
  */
 /* global document, getComputedStyle, window */
+import { seedFixtureProjects } from "./workbench-directory-fixture.mjs";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { installWorkbenchReadFixture } from "./workbench-read-fixture.mjs";
 import { dirname, join, resolve } from "node:path";
@@ -21,6 +22,7 @@ import {
   makeIsolatedElectronHome,
   navigateSettingsMenu,
   seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
 } from "./electron-harness.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -80,15 +82,6 @@ const profiles = [
   },
 ];
 
-async function dismissStartupTrustDialog(win) {
-  const viewOnly = win.getByRole("button", { name: /仅查看|View only/i });
-  const opened = await viewOnly
-    .waitFor({ state: "visible", timeout: 5_000 })
-    .then(() => true)
-    .catch(() => false);
-  if (opened) await viewOnly.click();
-}
-
 async function seedFixture() {
   await mkdir(isolated.codeShellHome, { recursive: true });
   await mkdir(fixtureProjectPath, { recursive: true });
@@ -103,17 +96,8 @@ async function seedFixture() {
   // the recovery review, that changes the capability inventory, the adopt CAS
   // correctly reports "stale", and the review dialog stays open.
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
-  const desktopStateDirectory = join(isolated.codeShellHome, "desktop");
-  await mkdir(desktopStateDirectory, { recursive: true });
-  await writeFile(
-    join(desktopStateDirectory, "recents.json"),
-    `${JSON.stringify(
-      [{ path: fixtureProjectPath, name: "Digital Human Lab", lastOpenedAt: Date.now() }],
-      null,
-      2,
-    )}\n`,
-    { mode: 0o600 },
-  );
+  await seedViewOnlyWorkbench(isolated);
+  await seedFixtureProjects(isolated, [{ path: fixtureProjectPath, name: "Digital Human Lab" }]);
   for (const profile of profiles) {
     const directory = join(isolated.codeShellHome, "profiles", profile.name);
     await mkdir(directory, { recursive: true });
@@ -720,10 +704,6 @@ require("node:module").syncBuiltinESMExports();
   const rendererErrors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1_440, height: 960 });
   await win.locator("#root").waitFor({ state: "visible", timeout: 20_000 });
-  // A seeded project raises the trust prompt at startup, over a modal overlay
-  // that hides the sidebar. The existing handler below only covers the prompt
-  // raised by clicking the project, which is one dialog too late.
-  await dismissStartupTrustDialog(win);
   const fixtureProject = win
     .locator("aside")
     .getByRole("button", { name: "Digital Human Lab", exact: true });

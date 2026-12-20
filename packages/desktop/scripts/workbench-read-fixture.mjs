@@ -1,7 +1,10 @@
 // Playwright serializes this function into the fixture's Electron Main. Install
 // before reloading the workbench so its negotiated port uses the fixture reads.
 // Unregistered requests and all lifecycle traffic still reach the real Host.
-export function installWorkbenchReadFixture({ BrowserWindow, MessageChannelMain }) {
+export function installWorkbenchReadFixture(
+  { BrowserWindow, MessageChannelMain },
+  unavailable = [],
+) {
   const frame = BrowserWindow.getAllWindows()[0].webContents.mainFrame;
   const proto = Object.getPrototypeOf(frame);
   const post = proto.postMessage;
@@ -27,7 +30,17 @@ export function installWorkbenchReadFixture({ BrowserWindow, MessageChannelMain 
         });
       }
     });
-    host.on("message", ({ data, ports: transferred }) => client.postMessage(data, transferred));
+    host.on("message", ({ data, ports: transferred }) => {
+      if (
+        unavailable.length &&
+        Array.isArray(data.result?.methods) &&
+        data.result.methods.includes("tasks/list")
+      ) {
+        data.result.methods = data.result.methods.filter((method) => !unavailable.includes(method));
+        globalThis.__fixtureMethods = data.result.methods;
+      }
+      client.postMessage(data, transferred);
+    });
     host.once("close", () => client.close());
     client.once("close", () => host.close());
     host.start();

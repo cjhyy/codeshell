@@ -108,12 +108,14 @@ export class WorkbenchDirectory {
     const keyFor = (id: string) => (id === unassigned ? NO_REPO_KEY : id);
     const available = projects && new Set(projects.map(keyFor));
     const scope = JSON.stringify([unassigned, projects]);
+    // A newly issued draft can precede the first listing of its project.
+    // Replaying an unchanged snapshot does not revoke that draft. A changed
+    // scope still reconciles every row, including drafts, below.
     if (
       !this.restore &&
       this.scope === scope &&
       this.previous.length === rows.length &&
-      this.previous.every((r, i) => r === rows[i]) &&
-      ![...this.drafts.values()].some((d) => available && !available.has(d.key))
+      this.previous.every((r, i) => r === rows[i])
     )
       return;
     this.scope = scope;

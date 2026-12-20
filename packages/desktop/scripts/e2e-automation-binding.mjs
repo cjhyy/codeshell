@@ -6,6 +6,8 @@
  * CODESHELL_AUTOMATION_SCREENSHOT_DIR enables optional preview images.
  */
 /* global document, getComputedStyle, localStorage, window */
+import { seedFixtureProjects } from "./workbench-directory-fixture.mjs";
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -17,13 +19,15 @@ import {
   launchCodeShellElectron,
   makeIsolatedElectronHome,
   seedOfflinePluginBootstrap,
-  seedSessionCatalog,
-  waitForSessionCatalogSelection,
+  seedWorkbenchSessions,
+  waitForWorkbenchSelection,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const isolated = await makeIsolatedElectronHome("codeshell-automation-binding-e2e-");
 const screenshotDir = process.env.CODESHELL_AUTOMATION_SCREENSHOT_DIR;
+const projectPath = join(isolated.home, "发布项目");
+let reviewProject;
 const jobName = "每日工作摘要";
 const localTitle = "工作进度与计划";
 const diskTitle = "发布前的对话回顾";
@@ -186,20 +190,8 @@ async function screenshot(name) {
   }
 }
 
-async function dismissTrustDialog() {
-  const viewOnly = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await viewOnly
-      .waitFor({ state: "visible", timeout: 5_000 })
-      .then(() => true)
-      .catch(() => false)
-  ) {
-    await viewOnly.click();
-  }
-}
-
 async function seedDiskSessions() {
-  const cwd = join(isolated.home, "发布项目");
+  const cwd = projectPath;
   await mkdir(cwd, { recursive: true });
   for (const [id, title, parentSessionId] of [
     ["engine-binding-review", diskTitle, null],
@@ -214,6 +206,10 @@ async function seedDiskSessions() {
         cwd,
         title,
         parentSessionId,
+        kind: "work",
+        stateRevision: 0,
+        startedAt: Date.now(),
+        status: "completed",
         origin: parentSessionId ? "subagent" : "desktop",
       }),
     );
@@ -289,21 +285,16 @@ async function installFixture() {
     replace("agent:subscribe", () => ({ events: [], nextSeq: 0, topLevelRunning: false }));
   });
   const fixtureNow = Date.now();
-  await seedSessionCatalog(win, {
+  await seedWorkbenchSessions(win, {
+    [reviewProject.id]: { sessions: [{ id: "engine-binding-review", title: diskTitle }] },
     __no_repo__: {
       activeSessionId: null,
       sessions: [
         {
-          id: "ui-binding-local",
+          id: "engine-binding-local",
           engineSessionId: "engine-binding-local",
           title: "工作进度与计划",
           createdAt: fixtureNow - 3_600_000,
-          updatedAt: fixtureNow,
-        },
-        {
-          id: "ui-binding-draft",
-          title: "尚未开始的草稿对话",
-          createdAt: fixtureNow,
           updatedAt: fixtureNow,
         },
         {
@@ -518,6 +509,7 @@ async function checkBinding() {
   await checkLayouts("automation-session-picker", true);
   await win.reload();
   await execution().waitFor();
+  await picker().filter({ hasText: localTitle }).waitFor();
   assert(
     (await picker().innerText()).includes(localTitle),
     "Persisted binding survives renderer reload",
@@ -529,7 +521,7 @@ async function checkBinding() {
   await detail()
     .getByRole("button", { name: /打开对话/ })
     .click();
-  await waitForSessionCatalogSelection(win, "__no_repo__", "ui-binding-local");
+  await waitForWorkbenchSelection(win, "__no_repo__", "engine-binding-local");
   await win.waitForFunction(() => {
     const view = JSON.parse(localStorage.getItem("codeshell.view") || "{}");
     return view.viewMode === "chat";
@@ -611,6 +603,7 @@ async function checkBinding() {
 }
 
 async function checkNoResumableSessions() {
+  await win.evaluate(() => window.codeshell.setSessionArchived("engine-binding-review", true));
   for (const id of ["engine-binding-review", "engine-binding-child"]) {
     await rm(join(isolated.codeShellHome, "sessions", id), { recursive: true });
   }
@@ -620,24 +613,9 @@ async function checkNoResumableSessions() {
         (row) => row.id === "engine-binding-review",
       ),
   );
-  await seedSessionCatalog(
-    win,
-    {
-      __no_repo__: {
-        activeSessionId: null,
-        sessions: [
-          {
-            id: "ui-only-draft",
-            title: "尚未开始的草稿对话",
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-        ],
-      },
-    },
-    { replace: true },
-  );
+  await win.evaluate(() => window.codeshell.setSessionArchived("engine-binding-local", true));
   await win.reload();
+  await createWorkbenchDraft(win);
   await execution().waitFor();
   await mode("续接已有对话").click();
   assert(await save().isDisabled(), "No persisted conversations keeps Save disabled");
@@ -664,6 +642,15 @@ try {
     { mode: 0o600 },
   );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  await mkdir(projectPath, { recursive: true });
+  [reviewProject] = await seedFixtureProjects(isolated, [{ name: "发布项目", path: projectPath }]);
+  await writeFile(
+    join(isolated.codeShellHome, "desktop/trust.json"),
+    JSON.stringify({
+      [projectPath]: "trusted",
+      [join(isolated.codeShellHome, "no-repo")]: "untrusted",
+    }),
+  );
   await mkdir(join(isolated.codeShellHome, "sessions"), { recursive: true });
   const startupReminder = await seedStartupReminder();
   // Deny remote execution before Main/Core imports and in inherited Node
@@ -701,7 +688,7 @@ require("node:module").syncBuiltinESMExports();
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
-  await dismissTrustDialog();
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   await checkStartupReminder(startupReminder);
   await seedDiskSessions();
   await win.waitForFunction(async () =>
@@ -711,6 +698,7 @@ require("node:module").syncBuiltinESMExports();
   );
   await installFixture();
   await win.reload();
+  await createWorkbenchDraft(win);
   await openAutomations();
   await checkBinding();
   await checkNoResumableSessions();

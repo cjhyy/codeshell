@@ -66,6 +66,25 @@ test("目录只接受已授权的正式行，重连清掉草稿凭据，写满�
   expect(view.project("p").sessions).toEqual([]);
 });
 
+test("新项目首次发送期间重复发布旧目录不丢选中项，撤销可见性仍清空", () => {
+  const view = new WorkbenchDirectory();
+  const unassigned = "session-v2:unassigned";
+  view.publish([], unassigned, [unassigned]);
+  view.addDraft(
+    "p",
+    { id: "first", createdAt: 1, updatedAt: 1, title: "first", pendingFirstRun: true },
+    true,
+  );
+  view.publish([], unassigned, [unassigned]);
+  expect(view.project("p").activeSessionId).toBe("first");
+  view.publish([directoryRow("first")], unassigned, [unassigned, "p"]);
+  expect(view.project("p").activeSessionId).toBe("first");
+  expect(view.project("p").sessions[0]?.engineSessionId).toBe("first");
+  view.publish([], unassigned, [unassigned]);
+  expect(view.project("p").sessions).toEqual([]);
+  expect(view.project("p").activeSessionId).toBeNull();
+});
+
 test("并发设置按会话串行，失败不会阻断后续设置，合并同一笔待处理写入", async () => {
   const view = new SessionSettingsQueue();
   const events: string[] = [];

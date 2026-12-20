@@ -40,12 +40,15 @@ import {saveUILanguage} from './uiLanguage';import {applyTheme,saveTheme} from '
 const root=createRoot(document.getElementById('root'));let generation=0;
 function ChatFixture({variant,envelope,longDraft,message,queued}){
  const [pending,setPending]=React.useState(envelope);
+ // Initialize at the tail only on mount. A new ref on each render would
+ // undo the user's scroll when the inline approval leaves the viewport.
+ const startAtTail=React.useCallback(el=>{if(el)el.scrollTop=el.scrollHeight},[]);
  const [size,setSize]=React.useState({width:'100vw',height:360});window.resizeChatPane=(width,height)=>setSize({width,height});
  const [draft,setDraft]=React.useState(longDraft?('Preserved long composer draft'+String.fromCharCode(10)).repeat(30):'');
  window.replaceApproval=()=>setPending(current=>({...current,requestId:'approval-b',request:{...current.request,toolName:current.request.toolName+'_B'}}));
  const noop=()=>{};
  return <div data-owned-chat-pane style={{position:'fixed',inset:'0 auto auto 0',width:size.width,height:size.height,overflow:'hidden'}}>
-  <ChatView variant={variant} messages={[]} sessionFeed={(_,trailing)=><div className="min-h-0 flex-1 overflow-y-auto" ref={el=>{if(el)el.scrollTop=el.scrollHeight}}><div className="cs-chat-transcript">{Array.from({length:30},(_,index)=><p key={index}>Owned earlier question {index} {'Owned earlier conversation. '.repeat(12)}</p>)}<ToolCardShell message={message} summary="Owned tool"/>{trailing}</div></div>}
+  <ChatView variant={variant} messages={[]} sessionFeed={(_,trailing)=><div className="min-h-0 flex-1 overflow-y-auto" ref={startAtTail} data-session-feed=""><div className="cs-chat-transcript">{Array.from({length:30},(_,index)=><p key={index}>Owned earlier question {index} {'Owned earlier conversation. '.repeat(12)}</p>)}<ToolCardShell message={message} summary="Owned tool"/>{trailing}</div></div>}
    queuedInputItems={queued?Array.from({length:12},(_,index)=>'Owned queued input '+index):[]}
    pendingApproval={pending} onApprovalDecide={(...wire)=>window.calls.decisions.push({requestId:pending.requestId,wire})}
    onSend={text=>window.calls.sends.push(text)} onStop={noop} busy={false} activeProjectId='fixture'
@@ -489,10 +492,7 @@ try {
             await mount({ surface: "chat", language, theme, variant, longDraft: true });
             const sticky = page.locator(".cs-chat-sticky");
             if (!(await sticky.count())) {
-              const viewport = await page
-                .locator(".cs-chat-transcript")
-                .locator("..")
-                .boundingBox();
+              const viewport = await page.locator("[data-session-feed]").boundingBox();
               assert.ok(viewport.height > 0);
               await page.mouse.move(
                 viewport.x + viewport.width / 2,
@@ -641,11 +641,14 @@ try {
       await page.evaluate(() => window.resizeChatPane(800, 480));
       await frames();
       const sticky = page.locator(".cs-chat-sticky");
-      if (!(await sticky.count())) {
-        const viewport = await page.locator(".cs-chat-transcript").locator("..").boundingBox();
-        await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
-        await page.mouse.wheel(0, -20000);
-      }
+      // Initial intersection delivery can remove a transient sticky card.
+      // Scroll away from the inline approval before operating the portal.
+      const feed = page.locator("[data-session-feed]");
+      await feed.hover();
+      await page.mouse.wheel(0, -20000);
+      await page.waitForFunction(
+        () => document.querySelector("[data-session-feed]").scrollTop === 0,
+      );
       await sticky.waitFor();
       const trigger = sticky.getByRole("combobox");
       await trigger.focus();
