@@ -39,7 +39,7 @@ export class WorkbenchDirectory {
   private scope = "";
   private drafts = new Map<string, { key: string; row: SessionSummary }>();
   private pendingArchive = new Set<string>();
-  private refreshPage?: () => Promise<boolean>;
+  private reader?: { read: () => Promise<boolean>; pending?: Promise<boolean> };
   constructor(private readonly selection?: Selection) {}
   snapshot = () => this.indices;
   subscribe = (listener: () => void) => {
@@ -70,12 +70,28 @@ export class WorkbenchDirectory {
     return key === NO_REPO_KEY ? null : key;
   }
   attach(refresh?: () => Promise<boolean>) {
-    this.refreshPage = refresh;
+    this.reader = refresh && { read: refresh };
   }
-  async refresh() {
-    return this.refreshPage?.() ?? false;
+  async refresh(): Promise<boolean> {
+    const reader = this.reader;
+    if (!reader) return false;
+    // A fork can finish after an earlier list took its snapshot. Wait for that
+    // list, then share the next refresh with other callers waiting on it.
+    if (reader.pending) {
+      await reader.pending;
+      if (this.reader !== reader) return false;
+      if (reader.pending) return reader.pending;
+    }
+    try {
+      reader.pending = reader.read();
+      const loaded = await reader.pending;
+      return this.reader === reader && loaded;
+    } finally {
+      reader.pending = undefined;
+    }
   }
   disconnect() {
+    this.attach(this.reader?.read);
     this.previous = [];
     this.restore = true;
     this.drafts.clear();

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { delta, done, project, tool, result, user } from "../../scripts/session-items-fixture";
 import { contextTurns, finishContextPackage } from "./contextSelection";
-
 import { WorkbenchDirectory } from "./workbenchDirectory";
 import { directoryRow } from "./test-utils/directory.fixture";
 
@@ -115,8 +114,77 @@ describe("v3 context package registration", () => {
       expect(directory.project("p").activeSessionId).toBe(stay ? "target" : "source");
     },
   );
+  it("reads the registered target even when a directory refresh started before the fork", async () => {
+    const directory = new WorkbenchDirectory();
+    let release!: () => void;
+    const first = new Promise<void>((done) => {
+      release = done;
+    });
+    let reading = false;
+    let reads = 0;
+    directory.attach(async () => {
+      if (reading) return false;
+      reading = true;
+      const rows = [directoryRow("source")];
+      if (++reads === 1) await first;
+      else rows.push(directoryRow("target"));
+      directory.publish(rows);
+      reading = false;
+      return true;
+    });
+    const writes: string[] = [];
+    directory.meta = async (_, id) => {
+      writes.push(id);
+    };
+    const previous = directory.refresh();
+    const completion = finishContextPackage(
+      directory,
+      "p",
+      "target",
+      "Title",
+      async (project, id) => {
+        directory.select(project, id);
+      },
+    );
+    const sidebar = directory.refresh();
+    release();
+    await Promise.all([previous, completion, sidebar]);
+    expect(reads).toBe(2);
+    expect(writes).toEqual(["target"]);
+    expect(directory.project("p").activeSessionId).toBe("target");
+  });
+  it("drops pending reads across a directory reconnect", async () => {
+    const directory = new WorkbenchDirectory();
+    let reads = 0;
+    directory.attach(async () => {
+      reads++;
+      return true;
+    });
+    const pending = [directory.refresh(), directory.refresh()];
+    directory.disconnect();
+    expect(await Promise.all(pending)).toEqual([false, false]);
+    expect(reads).toBe(1);
+    expect(await directory.refresh()).toBe(true);
+    expect(reads).toBe(2);
+  });
+  it("does not activate a cached target when the directory cannot be verified", async () => {
+    const directory = new WorkbenchDirectory();
+    directory.publish([directoryRow("target")]);
+    directory.attach(async () => false);
+    const calls: string[] = [];
+    directory.meta = async () => {
+      calls.push("meta");
+    };
+    await expect(
+      finishContextPackage(directory, "p", "target", "Title", async () => {
+        calls.push("select");
+      }),
+    ).rejects.toThrow();
+    expect(calls).toEqual([]);
+  });
   it("rejects an unregistered, archived or wrong-project target before writing or selecting", async () => {
     const directory = new WorkbenchDirectory();
+    directory.attach(async () => true);
     directory.publish([
       { ...directoryRow("archived"), archivedAt: 5 },
       directoryRow("foreign", "other"),
