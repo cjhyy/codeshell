@@ -4,11 +4,7 @@ import type {
   SessionInputKey,
   SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
-import {
-  SessionClient,
-  type DirectoryView,
-  type SessionView,
-} from "@cjhyy/code-shell-session-client";
+import { SessionClient, type DirectoryView, type SessionView } from "../../src/session/client.js";
 import type { ProtocolClient } from "../protocol.js";
 import { HubSessionTransport, hubAccessRefused } from "./transport.js";
 import type { HubOptimisticInput, HubSessionFeed } from "./types.js";

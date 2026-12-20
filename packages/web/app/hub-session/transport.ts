@@ -5,7 +5,7 @@ import {
   type SessionV3Params,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import type { Notice, Receiver, SessionTransport } from "@cjhyy/code-shell-session-client";
+import type { Notice, Receiver, SessionTransport } from "../../src/session/client.js";
 import { ProtocolRequestError, type ProtocolClient } from "../protocol.js";
 
 /** A Host reply with its numeric JSON-RPC code, or a malformed one (-32603). */

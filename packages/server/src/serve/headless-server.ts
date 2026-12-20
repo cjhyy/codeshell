@@ -73,11 +73,7 @@ import {
   isHubSessionMethod,
   type HubSessionConnection,
 } from "./hub-session-input.js";
-import {
-  authorizeServeRequest,
-  hostQueryError,
-  readOptionalHubSessionState,
-} from "./worker-request-policy.js";
+import { authorizeServeRequest, hostQueryError, readOptionalHubSessionState } from "./worker-request-policy.js";
 import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
 
 type BrowserRequest = {
@@ -372,14 +368,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
   };
   const publishStream = (sessionId: string, event: unknown): boolean => {
     const output = event as { outputCursor?: unknown; type?: unknown } | null;
-    if (
-      hubInputs &&
-      (typeof output?.outputCursor === "string" || output?.type === "session_user_message")
-    )
-      legacyStream(sessionId, "serve/sessionOutputChanged", {
-        sessionId,
-        outputCursor: output.outputCursor,
-      });
+    if (hubInputs && (typeof output?.outputCursor === "string" || output?.type === "session_user_message"))
+      legacyStream(sessionId, "serve/sessionOutputChanged", { sessionId, outputCursor: output.outputCursor });
     let cursor: ReturnType<typeof streamCoverage.append>;
     try {
       cursor = streamCoverage.append(sessionId, event);
@@ -740,7 +730,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       runningSessions.delete(String(message.id));
       if (finishedSession && !isRunning(finishedSession)) runOwners.delete(finishedSession);
       streamCoverage.finish(runSessionId, String(message.id));
-      if (hubAuth) notifyRunStatus(runSessionId, isRunning(runSessionId));
+      if (hubAuth)
+        notifyRunStatus(runSessionId, isRunning(runSessionId));
     }
     const route = pendingWorkerResponses.get(String(message.id));
     if (!route) {
@@ -1138,20 +1129,18 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         );
       }
       log("tab.connected", { tabs: tabs.size });
-      const connected = () =>
-        !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session?.id;
-      if (hubAuth && session)
-        sessionProtocol.directory = hubInputs?.connectDirectory?.(sessionProtocol, {
-          login: historyLogin(hubAuth, req, session, connected),
-          source: liveSource,
-          send: (line, drained) => connected() && outbound.send(ws, line, drained),
-          backlogged: () => ws.bufferedAmount > 1024 * 1024,
-          decisions: liveDecisions,
-          live: (id) => ({
-            running: isRunning(id) || isCompacting(id),
-            ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }),
-          }),
-        });
+      const connected = () => !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session?.id;
+      if (hubAuth && session) sessionProtocol.directory = hubInputs?.connectDirectory?.(sessionProtocol, {
+        login: historyLogin(hubAuth, req, session, connected),
+        source: liveSource,
+        send: (line, drained) => connected() && outbound.send(ws, line, drained),
+        backlogged: () => ws.bufferedAmount > 1024 * 1024,
+        decisions: liveDecisions,
+        live: (id) => ({
+          running: isRunning(id) || isCompacting(id),
+          ...(liveDecisions?.counts(id) ?? { pendingApprovals: 0, pendingQuestions: 0 }),
+        }),
+      });
       let pendingReads = 0;
       const handleMessage = async (data: unknown): Promise<void> => {
         if (ws.readyState !== ws.OPEN) return;
@@ -1183,8 +1172,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           log("tab.frame_dropped", { reason: "not jsonrpc", raw: previewLine(line) });
           return;
         }
-        if (!identity || !hubInputs || !isHubSessionMethod(parsed.method))
-          return routeMessage(parsed);
+        if (!identity || !hubInputs || !isHubSessionMethod(parsed.method)) return routeMessage(parsed);
         const { id, method } = parsed;
         if (typeof id !== "string" && typeof id !== "number") {
           if (method === "initialize") sessionProtocol.version ??= null;
@@ -1193,9 +1181,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         }
         if (sessionProtocol.directory?.handles(method)) {
           pendingReads++;
-          void sessionProtocol.directory.handle(method, id, parsed.params).finally(() => {
-            pendingReads--;
-          });
+          void sessionProtocol.directory.handle(method, id, parsed.params).finally(() => { pendingReads--; });
           return;
         }
         if (isHubHistoryMethod(method) && hubInputs.history && hubAuth && session) {
@@ -1239,28 +1225,18 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             dispatched: false,
           };
           try {
-            await routeMessage(
-              { jsonrpc: "2.0", id, method: "agent/run", params: action.run.params },
-              input,
-            );
+            await routeMessage({ jsonrpc: "2.0", id, method: "agent/run", params: action.run.params }, input);
           } catch {
             log("session-input.route_failed");
           } finally {
             if (!closing) {
-              const result = action.run.finish(
-                input.dispatched
-                  ? undefined
-                  : (input.rejection ?? "发送前连接或工作区已改变，请重试。"),
-              );
+              const result = action.run.finish(input.dispatched ? undefined :
+                input.rejection ?? "发送前连接或工作区已改变，请重试。");
               reply({ result });
             }
           }
         } catch {
-          sendToTab(
-            ws,
-            hostQueryError(id, -32000, "Hub session request could not be verified"),
-            "session-input",
-          );
+          sendToTab(ws, hostQueryError(id, -32000, "Hub session request could not be verified"), "session-input");
         }
       };
       const routeMessage = async (parsed: BrowserRequest, input?: InputDispatch): Promise<void> => {
@@ -1276,24 +1252,14 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           // a reconnecting or reselecting tab uses instead of missed notifications.
           const id = parsed.id;
           const ids = (parsed.params as { sessionIds?: unknown } | undefined)?.sessionIds;
-          if (
-            !(
-              (typeof id === "string" && id.length > 0 && id.length <= 512) ||
-              (typeof id === "number" && Number.isSafeInteger(id))
-            )
-          ) {
+          if (!((typeof id === "string" && id.length > 0 && id.length <= 512) ||
+                (typeof id === "number" && Number.isSafeInteger(id)))) {
             routeReply(ws, hostQueryError(null, -32600, "request id required"), "run-status");
           } else if (
-            !Array.isArray(ids) ||
-            ids.length < 1 ||
-            ids.length > 64 ||
+            !Array.isArray(ids) || ids.length < 1 || ids.length > 64 ||
             ids.some((value) => typeof value !== "string" || !RUN_STATUS_SESSION_ID.test(value))
           ) {
-            routeReply(
-              ws,
-              hostQueryError(id, -32602, "sessionIds must list 1-64 session ids"),
-              "run-status",
-            );
+            routeReply(ws, hostQueryError(id, -32602, "sessionIds must list 1-64 session ids"), "run-status");
           } else {
             routeReply(
               ws,
@@ -1321,11 +1287,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               (typeof id === "number" && Number.isSafeInteger(id))
             )
           ) {
-            routeReply(
-              ws,
-              hostQueryError(null, -32600, "request id required"),
-              "approval-snapshot",
-            );
+            routeReply(ws, hostQueryError(null, -32600, "request id required"), "approval-snapshot");
           } else if (
             parsed.params !== undefined &&
             (!parsed.params ||
@@ -1420,17 +1382,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           return;
         }
         const requestedSession = parsed.params?.sessionId;
-        if (
-          parsed.method === "agent/run" &&
-          !input &&
-          typeof requestedSession === "string" &&
-          hubInputs?.ownsSession(requestedSession)
-        ) {
-          routeReply(
-            ws,
-            hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"),
-            "run-policy",
-          );
+        if (parsed.method === "agent/run" && !input && typeof requestedSession === "string" &&
+            hubInputs?.ownsSession(requestedSession)) {
+          routeReply(ws, hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"), "run-policy");
           return;
         }
         if (typeof requestedSession === "string" && sessionDeletion.isDeleting(requestedSession)) {
@@ -1550,17 +1504,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           if (closing || ws.readyState !== ws.OPEN || (input && !hubInputs?.current())) return;
           // Upload staging yielded. A different tab may have admitted this ID
           // through the durable route while the legacy frame was suspended.
-          if (
-            !input &&
-            parsed.method === "agent/run" &&
-            typeof parsed.params?.sessionId === "string" &&
-            hubInputs?.ownsSession(parsed.params.sessionId)
-          ) {
-            routeReply(
-              ws,
-              hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"),
-              "run-policy",
-            );
+          if (!input && parsed.method === "agent/run" && typeof parsed.params?.sessionId === "string" &&
+              hubInputs?.ownsSession(parsed.params.sessionId)) {
+            routeReply(ws, hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"), "run-policy");
             return;
           }
           // Recheck after asynchronous staging/authentication; other tabs may
@@ -1722,31 +1668,30 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               if (hubAuth) {
                 streamCoverage.begin(runSessionId, workerRequestId, emptyBaseline);
                 const params = workerMessage.params ?? {};
-                if (!input)
-                  runInputs.set(workerRequestId, {
-                    sessionId: runSessionId,
-                    echoed: false,
-                    // Queue acceptance can arrive during the worker's first state.json
-                    // transaction. Its provisional input has no coverage to publish yet.
-                    firstOutput: creatingSession ? "pending" : undefined,
-                    event: {
-                      type: "session_user_message",
-                      text:
-                        typeof params.displayText === "string" ? params.displayText : params.task,
-                      clientMessageId: params.clientMessageId,
-                      attachments: (preparedUploads?.attachments ?? []).map((attachment) => ({
-                        name: attachment.originalName ?? basename(attachment.path),
-                        size: attachment.size,
-                        mime: attachment.mime,
-                        path: attachment.relPath ?? attachment.absPath,
-                      })),
-                    },
-                  });
+                if (!input) runInputs.set(workerRequestId, {
+                  sessionId: runSessionId,
+                  echoed: false,
+                  // Queue acceptance can arrive during the worker's first state.json
+                  // transaction. Its provisional input has no coverage to publish yet.
+                  firstOutput: creatingSession ? "pending" : undefined,
+                  event: {
+                    type: "session_user_message",
+                    text: typeof params.displayText === "string" ? params.displayText : params.task,
+                    clientMessageId: params.clientMessageId,
+                    attachments: (preparedUploads?.attachments ?? []).map((attachment) => ({
+                      name: attachment.originalName ?? basename(attachment.path),
+                      size: attachment.size,
+                      mime: attachment.mime,
+                      path: attachment.relPath ?? attachment.absPath,
+                    })),
+                  },
+                });
               }
               runningSessions.set(workerRequestId, runSessionId);
               const ownerId = tabAuth.get(ws)?.sessionId;
               if (ownerId) runOwners.set(runSessionId, ownerId);
-              if (hubAuth) notifyRunStatus(runSessionId, true);
+              if (hubAuth)
+                notifyRunStatus(runSessionId, true);
             }
           }
           const workerLine = JSON.stringify(workerMessage);
