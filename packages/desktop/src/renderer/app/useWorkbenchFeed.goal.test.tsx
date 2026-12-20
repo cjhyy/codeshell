@@ -124,3 +124,35 @@ test("提问停靠区必须同时有当前会话的条目、待答请求和匹�
   expect(read()).toEqual([]);
   expect(h.feed().actionable("question", card.requestId)).toBe(false);
 });
+
+test("当前轮等待输出显示思考提示，正文流式输出或结束时隐藏", async () => {
+  const { user } = await import("../../../scripts/session-items-fixture");
+  const h = await mount([user("first")]);
+  expect(h.feed().overview?.showActivity).toBe(true);
+  await h.notify("session-v2/session/status", {
+    status: { sessionId: A, runState: "waiting", pending: { questions: [], approvals: [] } },
+  });
+  expect(h.feed().overview?.showActivity).toBe(false);
+});
+for (const frames of [streaming, completed])
+  test("正文期间不重复显示思考提示 " + frames.name, async () => {
+    const h = await mount(frames());
+    expect(h.feed().overview?.showActivity).toBe(false);
+  });
+test("顶栏与活动提示按当前轮的工具条目和任务列表更新", async () => {
+  const { user, tool } = await import("../../../scripts/session-items-fixture");
+  const h = await mount([
+    user("check"),
+    { type: "task_update", tasks: [{ id: "one", subject: "Task", status: "pending" }] },
+    tool("read", "fileRead", { file_path: "/tmp/example.ts" }),
+  ]);
+  const overview = h.feed().overview;
+  expect(overview?.activity).toMatchObject({
+    toolInFlight: true,
+    toolCount: 1,
+    lastToolName: "sample",
+    lastTool: { argsLive: { file_path: "/tmp/example.ts" } },
+  });
+  expect(overview?.showActivity).toBe(true);
+  expect(overview?.tasks?.tasks[0]?.subject).toBe("Task");
+});

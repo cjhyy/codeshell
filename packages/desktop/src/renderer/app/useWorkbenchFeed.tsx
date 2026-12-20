@@ -1,4 +1,5 @@
 import type { AskUserMessage } from "../types";
+import { describeActivity } from "../topbar/liveActivity";
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
 
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -358,7 +359,21 @@ export function useWorkbenchFeed(controls: Controls) {
                       }
                     : undefined,
                 }}
-                trailing={trailing}
+                trailing={
+                  overview?.showActivity ? (
+                    <>
+                      <div
+                        data-session-activity=""
+                        className="px-4 py-1 text-sm font-medium text-muted-foreground motion-safe:animate-pulse"
+                      >
+                        {describeActivity(overview.activity)}
+                      </div>
+                      {trailing}
+                    </>
+                  ) : (
+                    trailing
+                  )
+                }
                 onRetry={onRetry}
               />
             )
