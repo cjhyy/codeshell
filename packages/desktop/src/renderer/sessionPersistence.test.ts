@@ -66,6 +66,25 @@ test("目录只接受已授权的正式行，重连清掉草稿凭据，写满�
   expect(view.project("p").sessions).toEqual([]);
 });
 
+test("新项目首次发送期间重复发布旧目录不丢选中项，撤销可见性仍清空", () => {
+  const view = new WorkbenchDirectory();
+  const unassigned = "session-v2:unassigned";
+  view.publish([], unassigned, [unassigned]);
+  view.addDraft(
+    "p",
+    { id: "first", createdAt: 1, updatedAt: 1, title: "first", pendingFirstRun: true },
+    true,
+  );
+  view.publish([], unassigned, [unassigned]);
+  expect(view.project("p").activeSessionId).toBe("first");
+  view.publish([directoryRow("first")], unassigned, [unassigned, "p"]);
+  expect(view.project("p").activeSessionId).toBe("first");
+  expect(view.project("p").sessions[0]?.engineSessionId).toBe("first");
+  view.publish([], unassigned, [unassigned]);
+  expect(view.project("p").sessions).toEqual([]);
+  expect(view.project("p").activeSessionId).toBeNull();
+});
+
 test("并发设置按会话串行，失败不会阻断后续设置，合并同一笔待处理写入", async () => {
   const view = new SessionSettingsQueue();
   const events: string[] = [];
@@ -89,4 +108,45 @@ test("并发设置按会话串行，失败不会阻断后续设置，合并同�
     "fulfilled",
   ]);
   expect(events).toEqual(["a", "c", "b"]);
+});
+
+test("first registration persists one metadata operation before refreshing the directory", async () => {
+  const view = new WorkbenchDirectory();
+  const calls: string[] = [];
+  view.attach(async () => {
+    calls.push("refresh");
+    return true;
+  });
+  const port = {
+    hostId: "host",
+    verify() {},
+    client: {
+      async updateMeta(input: { operationId: string }) {
+        calls.push(input.operationId);
+        if (calls.length < 3) throw Object.assign(Error("busy"), { code: -32012 });
+      },
+    },
+  };
+  await view.bindRegistered(port, "s", { modelSource: "default" });
+  expect(calls[0]).toBeTruthy();
+  expect(calls).toEqual([calls[0], calls[0], calls[0], "refresh"]);
+});
+
+test("a revoked registration is never replayed", async () => {
+  const view = new WorkbenchDirectory();
+  let attempts = 0;
+  const port = {
+    hostId: "host",
+    verify() {},
+    client: {
+      async updateMeta() {
+        attempts++;
+        throw Object.assign(Error("revoked"), { code: -32010 });
+      },
+    },
+  };
+  await expect(view.bindRegistered(port, "s", { pinned: true })).rejects.toMatchObject({
+    code: -32010,
+  });
+  expect(attempts).toBe(1);
 });

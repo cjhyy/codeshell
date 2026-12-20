@@ -10,7 +10,7 @@ if (process.versions.electron && process.type === "browser") {
   // The fixture owns the live waiter, including its v3 pending snapshot.
   // Take its identity only from the Host's projected question.
   const answers = new Map();
-  let publishAnswer;
+  let publishAnswer, liveQuestion;
   let revision = 0;
   const snapshot = (item) => ({
     approvals: [],
@@ -78,6 +78,7 @@ if (process.versions.electron && process.type === "browser") {
           params.status.pending = snapshot(question);
         client.postMessage(data, ports);
       });
+      liveQuestion = () => subscriptionId && question?.requestId;
       publishAnswer = ({ requestId, answer, sessionId }) => {
         if (!subscriptionId || question?.requestId !== requestId) throw Error("No live question");
         let n = sequence.get(subscriptionId) ?? 0;
@@ -128,6 +129,7 @@ if (process.versions.electron && process.type === "browser") {
       publishAnswer(envelope);
       send("agent/approvalResolved", envelope);
     },
+    liveQuestion: () => liveQuestion?.(),
     size: () => pending.size,
   };
 }

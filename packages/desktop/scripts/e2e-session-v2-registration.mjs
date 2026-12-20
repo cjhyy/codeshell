@@ -9,7 +9,6 @@ import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { _electron } from "playwright";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
@@ -51,29 +50,19 @@ async function launch(receiptDirectory) {
     origin: provider.origin,
     receiptDirectory,
   });
-  app = await launchCodeShellElectron(
-    {
-      appDir,
-      ...isolated,
-      mainEntry: fixture.mainEntry,
-      mainBootstrap: bootstrap,
-      env: {
-        ...fixture.env,
-        PATH: cli.bin + ":" + fixture.env.PATH,
-        CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
-        CODESHELL_E2E_MOCK_KEYCHAIN: "1",
-      },
-      runtimeTimeoutMs: 90_000,
+  app = await launchCodeShellElectron({
+    appDir,
+    ...isolated,
+    mainEntry: fixture.mainEntry,
+    mainBootstrap: bootstrap,
+    env: {
+      ...fixture.env,
+      PATH: cli.bin + ":" + fixture.env.PATH,
+      CODE_SHELL_EXTERNAL_CLI_DIR: cli.bin,
+      ...(process.platform !== "linux" && { CODESHELL_E2E_MOCK_KEYCHAIN: "1" }),
     },
-    {
-      launch: (options) =>
-        _electron.launch({
-          ...options,
-          args: [...options.args, "--use-mock-keychain", "--password-store=basic"],
-          executablePath: createRequire(import.meta.url)("electron"),
-        }),
-    },
-  );
+    runtimeTimeoutMs: 90_000,
+  });
   const page = await findCodeShellWindow(app);
   await page.waitForFunction(() => typeof window.codeshell?.sessionV3?.listen === "function");
   const identity = await verifyElectronMainIdentity(app, {
@@ -92,10 +81,10 @@ async function state(sessionId) {
 }
 
 // These triggers live only in the isolated fixture. Observe the old summary
-// BEFORE INSERT because the worker replaces the row. First publication and
-// changes to the watermark alone do not change the effective activity time.
+// BEFORE INSERT because the worker replaces the row. A first message changes
+// the directory even when the effective activity time stays the same.
 function observeDirectory() {
-  // Use the directory writer's busy limit only for installing the observer.
+  // Use the directory writer's busy limit for the isolated observers.
   const db = new DatabaseSync(dbPath, { timeout: 100 });
   try {
     db.exec(`
@@ -107,19 +96,17 @@ function observeDirectory() {
       CREATE TRIGGER observe_activity BEFORE INSERT ON directory_activity BEGIN
         INSERT INTO observed_changes
           SELECT 'activity', NEW.sessionId, NULL
-          FROM directory_activity a JOIN registered_sessions r USING(sessionId)
-          WHERE a.sessionId = NEW.sessionId
-            -- A rejected journal head invalidates the cache, not the activity.
-            AND instr(NEW.head, 'damaged:') <> 1
-            AND coalesce(a.activity, r.createdAt) <> coalesce(NEW.activity, r.createdAt);
+          FROM registered_sessions r LEFT JOIN directory_activity a USING(sessionId)
+          WHERE r.sessionId = NEW.sessionId AND (
+            coalesce(a.activity, r.createdAt) <> coalesce(NEW.activity, r.createdAt)
+            OR a.firstMessage IS NOT NEW.firstMessage
+            OR instr(a.head, 'damaged:') = 1 OR instr(NEW.head, 'damaged:') = 1
+          );
       END;
-      -- A read which notices a changed title or run state first advances
-      -- the version, then replaces a still-present row with a new digest.
-      -- Registration and activity invalidate the old row before materializing.
-      CREATE TRIGGER observe_materialization BEFORE INSERT ON directory_order BEGIN
-        INSERT INTO observed_changes
-          SELECT 'materialize', NEW.sessionId, NULL FROM directory_order
-          WHERE sessionId=NEW.sessionId AND digest<>NEW.digest;
+      -- Registration includes the first state projection. Subsequent
+      -- replacements precede their own version change in the writer.
+      CREATE TRIGGER observe_state AFTER INSERT ON directory_state BEGIN
+        INSERT INTO observed_changes VALUES ('state', NEW.sessionId, NULL);
       END;
       CREATE TRIGGER observe_initial_version AFTER INSERT ON project_versions BEGIN
         INSERT INTO observed_changes VALUES ('version', NEW.projectId, NEW.version);
@@ -135,7 +122,7 @@ function observeDirectory() {
 }
 
 function persistedDirectory() {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
   try {
     db.exec("BEGIN");
     const events = db.prepare("SELECT * FROM observed_changes ORDER BY rowid");
@@ -161,7 +148,7 @@ function persistedDirectory() {
 // A completed Run can reach the renderer before its terminal frame is indexed.
 // Verify each completed turn and the directory watermark.
 async function waitForProjection(sessionId, turnCount) {
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
   try {
     db.prepare("ATTACH DATABASE ? AS history").run(
       join(codeShellHome, "session-v2", "history-2.sqlite"),
@@ -200,11 +187,13 @@ function trust(page, level) {
 }
 
 async function directorySnapshot(page, hostId) {
+  const before = persistedDirectory();
   const { directoryVersion, sessions } = await page.evaluate(
     (query) => window.readSession("session-v2/sessions/list", query),
     { hostId, projectId },
   );
   const snapshot = persistedDirectory();
+  assert.deepEqual(snapshot, before, "Listing the committed projection must not publish changes");
   assert.equal(directoryVersion, snapshot.directoryVersion);
   assert.deepEqual(
     sessions.map((row) => row.sessionId).sort(),
@@ -233,14 +222,14 @@ function assertRun(before, after, sessionId, created) {
       incarnation: coverage,
       proofId: id,
     });
-    change("register");
+    events.push(["register", sessionId, null]);
+    change("state");
   }
   const changes = after.events.slice(before.events.length);
   const activities = changes.filter(([kind]) => kind === "activity").length;
   if (!created) assert.ok(activities, "A new completed Run must change the prior activity");
-  for (let i = created ? 2 : 0; i < changes.length; i += 2) {
-    if (changes[i][0] === "activity") change("activity");
-    else events.push(["version", projectId, ++directoryVersion], ["materialize", sessionId, null]);
+  for (let i = created ? 3 : 0; i < changes.length; i += 2) {
+    change(changes[i][0] === "activity" ? "activity" : "state");
   }
   assert.deepEqual(after, { directoryVersion, rows, events });
   console.log("Verified directory commits", {
@@ -437,6 +426,7 @@ try {
   );
 
   await waitForProjection(controlId, 2);
+  assert.equal((await output(first.page, hostId, controlId)).turns.length, 2);
   let before = await directorySnapshot(first.page, hostId);
   assertRun(initial, before, controlId);
   await first.page.reload();
@@ -448,6 +438,9 @@ try {
   assert.equal(created.sessionV2CreatedAt, created.startedAt);
   await waitForProjection(secondId, 1);
   assert.equal((await startSessionReader(first.page)).hostId, hostId);
+  // Capture the settled state after open has verified the finished Run.
+  // Listing alone must neither reconcile a late state write nor bump the version.
+  assert.equal((await output(first.page, hostId, secondId)).turns.length, 1);
   const registered = await directorySnapshot(first.page, hostId);
   assertRun(before, registered, secondId, created);
   before = registered;
@@ -458,6 +451,16 @@ try {
   await mkdir(restartReceipts);
   const reopened = await launch(restartReceipts);
   const { page } = reopened;
+  // Wait for the new workbench to negotiate and regain project access
+  // before replacing its document with the standalone reader.
+  await waitForAsyncFunction(
+    page,
+    async ({ projectId, sessionId }) => {
+      const listed = await window.codeshell.sessionV3.listProject(projectId, 64);
+      return listed?.sessions.some((row) => row.sessionId === sessionId);
+    },
+    { projectId, sessionId: secondId },
+  );
   assert.equal((await startSessionReader(page)).hostId, hostId);
   await output(page, hostId, controlId);
   await output(page, hostId, secondId);
@@ -496,9 +499,9 @@ try {
   assert.deepEqual(resumedState.project, created.project);
 
   await waitForProjection(secondId, 2);
+  const recovered = await output(page, hostId, secondId);
   const continued = await directorySnapshot(page, hostId);
   assertRun(before, continued, secondId);
-  const recovered = await output(page, hostId, secondId);
   assert.equal(new Set(recovered.turns.map(({ turnId }) => turnId)).size, 2);
   const item = recovered.turns
     .flatMap((turn) => turn.items)
@@ -515,6 +518,7 @@ try {
   assert.equal(await run(page, secondId, "deferred-repeat", false), "completed");
   assert.equal((await state(secondId)).turnSeq, 3);
   await waitForProjection(secondId, 3);
+  assert.equal((await output(page, hostId, secondId)).turns.length, 3);
   const repeated = await directorySnapshot(page, hostId);
   assertRun(continued, repeated, secondId);
 

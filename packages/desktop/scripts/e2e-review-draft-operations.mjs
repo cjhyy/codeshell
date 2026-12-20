@@ -129,7 +129,12 @@ async function openSession(session) {
   await win.getByRole("button", { name: session.title, exact: true }).click();
   await chooseViewOnlyIfPrompted(win);
   await waitForWorkbenchSelection(win, session.project.id, session.id);
+  // v3 delivers goal state with the session. Exercise the guarded cold read
+  // explicitly and prove the Review drafts never create a goal in either session.
+  const goal = await win.evaluate((id) => window.codeshell.goalGet(id), session.id);
+  assert.deepEqual(goal, { ok: true, goal: null, paused: false });
   await composer().waitFor();
+  await win.locator('button[data-active-model="owned-review-ui-model"]:visible').waitFor();
 }
 function installReviewSeedObserver() {
   const state = (window.__ownedReviewSeedObservation = {
@@ -331,17 +336,18 @@ try {
       git(session.path, "diff", "--no-ext-diff", "HEAD"),
     );
   }
-  // A fresh first window opens the no-repo project before the recents sidebar.
-  // Persist the same view-only choice for each owned path before that navigation.
-  await put(join(isolated.codeShellHome, "desktop/trust.json"), Object.fromEntries(
-    [join(isolated.codeShellHome, "no-repo"), ...sessions.map((session) => session.path)]
-      .map((path) => [path, "untrusted"]),
-  ));
+  // The v3 directory only grants access to these two owned repositories.
+  await put(join(isolated.codeShellHome, "desktop/trust.json"), {
+    [join(isolated.codeShellHome, "no-repo")]: "untrusted",
+    ...Object.fromEntries(sessions.map(({ path }) => [path, "trusted"])),
+  });
   await put(join(isolated.codeShellHome, "model-catalog.user.json"), [
     {
       id: "owned-review-ui",
       tag: "text",
       adapterKind: "openai",
+      protocol: "openai-compat",
+      needsKey: false,
       displayName: "Owned Review UI model",
       description: "Offline Review fixture",
       defaultBaseUrl: "http://127.0.0.1:9",
@@ -538,8 +544,7 @@ state.probing=false;
       parentSessionId: null,
       status: "completed",
       startedAt: Date.now(),
-      // A completed Session records the connection its turn ran on; without
-      // it the workbench asks for a model instead of showing the owned one.
+      // Historical turn metadata is separate from the v3 model choice below.
       model: "owned-review-ui",
       provider: "openai",
       modelConnectionId: "owned-review-ui-model",
@@ -565,6 +570,7 @@ state.probing=false;
             {
               id: session.id,
               engineSessionId: session.id,
+              settings: { model: "owned-review-ui-model" },
               title: session.title,
               createdAt: Date.now(),
               updatedAt: Date.now(),
@@ -743,6 +749,12 @@ state.probing=false;
       assert.ok(report.main.gate.calls.every((call) => call.status === "returned"));
       assert.deepEqual(report.main.agentMessages, []);
       assert.ok(report.main.readonlyAgentRequests.length > 0);
+      for (const session of sessions)
+        assert.ok(
+          report.main.readonlyAgentRequests.some(
+            (row) => row.method === "agent/goalGet" && row.sessionId === session.id,
+          ),
+        );
       assert.deepEqual(report.main.unexpected, []);
       assert.equal(report.main.probes.length, 7);
       assert.ok(report.main.probes.every((probe) => probe.blocked));

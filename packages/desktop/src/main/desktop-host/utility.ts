@@ -2,7 +2,7 @@ import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
-import { workbenchContext } from "./workbench-directory.js";
+import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
@@ -668,17 +668,12 @@ const business = new HostBusinessCalls({
     runAdmissions.assertCurrent(request, admission),
   "session/archiveState": archiveState,
   "mobile/sessionV2Host": sessionReadHostId,
-  "session/workbenchDirectory": async ({ projectId, sessionId }, grant) => {
-    const authority = {
-      ...mobileSessionAuthority("desktop", grant.assertCurrent),
-      key: "desktop", principal: "desktop",
-    };
-    const { sessions: rows } = await sessionReads.directorySnapshot(authority, projectId);
-    grant.assertCurrent();
-    const result = await workbenchContext(rows, { projectId, sessionId }, captureSessionWorkspace);
-    grant.assertCurrent();
-    return result;
-  },
+  ...workbenchDirectoryOperation(
+    sessionReads,
+    mobileSessionAuthority,
+    () => server!.sessionV2VisibilityRevision(),
+    captureSessionWorkspace,
+  ),
   "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
     sessionReads.directorySnapshot(
       {
@@ -828,7 +823,10 @@ const business = new HostBusinessCalls({
   "focus/digests": focusDigestOperation((options) => catalog.list(options), historyWorker),
   ...sessionFileOperations(
     storage,
-    (id) => index.changed(id),
+    (id) => {
+      void directoryService.refresh([id]).catch(() => {});
+      return index.changed(id);
+    },
     () => output.drain(),
     id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
   ),
@@ -846,6 +844,11 @@ const index = createSessionIndex(sessionsRoot(), {
   historyDirectory,
   maintenanceUrl: new URL("./session-index-maintenance.mjs", import.meta.url),
 });
+// One startup pass proves every registered Session's directory facts and
+// projects publications a notification missed. Lists never open those files.
+void directoryService.reconcile().catch((error) =>
+  console.warn("[Desktop Host] session directory reconcile", error),
+);
 const catalog = new DesktopSessionListVisibility(index);
 const terminals = hostedTerminals(
   () => server!,
@@ -1270,6 +1273,10 @@ parent.on("message", ({ data, ports }) => {
       },
       sessionReads,
     );
+    // The Host-owned no-repo root is the unassigned project's only grant. Make
+    // it before reporting ready, so a first read waits for it instead of
+    // seeing a missing mount as revoked access.
+    resolveNoRepoCwd();
     parent.postMessage({ type: "ready" });
     startupMemory.schedule();
     return;
@@ -1454,6 +1461,8 @@ parent.on("message", ({ data, ports }) => {
         sessionReads.liveSource?.invalidate(id);
         void index.changed(id).catch(() => {});
       }
+      // Lists trust the directory; the commit is where its facts are proved.
+      void directoryService.refresh(data.ids).catch(() => {});
       break;
     case "stream-view":
       server.setStreamView(data.sessionId, data.enabled);

@@ -261,63 +261,16 @@ try {
   );
   assert.equal(multiRootProject.project.roots.length, 2);
   diagnostics.phase("panel-session-seed");
-  const folder = join(isolated.codeShellHome, "sessions", sessionId);
-  await mkdir(folder, { recursive: true });
-  await writeFile(
-    join(folder, "state.json"),
-    JSON.stringify({
-      sessionId,
-      title,
-      cwd: projectPath,
-      project: { projectId: project.id, mainRootId: project.primaryRootId },
-      origin: "desktop",
-      kind: "work",
-      parentSessionId: null,
-      status: "completed",
-      startedAt: Date.now(),
-    }),
-  );
-  await writeFile(
-    join(folder, "transcript.jsonl"),
-    [
-      { type: "session_meta", data: { sessionId } },
-      {
-        type: "message",
-        data: { role: "user", content: title, clientMessageId: `${sessionId}-input` },
-      },
-      {
-        type: "message",
-        data: {
-          role: "assistant",
-          content: [{ type: "tool_use", id: "owned-image", name: "GenerateImage", input: {} }],
-        },
-      },
-      {
-        type: "tool_use",
-        data: { toolName: "GenerateImage", toolCallId: "owned-image", args: {} },
-      },
-      {
-        type: "tool_result",
-        data: { toolName: "GenerateImage", toolCallId: "owned-image", result: generatedResult },
-      },
-      { type: "message", data: { role: "assistant", content: "Owned image fixture completed." } },
-    ]
-      .map((event, index) =>
-        JSON.stringify({
-          id: `${sessionId}-${index}`,
-          timestamp: Date.now() + index,
-          turnNumber: 1,
-          ...event,
-        }),
-      )
-      .join("\n") + "\n",
-  );
   await seedWorkbenchSessions(win, {
     [project.id]: {
       sessions: [
         {
           id: sessionId,
-          engineSessionId: sessionId,
+          turn: {
+            user: title,
+            tool: { id: "owned-image", toolName: "GenerateImage", result: generatedResult },
+            assistant: "Owned image fixture completed.",
+          },
           title,
           createdAt: Date.now(),
           updatedAt: Date.now(),
@@ -335,16 +288,14 @@ try {
   // Production history replay and real Main image IPC render this owned PNG.
   // GenerateImage/provider execution and OS-default opening are not invoked.
   diagnostics.phase("panel-image");
-  const imageProcess = win.locator(
-    '[data-message-kind="process"][data-tool-names~="GenerateImage"]',
-  );
-  const processHeading = imageProcess.locator(".cs-process-heading");
+  const imageProcess = win.locator('[data-turn-id="' + sessionId + '-turn"]');
+  const processHeading = imageProcess.locator("button[data-process]");
   if ((await processHeading.getAttribute("aria-expanded")) === "false")
     await processHeading.click();
   const imageCard = imageProcess.locator("[data-tool-card]").filter({
     has: win.getByText("GenerateImage", { exact: true }),
   });
-  const imageHeading = imageCard.locator("[data-tool-heading]");
+  const imageHeading = imageCard.locator('[data-disclosure="toolCall"]');
   if ((await imageHeading.getAttribute("aria-expanded")) === "false") await imageHeading.click();
   const thumbnail = imageCard.locator("button[title] img");
   await thumbnail.waitFor({ state: "visible" });
@@ -356,6 +307,7 @@ try {
     path: node.closest("button").title,
   }));
   assert.equal(imageProof.path, generatedPath);
+  assert.ok((await imageCard.innerText()).includes(generatedResult));
   assert.equal(imageProof.width, imageSize.width);
   assert.equal(imageProof.height, imageSize.height);
   assert.ok(imageProof.source.startsWith("data:image/png;base64,"));

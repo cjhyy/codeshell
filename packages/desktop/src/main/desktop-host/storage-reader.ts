@@ -8,7 +8,7 @@ let directory: SessionV2Directory | undefined;
 await serveStorageReader({
   ...sessionIndexReads,
   ...taskReads,
-  "session-v2/committedPage"({ sessionsRoot, config }, command) {
+  "session-v2/directoryRows"({ sessionsRoot, config }, command) {
     const { historyDirectory, unassignedRoot } = config as {
       historyDirectory: string;
       unassignedRoot: string;
@@ -23,9 +23,9 @@ await serveStorageReader({
       );
       return command === null
         ? directory.hostId
-        : directory.directory.readPage(command as DirectoryCommand);
+        : directory.directory.readRows(command as DirectoryCommand);
     } catch {
-      // First open, a busy snapshot, or a missing projection requires the writer.
+      // A first open or a busy snapshot falls back to the writer.
       directory?.close();
       directory = undefined;
       return null;

@@ -171,11 +171,11 @@ try {
     binary: { path: binaryFile, patch: binaryPatch },
   };
   await put(join(isolated.codeShellHome, "settings.json"), { autoUpdates: false });
-  // Both scopes are view-only for this read-only Review fixture, including the first
-  // no-project workbench shown while the recent repository is being registered.
+  // The v3 directory requires a grant for the owned repository. The initial
+  // no-project workbench stays view-only throughout the Review fixture.
   await put(join(isolated.codeShellHome, "desktop/trust.json"), {
     [join(isolated.codeShellHome, "no-repo")]: "untrusted",
-    [projectPath]: "untrusted",
+    [projectPath]: "trusted",
   });
   await put(join(isolated.codeShellHome, "desktop/recents.json"), [
     { path: projectPath, name: "Owned Review repository", lastOpenedAt: Date.now() },

@@ -1,3 +1,6 @@
+import { AttachmentCard } from "../../tool-cards/AttachmentCard";
+import { detectAttachments } from "../../tool-cards/attachments";
+import { useLocalRuntimeActions } from "../../runtime/RuntimeCapabilities";
 import { ToolImages } from "./ToolImages";
 import { TurnFiles } from "./TurnFiles";
 import React from "react";
@@ -175,6 +178,37 @@ function FilesChanged({ item, card = item }: { item: Changes; card?: Changes }) 
     </div>
   );
 }
+// GenerateImage returns a native file path. Only its complete production
+// result can identify a generated file. Never infer one from a clipped preview.
+function GeneratedImage({ item }: { item: SessionItemOf<"toolCall"> }) {
+  const { view, identity } = useScope();
+  const local = useLocalRuntimeActions();
+  const session = view.state.session;
+  if (
+    !local ||
+    session?.source.runtime !== "native" ||
+    item.status !== "completed" ||
+    item.images?.length ||
+    !item.result ||
+    item.result.truncated ||
+    !item.result.text.startsWith("Generated image with ")
+  )
+    return null;
+  const [attachment] = detectAttachments("GenerateImage", undefined, item.result.text);
+  if (
+    attachment?.kind !== "image" ||
+    !/[\\/]\.code-shell[\\/]generated_images[\\/][^\\/]+$/.test(attachment.path)
+  )
+    return null;
+  return (
+    <AttachmentCard
+      attachment={attachment}
+      sessionId={identity.sessionId}
+      cwd={session.workspace?.root}
+    />
+  );
+}
+
 export function ToolCard({ item }: { item: Tool }) {
   const { t } = useT();
   const Icon = icons[item.type];
@@ -247,6 +281,9 @@ export function ToolCard({ item }: { item: Tool }) {
                 ))}
               <Arguments item={item} args={item.args} />
               <Output item={item} field="result" value={item.result} />
+              {item.type === "toolCall" && item.toolName === "GenerateImage" && (
+                <GeneratedImage item={item} />
+              )}
               {item.images?.length ? <ToolImages key={item.updatedOrdinal} item={item} /> : null}
               <Output item={item} field="error" value={item.error} />
             </>

@@ -701,7 +701,10 @@ export async function seedWorkbenchSessions(win, groups) {
     if (selected)
       await win.evaluate(
         (id) =>
-          window.localStorage.setItem("codeshell.selectedSession." + window.codeshell.workbenchSlot, id),
+          window.localStorage.setItem(
+            "codeshell.selectedSession." + window.codeshell.workbenchSlot,
+            id,
+          ),
         selected.engineSessionId ?? selected.id,
       );
   }
@@ -712,7 +715,9 @@ export async function waitForWorkbenchSelection(win, projectKey, sessionId) {
     win,
     async ({ projectKey, sessionId }) => {
       const api = window.codeshell;
-      if (window.localStorage.getItem("codeshell.selectedSession." + api.workbenchSlot) !== sessionId)
+      if (
+        window.localStorage.getItem("codeshell.selectedSession." + api.workbenchSlot) !== sessionId
+      )
         return false;
       const page = await api.sessionV3.listProject(
         projectKey === "__no_repo__" ? api.sessionV3.unassignedProject : projectKey,

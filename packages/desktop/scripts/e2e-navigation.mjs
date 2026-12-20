@@ -12,6 +12,7 @@ import {
   captureRendererErrors,
   findCodeShellWindow,
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   makeIsolatedElectronHome,
   seedWorkbenchSessions,
 } from "./electron-harness.mjs";
@@ -59,6 +60,7 @@ try {
     JSON.stringify({ autoUpdates: false }),
   );
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
@@ -66,14 +68,6 @@ try {
   });
   const win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
-  const trust = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await trust
-      .waitFor({ timeout: 5000 })
-      .then(() => true)
-      .catch(() => false)
-  )
-    await trust.click();
 
   await seedWorkbenchSessions(win, {
     __no_repo__: {

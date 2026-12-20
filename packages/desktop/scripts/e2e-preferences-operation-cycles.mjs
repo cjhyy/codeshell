@@ -277,9 +277,10 @@ async function deletePausedGoal() {
       activeSessionId: null,
     },
   });
+  await viewOnly();
+  await win.evaluate((cwd) => window.codeshell.setTrust(cwd, "trusted"), projectPath);
   await win.reload();
   await observe(win);
-  await viewOnly();
   await expandSidebar(win);
   const projectButton = win.locator("aside").getByRole("button", {
     name: "Owned preference project",
@@ -360,7 +361,6 @@ async function deletePausedGoal() {
   stage = "paused Goal: actual reload and durable null";
   await win.reload();
   await observe(win);
-  await viewOnly();
   await waitForWorkbenchSelection(win, ownedProject.id, a.sessionId);
   await composer().waitFor();
   const restored = await win.evaluate((id) => window.codeshell.goalGet(id), a.sessionId);
@@ -383,6 +383,8 @@ async function deletePausedGoal() {
     before.aTranscript,
   );
   await assertGuard();
+  await win.evaluate((cwd) => window.codeshell.setTrust(cwd, "untrusted"), projectPath);
+  await viewOnly();
   receipt.goalDeleteAcceptance = {
     status: "ui-and-disk-verified",
     required: true,

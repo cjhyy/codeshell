@@ -61,7 +61,7 @@ const purgedTables = [
   "session_creation_receipts",
   "session_title_attempts",
   "directory_activity",
-  "directory_order",
+  "directory_state",
   "directory_archives",
   "directory_writes",
   "directory_recovery_rebinds",
@@ -329,7 +329,8 @@ export class SessionV2Directory {
     ]);
     if (source) recordSessionSource(this.db, sessionId, incarnation, source);
     if (settings) recordInitialSettings(this.db, sessionId, settings, this.now());
-    advanceProjectVersion(this.db, projectId, sessionId);
+    this.directory.refreshState(sessionId, false);
+    advanceProjectVersion(this.db, projectId);
   }
 
   /**
@@ -385,7 +386,8 @@ export class SessionV2Directory {
         "UPDATE session_sources SET runtime=?, runtimeName=NULL WHERE sessionId=? AND incarnation=?",
         [runtime, sessionId, row.incarnation],
       );
-      advanceProjectVersion(this.db, projectId, sessionId);
+      this.directory.refreshState(sessionId, false);
+      advanceProjectVersion(this.db, projectId);
       return true;
     });
   }
@@ -446,7 +448,8 @@ export class SessionV2Directory {
       manager.saveGeneratedTitle(sessionId, title, (latest) => {
         if (!eligible(latest)) throw Error("Session changed while generating title");
       });
-      advanceProjectVersion(this.db, projectId, sessionId);
+      this.directory.refreshState(sessionId, false);
+      advanceProjectVersion(this.db, projectId);
       return true;
     });
   }
@@ -668,11 +671,12 @@ export class SessionV2Directory {
           sessionId,
           row.incarnation,
         ]);
-      // Activity and order are materialized from the old journal; rebuild them.
+      // Activity was materialized from the old journal; rebuild it.
       this.db.run("DELETE FROM directory_activity WHERE sessionId=?", [sessionId]);
       discard();
-      advanceProjectVersion(this.db, row.projectId, sessionId);
       if (!this.current({ ...row, incarnation: next })) throw Error("Recovered Session changed");
+      this.directory.refreshState(sessionId, false);
+      advanceProjectVersion(this.db, row.projectId);
       return "rebound";
     });
   }
@@ -708,7 +712,7 @@ export class SessionV2Directory {
         );
         for (const table of purgedTables)
           this.db.run(`DELETE FROM ${table} WHERE sessionId=?`, [id]);
-        if (projectId) advanceProjectVersion(this.db, projectId, id);
+        if (projectId) advanceProjectVersion(this.db, projectId);
       }
       return ids;
     });

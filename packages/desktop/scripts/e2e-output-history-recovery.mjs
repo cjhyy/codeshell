@@ -191,6 +191,9 @@ try {
   const seed = await json(join(isolated.home, "recovery-seed.json"));
   const cachePath = join(isolated.codeShellHome, "desktop", "transcript-cache", seed.cacheName);
   const cacheHash = hash(await readFile(cachePath));
+  const cached = (await json(cachePath)).state.messages[0];
+  assert.equal(cached.text, "OWNED UNCERTAIN INPUT DO NOT AUTO SEND");
+  assert.equal(cached.attachments[0].path, "held-attachment.txt");
   await step("launch real guarded Main/preload/renderer", async () => {
     app = await launchCodeShellElectron({
       appDir,

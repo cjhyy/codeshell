@@ -256,31 +256,27 @@ try {
     )
   )
     await trust.click();
-  await seedWorkbenchSessions(
-    win,
-    {
-      __no_repo__: {
-        sessions: [
-          {
-            id: sessionId,
-            engineSessionId: sessionId,
-            title,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-          {
-            id: otherSessionId,
-            engineSessionId: otherSessionId,
-            title: otherTitle,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-        ],
-        activeSessionId: null,
-      },
+  await seedWorkbenchSessions(win, {
+    __no_repo__: {
+      sessions: [
+        {
+          id: sessionId,
+          engineSessionId: sessionId,
+          title,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        {
+          id: otherSessionId,
+          engineSessionId: otherSessionId,
+          title: otherTitle,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      ],
+      activeSessionId: null,
     },
-    { replace: true },
-  );
+  });
   await win.reload();
   await win.getByRole("button", { name: title, exact: true }).click();
   if (

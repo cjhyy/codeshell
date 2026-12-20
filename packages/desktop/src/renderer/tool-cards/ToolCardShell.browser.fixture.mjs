@@ -459,6 +459,8 @@ try {
         await mount({ language, allowScopes });
         await approval().getByRole("combobox").click();
         await page.getByRole("option", { name: "wrong target", exact: true }).click();
+        // Closing the Select restores focus asynchronously. Let it finish before moving to Deny.
+        await approval().locator('[role="combobox"][aria-expanded="false"]:focus').waitFor();
         const deny = approval().getByRole("button", {
           name: language === "zh" ? "拒绝" : "Deny",
           exact: true,
@@ -646,7 +648,9 @@ try {
       const feed = page.locator("[data-session-feed]");
       await feed.hover();
       await page.mouse.wheel(0, -20000);
-      await page.waitForFunction(() => document.querySelector("[data-session-feed]").scrollTop === 0);
+      await page.waitForFunction(
+        () => document.querySelector("[data-session-feed]").scrollTop === 0,
+      );
       await sticky.waitFor();
       const trigger = sticky.getByRole("combobox");
       await trigger.focus();

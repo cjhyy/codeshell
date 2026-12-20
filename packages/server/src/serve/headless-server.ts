@@ -537,7 +537,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         message.id === undefined &&
         Array.isArray(ids) &&
         ids.length <= 512
-      )
+      ) {
+        const valid: string[] = [];
         for (const id of ids) {
           if (
             typeof id === "string" &&
@@ -547,8 +548,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           ) {
             liveSource?.invalidate(id);
             void sessionIndex?.changed(id).catch(() => {});
+            valid.push(id);
           }
         }
+        hubInputs?.directoryChanged(valid);
+      }
       return;
     }
     if (interceptWorkerRequest(message, line)) return;

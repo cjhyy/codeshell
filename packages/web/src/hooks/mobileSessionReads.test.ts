@@ -545,6 +545,45 @@ test("a directory read failure marks the reader and the next success clears it",
   }
 });
 
+test("a busy live subscription after input recovers on the same phone without another send", async () => {
+  const { reads, host, select, binds } = await fixture(true);
+  try {
+    await select();
+    const scope = await reads.inputScope(sessionId);
+    await reads.submitInput(scope, "mobile-1", { text: "one", permissionMode: "default" });
+    const subscribe = host.answers[dir + "subscribe"]!;
+    let attempts = 0;
+    host.answers[dir + "subscribe"] = (p) =>
+      ++attempts <= 2 ? fail(-32012, "busy") : subscribe(p);
+    await reads.refresh();
+    expect(attempts).toBe(3);
+    expect(reads.getSnapshot().selection?.session?.error).toBeUndefined();
+    expect(host.count(dir + "submitInput")).toBe(1);
+    expect(binds).toEqual([sessionId]);
+  } finally {
+    reads.disconnect();
+  }
+});
+
+test("a busy refresh cannot follow the phone to a different selection", async () => {
+  const { reads, host, select } = await fixture(true);
+  try {
+    await select();
+    const subscribe = host.answers[dir + "subscribe"]!;
+    let attempts = 0;
+    host.answers[dir + "subscribe"] = (p) =>
+      p.sessionId === sessionId ? fail(-32012, String(++attempts)) : subscribe(p);
+    const pending = reads.refresh();
+    await settle();
+    await select("other");
+    await pending;
+    expect(attempts).toBe(1);
+    expect(reads.isBound("other")).toBe(true);
+  } finally {
+    reads.disconnect();
+  }
+});
+
 test("a draft belongs to one Host and device; another device drops it and the selection", async () => {
   const { reads, host, select } = await fixture(true);
   try {

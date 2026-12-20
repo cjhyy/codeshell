@@ -120,22 +120,11 @@ try {
     sessionId: "legacy-cwd-witness", cwd: legacyProject, origin: "desktop", title: "Legacy cwd",
   }));
   const directory = join(isolated.codeShellHome, "sessions", "index-visible");
-  await mkdir(directory, { recursive: true });
-  await writeFile(
-    join(directory, "state.json"),
-    JSON.stringify({
-      sessionId: "index-visible",
-      origin: "desktop",
-      parentSessionId: null,
-      title: "Host indexed row",
-      cwd: mount,
-      project: { projectId: "host-smoke-project", mainRootId: "root" },
-    }),
+  await registerFixtureSessions(
+    isolated.codeShellHome,
+    [{ id: "index-visible", title: "Host indexed row" }],
+    { id: "host-smoke-project", roots: [{ id: "root", path: mount }] },
   );
-  await registerFixtureSessions(isolated.codeShellHome, [{ id: "index-visible" }], {
-    id: "host-smoke-project",
-    roots: [{ id: "root", path: mount }],
-  });
   await writeFile(join(directory, "transcript.jsonl"), JSON.stringify({
     type: "message", turnNumber: 4, data: { role: "user", content: "Workbench transcript search receipt" },
   }) + "\n", { mode: 0o600 });
@@ -600,6 +589,9 @@ utilityProcess.fork = function (...args) {
   }
   await verifyPairedHostTerminal(application, first, terminalId, started.pid, { projectId, cwd: mount });
   await assert.rejects(first.evaluate((root) => window.codeshell.ccRoom.listSessions(root),unregistered),/authority was revoked/);
+  // The earlier revocation invalidated this project's write grant.
+  await first.evaluate((root) => window.codeshell.setTrust(root, "trusted"), mount);
+  assert.equal(await second.evaluate((root) => window.codeshell.getTrust(root), mount), "trusted");
   const { hostId } = await startSessionReader(second);
   await second.evaluate(
     (key) => window.readSession("session-v2/sessions/updateMeta", key),

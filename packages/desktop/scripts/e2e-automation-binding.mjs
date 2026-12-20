@@ -6,8 +6,10 @@
  * CODESHELL_AUTOMATION_SCREENSHOT_DIR enables optional preview images.
  */
 /* global document, getComputedStyle, localStorage, window */
+import { seedFixtureProjects } from "./workbench-directory-fixture.mjs";
+import { createWorkbenchDraft, startSessionReader } from "./workbench-session-fixture.mjs";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -24,6 +26,8 @@ import {
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const isolated = await makeIsolatedElectronHome("codeshell-automation-binding-e2e-");
 const screenshotDir = process.env.CODESHELL_AUTOMATION_SCREENSHOT_DIR;
+const projectPath = join(isolated.home, "发布项目");
+let reviewProject;
 const jobName = "每日工作摘要";
 const localTitle = "工作进度与计划";
 const diskTitle = "发布前的对话回顾";
@@ -168,7 +172,9 @@ async function checkStartupReminder(reminder) {
     "Reminder waking creates no Work Session or long task",
   );
   await win.waitForFunction(({ title, text }) => {
-    const rows = JSON.parse(window.sessionStorage.getItem("codeshell.notificationHistory.v1") ?? "[]");
+    const rows = JSON.parse(
+      window.sessionStorage.getItem("codeshell.notificationHistory.v1") ?? "[]",
+    );
     return rows.filter((row) => row.message === title && row.detail?.includes(text)).length === 1;
   }, reminder.then);
   console.log(
@@ -186,20 +192,8 @@ async function screenshot(name) {
   }
 }
 
-async function dismissTrustDialog() {
-  const viewOnly = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await viewOnly
-      .waitFor({ state: "visible", timeout: 5_000 })
-      .then(() => true)
-      .catch(() => false)
-  ) {
-    await viewOnly.click();
-  }
-}
-
 async function seedDiskSessions() {
-  const cwd = join(isolated.home, "发布项目");
+  const cwd = projectPath;
   await mkdir(cwd, { recursive: true });
   for (const [id, title, parentSessionId] of [
     ["engine-binding-review", diskTitle, null],
@@ -214,6 +208,10 @@ async function seedDiskSessions() {
         cwd,
         title,
         parentSessionId,
+        kind: "work",
+        stateRevision: 0,
+        startedAt: Date.now(),
+        status: "completed",
         origin: parentSessionId ? "subagent" : "desktop",
       }),
     );
@@ -247,7 +245,6 @@ async function installFixture() {
       holdNextSave: false,
       releaseSave: null,
       runAttempts: 0,
-      transcriptReads: [],
     };
     globalThis.__automationBindingFixture = fixture;
     const replace = (channel, handler) => {
@@ -285,6 +282,7 @@ async function installFixture() {
   });
   const fixtureNow = Date.now();
   await seedWorkbenchSessions(win, {
+    [reviewProject.id]: { sessions: [{ id: "engine-binding-review", title: diskTitle }] },
     __no_repo__: {
       activeSessionId: null,
       sessions: [
@@ -293,12 +291,6 @@ async function installFixture() {
           engineSessionId: "engine-binding-local",
           title: "工作进度与计划",
           createdAt: fixtureNow - 3_600_000,
-          updatedAt: fixtureNow,
-        },
-        {
-          id: "engine-binding-review",
-          title: diskTitle,
-          createdAt: fixtureNow,
           updatedAt: fixtureNow,
         },
         {
@@ -513,6 +505,7 @@ async function checkBinding() {
   await checkLayouts("automation-session-picker", true);
   await win.reload();
   await execution().waitFor();
+  await picker().filter({ hasText: localTitle }).waitFor();
   assert(
     (await picker().innerText()).includes(localTitle),
     "Persisted binding survives renderer reload",
@@ -606,11 +599,18 @@ async function checkBinding() {
 }
 
 async function checkNoResumableSessions() {
-  for (const id of ["engine-binding-review", "engine-binding-child"]) {
-    await rm(join(isolated.codeShellHome, "sessions", id), { recursive: true });
+  // Archive the registered rows in the Host. Removing state.json cannot
+  // invalidate an already committed directory projection.
+  const { hostId } = await startSessionReader(win);
+  for (const sessionId of ["engine-binding-review", "engine-binding-local"]) {
+    const archived = await win.evaluate(
+      (key) => window.readSession("session-v2/sessions/updateMeta", key),
+      { hostId, sessionId, archived: true, operationId: "archive-" + sessionId },
+    );
+    assert(archived.session.archivedAt !== undefined, "Host archived the bound session");
   }
-  await win.evaluate(() => window.codeshell.setSessionArchived("engine-binding-local", true));
   await win.reload();
+  await createWorkbenchDraft(win);
   await execution().waitFor();
   await mode("续接已有对话").click();
   assert(await save().isDisabled(), "No persisted conversations keeps Save disabled");
@@ -637,6 +637,15 @@ try {
     { mode: 0o600 },
   );
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  await mkdir(projectPath, { recursive: true });
+  [reviewProject] = await seedFixtureProjects(isolated, [{ name: "发布项目", path: projectPath }]);
+  await writeFile(
+    join(isolated.codeShellHome, "desktop/trust.json"),
+    JSON.stringify({
+      [projectPath]: "trusted",
+      [join(isolated.codeShellHome, "no-repo")]: "untrusted",
+    }),
+  );
   await mkdir(join(isolated.codeShellHome, "sessions"), { recursive: true });
   const startupReminder = await seedStartupReminder();
   // Deny remote execution before Main/Core imports and in inherited Node
@@ -674,11 +683,17 @@ require("node:module").syncBuiltinESMExports();
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
-  await dismissTrustDialog();
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   await checkStartupReminder(startupReminder);
   await seedDiskSessions();
   await installFixture();
   await win.reload();
+  await createWorkbenchDraft(win);
+  const review = await win.evaluate(
+    (projectId) => window.codeshell.sessionV3.listProject(projectId, 64),
+    reviewProject.id,
+  );
+  assert(review.sessions.some((row) => row.sessionId === "engine-binding-review"));
   await openAutomations();
   await checkBinding();
   await checkNoResumableSessions();

@@ -755,22 +755,13 @@ export function useRunController({
           }),
           ...(draft?.pinned && { pinned: true }),
         };
-        if (Object.keys(patch).length)
-          void port.client
-            .updateMeta({
-              hostId: port.hostId,
-              sessionId: engineSessionId,
-              operationId: crypto.randomUUID(),
-              ...patch,
-            })
-            .catch((error) =>
-              toast({
-                message: t("misc.session.saveFailed"),
-                detail: String(error),
-                variant: "error",
-              }),
-            );
-        void workbenchDirectory.refresh();
+        void workbenchDirectory.bindRegistered(port, engineSessionId, patch).catch((error) =>
+          toast({
+            message: t("misc.session.saveFailed"),
+            detail: String(error),
+            variant: "error",
+          }),
+        );
       }
     };
     const publishInput = () => {

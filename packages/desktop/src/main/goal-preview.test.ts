@@ -15,7 +15,7 @@ it("cold Goal history and both previews require an admission for the exact attem
     const sid = "goal-attempts";
     const manager = new SessionManager(root);
     const { transcript } = manager.create(root, "fixture", "fixture", sid);
-    transcript.appendMessage("user", "same");
+    const ordinary = transcript.appendMessage("user", "same");
     const admitted = transcript.appendMessage("user", "same", {
       clientMessageId: "accepted",
       pendingRunInput: true,

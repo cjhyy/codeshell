@@ -13,6 +13,7 @@ import {
   captureRendererErrors,
   findCodeShellWindow,
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   makeIsolatedElectronHome,
   navigateSettingsMenu,
   openSettingsMenu,
@@ -32,15 +33,6 @@ async function screenshot(filename) {
     scale: "css",
     animations: "disabled",
   });
-}
-
-async function dismissTrustDialog() {
-  const viewOnly = win.getByRole("button", { name: /仅查看|View only/i });
-  const opened = await viewOnly
-    .waitFor({ state: "visible", timeout: 5_000 })
-    .then(() => true)
-    .catch(() => false);
-  if (opened) await viewOnly.click();
 }
 
 async function assertPageLayout(heading, label) {
@@ -321,6 +313,7 @@ try {
     { mode: 0o600 },
   );
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
@@ -333,7 +326,7 @@ try {
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
   await win.locator("#root").waitFor({ state: "visible", timeout: 20_000 });
-  await dismissTrustDialog();
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   await installSyntheticMetadata();
 
   const settingsMenu = await openSettingsMenu(win);

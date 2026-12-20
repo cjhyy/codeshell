@@ -9,7 +9,10 @@ import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/pro
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { Transcript } from "@cjhyy/code-shell-core";
+import { SessionManager } from "@cjhyy/code-shell-core";
+import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { createPetLongTask, transitionPetLongTask } from "@cjhyy/code-shell-pet";
 import {
   captureRendererErrors,
@@ -18,6 +21,7 @@ import {
   makeIsolatedElectronHome,
   navigateSettingsMenu,
   seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
 } from "./electron-harness.mjs";
 
 const appDir = resolve(
@@ -28,7 +32,7 @@ const isolated = await makeIsolatedElectronHome("codeshell-task-inbox-sources-")
 isolated.home = await realpath(isolated.home);
 isolated.codeShellHome = join(isolated.home, ".code-shell");
 isolated.userDataDir = join(isolated.home, "electron-user-data");
-const project = join(isolated.home, "project");
+const project = join(isolated.codeShellHome, "no-repo");
 const registryBootstrap = join(isolated.home, "task-inbox-registry-bootstrap.cjs");
 const ids = {
   done: "task-inbox-native-done",
@@ -68,6 +72,7 @@ async function json(file, value) {
 async function seedAuthority() {
   await mkdir(project, { recursive: true });
   await seedOfflinePluginBootstrap(isolated.codeShellHome);
+  await seedViewOnlyWorkbench(isolated);
   // Playwright's evaluate VM cannot dynamically import ESM. Load the exact
   // production module through a CJS test loader, without replacing any
   // handler or reader. The normal application entry stays unchanged and
@@ -85,25 +90,88 @@ async function seedAuthority() {
     { mode: 0o600 },
   );
   const now = Date.now() - 5_000;
-  for (const key of ["done", "orphan", "delegated", "interrupted", "external", "shell", "child"]) {
-    const id = ids[key];
-    const directory = join(isolated.codeShellHome, "sessions", id);
-    await json(join(directory, "state.json"), {
-      sessionId: id,
-      parentSessionId: key === "child" ? ids.done : null,
-      origin: key === "child" ? "subagent" : "desktop",
-      cwd: project,
-      title: titles[key],
-      startedAt: now - 1000,
-      status: ["orphan", "external", "interrupted"].includes(key) ? "active" : "completed",
-      messages: [],
-    });
-    await writeFile(join(directory, "transcript.jsonl"), "");
-    if (key === "child") {
-      const transcript = new Transcript(join(directory, "transcript.jsonl"));
-      transcript.appendMessage("user", "请给出已完成的子任务结果。");
-      transcript.appendMessage("assistant", childResult);
+  const sessions = join(isolated.codeShellHome, "sessions");
+  const manager = new SessionManager(sessions);
+  const directory = new SessionV2Directory(
+    join(isolated.codeShellHome, "session-v2"),
+    sessions,
+    project,
+  );
+  const projectId = unassignedSessionProject;
+  const agentId = "inbox-worker";
+  const turnId = "inbox-parent-turn";
+  try {
+    for (const key of [
+      "done",
+      "orphan",
+      "delegated",
+      "interrupted",
+      "external",
+      "shell",
+      "child",
+    ]) {
+      const id = ids[key];
+      const child = key === "child";
+      const { state, transcript } = manager.create(
+        project,
+        "fixture-model",
+        "fixture",
+        id,
+        child ? ids.done : null,
+        child ? "subagent" : "desktop",
+      );
+      if (child || key === "done") {
+        // v3 resolves the verified subAgent item and reads its process from the parent turn.
+        const runId = child ? "inbox-child-turn" : turnId;
+        const text = child ? "请给出已完成的子任务结果。" : "请委派子任务。";
+        transcript.appendMessage("user", text);
+        manager.startSessionRun(state, runId);
+        const journal = new SessionOutputJournal(sessions, id, runId);
+        journal.append({ runId, type: "session_started", sessionId: id, promptTokens: 0 });
+        journal.append({
+          runId,
+          type: "session_user_message",
+          sessionId: id,
+          clientMessageId: runId,
+          text,
+        });
+        if (!child)
+          journal.append({ runId, type: "agent_start", agentId, description: titles.child });
+        journal.append({
+          runId,
+          type: "text_delta",
+          ...(!child && { agentId }),
+          text: childResult,
+        });
+        if (!child) journal.append({ runId, type: "agent_end", agentId });
+        journal.append({ runId, type: "turn_complete", reason: "completed" });
+        if (child) transcript.appendMessage("assistant", childResult);
+        transcript.appendTurnBoundary();
+        transcript.sync();
+      }
+      manager.updateSessionState(id, {
+        title: titles[key],
+        status: ["orphan", "external", "interrupted"].includes(key) ? "active" : "completed",
+      });
+      if (!child)
+        assert.ok(directory.register({ sessionId: id, projectId, createdAt: state.startedAt }), id);
     }
+    assert.equal(
+      directory.linkChildSession(
+        {
+          hostId: directory.hostId,
+          projectId,
+          sessionId: ids.done,
+          turnId,
+          itemId: agentId,
+          childSessionId: ids.child,
+        },
+        { rootIds: [projectId], cwd: project },
+      ),
+      "linked",
+    );
+  } finally {
+    directory.close();
   }
   // Overflow the completed group with older, real persisted child sessions.
   // The workbench should receive their count without receiving their whole history.
@@ -187,18 +255,6 @@ async function launch() {
   win = await findCodeShellWindow(app);
   rendererErrorLists.push(captureRendererErrors(win));
   await win.waitForFunction(() => !!window.codeshell?.taskInbox);
-  // Match the real-file activity history E2E: the preload API exists before
-  // the renderer finishes startup, and its async workspace trust dialog can
-  // otherwise hide a route immediately after the command palette selects it.
-  const viewOnly = win.getByRole("button", { name: /仅查看|View only/i });
-  const trustOpened = await viewOnly
-    .waitFor({ state: "visible", timeout: 5_000 })
-    .then(() => true)
-    .catch(() => false);
-  if (trustOpened) {
-    await viewOnly.click();
-    await viewOnly.waitFor({ state: "hidden" });
-  }
   await win.locator('#codeshell-sidebar-navigation button[aria-haspopup="menu"]').waitFor();
   await win.evaluate(() => {
     localStorage.setItem("codeshell.uiLanguage", "zh");
@@ -610,7 +666,9 @@ try {
   // from our own actual registry entry, even if the recovery assertion fails.
   await terminateOwnedProcessGroup(abandonedPgid);
   await launch();
-  const recovered = await row((record) => record.taskKey === abandonedRow.taskKey);
+  const recovered = await row(
+    (record) => record.taskKey === abandonedRow.taskKey && record.status !== "running",
+  );
   assert.equal(recovered.status, "interrupted");
   assert.deepEqual(recovered.capabilities, ["open"]);
   const afterCrash = await list();

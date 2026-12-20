@@ -263,8 +263,10 @@ export async function runLegacyLifecycle(root: string) {
     );
     assert.equal(reply.type, "room.accepted", JSON.stringify(reply));
   };
+  // Codex reports turn.completed before its exec child exits. A second send
+  // must wait for both the observed boundary and the room's input slot.
   const waitTurn = async (roomId: string, offset: number) =>
-    until(() => turns.slice(offset).includes(roomId));
+    until(() => turns.slice(offset).includes(roomId) && !roomManager.isExecutionBusy(roomId));
   try {
     const started = await remote.start({ host: "127.0.0.1", port: 0 });
     await connect(started.port);

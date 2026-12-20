@@ -41,6 +41,7 @@ const {
   findCodeShellWindow,
   captureRendererErrors,
   seedViewOnlyWorkbench,
+  waitForAsyncFunction,
 } = await import("./electron-harness.mjs");
 const fixture = await prepareConfinedElectronFixture({
   appDir,
@@ -180,6 +181,12 @@ try {
       assert.equal(pending.length, 1);
       assert.equal(pending[0].requestId, requestId);
       assert.equal(pending[0].expiresAt, envelope.expiresAt);
+      // The restored card can render before the new document has a live subscription.
+      await waitForAsyncFunction(
+        app,
+        (_electron, id) => globalThis.__crossDeviceConfirmationFixture.liveQuestion() === id,
+        requestId,
+      );
     },
   );
   await step(

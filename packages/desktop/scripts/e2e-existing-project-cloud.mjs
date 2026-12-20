@@ -427,9 +427,12 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
   await win.getByText(localText, { exact: true }).waitFor();
   await assertNoRuntimeSwitcher();
   const registryBefore = await win.evaluate(() => window.codeshell.projectRegistry.list());
-  const catalogBefore = await win.evaluate(
-    (id) => window.codeshell.sessionV3.listProject(id, 64),
-    project.id,
+  const readLocalSessions = () =>
+    win.evaluate((id) => window.codeshell.sessionV3.listProject(id, 64), project.id);
+  const catalogBefore = await readLocalSessions();
+  assert(
+    catalogBefore?.sessions.some((row) => row.sessionId === sessionId),
+    "The local workbench lists the original session",
   );
   const binding = await win.evaluate(
     async ({ origin, password, localProjectId, environmentId, remoteProjectId }) => {
@@ -558,9 +561,7 @@ app.on("web-contents-created", (_event, contents) => configure(contents.session)
     "Remote runtime leaves local roots intact",
   );
   assert(
-    JSON.stringify(
-      await win.evaluate((id) => window.codeshell.sessionV3.listProject(id, 64), project.id),
-    ) === JSON.stringify(catalogBefore),
+    JSON.stringify(await readLocalSessions()) === JSON.stringify(catalogBefore),
     "Cloud history never writes local session catalog",
   );
   await win.reload();

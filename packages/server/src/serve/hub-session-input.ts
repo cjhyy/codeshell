@@ -186,21 +186,25 @@ export function createHubSessionInput(
     fresh,
     settingDefaults,
   );
+  const connectDirectory =
+    getSessionIndex &&
+    hubDirectory({
+      directory,
+      projectId,
+      rootId,
+      workspaceCwd,
+      current,
+      index: getSessionIndex,
+      defaults: settingDefaults,
+      authorize: history?.authorize,
+    });
   return {
     current,
     history,
-    connectDirectory:
-      getSessionIndex &&
-      hubDirectory({
-        directory,
-        projectId,
-        rootId,
-        workspaceCwd,
-        current,
-        index: getSessionIndex,
-        defaults: settingDefaults,
-        authorize: history?.authorize,
-      }),
+    connectDirectory,
+    directoryChanged(ids: string[]) {
+      void connectDirectory?.refresh(ids).catch(() => {});
+    },
     archiveState: (sessionId: string) => directory.archiveState(sessionId),
     archive(sessionId: string, archived: boolean) {
       if (!current()) throw Error("Workspace changed");

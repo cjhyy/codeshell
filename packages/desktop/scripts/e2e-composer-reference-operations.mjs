@@ -329,6 +329,11 @@ async function submit(marker, expectRefs = []) {
   await win.waitForFunction(
     () => document.querySelector('textarea[aria-autocomplete="list"]')?.value === "",
   );
+  await win
+    .locator('[data-turn-status="completed"]')
+    .filter({ hasText: "[OWNED_" + marker + "]" })
+    .waitFor();
+  await waitProvider(marker);
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor({ state: "hidden" });
   assert.ok(
     (await mainState()).providers.some((row) => row.provider === marker),
@@ -336,23 +341,36 @@ async function submit(marker, expectRefs = []) {
   );
   return { text, payload: call };
 }
+async function waitProvider(marker) {
+  const deadline = Date.now() + 10_000;
+  while (!(await mainState()).providers.some((row) => row.provider === marker)) {
+    if (Date.now() > deadline) throw new Error("Turn did not reach the worker provider: " + marker);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 async function startHeld(marker) {
   const previous = await count("agent/run");
   await composer().focus();
   await win.keyboard.type(`[OWNED_${marker}]`);
   await composer().press("Enter");
   await waitCall("agent/run", previous);
-  const deadline = Date.now() + 10_000;
-  while (!(await mainState()).providers.some((row) => row.provider === marker)) {
-    if (Date.now() > deadline)
-      throw new Error("Held turn did not reach the worker provider: " + marker);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  await waitProvider(marker);
+  await win
+    .locator('[data-turn-status="inProgress"]')
+    .filter({ hasText: "[OWNED_" + marker + "]" })
+    .waitFor();
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor();
 }
-async function stopHeld() {
+async function stopHeld(marker) {
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).click();
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor({ state: "hidden" });
+  // Stop clears the local busy flag before v3 publishes the interrupted turn.
+  // The next run must start against the settled session and its chosen model.
+  await win
+    .locator('[data-turn-status="interrupted"]')
+    .filter({ hasText: "[OWNED_" + marker + "]" })
+    .waitFor();
+  await win.locator('button[data-active-model="owned-ui-model"]:visible').waitFor();
 }
 
 try {
@@ -446,8 +464,7 @@ try {
       parentSessionId: null,
       status: "completed",
       startedAt: Date.now(),
-      // A completed Session records the connection its turn ran on; without
-      // it the composer holds the submit until a model is chosen again.
+      // Last turn metadata and the v3 selection below use the same connection.
       model: "gpt-4o",
       provider: "openai",
       modelConnectionId: "owned-ui-model",
@@ -460,6 +477,8 @@ try {
         {
           id: sessionId,
           engineSessionId: sessionId,
+          settings: { model: "owned-ui-model" },
+          turn: { user: title, assistant: "Owned composer history" },
           title,
           createdAt: Date.now(),
           updatedAt: Date.now(),
@@ -481,6 +500,11 @@ try {
   );
   await win.waitForFunction(() => window.__composerHost === "ready");
   await composer().waitFor();
+  await win
+    .locator('[data-turn-status="completed"]')
+    .filter({ hasText: "Owned composer history" })
+    .waitFor();
+  await win.locator('button[data-active-model="owned-ui-model"]:visible').waitFor();
   await win.evaluate(() => {
     window.__composerEvents = [];
     const input = document.querySelector('textarea[aria-autocomplete="list"]');
@@ -532,7 +556,7 @@ try {
     assert.deepEqual(payload.params.attachments ?? [], []);
     assert.equal(payload.params.text, edit.after.trim());
     await win.getByRole("button", { name: /^(清除后续变更|Clear follow-up changes)$/ }).click();
-    await stopHeld();
+    await stopHeld(`QUEUE_HOLD_${kind}`);
     report.cases.push({ operation: stage, ...edit, payload });
   }
 
@@ -545,6 +569,11 @@ try {
     const payload = await waitCall("agent/run", previous);
     assert.deepEqual(payload.params.attachments ?? [], []);
     assert.equal(payload.params.task, edit.after.trim());
+    await waitProvider("FORCE_" + kind);
+    await win
+      .locator('[data-turn-status="completed"]')
+      .filter({ hasText: "[OWNED_FORCE_" + kind + "]" })
+      .waitFor();
     await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor({ state: "hidden" });
     report.cases.push({ operation: stage, ...edit, payload });
   }
@@ -556,6 +585,10 @@ try {
   const choose = win.waitForEvent("filechooser");
   await win.getByRole("button", { name: /^(添加本地文件|Add local file)$/ }).click();
   await (await choose).setFiles(explicitPath);
+  const pickedFile = win
+    .locator("[data-local-path-attachments]")
+    .getByText(explicitPath, { exact: true });
+  await pickedFile.waitFor();
   const png = (await readFile(join(appDir, "build", "icon.png"))).toString("base64");
   await electron.evaluate(async ({ clipboard, ClipboardItem, nativeImage }, base64) => {
     const image = nativeImage
@@ -568,6 +601,7 @@ try {
   await composer().focus();
   await composer().press(`${modifier}+v`);
   await win.getByRole("img", { name: "image.png", exact: true }).waitFor();
+  assert.equal(await pickedFile.isVisible(), true, "Pasting must retain the selected file");
   const staged = (await mainState()).stages.at(-1);
   assert.equal(staged.origin, "paste");
   const previous = await count("agent/run");
@@ -633,6 +667,7 @@ try {
     "All observed composer input events must be native trusted events",
   );
   await win.getByRole("button", { name: /^(停止|Stop)$/ }).waitFor({ state: "hidden" });
+  await waitProvider("EXPLICIT");
   report.main = await mainState();
   assert.ok(
     report.main.calls.every((call) => String(call.id).startsWith("workbench:")),

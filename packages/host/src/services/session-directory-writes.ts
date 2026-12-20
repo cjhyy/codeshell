@@ -340,7 +340,7 @@ function replayable<T>(
   }
   const { changed, value } = apply();
   const directoryVersion = changed
-    ? advanceProjectVersion(db, projectId, sessionId)
+    ? advanceProjectVersion(db, projectId)
     : projectVersion(db, projectId);
   // Seven full days for transport retries, regardless of subsequent write rate.
   // Limit lock time even after an idle Host resumes with a large expired backlog.

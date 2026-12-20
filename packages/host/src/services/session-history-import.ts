@@ -46,7 +46,7 @@ export function importSessionHistory(
         if (destination) replaceHistory(directory, sessionId);
         const current = rebuild
           ? matchesHead(verified, publishedHead(sessions, sessionId))
-          : recordDirectoryActivity(directory, sessions, verified);
+          : recordDirectoryActivity(directory, sessions, verified, false);
         if (!current) throw Error("Published session head changed during migration");
       });
     // Preview commits only to the temporary ledger, never accumulating a

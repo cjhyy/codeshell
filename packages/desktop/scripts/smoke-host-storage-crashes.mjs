@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread, workerData } from "node:worker_threads";
 import { unassignedSessionProject as projectId } from "@cjhyy/code-shell-core/session-v2";
-import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { SessionDirectoryService, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { openStateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
@@ -45,13 +45,44 @@ const pinnedId = "base-one";
 // Drafts now belong to a window. Verify durable metadata on an actual
 // registered Session instead, including replay of an older operation.
 async function checkDirectory(hostId, request, seed = false) {
-  const inventory = await request({ kind: "inventory", projects: [projectId] });
+  // Use the same project snapshot and single-session open as the Desktop Host.
+  // The storage inventory proves one registration for an open or write.
+  const service = new SessionDirectoryService({
+    hostId: async () => hostId,
+    project: async (id) => (id === pinnedId ? projectId : null),
+    request,
+    async repair(ids) {
+      assert.fail(`Unexpected directory repair: ${ids.join(", ")}`);
+    },
+  });
+  const present = async (row) => {
+    assert.equal(row.projectId, projectId);
+    return { ...row, defaults: {}, pendingQuestions: 0, pendingApprovals: 0 };
+  };
+  const authority = {
+    principal: "desktop",
+    assertCurrent() {},
+    projects: async () => ({ ids: [projectId], scope: "desktop" }),
+    present,
+    authorize: async (row) => ({ view: await present(row), assertCurrent() {} }),
+    async release() {},
+  };
+  const snapshot = await service.snapshot(authority, projectId);
+  assert.deepEqual(
+    snapshot.sessions.map((row) => row.sessionId),
+    [pinnedId],
+  );
+  const inventory = await request({
+    kind: "inventory",
+    projects: [projectId],
+    sessionId: pinnedId,
+  });
   assert.equal(inventory.kind, "inventory");
   assert.deepEqual(
     inventory.rows.map((r) => r.sessionId),
     [pinnedId],
   );
-  const view = { ...inventory.rows[0], defaults: {}, pendingQuestions: 0, pendingApprovals: 0 };
+  const view = await present(inventory.rows[0]);
   const write = async (operationId, patch) => {
     const change = {
       method: "updateMeta",
@@ -70,14 +101,7 @@ async function checkDirectory(hostId, request, seed = false) {
   const first = await write("first", { customTitle: "First" });
   assert.equal(first.title, "First");
   if (seed) await write("pin", { customTitle: "Pinned", pinned: true });
-  const current = await request({
-    kind: "snapshot",
-    views: [view],
-    single: pinnedId,
-    projects: [projectId],
-    scope: "desktop",
-    versions: inventory.versions,
-  });
+  const current = await service.single(authority, pinnedId, view.incarnation);
   assert.equal(current.kind, "single");
   assert.equal(current.session.title, "Pinned");
   assert(current.session.pinnedAt > 0);
