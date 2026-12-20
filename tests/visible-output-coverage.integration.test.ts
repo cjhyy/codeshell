@@ -43,12 +43,9 @@ const { publishOwnedExternalStream } =
   await import("../packages/desktop/src/main/owned-external-stream.js");
 const { hostItems, cleanupHistoryFixtures } =
   await import("../packages/host/src/services/session-history-pages.fixture.js");
-const { INITIAL_STATE } = await import("../packages/desktop/src/renderer/types.js");
 const { HubStreamCoverage } = await import("../packages/server/src/hub/stream-coverage.js");
 const { chatFromOutputJournal } = await import("../packages/web/app/chat.js");
 const { initialChatState, reduceStream } = await import("../packages/web/src/lib/streamReducer.js");
-const { applyTranscriptStreamEvent } =
-  await import("../packages/desktop/src/renderer/transcripts.js");
 const { NotificationQueue, agentNotificationBus } =
   await import("../packages/core/src/tool-system/builtin/agent-notifications.js");
 const { outputUserInputFixture } = await import("./fixtures/output-journal-user-input.js");
@@ -233,14 +230,20 @@ for (const type of [
         : type === "error"
           ? { type, error: "outside run" }
           : type === "context_compact"
-            ? { type, strategy: "full", before: 100, after: 10 }
+            ? { type, strategy: "summary", before: 100, after: 10 }
             : { type, goalId: "goal", revision: 1, goal: "new objective" };
     const durable = f.desktop();
     f.emit(event);
     if (type === "context_compact") {
-      const state = applyTranscriptStreamEvent(INITIAL_STATE, event as any);
-      expect(state.messages).toContainEqual(
-        expect.objectContaining({ kind: "context_boundary", before: 100, after: 10 }),
+      const paired = fixture();
+      paired.publish(event);
+      expect(paired.desktop()).toContainEqual(
+        expect.objectContaining({
+          type: "contextCompaction",
+          boundary: "compact",
+          before: 100,
+          after: 10,
+        }),
       );
     }
     hub.append(f.id, event);
@@ -278,15 +281,14 @@ for (const type of [
     expect(readOutputJournal(f.root, f.id).status).toBe("ok");
   });
 
-test("actual notification queue/bus completion displays in Desktop and shared Hub/Mobile reducer without finishing active turn", async () => {
+test("notification bus completion requires a durable v3 item and leaves the standalone live turn running", async () => {
   const f = fixture();
-  let desktop = INITIAL_STATE;
+  const durable = f.desktop();
   let web = reduceStream(initialChatState(), { type: "stream_request_start", turnNumber: 1 });
   web = reduceStream(web, { type: "agent_start", agentId: "background", description: "working" });
   const unsubscribe = agentNotificationBus.subscribe((sessionId, event) => {
     if (sessionId !== f.id) return;
     f.emit(event);
-    desktop = applyTranscriptStreamEvent(desktop, event);
     web = reduceStream(web, event);
   });
   try {
@@ -304,11 +306,17 @@ test("actual notification queue/bus completion displays in Desktop and shared Hu
       ),
     ).toBeDefined();
     expect(f.sends.at(-1).event.type).toBe("background_agent_completed");
-    expect(
-      desktop.messages.some(
-        (item) => item.kind === "system" && item.text.includes("actual queued result"),
-      ),
-    ).toBe(true);
+    expect(f.desktop()).toEqual(durable);
+    const paired = fixture();
+    paired.publish(f.sends.at(-1).event);
+    expect(paired.desktop()).toContainEqual(
+      expect.objectContaining({
+        type: "subAgent",
+        agentId: "background",
+        status: "completed",
+        result: expect.objectContaining({ text: "actual queued result" }),
+      }),
+    );
     expect(
       web.items.some(
         (item) => item.kind === "system" && item.text.includes("actual queued result"),
