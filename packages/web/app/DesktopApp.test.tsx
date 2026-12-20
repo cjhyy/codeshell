@@ -17,7 +17,6 @@ import {
   DesktopTakeOver,
   cliModeSwitchNotice,
 } from "./DesktopControls.js";
-import { OutputHistoryRecovery } from "../src/components/OutputHistoryRecovery.js";
 import { DesktopModelPicker, CURRENT_NATIVE_MODEL } from "./DesktopModelPicker.js";
 import { DesktopCliModelPicker } from "./DesktopCliModelPicker.js";
 import { cliSessionControlBlock } from "./cliSessionControls.js";
@@ -30,8 +29,11 @@ import type { SessionSummary } from "./protocol.js";
 
 const noop = () => {};
 const session = { id: "paired-session", username: "synthetic", deviceName: "Fixture" };
+/** A Session v3 reader with nothing selected; tests patch in a selection when they need one. */
+const noWorkRead = { projects: [], sessions: [] } as unknown as RemoteApp["workSessionRead"];
 function remoteApp(patch: Partial<RemoteApp> = {}): RemoteApp {
   return {
+    workSessionRead: noWorkRead,
     status: "online",
     conversationRevision: 0,
     deviceName: "Fixture",
@@ -403,7 +405,14 @@ describe("Desktop workbench controller", () => {
           app =
             failure === "disconnect"
               ? { ...app, status: "offline" }
-              : { ...app, activeSessionId: "native-b", outputHistoryFailed: true };
+              : {
+                  ...app,
+                  activeSessionId: "native-b",
+                  workSessionRead: {
+                    ...noWorkRead,
+                    selection: { sessionId: "native-b", phase: "error", error: "读取失败" },
+                  } as RemoteApp["workSessionRead"],
+                };
         }
         await hook.rerender();
         expect(await selection).toBeInstanceOf(Error);
@@ -655,21 +664,17 @@ describe("Desktop workbench controller", () => {
     },
   );
 
-  test("recovery preserves draft text and attachments without releasing an old intent", async () => {
+  test("a failed Session read keeps draft text and attachments; its retry reloads without sending", async () => {
     const sent: unknown[] = [];
+    let retries = 0;
+    const failed = {
+      ...noWorkRead,
+      retry: async () => void retries++,
+      selection: { sessionId: "native", phase: "error", error: "读取会话失败。" },
+    } as unknown as RemoteApp["workSessionRead"];
     let app = remoteApp({
       activeSessionId: "native",
-      outputHistoryFailed: true,
-      getSessionOutputRecoveryPlan: async () => ({
-        status: "blocked",
-        sessionId: "native",
-        reason: "unavailable",
-      }),
-      applySessionOutputRecovery: async () => ({
-        status: "applied",
-        sessionId: "native",
-        historicalGap: true,
-      }),
+      workSessionRead: failed,
       sendChat: async (input) => {
         sent.push(input);
         return true;
@@ -683,24 +688,20 @@ describe("Desktop workbench controller", () => {
           new File(["owned image"], "kept.png", { type: "image/png" }),
         ] as unknown as FileList);
       });
-      expect(hook.result.current.readOnly).toBe(true);
-      expect(hook.result.current.send()).toBe(false);
-      const card = React.Children.toArray(
-        (hook.result.current.chatControls as React.ReactElement<{ children: React.ReactNode }>)
-          .props.children,
-      ).find(
-        (child) => React.isValidElement(child) && child.type === OutputHistoryRecovery,
-      ) as React.ReactElement<{ onApplied(): void }>;
-      expect(card).toBeTruthy();
+      const feed = hook.result.current.sessionFeed!;
+      expect(feed).toMatchObject({ phase: "failed", error: "读取会话失败。" });
       await act(async () => {
-        card.props.onApplied();
+        feed.retry!();
       });
+      expect(retries).toBe(1);
       expect(hook.result.current.draft).toBe("keep this unsent task");
       expect(hook.result.current.files.map((file) => file.name)).toEqual(["kept.png"]);
-      expect(sent).toEqual([]);
-      app = { ...app, outputHistoryFailed: false, outputHistoricalGap: true };
+      app = {
+        ...app,
+        workSessionRead: { ...failed, selection: { sessionId: "native", phase: "loading" } },
+      } as RemoteApp;
       await hook.rerender();
-      expect(hook.result.current.readOnly).toBeFalsy();
+      expect(hook.result.current.sessionFeed?.phase).toBe("loading");
       expect(hook.result.current.draft).toBe("keep this unsent task");
       expect(hook.result.current.files).toHaveLength(1);
       expect(sent).toEqual([]);
@@ -2360,45 +2361,41 @@ test("an immediately failed creation restores the visible draft and chosen model
   }
 });
 
-test("history loading exposes verified progress without declaring completion or dropping drafts", async () => {
+// Session v3 opens report no byte progress; the feed is loading until the
+// open lands, and neither phase touches the draft or the saved title.
+test("a loading Session read keeps its title and draft until the open lands", async () => {
+  const read = (phase: "loading" | "ready") =>
+    ({
+      ...noWorkRead,
+      selection: {
+        sessionId: "native",
+        phase,
+        ...(phase === "ready" && {
+          session: {
+            phase: "ready",
+            turns: [],
+            visibleItems: [],
+            optimistic: [],
+            hasOlder: false,
+          },
+        }),
+      },
+    }) as unknown as RemoteApp["workSessionRead"];
   let app = remoteApp({
     activeSessionId: "native",
     sessions: [{ id: "native", title: "Saved conversation", updatedAt: 1, cwd: null }],
-    loading: {
-      sessions: false,
-      sessionHistory: true,
-      rooms: false,
-      projects: false,
-      roomHistory: false,
-      ccSessions: false,
-    },
-    sessionHistoryProgress: { phase: "journal", pages: 2, receivedBytes: 50, totalBytes: 100 },
+    workSessionRead: read("loading"),
   });
   const hook = await renderHook(() => useDesktopController(app, undefined, noop));
   try {
     await act(async () => hook.result.current.setDraft("manual draft"));
-    expect(hook.result.current.loading).toBe(true);
-    expect(hook.result.current.loadingLabel).toContain("50%");
-    expect(hook.result.current.loadingProgress).toBe(50);
+    expect(hook.result.current.sessionFeed?.phase).toBe("loading");
     expect(hook.result.current.title).toBe("Saved conversation");
-    app = {
-      ...app,
-      sessionHistoryProgress: { phase: "journal", pages: 3, receivedBytes: 100, totalBytes: 100 },
-    };
-    await hook.rerender();
-    expect(hook.result.current.loadingLabel).toContain("99%");
-    expect(hook.result.current.loadingProgress).toBe(99);
-    expect(hook.result.current.loading).toBe(true);
-    expect(hook.result.current.draft).toBe("manual draft");
-    app = {
-      ...app,
-      loading: { ...app.loading, sessionHistory: false },
-      sessionHistoryProgress: undefined,
-    };
-    await hook.rerender();
-    expect(hook.result.current.loading).toBe(false);
-    expect(hook.result.current.loadingLabel).toBeUndefined();
     expect(hook.result.current.loadingProgress).toBeUndefined();
+    app = { ...app, workSessionRead: read("ready") };
+    await hook.rerender();
+    expect(hook.result.current.sessionFeed?.phase).toBe("ready");
+    expect(hook.result.current.title).toBe("Saved conversation");
     expect(hook.result.current.draft).toBe("manual draft");
   } finally {
     await hook.unmount();
@@ -3033,6 +3030,7 @@ const newChatProjects = [
 
 function newChatApp(patch: Partial<RemoteApp> = {}): RemoteApp {
   return {
+    workSessionRead: noWorkRead,
     status: "online",
     chat: initialChatState(),
     sessions: [],

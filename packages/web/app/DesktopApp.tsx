@@ -38,8 +38,7 @@ import { DesktopCliModelPicker } from "./DesktopCliModelPicker.js";
 import type { WorkbenchController } from "./workbench-types.js";
 import { DesktopAccessChallenge } from "./DesktopAccessChallenge.js";
 import { DesktopPairingNotice } from "./DesktopPairingNotice.js";
-import { OutputHistoryRecovery } from "../src/components/OutputHistoryRecovery.js";
-import { t } from "../src/i18n/translate.js";
+import { remoteSessionFeed, remoteSessionRunning } from "./remote-session-feed.js";
 
 /** The Desktop adapter drives the already resident Desktop worker through its
  * paired-device protocol. It never starts a Hub ProtocolClient or another WS. */
@@ -338,6 +337,14 @@ export function useDesktopController(
   const activeId = app.activeRoom
     ? `room:${app.activeRoom.id}`
     : (app.activeSessionId ?? newDraftId);
+  // Work Sessions read only through Session v3; rooms keep their own feed.
+  const sessionFeed = app.activeRoom
+    ? undefined
+    : remoteSessionFeed(app.workSessionRead, app.activeSessionId);
+  const feedHasInput = (clientMessageId: string) =>
+    !!sessionFeed?.items.some(
+      (item) => item.type === "userMessage" && item.clientMessageId === clientMessageId,
+    );
   const navigationRevision = React.useRef(0);
   const pendingPanelSession = React.useRef<{
     sessionId?: string;
@@ -540,7 +547,6 @@ export function useDesktopController(
   // Reconnect recovery shows whether an unconfirmed message was recorded. If
   // it was, its untouched restored copy would only invite a second send.
   React.useLayoutEffect(() => {
-    if (app.outputHistoryFailed) return;
     const intent = uncertainIntents.current.get(activeId);
     if (
       !intent ||
@@ -548,6 +554,7 @@ export function useDesktopController(
         app.chat.items.some(
           (item) => item.kind === "user" && item.clientMessageId === intent.clientMessageId,
         ) ||
+        feedHasInput(intent.clientMessageId) ||
         // The Host holds either the queued turn or its explicitly retryable draft.
         (app.turnQueue && hostOwnedComposerIntents(app.turnQueue).includes(intent.clientMessageId))
       )
@@ -558,7 +565,7 @@ export function useDesktopController(
     if (drafts.current.get(activeId).revision === intent.revision) drafts.current.take(activeId);
     changed();
     setError("");
-  }, [app.chat.items, app.turnQueue, activeId, app.outputHistoryFailed]);
+  }, [app.chat.items, sessionFeed?.items, app.turnQueue, activeId]);
   const selectedProject = workspaceCwd ? projectForCwd(workspaceCwd, app.projects) : undefined;
   const actions: RemoteApp = {
     ...app,
@@ -647,11 +654,13 @@ export function useDesktopController(
         status: item.awaitingApproval
           ? "waiting_approval"
           : item.id === app.activeSessionId
-            ? app.chat.run
+            ? remoteSessionRunning(app.workSessionRead, item.id)
+              ? "running"
+              : app.chat.run
             : "saved",
         turnCount: 0,
       })),
-    [app.sessions, app.activeSessionId, app.chat.run],
+    [app.sessions, app.activeSessionId, app.chat.run, app.workSessionRead],
   );
   // Panel association and other management views remain scoped to the actual
   // execution workspace, including an explicitly unbound conversation.
@@ -680,7 +689,8 @@ export function useDesktopController(
       app.activeSessionId === sessionId &&
       !app.activeRoomId &&
       !app.loading.sessionHistory &&
-      !app.outputHistoryFailed &&
+      sessionFeed?.phase !== "loading" &&
+      sessionFeed?.phase !== "failed" &&
       !app.notice &&
       !pendingCreate.current &&
       !creationNeedsRetry &&
@@ -722,7 +732,6 @@ export function useDesktopController(
     }
     if (
       (app.sessionCreationFailures ?? 0) > pending.failureCount ||
-      app.outputHistoryFailed ||
       (app.notice &&
         (app.notice !== pending.notice || (pending.sessionId && !app.loading.sessionHistory)))
     ) {
@@ -730,10 +739,16 @@ export function useDesktopController(
       return;
     }
     const id = app.activeSessionId;
+    // A selected Session whose v3 read failed or was refused cannot be associated.
+    if (id && id === pending.sessionId && sessionFeed?.phase === "failed") {
+      finishPanelSession(new Error(sessionFeed.error || "对话未能就绪，请重试。"));
+      return;
+    }
     if (
       !id ||
       (pending.sessionId ? id !== pending.sessionId : id === pending.previousSessionId) ||
       app.loading.sessionHistory ||
+      sessionFeed?.phase === "loading" ||
       pendingCreate.current ||
       creationNeedsRetry ||
       emptyReplacement
@@ -750,6 +765,7 @@ export function useDesktopController(
   const running =
     app.chat.run === "running" ||
     app.chat.run === "waiting" ||
+    (!app.activeRoom && remoteSessionRunning(app.workSessionRead, app.activeSessionId)) ||
     app.approvals.some((approval) => !approval.asynchronous);
   // Only a Host FIFO may accept a turn while this conversation is busy; it runs
   // after the current turn (and its approvals) through the same submit path.
@@ -758,12 +774,11 @@ export function useDesktopController(
   const canQueue =
     Boolean(app.turnQueueSupported && queueTarget) &&
     !app.activeRoom?.observing &&
-    !app.outputHistoryFailed &&
     !cliSettingsPending &&
     !emptyReplacement;
   const queuedTurns = app.turnQueue?.entries.length ?? 0;
   const send = (options?: { modelTraceSource?: string }): boolean => {
-    if (app.outputHistoryFailed || emptyReplacement || cliSettingsPending) return false;
+    if (emptyReplacement || cliSettingsPending) return false;
     if (
       sendingRef.current ||
       app.status !== "online" ||
@@ -879,8 +894,9 @@ export function useDesktopController(
             });
           if (mounted.current) {
             changed();
+            // A Host rejection retires the intent too; its reason is what the user needs.
             setError(
-              retired
+              retired && !rejectionReason
                 ? "恢复已取消旧发送等待。内容和附件已保留为草稿，请核对记录后手动处理。"
                 : uncertainId
                   ? "无法确认消息是否已送达。内容已放回输入框；直接重试不会重复执行同一条消息。"
@@ -995,9 +1011,12 @@ export function useDesktopController(
   };
   const title =
     app.activeRoom?.name ||
-    // A session whose history failed to load is not new, even with no items shown.
-    (!app.chat.items.length &&
-    !app.outputHistoryFailed &&
+    // Only a Session with nothing to read yet is new; a failed or refused read is not.
+    ((sessionFeed
+      ? sessionFeed.phase === "empty" &&
+        !sessionFeed.items.length &&
+        !sessionFeed.optimistic?.length
+      : !app.chat.items.length) &&
     !app.loading.sessionHistory &&
     !app.loading.roomHistory
       ? "新对话"
@@ -1106,7 +1125,7 @@ export function useDesktopController(
     running,
     localDrafts,
     approvals: [
-      ...(app.outputHistoryFailed ? [] : app.approvals).map((approval) => ({
+      ...app.approvals.map((approval) => ({
         id: approval.requestId,
         sessionId: approval.roomId ? undefined : approval.sessionId,
         ...(approval.asynchronous ? { asynchronous: true } : {}),
@@ -1119,7 +1138,7 @@ export function useDesktopController(
       ),
     ],
     approvalCount: (id) => app.approvals.filter((approval) => approval.sessionId === id).length,
-    approvalContent: (app.outputHistoryFailed ? [] : app.approvals).map((approval) => (
+    approvalContent: app.approvals.map((approval) => (
       <DesktopApproval key={approval.requestId} approval={approval} app={app} />
     )),
     error: error || app.notice || "",
@@ -1180,30 +1199,6 @@ export function useDesktopController(
             重新载入会话核对记录
           </button>
         ) : null}
-        {app.activeSessionId &&
-        !app.activeRoomId &&
-        app.getSessionOutputRecoveryPlan &&
-        app.applySessionOutputRecovery ? (
-          <OutputHistoryRecovery
-            className="output-history-recovery"
-            sessionId={app.activeSessionId}
-            noticeScope={JSON.stringify([app.hostIdentity?.environmentId, workspaceKey])}
-            identity={app.outputRecoveryIdentity ?? `${workspaceKey}:${app.activeSessionId}`}
-            failed={!!app.outputHistoryFailed}
-            historicalGap={app.outputHistoricalGap}
-            disabled={app.status !== "online" || app.loading.sessionHistory || sendingId !== null}
-            plan={app.getSessionOutputRecoveryPlan}
-            apply={app.applySessionOutputRecovery}
-            reload={app.reloadHistory}
-            reloading={app.loading.sessionHistory}
-            onApplied={() => {
-              // The content stays in the draft, but its old delivery identity is retired.
-              uncertainIntents.current.delete(activeId);
-              changed();
-              setError("");
-            }}
-          />
-        ) : null}
       </>
     ),
     modelSelector:
@@ -1234,7 +1229,6 @@ export function useDesktopController(
           error={app.runtimeModelsError}
           disabled={
             app.status !== "online" ||
-            app.outputHistoryFailed ||
             running ||
             // Queued turns carry the model chosen when they were queued.
             queuedTurns > 0 ||
@@ -1263,29 +1257,28 @@ export function useDesktopController(
           }
         />
       ),
-    goalActions:
-      app.activeSessionId && !app.outputHistoryFailed ? (
-        <>
-          <button
-            className="library-button"
-            disabled={app.goalControlBusy}
-            onClick={() => app.extendGoal(app.activeSessionId!)}
-          >
-            {app.goalControlBusy
-              ? "处理中…"
-              : app.chat.run === "running" && !app.chat.goalPaused
-                ? "追加轮次"
-                : "恢复目标"}
-          </button>
-          <button
-            className="library-button"
-            disabled={app.goalControlBusy}
-            onClick={() => app.clearGoal(app.activeSessionId!)}
-          >
-            结束目标
-          </button>
-        </>
-      ) : undefined,
+    goalActions: app.activeSessionId ? (
+      <>
+        <button
+          className="library-button"
+          disabled={app.goalControlBusy}
+          onClick={() => app.extendGoal(app.activeSessionId!)}
+        >
+          {app.goalControlBusy
+            ? "处理中…"
+            : remoteSessionRunning(app.workSessionRead, app.activeSessionId) && !app.chat.goalPaused
+              ? "追加轮次"
+              : "恢复目标"}
+        </button>
+        <button
+          className="library-button"
+          disabled={app.goalControlBusy}
+          onClick={() => app.clearGoal(app.activeSessionId!)}
+        >
+          结束目标
+        </button>
+      </>
+    ) : undefined,
     sendBlockedReason: cliSettingsPending ? "正在应用 CLI 设置，输入内容会保留。" : undefined,
     loading:
       app.loading.sessionHistory ||
@@ -1296,46 +1289,20 @@ export function useDesktopController(
     historyLoadingEarlier: app.historyLoadingEarlier,
     historyEarlierError: app.historyEarlierError,
     loadEarlierHistory: app.loadEarlierHistory,
-    loadBrowserActivity: app.loadBrowserActivity,
-    loadHistoryDetail: app.loadHistoryDetail,
     reloadHistory: app.reloadHistory,
     loadingFailed: emptyReplacement?.status === "failed",
-    loadingProgress:
-      !emptyReplacement && app.sessionHistoryProgress?.totalBytes
-        ? Math.min(
-            99,
-            Math.floor(
-              (app.sessionHistoryProgress.receivedBytes / app.sessionHistoryProgress.totalBytes) *
-                100,
-            ),
-          )
-        : undefined,
     loadingLabel: emptyReplacement
       ? emptyReplacement.status === "failed"
         ? "新会话未建立。输入内容和附件已保留，请重试建立会话。"
         : "正在重新建立未发送的会话，输入内容和附件会保留。"
-      : app.sessionHistoryProgress
-        ? app.sessionHistoryProgress.totalBytes
-          ? t("mobile.historyRecovery.loadingProgress", {
-              percent: Math.min(
-                99,
-                Math.floor(
-                  (app.sessionHistoryProgress.receivedBytes /
-                    app.sessionHistoryProgress.totalBytes) *
-                    100,
-                ),
-              ),
-            })
-          : t("mobile.historyRecovery.loadingPages", { pages: app.sessionHistoryProgress.pages })
-        : undefined,
-    readOnly: app.activeRoom?.observing || app.outputHistoryFailed,
-    readOnlyNote: app.outputHistoryFailed
-      ? "会话记录尚未完成核对。输入内容已保留为草稿，请先恢复记录。"
-      : app.activeRoom?.observing
-        ? "正在只读查看外部 CLI 对话；继续前需要明确接管。"
-        : undefined,
-    readOnlyAction: app.outputHistoryFailed ? undefined : <DesktopTakeOver app={app} />,
+      : undefined,
+    readOnly: app.activeRoom?.observing,
+    readOnlyNote: app.activeRoom?.observing
+      ? "正在只读查看外部 CLI 对话；继续前需要明确接管。"
+      : undefined,
+    readOnlyAction: <DesktopTakeOver app={app} />,
     ...subagentControls(app),
+    ...(sessionFeed && { sessionFeed }),
     turnQueue: app.turnQueueSupported
       ? {
           canQueue,
