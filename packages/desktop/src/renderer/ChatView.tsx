@@ -20,7 +20,8 @@ import {
   Plug,
   X,
 } from "lucide-react";
-import { MessageStream, type ContextPackageCreatedHandler } from "./MessageStream";
+import { MessageStream } from "./MessageStream";
+import type { ContextPackageCreatedHandler } from "./contextSelection";
 import type { SubagentSelection } from "./subagents/SubagentNavigation";
 import type { ActiveGoal, Message } from "./types";
 import { loadHistory, pushHistory } from "./promptHistory";
@@ -2010,6 +2011,17 @@ export function ChatView({
             {chatLinkResources}
           </>,
           {
+            contextSelection:
+              localRuntime && onContextPackageCreated
+                ? {
+                    request: contextSelectionRequest,
+                    busy: busy || liveTurnActive,
+                    onCreated: onContextPackageCreated,
+                    onChange: setContextSelectionOpen,
+                    onSummarize: onSummarizeToNewSession,
+                    handoffCharLimit,
+                  }
+                : undefined,
             onAttachment: historyAttachment.onAttachment,
             onApproval: pendingApproval
               ? ({ request }) => {
@@ -2078,12 +2090,7 @@ export function ChatView({
             rootId={conversationRootId}
             rootStatus={conversationRootStatus}
             sendEpoch={sendEpoch}
-            onContextPackageCreated={onContextPackageCreated}
-            onSummarizeToNewSession={onSummarizeToNewSession}
-            handoffCharLimit={handoffCharLimit}
             onViewSubagent={onViewSubagent}
-            onContextSelectionChange={setContextSelectionOpen}
-            contextSelectionRequest={contextSelectionRequest}
           />
         )
       )}

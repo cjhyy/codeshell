@@ -5,7 +5,6 @@ import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMet
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
 import { useCloudProjectRuntime } from "./runtime/useCloudProjectRuntime";
 import { CloudProjectWorkspace } from "./runtime/CloudProjectWorkspace";
-import type { ContextPackageCreatedOptions } from "./MessageStream";
 import { Sidebar } from "./app/AppSidebar";
 import { ResponsiveSidebar, SIDEBAR_NAVIGATION_ID } from "./app/ResponsiveSidebar";
 import { useResponsiveSidebar } from "./app/useResponsiveSidebar";
@@ -98,7 +97,7 @@ import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
-import { copyContextPackageOverrides } from "./contextSelection";
+import { copyContextPackageOverrides, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import type { ModelOption } from "./chat/ModelPill";
@@ -2322,7 +2321,7 @@ function App() {
     const title = result.titleSuggestion?.trim() || t("chat.contextPackage.cardTitle");
     const previouslyActiveSessionId = loadSessionIndex(projectId).activeSessionId;
     const created = createSession(projectId, title);
-    // Registration must not select the target before async hydration finishes.
+    // Only activate after the source selection has been rechecked.
     // In particular, a stale package from another session remains reachable in
     // the sidebar without stealing focus from the session the user switched to.
     setActiveSession(projectId, previouslyActiveSessionId);

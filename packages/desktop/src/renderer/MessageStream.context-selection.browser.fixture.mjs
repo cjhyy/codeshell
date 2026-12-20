@@ -19,35 +19,25 @@ await mkdir(output, { recursive: true });
 const source = `
   import React from 'react';
   import {createRoot} from 'react-dom/client';
-  import {MessageStream} from './MessageStream';
+  import {SessionMessages} from './messages/session/SessionMessages';
+  import {ContextBoundaryView} from './messages/ContextBoundaryView';
   import {I18nProvider} from './i18n/I18nProvider';
   import {translate} from './i18n/translate';
   import {saveUILanguage} from './uiLanguage';
   const sourceSession='source-session-'+('LongSourceIdentifier'.repeat(18));
   const otherSession='other-session-'+('LongSourceIdentifier'.repeat(18));
   const longError='ForwardingError: '+('LongErrorIdentifierWithoutSpaces'.repeat(24));
-  const raw=Array.from({length:3},(_,index)=>[
-    {id:'raw-user-'+(index+1),type:'message',turnNumber:index,timestamp:index*3+1,data:{role:'user',content:'Task '+(index+1)}},
-    {id:'raw-assistant-'+(index+1),type:'message',turnNumber:index,timestamp:index*3+2,data:{role:'assistant',content:'Answer '+(index+1)}},
-    {id:'raw-boundary-'+(index+1),type:'turn_boundary',turnNumber:index+1,timestamp:index*3+3,data:{}},
-  ]).flat();
   const summary={zh:'## 首页草图\\n\\n- **当前任务**\\n- 最近项目\\n- 常用入口',
     en:'## Home page sketch\\n\\n- **Current tasks**\\n- Recent projects\\n- Common actions'};
   const messages=lang=>[
-    {kind:'user',id:'display-user-1',sourceEventId:'raw-user-1',text:lang==='zh'?'我们要重新设计项目首页，先帮我梳理重点。':'Help me identify the priorities for redesigning the project home page.'},
+    {kind:'user',id:'display-user-1',text:lang==='zh'?'我们要重新设计项目首页，先帮我梳理重点。':'Help me identify the priorities for redesigning the project home page.'},
     {kind:'assistant',id:'display-answer-1',done:true,text:lang==='zh'?'首页可以突出三个区域：当前任务、最近项目和常用入口。先让信息层级清楚，再考虑视觉细节。':'Start with three areas: current tasks, recent projects, and common actions. Clarify the hierarchy before refining visual details.'},
-    {kind:'user',id:'display-user-2',sourceEventId:'raw-user-2',text:lang==='zh'?'视觉上希望更简洁，操作也更顺手。':'Keep the visual design simple and make the controls easier to use.'},
+    {kind:'user',id:'display-user-2',text:lang==='zh'?'视觉上希望更简洁，操作也更顺手。':'Keep the visual design simple and make the controls easier to use.'},
     {kind:'assistant',id:'display-answer-2',done:true,text:lang==='zh'?'建议减少重复边框，统一按钮和间距。主要操作用明确的文字，次要信息保持低对比度。':'Reduce repeated borders and use consistent buttons and spacing. Give primary actions clear labels and keep secondary information quiet.'},
-    {kind:'user',id:'display-user-3',sourceEventId:'raw-user-3',text:lang==='zh'?'很好，把这些结论带到新会话，继续讨论首页草图。':'Take these decisions into a new conversation so we can discuss the home page sketch.'},
+    {kind:'user',id:'display-user-3',text:lang==='zh'?'很好，把这些结论带到新会话，继续讨论首页草图。':'Take these decisions into a new conversation so we can discuss the home page sketch.'},
     {kind:'assistant',id:'display-answer-3',done:true,text:lang==='zh'?'可以保留这三轮完整讨论作为背景，下一步直接从草图开始。':'Keep all three complete exchanges as background, then start directly with the sketch.'},
   ];
   window.codeshell={
-    getSessionRawEvents:async()=>{
-      if(window.phase==='loading')return new Promise(resolve=>{window.finishRead=()=>resolve(raw)});
-      if(window.phase==='empty')return [];
-      if(window.phase==='error')throw new Error(longError);
-      return raw;
-    },
     forkSession:params=>{
       window.forks.push(params);
       return new Promise((resolve,reject)=>{
@@ -78,9 +68,23 @@ const source = `
         sourceEventCount:9,estimatedTokens:3296}},
       {kind:'user',id:'follow-up',text:lang==='zh'?'在这个基础上，我们先画一个首页草图。':'Let’s use that background to sketch the home page.'},
     ]:messages(lang);
+    const client=React.useMemo(()=>{
+      const turns=[], visibleItems=[];
+      if(window.phase!=='empty')for(let i=0;i<3;i++){
+        const turnId='turn-'+(i+1);
+        const u=transcript[i*2],a=transcript[i*2+1];
+        if(!u||!a||created)break;
+        turns.push({turnId,ordinal:i*3+1,endOrdinal:i*3+3,status:'completed',stats:{},firstUserItemId:u.id,finalAgentItemId:a.id});
+        visibleItems.push({turnId,type:'userMessage',itemId:u.id,text:{text:u.text},clientMessageId:'input-'+i},
+          {turnId,type:'agentMessage',itemId:a.id,text:{text:a.text}});
+      }
+      const state={session:{sessionId:session,hostId:'host',projectId:'p'},phase:'ready',visibleItems,turns,
+        optimistic:[],watermark:9,incarnation:'stream',syncing:false};
+      return {hello:{},current:{state,setAnchor(){}},observe:()=>()=>{}};
+    },[session,lang,created]);
     return <main id="forward-fixture" className="fixed inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden bg-background">
-      <MessageStream messages={transcript} engineSessionId={session} liveTurnActive={false}
-        onContextPackageCreated={onCreated} onContextSelectionChange={onSelectionChange} contextSelectionRequest={request}/>
+      {created?<div className="overflow-auto"><ContextBoundaryView message={transcript[0]}/></div>:
+        <SessionMessages client={client} actions={{contextSelection:{onCreated,onChange:onSelectionChange,request}}}/>}
     </main>;
   }
   const root=createRoot(document.getElementById('root'));
@@ -213,21 +217,9 @@ try {
           return page.evaluate(() => window.labels);
         };
         try {
-          let labels = await open("loading");
+          let labels = await open("empty");
           let cancel = page.getByRole("button", { name: labels.cancel, exact: true });
-          await page.getByText(labels.loading, { exact: true }).first().waitFor();
-          assert.ok(await merge.isDisabled());
-          await reachable(cancel, `${label}/loading cancel`);
-          await fits(page, `${label}/loading`);
-          await screenshot("loading");
-          await cancel.click();
-          await merge.waitFor({ state: "hidden" });
-          await page.evaluate(() => window.finishRead());
-          await settle(page);
-          assert.equal(await merge.count(), 0, `${label}: cancelled read never reopens selection`);
-
-          labels = await open("empty");
-          cancel = page.getByRole("button", { name: labels.cancel, exact: true });
+          const longError = await page.evaluate(() => window.longError);
           await page.getByText(labels.empty, { exact: true }).first().waitFor();
           assert.ok(await merge.isDisabled());
           assert.equal(await page.locator("[data-context-turn-index]").count(), 0);
@@ -237,20 +229,12 @@ try {
           await cancel.click();
           await merge.waitFor({ state: "hidden" });
 
-          labels = await open("error");
-          cancel = page.getByRole("button", { name: labels.cancel, exact: true });
-          const longError = await page.evaluate(() => window.longError);
-          assert.ok(
-            (await page.locator("#forward-fixture").textContent()).includes(longError),
-            `${label}: full read error remains available`,
-          );
-          await reachable(merge, `${label}/error action`);
-          await reachable(cancel, `${label}/error cancel`);
-          await fits(page, `${label}/read error`);
-          await screenshot("error");
+          // The picker no longer starts a second raw history read. Cancel
+          // and reopen an already loaded window without retaining picks.
+          labels = await open("cancel");
+          await turn(0).click();
           await cancel.click();
           await merge.waitFor({ state: "hidden" });
-
           labels = await open("ready");
           cancel = page.getByRole("button", { name: labels.cancel, exact: true });
           await turn(2).waitFor();
@@ -286,21 +270,20 @@ try {
               {
                 sourceSessionId: sourceSession,
                 mode: "selection",
-                ranges: [
-                  { fromEventId: "raw-user-1", toEventId: "raw-boundary-1" },
-                  { fromEventId: "raw-user-3", toEventId: "raw-boundary-3" },
-                ],
+                incarnation: "stream",
+                watermark: 9,
+                turnIds: ["turn-1", "turn-3"],
                 includeToolHistory: false,
               },
             ],
-            `${label}: one raw range per picked turn`,
+            `${label}: one id per picked turn`,
           );
           assert.ok(await merge.isDisabled());
           // Both cancel controls stay focusable while the short copy is in flight.
-          assert.ok(await cancel.isEnabled(), `${label}: header cancel can stop packaging`);
+          assert.ok(await cancel.isEnabled(), `${label}: header cancel stays focusable`);
           assert.ok(
             await page.getByRole("button", { name: labels.cancelText, exact: true }).isEnabled(),
-            `${label}: footer cancel can stop packaging`,
+            `${label}: footer cancel stays focusable`,
           );
           for (const button of await page.locator("[data-context-turn-index]").all())
             assert.ok(await button.isDisabled(), `${label}: selection freezes during packaging`);
@@ -351,13 +334,12 @@ try {
             {
               sourceSessionId: otherSession,
               mode: "selection",
-              ranges: [
-                { fromEventId: "raw-user-1", toEventId: "raw-boundary-1" },
-                { fromEventId: "raw-user-3", toEventId: "raw-boundary-3" },
-              ],
+              incarnation: "stream",
+              watermark: 9,
+              turnIds: ["turn-1", "turn-3"],
               includeToolHistory: true,
             },
-            `${label}: ranges follow source order, not click order`,
+            `${label}: turns follow source order, not click order`,
           );
           await page.evaluate(() => window.finishFork());
           await merge.waitFor({ state: "hidden" });

@@ -13,6 +13,7 @@ type Target<T extends SessionItem["type"]> = Identity & { item: SessionItemOf<T>
 type Waiter = { request: NonNullable<ReturnType<SessionView["action"]>> };
 type UserAttachment = NonNullable<SessionItemOf<"userMessage">["attachments"]>[number];
 export interface SessionMessageActions {
+  contextSelection?: import("../../contextSelection").ContextSelectionActions;
   browser?: import("./browserActions").BrowserPeer;
   onAttachment?(target: Target<"userMessage"> & { attachment: UserAttachment }): void;
   onQuestion?(target: Target<"question"> & Waiter): void;

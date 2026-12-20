@@ -262,6 +262,10 @@ describe("v3 turn selection", () => {
     const f = setup();
     const first = f.add("v3-first");
     f.transcript.appendTurnBoundary();
+    f.transcript.appendMessage("user", "direction", {
+      steerId: "steer",
+      clientMessageId: "steer-input",
+    });
     f.transcript.appendMessage("user", "injected", { injected: true });
     f.transcript.appendMessage("assistant", "continued");
     f.transcript.appendMessage("user", "held", {
@@ -282,6 +286,7 @@ describe("v3 turn selection", () => {
       throughEventId: last.to.id,
     });
     const text = JSON.stringify(result.bundle.transcript.toMessages());
+    expect(text).toContain("direction");
     expect(text).toContain("continued");
     expect(text).toContain("answer-next");
     expect(text).not.toContain("answer-excluded");
@@ -301,6 +306,12 @@ describe("v3 turn selection", () => {
     const turns = listTurns(snapshot);
     expect(turns).toHaveLength(3);
     expect(turns.every((turn) => turn.status === "completed")).toBe(true);
+    const firstItems = turns[0]!.items!;
+    expect(
+      firstItems.filter((i) => i.type === "userMessage" && i.steer).map((i) => i.itemId),
+    ).toHaveLength(1);
+    expect(firstItems.filter((i) => i.type === "userMessage" && !i.steer)).toHaveLength(1);
+    expect(turns.at(-1)?.items?.filter((i) => i.type === "agentMessage")).toHaveLength(1);
     expect(JSON.stringify(turns)).toContain("answer-last");
     expect(JSON.stringify(turns)).not.toContain("answer-excluded");
   });
@@ -324,6 +335,36 @@ describe("v3 turn selection", () => {
           targetSessionId: "invalid",
         }),
       ).toThrow();
+    expect(f.manager.exists("invalid")).toBe(false);
+  });
+  it("does not spend an otherwise identical snapshot from another Session", () => {
+    const f = setup();
+    f.add("shared");
+    const { transcript } = f.manager.create(f.root, "model", "native", "foreign");
+    transcript.appendMessage("user", "identical", { clientMessageId: "input-shared" });
+    transcript.appendMessage("assistant", "answer-shared");
+    transcript.sync();
+    const journal = new SessionOutputJournal(f.root, "foreign", { kind: "host", id: "writer" });
+    journal.append({
+      type: "session_user_message",
+      sessionId: "foreign",
+      runId: "shared",
+      text: "identical",
+      clientMessageId: "input-shared",
+    });
+    journal.append({
+      type: "turn_complete",
+      runId: "shared",
+      reason: "completed",
+      text: "answer-shared",
+    });
+    expect(() =>
+      f.manager.createSelectionFork("foreign", {
+        ...f.source(),
+        turnIds: ["shared"],
+        targetSessionId: "invalid",
+      }),
+    ).toThrow();
     expect(f.manager.exists("invalid")).toBe(false);
   });
   it("rejects a gap between allegedly adjacent tasks and an ambiguous input", () => {
