@@ -283,6 +283,22 @@ root.render(<React.StrictMode><Fixture/></React.StrictMode>);`;
   const button = firstUser.getByRole("button", { name: /资料\.txt/ });
   assert.equal(await button.count(), 1);
   assert.equal(log.requests.filter((r) => r.query).length, 0, "nothing is prefetched");
+  // Observe the very response consumed as a Blob. Chromium can return zero
+  // bytes to DevTools for a no-store download even when the page got the file.
+  await page.evaluate((endpoint) => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (new URL(response.url).pathname === endpoint) {
+        window.fetch = fetch;
+        window.attachmentBytes = response
+          .clone()
+          .arrayBuffer()
+          .then((buffer) => Array.from(new Uint8Array(buffer)));
+      }
+      return response;
+    };
+  }, attachmentPath);
   const response = page.waitForResponse((r) => new URL(r.url()).pathname === attachmentPath);
   const downloaded = page.waitForEvent("download");
   await button.focus();
@@ -290,8 +306,10 @@ root.render(<React.StrictMode><Fixture/></React.StrictMode>);`;
   const reply = await response;
   assert.equal(reply.status(), 200);
   assert.equal(reply.headers()["cache-control"], "no-store");
-  assert.deepEqual(Buffer.from(await reply.body()), bytes);
   const saved = await downloaded;
+  const observed = await page.evaluate(() => window.attachmentBytes);
+  step("response-bytes", { page: observed.length, saved: statSync(await saved.path()).size });
+  assert.deepEqual(Buffer.from(observed), bytes);
   assert.equal(saved.suggestedFilename(), "资料.txt");
   assert.deepEqual(readFileSync(await saved.path()), bytes);
   const sent = log.requests.filter((r) => r.query);
