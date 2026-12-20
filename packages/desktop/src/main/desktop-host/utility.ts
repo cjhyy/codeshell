@@ -86,6 +86,7 @@ import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
 import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
+import { checkHostHealth } from "./health-check.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import { RunKeyClient } from "./run-key-client.js";
 import { HostRunOperations } from "../../host/composition/run-operations.js";
@@ -902,6 +903,13 @@ parent.on("message", ({ data, ports }) => {
     for (const port of ports) port.close();
     return;
   }
+  if (!ports.length && isDesktopHostControl(data) && data.type === "health-check") {
+    void checkHostHealth(storage, (stage) => {
+      if (!stopping)
+        parent.postMessage({ type: "health", id: data.id, stage, ...business.health() });
+    });
+    return;
+  }
   if (!ports.length && isDesktopHostControl(data) && data.type === "output-recovery-fence") {
     if (data.held) historyFence.hold(data.sessionId, data.token);
     else historyFence.release(data.sessionId, data.token);
@@ -1302,7 +1310,7 @@ parent.on("message", ({ data, ports }) => {
     return;
   }
   if (data?.type === "withdraw-business" && typeof data.id === "string") {
-    business.revoke(data.id);
+    business.revoke(data.id, data.timedOut === true);
     return;
   }
   if (isRpcRequest(data) && data.method === "host/business" && typeof data.id === "string") {

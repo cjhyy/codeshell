@@ -25,6 +25,16 @@ import type { HostStatus } from "./main-workbenches.js";
 type HostChild = Pick<UtilityProcess, "postMessage" | "on" | "once" | "kill">;
 const restartWindowMs = 60_000;
 const maxRestarts = 3;
+const healthIntervalMs = 30_000;
+const missedHealthChecks = 4;
+type HealthProbe = {
+  id: number;
+  stage: "ipc" | "timer" | "storage" | "unavailable" | "business";
+  missed: number;
+  pending?: number;
+  blocked?: string;
+  expired?: number;
+};
 type Schedule = (callback: () => void, ms: number) => () => void;
 const scheduleTimer: Schedule = (callback, ms) => {
   const timer = setTimeout(callback, ms);
@@ -40,6 +50,8 @@ export class DesktopHostSupervisor {
   private stopped = false;
   private disposePromise?: Promise<void>;
   private cancelTimer?: () => void;
+  private probe?: HealthProbe;
+  private missedLimit = missedHealthChecks;
   private readonly restartTimes: number[] = [];
   private readonly recoveryHolds = new Map<string, string>();
   private readonly readyWaiters = new Set<() => void>();
@@ -134,7 +146,24 @@ export class DesktopHostSupervisor {
     });
     child.on("message", (message) => {
       if (child !== this.child || this.stopped || this.retiring) return;
-      if (isRpcResponse(message) && typeof message.id === "string") {
+      if (message?.type === "health") {
+        const probe = this.probe;
+        if (!probe || message.id !== probe.id) return;
+        const { stage, pending, blocked, expired } = message;
+        if (stage === "done" && !blocked) {
+          if (probe.missed) this.log("health_recovered", { missed: probe.missed });
+          this.missedLimit = missedHealthChecks;
+          this.probe = undefined;
+          return;
+        }
+        if (stage === "done" && typeof blocked === "string") probe.stage = "business";
+        else if (stage === "timer" || stage === "storage" || stage === "unavailable")
+          probe.stage = stage;
+        else return;
+        probe.pending = pending;
+        probe.blocked = blocked;
+        probe.expired = expired;
+      } else if (isRpcResponse(message) && typeof message.id === "string") {
         const read = this.reads.get(message.id);
         if (!read) return;
         clearTimeout(read.timeout);
@@ -233,6 +262,7 @@ export class DesktopHostSupervisor {
       } else if (message?.type === "ready" && !this.ready) {
         this.clearTimer();
         this.ready = true;
+        this.monitor(child);
         // The ordered control pipe delivers authority state to a fresh host before any ports.
         for (const [sessionId, token] of this.recoveryHolds) {
           if (!this.post({ type: "output-recovery-fence", sessionId, token, held: true })) return;
@@ -259,6 +289,38 @@ export class DesktopHostSupervisor {
       this.log("startup_timeout", {});
       this.retire();
     }, 15_000);
+  }
+
+  // One in-flight probe per generation. Count consecutive awake checks, not wall
+  // time since a request was sent: laptop sleep must not retire a healthy Host.
+  private monitor(child: HostChild): void {
+    const scheduledAt = this.now();
+    this.cancelTimer = this.schedule(() => {
+      if (this.child !== child || !this.ready || this.retiring || this.stopped) return;
+      const probe = this.probe;
+      if (probe) {
+        const elapsed = this.now() - scheduledAt;
+        if (elapsed < 0 || elapsed > healthIntervalMs * 1.5) probe.missed = 0;
+        else probe.missed++;
+        if (probe.missed === 1) this.log("health_delayed", { ...probe });
+        if (probe.missed >= this.missedLimit) {
+          this.log("health_stalled", { ...probe });
+          // A replacement that never completes even its first check may have
+          // a persistent storage failure. Back off until a probe succeeds.
+          this.missedLimit = Math.min(this.missedLimit * 2, 32);
+          this.retire();
+          return;
+        }
+      }
+      // A completed negative check can be retried. Do not queue more work
+      // behind an outstanding timer or a blocked storage command.
+      if (!probe || probe.stage === "unavailable" || probe.stage === "business") {
+        const id = ++this.sequence;
+        this.probe = { id, stage: "ipc", missed: probe?.missed ?? 0 };
+        if (!this.post({ type: "health-check", id })) return;
+      }
+      this.monitor(child);
+    }, healthIntervalMs);
   }
 
   workbenchCommand(
@@ -454,12 +516,12 @@ export class DesktopHostSupervisor {
     if (!this.ready || this.stopped)
       return Promise.reject(new Error("Desktop Host is unavailable"));
     const id = `main:request:${++this.sequence}`;
-    const withdraw = () => {
+    const withdraw = (timedOut: boolean) => {
       const pending = this.reads.get(id);
       if (!pending) return;
       clearTimeout(pending.timeout);
       if (method === "host/business") {
-        this.send({ type: "withdraw-business", id });
+        this.send({ type: "withdraw-business", id, ...(timedOut ? { timedOut } : {}) });
         // Deletion waits for the isolated Engine's final state write and browser
         // teardown, even when the caller cancelled the run. Host exit rejects it.
         if (
@@ -471,12 +533,13 @@ export class DesktopHostSupervisor {
       this.reads.delete(id);
       pending.reject(new Error("Desktop Host request expired or document changed"));
     };
+    const abort = () => withdraw(false);
     return new Promise<unknown>((resolve, reject) => {
-      const timeout = timeoutMs > 0 ? setTimeout(withdraw, timeoutMs).unref() : undefined;
-      signal?.addEventListener("abort", withdraw, { once: true });
+      const timeout = timeoutMs > 0 ? setTimeout(() => withdraw(true), timeoutMs).unref() : undefined;
+      signal?.addEventListener("abort", abort, { once: true });
       this.reads.set(id, { resolve, reject, timeout });
       this.send({ jsonrpc: "2.0", id, method, params });
-    }).finally(() => signal?.removeEventListener("abort", withdraw));
+    }).finally(() => signal?.removeEventListener("abort", abort));
   }
 
   private refreshNative(requestId: string, refresh: () => Promise<void> | void) {
@@ -626,6 +689,7 @@ export class DesktopHostSupervisor {
   private clearTimer(): void {
     this.cancelTimer?.();
     this.cancelTimer = undefined;
+    this.probe = undefined;
   }
 
   dispose(): Promise<void> {
