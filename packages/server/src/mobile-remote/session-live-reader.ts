@@ -39,7 +39,6 @@ export function mobileOffer(value: unknown, directory: boolean, live: boolean) {
 export class MobileSessionStream {
   private readonly watched = new Map<string, { id: string; n: number }>();
   private generation = 0;
-  private readonly pending = new Set<{ sessionId: string }>();
   private peer?: ReturnType<MobileLiveAdapter>;
   private flow: SessionNoticeFlow;
   constructor(
@@ -68,31 +67,12 @@ export class MobileSessionStream {
   private retire() {
     this.generation++;
     this.watched.clear();
-    this.pending.clear();
     this.peer?.close();
     this.peer = undefined;
   }
   close() {
     this.flow.close();
     this.retire();
-  }
-  hidesLegacy(payload: string) {
-    if (!this.watched.size && !this.pending.size) return false;
-    try {
-      const frame = JSON.parse(payload);
-      const sessionId =
-        frame?.type === "session.stream" || frame?.type === "session.snapshot"
-          ? frame.sessionId
-          : frame?.method === "agent/streamEvent" && frame.id === undefined
-            ? frame.params?.sessionId
-            : undefined;
-      return (
-        typeof sessionId === "string" &&
-        (this.watched.has(sessionId) || [...this.pending].some((p) => p.sessionId === sessionId))
-      );
-    } catch {
-      return false;
-    }
   }
   private push(notice: LiveNotice) {
     const { subscriptionId, sessionId, n } = notice.params;
@@ -134,7 +114,6 @@ export class MobileSessionStream {
         if (this.generation === generation) this.flow.resync();
       },
     ));
-    if ("sessionId" in address) this.pending.add(address);
     let answer: Awaited<ReturnType<typeof peer.request>> | undefined;
     try {
       answer = await peer.request(method, address);
@@ -161,8 +140,6 @@ export class MobileSessionStream {
     } catch (error) {
       if (answer && "result" in answer) answer.cancel();
       throw error;
-    } finally {
-      if ("sessionId" in address) this.pending.delete(address);
     }
   }
 }

@@ -362,9 +362,13 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 - 归一化存储：按 id 存轮和条目，页和通知都是按 id 覆盖。
 - **有限的内存缓存**：最近打开的 8 个会话保留快照和对应水位，切回去先显示快照，后台用 `changes` 对账。翻出来的更早历史按内存预算淘汰，只留最近几页。设备解绑、撤权、Host 身份或会话 `incarnation` 变化时清掉对应缓存。这一版不落盘；要删的是旧的磁盘 `transcript-cache/` 和各端自己的拼装缓存。
+- 手机从 `projects/list` 收到新的授权范围时，立即清掉已移出范围的项目行、当前会话和对应缓存。保留仍获授权的项目行，后续分页繁忙时也一样。较早发出的请求不能覆盖较新的范围。无项目会话按 Host 对该会话的独立授权判断。范围更新后第一次通知订阅者时，项目、会话行、当前选择和详情就要一致。
+- 手机初连和重连都等到客户端就绪才允许刷新目录或选择会话。握手完成后如果仍在恢复旧会话，调用立即失败，不发送新请求、不排队、不改变选择。重连时并行恢复目录、当前会话和待核实的输入。某一项先失败时，仍要等其余恢复请求结束才发布就绪状态。保留各自的错误和重试入口。
 - **四种状态分开**：空会话、加载中、加载失败、已登记但还没有内容，各有自己的状态值。加载失败不能显示成「发一条消息开始」。
+  - 手机列表只显示当前授权的登记行，不混入旧列表。模型按钮没有当前草稿选择时，从同一会话的目录设置和生效值恢复，不把上次运行时当作下一轮的模型。打开失败时可直接重试当前会话，重试期间仍处于加载状态。
 - 管打开、分页、订阅、断线对账、乐观显示自己刚发的消息（按 `clientMessageId` 和回执对上）。
 - 传输可换：桌面的 MessagePort、Hub 的 WebSocket、手机的直连或中继。
+- Web 包公开发布，共享客户端包保持私有。Web 构建把同一份客户端实现和所需类型随包交付，安装者无需单独安装私有包。手机由 Metro 加载同一份客户端源码。用仓库外的独立安装和手机打包分别验证。
 
 桌面「会话历史」从客户端的已授权目录读取，包含已归档的工作会话。标题和活动时间使用宿主返回的字段，重命名和清空自定义标题用 `sessions/updateMeta`。目录没有日志文件的物理大小，列表省去该字段，保留按标题和会话 id 查找、排序及翻页。「查看记录」按轮和条目只读展示，不导入工作区，不改变工作台当前会话。读取失败或失去授权时不回查旧目录或原始消息。
 
@@ -385,7 +389,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 端 | 换成 | 删掉 |
 |---|---|---|
 | 桌面渲染层 | 用客户端包的存储；现有消息组件改成按条目类型画 | `messages-reducer/`、`renderer/types.ts` 的 `applyStreamEvent`、`streamCoalescer.ts`、`outputJournalRecovery.ts`、`useTranscriptBuckets.ts` 里的三段式加载、`transcript-cache/`、IPC `sessions:outputJournal` / `sessions:transcriptPage`、localStorage 里的会话索引和权限/模型覆盖 |
-| 网页 Hub | 同上 | `serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
+| 网页 Hub | 主聊天目录和会话共用当前 WebSocket 上的 v3 客户端。重连后重新协商，按原水位对账 | 主聊天目录的 `readManagedSessions` 调用、`serve/sessionOutputPage`、`hub-output.ts` 的 `reduceStream` 用法、未登记会话的回退路径 |
 | 手机 | 同上；`WorkSessionTranscript` 和 `ChatItemView` 合成一套按类型画的组件，命令画终端块、改动画 diff、子代理可点进去 | `mobileSessionReads.ts` 的轮询和追帧、`mobileOutputClient.ts` 的旧历史接口（`session.history*`、`session.outputJournal`、`session.stream`）、`MobileHistoryItem` |
 | CLI 房间界面 | 就是普通会话界面，加「只读观察 / 接管」的状态条 | `CCConversationView` 的 `roomMsgToEvent` / `ccHistoryToEvents` |
 
@@ -413,7 +417,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 4 | **实时**：`subscribe`、条目通知、`sessions/changes` 对账、中继限频 | `desktop-host/`、`mobile-remote/` | 断线、积压触发 resync、Host 重启换 `epoch` 三种情况下，客户端最终状态和直接读历史一致 · 完成 · [#858](https://github.com/cjhyy/codeshell/pull/858) |
 | 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 · 完成 · [#859](https://github.com/cjhyy/codeshell/pull/859) |
 | 6 | **桌面迁移** | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
-| 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） |
+| 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） · [#872](https://github.com/cjhyy/codeshell/pull/872) |
 | 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 · [#871](https://github.com/cjhyy/codeshell/pull/871) |
 | 8.5 | **迁移脚本**（§6.1） | `scripts/`、`packages/host` 导出的登记和投影函数 | 拿本机真实旧会话目录的副本跑：dry-run 清单正确；apply 后能打开、能继续发消息；重跑不重复；迁不了的有明确原因 |
 | 9 | **删除旧层 + 验收** | 各处 | §7 的删除清单清零；全仓契约和预算测试；真机：电脑和 iPhone 同时开同一个会话，发图、跑长命令、断网重连、往上翻旧消息 |
@@ -1319,3 +1323,42 @@ D5：`forgetEphemeralSession` 只在显式关闭时删除，空闲卸载不再�
 §6.1 的执行顺序调整为先验证再登记。逐个核对项目绑定、续发所需的 transcript 和已发布日志，用 Host 的 SessionHistoryIndex 在临时库从头校验并投影。再用 SessionV2Directory 的登记事务复核发布头，写入目录、来源、元数据、设置、活动摘要及该会话的索引。任一步写入失败就回滚，首次登记只推进一次项目版本。预览和 --rebuild 使用目录库副本，--rebuild 配合 --apply 只替换已登记会话的索引。保留原有 hostId、草稿及输入回执，不恢复未完成的归档操作，不新增协议或启动时迁移。
 
 缺少可核实的创建来源时保留 unknown。无项目会话只接受 Host 的 no-repo 根，自动化须有项目绑定。缺少登记或续发所需字段、只有 transcript、日志校验失败、子会话和临时会话均列明原因后跳过。日志绑定包含目录和文件的物理身份，复制到其他位置后身份变化也会被拒绝。脚本不修改旧文件，不重绑日志或补造事件。
+
+**第 7 步，手机握手与 Web 包的交付边界**
+
+§7、§13.5 在 `c468f6305` 核对。手机入口 `useRemoteApp` 通过 `MobileSessionReads` 使用旧读取器。在支持推送和不支持推送的两组模拟 Host 上，手机均只声明版本 2，未进入版本 3 的目录和摘要读取。主审六项对照中协议样本和旧版拒绝通过，直连、中继、目录更新和错误 Host 分类待修。发布清单中 Web 公开、共享客户端私有，补充 §7 的打包和独立消费验收。保留现有版本 2 的冻结定义，不增加回退读口。
+
+§7、§13.5 在手机传输层首次接入时复核。桌面 Host 的 `projects/list` 返回已授权项目。原手机入口在请求会话分页前就应用该范围。新入口的 18 项传输测试通过后，另用两种推送配置各验五项。项目移除后仍显示当前会话、两次刷新倒序返回使旧项目重现、范围缩小后列表繁忙仍保留旧项目，三种情况在两种配置下都复现。摘要重连和设备解绑对照通过。补充 §7 的目录刷新约束，保留无项目会话的独立判断。
+
+§7、§13.5 在 `d7e973e31` 复核。推送和轮询两种模式下，目录刷新和客户端原有 12 项检查通过。逐次记录订阅者收到的快照后，发现新项目范围为空时，共享客户端先清除选择并同步通知，手机端此时还发布了一次旧项目和会话行。另在重连握手完成后暂缓历史回包，手机状态仍为连接中，刷新与选择却已发出请求并改变选择。两项各在两种模式下复现。另测已选中和未打开的会话，目录繁忙时保留、项目明确拒绝时清空，八项对照通过。补充 §7 的首个快照和重连验收条件。
+
+§7、§13.5 在手机重连时分别暂缓目录和历史回包。另一项先返回繁忙时，`SessionClient.resume` 的 `Promise.all` 提前失败，手机端据握手结果发布就绪状态。推送和轮询各复现两种顺序。两项都成功的对照均等待恢复结束。输入回执核对已经等到各自请求结束。补充 §7 的就绪条件，不改变忙时保留已授权内容的规则。
+
+§7、§13.11 在 `5f2a80369` 核对手机实际入口。`useRemoteApp` 仍用 `MobileSessionReads` 打开会话，未登记时可走旧历史。已登记会话读取失败时，`WorkSessionTranscript` 的错误分支直接返回文字，无法触发另一分支的重试。另用通过 v3 校验的合成目录行单测 `listedWorkSessions`。原生、Codex 和 Claude Code 各验选择值与生效值相同、仅有生效值两种情况，六次都丢了模型。仅旧列表有的会话也混入结果。无模型、同编号旧模型、拒绝访问和版本不符四项对照通过。B-15、B-16 需在手机生产入口切换后再验收。
+
+**12-19 第 7 步网页 Hub 接入前核对（`c468f6305`）。**
+
+§7、§13.1 用已登记的合成会话连接独立 Hub。网页主聊天在首连和重连时都用 HTTP 读取目录，选中会话后只申请版本 2，随后调用 `session-v2/resolve` 和 `serve/sessionOutputPage`。断线期间追加的一轮在重连后可见。另用模拟传输复现握手返回 `-32601` 时网页会回退到 `agent/query` 的 `session_detail`。迁移时主聊天的目录、正文和恢复路径都要切换，协商失败不得再读旧记录。
+
+同一回环场景下，共享客户端两次都协商到版本 3，重连时从水位 4 调用 `sessions/changes` 补到 8。按轮次序号排列后，两轮共四个条目的标识、类型、更新序号和正文均与重新 `sessions/open` 一致。两次独立复验结果相同。此项只验证接入前的读取链路，网页切换后还需重跑。
+
+§7、§13.1 首发也依赖旧的 `resolve`。用 Hub 的 SQLite 输入登记和模拟写入器延迟写入用户消息，网页和共享客户端重连后都能按原标识核对回执，均只派发一次。用 v3 时从当前连接的 `projects/list` 取得项目标识，首发不需要预先登记草稿。明确拒绝时，网页保留原草稿。
+
+§13.1 用隔离浏览器打开独立 Hub 提供的网页构建产物。合成用户条目带有附件及展示正文，旧网页显示了模型输入，未显示附件名。按条目标识请求则能读回完全相同的附件字节。迁移验收要同时核对页面正文、附件入口及实际请求的五个标识，不能只查服务端读取结果。
+
+**12-20 第 7 步协议边界**
+
+- 依 §5.3，子代理历史按父条目通过 `items/list { parentItemId }` 分页读取，停止和引导的凭据随 `session/status` 实时下发，不写入历史。保留控制命令，删除 `session.subagentTranscript` 和独立的历史与权限查询。
+- 依 §7 删除清单移除 `session.stream`。账户设备执行是主进程内部消费者，不属于渲染层，为缩小改动范围改用已有的 `agent/streamEvent` 通知。手机工作会话只消费 v3，移除旧流双信封隔离逻辑。
+- 依 §13.1、§13.2，外部运行时截短结束事件的回复副本时显式设置 `turn_complete.textTruncated`。折叠保留已有增量正文及其全文地址，无增量时展示仅有的副本。无标记仍按结束文本纠正，不猜测正文，也不特殊处理旧日志。
+
+**12-20 第 7 步回归场景对照**
+
+| 原场景 | v3 验收 |
+| --- | --- |
+| 首次进入、旧目录分页、未登记、授权缩小、乱序回包、重连 | `packages/web/src/hooks/mobileSessionReads.test.ts`、`packages/web/src/session/mobileSession.test.ts`、`useRemoteApp.test.tsx` 覆盖目录、订阅和首个快照。旧 Host 拒绝读取，不回退。B-15、B-16 另见 TODO.md |
+| 历史拼装、长输出、图片、手机与桌面续读一致 | `tests/session-v3-phone-acceptance.test.ts` 对照条目和摘要帧。原生及外部运行时的手机 smoke 经认证连接检查正文、附件和冷重启。折叠测试覆盖有标记保留正文、无标记纠正、仅结束副本三例 |
+| 同设备 v2 与 v3 两条连接隔离旧流 | 删除 `session.stream` 后不再构造双信封。手机验收检查摘要订阅没有工具明细，`mobile-client-event-validator.test.ts` 拒绝旧请求，`cloud-account-relay.test.ts` 验证账户设备执行。v2 冻结契约单独测试 |
+| 子代理历史、停止、引导、迟到的凭据 | `subagent-control.test.ts` 验证 attempt 轮换、跨父会话和兄弟隔离。手机验收核对实时控制项撤回。配对网页和手机按父条目展开，`test-subagent-state-browser.mjs` 在两种宽度检查子任务和工具卡，失败保留演练改用缺失结果替代固定旧 reducer |
+| Hub 旧分页、未登记回退、运行状态与提交回执 | `useHubController.restart.test.tsx` 用真实索引核对重启、回执自动恢复及状态先后顺序。`test-chat-operations-browser.mjs` 挂起 open 或 changes，验证切换会话时迟到的回复。旧日志探测窗口随旧接口删除 |
+| 手工旧 Host 脚本 | 下线依赖旧手机历史和流信封的脚本。目录、输入、队列、审批、目标和控制场景分别由钩子、浏览器、手机工程及输出 smoke 覆盖。真机联合验收仍在第 9 步 |

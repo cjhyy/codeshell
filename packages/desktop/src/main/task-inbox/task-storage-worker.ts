@@ -7,14 +7,20 @@ import {
 import { FocusLogStore } from "../../host/composition/focus-log-store.js";
 import { isApprovalLogCommand, runApprovalLog } from "../../host/composition/approval-log.js";
 import { runCookieFileWork } from "../../host/composition/cookie-files.js";
-import { commitLinkedFileSources, type LinkedFileWork } from "../../host/composition/linked-file-sources.js";
-import { readMobileInputEvidence, rememberMobileInput } from "../../host/composition/mobile-input-evidence.js";
+import {
+  commitLinkedFileSources,
+  type LinkedFileWork,
+} from "../../host/composition/linked-file-sources.js";
+import {
+  readMobileInputEvidence,
+  rememberMobileInput,
+} from "../../host/composition/mobile-input-evidence.js";
 import { readTranscriptContext } from "../../host/composition/transcript-context.js";
 import { storedAttentionReceipts } from "../../host/composition/mimi-attention-receipts.js";
-import {storedMimiProactiveState} from "../../host/composition/mimi-proactive-state.js";
-import {StoredMimiConversationRoutes} from "../../host/composition/mimi-conversation-routes.js";
+import { storedMimiProactiveState } from "../../host/composition/mimi-proactive-state.js";
+import { StoredMimiConversationRoutes } from "../../host/composition/mimi-conversation-routes.js";
 import { changeSessionFiles } from "../../host/composition/session-files.js";
-import {StoredMimiNoticeLedger} from "../../host/composition/mimi-notice-ledger.js";
+import { StoredMimiNoticeLedger } from "../../host/composition/mimi-notice-ledger.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { readStoredGoal } from "../../host/composition/goal-recovery.js";
 import { StoredMimiRules } from "../../host/composition/mimi-rules.js";
@@ -24,7 +30,7 @@ import { changeAgentDefinition, type AgentDefinitionWork } from "../hosted-agent
 import { isProfileLibraryChange } from "../../shared/profile-library.js";
 import { changeProfileLibrary } from "../hosted-profile-library.js";
 import { isMemoryCommand, writeHostedMemory } from "../hosted-memory.js";
-import {storedMimiTurns} from "../../host/composition/mimi-turn-storage.js";
+import { storedMimiTurns } from "../../host/composition/mimi-turn-storage.js";
 import { StoredMimiWorkMemory } from "../../host/composition/mimi-work-memory.js";
 import { dirname, join, isAbsolute } from "node:path";
 import { StoredMimiRecords } from "../../host/composition/mimi-records.js";
@@ -88,11 +94,11 @@ catalog.onChanged((snapshot) => {
 let runLedger: RunOperationStorage | undefined;
 let ledger: OperationStorage | undefined;
 let attentionReceipts: ReturnType<typeof storedAttentionReceipts> | undefined;
-let proactiveState:ReturnType<typeof storedMimiProactiveState>|undefined;
-let conversationRoutes:StoredMimiConversationRoutes|undefined;
-let noticeLedger:StoredMimiNoticeLedger|undefined;
+let proactiveState: ReturnType<typeof storedMimiProactiveState> | undefined;
+let conversationRoutes: StoredMimiConversationRoutes | undefined;
+let noticeLedger: StoredMimiNoticeLedger | undefined;
 let mimiRules: StoredMimiRules | undefined;
-let mimiTurns:ReturnType<typeof storedMimiTurns>|undefined;
+let mimiTurns: ReturnType<typeof storedMimiTurns> | undefined;
 let mimiWork: StoredMimiWorkMemory | undefined;
 let mimi: StoredMimiRecords | undefined;
 let batches: OperationBatches | undefined;
@@ -109,12 +115,17 @@ await serveSessionIndexWorker({
     return tasks.close?.(ctx);
   },
   async handle(ctx, command, payload) {
-    const directory = () => sessionV2 ??= new SessionV2Directory(
-        join(codeShellHome(), "session-v2"), ctx.sessionsRoot, join(codeShellHome(), "no-repo"),
-      );
+    const directory = () =>
+      (sessionV2 ??= new SessionV2Directory(
+        join(codeShellHome(), "session-v2"),
+        ctx.sessionsRoot,
+        join(codeShellHome(), "no-repo"),
+      ));
     const catalogArchive = (id: string) => {
       const state = directory().archiveState(id);
-      return state.registered ? state.archivedAt !== undefined : readCatalogArchive(ctx.sessionsRoot, id);
+      return state.registered
+        ? state.archivedAt !== undefined
+        : readCatalogArchive(ctx.sessionsRoot, id);
     };
     if (command.startsWith("session-v2/")) {
       sessionV2 = directory();
@@ -124,7 +135,9 @@ await serveSessionIndexWorker({
         case "session-v2/archiveState":
           return sessionV2.archiveState(payload as string);
         case "session-v2/directory":
-          return sessionV2.directory.run(payload as Parameters<SessionV2Directory["directory"]["run"]>[0]);
+          return sessionV2.directory.run(
+            payload as Parameters<SessionV2Directory["directory"]["run"]>[0],
+          );
         case "session-v2/hostId":
           return sessionV2.hostId;
         case "session-v2/generatedTitle":
@@ -161,8 +174,6 @@ await serveSessionIndexWorker({
           return sessionV2.historyIdentity(
             ...(payload as Parameters<SessionV2Directory["historyIdentity"]>),
           );
-        case "session-v2/registeredSessions":
-          return (payload as string[]).filter((id) => sessionV2!.ownsSession(id));
         case "session-v2/stageDraftSettings":
           return sessionV2.stageDraftSettings(
             ...(payload as Parameters<SessionV2Directory["stageDraftSettings"]>),
@@ -210,13 +221,24 @@ await serveSessionIndexWorker({
           throw new Error("Unknown Session v2 storage command");
       }
     }
-    if (command === "cookies/materialize" || command === "cookies/inspect" || command === "cookies/sweep")
+    if (
+      command === "cookies/materialize" ||
+      command === "cookies/inspect" ||
+      command === "cookies/sweep"
+    )
       return runCookieFileWork(command, payload as Parameters<typeof runCookieFileWork>[1]);
-    if (command === "sources/addLinkedFiles") return commitLinkedFileSources(payload as LinkedFileWork);
+    if (command === "sources/addLinkedFiles")
+      return commitLinkedFileSources(payload as LinkedFileWork);
     if (command === "transcripts/mobileInput")
-      return readMobileInputEvidence(ctx.sessionsRoot, payload as Parameters<typeof readMobileInputEvidence>[1]);
+      return readMobileInputEvidence(
+        ctx.sessionsRoot,
+        payload as Parameters<typeof readMobileInputEvidence>[1],
+      );
     if (command === "transcripts/context")
-      return readTranscriptContext(ctx.sessionsRoot, payload as Parameters<typeof readTranscriptContext>[1]);
+      return readTranscriptContext(
+        ctx.sessionsRoot,
+        payload as Parameters<typeof readTranscriptContext>[1],
+      );
     if (command === "usage/reconcile" || command === "usage/summary")
       return usageIndexCommand(ctx, command, payload);
     if (command === "focus/log") {
@@ -227,16 +249,36 @@ await serveSessionIndexWorker({
     if (isApprovalLogCommand(command)) return runApprovalLog(ctx.sessionsRoot, command, payload);
     if (command === "sessions/archive" || command === "sessions/deleteFiles") {
       if (command === "sessions/archive") sessionV2 = directory();
-      return changeSessionFiles(ctx.sessionsRoot, command, payload as Parameters<typeof changeSessionFiles>[2], sessionV2);
+      return changeSessionFiles(
+        ctx.sessionsRoot,
+        command,
+        payload as Parameters<typeof changeSessionFiles>[2],
+        sessionV2,
+      );
     }
-    if (command === "goals/read" || command === "goals/resume" || command === "goals/recent" || command === "goals/attention")
+    if (
+      command === "goals/read" ||
+      command === "goals/resume" ||
+      command === "goals/recent" ||
+      command === "goals/attention"
+    )
       return readStoredGoal(command, payload, new SessionManager(ctx.sessionsRoot));
     if (command === "agents/save" || command === "agents/delete")
       return changeAgentDefinition(command, payload as AgentDefinitionWork);
-    if (isProfileLibraryChange(command)) return changeProfileLibrary(command,payload as Parameters<typeof changeProfileLibrary>[1]);
+    if (isProfileLibraryChange(command))
+      return changeProfileLibrary(command, payload as Parameters<typeof changeProfileLibrary>[1]);
     if (isMemoryCommand(command))
       return writeHostedMemory(command, payload as Parameters<typeof writeHostedMemory>[1]);
-    if (command === "mimi/attentionReceipts" || command === "mimi/proactiveState" || command === "mimi/conversationRoutes" || command === "mimi/noticeLedger" || command === "mimi/rules" || command === "mimi/turnStorage" || command === "mimi/records" || command === "mimi/workMemory") {
+    if (
+      command === "mimi/attentionReceipts" ||
+      command === "mimi/proactiveState" ||
+      command === "mimi/conversationRoutes" ||
+      command === "mimi/noticeLedger" ||
+      command === "mimi/rules" ||
+      command === "mimi/turnStorage" ||
+      command === "mimi/records" ||
+      command === "mimi/workMemory"
+    ) {
       const directory = workerData?.config?.taskInboxDirectory;
       if (typeof directory !== "string" || !isAbsolute(directory))
         throw Error("Desktop data directory unavailable");
@@ -245,25 +287,27 @@ await serveSessionIndexWorker({
         attentionReceipts ??= storedAttentionReceipts(root);
         return attentionReceipts(payload as Parameters<typeof attentionReceipts>[0]);
       }
-      if (command==="mimi/proactiveState") {
-        proactiveState??=storedMimiProactiveState(root);
+      if (command === "mimi/proactiveState") {
+        proactiveState ??= storedMimiProactiveState(root);
         return proactiveState(payload as Parameters<typeof proactiveState>[0]);
       }
-      if (command==="mimi/conversationRoutes") {
-        conversationRoutes??=new StoredMimiConversationRoutes(root);
-        return conversationRoutes.run(payload as Parameters<StoredMimiConversationRoutes["run"]>[0]);
+      if (command === "mimi/conversationRoutes") {
+        conversationRoutes ??= new StoredMimiConversationRoutes(root);
+        return conversationRoutes.run(
+          payload as Parameters<StoredMimiConversationRoutes["run"]>[0],
+        );
       }
-      if(command==="mimi/noticeLedger"){
-        noticeLedger??=new StoredMimiNoticeLedger(root);
+      if (command === "mimi/noticeLedger") {
+        noticeLedger ??= new StoredMimiNoticeLedger(root);
         return noticeLedger.run(payload as Parameters<StoredMimiNoticeLedger["run"]>[0]);
       }
       if (command === "mimi/rules") {
         mimiRules ??= new StoredMimiRules(root);
         return mimiRules.run(payload as Parameters<StoredMimiRules["run"]>[0]);
       }
-      if(command==="mimi/turnStorage"){
-        mimiTurns??=storedMimiTurns(root);
-        return {value:await mimiTurns(payload as Parameters<typeof mimiTurns>[0])};
+      if (command === "mimi/turnStorage") {
+        mimiTurns ??= storedMimiTurns(root);
+        return { value: await mimiTurns(payload as Parameters<typeof mimiTurns>[0]) };
       }
       if (command === "mimi/workMemory") {
         mimiWork ??= new StoredMimiWorkMemory(root);
@@ -277,7 +321,10 @@ await serveSessionIndexWorker({
     if (isCatalogEdit(command))
       return writeHostedCatalog(command, payload as Parameters<typeof writeHostedCatalog>[1]);
     if (isProjectMigrationCommand(command))
-      return writeHostedProjectMigration(command, payload as Parameters<typeof writeHostedProjectMigration>[1]);
+      return writeHostedProjectMigration(
+        command,
+        payload as Parameters<typeof writeHostedProjectMigration>[1],
+      );
     if (isProjectRegistryCommand(command))
       return writeHostedProjectRegistry(
         command,
@@ -311,7 +358,11 @@ await serveSessionIndexWorker({
       return ledger.review(sessionId, key);
     }
     if (command === "catalog/reconcileArchives") {
-      if (!Array.isArray(payload) || payload.length > 64 || !payload.every(id => typeof id === "string"))
+      if (
+        !Array.isArray(payload) ||
+        payload.length > 64 ||
+        !payload.every((id) => typeof id === "string")
+      )
         throw Error("Invalid catalog archive batch");
       const before = catalogRevision;
       const snapshot = await catalog.reconcileArchives(payload, catalogArchive);

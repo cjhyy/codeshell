@@ -7,8 +7,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act } from "react";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import { buildWrappedOnStream, createRunOutputJournalPolicy } from "../../core/src/engine/run-stream.js";
-import { createHubSessionInput } from "../../server/src/serve/hub-session-input.js";
+import {
+  buildWrappedOnStream,
+  createRunOutputJournalPolicy,
+} from "../../core/src/engine/run-stream.js";
+import { SessionLiveDecisions, SessionLiveSource } from "../../host/dist/index.session-v2.js";
+import { isHubHistoryMethod } from "../../server/src/serve/hub-session-history.js";
+import {
+  createHubSessionInput,
+  type HubSessionConnection,
+} from "../../server/src/serve/hub-session-input.js";
+import { createSessionIndex } from "../../server/src/session-index.js";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { useHubController } from "./useHubController.js";
@@ -23,10 +32,23 @@ const originalFetch = globalThis.fetch;
 const OriginalSocket = globalThis.WebSocket;
 const cleanups: Array<() => Promise<void> | void> = [];
 
+/** User and reply texts the Hub shows from its shared v3 feed, in order. */
+function shownRows(app: ReturnType<typeof useHubController>, type?: "agentMessage") {
+  const feed = app.sessionFeed;
+  return [
+    ...(feed?.items ?? []).flatMap((item) =>
+      (item.type === "userMessage" || item.type === "agentMessage") && (!type || item.type === type)
+        ? [item.text.text]
+        : [],
+    ),
+    ...(type ? [] : (feed?.optimistic ?? []).map((input) => input.text)),
+  ];
+}
+
 class Socket {
   static OPEN = 1;
   static instances: Socket[] = [];
-  static respond?: (request: Request) => unknown;
+  static respond?: (request: Request, socket: Socket) => unknown;
   readyState = 0;
   onclose?: (event: { code: number }) => void;
   onopen?: () => void;
@@ -42,9 +64,120 @@ class Socket {
     this.onmessage?.({ data: JSON.stringify(message) });
   }
   send(raw: string) {
-    const response = Socket.respond?.(JSON.parse(raw) as Request);
-    if (response !== undefined) queueMicrotask(() => this.deliver(response));
+    const response = Socket.respond?.(JSON.parse(raw) as Request, this);
+    if (response instanceof Promise)
+      void response.then(
+        (answer) => answer !== undefined && this.readyState === 1 && this.deliver(answer),
+      );
+    else if (response !== undefined) queueMicrotask(() => this.deliver(response));
   }
+}
+
+/** The real Hub stack, dispatched per socket as headless-server does: v3
+ * directory and history reads, then the Session input handler. A restart
+ * replaces the SessionManager, index and handler over the same storage. */
+function realHub(root: string, running: (sessionId: string) => boolean) {
+  const cwd = join(root, "work");
+  const data = join(root, "data");
+  const storage = join(root, "sessions");
+  mkdirSync(cwd);
+  const start = () => {
+    const sessions = new SessionManager(storage);
+    const index = createSessionIndex(storage, { historyDirectory: join(data, "session-v2") });
+    const input = createHubSessionInput(data, cwd, hubProject, sessions, undefined, () => index);
+    return { sessions, index, input };
+  };
+  let stack = start();
+  const stop = async () => {
+    stack.input.close();
+    await stack.index.close();
+  };
+  cleanups.push(() => stop());
+  const decisions = new SessionLiveDecisions({ publish: () => true });
+  const source = new SessionLiveSource();
+  const sockets = new WeakMap<
+    Socket,
+    { connection: HubSessionConnection; waiting: Map<unknown, (reply: unknown) => void> }
+  >();
+  const bind = (socket: Socket) => {
+    let bound = sockets.get(socket);
+    if (bound) return bound;
+    const connection: HubSessionConnection = {};
+    const waiting = new Map<unknown, (reply: unknown) => void>();
+    const login = { username: "fixture", isAuthorized: () => socket.readyState !== 3 };
+    connection.directory = stack.input.connectDirectory!(connection, {
+      login,
+      source,
+      decisions,
+      backlogged: () => false,
+      live: (id) => ({ running: running(id), pendingApprovals: 0, pendingQuestions: 0 }),
+      send: (line) => {
+        const message = JSON.parse(line) as { id?: unknown };
+        const answer = waiting.get(message.id);
+        waiting.delete(message.id);
+        if (answer) answer(message);
+        else if (socket.readyState === 1) queueMicrotask(() => socket.deliver(message));
+        return true;
+      },
+    });
+    cleanups.push(() => connection.directory?.close());
+    bound = { connection, waiting };
+    sockets.set(socket, bound);
+    return bound;
+  };
+  let pending = 0;
+  const track = <T,>(work: Promise<T>) => {
+    pending++;
+    return work.finally(() => pending--);
+  };
+  return {
+    cwd,
+    /** Waits until every read the Hub started has answered (index reads take real time). */
+    async settled() {
+      for (let quiet = 0, i = 0; quiet < 3 && i < 500; i++) {
+        for (let j = 0; j < 12; j++) await flushMicrotasks();
+        quiet = pending ? 0 : quiet + 1;
+        await new Promise((resolve) => setTimeout(resolve, pending ? 10 : 1));
+      }
+    },
+    get sessions() {
+      return stack.sessions;
+    },
+    ask: (method: string, params: unknown) =>
+      stack.input.handle(method, params, "fixture") as Reply,
+    restart: async () => {
+      await stop();
+      stack = start();
+    },
+    /** One browser request; undefined when the Hub does not own the method. */
+    answer(request: Request, socket: Socket, onRun?: (run: unknown) => void): unknown {
+      const { id, method, params } = request;
+      const { connection, waiting } = bind(socket);
+      if (connection.directory?.handles(method))
+        return track(
+          new Promise((resolve) => {
+            waiting.set(id, resolve);
+            void connection.directory!.handle(method, id, params);
+          }),
+        );
+      if (isHubHistoryMethod(method) && stack.input.history)
+        return track(
+          stack.input.history
+            .read({ method, id, params }, connection, {
+              username: "fixture",
+              isAuthorized: () => socket.readyState !== 3,
+            })
+            .then((line) => JSON.parse(line) as unknown),
+        );
+      const reply = stack.input.handle(method, params, "fixture", connection) as Reply;
+      if (!reply) return undefined;
+      if (reply.run) {
+        onRun?.(reply.run);
+        return { id, result: reply.run.finish() };
+      }
+      return { id, ...reply };
+    },
+  };
 }
 
 afterEach(async () => {
@@ -66,9 +199,18 @@ function environment() {
   for (const [target, name, descriptor] of [
     [window, "location", { get: () => location }],
     [globalThis, "location", { get: () => location }],
-    [window, "history", { value: { state: null, replaceState(_s: unknown, _u: string, url: string | URL) {
-      location = new URL(String(url), location);
-    } } }],
+    [
+      window,
+      "history",
+      {
+        value: {
+          state: null,
+          replaceState(_s: unknown, _u: string, url: string | URL) {
+            location = new URL(String(url), location);
+          },
+        },
+      },
+    ],
   ] as const) {
     const previous = Object.getOwnPropertyDescriptor(target, name);
     Object.defineProperty(target, name, { configurable: true, ...descriptor });
@@ -79,36 +221,46 @@ function environment() {
   }
 }
 
-/** Real Hub input handler, SQLite directory, SessionManager and output writer. */
+/** Real Hub stack (input handler, SQLite directory, session index) and output writer. */
 async function interruptedHub(terminal: boolean, cold: boolean) {
   environment();
   const root = mkdtempSync(join(tmpdir(), "hub-restart-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const cwd = join(root, "work");
-  const data = join(root, "data");
-  const storage = join(root, "sessions");
-  mkdirSync(cwd);
-  let sessions = new SessionManager(storage);
-  let hub = createHubSessionInput(data, cwd, hubProject, sessions);
-  cleanups.push(() => hub.close());
-  const ask = (method: string, params: unknown) => hub.handle(method, params, "fixture") as Reply;
-  const hello = ask("initialize", { sessionVersions: [2], ordinaryInput: true, inputReceipts: true })!
-    .result as { hostId: string };
-  const key = { hostId: hello.hostId, sessionId, projectId: hubProject, operationId: "op-A", inputId: "in-A" };
-  const receipt = () => (ask("session-v2/sessions/getInputReceipt", key)!.result as { status: string }).status;
-  const start = ask(submit, { ...key, channel: "native", input: { task: "A" } })!.run as unknown as {
+  let live = !cold;
+  const real = realHub(root, (id) => id === sessionId && live);
+  const { cwd, ask } = real;
+  const hello = ask("initialize", {
+    sessionVersions: [2],
+    ordinaryInput: true,
+    inputReceipts: true,
+  })!.result as { hostId: string };
+  const key = {
+    hostId: hello.hostId,
+    sessionId,
+    projectId: hubProject,
+    operationId: "op-A",
+    inputId: "in-A",
+  };
+  const receipt = () =>
+    (real.ask("session-v2/sessions/getInputReceipt", key)!.result as { status: string }).status;
+  const start = ask(submit, { ...key, channel: "native", input: { task: "A" } })!
+    .run as unknown as {
     finish(): unknown;
     workerParams: { workspaceContext: { sessionMainRootId: string }; sessionInputToken: string };
   };
   start.finish();
   const { workspaceContext, sessionInputToken } = start.workerParams;
+  const sessions = real.sessions;
   const bundle = sessions.create(cwd, "fixture", "openai", sessionId);
   sessions.saveStateOrUpdateFields(bundle.state, {
     project: { projectId: hubProject, mainRootId: workspaceContext.sessionMainRootId },
     sessionV2CreatedAt: bundle.state.startedAt,
   });
   const anchor = bundle.transcript.append("message", {
-    role: "user", content: "A", clientMessageId: "in-A", sessionInputToken,
+    role: "user",
+    content: "A",
+    clientMessageId: "in-A",
+    sessionInputToken,
   });
   sessions.startSessionRun(bundle.state, anchor.id, "in-A");
   expect(receipt()).toBe("accepted");
@@ -118,7 +270,14 @@ async function interruptedHub(terminal: boolean, cold: boolean) {
     getSession: () => bundle,
     setLatestTodos: () => {},
     userOnStream: (event) => void seen.push(event.type),
-    outputJournal: { ...createRunOutputJournalPolicy(sessions, () => bundle, () => anchor.id), deltaFlushMs: 15 },
+    outputJournal: {
+      ...createRunOutputJournalPolicy(
+        sessions,
+        () => bundle,
+        () => anchor.id,
+      ),
+      deltaFlushMs: 15,
+    },
   });
   stream({ type: "session_started", sessionId, promptTokens: 1 });
   stream({ type: "stream_request_start", turnNumber: 1 });
@@ -129,53 +288,70 @@ async function interruptedHub(terminal: boolean, cold: boolean) {
     stream({ type: "turn_complete", reason: "completed" });
     stream.finish();
   }
-  // The process stops: a new SessionManager and input handler, no live run.
-  const restart = () => {
-    hub.close();
-    sessions = new SessionManager(storage);
-    hub = createHubSessionInput(data, cwd, hubProject, sessions);
+  // The process stops: a new SessionManager, index and input handler, no live run.
+  const restart = async () => {
+    await real.restart();
     expect(receipt()).toBe("accepted");
   };
-  if (cold) restart();
+  if (cold) await restart();
 
-  let live = !cold;
   let revision = live ? 1 : 0;
   const writes: string[] = [];
   const idleAnswers: number[] = [];
-  Socket.respond = ({ id, method, params }) => {
+  Socket.respond = (request, socket) => {
+    const { id, method, params } = request;
     if (method === "serve/sessionRunStatus") {
       const ids = params.sessionIds as string[];
       if (ids.includes(sessionId) && !live) idleAnswers.push(revision);
-      return { id, result: { revision, sessions: ids.map((item) => ({ sessionId: item, running: item === sessionId && live })) } };
+      return {
+        id,
+        result: {
+          revision,
+          sessions: ids.map((item) => ({ sessionId: item, running: item === sessionId && live })),
+        },
+      };
     }
     if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
     if (method === "agent/query") return { id, result: { type: "sessions", data: [] } };
     if (method === submit || method === "agent/run") writes.push(method);
-    const reply = ask(method, params);
-    if (reply?.run) return { id, result: reply.run.finish() };
-    return { id, ...reply };
+    const out = real.answer(request, socket);
+    if (process.env.DBG_HUB)
+      void Promise.resolve(out).then((o) =>
+        console.log(
+          "DBGQ",
+          Socket.instances.indexOf(socket),
+          method,
+          JSON.stringify(o).slice(0, 300),
+        ),
+      );
+    return out;
   };
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
   const app = () => hook.result.current;
-  const step = (fn: () => unknown) => act(async () => {
-    await fn();
-    for (let i = 0; i < 12; i++) await flushMicrotasks();
-  });
+  const step = (fn: () => unknown) =>
+    act(async () => {
+      await fn();
+      await real.settled();
+    });
   const socket = () => Socket.instances.at(-1)!;
-  const open = () => step(() => {
-    socket().readyState = 1;
-    socket().onopen?.();
-  });
+  const open = () =>
+    step(() => {
+      socket().readyState = 1;
+      socket().onopen?.();
+    });
   const select = () => step(() => app().selectSession(sessionId));
   await open();
   await select();
   return {
-    app, select, writes, idleAnswers,
+    app,
+    select,
+    writes,
+    idleAnswers,
     reconnect: async () => {
       live = false;
       revision = 0;
-      restart();
+      await restart();
       await step(() => {
         socket().close();
         app().retryConnection();
@@ -190,7 +366,7 @@ async function interruptedHub(terminal: boolean, cold: boolean) {
       });
       return sent;
     },
-    text: () => app().chat.items.flatMap((item) => (item.kind === "assistant" ? [item.text] : [])).join(""),
+    text: () => shownRows(app(), "agentMessage").join(""),
   };
 }
 
@@ -210,6 +386,9 @@ for (const cold of [true, false])
       // Durable fragments stay; only the replayed run state yields to the Host.
       expect(f.text()).toBe("part one");
       expect(f.app().chat.run).toBe(terminal ? "completed" : "idle");
+      expect(f.app().sessionFeed?.turns.map((turn) => turn.status)).toEqual([
+        terminal ? "completed" : "inProgress",
+      ]);
       expect(f.writes).toEqual([]);
       expect(await f.attempt()).toBe(true);
       // The follow-up is sent once; nothing replays the original input.
@@ -221,63 +400,73 @@ for (const cold of [true, false])
 type ReceiptMode = "held" | "failFirst" | "unknown";
 
 /** Input A sent from this page stays unverified across a real Hub restart. */
-async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning = false, statusUnanswered = false) {
+async function unverifiedInput(
+  terminal: boolean,
+  mode: ReceiptMode,
+  hostRunning = false,
+  statusUnanswered = false,
+) {
   environment();
   const root = mkdtempSync(join(tmpdir(), "hub-receipt-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const cwd = join(root, "work");
-  const data = join(root, "data");
-  const storage = join(root, "sessions");
-  mkdirSync(cwd);
-  let sessions = new SessionManager(storage);
-  let hub = createHubSessionInput(data, cwd, hubProject, sessions);
-  cleanups.push(() => hub.close());
-  const ask = (method: string, params: unknown) => hub.handle(method, params, "fixture") as Reply;
   let restarted = false;
+  const real = realHub(root, () => restarted && hostRunning);
+  const { cwd } = real;
   const writes: Array<{ params: Record<string, unknown>; run: unknown }> = [];
   const held: unknown[] = [];
   let receiptReads = 0;
   const statusRequests: Request[] = [];
-  Socket.respond = (request) => {
+  Socket.respond = (request, socket) => {
     const { id, method, params } = request;
     if (method === "serve/sessionRunStatus" && restarted && statusUnanswered) {
       statusRequests.push(request);
       return undefined;
     }
     if (method === "serve/sessionRunStatus")
-      return { id, result: { revision: 0, sessions: (params.sessionIds as string[]).map((item) => ({
-        sessionId: item, running: restarted && hostRunning,
-      })) } };
+      return {
+        id,
+        result: {
+          revision: 0,
+          sessions: (params.sessionIds as string[]).map((item) => ({
+            sessionId: item,
+            running: restarted && hostRunning,
+          })),
+        },
+      };
     if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
     if (method === "agent/query") return { id, result: { type: "sessions", data: [] } };
-    const reply = ask(method, params);
-    if (method === submit) writes.push({ params, run: reply?.run });
-    if (reply?.run) return { id, result: reply.run.finish() };
+    const reply = real.answer(request, socket, (run) => writes.push({ params, run }));
     if (method === "session-v2/sessions/getInputReceipt" && restarted) {
       receiptReads++;
+      const answer = reply as { result?: object };
       if (mode === "unknown")
-        return { id, result: { ...(reply!.result as object), status: "unknown", turnId: undefined } };
-      if (mode === "failFirst" && receiptReads === 1)
-        return { id, error: { code: -32000, message: "Hub session request could not be verified" } };
+        return { id, result: { ...answer.result, status: "unknown", turnId: undefined } };
+      if ((mode === "held" || mode === "failFirst") && receiptReads === 1)
+        return {
+          id,
+          error: { code: -32000, message: "Hub session request could not be verified" },
+        };
       if (mode === "held") {
-        held.push({ id, ...reply });
+        held.push(reply);
         return undefined;
       }
     }
-    return { id, ...reply };
+    return reply;
   };
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
   const app = () => hook.result.current;
-  const step = (fn: () => unknown) => act(async () => {
-    await fn();
-    for (let i = 0; i < 16; i++) await flushMicrotasks();
-  });
+  const step = (fn: () => unknown) =>
+    act(async () => {
+      await fn();
+      await real.settled();
+    });
   const socket = () => Socket.instances.at(-1)!;
-  const connect = () => step(() => {
-    socket().readyState = 1;
-    socket().onopen?.();
-  });
+  const connect = () =>
+    step(() => {
+      socket().readyState = 1;
+      socket().onopen?.();
+    });
   const attempt = async (text: string) => {
     await step(() => app().setDraft(text));
     let sent = false;
@@ -295,13 +484,16 @@ async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning
   const { workerParams } = run as {
     workerParams: { workspaceContext: { sessionMainRootId: string }; sessionInputToken: string };
   };
+  const sessions = real.sessions;
   const bundle = sessions.create(cwd, "fixture", "openai", id);
   sessions.saveStateOrUpdateFields(bundle.state, {
     project: { projectId: hubProject, mainRootId: workerParams.workspaceContext.sessionMainRootId },
     sessionV2CreatedAt: bundle.state.startedAt,
   });
   const anchor = bundle.transcript.append("message", {
-    role: "user", content: "A", clientMessageId: params.inputId,
+    role: "user",
+    content: "A",
+    clientMessageId: params.inputId,
     sessionInputToken: workerParams.sessionInputToken,
   });
   sessions.startSessionRun(bundle.state, anchor.id, String(params.inputId));
@@ -309,9 +501,21 @@ async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning
     getSession: () => bundle,
     setLatestTodos: () => {},
     userOnStream: () => {},
-    outputJournal: { ...createRunOutputJournalPolicy(sessions, () => bundle, () => anchor.id), deltaFlushMs: 15 },
+    outputJournal: {
+      ...createRunOutputJournalPolicy(
+        sessions,
+        () => bundle,
+        () => anchor.id,
+      ),
+      deltaFlushMs: 15,
+    },
   });
-  await step(() => socket().deliver({ method: "serve/sessionStatus", params: { sessionId: id, running: true, revision: 7 } }));
+  await step(() =>
+    socket().deliver({
+      method: "serve/sessionStatus",
+      params: { sessionId: id, running: true, revision: 7 },
+    }),
+  );
   stream({ type: "session_started", sessionId: id, promptTokens: 1 });
   stream({ type: "stream_request_start", turnNumber: 1 });
   stream({ type: "text_delta", text: "part one" });
@@ -321,27 +525,45 @@ async function unverifiedInput(terminal: boolean, mode: ReceiptMode, hostRunning
     stream.finish();
   }
   await step(() => socket().close());
-  hub.close();
-  sessions = new SessionManager(storage);
-  hub = createHubSessionInput(data, cwd, hubProject, sessions);
+  await real.restart();
   restarted = true;
-  globalThis.fetch = (async () => Response.json({ sessions: [{ sessionId: id, running: false, cwd, startedAt: 1 }] })) as typeof fetch;
+  globalThis.fetch = (async () =>
+    Response.json({
+      sessions: [{ sessionId: id, running: false, cwd, startedAt: 1 }],
+    })) as typeof fetch;
   await step(() => app().retryConnection());
   await connect();
+  expect(receiptReads).toBe(1);
+  if (mode === "held") await step(() => app().selectSession(id));
   return {
-    app, step, attempt, socket, id, statusRequests,
+    app,
+    step,
+    attempt,
+    socket,
+    id,
+    statusRequests,
     /** Answer held run-status requests for this Session. */
-    answerStatus: (requests: Request[], revision: number, running: boolean) => step(() => {
-      for (const request of requests)
-        socket().deliver({ id: request.id, result: { revision, sessions: [{ sessionId: id, running }] } });
-    }),
+    answerStatus: (requests: Request[], revision: number, running: boolean) =>
+      step(() => {
+        for (const request of requests)
+          socket().deliver({
+            id: request.id,
+            result: { revision, sessions: [{ sessionId: id, running }] },
+          });
+      }),
     tasks: () => writes.map((write) => (write.params.input as { task: string }).task),
-    rows: () => app().chat.items.map((item) => ("text" in item ? item.text : "")),
-    releaseReceipts: () => step(() => {
-      for (const answer of held.splice(0)) socket().deliver(answer);
-    }),
+    rows: () => shownRows(app()),
+    releaseReceipts: () =>
+      step(() => {
+        for (const answer of held.splice(0)) socket().deliver(answer);
+      }),
     status: (running: boolean, revision: number) =>
-      step(() => socket().deliver({ method: "serve/sessionStatus", params: { sessionId: id, running, revision } })),
+      step(() =>
+        socket().deliver({
+          method: "serve/sessionStatus",
+          params: { sessionId: id, running, revision },
+        }),
+      ),
   };
 }
 
@@ -470,7 +692,7 @@ test("a newer busy broadcast outranks the idle answer to the post-receipt query"
 });
 
 type Fixture = Awaited<ReturnType<typeof unverifiedInput>>;
-const outputPage = "serve/sessionOutputPage";
+const outputPage = "session-v2/sessions/changes";
 const runStatus = "serve/sessionRunStatus";
 
 /** From now on every request waits; replies go out only when the test says. */
@@ -478,19 +700,38 @@ function inOrder(f: Fixture) {
   const normal = Socket.respond!;
   const queue: Request[] = [];
   const sent: Request[] = [];
-  Socket.respond = (request) => {
+  let restoring = false;
+  Socket.respond = (request, socket) => {
     sent.push(request);
+    if (request.method === "initialize") restoring = true;
+    if (request.method === runStatus) restoring = false;
+    if (
+      restoring ||
+      (![outputPage, runStatus, submit, "session-v2/sessions/getInputReceipt"].includes(
+        request.method,
+      ) &&
+        request.params.type !== "compact")
+    )
+      return normal(request, socket);
     queue.push(request);
     return undefined;
   };
-  const reply = (request: Request, fail: boolean) => f.step(() => f.socket().deliver(fail
-    ? { id: request.id, error: { code: -32603, message: "temporary" } }
-    : normal(request)));
+  const reply = (request: Request, fail: boolean) =>
+    f.step(async () =>
+      f
+        .socket()
+        .deliver(
+          fail
+            ? { id: request.id, error: { code: -32603, message: "temporary" } }
+            : await normal(request, f.socket()),
+        ),
+    );
   return {
     queue,
     methods: () => queue.map((request) => request.method),
     /** Input that left this page: ordinary input or a compaction command. */
-    writes: () => sent.filter((request) => request.method === submit || request.params.type === "compact"),
+    writes: () =>
+      sent.filter((request) => request.method === submit || request.params.type === "compact"),
     next: () => reply(queue.shift()!, false),
     answer: (method: string, fail = false) => {
       const index = queue.findIndex((request) => request.method === method);
@@ -500,7 +741,10 @@ function inOrder(f: Fixture) {
     drain: async (fail = false) => {
       for (let i = 0; i < 20 && queue.length; i++) {
         const request = queue.shift()!;
-        await reply(request, fail && (request.method === outputPage || request.method === runStatus));
+        await reply(
+          request,
+          fail && (request.method === outputPage || request.method === runStatus),
+        );
       }
       expect(queue).toHaveLength(0);
     },
@@ -528,10 +772,11 @@ for (const kind of ["message", "command"] as const)
     test(`a ${kind} waits for the Host's state after reselecting a confirmed interrupted run (${order})`, async () => {
       const text = kind === "command" ? "  /compact  " : "  follow up\n  ";
       const { f, rpc } = await acceptedOnReselect(false, text);
-      const submitDraft = () => f.step(() => {
-        if (kind === "command") f.app().compaction!.submit();
-        else f.app().send();
-      });
+      const submitDraft = () =>
+        f.step(() => {
+          if (kind === "command") f.app().compaction!.submit();
+          else f.app().send();
+        });
       const closed = async () => {
         expect(f.app().chat.run).toBe("running");
         expect(f.app().running).toBe(true);
@@ -584,7 +829,9 @@ for (const kind of ["message", "command"] as const)
     });
     await rpc.drain();
     expect(rpc.writes()).toHaveLength(1);
-    expect(f.app().chat.run).not.toBe("idle");
+    // A command has started, or the next message is still unverified.
+    if (kind === "message") expect(f.app().uncertain).toBe(true);
+    else expect(f.app().chat.run).not.toBe("idle");
   });
 
 // After a confirmed idle state the user sends; a newer run start arrives while
@@ -604,24 +851,28 @@ for (const who of ["this", "another"] as const)
     await f.step(() => f.app().setDraft(text));
     await f.step(() => f.app().addFiles([new File(["kept"], "kept.txt")] as unknown as FileList));
     const rpc = inOrder(f);
-    let taken = false;
+    // v3 already knows the project. The final admission check happens
+    // synchronously before submission, with the uploaded file still in the draft.
+    await f.step(() =>
+      f.socket().deliver({
+        method: "serve/sessionStatus",
+        params: {
+          sessionId: who === "this" ? f.id : "other-chat",
+          running: true,
+          revision: 3,
+        },
+      }),
+    );
     await f.step(() => {
-      taken = f.app().send();
+      expect(f.app().send()).toBe(who === "another");
     });
-    expect(taken).toBe(true);
-    expect(rpc.methods()).toContain("session-v2/resolve");
-    await f.step(() => f.app().setDraft("typed later"));
-    await f.step(() => f.socket().deliver({ method: "serve/sessionStatus", params: {
-      sessionId: who === "this" ? f.id : "other-chat", running: true, revision: 3,
-    } }));
-    for (let i = 0; i < 10 && rpc.queue.some((request) => request.method !== submit); i++) await rpc.next();
     if (who === "another") {
       expect(rpc.writes().map((request) => request.params.input)).toEqual([
         { task: text.trim(), displayText: text.trim(), uploadIds: ["kept-file"] },
       ]);
       return;
     }
-    const kept = { text: `${text}\n\ntyped later`, files: ["kept-file"] };
+    const kept = { text, files: ["kept-file"] };
     const composer = () => ({ text: f.app().draft, files: f.app().files.map((file) => file.id) });
     expect(rpc.writes()).toHaveLength(0);
     expect(composer()).toEqual(kept);
@@ -634,7 +885,8 @@ for (const who of ["this", "another"] as const)
     expect(rpc.writes()).toHaveLength(0);
     expect(composer()).toEqual(kept);
     await f.step(() => void f.app().send());
-    for (let i = 0; i < 10 && rpc.queue.some((request) => request.method !== submit); i++) await rpc.next();
+    for (let i = 0; i < 10 && rpc.queue.some((request) => request.method !== submit); i++)
+      await rpc.next();
     expect(rpc.writes().map((request) => request.params.input)).toEqual([
       { task: kept.text.trim(), displayText: kept.text.trim(), uploadIds: ["kept-file"] },
     ]);
@@ -647,9 +899,16 @@ for (const who of ["this", "another"] as const)
     expect(f.app().chat.run).toBe("idle");
     await f.step(() => f.app().setDraft("  /compact  "));
     const rpc = inOrder(f);
-    await f.step(() => f.socket().deliver({ method: "serve/sessionStatus", params: {
-      sessionId: who === "this" ? f.id : "other-chat", running: true, revision: 3,
-    } }));
+    await f.step(() =>
+      f.socket().deliver({
+        method: "serve/sessionStatus",
+        params: {
+          sessionId: who === "this" ? f.id : "other-chat",
+          running: true,
+          revision: 3,
+        },
+      }),
+    );
     await f.step(() => f.app().compaction!.submit());
     if (who === "another") {
       expect(rpc.writes().map((request) => request.params.sessionId)).toEqual([f.id]);
@@ -678,20 +937,32 @@ async function reconnect(f: Fixture, rpc: ReturnType<typeof inOrder>) {
   });
   expect(f.socket()).not.toBe(lost);
   expect(rpc.methods()[0]).toBe(runStatus);
-  if (stale) await f.step(() => lost.deliver({
-    id: stale.id, result: { revision: 99, sessions: [{ sessionId: f.id, running: false }] },
-  }));
+  if (stale)
+    await f.step(() =>
+      lost.deliver({
+        id: stale.id,
+        result: { revision: 99, sessions: [{ sessionId: f.id, running: false }] },
+      }),
+    );
 }
 
 for (const kind of ["message", "command"] as const)
-  for (const order of ["pending", "state fails", "both fail", "busy then older idle", "twice", "fresh idle"] as const)
+  for (const order of [
+    "pending",
+    "state fails",
+    "both fail",
+    "busy then older idle",
+    "twice",
+    "fresh idle",
+  ] as const)
     test(`a ${kind} after reconnecting a confirmed interrupted run waits for this connection (${order})`, async () => {
       const text = kind === "command" ? "  /compact  " : "  follow up\n  ";
       const { f, rpc } = await acceptedOnReselect(false, text);
-      const submitDraft = () => f.step(() => {
-        if (kind === "command") f.app().compaction!.submit();
-        else f.app().send();
-      });
+      const submitDraft = () =>
+        f.step(() => {
+          if (kind === "command") f.app().compaction!.submit();
+          else f.app().send();
+        });
       const closed = async () => {
         expect(f.app().chat.run).toBe("running");
         expect(f.app().running).toBe(true);
@@ -702,7 +973,11 @@ for (const kind of ["message", "command"] as const)
       await reconnect(f, rpc);
       if (order === "twice") await reconnect(f, rpc);
       // Losing the connection is no evidence that the run ended.
-      expect(f.rows()).toEqual(["A", "part one"]);
+      expect({
+        rows: f.rows(),
+        phase: f.app().sessionFeed?.phase,
+        error: f.app().sessionFeed?.error,
+      }).toEqual({ rows: ["A", "part one"], phase: "ready", error: undefined });
       await closed();
       if (order === "state fails") {
         // Everything but the state answers, the history last.

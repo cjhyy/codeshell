@@ -16,7 +16,6 @@ import { persistMobileNativeModel, prepareMobileNativeModel } from "./native-mod
 import { hasPersistedMobileInput, MobileNativeSubmissions } from "./native-submissions.js";
 import { getProjectStore } from "../project-store.js";
 import {
-  mobileOutputRecoveryAuthority,
   mobileSessionCommandAuthority,
   mobileSessionReadAuthority,
 } from "./output-recovery-authority.js";
@@ -618,7 +617,6 @@ test("Mimi's own Session is readable by a selected phone tab but never a command
     await expect(mobileSessionCommandAuthority(sessionId)).rejects.toThrow("unavailable");
     const read = await mobileSessionReadAuthority(sessionId);
     expect(() => read.assertCurrent()).not.toThrow();
-    expect(await mobileOutputRecoveryAuthority(sessionId)).toBe(read.stamp);
   } finally {
     await getProjectStore().remove(project.id);
     rmSync(join(manager.getStorageDir(), sessionId), { recursive: true, force: true });

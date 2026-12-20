@@ -1,6 +1,7 @@
 /** Production Workbench/controller/protocol against an owned loopback mock Host. */
 /* global window, document, requestAnimationFrame */
 import assert from "node:assert/strict";
+import { HubV3Fixture } from "./hub-v3-fixture.mjs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { mkdtemp, writeFile } from "node:fs/promises";
@@ -64,26 +65,25 @@ const heldDetails = [],
   heldRuns = [],
   heldCancels = [],
   heldDecisions = [],
-  heldJournals = [],
   heldUploads = [];
 let holdDetail = false,
   runFailure = false,
   holdCancel = false,
   holdDecision = false,
   dropNextRun = false,
-  holdJournal = false,
   holdAdmission = false,
   holdUpload = false;
 let uploaded = 0;
-const transcripts = new Map(
-  sessions.map((s) => [
-    s.sessionId,
-    [{ message: { role: "assistant", content: `Saved ${s.sessionId}` } }],
-  ]),
-);
+const hub = new HubV3Fixture();
+hub.live = true;
+for (const row of sessions)
+  hub.session(row.sessionId, [{ answer: "Saved " + row.sessionId }], {
+    title: row.title,
+    lastActivityAt: row.lastActiveAt,
+  });
 const approvals = [];
 // The Hub's ordinary input (packages/server/src/serve/hub-session-input.ts): a
-// session-v2 handshake, owned Sessions resolve as registered, a submission is
+// v3 handshake, owned Sessions open with their latest turns, a submission is
 // answered once dispatched (unknown) or definitely rejected, and its receipt is
 // confirmed later. A submission the Hub never dispatched is recorded rejected
 // with the Hub's own message, which a reconnecting tab reads back.
@@ -152,52 +152,48 @@ const notify = (method, params) => {
       socket.send(JSON.stringify({ jsonrpc: "2.0", method, params }));
 };
 function detail(socket, request) {
-  reply(socket, request.id, {
-    type: "session_detail",
-    data: {
-      state: {},
-      transcript: transcripts.get(request.params.sessionId) ?? [],
-      running: sessions.find((s) => s.sessionId === request.params.sessionId)?.running ?? false,
-    },
-  });
+  const response = hub.answer(request);
+  reply(socket, request.id, response.result, response.error);
+}
+let sequence = 0;
+function publish(answer) {
+  hub.publish("first", { answer });
+  const turn = hub.turns.get("first").at(-1);
+  const send = (method, params) =>
+    notify("session-v2/" + method, { subscriptionId: "s-first", n: ++sequence, ...params });
+  send("turn/started", { turn: { ...turn, status: "running", items: [] } });
+  for (const item of turn.items) send("item/completed", { item });
+  send("turn/completed", { turn });
 }
 sockets.on("connection", (socket) => {
   socket.on("message", (raw) => {
     const request = JSON.parse(String(raw));
     calls.push(request);
     const { id, method, params } = request;
-    if (method === "agent/query" && params.type === "sessions")
-      return reply(socket, id, { type: "sessions", data: sessions });
-    if (method === "agent/query" && params.type === "session_detail") {
-      if (holdDetail) return heldDetails.push({ socket, request });
-      return detail(socket, request);
-    }
-    if (method === "agent/query" && params.type === "output_journal" && holdJournal)
-      return heldJournals.push({ socket, request });
-    if (method === "agent/query" && params.type === "output_journal")
-      return reply(socket, id, undefined, {
-        code: -32602,
-        message: "Unknown query type: output_journal",
-      });
     if (method === "serve/approval.snapshot") return reply(socket, id, { approvals, leases: [] });
     if (
-      method === "initialize" &&
-      params.sessionVersions?.includes(2) &&
-      params.inputReceipts &&
-      params.ordinaryInput
-    )
-      return reply(socket, id, {
-        sessionVersion: 2,
-        hostId: hubHost,
-        capabilities: {
-          methods: ["session-v2/projects/list"],
-          maxPageFrames: 64,
-          inputReceipts: true,
-          ordinaryInput: true,
-        },
-      });
-    if (method === "session-v2/resolve" && params.hostId === hubHost && owned(params.sessionId))
-      return reply(socket, id, { kind: "v2", projectId: hubProject });
+      method === "initialize" ||
+      (method.startsWith("session-v2/") &&
+        method !== hubSubmit &&
+        method !== "session-v2/sessions/getInputReceipt")
+    ) {
+      if (
+        holdDetail &&
+        ["session-v2/sessions/open", "session-v2/sessions/changes"].includes(method)
+      )
+        return heldDetails.push({ socket, request });
+      if (method === "session-v2/sessions/subscribe") {
+        const response = hub.answer(request).result;
+        reply(socket, id, response);
+        sequence = 1;
+        return notify("session-v2/synchronized", {
+          subscriptionId: response.subscriptionId,
+          n: sequence,
+          watermark: response.watermark,
+        });
+      }
+      return detail(socket, request);
+    }
     if (
       method === hubSubmit &&
       params.hostId === hubHost &&
@@ -303,13 +299,7 @@ try {
     await page.getByText("Saved first", { exact: true }).waitFor();
     reject();
     // This later frame proves the browser processed the preceding rejection.
-    notify("agent/streamEvent", { sessionId: "first", event: { type: "stream_request_start" } });
-    notify("agent/streamEvent", {
-      sessionId: "first",
-      event: { type: "text_delta", text: marker },
-    });
-    notify("agent/streamEvent", { sessionId: "first", event: { type: "assistant_message" } });
-    notify("agent/streamEvent", { sessionId: "first", event: { type: "turn_complete" } });
+    publish(marker);
     await page.getByText(marker, { exact: true }).waitFor();
     assert.equal(
       await page.getByRole("alert").count(),
@@ -382,12 +372,7 @@ try {
     code: -32000,
     message: "Owned cancellation rejected for second",
   });
-  notify("agent/streamEvent", { sessionId: "first", event: { type: "stream_request_start" } });
-  notify("agent/streamEvent", {
-    sessionId: "first",
-    event: { type: "text_delta", text: "Owned after cancellation marker" },
-  });
-  notify("agent/streamEvent", { sessionId: "first", event: { type: "assistant_message" } });
+  publish("Owned after cancellation marker");
   await page.getByText("Owned after cancellation marker", { exact: true }).waitFor();
   assert.equal(
     await page.getByRole("alert").count(),
@@ -406,7 +391,6 @@ try {
   const run = heldRuns.shift();
   admit(run);
   notify("serve/sessionStatus", { sessionId: "second", running: false });
-  notify("agent/streamEvent", { sessionId: "second", event: { type: "turn_complete" } });
   await send.waitFor();
   holdCancel = false;
   reports.push({ operation: "duplicate-cancel-once" });
@@ -667,33 +651,6 @@ try {
   assert.equal(await page.getByText("Saved first", { exact: true }).count(), 0);
   holdDetail = false;
   reports.push({ operation: "session-switch-restores-scoped-drafts-and-ignores-late-snapshot" });
-
-  // Compatibility probing takes a round trip while real stream output keeps arriving.
-  holdJournal = true;
-  await page.getByRole("button", { name: /Owned first/ }).click();
-  await until(() => heldJournals.length === 1);
-  notify("agent/streamEvent", { sessionId: "first", event: { type: "stream_request_start" } });
-  notify("agent/streamEvent", {
-    sessionId: "first",
-    event: { type: "text_delta", text: "Owned live output during recovery" },
-  });
-  notify("agent/streamEvent", { sessionId: "first", event: { type: "assistant_message" } });
-  await page.getByText("Owned live output during recovery", { exact: true }).waitFor();
-  const journal = heldJournals.shift();
-  reply(journal.socket, journal.request.id, undefined, {
-    code: -32602,
-    message: "Unknown query type: output_journal",
-  });
-  await page.waitForFunction(() => !window.controller.loading);
-  assert.equal(
-    await page.getByText("Owned live output during recovery", { exact: true }).count(),
-    1,
-    "compatibility recovery must retain stream events received during its asynchronous journal probe",
-  );
-  holdJournal = false;
-  reports.push({ operation: "live-stream-during-legacy-journal-probe-preserved" });
-  await page.getByRole("button", { name: /Owned second/ }).click();
-  await page.getByText("Saved second", { exact: true }).waitFor();
 
   await input.fill("");
   await page.reload();

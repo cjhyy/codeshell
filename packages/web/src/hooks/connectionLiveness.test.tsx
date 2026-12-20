@@ -163,7 +163,7 @@ test("paired Mobile foreground probes an authenticated OPEN wire without an appr
     await flushMicrotasks();
   });
   expect(hook.result.current.status).toBe("online");
-  expect(socket.sent.filter((frame) => frame.type === "session.list")).toHaveLength(1);
+  expect(socket.sent.filter((frame) => frame.type === "ping")).toHaveLength(1);
   expect(socket.sent.some((frame) => frame.type === "approval.respond")).toBe(false);
 });
 
@@ -372,8 +372,8 @@ test("paired Mobile missing ACK retires an OPEN wire; old generations and foregr
     await flushMicrotasks();
   });
   expect(hook.result.current.connectionGeneration).toBe(oldGeneration + 1);
-  expect(hook.result.current.send({ type: "session.list" }, oldGeneration)).toBe(false);
-  expect(first.sent.filter((m) => m.type === "session.list")).toHaveLength(2);
+  expect(hook.result.current.send({ type: "ping" }, oldGeneration)).toBe(false);
+  expect(first.sent.filter((m) => m.type === "ping")).toHaveLength(2);
   expect(
     Socket.instances.flatMap((s) => s.sent).filter((m) => m.type === "approval.respond"),
   ).toHaveLength(1);
@@ -523,7 +523,7 @@ test("paired Mobile downstream traffic proves liveness; only sustained silence r
     socket.open();
     socket.receive({ type: "auth.ok", device: { id: "phone" } });
     window.dispatchEvent(new Event("focus"));
-    // A long streamed answer with no session.list.ok still keeps the wire alive.
+    // A long streamed answer with no pong still keeps the wire alive.
     for (let i = 0; i < 60; i++) {
       socket.receive({ method: "agent/streamEvent", params: { event: { type: "text_delta" } } });
       socket.receive({ type: "error", approvalId: "other", message: "other decision failed" });
@@ -534,14 +534,14 @@ test("paired Mobile downstream traffic proves liveness; only sustained silence r
   expect(hook.result.current.status).toBe("online");
   expect(socket.closeCalls).toBe(0);
   // Traffic postpones probes: none were needed while frames kept arriving.
-  expect(socket.sent.filter((frame) => frame.type === "session.list")).toHaveLength(1);
+  expect(socket.sent.filter((frame) => frame.type === "ping")).toHaveLength(1);
   await act(async () => {
     // Idle check, first missed probe: still online.
     clock.advance(30_000);
     await flushMicrotasks();
   });
   expect(hook.result.current.status).toBe("online");
-  expect(socket.sent.filter((frame) => frame.type === "session.list")).toHaveLength(3);
+  expect(socket.sent.filter((frame) => frame.type === "ping")).toHaveLength(3);
   await act(async () => {
     clock.advance(15_000);
     await flushMicrotasks();

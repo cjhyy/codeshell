@@ -4,9 +4,7 @@ import { getTrustCachedSync } from "../trust-store.js";
 import { randomUUID } from "node:crypto";
 import type { MobileApprovalAccess } from "../../shared/pending-approvals.js";
 import { logPhoneDecision, phoneVia, type PhoneApprovalLog } from "./approval-log-phone.js";
-import { readMobileSnapshot } from "./read-snapshot.js";
 import {
-  buildSessionHistory,
   desktopDefaultPermission,
   type ClaimedMobileUpload,
   type MobileClientEvent,
@@ -18,7 +16,6 @@ import {
 import type { RoomManager, RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
 import type { WorkerFrameMeta } from "@cjhyy/code-shell-server/worker";
 import { openGoalControlAdmission } from "../goal-control-admission.js";
-import { transcriptUserDisplay } from "@cjhyy/code-shell-web";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { ApprovalBridge } from "../cc-room/approval-bridge.js";
@@ -27,7 +24,6 @@ import {
   type RoomModeAuthority,
 } from "../cc-room/room-mode-authority.js";
 import type { TranscriptSubscriptionManager } from "../cc-room/transcript-subscriptions.js";
-import { getSessionTranscript } from "../transcript-reader.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { handleCcRoomEvent } from "../../host/rooms/phone-cc-events.js";
 import {
@@ -37,14 +33,15 @@ import {
 } from "./subagent-commands.js";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
 import type { mobileNewSessionAuthority } from "./output-recovery-authority.js";
-import type { MobileOutputRecovery } from "./output-recovery.js";
 import { handleRoomEvent } from "../../host/rooms/phone-events.js";
-import { readSessionListPreviews } from "./session-list-preview.js";
 import {
   handleOutputHistoryRecoveryCommand,
   type MobileOutputHistoryService,
 } from "./output-history-commands.js";
-import { dispatchSessionInput, type SessionInputDispatchContext } from "./dispatch-session-input.js";
+import {
+  dispatchSessionInput,
+  type SessionInputDispatchContext,
+} from "./dispatch-session-input.js";
 import { answerMobileModelCatalog } from "./native-model.js";
 import { cancelMobileRunAdmissions } from "./run-admission.js";
 
@@ -93,8 +90,6 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   >;
   readCcRoom: import("../../shared/cc-room-reads.js").ReadCcRoom;
   listDiskSessions?: typeof listDiskSessions;
-  registeredSessions?: (ids: string[]) => Promise<string[]>;
-  outputRecovery?: MobileOutputRecovery;
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   outputHistoryRecovery?: MobileOutputHistoryService;
   newSessionAuthority?: typeof mobileNewSessionAuthority;
@@ -361,41 +356,20 @@ export async function handleClientEvent(
   )
     ctx.roomModes?.cancelRequester(mobileRoomModeRequesterKey(event.viewerId));
   const commandSelection = ctx.externalCommands?.observe(event);
-  if (ctx.outputRecovery) {
-    const recovery = ctx.outputRecovery.handle(event);
-    if ((event.type === "session.select" && event.recoveryId) || event.type === "session.history") {
-      // A later selection/create/room transition can revoke this grant while
-      // authority awaits. It must not write the retired device selection back.
-      if (!(await recovery)) return;
-    } else if (
-      event.type === "session.outputJournal" ||
-      event.type === "session.legacyBase" ||
-      event.type === "session.historyView" ||
-      event.type === "session.historyDetail" ||
-      event.type === "session.browserActivity"
-    )
-      await recovery;
-    else void recovery;
-  }
-  if (
-    event.type === "session.outputJournal" ||
-    event.type === "session.legacyBase" ||
-    event.type === "session.historyView" ||
-    event.type === "session.historyDetail" ||
-    event.type === "session.browserActivity" ||
-    event.type === "session.recovery.cancel"
-  )
-    return;
   if (event.type === "attachment.upload.begin") {
     const deviceId = event.deviceId;
     if (!deviceId) return;
     try {
-      const ticket = ctx.uploads.begin(deviceId, {
-        clientId: event.clientId,
-        name: event.name,
-        mime: event.mime,
-        size: event.size,
-      },event.roomInput);
+      const ticket = ctx.uploads.begin(
+        deviceId,
+        {
+          clientId: event.clientId,
+          name: event.name,
+          mime: event.mime,
+          size: event.size,
+        },
+        event.roomInput,
+      );
       ctx.remote.sendToDevice(deviceId, { type: "attachment.upload.ready", ...ticket });
     } catch (error) {
       ctx.remote.sendToDevice(deviceId, {
@@ -430,7 +404,7 @@ export async function handleClientEvent(
     });
     return;
   }
-  // ── Child transcripts and controls for the currently selected native Session ──
+  // ── Child controls for the currently selected native Session ──
   if (isSubagentEvent(event)) {
     const viewerId = event.viewerId;
     await handleSubagentCommand(
@@ -473,9 +447,7 @@ export async function handleClientEvent(
   const deviceId = event.deviceId;
   const st = deviceId ? ctx.deviceState(deviceId) : {};
   const reply = (e: MobileServerEvent): void => {
-    if (deviceId && e.type === "session.snapshot" && event.type === "session.sync")
-      ctx.remote.sendToDevice(deviceId, e, event.viewerId);
-    else if (deviceId) ctx.remote.sendToDevice(deviceId, e);
+    if (deviceId) ctx.remote.sendToDevice(deviceId, e);
     else ctx.remote.broadcast(e);
   };
   // A recent run can be a hidden task, an archived chat or a deleted Session.
@@ -483,7 +455,6 @@ export async function handleClientEvent(
   // current sidebar page/project filter. Explicit selections retain authority
   // through their existing selection/recovery path.
   const usesDefaultSession =
-    event.type === "session.list" ||
     event.type === "chat.send" ||
     event.type === "approval.respond" ||
     event.type === "approval.keepWaiting" ||
@@ -507,13 +478,12 @@ export async function handleClientEvent(
     // Do not combine the old implicit target with a workspace selected while
     // the disk lookup awaited, or silently retarget the submitted action.
     if (
-      event.type !== "session.list" &&
-      (st.sessionId !== selection.sessionId ||
-        st.selectedSessionId !== selection.selectedSessionId ||
-        st.selectedCwd !== selection.selectedCwd ||
-        st.selectedProjectId !== selection.selectedProjectId ||
-        st.selectedRootId !== selection.selectedRootId ||
-        st.permissionMode !== selection.permissionMode)
+      st.sessionId !== selection.sessionId ||
+      st.selectedSessionId !== selection.selectedSessionId ||
+      st.selectedCwd !== selection.selectedCwd ||
+      st.selectedProjectId !== selection.selectedProjectId ||
+      st.selectedRootId !== selection.selectedRootId ||
+      st.permissionMode !== selection.permissionMode
     ) {
       reply({
         type: "error",
@@ -874,123 +844,6 @@ export async function handleClientEvent(
     );
     return;
   }
-  if (event.type === "session.list") {
-    // Filter before paging so busy projects cannot hide another project's history.
-    const { sessions, nextCursor } = await (ctx.listDiskSessions ?? listDiskSessions)({
-      limit: 100,
-      orderBy: "activity",
-      cursor: event.cursor,
-      cwds: event.cwds,
-    });
-    // Every waiting session, not just this page's: the phone also clears the
-    // badge on rows it loaded before.
-    const awaitingApprovalSessionIds = await ctx.pendingApprovals?.pendingSessions?.();
-    const awaitingApproval = new Set(awaitingApprovalSessionIds);
-    for (const s of sessions) ctx.mobileSessionCwds.set(s.id, s.cwd || null);
-    const registered = event.legacyOnly
-      ? new Set(await ctx.registeredSessions?.(sessions.map((session) => session.id)))
-      : undefined;
-    const visible = sessions.filter(
-      (s): s is typeof s & { origin: "desktop" | "automation" } =>
-        !s.parentSessionId && s.origin !== "subagent" && !registered?.has(s.id),
-    );
-    const previews = await readSessionListPreviews(visible.map((s) => s.id));
-    const activeSessionId = st.selectedSessionId ?? implicitSessionId;
-    const replyPage = (page: MobileServerEvent) =>
-      event.viewerId ? ctx.remote.sendToViewer(event.viewerId, page) : reply(page);
-    replyPage({
-      type: "session.list.ok",
-      ...(event.requestId ? { requestId: event.requestId } : {}),
-      nextCursor,
-      sessions: visible.map((s) => ({
-        id: s.id,
-        title: s.title,
-        cwd: s.cwd,
-        updatedAt: s.updatedAt,
-        lastActivityAt: s.updatedAt,
-        createdAt: s.createdAt,
-        origin: s.origin,
-        ...(awaitingApproval.has(s.id) ? { awaitingApproval: true } : {}),
-        ...(s.model ? { model: s.model } : {}),
-        ...(s.provider ? { provider: s.provider } : {}),
-        ...(previews.has(s.id) ? { preview: previews.get(s.id) } : {}),
-      })),
-      activeSessionId,
-      ...(awaitingApprovalSessionIds ? { awaitingApprovalSessionIds } : {}),
-    });
-    if (activeSessionId) {
-      if (deviceId) ctx.sendMobilePermissionMode(deviceId, activeSessionId);
-      else {
-        reply({
-          type: "permission.mode",
-          sessionId: activeSessionId,
-          mode: ctx.mobilePermissionModes.get(activeSessionId) ?? "default",
-        });
-      }
-    }
-    return;
-  }
-  if (event.type === "session.history") {
-    if (ctx.externalCommands?.isExternal(event.sessionId, event.viewerId)) {
-      if (event.viewerId)
-        ctx.remote.sendToViewer(event.viewerId, {
-          type: "error",
-          message: "External history requires the selected paged output recovery",
-        });
-      return;
-    }
-    try {
-      const events = await buildSessionHistory(
-        event.sessionId,
-        getSessionTranscript,
-        transcriptUserDisplay,
-      );
-      reply({ type: "session.history.ok", sessionId: event.sessionId, events });
-    } catch (err) {
-      reply({
-        type: "error",
-        message: `读取会话历史失败: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-    return;
-  }
-  if (event.type === "session.sync") {
-    // External output is sent only through the selected per-socket authority;
-    // negotiated peers already receive its head on their bounded journal pages.
-    if (ctx.externalCommands?.isExternal(event.sessionId, event.viewerId)) return;
-    const selectionRevision = st.selectionRevision;
-    const ownerRevision = bridge.sessionPanelOwnerRevision?.(event.sessionId);
-    const current = () =>
-      ctx.getBridge() === bridge &&
-      st.selectionRevision === selectionRevision &&
-      (!deviceId || ctx.deviceState(deviceId) === st) &&
-      !ctx.externalCommands?.isExternal(event.sessionId, event.viewerId) &&
-      bridge.sessionPanelOwnerRevision?.(event.sessionId) === ownerRevision &&
-      (!event.viewerId || !deviceId || ctx.remote.hasAuthenticatedViewer(event.viewerId, deviceId));
-    let snapshot = await readMobileSnapshot(
-      bridge,
-      event.sessionId,
-      typeof event.sinceSeq === "number" ? event.sinceSeq : 0,
-    );
-    // A cursor from an earlier Main lifetime cannot filter this process's log.
-    // Legacy peers omit epochs and retain the original incremental contract.
-    if (event.epoch && snapshot.epoch && event.epoch !== snapshot.epoch) {
-      if (!current()) return;
-      snapshot = await readMobileSnapshot(bridge, event.sessionId, 0);
-    }
-    if (!current()) return;
-    reply({
-      type: "session.snapshot",
-      sessionId: event.sessionId,
-      entries: snapshot.events,
-      nextSeq: snapshot.nextSeq,
-      ...(snapshot.outputCursor ? { outputCursor: snapshot.outputCursor } : {}),
-      ...(snapshot.epoch ? { epoch: snapshot.epoch } : {}),
-      ...(snapshot.historicalGap ? { historicalGap: true } : {}),
-    });
-    await ctx.replayPendingMobileApprovals(event.sessionId, deviceId, event.viewerId);
-    return;
-  }
   if (event.type === "permission.setMode") {
     const sessionId = event.sessionId ?? st.selectedSessionId;
     if (ctx.requireModeReceipt) {
@@ -1154,7 +1007,7 @@ export async function handleClientEvent(
   }
 }
 
-/** Desktop's own subagent data: the same reads its subagent panel uses. */
+/** Validate the selected root and ancestry before forwarding live commands. */
 function defaultSubagentDeps(
   ctx: OrchestratorCtx,
   viewer?: string,
@@ -1212,9 +1065,5 @@ function defaultSubagentDeps(
       const state = new SessionManager().readSessionState(sessionId);
       return state ? state.parentSessionId || undefined : null;
     },
-    listChildren: (parentSessionId, cursor, limit) =>
-      listDiskSessions({ parentSessionId, cursor, limit }),
-    readTranscript: (sessionId) =>
-      buildSessionHistory(sessionId, getSessionTranscript, transcriptUserDisplay),
   };
 }

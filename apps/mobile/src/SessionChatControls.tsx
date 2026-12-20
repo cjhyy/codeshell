@@ -19,6 +19,7 @@ import { cliSessionControlBlock } from "@codeshell/web/lib/cliSessionControls";
 import type { PhoneApp } from "./demo-app";
 import type { MobileMessageDraft, PhoneModelChoice } from "./message-draft";
 import { colors, ui } from "./theme";
+import { workModelEcho, workRunning, workWritable } from "./work-session-state";
 
 type Mode = RemoteApp["permissionMode"];
 
@@ -138,18 +139,21 @@ export function SessionChatControls({
       : !session?.provider && /^(codex|claude-code)\//.test(session?.model ?? "")
         ? session!.model!.split("/")[0]
         : undefined;
-  const writable = work?.sessionId === sessionId && work.phase === "v2" && !work.coverage;
+  const writable = work?.sessionId === sessionId && workWritable(work);
+  // The directory row of this Session: its model setting and the value in effect.
+  const echo = workModelEcho(
+    inRoom ? undefined : app.workSessionRead?.sessions.find((row) => row.sessionId === sessionId),
+  );
   const turnBlocked =
     !!app.composerChanging ||
     !!app.accountAccessRequired ||
     app.status !== "online" ||
     app.loading.sessionHistory ||
-    !!app.outputHistoryFailed ||
     composer.sending ||
     composer.deliveryUncertain ||
     app.approvals.some((a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId));
   const pending =
-    (!inRoom && work?.output?.state.status.kind === "active") ||
+    (!inRoom && work?.sessionId === sessionId && workRunning(work)) ||
     app.chat.run === "running" ||
     app.chat.run === "waiting" ||
     !!app.turnQueue?.entries.length ||
@@ -163,8 +167,7 @@ export function SessionChatControls({
     !!app.accountAccessRequired ||
     app.status !== "online" ||
     pending ||
-    app.loading.sessionHistory ||
-    !!app.outputHistoryFailed;
+    app.loading.sessionHistory;
   const nativeConnections =
     !inRoom && app.nativeModelSelection && app.nativeModelCatalog?.sessionId === sessionId
       ? app.nativeModelCatalog.connections
@@ -199,12 +202,15 @@ export function SessionChatControls({
       room?.modelKey ??
       t("cliDefaultModel"))
     : [
+        // A valid draft choice first, then the Session's own next-turn model.
         selectedNative?.label ??
           composer.model?.label ??
+          echo.model ??
           baseline?.label ??
           session?.model ??
           t("sessionModel"),
         composer.model?.kind === "turn" ? composer.model.effort : effort,
+        !composer.model && echo.effective && t("modelInEffect", { model: echo.effective }),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -277,7 +283,7 @@ export function SessionChatControls({
           <Feather name="chevron-down" size={12} color={colors.muted} />
         </Pressable>
       )}
-      {!canModel && (inRoom ? room?.modelKey : session?.model) && (
+      {!canModel && (inRoom ? room?.modelKey : (echo.model ?? session?.model)) && (
         <Text style={[styles.chipText, styles.modelChip]} numberOfLines={2}>
           {modelLabel}
         </Text>

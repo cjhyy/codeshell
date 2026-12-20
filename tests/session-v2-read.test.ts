@@ -1,6 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -197,14 +205,18 @@ async function temporaryHost(beforeHostId?: () => Promise<void>) {
       });
     },
     attachment(input: import("@cjhyy/code-shell-core/session-v2").SessionAttachmentParams) {
-      return methods.mobileAttachment(input, {
-        key: "fixture-phone",
-        principal: "fixture-phone",
-        assertCurrent() {},
-        projects: async () => projects,
-        visible: () => true,
-        capture: async () => ({ cwd: base, assertCurrent() {} }),
-      }, new AbortController().signal);
+      return methods.mobileAttachment(
+        input,
+        {
+          key: "fixture-phone",
+          principal: "fixture-phone",
+          assertCurrent() {},
+          projects: async () => projects,
+          visible: () => true,
+          capture: async () => ({ cwd: base, assertCurrent() {} }),
+        },
+        new AbortController().signal,
+      );
     },
     beforeOutput(run: typeof beforeRead) {
       beforeRead = run;
@@ -288,7 +300,7 @@ test("one validated Host receive sequence drives desktop preload and native mobi
   const host = await temporaryHost();
   const { DesktopHostClient } =
     await import("../packages/desktop/src/preload/desktop-host-client.js");
-  const { createMobileSessionV2Reader } = await import("../apps/mobile/src/session-v2.js");
+  const { createMobileSessionV2Reader } = await import("./fixtures/frozen-session-reader.js");
   const { sessionId, journal, runId, frame } = host.session();
   host.session(fixture.oldSession);
   const { hostId } = host;
@@ -507,7 +519,7 @@ test("normal dispatch fences Host, project, window, version and old catalog acce
   const second = await temporaryHost();
   const { DesktopHostClient } =
     await import("../packages/desktop/src/preload/desktop-host-client.js");
-  const { createMobileSessionV2Reader } = await import("../apps/mobile/src/session-v2.js");
+  const { createMobileSessionV2Reader } = await import("./fixtures/frozen-session-reader.js");
   const a = host.session();
   const b = host.session(fixture.otherSession, fixture.projectB);
   const sameId = second.session();
@@ -1054,175 +1066,8 @@ test("a real native Engine creation receipt reaches registration through worker 
   }
 });
 
-test("the mobile reader opens the latest page even after a cold start and retires refused output", async () => {
-  const { MobileSessionReads } = await import("../packages/web/src/hooks/mobileSessionReads.js");
-  offline();
-  const host = await temporaryHost();
-  const a = host.session("phone-read");
-  expect(host.register(a.frame)).toBe(true);
-  const old = host.session("no-registration");
-  expect(host.register({ ...old.frame, requestId: "legacy" })).toBe(false);
-  const values = new Map<string, string>();
-  const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const storage = () => ({
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value);
-    },
-    removeItem: (key: string) => {
-      values.delete(key);
-    },
-  });
-  let authorized = true;
-  const auth = {
-    type: "auth.ok" as const,
-    sessionReadHostId: host.hostId,
-    device: { id: "paired-device", name: "Phone fixture", createdAt: 1 },
-  };
-  const connect = (read: InstanceType<typeof MobileSessionReads>, event = auth) =>
-    read.connect(event, (request) => {
-      if (request.type !== "session.v2.read") return false;
-      requests.push(request);
-      const { method, params, requestId } = request;
-      void host.mobile(method, params, authorized).then((reply) => {
-        const response = { type: "session.v2.reply" as const, requestId, ...reply };
-        read.observe(response);
-        read.observe(response);
-      });
-      return true;
-    });
-  const legacy = () => {
-    throw new Error("registered Session fell back to legacy");
-  };
-  const outputReads = () =>
-    requests.filter(({ method }) => method === "session-v2/sessions/readOutput").map(({ params }) => params);
-  for (let i = 0; i < 140; i++) a.journal.append({ type: "text_delta", text: "initial-" + i });
-  const reader = new MobileSessionReads(storage);
-  connect(reader);
-  await reader.refreshCatalog();
-  const shown: string[] = [];
-  reader.subscribe(() => {
-    const latest = reader.getSnapshot().selection?.output?.items.at(-1)?.preview;
-    if (latest) shown.push(latest);
-  });
-  await reader.select(a.sessionId, legacy, () => {});
-  await reader.refreshCatalog();
-  const first = reader.getSnapshot().selection?.output;
-  expect(shown).toEqual(["initial-139"]);
-  expect(outputReads()).toHaveLength(1);
-  expect(outputReads()[0].history).toEqual({});
-  expect(first?.items).toHaveLength(64);
-  expect(first?.historyBefore).toBeDefined();
-  expect(reader.getSnapshot().sessions.map((item) => item.sessionId)).toEqual([a.sessionId]);
-  const checkpoint = first?.cursor;
-  expect(checkpoint).toBeDefined();
-  expect(values.get("cs.sessionReadCheckpoints")).toContain(checkpoint!);
-  reader.disconnect();
-  expect(reader.getSnapshot().selection?.output).toBeUndefined();
-
-  for (let i = 0; i < 100; i++) a.journal.append({ type: "text_delta", text: "offline-" + i });
-  requests.length = 0;
-  const reopened = new MobileSessionReads(storage);
-  connect(reopened);
-  await reopened.select(a.sessionId, legacy, () => {});
-  expect(outputReads()).toHaveLength(1);
-  expect(outputReads()[0].history).toEqual({});
-  expect(outputReads()[0].through).toBeUndefined();
-  const latest = reopened.getSnapshot().selection!.output!;
-  expect(latest.items.at(-1)?.preview).toBe("offline-99");
-  await reopened.loadEarlier();
-  expect(outputReads().at(-1)?.history).toEqual({ before: latest.historyBefore });
-  expect(reopened.getSnapshot().selection?.history?.items.at(-1)?.preview).toBe("offline-35");
-  a.journal.append({ type: "text_delta", text: "while browsing" });
-  await reopened.refresh();
-  expect(outputReads().at(-1)?.after).toBe(latest.cursor);
-  expect(reopened.getSnapshot().selection?.output?.items.at(-1)?.preview).toBe("while browsing");
-  expect(reopened.getSnapshot().selection?.history?.items.at(-1)?.preview).toBe("offline-35");
-
-  let oldOpened = 0;
-  await reopened.select(
-    old.sessionId,
-    () => {
-      oldOpened++;
-    },
-    () => {},
-  );
-  expect(oldOpened).toBe(1);
-  expect(reopened.getSnapshot().selection?.phase).toBe("legacy");
-  await reopened.select(a.sessionId, legacy, () => {});
-  authorized = false;
-  await reopened.refresh();
-  expect(reopened.getSnapshot().selection).toEqual({ sessionId: a.sessionId, phase: "denied" });
-  expect(values.get("cs.sessionReadCheckpoints")).toBe("[]");
-
-  connect(reopened, { ...auth, sessionReadHostId: "00000000-0000-0000-0000-000000000001" });
-  await reopened.refresh();
-  expect(reopened.getSnapshot().status).toBe("denied");
-  expect(reopened.getSnapshot().selection?.output).toBeUndefined();
-  connect(reopened, { ...auth, sessionReadHostId: "" });
-  await reopened.refresh();
-  expect(reopened.getSnapshot().selection?.phase).toBe("upgrade");
-});
-
-test("a mobile input scope survives live refresh but expires on reconnect or project denial", async () => {
-  offline();
-  const host = await temporaryHost();
-  const { MobileSessionReads } = await import("../packages/web/src/hooks/mobileSessionReads.js");
-  const work = host.session("phone-write-scope");
-  expect(host.register(work.frame)).toBe(true);
-  const reader = new MobileSessionReads(() => undefined);
-  cleanups.push(() => reader.disconnect());
-  const auth = {
-    type: "auth.ok" as const,
-    sessionReadHostId: host.hostId,
-    device: { id: "paired-device", name: "Phone fixture", createdAt: 1 },
-  };
-  let allowed = true;
-  const submissions: unknown[] = [];
-  const connect = () =>
-    reader.connect(auth, (event) => {
-      if (event.type !== "session.v2.read") return false;
-      const { method, params, requestId } = event;
-      const send = (reply: Awaited<ReturnType<typeof host.mobile>>) =>
-        reader.observe({ type: "session.v2.reply", requestId, ...reply });
-      if (method === "session-v2/sessions/submitInput") {
-        submissions.push(params);
-        const { channel: _channel, input: _input, ...key } = params;
-        send({ result: { receipt: { ...key, status: "accepted", turnId: work.runId } } });
-      } else {
-        void host.mobile(method, params, allowed).then(send);
-      }
-      return true;
-    });
-  connect();
-  const onLegacy = () => {
-    throw new Error("registered Session fell back to legacy");
-  };
-  await reader.select(work.sessionId, onLegacy, () => {});
-  const first = (await reader.inputScope(work.sessionId))!;
-  await reader.refreshCatalog();
-  const opened = reader.getSnapshot();
-  await reader.refresh();
-  expect(reader.getSnapshot()).toBe(opened);
-  work.journal.append({ type: "text_delta", text: "another live refresh" });
-  await reader.refresh();
-  expect(await reader.submitInput(first, "ordinary-input", { text: "draft" })).toMatchObject({
-    status: "accepted",
-    turnId: work.runId,
-  });
-
-  connect();
-  await reader.refresh();
-  await expect(reader.submitInput(first, "stale-socket", { text: "draft" })).rejects.toThrow();
-  const second = (await reader.inputScope(work.sessionId))!;
-  await reader.refreshCatalog();
-  allowed = false;
-  await reader.refreshCatalog();
-  await expect(reader.inputScope(work.sessionId)).rejects.toThrow();
-  await expect(reader.submitInput(second, "revoked-project", { text: "draft" })).rejects.toThrow();
-  expect(submissions).toHaveLength(1);
-});
-
+// Mobile opening, paging, authority and reconnect are exercised against the
+// v3 reader in mobileSessionReads.test.ts and session-v3-phone-acceptance.test.ts.
 test("older output pages preserve the live checkpoint and reach the first Item", async () => {
   offline();
   const host = await temporaryHost();
@@ -1270,101 +1115,6 @@ test("older output pages preserve the live checkpoint and reach the first Item",
   expect((await phone.readOutput(scope)).items).toEqual([]);
 });
 
-test("project revocation clears every session checkpoint and invalidates replies in flight", async () => {
-  offline();
-  const host = await temporaryHost();
-  const { MobileSessionReads } = await import("../packages/web/src/hooks/mobileSessionReads.js");
-  const [a, b, c] = [
-    host.session("phone-a"),
-    host.session("phone-b"),
-    host.session("phone-c", fixture.projectB),
-  ];
-  for (const session of [a, b, c])
-    expect(host.register(session.frame, session === c ? fixture.projectB : fixture.projectA)).toBe(
-      true,
-    );
-  const values = new Map<string, string>();
-  const storage = () => ({
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value);
-    },
-    removeItem: (key: string) => {
-      values.delete(key);
-    },
-  });
-  const reader = new MobileSessionReads(storage);
-  let projects = [fixture.projectA, fixture.projectB];
-  let hold = false;
-  const delayed = Promise.withResolvers<() => void>();
-  const connect = (phone: typeof reader, deviceId: string) =>
-    phone.connect(
-      {
-        type: "auth.ok",
-        sessionReadHostId: host.hostId,
-        device: { id: deviceId, name: "Fixture", createdAt: 1 },
-      },
-      (event) => {
-        if (event.type !== "session.v2.read") return false;
-        void host.mobile(event.method, event.params, projects).then((reply) => {
-          const finish = () =>
-            phone.observe({ type: "session.v2.reply", requestId: event.requestId, ...reply });
-          if (hold && event.method === "session-v2/sessions/readOutput") {
-            hold = false;
-            delayed.resolve(finish);
-          } else finish();
-        });
-        return true;
-      },
-    );
-  const checkpoints = () =>
-    new Map<string, string>(JSON.parse(values.get("cs.sessionReadCheckpoints") ?? "[]"));
-  const key = (device: string, project: string, session: string) =>
-    JSON.stringify([host.hostId, device, project, session]);
-  const onLegacy = () => {
-    throw new Error("registered Session fell back to legacy");
-  };
-  const select = (phone: typeof reader, session: string) =>
-    phone.select(session, onLegacy, () => {});
-  const other = new MobileSessionReads(storage);
-  connect(other, "other-device");
-  await select(other, a.sessionId);
-  await other.refreshCatalog();
-  other.disconnect();
-  connect(reader, "primary-device");
-  await reader.refreshCatalog();
-  for (const { sessionId } of [b, c, a]) await select(reader, sessionId);
-  const before = checkpoints();
-  expect(before.size).toBe(4);
-
-  hold = true;
-  const refresh = reader.refresh();
-  const reply = await delayed.promise;
-  projects = [fixture.projectB];
-  await reader.refreshCatalog();
-  expect(reader.getSnapshot().selection?.phase).toBe("denied");
-  reply();
-  await refresh;
-  expect(reader.getSnapshot().selection?.phase).toBe("denied");
-  expect(reader.getSnapshot().selection?.output).toBeUndefined();
-  const anotherProject = key("primary-device", fixture.projectB, c.sessionId);
-  const anotherDevice = key("other-device", fixture.projectA, a.sessionId);
-  const remaining = new Map([
-    [anotherDevice, before.get(anotherDevice)!],
-    [anotherProject, before.get(anotherProject)!],
-  ]);
-  expect(checkpoints()).toEqual(remaining);
-  reader.disconnect();
-  const reopened = new MobileSessionReads(storage);
-  connect(reopened, "primary-device");
-  await reopened.refreshCatalog();
-  await select(reopened, b.sessionId);
-  expect(reopened.getSnapshot().selection?.phase).toBe("denied");
-  expect(checkpoints()).toEqual(remaining);
-  reopened.disconnect(true);
-  expect(checkpoints()).toEqual(new Map([[anotherDevice, before.get(anotherDevice)!]]));
-});
-
 test("history bytes require the owned Item and its immutable staged copy after reopening storage", async () => {
   offline();
   const h = await temporaryHost();
@@ -1383,7 +1133,16 @@ test("history bytes require the owned Item and its immutable staged copy after r
     text: "",
     historyAttachments: {
       text: "recorded message",
-      files: [{ attachmentId, leaf, name: "sample.pdf", mime: "application/pdf", size: bytes.length, sha256 }],
+      files: [
+        {
+          attachmentId,
+          leaf,
+          name: "sample.pdf",
+          mime: "application/pdf",
+          size: bytes.length,
+          sha256,
+        },
+      ],
     },
   });
   session.journal.append({
@@ -1399,14 +1158,21 @@ test("history bytes require the owned Item and its immutable staged copy after r
   const output = sessionV2["session-v2/sessions/readOutput"].result.parse(reply.result);
   const bound = output.items.find(({ preview }) => preview === "recorded message")!;
   const legacy = output.items.find(({ preview }) => preview === "legacy message")!;
-  expect(bound.attachments).toEqual([{ attachmentId, name: "sample.pdf", mime: "application/pdf", size: bytes.length }]);
+  expect(bound.attachments).toEqual([
+    { attachmentId, name: "sample.pdf", mime: "application/pdf", size: bytes.length },
+  ]);
   expect(JSON.stringify(bound)).not.toContain(sha256);
   expect(JSON.stringify(bound)).not.toContain(leaf);
   expect(legacy.attachmentsUnavailable).toBe(true);
   const ref = { ...bound.detail, attachmentId };
   expect(await h.attachment({ ...legacy.detail, attachmentId })).toEqual({ status: "missing" });
   expect(await h.attachment({ ...ref, projectId: fixture.projectB })).toEqual({ status: "denied" });
-  expect(await h.attachment(ref)).toEqual({ status: "ok", name: "sample.pdf", mime: "application/pdf", bytes });
+  expect(await h.attachment(ref)).toEqual({
+    status: "ok",
+    name: "sample.pdf",
+    mime: "application/pdf",
+    bytes,
+  });
   writeFileSync(path, Buffer.alloc(bytes.length, 42));
   expect(await h.attachment(ref)).toEqual({ status: "unavailable" });
   rmSync(path);
@@ -1548,20 +1314,25 @@ test("a phone creation confirmation only releases its own waiting draft", async 
 test("the phone reports an upgrade when Host input negotiation is unavailable", async () => {
   const { MobileSessionReads } = await import("../packages/web/src/hooks/mobileSessionReads.js");
   const reader = new MobileSessionReads(() => undefined);
-  reader.connect({
-    type: "auth.ok",
-    sessionReadHostId: "00000000-0000-0000-0000-000000000001",
-    device: { id: "phone", name: "Fixture", createdAt: 1 },
-  }, (request) => {
-    if (request.type !== "session.v2.read") return false;
-    reader.observe({
-      type: "session.v2.reply",
-      requestId: request.requestId,
-      error: { code: -32602, message: "Old initialize validator" },
-    });
-    return true;
-  });
-  await reader.refreshCatalog();
+  reader.connect(
+    {
+      type: "auth.ok",
+      sessionReadHostId: "00000000-0000-0000-0000-000000000001",
+      device: { id: "phone", name: "Fixture", createdAt: 1 },
+    },
+    (request) => {
+      if (request.type !== "session.v2.read") return false;
+      queueMicrotask(() =>
+        reader.observe({
+          type: "session.v2.reply",
+          requestId: request.requestId,
+          error: { code: -32602, message: "Old initialize validator" },
+        }),
+      );
+      return true;
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(reader.getSnapshot().status).toBe("upgrade");
   await expect(reader.inputScope("work")).rejects.toThrow("升级");
 });
@@ -1580,7 +1351,12 @@ test("mobile directory and process summaries use authorized V2 rows, distinct to
     activity: {
       sessions: [
         { sessionId: a.sessionId, status: "active" },
-        { sessionId: b.sessionId, origin: "automation", status: "failed", updatedAt: expect.any(Number) },
+        {
+          sessionId: b.sessionId,
+          origin: "automation",
+          status: "failed",
+          updatedAt: expect.any(Number),
+        },
       ],
     },
   });
@@ -1615,33 +1391,13 @@ test("mobile directory and process summaries use authorized V2 rows, distinct to
   const parsed = sessionV2["session-v2/sessions/readOutput"].result.parse(read.result);
   expect(read.activity?.steps).toHaveLength(4);
   expect(JSON.stringify(read.activity)).not.toContain("private-fixture");
-  const { workSteps, activityLabel } = await import("../apps/mobile/src/work-activity.js");
-  const { MobileActivityCache } = await import("../packages/web/src/hooks/mobileActivity.js");
-  const activity = new MobileActivityCache();
-  const method = "session-v2/sessions/readOutput";
-  activity.observe(method, target, { ...read.activity, live: true });
-  expect(activity.output(parsed, parsed.items).live).toBe(true);
-  activity.reconnect();
-  expect(activity.output(parsed, parsed.items).live).toBeUndefined();
-  expect(activity.output({ ...parsed, projectId: "another" }, parsed.items).steps).toBeUndefined();
-  activity.observe(method, target, { steps: [], live: false });
-  const recovered = activity.output(parsed, parsed.items);
-  expect(recovered.live).toBe(false);
-  const rows = workSteps([...parsed.items, ...parsed.items], recovered.steps);
+  const { activityLabel } = await import("../apps/mobile/src/work-activity.js");
+  // Frozen v2 wire contract. The phone now derives rows exclusively from v3 items.
   expect(
-    rows.filter((row) => row.step).map((row) => [row.item.source.agentId, row.step!.status]),
-  ).toEqual([
-    ["left", "succeeded"],
-    ["right", "failed"],
-  ]);
-  const reversed = workSteps([...parsed.items].reverse(), recovered.steps);
-  expect(reversed.filter((row) => row.step).map((row) => [
-    row.item.source.agentId, row.start?.source.agentId, row.start?.kind, row.step!.status,
-  ])).toEqual([
-    ["left", "left", "tool_use_start", "succeeded"],
-    ["right", "right", "tool_use_start", "failed"],
-  ]);
-  expect(rows.filter((row) => row.item.preview === "可读的最终答复")).toHaveLength(1);
+    parsed.items.some((item) => item.kind === "turn_complete" && item.preview === "可读的最终答复"),
+  ).toBe(true);
+  expect(read.activity?.steps?.map((step) => step.status)).toContain("succeeded");
+  expect(read.activity?.steps?.map((step) => step.status)).toContain("failed");
   expect(activityLabel({ status: "active" })).toBeUndefined();
   expect(activityLabel({ status: "active", live: true })).toBe("运行中");
   expect(activityLabel({ status: "failed" })).toBe("失败");
@@ -1794,8 +1550,7 @@ test("one mixed turn survives cold storage and a second phone's local native rel
   cleanups.push(network.restore);
   const h = await temporaryHost();
   const { historyAttachmentInput } = await import("@cjhyy/code-shell-core/internal");
-  const { stageImageBytes } =
-    await import("../packages/server/src/attachment-service.js");
+  const { stageImageBytes } = await import("../packages/server/src/attachment-service.js");
   const session = h.session("mixed-attachments");
   const other = h.session("other-attachments");
   expect(h.register(session.frame)).toBe(true);
@@ -1904,8 +1659,12 @@ async function historyPhone(
   produce?: (files: import("@cjhyy/code-shell-core/internal").InputAttachmentMeta[]) => void,
   beforeHandoff?: (permission?: string) => void,
 ) {
-  const { RemoteHostManager, TrustedDeviceStore, MobileUploadService, materializeMobileAttachments } =
-    await import("@cjhyy/code-shell-server/mobile-remote");
+  const {
+    RemoteHostManager,
+    TrustedDeviceStore,
+    MobileUploadService,
+    materializeMobileAttachments,
+  } = await import("@cjhyy/code-shell-server/mobile-remote");
   const { preparePhoneInputAttachments, submitPhoneSessionInput } =
     await import("../packages/desktop/src/main/mobile-remote/session-v2-input.js");
   const uploads = new MobileUploadService({ rootDir: join(h.base, "spool"), cleanupIntervalMs: 0 });
@@ -2019,7 +1778,8 @@ async function historyPhone(
                 return dispatchSessionInput(
                   {
                     admitRun: async (request) => {
-                      if (request.version !== (relay ? 3 : 2)) throw Error("Wrong negotiated version");
+                      if (request.version !== (relay ? 3 : 2))
+                        throw Error("Wrong negotiated version");
                       const { admission } = await service.admit(request);
                       return {
                         admission,
@@ -2424,79 +2184,4 @@ test("message file links require the original item and current workspace on dire
     ).toHaveProperty("error");
     await phone.stop();
   }
-});
-
-test("a phone drops delayed workspace bytes on a switch, disconnect or access loss and honors old Hosts", async () => {
-  offline();
-  const { MobileSessionReads } = await import("../packages/web/src/hooks/mobileSessionReads.js");
-  const h = await temporaryHost();
-  const first = h.session("first-link");
-  const second = h.session("second-link");
-  for (const row of [first, second]) {
-    expect(h.register(row.frame)).toBe(true);
-    row.journal.append({ type: "turn_complete", text: "[清单](TODO.md:35)", turnNumber: 1 });
-  }
-  writeFileSync(join(h.base, "TODO.md"), "original");
-  const reader = new MobileSessionReads(() => undefined);
-  let release: (() => void) | undefined;
-  let count = 0;
-  const connect = (supported: boolean) =>
-    reader.connect(
-      {
-        type: "auth.ok",
-        sessionReadHostId: h.hostId,
-        device: { id: "test-device", name: "fixture", createdAt: 1 },
-        ...(supported && { workFilePreview: 1 as const }),
-      },
-      (request) => {
-        if (request.type !== "session.v2.read") return false;
-        const { method, params, requestId } = request;
-        const send = async () => {
-          const result = await h.mobile(method, params, true, true);
-          reader.observe({ type: "session.v2.reply", requestId, ...result });
-        };
-        if (method === "session-v2/sessions/readWorkspaceFile") {
-          count++;
-          release = send;
-        } else void send();
-        return true;
-      },
-    );
-  const select = (id: string) =>
-    reader.select(
-      id,
-      () => {
-        throw Error("legacy");
-      },
-      () => {},
-    );
-  connect(false);
-  await select(first.sessionId);
-  const detail = reader.getSnapshot().selection!.output!.items.at(-1)!.detail;
-  const read = () => reader.readFile(detail, h.base, "TODO.md:35");
-  expect(await read()).toEqual({ status: "upgrade" });
-  expect(count).toBe(0);
-  reader.disconnect();
-  connect(true);
-  await reader.refresh();
-  const switched = read();
-  expect(count).toBe(1);
-  await select(second.sessionId);
-  await release!();
-  expect(await switched).toEqual({ status: "denied" });
-  expect(await read()).toEqual({ status: "denied" });
-  expect(count).toBe(1);
-  await select(first.sessionId);
-  const pending = read();
-  reader.disconnect();
-  await release!();
-  expect(await pending).toEqual({ status: "disconnected" });
-  connect(true);
-  await reader.refresh();
-  const revoked = read();
-  h.projects.splice(0, 1);
-  await release!();
-  expect(await revoked).toEqual({ status: "denied" });
-  expect(reader.getSnapshot().selection?.output).toBeUndefined();
-  reader.disconnect();
 });

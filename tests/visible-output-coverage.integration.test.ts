@@ -44,9 +44,6 @@ const { publishOwnedExternalStream } =
 const { hostItems, cleanupHistoryFixtures } =
   await import("../packages/host/src/services/session-history-pages.fixture.js");
 const { INITIAL_STATE } = await import("../packages/desktop/src/renderer/types.js");
-const { MobileOutputRecovery } =
-  await import("../packages/desktop/src/main/mobile-remote/output-recovery.js");
-const { recoverMobileOutput } = await import("../packages/web/src/lib/mobileOutputRecovery.js");
 const { HubStreamCoverage } = await import("../packages/server/src/hub/stream-coverage.js");
 const { chatFromOutputJournal } = await import("../packages/web/app/chat.js");
 const { initialChatState, reduceStream } = await import("../packages/web/src/lib/streamReducer.js");
@@ -132,41 +129,6 @@ function fixture(prestate = false) {
   };
   // The Desktop entrance is the Host v3 reader over the same sessions root.
   const desktop = () => hostItems(root, id);
-  let authority = "root-authority";
-  const replies: any[] = [];
-  const mobile = new MobileOutputRecovery({
-    root: () => root,
-    authority: async () => authority,
-    authenticated: () => true,
-    snapshot: () => snapshots.get(id),
-    reply: (_viewer, event) => replies.push(event),
-  });
-  const mobileSelect = () =>
-    mobile.handle({
-      type: "session.select",
-      sessionId: id,
-      recoveryId: "selection",
-      viewerId: "viewer",
-      deviceId: "device",
-    });
-  const mobileRead = async (options = {}) => {
-    await mobile.handle({
-      type: "session.outputJournal",
-      sessionId: id,
-      recoveryId: "selection",
-      requestId: "read",
-      viewerId: "viewer",
-      deviceId: "device",
-      ...options,
-    });
-    return replies.at(-1);
-  };
-  const mobileRecover = () =>
-    recoverMobileOutput({
-      read: mobileRead,
-      canContinue: () => true,
-      latestCursor: () => undefined,
-    });
   // Recorded inputs carry their Session, as `outputUserMessage` writes them.
   publish({
     type: "session_user_message",
@@ -192,31 +154,19 @@ function fixture(prestate = false) {
       snapshots = makeStore();
     },
     desktop,
-    mobileSelect,
-    mobileRead,
-    mobileRecover,
     hub,
-    revoke: () => {
-      authority = "revoked";
-    },
   };
 }
 
-test("actual owned Main publication + IPC/Desktop/Mobile recover a healthy cursor and fresh Host generation", async () => {
+test("Main publication survives a fresh Host generation on the v3 reader", async () => {
   const f = fixture();
-  await f.mobileSelect();
-  const desktop = f.desktop(),
-    mobile = await f.mobileRecover();
+  const desktop = f.desktop();
   expect(desktop).toContainEqual(
     expect.objectContaining({ type: "agentMessage", text: { text: "recorded answer" } }),
   );
-  expect(
-    mobile?.chat.items.some((item) => item.kind === "assistant" && item.text === "recorded answer"),
-  ).toBe(true);
   const epoch = f.snapshots().epoch;
   f.restart();
   expect(f.desktop()).toEqual(desktop);
-  expect((await f.mobileRecover())?.outputCursor).toBe(mobile?.outputCursor);
   expect(f.snapshots().epoch).not.toBe(epoch);
   expect(f.sends).toHaveLength(4);
 });
@@ -224,15 +174,9 @@ test("actual owned Main publication + IPC/Desktop/Mobile recover a healthy curso
 test("a withheld pre-state user echo recovers its real journal on the same Main and Hub Hosts", async () => {
   const f = fixture(true);
   const epoch = f.snapshots().epoch;
-  await f.mobileSelect();
-  const desktop = f.desktop(),
-    mobile = await f.mobileRecover();
+  const desktop = f.desktop();
   expect(desktop.find((item) => item.type === "userMessage")).toMatchObject({
     text: { text: "question" },
-    clientMessageId: "input",
-  });
-  expect(mobile?.chat.items.find((item) => item.kind === "user")).toMatchObject({
-    text: "question",
     clientMessageId: "input",
   });
   expect(f.snapshots().epoch).toBe(epoch);
@@ -307,12 +251,6 @@ for (const type of [
     expect(f.snapshots().get(f.id).events).toHaveLength(1);
     // v3 has no unpaired refusal: Desktop serves exactly the durable prefix.
     expect(f.desktop()).toEqual(durable);
-    await f.mobileSelect();
-    // The phone view is read-only: unpaired output is served as a known gap.
-    expect((await f.mobileRecover())?.snapshot).toMatchObject({
-      unpaired: false,
-      historicalGap: true,
-    });
     const page = readOutputJournal(f.root, f.id),
       base = readOutputJournalLegacyBase(f.root, f.id, page.legacyBaseThroughEventId);
     const hubRecover = (replay: InstanceType<typeof HubStreamCoverage>) =>
@@ -331,11 +269,6 @@ for (const type of [
     await expect(hubRecover(hub)).rejects.toThrow("unpaired");
     f.restart();
     expect(f.desktop()).toEqual(durable);
-    // The phone view is read-only: unpaired output is served as a known gap.
-    expect((await f.mobileRecover())?.snapshot).toMatchObject({
-      unpaired: false,
-      historicalGap: true,
-    });
     const restartedHub = new HubStreamCoverage(new SessionOutputCoverageStore(() => f.root));
     await expect(hubRecover(restartedHub)).rejects.toThrow("unpaired");
     const state = f.manager.readSessionState(f.id)!;
@@ -454,18 +387,17 @@ test("whole-state save preserves coverage; a missing required field cannot becom
   delete state.outputCoverage;
   writeFileSync(path, JSON.stringify(state));
   f.restart();
-  await f.mobileSelect();
-  // The phone serves unpaired output as a gap, but a missing proof still fails closed.
-  await expect(f.mobileRecover()).rejects.toThrow("incarnation");
+  expect(new SessionOutputCoverageStore(() => f.root).read(f.id).status).toBe("incomplete");
 });
 
-test("authority revocation and deletion/reuse never publish a stale candidate or resurrect Session", async () => {
+test("coverage rejects deleted and reused Sessions without resurrecting them", async () => {
   const f = fixture();
-  await f.mobileSelect();
-  f.revoke();
-  await expect(f.mobileRecover()).rejects.toThrow();
+  const bound = new SessionOutputCoverageStore(() => f.root);
+  expect(bound.read(f.id).status).toBe("ok");
   rmSync(join(f.root, f.id), { recursive: true, force: true });
   expect(new SessionOutputCoverageStore(() => f.root).read(f.id).status).toBe("unavailable");
+  f.manager.create(f.root, "fixture", "fixture", f.id);
+  expect(bound.read(f.id).status).toBe("incomplete");
   // No proof write manufactures a missing state/directory.
   const missing = "coverage-missing";
   expect(
@@ -672,39 +604,7 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
     }
     const read = async () => readOutputJournal(root, id);
     expect((await read()).status).toBe("unavailable");
-    const replies: any[] = [];
-    const mobile = new MobileOutputRecovery({
-      root: () => root,
-      authority: async () => "authority",
-      authenticated: () => true,
-      snapshot: () => snapshots.get(id),
-      reply: (_viewer, reply) => replies.push(reply),
-    });
-    await mobile.handle({
-      type: "session.select",
-      sessionId: id,
-      recoveryId: "selection",
-      viewerId: "viewer",
-      deviceId: "device",
-    });
-    const mobileRead = async () => {
-      await mobile.handle({
-        type: "session.outputJournal",
-        sessionId: id,
-        recoveryId: "selection",
-        requestId: "read",
-        viewerId: "viewer",
-        deviceId: "device",
-      });
-      return replies.at(-1);
-    };
     const consumers = [
-      () =>
-        recoverMobileOutput({
-          read: mobileRead,
-          canContinue: () => true,
-          latestCursor: () => undefined,
-        }),
       () =>
         chatFromOutputJournal(
           {
@@ -720,104 +620,12 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
           async () => replay.outputCoverage(id),
         ),
     ];
-    for (const [index, consume] of consumers.entries()) {
+    for (const consume of consumers) {
       if (kind === "legacy") expect(await consume()).toBeNull();
-      else if (kind === "background" && index === 0)
-        // The phone view is read-only: with no journal it falls back to the
-        // legacy transcript instead of refusing an unpaired Session.
-        expect(await consume()).toBeNull();
       else
         await expect(consume()).rejects.toThrow(
           kind === "background" ? "unpaired" : "recorded anchor",
         );
     }
   }
-});
-
-test("actual Mobile client holds a pending input before the first journal and recovers its later canonical boundary", async () => {
-  const { MobileOutputClient } = await import("../packages/web/src/hooks/mobileOutputClient.js");
-  const root = sessionsRoot(),
-    id = "mobile-first-pending",
-    manager = new SessionManager(root);
-  const session = manager.create(root, "fixture", "fixture", id);
-  cleanups.push(() => rmSync(join(root, id), { recursive: true, force: true }));
-  const snapshots = new SessionSnapshotStore({
-    coverage: new SessionOutputCoverageStore(() => root),
-  });
-  const input = {
-    type: "session_user_message" as const,
-    text: "canonical question",
-    clientMessageId: "pending",
-  };
-  snapshots.append(id, input);
-  let client: InstanceType<typeof MobileOutputClient>;
-  const commits: any[] = [],
-    replies: any[] = [],
-    pending: Promise<unknown>[] = [];
-  let failures = 0;
-  const service = new MobileOutputRecovery({
-    root: () => root,
-    authority: async () => "authority",
-    authenticated: () => true,
-    snapshot: () => snapshots.get(id),
-    reply: (_viewer, event) => {
-      replies.push(event);
-      client.observe(event);
-    },
-  });
-  client = new MobileOutputClient({
-    current: () => ({ sessionId: id, revision: 1 }),
-    send: (event) => {
-      queueMicrotask(() =>
-        pending.push(service.handle({ ...event, viewerId: "viewer", deviceId: "device" } as any)),
-      );
-      return true;
-    },
-    commit: (_id, result) => commits.push(result),
-    failed: () => {
-      failures++;
-    },
-    legacy: () => {
-      throw Error("Pending input cannot become legacy success");
-    },
-  });
-  cleanups.push(() => client.cancel(false));
-  client.observe({
-    type: "auth.ok",
-    capabilities: { outputJournal: 1 },
-    device: { id: "device", name: "fixture" },
-  } as any);
-  client.begin(id);
-  expect(client.hold(id, input)).toBe("pending");
-  for (let n = 0; n < 40; n++) {
-    await Promise.resolve();
-    await Promise.all(pending);
-  }
-  expect(
-    replies.some(
-      (r) =>
-        r.type === "session.outputJournal" &&
-        r.page.status === "unavailable" &&
-        r.snapshot.inputIds[0] === "pending",
-    ),
-  ).toBe(true);
-  expect(failures).toBe(0);
-  expect(commits).toHaveLength(0);
-  manager.startSessionRun(session.state, "run");
-  const journal = new SessionOutputJournal(root, id, "run", session.transcript.getEvents()[0].id);
-  snapshots.append(id, { ...input, outputCursor: journal.append(input) });
-  const boundary = { type: "session_started" as const, sessionId: id, clientMessageId: "pending" };
-  const outputCursor = journal.append(boundary as any);
-  snapshots.append(id, { ...boundary, outputCursor });
-  expect(client.hold(id, { ...boundary, outputCursor })).toBe("pending");
-  for (let n = 0; n < 80 && !commits.length; n++) {
-    await Promise.resolve();
-    await Promise.all(pending);
-  }
-  expect(failures).toBe(0);
-  expect(commits).toHaveLength(1);
-  expect(commits[0].chat.items.filter((i: any) => i.kind === "user")).toMatchObject([
-    { text: "canonical question", clientMessageId: "pending" },
-  ]);
-  expect(commits[0].outputCursor).toBe(outputCursor);
 });

@@ -45,6 +45,8 @@ const built = spawnSync(
     "scripts/fixtures/output-journal-adapters.ts",
     "--target=node",
     "--packages=external",
+    // Resolve the published Web build with its bundled private Session client.
+    "--external=@cjhyy/*",
     "--outfile",
     adapters,
   ],

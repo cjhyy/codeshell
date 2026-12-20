@@ -7,7 +7,8 @@
       "@codeshell/web/*": ["../../packages/web/src/*"],
       "@cjhyy/code-shell-core": ["../../packages/core/dist/index.d.ts"],
       "@cjhyy/code-shell-core/session-v2": ["../../packages/core/dist/protocol/session-v2.d.ts"],
-      "@cjhyy/code-shell-core/internal": ["../../packages/core/dist/index.internal.d.ts"]
+      "@cjhyy/code-shell-core/internal": ["../../packages/core/dist/index.internal.d.ts"],
+      "@cjhyy/code-shell-session-client": ["../../packages/session-client/src/index.ts"]
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],

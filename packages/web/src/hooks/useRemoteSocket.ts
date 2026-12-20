@@ -101,25 +101,28 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
 
-  const send = useCallback((event: MobileClientEvent, expectedGeneration?: number): boolean => {
-    const ws = wsRef.current;
-    if (
-      !ws ||
-      ws.readyState !== WebSocket.OPEN ||
-      statusRef.current !== "online" ||
-      (expectedGeneration !== undefined && expectedGeneration !== connectionGenerationRef.current)
-    ) {
-      return false;
-    }
-    return roomQueueFence.send(event, () => {
-      try {
-        ws.send(JSON.stringify(event));
-        return true;
-      } catch {
+  const send = useCallback(
+    (event: MobileClientEvent, expectedGeneration?: number): boolean => {
+      const ws = wsRef.current;
+      if (
+        !ws ||
+        ws.readyState !== WebSocket.OPEN ||
+        statusRef.current !== "online" ||
+        (expectedGeneration !== undefined && expectedGeneration !== connectionGenerationRef.current)
+      ) {
         return false;
       }
-    });
-  }, [roomQueueFence]);
+      return roomQueueFence.send(event, () => {
+        try {
+          ws.send(JSON.stringify(event));
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    },
+    [roomQueueFence],
+  );
 
   const logout = useCallback(() => {
     setLogoutError(undefined);
@@ -358,9 +361,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       const clearPairingUrl = () => remotePlatform().clearPairingToken();
       const live = () => wsRef.current === ws || handoff === ws;
       const socketHealth = new ConnectionLiveness(
-        // Existing read-only protocol, answered by the Host's disk index. Never
-        // manufacture a ping, repeat a chat send or retry an approval decision.
-        () => ws.send(JSON.stringify({ type: "session.list" })),
+        () => ws.send(JSON.stringify({ type: "ping" })),
         () => retire(ws, true, "liveness"),
         connectionPageHidden(),
         LIVENESS,
@@ -500,7 +501,10 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
               Math.max(1000, accountExpiresAt - Date.now() - RENEW_LEAD_MS),
             );
           }
-          handlersRef.current.onServerEvent?.(msg as MobileServerEvent, connectionGenerationRef.current);
+          handlersRef.current.onServerEvent?.(
+            msg as MobileServerEvent,
+            connectionGenerationRef.current,
+          );
           handlersRef.current.onResyncNeeded?.(reason);
           return;
         }
@@ -523,7 +527,10 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           if (obj.type === "auth.failed" && !accountSession) deviceStore.clearId();
           statusRef.current = "unpaired";
           setStatus("unpaired");
-          handlersRef.current.onServerEvent?.(msg as MobileServerEvent, connectionGenerationRef.current);
+          handlersRef.current.onServerEvent?.(
+            msg as MobileServerEvent,
+            connectionGenerationRef.current,
+          );
           retire(ws, false, obj.type);
           stopSocket.current?.();
           return;
@@ -534,7 +541,9 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           const event = msg as MobileServerEvent;
           if (
             event.type === "queue.state" &&
-            (wsRef.current !== ws || statusRef.current !== "online" || !roomQueueFence.observe(event))
+            (wsRef.current !== ws ||
+              statusRef.current !== "online" ||
+              !roomQueueFence.observe(event))
           ) {
             return;
           }

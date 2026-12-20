@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
-import { sessionReadMethods, sessionVersion } from "@cjhyy/code-shell-core/session-v2";
+import {
+  sessionHistoryReadMethods,
+  sessionHostInitialize,
+} from "@cjhyy/code-shell-core/session-v2";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
 import { SessionApprovalBadges, useSessionApprovalBadges } from "./useSessionApprovalBadges";
@@ -102,21 +105,21 @@ const hostId = "00000000-0000-4000-8000-000000000001";
 const otherHostId = "00000000-0000-4000-8000-000000000002";
 const projectId = "fixture-project";
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-const legacyRow = (id: string, awaitingApproval?: boolean) => ({
-  id,
-  cwd: "/fixture",
-  title: id,
-  updatedAt: 1,
-  origin: "desktop",
-  ...(awaitingApproval ? { awaitingApproval } : {}),
-});
 const workRow = (sessionId: string, host = hostId) => ({
   hostId: host,
   projectId,
   sessionId,
+  kind: "work",
+  source: { runtime: "native", origin: "desktop" },
   title: sessionId,
-  source: "native",
+  titleSource: "custom",
   createdAt: 10,
+  lastActivityAt: 10,
+  runState: "idle",
+  settings: {},
+  effective: {},
+  pendingQuestions: 0,
+  pendingApprovals: 0,
 });
 const request = (
   sessionId: string,
@@ -146,12 +149,58 @@ async function mount() {
   );
   let ws = FakeWebSocket.instances[0]!;
   const events = () => ws.sent.map((line) => JSON.parse(line));
-  const lists = () => events().filter((event) => event.type === "session.list" && event.requestId);
-  const latestList = () => lists().at(-1)!;
   const v2 = (method: string) => events().filter((event) => event.method === method);
+  const lists = () => v2("session-v2/projects/list");
+  const answered = new Set<string>();
+  let rows: ReturnType<typeof workRow>[] = [];
+  let version = 0;
+  const pending = (method: string) => v2(method).find((e) => !answered.has(e.requestId));
+  const reply = async (frame: any, result: unknown) => {
+    answered.add(frame.requestId);
+    ws.message({ type: "session.v2.reply", requestId: frame.requestId, result });
+    await settle();
+  };
+  const answerDirectory = async (waiting: string[], host: string) => {
+    const open = pending("session-v2/sessions/open");
+    if (open)
+      await reply(open, {
+        session: workRow(open.params.sessionId, host),
+        incarnation: "fixture",
+        turns: [],
+        watermark: 0,
+        pending: { approvals: [], questions: [] },
+      });
+    const changes = pending("session-v2/sessions/changes");
+    if (changes)
+      await reply(changes, {
+        reset: false,
+        turns: [],
+        items: [],
+        removed: [],
+        next: 0,
+        more: false,
+      });
+    const projects = pending("session-v2/projects/list");
+    if (projects)
+      await reply(projects, { hostId: host, projects: [{ projectId, name: "Fixture" }] });
+    const list = pending("session-v2/sessions/list");
+    if (list)
+      await reply(list, {
+        hostId: host,
+        projectId,
+        directoryVersion: ++version,
+        sessions: rows.map((row) => ({
+          ...row,
+          pendingApprovals: waiting.includes(row.sessionId) ? 1 : row.pendingApprovals,
+        })),
+      });
+  };
   const send = async (...payloads: unknown[]) =>
     act(async () => {
-      for (const payload of payloads) ws.message(payload);
+      for (const payload of payloads) {
+        if (typeof payload === "function") await payload();
+        else ws.message(payload);
+      }
       await settle();
       await flushMicrotasks();
     });
@@ -166,34 +215,46 @@ async function mount() {
       });
       await settle();
     });
-  /** Answers the v2 directory reads so `workRows` become listed rows. */
-  const directory = async (workRows: ReturnType<typeof workRow>[], host = hostId) => {
-    const v2Reply = (method: string, result: unknown) =>
-      ws.message({ type: "session.v2.reply", requestId: v2(method).at(-1).requestId, result });
+  /**
+   * Answers the Session v3 handshake and every directory read it leads to, so
+   * `workRows` become listed rows. A resumed connection may ask for the known
+   * project's sessions before the project list, so pending reads are answered
+   * in whatever order the client sent them.
+   */
+  const directory = async (
+    workRows: ReturnType<typeof workRow>[],
+    host = hostId,
+    /** Reread the directory on the established handshake instead of answering it. */
+    reread = false,
+  ) => {
+    rows = workRows;
+    const waiting = workRows.filter((r) => r.pendingApprovals > 0).map((r) => r.sessionId);
     await act(async () => {
-      v2Reply("initialize", {
-        sessionVersion,
-        hostId: host,
-        capabilities: {
-          methods: sessionReadMethods,
-          maxPageFrames: 64,
-          ordinaryInput: true,
-          inputReceipts: true,
-        },
-      });
-      await settle();
-      v2Reply("session-v2/projects/list", {
-        hostId: host,
-        projects: [{ projectId, name: "Fixture" }],
-      });
-      await settle();
-      v2Reply("session-v2/sessions/list", {
-        hostId: host,
-        projectId,
-        directoryVersion: 1,
-        sessions: workRows,
-      });
-      await settle();
+      if (reread) hook.result.current.refreshSessions();
+      else {
+        answered.clear();
+        await reply(
+          v2("initialize").at(-1),
+          sessionHostInitialize(
+            3,
+            host,
+            { inputReceipts: true, ordinaryInput: true },
+            sessionHistoryReadMethods,
+            { push: false },
+            false,
+          ),
+        );
+      }
+      for (
+        let i = 0;
+        i < 8 &&
+        (pending("session-v2/projects/list") ||
+          pending("session-v2/sessions/list") ||
+          pending("session-v2/sessions/open") ||
+          pending("session-v2/sessions/changes"));
+        i++
+      )
+        await answerDirectory(waiting, host);
       ws.message({
         type: "room.projects.ok",
         projects: [{ id: projectId, path: "/fixture", name: "Fixture" }],
@@ -201,18 +262,22 @@ async function mount() {
       await settle();
     });
   };
-  const listReply = (
-    sessions: ReturnType<typeof legacyRow>[],
-    awaitingApprovalSessionIds?: string[],
-    extra: Record<string, unknown> = {},
-    requestId = latestList().requestId,
-  ) => ({
-    type: "session.list.ok",
-    requestId,
-    sessions,
-    ...(awaitingApprovalSessionIds ? { awaitingApprovalSessionIds } : {}),
-    ...extra,
-  });
+  const listReply = (waiting: string[] = [], active?: string) => {
+    const original = ws;
+    return async () => {
+      if (original !== ws) return;
+      if (active && hook.result.current.activeSessionId !== active) {
+        hook.result.current.selectSession(active);
+        await settle();
+      }
+      if (!pending("session-v2/projects/list") && !pending("session-v2/sessions/list")) {
+        hook.result.current.refreshSessions();
+        await settle();
+      }
+      await answerDirectory(waiting, rows[0]?.hostId ?? hostId);
+    };
+  };
+  const listed = () => hook.result.current.sessions.map((session) => session.id).sort();
   const badge = (id: string) =>
     hook.result.current.sessions.find((session) => session.id === id)?.awaitingApproval === true;
   const reconnect = async () => {
@@ -228,82 +293,67 @@ async function mount() {
     ws = FakeWebSocket.instances.at(-1)!;
     expect(ws).not.toBe(closed);
   };
-  return { hook, authenticate, directory, listReply, send, lists, latestList, badge, reconnect };
+  return {
+    hook,
+    authenticate,
+    directory,
+    listReply,
+    send,
+    lists,
+    lastRead: () => v2("session-v2/sessions/list").at(-1)!,
+    listed,
+    badge,
+    reconnect,
+  };
 }
 
-describe("useRemoteApp approval badges across both session catalogs", () => {
-  test("one waiting snapshot badges a registered row the legacy page omits", async () => {
+describe("useRemoteApp approval badges from the v3 directory", () => {
+  test("approval and question counts badge authorized rows without actionable cards", async () => {
     const f = await mount();
     try {
       await f.authenticate();
-      await f.directory([workRow("v2-b")]);
-      expect(f.latestList().legacyOnly).toBe(true);
-      await f.send(f.listReply([legacyRow("old-a", true)], ["old-a", "v2-b"]));
-      const rows = f.hook.result.current.sessions;
-      expect(rows.map((row) => row.id).sort()).toEqual(["old-a", "v2-b"]);
-      expect(f.badge("old-a")).toBe(true);
-      expect(f.badge("v2-b")).toBe(true);
-      // A list badge is not an actionable approval card.
+      await f.directory([
+        { ...workRow("b"), pendingQuestions: 1 },
+        { ...workRow("c"), pendingApprovals: 2 },
+      ]);
+      expect(f.listed()).toEqual(["b", "c"]);
+      expect(f.badge("b")).toBe(true);
+      expect(f.badge("c")).toBe(true);
       expect(f.hook.result.current.approvals).toEqual([]);
+      await f.send(f.listReply(["c"]));
+      expect(f.badge("b")).toBe(true);
+      expect(f.badge("c")).toBe(true);
+      await f.directory([workRow("b"), workRow("c")], hostId, true);
+      expect(f.badge("b")).toBe(false);
+      expect(f.badge("c")).toBe(false);
     } finally {
       await f.hook.unmount();
     }
   });
-
-  test("the snapshot also applies when the registered directory arrives after it", async () => {
+  test("concurrent refreshes coalesce and a duplicate response cannot change badges", async () => {
     const f = await mount();
     try {
       await f.authenticate();
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
-      expect(f.badge("v2-b")).toBe(false);
-      await f.directory([workRow("v2-b")]);
-      expect(f.badge("v2-b")).toBe(true);
-      expect(f.badge("old-a")).toBe(false);
-    } finally {
-      await f.hook.unmount();
-    }
-  });
-
-  test("a later page's complete set updates rows from every page and catalog", async () => {
-    const f = await mount();
-    try {
-      await f.authenticate();
-      await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { nextCursor: "page-2" }));
-      expect(f.badge("v2-b")).toBe(false);
-      await act(async () => {
-        f.hook.result.current.loadMoreSessions!();
-        await flushMicrotasks();
-      });
-      expect(f.latestList().cursor).toBe("page-2");
-      await f.send(f.listReply([legacyRow("old-c")], ["v2-b", "old-a"]));
-      expect(f.badge("v2-b")).toBe(true);
-      expect(f.badge("old-a")).toBe(true);
-      expect(f.badge("old-c")).toBe(false);
-    } finally {
-      await f.hook.unmount();
-    }
-  });
-
-  test("a reply to a superseded list request cannot change the badges", async () => {
-    const f = await mount();
-    try {
-      await f.authenticate();
-      await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.directory([workRow("b")]);
+      const before = f.lists().length;
       await act(async () => {
         f.hook.result.current.refreshSessions();
-        await flushMicrotasks();
-      });
-      const superseded = f.latestList().requestId;
-      await act(async () => {
         f.hook.result.current.refreshSessions();
-        await flushMicrotasks();
+        await settle();
       });
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"], {}, superseded));
-      expect(f.badge("v2-b")).toBe(false);
-      await f.send(f.listReply([legacyRow("old-a")], []));
-      expect(f.badge("v2-b")).toBe(false);
+      expect(f.lists()).toHaveLength(before + 1);
+      await f.send(f.listReply([]));
+      await f.send({
+        type: "session.v2.reply",
+        requestId: f.lastRead().requestId,
+        result: {
+          hostId,
+          projectId,
+          directoryVersion: 99,
+          sessions: [{ ...workRow("b"), pendingApprovals: 1 }],
+        },
+      });
+      expect(f.badge("b")).toBe(false);
     } finally {
       await f.hook.unmount();
     }
@@ -314,7 +364,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b"), workRow("v2-c"), workRow("v2-d")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       expect(f.hook.result.current.activeSessionId).toBe("old-a");
       await f.send(
         request("v2-b", "approve-b"),
@@ -336,7 +386,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b"), workRow("v2-c")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(request("v2-b", "before"));
       expect(f.badge("v2-b")).toBe(true);
       await act(async () => {
@@ -345,7 +395,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       });
       // Arrives after the refresh was requested; the reply may predate it.
       await f.send(request("v2-c", "after"));
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.badge("v2-c")).toBe(true);
     } finally {
@@ -358,7 +408,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b"), workRow("v2-c")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(
         request("v2-b", "expired", "Bash", { expiresAt: Date.now() - 1_000 }),
         request("v2-c", "soon", "Bash", { expiresAt: Date.now() + 40 }),
@@ -380,13 +430,13 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"], { activeSessionId: "old-a" }));
+      await f.send(f.listReply(["v2-b"], "old-a"));
       const before = f.lists().length;
       // Desktop answered one of two requests for B.
       await f.send({ type: "approval.resolved", approvalId: "first", sessionId: "v2-b" });
       expect(f.lists().length).toBe(before + 1);
       expect(f.badge("v2-b")).toBe(true);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       // The worker's own resolution line for the same request asks nothing more.
       await f.send({
@@ -397,7 +447,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       expect(f.lists().length).toBe(before + 1);
       await f.send({ type: "approval.resolved", approvalId: "second", sessionId: "v2-b" });
       expect(f.lists().length).toBe(before + 2);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
     } finally {
       await f.hook.unmount();
@@ -409,7 +459,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(request("v2-b", "one"), request("v2-b", "two"));
       await f.send({ type: "approval.resolved", approvalId: "one", sessionId: "v2-b" });
       expect(f.badge("v2-b")).toBe(true);
@@ -425,19 +475,19 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await act(async () => {
         f.hook.result.current.refreshSessions();
         await flushMicrotasks();
       });
       await f.send(request("v2-b", "live"));
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       const before = f.lists().length;
       await f.send({ type: "approval.resolved", approvalId: "live", sessionId: "v2-b" });
       // The snapshot may also count another request for B.
       expect(f.lists().length).toBe(before + 1);
       expect(f.badge("v2-b")).toBe(true);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
     } finally {
       await f.hook.unmount();
@@ -449,7 +499,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"], { activeSessionId: "old-a" }));
+      await f.send(f.listReply(["v2-b"], "old-a"));
       await act(async () => {
         f.hook.result.current.refreshSessions();
         await flushMicrotasks();
@@ -458,9 +508,9 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       await f.send({ type: "approval.resolved", approvalId: "only", sessionId: "v2-b" });
       expect(f.lists().length).toBe(inFlight);
       // Computed before the resolution: still reports B.
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.lists().length).toBe(inFlight + 1);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.lists().length).toBe(inFlight + 1);
     } finally {
@@ -473,19 +523,18 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a", true)], ["old-a", "v2-b"]));
-      expect(f.badge("old-a")).toBe(true);
+      await f.send(f.listReply(["v2-b"]));
+      expect(f.listed()).toEqual(["v2-b"]);
       expect(f.badge("v2-b")).toBe(true);
       await f.reconnect();
-      expect(f.badge("old-a")).toBe(false);
       expect(f.badge("v2-b")).toBe(false);
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
       // Rows retained from before the reconnect carry no authority yet.
-      expect(f.badge("old-a")).toBe(false);
+      expect(f.listed()).toEqual(["v2-b"]);
       expect(f.badge("v2-b")).toBe(false);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
-      expect(f.badge("old-a")).toBe(false);
+      await f.send(f.listReply(["v2-b"]));
+      expect(f.listed()).toEqual(["v2-b"]);
       expect(f.badge("v2-b")).toBe(true);
     } finally {
       await f.hook.unmount();
@@ -497,7 +546,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a", true)], ["old-a", "v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       await f.reconnect();
       // Another Host is another pairing, so another device identity.
       await f.authenticate(otherHostId, "device-2");
@@ -505,7 +554,7 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
       await f.directory([workRow("v2-b", otherHostId), workRow("v2-y", otherHostId)], otherHostId);
       expect(f.hook.result.current.sessions.map((row) => row.id).sort()).toEqual(["v2-b", "v2-y"]);
       expect(f.hook.result.current.sessions.some((row) => row.awaitingApproval)).toBe(false);
-      await f.send(f.listReply([legacyRow("other-x")], ["v2-y"]));
+      await f.send(f.listReply(["v2-y"]));
       expect(f.badge("v2-y")).toBe(true);
       expect(f.badge("old-a")).toBe(false);
       expect(f.badge("v2-b")).toBe(false);
@@ -514,24 +563,20 @@ describe("useRemoteApp approval badges across both session catalogs", () => {
     }
   });
 
-  test("a complete legacy-only catalog keeps a registered session's unread marker", async () => {
+  test("an unchanged v3 directory keeps a registered session's unread marker", async () => {
     const f = await mount();
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
-      await f.send({
-        type: "session.stream",
-        sessionId: "v2-b",
-        seq: 1,
-        event: { type: "text_delta", text: "done" },
-      });
+      await f.send(f.listReply([], "old-a"));
+      // The Host's directory reports new activity in the background Session.
+      await f.directory([{ ...workRow("v2-b"), lastActivityAt: 20 }], hostId, true);
       expect(f.hook.result.current.unreadSessionIds.has("v2-b")).toBe(true);
       await act(async () => {
         f.hook.result.current.refreshSessions();
         await flushMicrotasks();
       });
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.hook.result.current.unreadSessionIds.has("v2-b")).toBe(true);
     } finally {
       await f.hook.unmount();
@@ -545,14 +590,18 @@ describe("useRemoteApp approval badges when a catalog reply is overtaken", () =>
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
+      await act(async () => {
+        f.hook.result.current.refreshSessions();
+        await settle();
+      });
       const first = f.lists().length;
       await f.send(request("v2-b", "early"));
       await f.send({ type: "approval.resolved", approvalId: "early", sessionId: "v2-b" });
       expect(f.badge("v2-b")).toBe(false);
       // Computed before the resolution.
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.lists().length).toBe(first + 1);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.lists().length).toBe(first + 1);
     } finally {
@@ -565,7 +614,7 @@ describe("useRemoteApp approval badges when a catalog reply is overtaken", () =>
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await act(async () => {
         f.hook.result.current.refreshSessions();
         await flushMicrotasks();
@@ -574,10 +623,10 @@ describe("useRemoteApp approval badges when a catalog reply is overtaken", () =>
       await f.send(request("v2-b", "one"));
       await f.send({ type: "approval.resolved", approvalId: "one", sessionId: "v2-b" });
       expect(f.lists().length).toBe(inFlight);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.lists().length).toBe(inFlight + 1);
       // Another request in B still waits: the session-level set keeps the badge.
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       expect(f.lists().length).toBe(inFlight + 1);
     } finally {
@@ -590,6 +639,10 @@ describe("useRemoteApp approval badges when a catalog reply is overtaken", () =>
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
+      await act(async () => {
+        f.hook.result.current.refreshSessions();
+        await settle();
+      });
       const first = f.lists().length;
       const routed = { connectionId: "worker-1", generation: 1 };
       await f.send(request("v2-b", "dup", "Bash", routed));
@@ -602,9 +655,9 @@ describe("useRemoteApp approval badges when a catalog reply is overtaken", () =>
         },
         { type: "approval.resolved", approvalId: "dup", sessionId: "v2-b" },
       );
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.lists().length).toBe(first + 1);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.lists().length).toBe(first + 1);
     } finally {
@@ -617,7 +670,7 @@ describe("useRemoteApp approval badges when a catalog reply is overtaken", () =>
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       const gen1 = { connectionId: "worker-1", generation: 1 };
       const gen2 = { connectionId: "worker-1", generation: 2 };
       await f.send(request("v2-b", "same", "Bash", gen1));
@@ -643,8 +696,12 @@ describe("useRemoteApp approval badges when a catalog reply is overtaken", () =>
       await f.reconnect();
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
+      await act(async () => {
+        f.hook.result.current.refreshSessions();
+        await settle();
+      });
       const after = f.lists().length;
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       expect(f.lists().length).toBe(after);
     } finally {
@@ -836,19 +893,19 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 40 }));
       expect(f.badge("v2-b")).toBe(true);
       await refresh(f);
       const inFlight = f.lists().length;
-      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      const stale = f.listReply(["v2-b"]);
       await sleep(90);
       expect(f.badge("v2-b")).toBe(false);
       // Computed before the deadline, delivered after it, with no resolution announced.
       await f.send(stale);
       expect(f.lists().length).toBe(inFlight + 1);
       expect(f.hook.result.current.approvals).toEqual([]);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       await sleep(60);
       expect(f.lists().length).toBe(inFlight + 1);
@@ -862,21 +919,21 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(
         request("v2-b", "due", "Bash", { expiresAt: Date.now() + 40 }),
         request("v2-b", "stay"),
       );
       await refresh(f);
       const inFlight = f.lists().length;
-      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      const stale = f.listReply(["v2-b"]);
       await sleep(90);
       expect(f.badge("v2-b")).toBe(true);
       await f.send(stale);
       expect(f.lists().length).toBe(inFlight + 1);
       expect(f.badge("v2-b")).toBe(true);
       // The Host still counts "stay": the answer is final, nothing more is asked.
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       expect(f.lists().length).toBe(inFlight + 1);
     } finally {
@@ -889,12 +946,12 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       const deadline = Date.now() + 40;
       await f.send(request("v2-b", "due", "Bash", { expiresAt: deadline }));
       await refresh(f);
       const inFlight = f.lists().length;
-      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      const stale = f.listReply(["v2-b"]);
       await sleep(90);
       const replay = request("v2-b", "due", "Bash", { expiresAt: deadline });
       await f.send(replay, replay);
@@ -902,7 +959,7 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
       expect(f.lists().length).toBe(inFlight);
       await f.send(stale);
       expect(f.lists().length).toBe(inFlight + 1);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.lists().length).toBe(inFlight + 1);
       expect(f.hook.result.current.approvals).toEqual([]);
@@ -916,7 +973,7 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b"), workRow("v2-c")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       const gen1 = { connectionId: "worker-1", generation: 1 };
       const gen2 = { connectionId: "worker-1", generation: 2 };
       await f.send(
@@ -933,7 +990,7 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
       await f.send(request("v2-c", "same", "Bash", gen2));
       expect(f.badge("v2-c")).toBe(true);
       // Reports B, whose request was renewed rather than expired, and C's new generation.
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       expect(f.badge("v2-c")).toBe(true);
       expect(f.lists().length).toBe(inFlight);
@@ -947,13 +1004,13 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 30 }));
       await sleep(70);
       await refresh(f);
       const inFlight = f.lists().length;
       // Newer than the expiry: the Host's answer for B stands.
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       expect(f.lists().length).toBe(inFlight);
     } finally {
@@ -966,15 +1023,19 @@ describe("useRemoteApp approval badges when a deadline passes during a list requ
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + 40 }));
       await refresh(f);
       await sleep(90);
       await f.reconnect();
       await f.authenticate(otherHostId, "device-2");
       await f.directory([workRow("v2-b", otherHostId)], otherHostId);
+      await act(async () => {
+        f.hook.result.current.refreshSessions();
+        await settle();
+      });
       const after = f.lists().length;
-      await f.send(f.listReply([legacyRow("other-x")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       expect(f.lists().length).toBe(after);
     } finally {
@@ -1030,10 +1091,10 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
     const f = await mount();
     await f.authenticate();
     await f.directory(sessions);
-    await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+    await f.send(f.listReply([], "old-a"));
     await f.send(request("v2-b", "due", "Bash", { expiresAt: Date.now() + ms }), ...extra);
     await refresh(f);
-    await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+    await f.send(f.listReply(["v2-b"]));
     expect(f.badge("v2-b")).toBe(true);
     return f;
   }
@@ -1046,7 +1107,7 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
       expect(f.lists().length).toBe(before + 1);
       // Until the Host answers, the waiting set it sent still stands.
       expect(f.badge("v2-b")).toBe(true);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       await sleep(60);
       expect(f.lists().length).toBe(before + 1);
@@ -1063,7 +1124,7 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
       const before = f.lists().length;
       await sleep(110);
       expect(f.lists().length).toBe(before + 1);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       await sleep(60);
       expect(f.lists().length).toBe(before + 1);
@@ -1078,12 +1139,12 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
     try {
       await refresh(f);
       const inFlight = f.lists().length;
-      const stale = f.listReply([legacyRow("old-a")], ["v2-b"]);
+      const stale = f.listReply(["v2-b"]);
       await sleep(150);
       expect(f.lists().length).toBe(inFlight);
       await f.send(stale);
       expect(f.lists().length).toBe(inFlight + 1);
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.lists().length).toBe(inFlight + 1);
     } finally {
@@ -1096,18 +1157,18 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b"), workRow("v2-c")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       const deadline = Date.now() + 60;
       await f.send(
         request("v2-b", "one", "Bash", { expiresAt: deadline }),
         request("v2-c", "two", "Bash", { expiresAt: deadline }),
       );
       await refresh(f);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b", "v2-c"]));
+      await f.send(f.listReply(["v2-b", "v2-c"]));
       const before = f.lists().length;
       await sleep(110);
       expect(f.lists().length).toBe(before + 1);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-c"]));
+      await f.send(f.listReply(["v2-c"]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.badge("v2-c")).toBe(true);
       expect(f.lists().length).toBe(before + 1);
@@ -1127,11 +1188,11 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
           await f.send({ type: "approval.resolved", approvalId: "due", sessionId: "v2-b" });
         if (change === "omitted") {
           await refresh(f);
-          await f.send(f.listReply([legacyRow("old-a")], []));
+          await f.send(f.listReply([]));
           // A counted request never badges once a newer set leaves B out.
           expect(f.badge("v2-b")).toBe(false);
         }
-        if (change === "resolved") await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+        if (change === "resolved") await f.send(f.listReply(["v2-b"]));
         const before = f.lists().length;
         await sleep(110);
         expect(f.lists().length).toBe(before);
@@ -1149,7 +1210,7 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
       await sleep(110);
       expect(f.lists().length).toBe(before + 1);
       await f.send(request("v2-b", "next"));
-      await f.send(f.listReply([legacyRow("old-a")], []));
+      await f.send(f.listReply([]));
       // Requested before "next" arrived: the live request keeps B waiting.
       expect(f.badge("v2-b")).toBe(true);
       await sleep(60);
@@ -1165,15 +1226,15 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
     try {
       await f.authenticate();
       await f.directory([workRow("v2-b")]);
-      await f.send(f.listReply([legacyRow("old-a")], [], { activeSessionId: "old-a" }));
+      await f.send(f.listReply([], "old-a"));
       await f.send(request("v2-b", "same", "Bash", { ...gen1, expiresAt: Date.now() + 60 }));
       await refresh(f);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       await f.send(request("v2-b", "same", "Bash", { connectionId: "worker-1", generation: 2 }));
       const before = f.lists().length;
       await sleep(110);
       expect(f.lists().length).toBe(before + 1);
-      await f.send(f.listReply([legacyRow("old-a")], ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
     } finally {
       await f.hook.unmount();
@@ -1187,9 +1248,9 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
       await sleep(110);
       expect(lost.lists()).toEqual([]);
       await lost.authenticate(otherHostId, "device-2");
-      await lost.directory([workRow("v2-b", otherHostId)], otherHostId);
+      await lost.directory([{ ...workRow("v2-b", otherHostId), pendingApprovals: 1 }], otherHostId);
       const after = lost.lists().length;
-      await lost.send(lost.listReply([legacyRow("other-x")], ["v2-b"]));
+      expect(lost.badge("v2-b")).toBe(true);
       await sleep(60);
       expect(lost.lists().length).toBe(after);
     } finally {
@@ -1203,7 +1264,7 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
     expect(socket.sent.length).toBe(sent);
   });
 
-  test("an older Host's row flags and a session without a set keep today's refresh count", async () => {
+  test("a cleared v3 directory and a session without pending requests keep today's refresh count", async () => {
     const f = await mount();
     try {
       await f.authenticate();
@@ -1212,16 +1273,14 @@ describe("useRemoteApp approval badges when a counted request's deadline passes"
       const before = f.lists().length;
       await sleep(110);
       expect(f.lists().length).toBe(before);
-      await f.send(
-        f.listReply([legacyRow("old-a", true)], undefined, { activeSessionId: "old-a" }),
-      );
+      await f.send(f.listReply(undefined, "old-a"));
       await f.send(request("v2-b", "later", "Bash", { expiresAt: Date.now() + 60 }));
       await refresh(f);
-      await f.send(f.listReply([legacyRow("old-a", true)]));
+      await f.send(f.listReply());
       const flagged = f.lists().length;
       await sleep(110);
       expect(f.lists().length).toBe(flagged);
-      expect(f.badge("old-a")).toBe(true);
+      expect(f.listed()).toEqual(["v2-b"]);
     } finally {
       await f.hook.unmount();
     }
@@ -1241,16 +1300,16 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
     });
   /** Blocks the event loop past `due`, so no deadline timer can run before the next frame. */
   const stall = (due: number) => Bun.sleepSync(Math.max(5, due - Date.now() + 20));
-  const rows = [legacyRow("old-a")];
+
   /** Each request waits until `due`, and a waiting set requested after them counts `ids`. */
   async function counted(requests: unknown[], ids = ["v2-b"], sessions = [workRow("v2-b")]) {
     const f = await mount();
     await f.authenticate();
     await f.directory(sessions);
-    await f.send(f.listReply(rows, [], { activeSessionId: "old-a" }));
+    await f.send(f.listReply([], "old-a"));
     await f.send(...requests);
     await refresh(f);
-    await f.send(f.listReply(rows, ids));
+    await f.send(f.listReply(ids));
     for (const id of ids) expect(f.badge(id)).toBe(true);
     return f;
   }
@@ -1265,7 +1324,7 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
       await f.send(copy, copy, copy);
       expect(f.lists().length).toBe(before + 1);
       expect(f.badge("v2-b")).toBe(true);
-      await f.send(f.listReply(rows, []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       await sleep(80);
       expect(f.lists().length).toBe(before + 1);
@@ -1284,7 +1343,7 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
       stall(due);
       await f.send(copy, copy);
       expect(f.lists().length).toBe(before + 1);
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       await sleep(80);
       expect(f.lists().length).toBe(before + 1);
@@ -1304,9 +1363,9 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
       stall(due);
       await f.send(copy, copy);
       expect(f.lists().length).toBe(inFlight);
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.lists().length).toBe(inFlight + 1);
-      await f.send(f.listReply(rows, []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       await sleep(80);
       expect(f.lists().length).toBe(inFlight + 1);
@@ -1325,7 +1384,7 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
       expect(f.lists().length).toBe(before + 1);
       await f.send(copy, copy);
       // Another request still waits, so the Host's answer reports B.
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       await f.send(copy);
       await sleep(60);
       expect(f.lists().length).toBe(before + 1);
@@ -1360,7 +1419,7 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
     const f = await counted([copy]);
     try {
       await f.send({ type: "approval.resolved", approvalId: "due", sessionId: "v2-b" });
-      await f.send(f.listReply(rows, []));
+      await f.send(f.listReply([]));
       const before = f.lists().length;
       stall(due);
       await f.send(copy);
@@ -1382,7 +1441,7 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
       stall(due);
       await f.send(b, c, b, c);
       expect(f.lists().length).toBe(before + 1);
-      await f.send(f.listReply(rows, ["v2-c"]));
+      await f.send(f.listReply(["v2-c"]));
       expect(f.badge("v2-b")).toBe(false);
       expect(f.badge("v2-c")).toBe(true);
       await sleep(80);
@@ -1408,7 +1467,7 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
       expect(f.lists().length).toBe(before + 1);
       // Only the old generation's request was retired; the Host still counts the new one.
       expect(f.badge("v2-b")).toBe(true);
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       await sleep(80);
       expect(f.lists().length).toBe(before + 1);
@@ -1431,9 +1490,8 @@ describe("useRemoteApp approval badges when an expired copy arrives before the d
       });
       expect(f.lists()).toEqual([]);
       await f.authenticate();
-      await f.directory([workRow("v2-b")]);
+      await f.directory([{ ...workRow("v2-b"), pendingApprovals: 1 }]);
       const after = f.lists().length;
-      await f.send(f.listReply(rows, ["v2-b"]));
       await sleep(80);
       expect(f.lists().length).toBe(after);
       expect(f.badge("v2-b")).toBe(true);
@@ -1472,7 +1530,7 @@ describe("useRemoteApp approval badges when the first copy of a request has alre
       f.hook.result.current.refreshSessions();
       await flushMicrotasks();
     });
-  const rows = [legacyRow("old-a")];
+
   /** Its deadline passed before this connection ever saw the request. */
   const expired = (requestId: string) =>
     request("v2-b", requestId, "Bash", { expiresAt: Date.now() - 1_000 });
@@ -1481,7 +1539,7 @@ describe("useRemoteApp approval badges when the first copy of a request has alre
     const f = await mount();
     await f.authenticate();
     await f.directory([workRow("v2-b")]);
-    await f.send(f.listReply(rows, ids, { activeSessionId: "old-a" }));
+    await f.send(f.listReply(ids, "old-a"));
     return f;
   }
 
@@ -1495,7 +1553,7 @@ describe("useRemoteApp approval badges when the first copy of a request has alre
       expect(f.lists().length).toBe(before + 1);
       // Until the Host answers, the set it sent stands.
       expect(f.badge("v2-b")).toBe(true);
-      await f.send(f.listReply(rows, []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       await f.send(copy);
       await sleep(60);
@@ -1512,7 +1570,7 @@ describe("useRemoteApp approval badges when the first copy of a request has alre
       const before = f.lists().length;
       await f.send(expired("first"));
       expect(f.lists().length).toBe(before + 1);
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
       await f.send(expired("first"));
       await sleep(60);
@@ -1552,7 +1610,7 @@ describe("useRemoteApp approval badges when the first copy of a request has alre
     try {
       await f.send({ type: "approval.resolved", approvalId: "first", sessionId: "v2-b" });
       // The resolution's own check: another request still waits.
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       const before = f.lists().length;
       await f.send(expired("first"));
       await sleep(60);
@@ -1570,9 +1628,9 @@ describe("useRemoteApp approval badges when the first copy of a request has alre
       const inFlight = f.lists().length;
       await f.send(expired("first"));
       expect(f.lists().length).toBe(inFlight);
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.lists().length).toBe(inFlight + 1);
-      await f.send(f.listReply(rows, []));
+      await f.send(f.listReply([]));
       expect(f.badge("v2-b")).toBe(false);
       await sleep(60);
       expect(f.lists().length).toBe(inFlight + 1);
@@ -1598,7 +1656,7 @@ describe("useRemoteApp approval badges when the first copy of a request has alre
         }),
       );
       expect(f.lists().length).toBe(before + 1);
-      await f.send(f.listReply(rows, ["v2-b"]));
+      await f.send(f.listReply(["v2-b"]));
       expect(f.badge("v2-b")).toBe(true);
     } finally {
       await f.hook.unmount();

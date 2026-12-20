@@ -182,6 +182,46 @@ test("live deltas and their merged journal record fold to the same text", () => 
   );
 });
 
+test("an explicitly shortened terminal copy preserves the streamed body across a checkpoint", () => {
+  const { snapshot } = project(
+    [
+      start(),
+      request("answer"),
+      text("first "),
+      text("second"),
+      done(R1, { text: "first…", textTruncated: true }),
+    ],
+    [4],
+  );
+  const [turn] = listTurns(snapshot);
+  expect(turn).toMatchObject({ status: "completed", finalAgentItemId: turn!.items[0]!.itemId });
+  expect(turn!.items).toMatchObject([
+    { text: { text: "first second" }, final: true, status: "completed" },
+  ]);
+});
+
+test("unmarked terminal text still corrects even a longer streamed answer", () => {
+  const { snapshot } = project([
+    start(),
+    request("answer"),
+    text("first second"),
+    done(R1, { text: "first…" }),
+  ]);
+  expect(listTurns(snapshot)[0]!.items).toMatchObject([{ text: { text: "first…" }, final: true }]);
+});
+
+test("a shortened terminal copy without deltas supplies the only available final text", () => {
+  const { snapshot } = project([start(), done(R1, { text: "only…", textTruncated: true })]);
+  const [turn] = listTurns(snapshot);
+  expect(turn!.items).toHaveLength(1);
+  expect(turn!.finalAgentItemId).toBe(turn!.items[0]!.itemId);
+  expect(turn!.items[0]).toMatchObject({
+    type: "agentMessage",
+    text: { text: "only…" },
+    final: true,
+  });
+});
+
 test("the final assistant message replaces streamed text, or stands alone", () => {
   const assistant = (messageId: string, body: string): FoldEvent => ({
     type: "assistant_message",

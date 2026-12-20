@@ -124,7 +124,6 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
     case "session.select":
       valid =
         boundedString(event.sessionId, MAX_ID_LENGTH) &&
-        optionalBoundedString(event.recoveryId, 128) &&
         optionalBoundedString(event.goalConsentId, 128);
       break;
     case "goal.consent.reply":
@@ -137,9 +136,6 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         Number.isSafeInteger(event.revision) &&
         event.revision > 0 &&
         (event.decision === "agree" || event.decision === "disagree");
-      break;
-    case "session.recovery.cancel":
-      valid = true;
       break;
     case "session.outputRecovery.plan":
     case "session.outputRecovery.apply":
@@ -154,58 +150,6 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             : ["type", "sessionId", "requestId", "planId", "acceptHistoricalGap"]
           ).includes(key),
         );
-      break;
-    case "session.legacyBase":
-      valid =
-        boundedString(event.sessionId, 128) &&
-        boundedString(event.recoveryId, 128) &&
-        boundedString(event.requestId, 128) &&
-        ((boundedString(event.throughEventId, 512) && event.cursor === undefined) ||
-          (boundedString(event.cursor, 2048) && event.throughEventId === undefined));
-      break;
-    case "session.browserActivity":
-      valid =
-        boundedString(event.sessionId, 128) &&
-        boundedString(event.recoveryId, 128) &&
-        boundedString(event.requestId, 128) &&
-        Array.isArray(event.ids) &&
-        event.ids.length > 0 &&
-        event.ids.length <= 32 &&
-        event.ids.every((id) => boundedString(id, 256)) &&
-        Object.keys(event).every((key) =>
-          ["type", "sessionId", "recoveryId", "requestId", "ids"].includes(key),
-        );
-      break;
-    case "session.historyView":
-    case "session.historyDetail":
-      valid =
-        boundedString(event.sessionId, 128) &&
-        boundedString(event.recoveryId, 128) &&
-        boundedString(event.requestId, 128) &&
-        (event.type === "session.historyView"
-          ? optionalBoundedString(event.before, 2048) &&
-            Object.keys(event).every((key) =>
-              ["type", "sessionId", "recoveryId", "requestId", "before"].includes(key),
-            )
-          : boundedString(event.ref, 2048) &&
-            optionalBoundedString(event.cursor, 2048) &&
-            Object.keys(event).every((key) =>
-              ["type", "sessionId", "recoveryId", "requestId", "ref", "cursor"].includes(key),
-            ));
-      break;
-    case "session.outputJournal":
-      valid =
-        boundedString(event.sessionId, 128) &&
-        boundedString(event.recoveryId, 128) &&
-        boundedString(event.requestId, 128) &&
-        optionalBoundedString(event.after, 2048) &&
-        optionalBoundedString(event.through, 2048) &&
-        (event.frozenSnapshot === undefined || event.frozenSnapshot === true) &&
-        (event.maxFrames === undefined ||
-          (isPositiveInteger(event.maxFrames) && event.maxFrames <= 2048));
-      break;
-    case "session.history":
-      valid = boundedString(event.sessionId, MAX_ID_LENGTH);
       break;
     case "session.create":
       valid =
@@ -245,16 +189,8 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         (event.generation === undefined ||
           (Number.isSafeInteger(event.generation) && (event.generation as number) >= 0));
       break;
-    case "session.list":
-      valid =
-        (event.legacyOnly === undefined || event.legacyOnly === true) &&
-        optionalBoundedString(event.requestId, 128) &&
-        optionalBoundedString(event.cursor, 2048) &&
-        (event.cwds === undefined ||
-          (Array.isArray(event.cwds) &&
-            event.cwds.length > 0 &&
-            event.cwds.length <= 256 &&
-            event.cwds.every(boundedPath)));
+    case "ping":
+      valid = true;
       break;
     case "room.list":
       valid =
@@ -263,12 +199,6 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
       break;
     case "room.projects":
       valid = true;
-      break;
-    case "session.sync":
-      valid =
-        boundedString(event.sessionId, MAX_ID_LENGTH) &&
-        optionalNonNegativeInteger(event.sinceSeq) &&
-        (event.epoch === undefined || boundedTrimmedString(event.epoch, MAX_ID_LENGTH));
       break;
     case "permission.setMode":
       valid =
@@ -462,12 +392,6 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         (event.before === undefined ||
           (Number.isSafeInteger(event.before) && (event.before as number) >= 0));
       break;
-    case "session.subagents":
-      valid =
-        boundedString(event.requestId, MAX_ID_LENGTH) &&
-        boundedString(event.sessionId, MAX_ID_LENGTH) &&
-        (event.cursor === undefined || boundedString(event.cursor, 512));
-      break;
     case "session.subagentControl":
       valid =
         boundedString(event.requestId, MAX_ID_LENGTH) &&
@@ -479,12 +403,6 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
           (event.action === "guide" &&
             boundedString(event.prompt, 8000) &&
             (event.prompt as string).trim().length > 0));
-      break;
-    case "session.subagentTranscript":
-      valid =
-        boundedString(event.requestId, MAX_ID_LENGTH) &&
-        boundedString(event.parentSessionId, MAX_ID_LENGTH) &&
-        boundedString(event.sessionId, MAX_ID_LENGTH);
       break;
     case "ccRoom.takeOver":
       valid =

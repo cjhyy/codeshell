@@ -43,7 +43,7 @@ export function Section({
 
 export function SessionGoal({ app, sessionId }: { app: RemoteApp; sessionId: string }) {
   const { t } = usePhoneLanguage();
-  const online = app.status === "online" && !app.loading.sessionHistory && !app.outputHistoryFailed;
+  const online = app.status === "online" && !app.loading.sessionHistory;
   if (!app.chat.goal)
     return (
       <Text style={ui.muted}>
@@ -108,8 +108,7 @@ export function ChatSettings({
     running ||
     draftLocked ||
     !!app.turnQueue?.entries.length ||
-    app.loading.sessionHistory ||
-    !!app.outputHistoryFailed;
+    app.loading.sessionHistory;
   const scoped =
     online &&
     !!sessionId &&

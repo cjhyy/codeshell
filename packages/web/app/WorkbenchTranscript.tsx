@@ -16,6 +16,9 @@ import { ExpandedHistoryText } from "./ExpandedHistoryText.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
 import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
+import { HubSessionTranscript } from "./HubSessionTranscript.js";
+import type { HubSessionRow } from "./hub-session/rows.js";
+import type { ChatItem } from "../src/lib/streamReducer.js";
 
 export function WorkbenchTranscript({
   controller,
@@ -27,7 +30,8 @@ export function WorkbenchTranscript({
   approvalAnchor,
 }: {
   controller: WorkbenchController;
-  transcript: ReturnType<typeof useTranscriptWindow>;
+  /** Rows of `chat.items`, or of `hubSessionRows(controller.sessionFeed)` when present. */
+  transcript: ReturnType<typeof useTranscriptWindow<ChatItem | HubSessionRow>>;
   web: boolean;
   empty: boolean;
   startNewSession: () => void;
@@ -35,7 +39,22 @@ export function WorkbenchTranscript({
   approvalAnchor: React.Ref<HTMLDivElement>;
 }) {
   const { translate } = useWorkbenchLanguage();
-  const { activeId, chat, running, workspaceApi: hub } = controller;
+  const { activeId, chat, running, workspaceApi: hub, sessionFeed: feed } = controller;
+  // A v3 feed is the only history of its conversation; legacy rows stay unused.
+  const legacyItems = feed ? [] : (transcript.items as ChatItem[]);
+  const older = feed
+    ? {
+        load: feed.loadOlder,
+        has: feed.hasOlder,
+        loading: feed.loadingOlder,
+        error: feed.olderError,
+      }
+    : {
+        load: controller.loadEarlierHistory,
+        has: controller.historyHasEarlier,
+        loading: controller.historyLoadingEarlier,
+        error: controller.historyEarlierError,
+      };
   return (
     <>
       <OutputHistoryRecoveryExit.Provider value={startNewSession}>
@@ -61,29 +80,36 @@ export function WorkbenchTranscript({
           {translate("showEarlierMessages", { count: transcript.hidden })}
         </button>
       ) : null}
-      {!transcript.hidden &&
-      controller.loadEarlierHistory &&
-      (controller.historyHasEarlier || controller.historyEarlierError) ? (
+      {!transcript.hidden && older.load && (older.has || older.error) ? (
         <div className="message-earlier-history">
           <button
             type="button"
             className="library-button"
-            disabled={controller.historyLoadingEarlier || controller.loading}
+            disabled={older.loading || controller.loading}
             onClick={() => {
               const cancel = transcript.prepareEarlierPage();
-              void controller.loadEarlierHistory!().catch(cancel);
+              void older.load!().catch(cancel);
             }}
           >
-            {controller.historyLoadingEarlier
+            {older.loading
               ? translate("loadingEarlierHistory")
-              : controller.historyEarlierError
+              : older.error
                 ? translate("retryEarlierHistory")
                 : translate("loadEarlierHistory")}
           </button>
-          {controller.historyEarlierError && <p role="alert">{controller.historyEarlierError}</p>}
+          {older.error && <p role="alert">{older.error}</p>}
         </div>
       ) : null}
-      {projectProcessActivity(transcript.items, {
+      {feed && (
+        <HubSessionTranscript
+          feed={feed}
+          rows={transcript.items as HubSessionRow[]}
+          scope={`${controller.workspaceKey}:${activeId}`}
+          web={web}
+          onOpenFile={hub ? openMessageFile : undefined}
+        />
+      )}
+      {projectProcessActivity(legacyItems, {
         running,
         partial: transcript.hidden > 0 || !!controller.historyHasEarlier,
       }).map((item) => {

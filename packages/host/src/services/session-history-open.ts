@@ -16,6 +16,8 @@ import type {
   SessionHistoryReadTrust,
 } from "./session-history-commands.js";
 import { historyWaiter } from "./session-history-pending.js";
+import { historyEnvelopeBytes } from "./session-history-pages.js";
+import type { SessionLiveSource } from "./session-live-output.js";
 import { sessionHistoryReply } from "./session-history-reply.js";
 
 type Command = Extract<SessionHistoryReadCommand, { read: "sessions/open" }>;
@@ -28,6 +30,7 @@ export async function openSessionHistory(options: {
   service: SessionDirectoryService;
   authority: DirectoryAuthority;
   decisions: SessionLiveDecisions;
+  subagents?: SessionLiveSource["subagents"];
   context: SessionHistoryReadTrust;
   params: unknown;
   read(command: Command): Promise<SessionHistoryReadReply<Command>>;
@@ -67,14 +70,24 @@ export async function openSessionHistory(options: {
       before = await single();
       continue;
     }
+    // Reserve the complete live permission fields before pagination. The
+    // index worker never receives or persists an attempt.
+    const controls = options.subagents?.(sessionId);
+    const controlsCurrent = () => controls === options.subagents?.(sessionId);
+    const extra = controls ? Buffer.byteLength(JSON.stringify({ subagents: controls })) - 1 : 0;
     const command: Command = {
       read: "sessions/open",
       params,
-      context: { ...context, session, waiters: waiters.map(historyWaiter) },
+      context: {
+        ...context,
+        ...(extra && { historyEnvelopeBytes: historyEnvelopeBytes(context)! + extra }),
+        session,
+        waiters: waiters.map(historyWaiter),
+      },
     };
     const reply = await options.read(command);
     const after = await single();
-    if (!current() || !isDeepStrictEqual(before, after)) {
+    if (!current() || !controlsCurrent() || !isDeepStrictEqual(before, after)) {
       before = after;
       continue;
     }
@@ -88,11 +101,16 @@ export async function openSessionHistory(options: {
       throw new DirectoryError(-32603, "会话历史暂时无法读取");
     if (reply.status === "sourceFailed" && reply.cause === "busy") throw changed();
     const answer = sessionHistoryReply(command, reply);
+    if ("result" in answer) {
+      // History storage is never the authority for a running child.
+      delete answer.result.pending.subagents;
+      if (controls) answer.result.pending.subagents = controls;
+    }
     return {
       answer,
       assertCurrent() {
         authority.assertCurrent();
-        if (!current()) throw changed();
+        if (!current() || !controlsCurrent()) throw changed();
       },
     };
   }

@@ -17,11 +17,7 @@ export function routeAudienceOutput(
     const viewers = audiences.viewers;
     if (!viewers?.length) continue;
     if (origin === "worker" && line) {
-      const output =
-        seq !== undefined && epoch
-          ? { type: "stream" as const, sessionId, seq, epoch, event }
-          : { type: "raw" as const, line };
-      deliveries.push({ target: "mobile", viewers, output });
+      deliveries.push({ target: "mobile", viewers, output: { type: "raw", line } });
     } else if (origin === "owned" && seq !== undefined && epoch) {
       // Whether a Desktop window shows the Session does not matter: each phone's
       // read grant is checked again before its frame is sent.

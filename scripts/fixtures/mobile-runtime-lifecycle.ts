@@ -13,9 +13,7 @@ import {
 } from "@cjhyy/code-shell-server/mobile-remote";
 import { inProcessControl } from "../../packages/desktop/src/main/__fixtures__/in-process-external-runtime.js";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
-import {
-  ExternalRuntimeMirror,
-} from "../../packages/desktop/src/main/external-runtime-control.js";
+import { ExternalRuntimeMirror } from "../../packages/desktop/src/main/external-runtime-control.js";
 import { ExternalRuntimeMainCallbacks } from "../../packages/desktop/src/main/external-runtime-main-callbacks.js";
 import { ExternalRuntimeModelService } from "../../packages/desktop/src/main/external-runtime-model-service.js";
 import { ExternalRuntimeApprovals } from "../../packages/desktop/src/main/external-runtime-approvals.js";
@@ -34,12 +32,12 @@ import { startMobileExternalRuntime } from "../../packages/desktop/src/main/mobi
 import {
   mobileNewSessionAuthority,
   mobileSessionCommandAuthority,
-  mobileOutputRecoveryAuthority,
 } from "../../packages/desktop/src/main/mobile-remote/output-recovery-authority.js";
-import { MobileOutputRecovery } from "../../packages/desktop/src/main/mobile-remote/output-recovery.js";
+import { setTrust } from "../../packages/desktop/src/main/trust-store.js";
 import { requireRendererProjectEntryPath } from "../../packages/desktop/src/main/renderer-project-path.js";
 import { getProjectStore } from "../../packages/desktop/src/main/project-store.js";
-import { MobileOutputClient } from "../../packages/web/src/hooks/mobileOutputClient.js";
+import { dirname } from "node:path";
+import { openV3Host, v3Workers, hello, open } from "./mobile-v3-host.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const NativeWebSocket = globalThis.WebSocket;
@@ -48,7 +46,21 @@ export async function runRuntimeLifecycle(root: string) {
   const cwd = join(root, "lifecycle-workspace");
   mkdirSync(cwd);
   const project = await getProjectStore().createFromPath(cwd);
+  await setTrust(cwd, "trusted");
+  const host = await openV3Host(v3Workers(dirname(process.env.CODESHELL_OUTPUT_ADAPTERS!)));
   const manager = new SessionManager();
+  const register = async (sessionId: string) => {
+    const state = manager.readSessionState(sessionId)!;
+    assert.equal(
+      await host.db.request("session-v2/register", {
+        sessionId,
+        projectId: project.id,
+        createdAt: state.startedAt,
+        source: { origin: "desktop", runtime: state.provider },
+      }),
+      true,
+    );
+  };
   const owners = new Map<string, number>();
   const windows = [{ isDestroyed: () => false, webContents: { id: 177, send() {} } }];
   const devices = new TrustedDeviceStore(join(root, "lifecycle-devices.json"));
@@ -70,7 +82,7 @@ export async function runRuntimeLifecycle(root: string) {
   const remote = new RemoteHostManager({
     devices,
     uploads,
-    outputJournal: true,
+    sessionRead: host.sessionRead,
     async onClientEvent(event) {
       assert(remote.hasAuthenticatedViewer(event.viewerId!, event.deviceId!));
       routed.push(event.type);
@@ -83,16 +95,6 @@ export async function runRuntimeLifecycle(root: string) {
     onPendingChange: (event) => {
       void commands.mirrorApproval(event);
     },
-  });
-  const recovery = new MobileOutputRecovery({
-    root: sessionsRoot,
-    authority: mobileOutputRecoveryAuthority,
-    journalRequired: (id) => isPersistedExternalRuntime(manager.readSessionState(id)),
-    hasLiveExternalProducer: (id) => mirror.hasSession(id),
-    snapshot: (id, since) => snapshots.get(id, since),
-    owner: (id) => owners.get(id),
-    authenticated: (viewer, id) => remote.hasAuthenticatedViewer(viewer, id),
-    reply: (viewer, event) => remote.sendToViewer(viewer, event),
   });
   // Main reads runtime state through the mirror and acts through the control, as in the app.
   const mirror = new ExternalRuntimeMirror();
@@ -115,7 +117,7 @@ export async function runRuntimeLifecycle(root: string) {
     cancelApprovals: (id) => approvals.cancelSession(id),
     emit: (id, event) => {
       const entry = publishOwnedExternalStream(snapshots, windows, owners.get(id), id, event);
-      if (entry) recovery.mirrorOwned(entry);
+      if (entry) host.methods.liveSource?.publish(id, event);
     },
   });
   service.subscribeViews((id, view) => mirror.apply(id, view));
@@ -178,7 +180,6 @@ export async function runRuntimeLifecycle(root: string) {
     },
   });
   remote.on("viewer-offline", ({ viewerId }) => {
-    recovery.revoke(viewerId);
     commands.revoke(viewerId, true);
   });
   const models = new ExternalRuntimeModelService({ isEnabled: () => true });
@@ -188,7 +189,6 @@ export async function runRuntimeLifecycle(root: string) {
   context = {
     remote,
     uploads,
-    outputRecovery: recovery,
     externalCommands: commands,
     externalRuntimeModels: () => models.list(),
     newSessionAuthority: mobileNewSessionAuthority,
@@ -222,8 +222,6 @@ export async function runRuntimeLifecycle(root: string) {
       .map((line) => JSON.parse(line));
   const turns = () => requests().filter((item) => item.event === "physical-turn").length;
   let socket!: WebSocket;
-  let outputClient: MobileOutputClient | undefined;
-  let authenticated: any;
   const events: any[] = [];
   let sequence = 0;
   let phase = "connect";
@@ -258,7 +256,6 @@ export async function runRuntimeLifecycle(root: string) {
     socket.addEventListener("message", (message) => {
       const event = JSON.parse(String(message.data));
       events.push(event);
-      outputClient?.observe(event);
     });
     await once(socket, "open");
     const auth = await ask(
@@ -266,42 +263,31 @@ export async function runRuntimeLifecycle(root: string) {
       (event) => event.type === "auth.ok",
     );
     assert.equal(auth.device.id, device.id);
-    authenticated = auth;
+    await rpc("initialize", hello);
   };
   const select = async (sessionId: string) => {
-    outputClient?.cancel(false);
-    outputClient = undefined;
     await ask(
       { type: "session.select", sessionId },
       (event) => event.type === "permission.mode" && event.sessionId === sessionId,
     );
   };
+  const rpc = async (method: string, params: object) => {
+    const requestId = "read-" + ++sequence;
+    const frame = await ask(
+      { type: "session.v2.read", method, params, requestId },
+      (event) => event.type === "session.v2.reply" && event.requestId === requestId,
+    );
+    assert(!frame.error, JSON.stringify(frame.error));
+    return frame.result;
+  };
   const recover = async (sessionId: string) => {
-    outputClient?.cancel(false);
-    let result: any;
-    let failed = false;
-    const revision = ++sequence;
-    outputClient = new MobileOutputClient({
-      current: () => ({ sessionId, revision }),
-      send: (event) => {
-        send(event);
-        return true;
-      },
-      commit: (_id, recovered) => {
-        result = recovered;
-      },
-      failed: () => {
-        failed = true;
-      },
-      legacy: () => {
-        failed = true;
-      },
+    const page = await rpc(open, {
+      hostId: host.hostId,
+      sessionId,
+      initialTurnsPage: { itemsView: "summary" },
     });
-    outputClient.observe(authenticated);
-    outputClient.begin(sessionId);
-    await until(() => !!result || failed);
-    assert(!failed, "Canonical external output must recover");
-    return result;
+    // sessions/open returns newest first. The first input may occupy a pre-run turn (§13.2).
+    return { status: page.turns[0]?.status, items: page.turns.flatMap((turn: any) => turn.items) };
   };
   const idle = (id: string) => !mirror.captureActiveRun(id, 177);
   const submit = async (id: string, text: string, modelKey?: string) => {
@@ -346,34 +332,29 @@ export async function runRuntimeLifecycle(root: string) {
         id,
         null,
         "desktop",
+        "work",
+        false,
+        undefined,
+        { project: { projectId: project.id, mainRootId: project.roots[0]!.id } },
       );
+      await register(id);
     }
     phase = "cold session list pagination";
-    const first = await ask(
-      { type: "session.list", requestId: "lifecycle-page-1", cwds: [cwd] },
-      (event) => event.type === "session.list.ok" && event.requestId === "lifecycle-page-1",
-    );
-    assert.equal(first.sessions.length, 100);
+    const list = (cursor?: string) =>
+      rpc("session-v2/sessions/list", {
+        hostId: host.hostId,
+        projectId: project.id,
+        cursor,
+        limit: 64,
+      });
+    const first = await list();
+    assert.equal(first.sessions.length, 64);
     assert(first.nextCursor);
-    const second = await ask(
-      {
-        type: "session.list",
-        requestId: "lifecycle-page-2",
-        cwds: [cwd],
-        cursor: first.nextCursor,
-      },
-      (event) => event.type === "session.list.ok" && event.requestId === "lifecycle-page-2",
-    );
-    assert.equal(second.sessions.length, 3);
-    assert.equal(
-      new Set([...first.sessions, ...second.sessions].map((entry) => entry.id)).size,
-      103,
-    );
-    assert(
-      [...first.sessions, ...second.sessions].every((entry) =>
-        ["codex", "claude-code"].includes(entry.provider),
-      ),
-    );
+    const second = await list(first.nextCursor);
+    assert.equal(second.sessions.length, 39);
+    const rows = [...first.sessions, ...second.sessions];
+    assert.equal(new Set(rows.map((row) => row.sessionId)).size, 103);
+    assert(rows.every((row) => ["codex", "claude-code"].includes(row.source.runtime)));
     cases.push(
       "103 cold canonical external sessions paginate over authenticated WS with provider metadata",
     );
@@ -417,17 +398,19 @@ export async function runRuntimeLifecycle(root: string) {
       );
       assert.equal(manager.readSessionState(id)?.provider, kind);
       assert.equal(manager.readSessionState(id)?.model, modelKey);
-      const pagesBefore = routed.filter((type) => type === "session.outputJournal").length;
+      await register(id);
       const initial = await recover(id);
+      assert.equal(initial.status, "completed");
+      const reply = initial.items.find((i: any) => i.type === "agentMessage");
+      assert(reply);
+      const full = await host.readWhole(rpc, {
+        sessionId: id,
+        turnId: reply.turnId,
+        itemId: reply.itemId,
+      });
       assert(
-        routed.filter((type) => type === "session.outputJournal").length - pagesBefore >= 2,
-        "Both providers must recover across real journal pages",
-      );
-      assert.equal(initial.chat.run, "completed");
-      assert(
-        initial.chat.items.some(
-          (item: any) => item.kind === "assistant" && item.text.includes("0000-汉🙂"),
-        ),
+        full.parts >= 2 && full.text.includes("0000-汉🙂"),
+        "both providers must read multiple output ranges",
       );
       await service.stop(id, 177);
       assert.equal(mirror.hasSession(id), false);
@@ -443,7 +426,7 @@ export async function runRuntimeLifecycle(root: string) {
         ),
       );
       const restored = await recover(id);
-      assert.equal(restored.chat.items.filter((item: any) => item.kind === "user").length, 2);
+      assert.equal(restored.items.filter((item: any) => item.type === "userMessage").length, 2);
       cases.push(
         `${kind}: mobile-selected model creates canonical task; stopped runtime resumes saved history and accepts one turn`,
       );
@@ -503,7 +486,7 @@ export async function runRuntimeLifecycle(root: string) {
         assert.deepEqual(decision.answers, { fixture: { answers: ["accept"] } });
       else assert.equal(decision.decision, "allow");
       const approved = await recover(id);
-      assert.equal(approved.chat.run, "completed");
+      assert.equal(approved.status, "completed");
       cases.push(
         `${kind}: native CLI approval crosses Main and WS, survives reconnect, and returns to physical CLI`,
       );
@@ -523,7 +506,7 @@ export async function runRuntimeLifecycle(root: string) {
       send({ type: "run.stop", sessionId: id });
       await until(() => idle(id));
       const stopped = await recover(id);
-      assert.notEqual(stopped.chat.run, "completed");
+      assert.notEqual(stopped.status, "completed");
       assert.equal(turns(), before + 4);
       if (kind === "codex")
         assert(
@@ -545,10 +528,10 @@ export async function runRuntimeLifecycle(root: string) {
       }),
     );
   } finally {
-    outputClient?.cancel(false);
     socket?.close();
     await service.stopAll();
     await remote.stop();
+    await host.close();
     await getProjectStore().remove(project.id);
   }
 }

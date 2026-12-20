@@ -7,7 +7,6 @@ type RoomControls = Pick<
   RemoteApp,
   | "status"
   | "activeRoom"
-  | "outputHistoryFailed"
   | "ccModeRequest"
   | "approvals"
   | "chat"
@@ -26,7 +25,6 @@ export function cliSessionControlBlock(
   const room = app.activeRoom;
   if (!room) return reason("loadingSettings");
   if (room.observing) return reason("observe");
-  if (app.outputHistoryFailed) return reason("recoverHistory");
   if (app.ccModeRequest?.switching)
     return app.ccModeRequest.modelKey !== undefined
       ? reason("switchingModel")

@@ -19,7 +19,6 @@ import { t, translate, type WebTranslationKey } from "../i18n/translate.js";
 import { notifyLocal, type NoticeParams } from "./useRemoteNotice.js";
 import type { RemoteApp } from "./remoteAppTypes.js";
 import type { RemoteSocket } from "./useRemoteSocket.js";
-import type { ChatAction } from "./remoteChatReducer.js";
 import type { QueuedLocalMessages } from "./turnQueueState.js";
 import type { RoomRecovery } from "./roomRecovery.js";
 import type { CcRoomOpenRequest } from "./ccRoomSettingsRequests.js";
@@ -53,7 +52,6 @@ type InputServices = {
     sessionId?: string;
     generation: number;
     revision: number;
-    outputGeneration: number;
     rooms: RoomPublic[];
     replacement?: { status: string };
     roomChange: CcRoomOpenRequest | null;
@@ -66,7 +64,6 @@ type InputServices = {
   };
   finishCreation(): void;
   sessionPins: Map<string, string>;
-  fences: Set<string>;
   preparing: Map<string, number>;
   messages: Map<string, PreparedMessage>;
   queuedMessages: QueuedLocalMessages;
@@ -74,10 +71,9 @@ type InputServices = {
   checkDelivery: NonNullable<RemoteApp["checkDelivery"]>;
   roomRecovery: RoomRecovery;
   composerGeneration?: number;
-  sessionReads?: MobileSessionReads;
+  sessionReads: MobileSessionReads;
   socket: RemoteSocket;
   setNotice(message: string, inputId?: string): void;
-  dispatchChat(action: ChatAction): void;
   beginMobileUpload(
     metadata: MobileAttachmentSummary,
     generation: number,
@@ -97,7 +93,6 @@ export async function sendMobileInput(
     current,
     finishCreation,
     sessionPins,
-    fences,
     preparing,
     messages,
     queuedMessages,
@@ -108,7 +103,6 @@ export async function sendMobileInput(
     sessionReads,
     socket,
     setNotice,
-    dispatchChat,
     beginMobileUpload,
     waitForMessageAck,
     settleMessageAck,
@@ -170,7 +164,7 @@ export async function sendMobileInput(
   const creation = current().creation;
   const revision = current().revision;
   if (creation) {
-    const created = await sessionReads?.waitForCreation(creation.clientRequestId);
+    const created = await sessionReads.waitForCreation(creation.clientRequestId);
     if (!created || created !== current().sessionId || revision !== current().revision)
       return rejectLocal("mobile.notice.createUnconfirmed");
   }
@@ -180,17 +174,10 @@ export async function sendMobileInput(
   finishCreation();
   const connectionGeneration = current().generation;
   const conversationRevision = current().revision;
-  const outputWriteGeneration = current().outputGeneration;
   const roomId = current().roomId;
   const sessionId =
     (input.clientMessageId ? sessionPins.get(input.clientMessageId) : undefined) ??
     current().sessionId;
-  const rejectIfHistoryFenced = () => {
-    if (roomId || !sessionId || !fences.has(sessionId)) return false;
-    input.onRejected?.(t("mobile.notice.historyPending"));
-    return true;
-  };
-  if (rejectIfHistoryFenced()) return false;
   const clientMessageId =
     input.clientMessageId ??
     globalThis.crypto?.randomUUID?.() ??
@@ -275,17 +262,17 @@ export async function sendMobileInput(
   };
   const finishWorkInput = (receipt: SessionInputReceipt) => {
     if (receipt.status !== "accepted" && receipt.status !== "rejected") return uncertainInput();
-    sessionReads?.forgetInput(clientMessageId);
+    sessionReads.forgetInput(clientMessageId);
     messages.delete(clientMessageId);
     sessionPins.delete(clientMessageId);
     if (receipt.status === "rejected") {
       input.onRetired?.();
       return reject(receipt.message);
     }
-    void sessionReads?.refresh();
+    void sessionReads.refresh();
     return true;
   };
-  if (sessionReads && !roomId) {
+  if (!roomId) {
     if (!sessionId) return rejectLocal("mobile.notice.chooseSession");
     try {
       const receipt = await sessionReads.recoverInput(sessionId, clientMessageId);
@@ -344,24 +331,19 @@ export async function sendMobileInput(
       prepared?.attachments ??
       (await prepareMobileAttachments(input.attachments, {
         beginUpload: (metadata) => {
-          if (workScope) sessionReads?.assertInputScope(workScope);
+          if (workScope) sessionReads.assertInputScope(workScope);
           return beginMobileUpload(metadata, connectionGeneration, roomInput);
         },
         prepareUploads: (uploads) =>
           workScope &&
-          sessionReads?.prepareInputUploads(workScope, clientMessageId, uploads, input),
+          sessionReads.prepareInputUploads(workScope, clientMessageId, uploads, input),
         fetch: (url, init) => {
-          if (workScope) sessionReads?.assertInputScope(workScope);
+          if (workScope) sessionReads.assertInputScope(workScope);
           return remotePlatform().fetch(url, init);
         },
         signal: upload.signal,
       }));
   } catch (error) {
-    if (outputWriteGeneration !== current().outputGeneration) {
-      input.onRetired?.();
-      notifyLocal(setNotice, "mobile.historyRecovery.noReplay");
-      return false;
-    }
     if (error instanceof LocalInputError) {
       const { key } = error;
       return rejectLocal("mobile.notice.attachmentSendFailed", (language) => ({
@@ -380,18 +362,13 @@ export async function sendMobileInput(
     }
   }
   if (refusePendingRoomSwitch(roomId)) return false;
-  if (outputWriteGeneration !== current().outputGeneration) {
-    input.onRetired?.();
-    return false;
-  }
   if (
     conversationRevision !== current().revision ||
     (roomId &&
       !current().rooms.some((r) => r.id === roomId && r.sessionId === thread && !r.observing))
   )
     return rejectLocal("mobile.notice.selectionChanged");
-  if (rejectIfHistoryFenced()) return false;
-  if (sessionReads && !roomId) {
+  if (!roomId) {
     if (!workScope) return rejectLocal("mobile.notice.sendUnauthorized");
     try {
       const receipt = await sessionReads.submitInput(workScope, clientMessageId, {
@@ -431,42 +408,21 @@ export async function sendMobileInput(
     connectionGeneration,
     conversationRevision,
   );
-  let queued: boolean;
-  const hostQueue = current().turnQueue ? ({ queue: true } as const) : {};
-  if (roomId) {
-    // NO optimistic echo for rooms: RoomManager persists the user line and
-    // broadcasts it back to every client (incl. us) as a `room.message`,
-    // which the reducer renders. Echoing locally too would double the
-    // bubble. The broadcast round-trips over loopback/LAN ~instantly.
-    queued = socket.send(
-      {
-        type: "room.send",
-        ...(roomInput?.sessionId && { expectedSessionId: roomInput.sessionId }),
-        roomId,
-        text,
-        clientMessageId,
-        attachments,
-        ...hostQueue,
-      },
-      connectionGeneration,
-    );
-  } else {
-    queued = socket.send(
-      {
-        type: "chat.send",
-        permissionMode,
-        ...(input.modelKey ? { modelKey: input.modelKey } : {}),
-        ...(input.nativeConnectionId ? { nativeConnectionId: input.nativeConnectionId } : {}),
-        ...(input.modelTraceSource ? { modelTraceSource: input.modelTraceSource } : {}),
-        text,
-        sessionId,
-        clientMessageId,
-        attachments,
-        ...(sessionId ? hostQueue : {}),
-      },
-      connectionGeneration,
-    );
-  }
+  // NO optimistic echo for rooms: RoomManager persists the user line and
+  // broadcasts it back to every client (incl. us) as a `room.message`,
+  // which the reducer renders. Echoing locally too would double the bubble.
+  const queued = socket.send(
+    {
+      type: "room.send",
+      ...(roomInput?.sessionId && { expectedSessionId: roomInput.sessionId }),
+      roomId,
+      text,
+      clientMessageId,
+      attachments,
+      ...(current().turnQueue ? ({ queue: true } as const) : {}),
+    },
+    connectionGeneration,
+  );
   if (!queued) {
     if (!prepared) messages.delete(clientMessageId);
     settleMessageAck(clientMessageId, new Error(t("mobile.notice.sendConnectionChanged")));
@@ -505,19 +461,8 @@ export async function sendMobileInput(
     queuedMessages.remember(clientMessageId, {
       text,
       attachments: summaries,
-      target: roomId ? { kind: "room", roomId } : { kind: "session", sessionId: sessionId! },
+      target: { kind: "room", roomId },
     });
-    return true;
-  }
-  if (
-    !roomId &&
-    conversationRevision === current().revision &&
-    !current().roomId &&
-    (sessionId === undefined || current().sessionId === sessionId)
-  ) {
-    // Sessions don't echo the user turn back over the stream, so add the
-    // local bubble only after the server has accepted this exact message.
-    dispatchChat({ kind: "user", text, attachments: summaries, clientMessageId });
   }
   return true;
 }

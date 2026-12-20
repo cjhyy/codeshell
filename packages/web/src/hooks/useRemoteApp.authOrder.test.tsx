@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, useLayoutEffect } from "react";
-import { sessionReadMethods, sessionVersion } from "@cjhyy/code-shell-core/session-v2";
+import {
+  sessionHistoryReadMethods,
+  sessionHostInitialize,
+} from "@cjhyy/code-shell-core/session-v2";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useRemoteApp } from "./useRemoteApp";
 
@@ -122,6 +125,22 @@ const approval = (sessionId: string, requestId: string) => ({
   },
 });
 const v2Methods = ["initialize", "session-v2/projects/list", "session-v2/sessions/list"];
+const workRow = (sessionId: string) => ({
+  hostId,
+  projectId,
+  sessionId,
+  kind: "work",
+  source: { runtime: "native", origin: "desktop" },
+  title: sessionId,
+  titleSource: "custom",
+  createdAt: 10,
+  lastActivityAt: 10,
+  runState: "idle",
+  settings: {},
+  effective: {},
+  pendingQuestions: 0,
+  pendingApprovals: 0,
+});
 
 type Timing = "after-effects" | "before-effects";
 
@@ -176,45 +195,46 @@ async function mount(
     if (!delivered.has(socket(index))) await send(index, authOk, ...alsoSend(index));
     expect(hook.result.current.status).toBe("online");
   };
-  /** Answers each v2 read the hook sends, once, in order. */
+  /**
+   * Answers the Session v3 handshake, then each directory read the hook sends,
+   * once, in the order it sent them.
+   */
   const answerReads = async (index: number, sessionId: string) => {
-    for (const method of v2Methods) {
-      const request = events(index).filter((event) => event.method === method);
-      expect(request).toHaveLength(1);
+    const answered = new Set<string>();
+    const pending = () =>
+      events(index).filter(
+        (event) => event.type === "session.v2.read" && !answered.has(event.requestId),
+      );
+    const [hello, ...early] = pending();
+    expect(hello?.method).toBe("initialize");
+    expect(early).toEqual([]);
+    for (let request = hello; request; request = pending()[0]) {
+      answered.add(request.requestId);
       const result =
-        method === "initialize"
-          ? {
+        request.method === "initialize"
+          ? sessionHostInitialize(
+              3,
               hostId,
-              sessionVersion,
-              capabilities: {
-                methods: sessionReadMethods,
-                maxPageFrames: 64,
-                ordinaryInput: true,
-                inputReceipts: true,
-              },
-            }
-          : method === "session-v2/projects/list"
+              { inputReceipts: true, ordinaryInput: true },
+              sessionHistoryReadMethods,
+              { push: false },
+              false,
+            )
+          : request.method === "session-v2/projects/list"
             ? { hostId, projects: [{ projectId, name: "Fixture" }] }
             : {
                 hostId,
                 projectId,
                 directoryVersion: 1,
                 sessions: [
-                  {
-                    hostId,
-                    projectId,
-                    sessionId,
-                    title: sessionId,
-                    source: "native",
-                    createdAt: 10,
-                  },
+                  { ...workRow(sessionId), pendingApprovals: hook.result.current.approvals.length },
                 ],
               };
-      await send(index, { type: "session.v2.reply", requestId: request[0].requestId, result });
+      await send(index, { type: "session.v2.reply", requestId: request.requestId, result });
     }
   };
   const lists = (index: number) =>
-    events(index).filter((event) => event.type === "session.list" && event.requestId);
+    events(index).filter((event) => event.method === "session-v2/sessions/list");
   const reconnect = async () => {
     await act(async () => {
       FakeWebSocket.instances.at(-1)!.close();
@@ -256,13 +276,14 @@ describe("useRemoteApp when auth.ok arrives before the authenticating render's e
           await f.connect(0);
           await f.answerReads(0, "sample-0");
           await f.reconnect();
-          // A real loss still clears what only the lost connection proved.
+          // A real loss drops what only the connection proved; the directory
+          // cache waits for the same Host and device and is not writable.
           expect(f.hook.result.current.status).not.toBe("online");
-          expect(visible(f) ?? []).toEqual([]);
           expect(f.hook.result.current.nativeModelSelection).toBe(false);
           await f.connect(1);
           await f.answerReads(1, "sample-1");
-          expect(f.reads(1)).toEqual(v2Methods);
+          // The resumed connection reads each list once and its directory replaces the cache.
+          expect([...f.reads(1)].sort()).toEqual([...v2Methods].sort());
           expect(visible(f)).toEqual(["sample-1"]);
           expect(f.hook.result.current.nativeModelSelection).toBe(true);
         } finally {
@@ -281,19 +302,10 @@ describe("useRemoteApp when auth.ok arrives before the authenticating render's e
       await f.connect(0);
       await f.answerReads(0, "sample-0");
       expect(f.hook.result.current.approvals.map((a) => a.requestId)).toEqual(["replayed"]);
-      const [list] = f.lists(0);
       expect(f.lists(0)).toHaveLength(1);
-      await f.send(0, {
-        type: "session.list.ok",
-        requestId: list.requestId,
-        sessions: [
-          { id: "old-a", cwd: "/fixture", title: "old-a", updatedAt: 1, origin: "desktop" },
-        ],
-        awaitingApprovalSessionIds: [],
-      });
       const rows = f.hook.result.current.sessions;
-      expect(rows.map((row) => row.id).sort()).toEqual(["old-a", "sample-0"]);
-      // Observed after the list was requested: still waiting on this connection.
+      expect(rows.map((row) => row.id)).toEqual(["sample-0"]);
+      // A replayed request counted by the authorized directory remains visible.
       expect(rows.find((row) => row.id === "sample-0")?.awaitingApproval).toBe(true);
       expect(f.hook.result.current.loading.sessions).toBe(false);
     } finally {
@@ -317,12 +329,9 @@ describe("useRemoteApp when auth.ok arrives before the authenticating render's e
       await f.connect(1);
       // Late frames of the lost socket: an approval and the reply to its list request.
       await f.send(0, approval("sample-0", "late"), {
-        type: "session.list.ok",
+        type: "session.v2.reply",
         requestId: oldList.requestId,
-        sessions: [
-          { id: "stale", cwd: "/fixture", title: "stale", updatedAt: 1, origin: "desktop" },
-        ],
-        awaitingApprovalSessionIds: ["sample-0"],
+        result: { hostId, projectId, directoryVersion: 2, sessions: [workRow("stale")] },
       });
       await f.answerReads(1, "sample-1");
       expect(f.hook.result.current.approvals).toEqual([]);
