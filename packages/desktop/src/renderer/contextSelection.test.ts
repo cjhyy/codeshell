@@ -5,10 +5,8 @@ import {
   alignContextSelectionGroups,
   copyContextPackageOverrides,
   groupStreamItemsIntoContextTurns,
-  handoffSummaryFromTurn,
   selectedTurnRanges,
 } from "./contextSelection";
-import { buildExternalRuntimeHandoff } from "./externalRuntimeRun";
 import type { Message } from "./types";
 
 const event = (
@@ -225,96 +223,6 @@ describe("MessageStream context selection", () => {
       permissionOverrides: { "repo::target": "plan" },
       goalOverrides: { "repo::source": true, "repo::target": false },
     });
-  });
-
-  it("reads the handoff summary only from the completed turn that was asked for it", () => {
-    const user = (id: string, clientMessageId: string): Message =>
-      ({ kind: "user", id, text: "ask", clientMessageId }) as Message;
-    const assistant = (id: string, text: string, done = true): Message => ({
-      kind: "assistant",
-      id,
-      text,
-      done,
-    });
-    const asked = [user("u1", "earlier"), assistant("a1", "older answer"), user("u2", "handoff")];
-
-    expect(handoffSummaryFromTurn(asked, "handoff")).toEqual({ status: "pending" });
-    expect(handoffSummaryFromTurn(asked, "unknown")).toEqual({ status: "pending" });
-    expect(
-      handoffSummaryFromTurn([...asked, assistant("a2", "still writing", false)], "handoff"),
-    ).toEqual({ status: "pending" });
-    // The last finished assistant text of that turn wins; a later turn is not part of it.
-    expect(
-      handoffSummaryFromTurn(
-        [
-          ...asked,
-          assistant("a2", "let me look"),
-          assistant("a3", " the summary "),
-          user("u3", "next"),
-          assistant("a4", "unrelated"),
-        ],
-        "handoff",
-      ),
-    ).toEqual({ status: "ready", summary: "the summary" });
-    expect(
-      handoffSummaryFromTurn(
-        [...asked, assistant("a2", "partial"), { kind: "turn_end", id: "e1", reason: "stopped" }],
-        "handoff",
-      ),
-    ).toEqual({ status: "failed" });
-  });
-
-  it("excludes this submission's echo or replay while preserving distinct same-text history", () => {
-    const echo: Message = { kind: "user", id: "echo", clientMessageId: "current", text: "repeat" };
-    expect(buildExternalRuntimeHandoff([echo], "current")).toBeUndefined();
-    const context = buildExternalRuntimeHandoff(
-      [
-        { kind: "user", id: "older", clientMessageId: "prior", text: "repeat" },
-        { kind: "system", id: "note", text: "required context" },
-        echo,
-        { ...echo, id: "replayed" },
-      ],
-      "current",
-    );
-    expect(context?.match(/USER: repeat/g)).toHaveLength(1);
-    expect(context).toContain("SYSTEM NOTE: required context");
-  });
-
-  it("hands a forwarded session's summary to the external runtime ahead of the tail", () => {
-    const card: Message = {
-      kind: "context_boundary",
-      id: "card",
-      strategy: "summary",
-      before: 0,
-      after: 0,
-      contextTransfer: {
-        summary: "where the previous session stopped",
-        sourceSessionId: "source",
-        fromEventId: "a",
-        toEventId: "z",
-        sourceEventCount: 9,
-        estimatedTokens: 7,
-      },
-    };
-    expect(buildExternalRuntimeHandoff([card])).toContain(
-      "BACKGROUND SUMMARY OF THE PREVIOUS SESSION: where the previous session stopped",
-    );
-
-    const crowded = buildExternalRuntimeHandoff([
-      card,
-      ...Array.from(
-        { length: 6 },
-        (_, index) =>
-          ({
-            kind: "user",
-            id: `u${index}`,
-            text: `turn-${index}-${"x".repeat(12_000)}`,
-          }) as Message,
-      ),
-    ]);
-    expect(crowded).toContain("where the previous session stopped");
-    expect(crowded).toContain("turn-5-");
-    expect(crowded).not.toContain("turn-0-");
   });
 
   it("sizes each turn the way the external handoff counts it", () => {

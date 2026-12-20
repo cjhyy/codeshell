@@ -140,6 +140,11 @@ export async function readHandoff(
   }
 }
 
+/** The summary a source Session wrote for one handoff request. */
+export type HandoffSummary =
+  | { status: "ready"; summary: string }
+  | { status: "pending" | "failed" };
+
 // The send RPC can settle before the final push. Read the committed turn
 // under the original authority, even if another tab is now selected.
 export async function readSummary(
@@ -148,7 +153,7 @@ export async function readSummary(
   project: string | null,
   sessionId: string,
   id: string,
-): Promise<ReturnType<typeof import("../contextSelection").handoffSummaryFromTurn>> {
+): Promise<HandoffSummary> {
   if (!hello || hello !== client.hello) return { status: "failed" };
   const projectId = project ?? window.codeshell.sessionV3!.unassignedProject;
   const reader = client.inspect(sessionId, projectId);

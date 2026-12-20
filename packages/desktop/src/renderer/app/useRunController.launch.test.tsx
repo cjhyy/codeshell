@@ -5,10 +5,10 @@ import { installDesktopSessions } from "../session-connection";
 import { SESSION_INPUT_NOT_POSTED } from "../../shared/agent-delivery";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { INITIAL_STATE } from "../types";
 import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
 import { useRunController } from "./useRunController";
 import { transcriptsReducer } from "../transcriptsReducer";
+import { mainChatReducer } from "./mainChatLocal";
 
 function deferred() {
   let resolve!: (value: unknown) => void;
@@ -68,7 +68,7 @@ test.each([
   let clientMessageId = "";
   let busy = false;
   const actions: unknown[] = [];
-  const toasts: unknown[] = [];
+  const toasts: any[] = [];
   const noop = () => {};
   Object.assign(window, {
     codeshell: {
@@ -147,7 +147,14 @@ test.each([
           action,
         );
       },
-      state: INITIAL_STATE,
+      mainChat: {},
+      mainChatRef: { current: {} },
+      dispatchMain: (action) => {
+        params.transcript.mainChatRef.current = mainChatReducer(
+          params.transcript.mainChatRef.current,
+          action,
+        );
+      },
     },
     approvals: {
       approval: null,
@@ -207,8 +214,8 @@ test.each([
       setAtMs: 1,
     };
     if (settlement === "feed-goal" || live) {
-      params.transcript.state = { ...INITIAL_STATE, activeGoal: goal };
-      params.transcript.transcriptsRef.current[bucket] = params.transcript.state;
+      params.transcript.mainChat = { [bucket]: { messages: [], activeGoal: goal } };
+      params.transcript.mainChatRef.current = params.transcript.mainChat;
     }
     const hook = await renderHook(() => useRunController(params));
     cleanup = async () => {
@@ -260,13 +267,7 @@ test.each([
         host.ready();
       }
       if (settlement === "feed-stop") hook.result.current.stop();
-      if (settlement === "feed-goal") {
-        params.transcript.transcriptsRef.current[bucket] = {
-          ...INITIAL_STATE,
-          activeGoal: { ...goal, waitingForUser: undefined },
-        };
-        valid = false;
-      }
+      if (settlement === "feed-goal") valid = false;
       await flushMicrotasks();
       if (external) {
         expect(current()[0]?.status).toBe("sending");
@@ -288,8 +289,9 @@ test.each([
       expect(reads).toContain("session-v2/sessions/getInputReceipt");
       return;
     }
+    // The Goal's question is never cleared locally; an unsent reply leaves it shown.
     if (settlement === "feed-goal")
-      expect(params.transcript.transcriptsRef.current[bucket]?.activeGoal?.waitingForUser).toBe(
+      expect(params.transcript.mainChatRef.current[bucket]?.activeGoal?.waitingForUser).toBe(
         "which?",
       );
     expect(current()[0]?.status).toBe("unsent");
@@ -384,9 +386,10 @@ test.each([
       await oldRun;
       await flushMicrotasks();
     });
+    // Main conversations show the Host's terminal; the rejection itself is a toast.
     expect(busy).toBe(false);
     expect(actions.filter((action: any) => action.type === "turn_end")).toHaveLength(0);
-    expect(toasts).toHaveLength(0);
+    expect(toasts).toHaveLength(1);
     if (settlement !== "next-reject") return;
     await act(async () => {
       newRun = hook.result.current.send("next real failure");
@@ -395,10 +398,8 @@ test.each([
       await newRun;
       await flushMicrotasks();
     });
-    expect(actions).toContainEqual(
-      expect.objectContaining({ type: "turn_end", bucket, detail: "next RPC failure" }),
-    );
-    expect(toasts).toHaveLength(1);
+    expect(actions.filter((action: any) => action.type === "turn_end")).toHaveLength(0);
+    expect(toasts.at(-1)).toMatchObject({ message: "next RPC failure", variant: "error" });
     return;
   }
   if (settlement === "late-stop" || settlement === "failed-stop") {
@@ -416,9 +417,10 @@ test.each([
         await oldRun;
       });
       expect(busy).toBe(false);
-      expect(actions.filter((action: any) => action.type === "turn_end")).toMatchObject([
-        { reason: "error", detail: "run failed after cancellation was refused" },
-      ]);
+      expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
+      expect(toasts).toContainEqual(
+        expect.objectContaining({ message: "run failed after cancellation was refused" }),
+      );
       return;
     }
     await act(async () => {
@@ -437,26 +439,16 @@ test.each([
     return;
   }
   if (settlement === "current-reject") {
-    params.runtime.busySinceRef.current.set(bucket, Date.now() - 3_456);
     await act(async () => {
       first.reject(new Error("worker disconnected during the turn"));
       await oldRun;
       await flushMicrotasks();
     });
     expect(busy).toBe(false);
-    expect(actions).toContainEqual(
-      expect.objectContaining({
-        type: "turn_end",
-        bucket,
-        reason: "error",
-        detail: "worker disconnected during the turn",
-        elapsedMs: expect.any(Number),
-      }),
+    expect(actions.filter((action: any) => action.type === "turn_end")).toEqual([]);
+    expect(toasts).toContainEqual(
+      expect.objectContaining({ message: "worker disconnected during the turn", variant: "error" }),
     );
-    const terminal = actions.find((action: any) => action.type === "turn_end") as {
-      elapsedMs: number;
-    };
-    expect(terminal.elapsedMs).toBeGreaterThanOrEqual(3_456);
     return;
   }
   await act(async () => {

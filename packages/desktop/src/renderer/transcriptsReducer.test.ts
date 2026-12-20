@@ -95,63 +95,6 @@ describe("transcriptsReducer pending steer bubbles", () => {
     expect(map.b.snapshotSeq).toBe(12);
   });
 
-  it("removes optimistic pending steer bubbles by steer id", () => {
-    let map: TranscriptsMap = {};
-    map = transcriptsReducer(map, {
-      type: "user_message",
-      bucket: "b",
-      text: "queued draft",
-      injected: true,
-      steerId: "q-1",
-      pending: true,
-    });
-
-    map = transcriptsReducer(map, {
-      type: "remove_pending_steers",
-      bucket: "b",
-      steerIds: ["q-1"],
-    });
-
-    expect(map.b.messages).toEqual([]);
-  });
-
-  it("keeps pending steers across hydrate and confirms them without duplication", () => {
-    let map: TranscriptsMap = {};
-    map = transcriptsReducer(map, {
-      type: "user_message",
-      bucket: "b",
-      text: "queued draft",
-      injected: true,
-      steerId: "q-1",
-      pending: true,
-    });
-
-    map = transcriptsReducer(map, {
-      type: "hydrate",
-      bucket: "b",
-      state: INITIAL_STATE,
-    });
-    expect(map.b.messages).toHaveLength(1);
-    expect(map.b.messages[0]).toMatchObject({ steerId: "q-1", pending: true });
-
-    map = transcriptsReducer(map, {
-      type: "stream",
-      bucket: "b",
-      event: { type: "steer_injected", id: "q-1", text: "confirmed" } as StreamEvent,
-    });
-
-    const users = map.b.messages.filter((m) => m.kind === "user");
-    expect(users).toHaveLength(1);
-    expect(users[0]).toMatchObject({ text: "confirmed", steerId: "q-1", pending: false });
-  });
-
-  // Regression guard for the "queue shows no right-side bubble; it appears only
-  // when consumed" behavior. queueInput no longer optimistically dispatches a
-  // pending user_message — the queued draft lives ONLY in the left waiting
-  // panel until the engine echoes steer_injected. So steer_injected must be
-  // able to materialize the bubble WITHOUT a pre-existing pending one (the
-  // fallback-append path). If this ever regresses to upgrade-only, removing the
-  // optimistic dispatch would make consumed steers vanish from the feed.
   it("appends a user bubble on steer_injected with no prior optimistic bubble", () => {
     let map: TranscriptsMap = {};
     map = transcriptsReducer(map, {
@@ -193,32 +136,6 @@ describe("transcriptsReducer pending steer bubbles", () => {
     });
     const users = map.b.messages.filter((m) => m.kind === "user");
     expect(users).toHaveLength(1);
-  });
-
-  it("keeps a CONFIRMED steer bubble when a lagging snapshot lacks it (no loss)", () => {
-    // The bug (session s-mr8s3w5i): steer_injected confirmed the bubble
-    // (pending:false), then a hydrate fired before the disk transcript's
-    // append was visible to the reader → the snapshot has no matching steerId
-    // and the old guard (pending-only) wiped the bubble.
-    let map: TranscriptsMap = {};
-    map = transcriptsReducer(map, {
-      type: "user_message",
-      bucket: "b",
-      text: "直接搜一下 给我第8个",
-      injected: true,
-      steerId: "q-1",
-      pending: false,
-    });
-
-    map = transcriptsReducer(map, {
-      type: "hydrate",
-      bucket: "b",
-      state: INITIAL_STATE, // snapshot lagged — steerId not yet on disk
-    });
-
-    const users = map.b.messages.filter((m) => m.kind === "user");
-    expect(users).toHaveLength(1);
-    expect(users[0]).toMatchObject({ text: "直接搜一下 给我第8个", steerId: "q-1" });
   });
 
   it("does NOT duplicate a confirmed steer bubble when the snapshot already carries its steerId", () => {
@@ -289,36 +206,6 @@ describe("transcriptsReducer pending steer bubbles", () => {
       (m) => m.kind === "user" && m.clientMessageId === "client-1",
     );
     expect(users).toHaveLength(1);
-  });
-
-  it("downgrades an idle steer as a normal user message without carrying steerId", () => {
-    let map: TranscriptsMap = {};
-    map = transcriptsReducer(map, {
-      type: "user_message",
-      bucket: "b",
-      text: "queued while busy",
-      injected: true,
-      steerId: "steer-1",
-      pending: true,
-      clientMessageId: "client-1",
-    });
-    map = transcriptsReducer(map, {
-      type: "remove_pending_steers",
-      bucket: "b",
-      steerIds: ["steer-1"],
-    });
-    map = transcriptsReducer(map, {
-      type: "user_message",
-      bucket: "b",
-      text: "queued while busy",
-      clientMessageId: "client-1",
-    });
-
-    const users = map.b.messages.filter((m) => m.kind === "user");
-    expect(users).toHaveLength(1);
-    expect(users[0]).toMatchObject({ text: "queued while busy", clientMessageId: "client-1" });
-    expect(users[0]!.steerId).toBeUndefined();
-    expect(users[0]!.injected).toBeUndefined();
   });
 
   it("replays s-mr8uh4ru-style duplicate submits by clientMessageId, not text or steerId", () => {
@@ -428,83 +315,6 @@ describe("transcriptsReducer pending steer bubbles", () => {
     expect(map.b.activeGoal).toMatchObject({ paused: false, round: 4 });
     expect(map.b.activeGoal?.pauseReason).toBeUndefined();
   });
-
-  it("authoritatively rolls back a failed optimistic goal update without overriding a newer one", () => {
-    const optimistic = {
-      ...INITIAL_STATE,
-      activeGoal: {
-        objective: "optimistic edit",
-        goalId: "goal-a",
-        revision: 2,
-        round: 3,
-        paused: true,
-      },
-    };
-    const rolledBack = transcriptsReducer(
-      { b: optimistic },
-      {
-        type: "goal_reconcile",
-        bucket: "b",
-        expected: { goalId: "goal-a", revision: 2 },
-        goal: {
-          objective: "persisted objective",
-          goalId: "goal-a",
-          revision: 1,
-          round: 3,
-          paused: false,
-        },
-      },
-    );
-    expect(rolledBack.b.activeGoal?.revision).toBe(1);
-    expect(rolledBack.b.activeGoal?.objective).toBe("persisted objective");
-
-    const newer = {
-      ...optimistic,
-      activeGoal: { ...optimistic.activeGoal!, revision: 3, objective: "newer stream edit" },
-    };
-    const ignored = transcriptsReducer(
-      { b: newer },
-      {
-        type: "goal_reconcile",
-        bucket: "b",
-        expected: { goalId: "goal-a", revision: 2 },
-        goal: rolledBack.b.activeGoal,
-      },
-    );
-    expect(ignored.b).toBe(newer);
-  });
-
-  it("restores a failed optimistic delete only while the projection is still empty", () => {
-    const persistedGoal = {
-      objective: "persisted objective",
-      goalId: "goal-a",
-      revision: 1,
-      round: 0,
-      paused: false,
-    };
-    const restored = transcriptsReducer(
-      { b: INITIAL_STATE },
-      {
-        type: "goal_reconcile",
-        bucket: "b",
-        expected: null,
-        goal: persistedGoal,
-      },
-    );
-    expect(restored.b.activeGoal).toEqual(persistedGoal);
-
-    const replacement = { ...INITIAL_STATE, activeGoal: { ...persistedGoal, goalId: "goal-b" } };
-    const ignored = transcriptsReducer(
-      { b: replacement },
-      {
-        type: "goal_reconcile",
-        bucket: "b",
-        expected: null,
-        goal: persistedGoal,
-      },
-    );
-    expect(ignored.b).toBe(replacement);
-  });
 });
 
 it("does not reconcile an old engine lookup into a rebound bucket", () => {
@@ -557,10 +367,7 @@ describe("external provenance through Desktop transcriptsReducer", () => {
       },
     ];
     const map = transcriptsReducer({}, { type: "stream_batch", bucket: "b", events });
-    const next = transcriptsReducer(
-      {},
-      { type: "hydrate_history", bucket: "b", state: map.b, history: map.b, goalAtStart: null },
-    );
+    const next = transcriptsReducer({}, { type: "hydrate", bucket: "b", state: map.b });
     expect(next.b.messages.find((message) => message.kind === "system")).toMatchObject({
       externalFileChanges: { provenance },
     });

@@ -31,7 +31,6 @@ import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
 import { createEventCoalescer } from "../streamCoalescer";
 import { subscribeSessionPersistenceFlush } from "../sessionPersistence";
 import { logChangedFiles } from "../messages-reducer/helpers";
-import { hasTranscriptRecovery } from "../transcriptHydration";
 import type { PermissionMode } from "../chat/PermissionPill";
 import {
   isQuickChatBucket,
@@ -47,13 +46,15 @@ import {
 import { placeLiveAutomationSession } from "../automation/liveSession";
 import { planDiskRebuild } from "../automation/rebuildFromDisk";
 import { isCaseInsensitivePlatform } from "../automation/pathMatch";
-import { browserPartitionForBucket, fromMobilePermissionMode, stablePromptHash } from "./appUtils";
+import { browserPartitionForBucket, fromMobilePermissionMode } from "./appUtils";
 import { titleFromWire } from "../chat/attachments";
 import { normalizeExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import {
   questionOrigin,
   syncQuestionCards,
   type PendingQuestion,
+  type QuestionDispatch,
+  type QuestionHolders,
   type QuestionProjection,
 } from "./questionCards";
 import { approvalIdentity, approvalIdentityParts, approvalKey } from "../approvals/approvalRecords";
@@ -73,7 +74,10 @@ interface Params {
   services: {
     toast: ReturnType<typeof useToast>;
     t: ReturnType<typeof useT>["t"];
+    /** Quick-chat transcripts only; main-chat history comes from the Session client. */
     dispatch: Dispatch<TranscriptsAction>;
+    /** Question cards: quick chat keeps them in its transcript, main chat locally. */
+    dispatchQuestion: QuestionDispatch;
   };
   routing: {
     coalescersRef: MutableRefObject<Map<string, ReturnType<typeof createEventCoalescer>>>;
@@ -87,6 +91,8 @@ interface Params {
     activeBucketRef: MutableRefObject<string>;
     quickChatSessionsRef: MutableRefObject<Record<string, QuickChatSessionRef>>;
     transcriptsRef: MutableRefObject<TranscriptsMap>;
+    /** Every conversation's question cards (quick-chat transcripts and main-chat cards). */
+    questionHoldersRef: MutableRefObject<QuestionHolders>;
   };
   permissions: {
     approvalBucketsRef: MutableRefObject<Map<string, string>>;
@@ -107,7 +113,6 @@ interface Params {
     setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
   };
   activity: {
-    mobileAnnounceSeqRef: MutableRefObject<number>;
     setBusyForKey: (key: string, value: boolean) => void;
     setLifecycle: Dispatch<SetStateAction<string | null>>;
     setBusyKeys: Dispatch<SetStateAction<Set<string>>>;
@@ -137,7 +142,7 @@ export function useHostSubscriptions({
   activity,
 }: Params): AutoCompaction {
   const [summaries, setSummaries] = useState<AutoCompaction>(() => new Map());
-  const { toast, t, dispatch } = services;
+  const { toast, t, dispatch, dispatchQuestion } = services;
   const {
     coalescersRef,
     coalescerSeqRef,
@@ -150,6 +155,7 @@ export function useHostSubscriptions({
     activeBucketRef,
     quickChatSessionsRef,
     transcriptsRef,
+    questionHoldersRef,
   } = routing;
   const {
     approvalBucketsRef,
@@ -169,7 +175,7 @@ export function useHostSubscriptions({
     setRevealedSessionIds,
     setModelOverrides,
   } = sessions;
-  const { mobileAnnounceSeqRef, setBusyForKey, setLifecycle, setBusyKeys } = activity;
+  const { setBusyForKey, setLifecycle, setBusyKeys } = activity;
   const pendingApprovalIdsRef = useRef(new Set<string>());
   // Phone choices that arrived before Desktop placed their Session in a bucket.
   const pendingMobileSettingsRef = useRef(
@@ -184,12 +190,12 @@ export function useHostSubscriptions({
   });
   const retiredQuestionsRef = useRef(new WeakSet<AskUserMessage>());
   // Questions are live approval state, not durable assistant output. Keep their
-  // authoritative projection outside the transcript that hydration can replace.
+  // authoritative projection apart from the cards that show them.
   const questionsRef = useRef({
     ready: false,
     pending: new Map<string, QuestionProjection>(),
     resolved: new Map<string, ApprovalResolvedEnvelope>(),
-    projectedInto: new Map<string, TranscriptsMap>(),
+    projectedInto: new Map<string, QuestionHolders>(),
   });
   const [, refreshExternalApprovals] = useState(0);
   useEffect(
@@ -224,7 +230,7 @@ export function useHostSubscriptions({
         );
         const maxSeq = sequences.length ? Math.max(...sequences) : undefined;
         coalescerSeqRef.current.delete(bucket);
-        if (maxSeq !== undefined && !hasTranscriptRecovery(transcriptsRef.current, bucket)) {
+        if (maxSeq !== undefined) {
           const prev =
             epoch && epoch !== transcriptsRef.current[bucket]?.snapshotEpoch
               ? 0
@@ -267,8 +273,35 @@ export function useHostSubscriptions({
       unboundStreams.delete(sessionId);
       for (const env of pending) handleStreamEvent(env);
     };
+    // Top-level runs whose terminal already arrived, by Session and input
+    // identity. An announcement that arrives after its run ended stays idle.
+    const finishedRuns = new Set<string>();
+    // The latest top-level run each main-chat Session started. A late terminal
+    // of a stopped run must not end its successor.
+    const latestRuns = new Map<string, string>();
+    const ownsLatestRun = (env: StreamEventEnvelope): boolean => {
+      const event = env.event;
+      if (!env.sessionId || !event.runId || ("agentId" in event && event.agentId)) return true;
+      if (event.type === "session_started") {
+        latestRuns.delete(env.sessionId);
+        latestRuns.set(env.sessionId, event.runId);
+        if (latestRuns.size > 256) latestRuns.delete(latestRuns.keys().next().value!);
+        return true;
+      }
+      const latest = latestRuns.get(env.sessionId);
+      return !latest || latest === event.runId;
+    };
     const handleStreamEvent = (env: StreamEventEnvelope): void => {
       const event = env.event;
+      if (
+        env.sessionId &&
+        (event.type === "turn_complete" || event.type === "error") &&
+        !event.agentId &&
+        event.clientMessageId
+      ) {
+        finishedRuns.add(JSON.stringify([env.sessionId, event.clientMessageId]));
+        if (finishedRuns.size > 512) finishedRuns.delete(finishedRuns.values().next().value!);
+      }
       // Multi-session routing: every envelope carries the engine sessionId.
       // We mirror engineSessionId → bucket in a ref so stream events route to
       // the right tab even when several runs are in flight at once. Fallback
@@ -362,9 +395,10 @@ export function useHostSubscriptions({
         const prev = coalescerSeqRef.current.get(target) ?? 0;
         coalescerSeqRef.current.set(target, Math.max(prev, env.seq));
       }
-      // Workbench history has one source. Unsubscribed background sessions
-      // still need command lifecycle and queue acknowledgments below.
-      const items = window.codeshell.sessionV3 && !isQuickChatBucket(target);
+      // The main chat's history has one source, the Session client. Only quick
+      // chats fold the stream; every Session still needs the command lifecycle
+      // and queue acknowledgments below.
+      const items = !isQuickChatBucket(target);
       const coalescer = items ? undefined : getCoalescer(target);
       if (
         coalescer &&
@@ -398,7 +432,9 @@ export function useHostSubscriptions({
       } else {
         coalescer?.push(event, env.seq, env.epoch);
       }
-      const ownsCurrentTurn = isCurrentStreamRunEvent(transcriptsRef.current[target], event);
+      const ownsCurrentTurn = items
+        ? ownsLatestRun(env)
+        : isCurrentStreamRunEvent(transcriptsRef.current[target], event);
 
       if (
         (ownsCurrentTurn &&
@@ -618,18 +654,8 @@ export function useHostSubscriptions({
         // onSession() then emit() on the same ordered channel), so no turn_complete
         // can clear this before we set it. asking>running>unread precedence then
         // matches interactive chat.
+        // The triggering prompt is the Session's own first user item.
         setBusyForKey(bucket, true);
-        // Show the triggering prompt as the opening user message. Automation never
-        // goes through send() (it runs in main), so without this the live UI would
-        // open straight into the assistant's reply with no visible question. Only
-        // on first placement (re-announce hits the alreadyKnown early-return above),
-        // so the bubble isn't duplicated.
-        if (meta.prompt.trim()) {
-          const clientMessageId =
-            meta.clientMessageId ??
-            `automation:${meta.sessionId}:${stablePromptHash(meta.prompt.trim())}`;
-          dispatch({ type: "user_message", bucket, text: meta.prompt, clientMessageId });
-        }
         if (projectFactory.changed()) setProjects(projectsAfterResolve.slice());
         setSessionIndices((prev) => ({ ...prev, [projectBucketSegmentFor(projectId)]: nextIdx }));
         replayUnboundStream(meta.sessionId);
@@ -745,23 +771,12 @@ export function useHostSubscriptions({
       });
       // Both announcements follow Host acceptance on a different channel from
       // the mirrored output, so a fast run can complete before either arrives.
-      const alreadyFinished =
-        meta.clientMessageId &&
-        Object.values(transcriptsRef.current[bucket]?.streamRuns ?? {}).some(
-          (run) => run.clientMessageId === meta.clientMessageId && (run.completed || run.stopped),
-        );
-      if (!alreadyFinished) setBusyForKey(bucket, true);
-      if (meta.prompt.trim()) {
-        let clientMessageId = meta.clientMessageId;
-        if (!clientMessageId) {
-          mobileAnnounceSeqRef.current += 1;
-          const fallbackTurnId = `${Date.now().toString(36)}-${mobileAnnounceSeqRef.current.toString(36)}`;
-          clientMessageId = `${source}:${meta.sessionId}:fallback-${fallbackTurnId}:${stablePromptHash(
-            meta.prompt.trim(),
-          )}`;
-        }
-        dispatch({ type: "user_message", bucket, text: meta.prompt, clientMessageId });
-      }
+      // The announced prompt is the Session's own user item.
+      if (
+        !meta.clientMessageId ||
+        !finishedRuns.has(JSON.stringify([meta.sessionId, meta.clientMessageId]))
+      )
+        setBusyForKey(bucket, true);
       const projectKey = projectBucketSegmentFor(projectId);
       sessionIndicesRef.current = { ...sessionIndicesRef.current, [projectKey]: nextIdx };
       setSessionIndices((prev) => ({ ...prev, [projectKey]: nextIdx }));
@@ -852,7 +867,7 @@ export function useHostSubscriptions({
           keepWaitable,
         };
         questionsRef.current.pending.set(key, updated);
-        dispatch(updated);
+        dispatchQuestion(updated);
         return;
       }
       if (env.source === "external-runtime") {
@@ -988,9 +1003,9 @@ export function useHostSubscriptions({
         const questions = questionsRef.current;
         questions.pending.set(key, projection);
         questions.resolved.delete(key);
-        questions.projectedInto.set(key, transcriptsRef.current);
+        questions.projectedInto.set(key, questionHoldersRef.current);
         if (restoringApprovals && !fromSnapshot) questionsDuringRestore.add(key);
-        dispatch(projection);
+        dispatchQuestion(projection);
         return;
       }
       if (env.sessionId && !resolved) {
@@ -1093,10 +1108,10 @@ export function useHostSubscriptions({
       // A user-driven answer already marks it via handleAskUserAnswer, so only
       // touch a card that's still unanswered here.
       const routed = pendingQuestionBuckets.get(key);
-      const origin = questionOrigin(transcriptsRef.current, sessionId, requestId, routed);
+      const origin = questionOrigin(questionHoldersRef.current, sessionId, requestId, routed);
       const questionBucket = origin?.bucket ?? routed;
       if (questionBucket && origin?.answer === undefined) {
-        dispatch({
+        dispatchQuestion({
           type: "ask_user_answered",
           bucket: questionBucket,
           requestId,
@@ -1361,9 +1376,9 @@ export function useHostSubscriptions({
   useEffect(() => {
     const nextDeadline = syncQuestionCards({
       questions: questionsRef.current,
-      map: transcriptsRef.current,
+      map: questionHoldersRef.current,
       retired: retiredQuestionsRef.current,
-      dispatch,
+      dispatch: dispatchQuestion,
       t,
       published: publishedQuestionsRef,
       publish: setPendingQuestions,

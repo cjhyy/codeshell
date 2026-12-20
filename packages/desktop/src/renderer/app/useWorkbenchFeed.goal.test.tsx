@@ -21,8 +21,8 @@ import {
 } from "../../../scripts/session-items-fixture";
 import { installDesktopSessions } from "../session-connection";
 import { bucketKey } from "../transcripts";
-import { transcriptsReducer, type TranscriptsMap } from "../transcriptsReducer";
-import { applyStreamEvent, appendUserMessage, INITIAL_STATE, type ActiveGoal } from "../types";
+import { mainChatReducer, type MainChatLocalMap } from "./mainChatLocal";
+import { applyStreamEvent, INITIAL_STATE, type ActiveGoal } from "../types";
 import { GoalBar } from "../chat/GoalBar";
 import { useWorkbenchFeed } from "./useWorkbenchFeed";
 
@@ -69,12 +69,13 @@ const empty = { ok: true, goal: null, paused: false };
 const goalFrame = (fields: Record<string, unknown>, type = "goal_set"): Frame =>
   ({ type, ...fields }) as Frame;
 
-// The persisted UI projection a workbench restores before its v3 feed opens.
-function cachedProjection(id: string, goal: typeof cachedA) {
-  return applyStreamEvent(appendUserMessage(INITIAL_STATE, `Owned transcript ${id}`, 1), {
+// The Goal an earlier read left in this window before the v3 feed reopens.
+function cachedLocal(goal: typeof cachedA) {
+  const { activeGoal } = applyStreamEvent(INITIAL_STATE, {
     type: "goal_set",
     ...goal,
   } as StreamEvent);
+  return { messages: [], activeGoal };
 }
 
 type Reply = { id: string; resolve(value: unknown): void; reject(error: unknown): void };
@@ -166,20 +167,20 @@ async function mount(initial: Frame[]) {
   const selection = { sessionId: A };
   const steeredIdsRef = { current: new Set<string>() };
   const injectedSteerIdsRef = { current: new Set<string>() };
-  const state: { transcripts?: TranscriptsMap } = {};
+  const state: { mainChat?: MainChatLocalMap } = {};
   const paused: boolean[] = [];
-  const seeded: TranscriptsMap = {
-    [bucketKey(project_, A)]: cachedProjection(A, cachedA),
-    [bucketKey(project_, B)]: cachedProjection(B, cachedB),
+  const seeded: MainChatLocalMap = {
+    [bucketKey(project_, A)]: cachedLocal(cachedA),
+    [bucketKey(project_, B)]: cachedLocal(cachedB),
   };
   function Workbench() {
-    const [transcripts, dispatch] = useReducer(transcriptsReducer, seeded);
-    const transcriptsRef = useRef(transcripts);
+    const [mainChat, dispatchMain] = useReducer(mainChatReducer, seeded);
+    const mainChatRef = useRef(mainChat);
     // App mirrors the reducer state after commit, exactly like this.
     useEffect(() => {
-      transcriptsRef.current = transcripts;
-    }, [transcripts]);
-    state.transcripts = transcripts;
+      mainChatRef.current = mainChat;
+    }, [mainChat]);
+    state.mainChat = mainChat;
     const { sessionId } = selection;
     const bucket = bucketKey(project_, sessionId);
     const feed = useWorkbenchFeed({
@@ -192,10 +193,10 @@ async function mount(initial: Frame[]) {
       setQueuedInputs: () => {},
       steeredIdsRef,
       injectedSteerIdsRef,
-      transcriptsRef,
-      dispatch,
+      mainChatRef,
+      dispatchMain,
     });
-    const goal = transcripts[bucket]?.activeGoal ?? null;
+    const goal = mainChat[bucket]?.activeGoal ?? null;
     return (
       <div>
         {feed.render?.()(0, null, {}) ?? null}
@@ -271,7 +272,7 @@ async function mount(initial: Frame[]) {
     settle,
     notify,
     goal: (id = selection.sessionId): ActiveGoal | null | undefined =>
-      state.transcripts?.[bucketKey(project_, id)]?.activeGoal,
+      state.mainChat?.[bucketKey(project_, id)]?.activeGoal,
     subscribes: () =>
       requests
         .filter((r) => r.method === "session-v2/sessions/subscribe")

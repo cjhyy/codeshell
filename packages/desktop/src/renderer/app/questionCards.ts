@@ -3,14 +3,17 @@ import type { ApprovalResolvedEnvelope } from "../../preload/types";
 import { approvalIdentity, approvalIdentityParts } from "../approvals/approvalRecords";
 import type { TFunction } from "../i18n/I18nProvider";
 import { findAskUserOrigin } from "../streamRouting";
-import { hasTranscriptRecovery } from "../transcriptHydration";
-import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
-import type { AskUserMessage } from "../types";
+import type { TranscriptsAction } from "../transcriptsReducer";
+import type { AskUserMessage, Message } from "../types";
 
 export type QuestionProjection = Extract<TranscriptsAction, { type: "ask_user" }>;
+export type QuestionAnswered = Extract<TranscriptsAction, { type: "ask_user_answered" }>;
+/** Where question cards are shown: quick-chat transcripts and main-chat local cards. */
+export type QuestionHolders = Record<string, { messages: readonly Message[] }>;
+export type QuestionDispatch = (action: QuestionProjection | QuestionAnswered) => void;
 
 /**
- * Live question state, kept outside the transcript that hydration can replace.
+ * Live question state of the approval channel, kept apart from the cards.
  * Every map is keyed by request identity (`approvalKey`): two sessions may
  * reuse one request id.
  */
@@ -18,7 +21,7 @@ export interface QuestionsState {
   ready: boolean;
   pending: Map<string, QuestionProjection>;
   resolved: Map<string, ApprovalResolvedEnvelope>;
-  projectedInto: Map<string, TranscriptsMap>;
+  projectedInto: Map<string, QuestionHolders>;
 }
 
 /**
@@ -55,16 +58,16 @@ export function questionOrigin(
 }
 
 /**
- * Transcript hydration can finish after the authoritative pending snapshot.
- * Recreate pending cards by request identity, and retire cached cards that
- * another device resolved. Never infer actionable authority from the cache.
+ * A card store can be replaced after the authoritative pending snapshot.
+ * Recreate pending cards by request identity, and retire cards that another
+ * device resolved. Never infer actionable authority from a card.
  * Returns the earliest pending deadline (Infinity when none).
  */
 export function reconcileQuestionCards(
   questions: QuestionsState,
-  map: TranscriptsMap,
+  map: QuestionHolders,
   retired: WeakSet<AskUserMessage>,
-  dispatch: Dispatch<TranscriptsAction>,
+  dispatch: QuestionDispatch,
   t: TFunction,
 ): number {
   let nextDeadline = Infinity;
@@ -79,7 +82,6 @@ export function reconcileQuestionCards(
       nextDeadline = Math.min(nextDeadline, projection.expiresAt);
     }
     if (
-      hasTranscriptRecovery(map, projection.bucket) ||
       questionOrigin(map, projection.engineSessionId, projection.requestId) ||
       questions.projectedInto.get(key) === map
     )
@@ -157,7 +159,7 @@ export interface PendingQuestion {
  */
 export function livePendingQuestions(
   questions: QuestionsState,
-  map: TranscriptsMap,
+  map: QuestionHolders,
   now: number,
 ): PendingQuestion[] {
   const live: PendingQuestion[] = [];
@@ -202,16 +204,16 @@ export function samePendingQuestions(
 }
 
 /**
- * One pass after each render. Transcript hydration can finish after the
- * authoritative pending snapshot: once that snapshot is read, recreate
+ * One pass after each render. Once the authoritative pending snapshot is
+ * read, recreate
  * pending cards and retire resolved ones (reconcileQuestionCards). Then
  * publish the live questions when they changed. Returns the next deadline.
  */
 export function syncQuestionCards(input: {
   questions: QuestionsState;
-  map: TranscriptsMap;
+  map: QuestionHolders;
   retired: WeakSet<AskUserMessage>;
-  dispatch: Dispatch<TranscriptsAction>;
+  dispatch: QuestionDispatch;
   t: TFunction;
   published: MutableRefObject<PendingQuestion[]>;
   publish?: Dispatch<SetStateAction<PendingQuestion[]>>;

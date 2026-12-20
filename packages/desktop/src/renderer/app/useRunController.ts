@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { restoreGoalReply, reportRunResult } from "./workbenchResult";
+import { reportRunResult } from "./workbenchResult";
 import {
   readRetry,
   answerGoal,
@@ -11,7 +11,6 @@ import {
 import { captureWorkbenchPort, workbenchClient } from "../session-connection";
 import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type { StreamEvent } from "@cjhyy/code-shell-core";
 
 import { compactOutcomeMessage, compactWasNoop } from "../chat/compactFeedback";
 import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions.js";
@@ -54,10 +53,15 @@ import { readRunDelivery, reconcileRunDelivery } from "./runDeliveryReconcile";
 import { goalQuestionOf } from "../goalClock";
 import { resolveStopBucket } from "../stopRouting";
 import { runAfterModelSwitch } from "../modelSwitchRun";
-import { quickChatSessionIdFromBucket, type QuickChatSessionRef } from "../quickChatSession";
+import {
+  isQuickChatBucket,
+  quickChatSessionIdFromBucket,
+  type QuickChatSessionRef,
+} from "../quickChatSession";
 import { browserPartitionForBucket, parsePanelBucket } from "./appUtils";
 import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
-import type { ApprovalState, MessagesReducerState, UserMessage } from "../types";
+import type { ApprovalState } from "../types";
+import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
 import { timePhase } from "../perf";
 import type { TrackedProject } from "../projects";
 import type { ViewMode, ViewState } from "../view";
@@ -68,7 +72,6 @@ import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import {
-  buildExternalRuntimeHandoff,
   forgetExternalRuntimeSession,
   noteExternalRuntimeStopped,
   resolveRunSessionId,
@@ -77,8 +80,8 @@ import {
 
 export interface RecoveryHeldInput extends QueuedItem {
   /** A cached display record or a launch that may already have been sent. */
-  manualReviewOnly?: true | "unconfirmed";
-  cachedAttachments?: UserMessage["attachments"];
+  /** Sent before a recovery, its arrival unconfirmed: resent only by hand. */
+  manualReviewOnly?: "unconfirmed";
 }
 type RecoveryHeldState = Record<string, RecoveryHeldInput[]>;
 
@@ -133,9 +136,13 @@ interface Params {
     setCompactingBuckets: Dispatch<SetStateAction<Set<string>>>;
   };
   transcript: {
+    /** Quick-chat transcripts; main-chat history comes from the Session client. */
     dispatch: Dispatch<TranscriptsAction>;
-    state: MessagesReducerState;
     transcriptsRef: MutableRefObject<TranscriptsMap>;
+    /** Main-chat local state: question cards and the Goal control read. */
+    mainChat: MainChatLocalMap;
+    mainChatRef: MutableRefObject<MainChatLocalMap>;
+    dispatchMain: Dispatch<MainChatAction>;
   };
   approvals: {
     approval: ApprovalState;
@@ -178,7 +185,8 @@ export function useRunController({
     sessionModelError,
     externalHandoffPending,
   } = preferences;
-  const { dispatch, state, transcriptsRef } = transcript;
+  const { dispatch, transcriptsRef, mainChat, mainChatRef } = transcript;
+  const activeGoal = mainChat[activeBucket]?.activeGoal ?? null;
   const {
     setBusyForKey,
     runningBucketRef,
@@ -271,7 +279,6 @@ export function useRunController({
   );
   const [heldRecoveryInputs, setHeldRecoveryInputs] = useState<RecoveryHeldState>({});
   const heldRecoveryInputsRef = useRef<RecoveryHeldState>({});
-  const cachedRecoveryIntentsRef = useRef(new Map<string, UserMessage[]>());
   const holdInputs = (bucket: string, inputs: RecoveryHeldInput[]) => {
     const previous = heldRecoveryInputsRef.current;
     const held = previous[bucket] ?? [];
@@ -285,19 +292,7 @@ export function useRunController({
     heldRecoveryInputsRef.current = { ...previous, [bucket]: [...held, ...fresh] };
     setHeldRecoveryInputs(heldRecoveryInputsRef.current);
   };
-  const beginOutputHistoryRecovery = (bucket = activeBucket, held?: UserMessage[]): void => {
-    if (!cachedRecoveryIntentsRef.current.has(bucket)) {
-      cachedRecoveryIntentsRef.current.set(
-        bucket,
-        held ??
-          (transcriptsRef.current[bucket]?.messages ?? []).filter(
-            (message): message is UserMessage =>
-              message.kind === "user" &&
-              !!message.clientMessageId &&
-              (!message.injected || !!message.steerId),
-          ),
-      );
-    }
+  const beginOutputHistoryRecovery = (bucket = activeBucket): void => {
     stopping.current.delete(bucket);
     failedRelay.current.delete(bucket);
     recoveryBlocksRef.current.add(bucket);
@@ -342,9 +337,8 @@ export function useRunController({
         : approvalBucketsRef.current.get(approvalKey(entry)) === bucket;
     for (const entry of approvalQueue)
       if (belongs(entry)) retiredApprovalKeysRef.current.add(approvalKey(entry));
-    for (const message of transcriptsRef.current[bucket]?.messages ?? [])
-      if (message.kind === "ask_user")
-        retiredQuestionKeysRef.current.add(`${bucket}\0${message.requestId}`);
+    for (const message of mainChatRef.current[bucket]?.messages ?? [])
+      retiredQuestionKeysRef.current.add(`${bucket}\0${message.requestId}`);
     setApprovalQueue((previous) => previous.filter((entry) => !belongs(entry)));
     setApproval((previous) => (previous && belongs(previous) ? null : previous));
     if (pending) {
@@ -361,29 +355,6 @@ export function useRunController({
   };
   const finishOutputHistoryRecovery = (bucket = activeBucket): void => {
     if (!recoveryBlocksRef.current.has(bucket)) return;
-    const client = workbenchClient();
-    const confirmed = new Set(
-      client
-        ? client.current?.state.items.flatMap((item) =>
-            item.type === "userMessage" && item.clientMessageId ? [item.clientMessageId] : [],
-          )
-        : (transcriptsRef.current[bucket]?.messages ?? []).flatMap((message) =>
-            message.kind === "user" && message.clientMessageId ? [message.clientMessageId] : [],
-          ),
-    );
-    holdInputs(
-      bucket,
-      (cachedRecoveryIntentsRef.current.get(bucket) ?? [])
-        .filter((message) => !confirmed.has(message.clientMessageId!))
-        .map((message) => ({
-          id: message.clientMessageId!,
-          clientMessageId: message.clientMessageId!,
-          text: message.text,
-          manualReviewOnly: true,
-          cachedAttachments: message.attachments,
-        })),
-    );
-    cachedRecoveryIntentsRef.current.delete(bucket);
     recoveryBlocksRef.current.delete(bucket);
   };
   const confirmHeldRecoveryInputs = (): void => {
@@ -613,31 +584,10 @@ export function useRunController({
     const sendGoalEnabled =
       !sendOpts.continueGoal && (sendOpts.goalEnabled ?? goalOverrides[overrideBucket] ?? false);
     const clientMessageId = sendOpts.clientMessageId ?? newQueuedId();
-    const goalBeforeSend =
-      transcriptsRef.current[bucket]?.activeGoal ??
-      (bucket === activeBucket ? state.activeGoal : null);
-    const previousRunIds = new Set(
-      Object.values(transcriptsRef.current[bucket]?.streamRuns ?? {}).map((run) => run.runId),
-    );
-    const hasStreamedTerminal = () =>
-      ownsCurrentLaunch() &&
-      Object.values(transcriptsRef.current[bucket]?.streamRuns ?? {}).some(
-        (run) =>
-          run.completed &&
-          run.clientMessageId === clientMessageId &&
-          !!run.runId &&
-          !previousRunIds.has(run.runId),
-      );
-    const restoreUnsentGoalReply = () =>
-      restoreGoalReply(
-        sendOpts.continueGoal,
-        ownsCurrentLaunch,
-        goalBeforeSend,
-        transcriptsRef,
-        bucket,
-        clientMessageId,
-        dispatch,
-      );
+    const goalBeforeSend = mainChatRef.current[bucket]?.activeGoal ?? null;
+    // A Goal reply that never reached its runtime: the question stays the
+    // Host's, and the caller keeps the answer to deliver again.
+    const goalReplyUnsent = () => !!sendOpts.continueGoal && ownsCurrentLaunch();
     const displayText = sendOpts.displayText ?? text;
     const inFlightItem: RecoveryHeldInput = {
       id: clientMessageId,
@@ -772,10 +722,7 @@ export function useRunController({
       cancelled: false,
       followUps: new Set<string>(),
       discard: staged?.discard,
-      cancel: () => {
-        staged?.unsent();
-        restoreUnsentGoalReply();
-      },
+      cancel: () => staged?.unsent(),
     };
     const verifyTarget = () => {
       if (pendingLaunch.cancelled || !ownsCurrentLaunch()) throw new Error("Launch cancelled");
@@ -794,15 +741,6 @@ export function useRunController({
         return;
       routeRevoked = true;
       throw new Error(t("misc.app.reselectSessionModel"));
-    };
-    const projectInput = () => {
-      dispatch({
-        type: "user_message",
-        bucket,
-        text: displayText,
-        isGoal: !sendOpts.suppressGoal && sendGoalEnabled && !!text.trim(),
-        clientMessageId,
-      });
     };
     let retireRegistration: (() => void) | undefined;
     let registered = false;
@@ -823,9 +761,7 @@ export function useRunController({
       else bind();
       if (opts.goal) setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
       inFlightItem.manualReviewOnly = "unconfirmed";
-      if (staged)
-        staged.posted((!!externalRuntime || !firstRun) && !opts.goal && !sendOpts.goalReplyKey);
-      else projectInput();
+      staged?.posted((!!externalRuntime || !firstRun) && !opts.goal && !sendOpts.goalReplyKey);
       markSent(bucket, engineSessionId, opts);
       playThemeSound("send");
       inputSubmitted = true;
@@ -840,7 +776,6 @@ export function useRunController({
       );
       if ((!sendOpts.onUnsent || restored === false) && !sendOpts.continueGoal)
         returnToQueue(bucket, [inFlightItem]);
-      restoreUnsentGoalReply();
     };
     pendingLaunchesRef.current.set(bucket, pendingLaunch);
     // Only this conversation (and the directory) must be durable before it
@@ -878,15 +813,10 @@ export function useRunController({
             goalReplyKey: sendOpts.goalReplyKey,
             ...(opts.goal !== undefined ? { goal: opts.goal } : {}),
             ...(opts.disableGoal !== undefined ? { disableGoal: opts.disableGoal } : {}),
-            initialContext: port
-              ? firstRun
-                ? undefined
-                : await readHandoff(port, targetProjectId, engineSessionId, clientMessageId)
-              : buildExternalRuntimeHandoff(
-                  transcriptsRef.current[bucket]?.messages ??
-                    (bucket === activeBucket ? state.messages : []),
-                  clientMessageId,
-                ),
+            initialContext:
+              port && !firstRun
+                ? await readHandoff(port, targetProjectId, engineSessionId, clientMessageId)
+                : undefined,
             sessionContextKey,
             // Main pins and resolves the Profile; its role text no longer rides
             // in renderer-built instructions.
@@ -957,7 +887,7 @@ export function useRunController({
           bucket,
           result: r as unknown as Record<string, unknown>,
         });
-        reportRunResult(r, bucket, clientMessageId, sendOpts.continueGoal, dispatch, t, toast);
+        reportRunResult(r, sendOpts.continueGoal, t, toast);
       })
       .catch(async (err) => {
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;
@@ -966,10 +896,8 @@ export function useRunController({
         }
         if (staged) {
           const unsent = !inputSubmitted || readRunDelivery(err, clientMessageId) === "not_sent";
-          if (unsent) {
-            staged.unsent();
-            restoreUnsentGoalReply();
-          } else staged.unknown();
+          if (unsent) staged.unsent();
+          else staged.unknown();
           setBusyForKey(bucket, false);
           if (runningBucketRef.current === bucket) runningBucketRef.current = null;
           if (unsent && sendOpts.continueGoal) throw err;
@@ -986,17 +914,13 @@ export function useRunController({
             bucket,
             sessionId: engineSessionId,
             clientMessageId,
-            previousRunIds,
             current: () => !pendingLaunch.cancelled && ownsCurrentLaunch(),
-            streamedTerminal: hasStreamedTerminal,
-            transcript: () => transcriptsRef.current[bucket],
             setBusyForKey,
             runningBucketRef,
-            dispatch,
             toast,
             t,
           };
-          if ((await reconcileRunDelivery(scope)) && restoreUnsentGoalReply()) throw err;
+          if ((await reconcileRunDelivery(scope)) && goalReplyUnsent()) throw err;
           return;
         }
         // Server crashed / RPC rejected / non-abort error. Without this
@@ -1005,8 +929,6 @@ export function useRunController({
         // is now reported via a successful RunResult with reason
         // "aborted_streaming" (see protocol/server.ts), so anything
         // reaching here is a real failure worth logging.
-        const startedAt = busySinceRef.current.get(bucket);
-        const elapsedMs = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined;
         setBusyForKey(bucket, false);
         if (runningBucketRef.current === bucket) {
           runningBucketRef.current = null;
@@ -1023,15 +945,12 @@ export function useRunController({
           if (sendOpts.continueGoal) throw err;
           return;
         }
-        if (!directorySaved) projectInput();
-        if (hasStreamedTerminal()) return;
         playThemeSound("error");
         const detail = directorySaved
           ? String((err as Error)?.message ?? err) || t("misc.app.requestRejected")
           : t("misc.session.sendSaveFailed");
-        dispatch({ type: "turn_end", bucket, reason: "error", detail, elapsedMs });
         toast({ message: detail, variant: "error" });
-        if ((startupFailed && sendOpts.continueGoal) || restoreUnsentGoalReply()) throw err;
+        if ((startupFailed && sendOpts.continueGoal) || goalReplyUnsent()) throw err;
       })
       .finally(() => {
         retireRegistration?.();
@@ -1053,7 +972,7 @@ export function useRunController({
       return;
     const sessionId = resolveEngineSessionIdForBucket(activeBucket);
     if (!sessionId) return;
-    const payload = readRetry(activeProjectId, sessionId, clientMessageId, state.activeGoal);
+    const payload = readRetry(activeProjectId, sessionId, clientMessageId, activeGoal);
     if (!payload) return;
     const { text, ...options } = payload;
     resending.current.add(clientMessageId);
@@ -1230,12 +1149,7 @@ export function useRunController({
       if (dispatchedGoalAnswers.current.has(item)) return;
       dispatchedGoalAnswers.current.add(item);
       setQueuedInputs((previous) => removeQueuedInputById(previous, bucket, item.id));
-      const snapshot = transcriptsRef.current[bucket];
-      const goal = snapshot
-        ? snapshot.activeGoal
-        : bucket === activeBucket
-          ? state.activeGoal
-          : null;
+      const goal = mainChatRef.current[bucket]?.activeGoal ?? null;
       if (goalReplyKey(goal, goalQuestionOf(goal)?.text) === item.goalReplyKey) {
         // Never merge consent with other queued text, even on an interrupt-and-send.
         void submitInput(item.text, {
@@ -1261,7 +1175,6 @@ export function useRunController({
         steeredIdsRef.current.delete(id);
         injectedSteerIdsRef.current.delete(id);
       });
-      dispatch({ type: "remove_pending_steers", bucket, steerIds: ids });
       const sentIds = new Set(ids);
       setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, sentIds));
       if (text !== null)
@@ -1289,7 +1202,6 @@ export function useRunController({
       steeredIdsRef.current.delete(item.id);
     }
     injectedSteerIdsRef.current.delete(item.id);
-    dispatch({ type: "remove_pending_steers", bucket, steerIds: [item.id] });
     setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
     if (item.text || (item.attachments?.length ?? 0) > 0) {
       void submitInput(item.text, {
@@ -1363,7 +1275,6 @@ export function useRunController({
               if (!steeredIdsRef.current.has(item.id)) return;
               steeredIdsRef.current.delete(item.id);
               injectedSteerIdsRef.current.delete(item.id);
-              dispatch({ type: "remove_pending_steers", bucket, steerIds: [item.id] });
               if (modelErrorFor(bucket) || modelQueueRecovery.current.has(bucket)) return;
               setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
               window.codeshell.log("steer.idle_downgrade.run_started", {
@@ -1403,7 +1314,7 @@ export function useRunController({
     activeSessionId,
     queuedInputs,
     relayingBuckets,
-    state.activeGoal,
+    activeGoal,
     compactingBuckets,
     sessionModelError,
     externalHandoffPending,
@@ -1574,7 +1485,6 @@ export function useRunController({
       // As for single-item removal, drafts held for compaction are local.
       if (steered && engineSessionId) void window.codeshell.unsteer(engineSessionId, id);
     });
-    dispatch({ type: "remove_pending_steers", bucket: activeBucket, steerIds: ids });
   };
 
   const removeActiveQueuedInput = (id: string): void => {
@@ -1587,7 +1497,6 @@ export function useRunController({
       pendingLaunchesRef.current.get(bucket)?.followUps.delete(item.id);
       steeredIdsRef.current.delete(item.id);
       injectedSteerIdsRef.current.delete(item.id);
-      dispatch({ type: "remove_pending_steers", bucket, steerIds: [item.id] });
       setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, item.id));
     };
     const engineSessionId = resolveEngineSessionIdForBucket(bucket);
@@ -1670,9 +1579,18 @@ export function useRunController({
     window.codeshell.log("stop.click", { bucket, engineSessionId });
     const attempt = { launch, startedAt, relay: !!opts?.relay };
     stopping.current.set(bucket, attempt);
-    const snapshot = transcriptsRef.current[bucket];
+    const quickChat = isQuickChatBucket(bucket);
+    const snapshot = quickChat ? transcriptsRef.current[bucket] : undefined;
     const runKey = snapshot?.activeStreamRunKey;
     const run = runKey ? snapshot?.streamRuns?.[runKey] : undefined;
+    // The main chat's run is the Session's latest turn, as the shared client holds it.
+    const latestTurn = () => {
+      const client = workbenchClient();
+      return engineSessionId && client?.selectedSessionId === engineSessionId
+        ? client.current?.state.turns.at(-1)
+        : undefined;
+    };
+    const turn = quickChat ? undefined : latestTurn();
     const stillCurrent = () => {
       if (
         stopping.current.get(bucket) !== attempt ||
@@ -1680,6 +1598,11 @@ export function useRunController({
         busySinceRef.current.get(bucket) !== startedAt
       )
         return false;
+      if (!quickChat) {
+        // A later turn of this Session is not the one Stop was pressed for.
+        const latest = latestTurn();
+        return !turn || turn.status !== "inProgress" || latest?.turnId === turn.turnId;
+      }
       const current = transcriptsRef.current[bucket];
       if (!runKey || !run || run.completed || run.stopped) return true;
       const latest = current?.streamRuns?.[runKey];
@@ -1721,7 +1644,8 @@ export function useRunController({
       const elapsedMs = startedAt !== undefined ? Date.now() - startedAt : undefined;
       setBusyForKey(bucket, false);
       if (runningBucketRef.current === bucket) runningBucketRef.current = null;
-      dispatch({ type: "turn_end", bucket, reason: "stopped", elapsedMs });
+      // The main chat shows the Host's interrupted turn; a quick chat marks its own.
+      if (quickChat) dispatch({ type: "turn_end", bucket, reason: "stopped", elapsedMs });
     };
     void cancel().finally(() => {
       if (stopping.current.get(bucket) === attempt) stopping.current.delete(bucket);
@@ -1978,7 +1902,6 @@ export function useRunController({
     return submission;
   };
 
-  const showWelcome = state.messages.length === 0;
   const approvalForBucket = (bucket: string): ApprovalRequestEnvelope | null =>
     approvalQueue.find(
       (env) =>
@@ -2014,7 +1937,6 @@ export function useRunController({
     compactActiveSession,
     extendGoal,
     decideEnvelope,
-    showWelcome,
     visibleApproval,
     approvalForBucket,
     setViewMode,

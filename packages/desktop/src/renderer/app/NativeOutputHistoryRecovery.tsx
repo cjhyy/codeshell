@@ -3,7 +3,7 @@ import { OutputHistoryRecovery, translate } from "@cjhyy/code-shell-web";
 import { useT } from "../i18n/I18nProvider";
 import { Button } from "../components/ui/button";
 import type { RecoveryHeldInput, useRunController } from "./useRunController";
-import type { useTranscriptBuckets } from "./useTranscriptBuckets";
+import type { WorkbenchRecovery } from "./useWorkbenchRecovery";
 
 /** Native adapter: the Host owns validation; held inputs require a separate user action. */
 export function NativeOutputHistoryRecovery(props: {
@@ -48,16 +48,9 @@ export function NativeOutputHistoryRecovery(props: {
                 {item.displayText ?? item.text}
                 {item.manualReviewOnly && (
                   <p className="text-xs text-muted-foreground">
-                    {item.manualReviewOnly === "unconfirmed"
-                      ? t("chat.recoveryUnconfirmedInput", { id: item.clientMessageId })
-                      : t("chat.recoveryCachedDraft")}
+                    {t("chat.recoveryUnconfirmedInput", { id: item.clientMessageId })}
                   </p>
                 )}
-                {item.cachedAttachments?.map((attachment) => (
-                  <p className="text-xs" key={attachment.absPath}>
-                    {attachment.originalName ?? attachment.path}: {attachment.absPath}
-                  </p>
-                ))}
                 {(item.attachments?.length ?? 0) > 0 && (
                   <span>
                     {" "}
@@ -90,7 +83,7 @@ export function NativeOutputHistoryRecovery(props: {
 export function NativeOutputHistoryRecoveryController(props: {
   sessionId: string | null;
   identity: string;
-  history: ReturnType<typeof useTranscriptBuckets>;
+  history: WorkbenchRecovery;
   controller: ReturnType<typeof useRunController>;
   busy: boolean;
 }) {
@@ -115,7 +108,7 @@ export function NativeOutputHistoryRecoveryController(props: {
       heldInputs={controller.heldRecoveryInputs}
       onConfirmHeld={controller.confirmHeldRecoveryInputs}
       beforeApply={() => {
-        controller.beginOutputHistoryRecovery(undefined, history.recoveryDrafts);
+        controller.beginOutputHistoryRecovery();
         history.beginOutputHistoryRecovery();
       }}
       onApplied={history.reloadOutputHistory}

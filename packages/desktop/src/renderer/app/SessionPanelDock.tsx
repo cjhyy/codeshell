@@ -21,6 +21,7 @@ import { panelBindingModelKey } from "./useSessionModelReconcile";
 import type { TrackedProject } from "../projects";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
 import type { TranscriptsMap } from "../transcriptsReducer";
+import type { MainChatLocalMap } from "./mainChatLocal";
 import { INITIAL_STATE, type AskUserAnswerHandler } from "../types";
 import type { ApproveChoice, ApprovePathScope } from "../approvals/approvalDecision";
 import {
@@ -54,7 +55,10 @@ interface SessionPanelDockProps {
   updateAnchorComment: (id: string, comment: string) => void;
   resolveEngineSessionIdForBucket: (bucket: string) => string | undefined;
   quickChatSessions: Record<string, QuickChatSessionRef>;
+  /** Quick-chat transcripts. */
   transcripts: TranscriptsMap;
+  /** Main-chat Goal control state, by conversation. */
+  mainChat: MainChatLocalMap;
   busyKeys: Set<string>;
   approvalForBucket: (bucket: string) => ApprovalRequestEnvelope | null;
   noRepoCwd: string | null;
@@ -285,7 +289,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     // runtime reuse on these values, so a Panel submission that computed them
     // differently would restart the live Codex/Claude thread.
     const panelPermission = toExternalRuntimePermission(toCorePermissionMode(uiPermissionMode));
-    const panelHasGoal = Boolean(props.transcripts[panelBucket]?.activeGoal);
+    const panelHasGoal = Boolean(props.mainChat[panelBucket]?.activeGoal);
     const callbacks = callbacksFor(panelBucket);
 
     return (

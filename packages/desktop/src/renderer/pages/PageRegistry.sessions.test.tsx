@@ -68,7 +68,6 @@ describe("session history page route", () => {
       openPanel: noop,
       toggleSidebar: noop,
       toggleInspector: noop,
-      clearTranscript: noop,
       openSearch: noop,
     });
     commands.find((command) => command.id === "go.sessions")!.run();

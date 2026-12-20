@@ -1,7 +1,6 @@
 import { TranscriptInputAdmissions } from "../shared/transcript-input-admission";
 import type { RawTranscriptEvent } from "../preload/types";
 import type { PermissionMode } from "./chat/PermissionPill";
-import type { Message } from "./types";
 
 export interface SelectableContextTurn {
   turnNumber: number;
@@ -272,29 +271,4 @@ export function copyContextPackageOverrides(options: {
       : options.permissionOverrides,
     goalOverrides: { ...options.goalOverrides, [options.targetBucket]: false },
   };
-}
-
-/**
- * The summary the source session wrote for one handoff request, read from its
- * own folded messages. `pending` only covers the render that follows the run
- * settling; a stopped or failed turn never yields a summary.
- */
-export function handoffSummaryFromTurn(
-  messages: readonly Message[],
-  clientMessageId: string,
-): { status: "ready"; summary: string } | { status: "pending" | "failed" } {
-  let request = -1;
-  messages.forEach((message, index) => {
-    if (message.kind === "user" && message.clientMessageId === clientMessageId) request = index;
-  });
-  if (request < 0) return { status: "pending" };
-  let summary: string | undefined;
-  for (const message of messages.slice(request + 1)) {
-    if (message.kind === "user") break;
-    if (message.kind === "turn_end") return { status: "failed" };
-    if (message.kind === "assistant" && message.done && message.text.trim()) {
-      summary = message.text.trim();
-    }
-  }
-  return summary ? { status: "ready", summary } : { status: "pending" };
 }

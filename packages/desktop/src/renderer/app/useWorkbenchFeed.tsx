@@ -16,7 +16,7 @@ import {
   adoptPersistedGoalProgress,
   adoptPersistedGoalQuestion,
 } from "../goalClock";
-import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
+import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
 
 type Controls = {
   search?: string;
@@ -30,23 +30,19 @@ type Controls = {
   setQueuedInputs: React.Dispatch<React.SetStateAction<QueuedInputState>>;
   steeredIdsRef: React.RefObject<Set<string>>;
   injectedSteerIdsRef: React.RefObject<Set<string>>;
-  transcriptsRef: React.RefObject<TranscriptsMap>;
-  dispatch: React.Dispatch<TranscriptsAction>;
+  mainChatRef: React.RefObject<MainChatLocalMap>;
+  dispatchMain: React.Dispatch<MainChatAction>;
 };
 
 function reconcileGoal(c: Controls, current: () => boolean) {
   const { bucket, sessionId } = c;
   if (!sessionId || !window.codeshell.goalGet) return;
-  const expected = c.transcriptsRef.current[bucket]?.activeGoal ?? null;
+  const shown = () => c.mainChatRef.current[bucket]?.activeGoal ?? null;
+  const expected = shown();
   void window.codeshell
     .goalGet(sessionId)
     .then((r) => {
-      if (
-        !current() ||
-        r.ok === false ||
-        (c.transcriptsRef.current[bucket]?.activeGoal ?? null) !== expected
-      )
-        return;
+      if (!current() || r.ok === false || shown() !== expected) return;
       const goal = r.goal
         ? adoptPersistedGoalPause(
             adoptPersistedGoalProgress(
@@ -69,7 +65,7 @@ function reconcileGoal(c: Controls, current: () => boolean) {
             r.pauseReason,
           )
         : null;
-      if (goal || expected) c.dispatch({ type: "goal_reconcile", bucket, expected, goal });
+      if (goal || expected) c.dispatchMain({ type: "goal_read", bucket, expected, goal });
     })
     .catch(() => {});
 }
@@ -126,6 +122,12 @@ export function useWorkbenchFeed(controls: Controls) {
     const state = client.current?.state;
     if (!state?.session) return state?.phase === "failed" ? "failed" : "loading";
     return state.session.projectId === projectId ? state.phase : "failed";
+  });
+  // A Session with no turn and no local input yet shows the welcome page.
+  const empty = useSyncExternalStore(observe, () => {
+    if (!client || !sessionId || !projectId || phase !== "ready") return false;
+    const state = client.current?.state;
+    return !state?.turns.length && !client.localInputs(sessionId, projectId).length;
   });
   // The Host's latest in-memory usage reading for this Session (never history).
   // Absent after reopening until the next request reports one.
@@ -315,7 +317,7 @@ export function useWorkbenchFeed(controls: Controls) {
     client.selectedSessionId !== sessionId &&
     !client.localInputs(sessionId, projectId).length;
   const render =
-    client && sessionId && projectId && phase
+    client && sessionId && projectId && phase && !empty
       ? (onRetry?: (id: string) => void) =>
           (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) =>
             waiting ? (

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { act, useRef } from "react";
 import type { RendererConfigurationTarget } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { INITIAL_STATE } from "../types";
 import {
   bucketKey,
   createSession,
@@ -229,7 +228,9 @@ async function mount(options: {
         dispatch: (action) => {
           transcriptsRef.current = transcriptsReducer(transcriptsRef.current, action);
         },
-        state: INITIAL_STATE,
+        mainChat: {},
+        mainChatRef: { current: {} },
+        dispatchMain: noop,
       },
       approvals: {
         approval: null,

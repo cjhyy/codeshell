@@ -22,7 +22,7 @@ import {
 } from "../../../../../scripts/session-items-fixture";
 import { installDesktopSessions } from "../../../session-connection";
 import { bucketKey } from "../../../transcripts";
-import { transcriptsReducer, type TranscriptsMap } from "../../../transcriptsReducer";
+import { mainChatReducer, type MainChatLocalMap } from "../../../app/mainChatLocal";
 import type { ActiveGoal } from "../../../types";
 import { GoalBar } from "../../../chat/GoalBar";
 import { useWorkbenchFeed } from "../../../app/useWorkbenchFeed";
@@ -159,18 +159,18 @@ async function mount(initial: Frame[]) {
   const selection = { sessionId: A };
   const steeredIdsRef = { current: new Set<string>() };
   const injectedSteerIdsRef = { current: new Set<string>() };
-  const state: { transcripts?: TranscriptsMap } = {};
+  const state: { mainChat?: MainChatLocalMap } = {};
   const paused: boolean[] = [];
   // No persisted UI projection: the v3 path keeps no renderer transcript cache.
-  const seeded: TranscriptsMap = {};
+  const seeded: MainChatLocalMap = {};
   function Workbench() {
-    const [transcripts, dispatch] = useReducer(transcriptsReducer, seeded);
-    const transcriptsRef = useRef(transcripts);
+    const [mainChat, dispatchMain] = useReducer(mainChatReducer, seeded);
+    const mainChatRef = useRef(mainChat);
     // App mirrors the reducer state after commit, exactly like this.
     useEffect(() => {
-      transcriptsRef.current = transcripts;
-    }, [transcripts]);
-    state.transcripts = transcripts;
+      mainChatRef.current = mainChat;
+    }, [mainChat]);
+    state.mainChat = mainChat;
     const { sessionId } = selection;
     const bucket = bucketKey(project_, sessionId);
     const feed = useWorkbenchFeed({
@@ -183,10 +183,10 @@ async function mount(initial: Frame[]) {
       setQueuedInputs: () => {},
       steeredIdsRef,
       injectedSteerIdsRef,
-      transcriptsRef,
-      dispatch,
+      mainChatRef,
+      dispatchMain,
     });
-    const goal = transcripts[bucket]?.activeGoal ?? null;
+    const goal = mainChat[bucket]?.activeGoal ?? null;
     return (
       <div>
         {feed.render?.()(0, null, {}) ?? null}
@@ -262,7 +262,7 @@ async function mount(initial: Frame[]) {
     settle,
     notify,
     goal: (id = selection.sessionId): ActiveGoal | null | undefined =>
-      state.transcripts?.[bucketKey(project_, id)]?.activeGoal,
+      state.mainChat?.[bucketKey(project_, id)]?.activeGoal,
     subscribes: () =>
       requests
         .filter((r) => r.method === "session-v2/sessions/subscribe")

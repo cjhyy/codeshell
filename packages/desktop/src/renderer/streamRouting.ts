@@ -99,7 +99,7 @@ export function findAskUserOrigin(
   transcripts: Record<
     string,
     {
-      messages: Array<{
+      messages: ReadonlyArray<{
         kind: string;
         requestId?: string;
         engineSessionId?: string;

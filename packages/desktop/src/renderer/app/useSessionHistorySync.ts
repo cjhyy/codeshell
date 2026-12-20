@@ -15,7 +15,7 @@ import {
 } from "../transcripts";
 import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
 import { forgetSessionTerminals } from "../panels/terminalLifecycle";
-import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
+import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
 import type { QueuedInputState } from "../queuedInput";
 import type { ComposerDraftsMap, PanelBucketState } from "./appUtils";
 
@@ -25,8 +25,8 @@ interface Params {
   setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
   activeBucketRef: MutableRefObject<string>;
   setPanelByBucket: Dispatch<SetStateAction<Record<string, PanelBucketState>>>;
-  transcriptsRef: MutableRefObject<TranscriptsMap>;
-  dispatch: Dispatch<TranscriptsAction>;
+  mainChatRef: MutableRefObject<MainChatLocalMap>;
+  dispatchMain: Dispatch<MainChatAction>;
   engineToBucketRef: MutableRefObject<Map<string, string>>;
   runningBucketRef: MutableRefObject<string | null>;
   coalescersRef: MutableRefObject<Map<string, { discard(): void }>>;
@@ -158,7 +158,7 @@ export function useSessionHistorySync(params: Params) {
     for (const [id, bucket] of current.engineToBucketRef.current) {
       if (deletedBuckets.has(bucket)) current.engineToBucketRef.current.delete(id);
     }
-    const remainingTranscripts = { ...current.transcriptsRef.current };
+    const remaining = { ...current.mainChatRef.current };
     for (const bucket of deletedBuckets) {
       current.setBusyForKey(bucket, false);
       if (current.runningBucketRef.current === bucket) current.runningBucketRef.current = null;
@@ -167,10 +167,10 @@ export function useSessionHistorySync(params: Params) {
       current.coalescersRef.current.delete(bucket);
       current.coalescerSeqRef.current.delete(bucket);
       current.appliedSeqRef.current.delete(bucket);
-      delete remainingTranscripts[bucket];
-      current.dispatch({ type: "evict", bucket });
+      delete remaining[bucket];
+      current.dispatchMain({ type: "forget", bucket });
     }
-    current.transcriptsRef.current = remainingTranscripts;
+    current.mainChatRef.current = remaining;
   }, []);
 
   return { onSessionRenamed, onSessionDeleted };

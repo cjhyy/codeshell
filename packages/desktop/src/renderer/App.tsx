@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { StreamEvent } from "@cjhyy/code-shell-core";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
@@ -29,13 +28,11 @@ import {
 import { TopBar } from "./TopBar";
 import { WorkspaceWelcome } from "./chat/WorkspaceWelcome";
 import { usePetSprite } from "./app/useAppPetSprite";
-import { summarizeLiveActivity } from "./topbar/liveActivity";
 import { notifyAgentDone } from "./topbar/SessionNoticeBell";
 // InspectorPanel removed — tool details now live inline in the chat
 // stream's expandable tool cards (no dedicated detail pane).
 import { useToast } from "./ui/ToastProvider";
 import { useSessionIndices } from "./app/useSessionIndices";
-import { useProtectedTranscriptBuckets } from "./app/useIdleTranscriptEviction";
 import { useOptionalConfirm } from "./ui/DialogProvider";
 import { useT } from "./i18n/I18nProvider";
 import { ensureDigitalHumanRequirements } from "./digital-humans/profileRequirements";
@@ -44,17 +41,9 @@ import { boundExecutionRoute, draftExecutionRoute } from "./app/draftExecutionRo
 import { startOnBaseFromApp } from "./app/startSessionOnBase";
 import { runtimeBasesFromDirectory } from "../shared/profile-runtime-bases";
 import { sessionProfileChoice, type SessionProfileChoice } from "./sessionProfileChoice";
-import {
-  INITIAL_STATE,
-  type ActiveGoal,
-  type MessagesReducerState,
-  type ApprovalState,
-  type AskUserAnswerHandler,
-  type TaskListMessage,
-} from "./types";
+import { type ActiveGoal, type ApprovalState, type AskUserAnswerHandler } from "./types";
 import { transcriptsReducer, type TranscriptsMap } from "./transcriptsReducer";
 import {
-  saveTranscript,
   loadSessionIndex,
   saveSessionIndex,
   unbindWorkspaceProfileEverywhere,
@@ -75,7 +64,9 @@ import { findAskUserOrigin, findOwnedAskUserOrigin } from "./streamRouting";
 import { approvalKey, waitingForYouCount } from "./approvals/approvalRecords";
 import { useNowAtDeadlines } from "./approvals/useNowAtDeadlines";
 import { usePendingNotices } from "./app/usePendingNotices";
-import type { PendingQuestion } from "./app/questionCards";
+import type { PendingQuestion, QuestionDispatch, QuestionHolders } from "./app/questionCards";
+import { EMPTY_MAIN_CHAT, mainChatReducer, type MainChatLocalMap } from "./app/mainChatLocal";
+import { useBucketRuntime } from "./app/useBucketRuntime";
 import { statusForBucket, type SessionStatus } from "./sessionStatus";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
 import type {
@@ -94,7 +85,6 @@ import {
   projectLabel,
   trackedProjectFromRegistry,
 } from "./projects";
-import { foldTranscript } from "./automation/foldTranscript";
 import { type SerialTaskQueue, type QueuedInputState } from "./queuedInput";
 import { loadView, saveView, type ViewState } from "./view";
 import { useTaskInboxFeature } from "./task-inbox/useTaskInboxFeature";
@@ -110,7 +100,7 @@ import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
 import { createEventCoalescer } from "./streamCoalescer";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
-import { copyContextPackageOverrides, handoffSummaryFromTurn } from "./contextSelection";
+import { copyContextPackageOverrides } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import type { ModelOption } from "./chat/ModelPill";
@@ -119,7 +109,7 @@ import {
   normalizeExternalRuntimeModelKey,
 } from "../shared/external-runtime-models";
 import { catalogModelOptions, type ModelInstance } from "./settings/textConnections";
-import type { QuickChatSessionRef } from "./quickChatSession";
+import { isQuickChatBucket, type QuickChatSessionRef } from "./quickChatSession";
 import { inheritedMimiModelKey, isPetChatModelKey } from "../shared/pet-settings";
 import { defaultSessionModelKeyFromSettingsLayers } from "../shared/session-model-default";
 import type { SettingsModuleId } from "./settings/SettingsPage";
@@ -144,7 +134,6 @@ import { workbenchClient } from "./session-connection";
 import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
 import { countMessageMatches } from "./app/useWorkbenchOverview";
 import { useWorkbenchFeed } from "./app/useWorkbenchFeed";
-import { useTranscriptBuckets } from "./app/useTranscriptBuckets";
 import { useAutomationSessionImport } from "./app/useAutomationSessionImport";
 import { useMimiPresence } from "./app/useMimiPresence";
 import { useSessionNavigation } from "./app/useSessionNavigation";
@@ -259,7 +248,10 @@ function App() {
     previewMimi,
     retryMimi,
   } = useMimiPresence();
+  // Quick-chat transcripts. The main chat reads history from the Session client
+  // and keeps only its question cards and Goal control state locally.
   const [transcripts, dispatch] = useReducer(transcriptsReducer, {} as TranscriptsMap);
+  const [mainChat, dispatchMain] = useReducer(mainChatReducer, {} as MainChatLocalMap);
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
@@ -714,7 +706,6 @@ function App() {
   const queuedSeqRef = useRef<number>(0);
   // Compatibility path for old main/preload builds that announced a mobile
   // turn without a generated clientMessageId.
-  const mobileAnnounceSeqRef = useRef<number>(0);
   const downgradeRunQueueRef = useRef<SerialTaskQueue>({ tail: Promise.resolve() });
   /**
    * Per-bucket timestamp of when the current turn went busy, so a manual Stop
@@ -734,6 +725,17 @@ function App() {
   // which is registered once with a [toast]-only dep) can find an ask_user card
   // by requestId without capturing a stale transcripts snapshot.
   const transcriptsRef = useRef(transcripts);
+  const mainChatRef = useRef(mainChat);
+  // Every conversation's question cards: quick-chat transcripts and main-chat cards.
+  const questionHolders = useMemo<QuestionHolders>(
+    () => ({ ...mainChat, ...transcripts }),
+    [mainChat, transcripts],
+  );
+  const questionHoldersRef = useRef(questionHolders);
+  const dispatchQuestion = useCallback<QuestionDispatch>(
+    (action) => (isQuickChatBucket(action.bucket) ? dispatch(action) : dispatchMain(action)),
+    [],
+  );
   /** Latest local Goal mutation per session bucket. Prevents a slower failed
    *  edit from rolling back a newer pause/edit/delete without letting an
    *  operation in another tab suppress this bucket's reconciliation. */
@@ -983,7 +985,9 @@ function App() {
   }, [activeBucket]);
   useEffect(() => {
     transcriptsRef.current = transcripts;
-  }, [transcripts]);
+    mainChatRef.current = mainChat;
+    questionHoldersRef.current = questionHolders;
+  }, [transcripts, mainChat, questionHolders]);
   // Fetch the no-repo sandbox cwd once; a no-repo send passes it explicitly.
   useEffect(() => {
     window.codeshell
@@ -1072,26 +1076,13 @@ function App() {
   // "draft" state. A real session row only appears after the user
   // actually sends a message (see `send` below).
 
-  const protectedTranscriptBuckets = useProtectedTranscriptBuckets(
-    busyKeys,
-    queuedInputs,
-    sessionStatusMap,
-  );
-  const transcriptHistory = useTranscriptBuckets({
-    activeProjectId,
-    activeSessionId,
-    activeBucket,
-    activeProjectBucketSegment,
-    sessionIndices,
+  const { appliedSeqRef, setBusyForKey } = useBucketRuntime({
     transcripts,
-    dispatch,
-    runningBucketRef,
     busySinceRef,
     setBusyKeys,
-    protectedBuckets: protectedTranscriptBuckets,
   });
-  const { state, awaitingHydration, historyLoading, historyFailed, appliedSeqRef, setBusyForKey } =
-    transcriptHistory;
+  const mainLocal = mainChat[activeBucket] ?? EMPTY_MAIN_CHAT;
+  const activeGoal = mainLocal.activeGoal;
 
   const feed = useWorkbenchFeed({
     search: searchQuery,
@@ -1105,8 +1096,8 @@ function App() {
     setQueuedInputs,
     steeredIdsRef,
     injectedSteerIdsRef,
-    transcriptsRef,
-    dispatch,
+    mainChatRef,
+    dispatchMain,
   });
 
   const recovery = useWorkbenchRecovery(
@@ -1114,7 +1105,6 @@ function App() {
     pendingFirstRun || cloudSelected ? null : activeEngineSessionId,
     activeProjectId,
     activeSessionId,
-    transcriptHistory,
     feed.phase,
   );
   // A preview can render before the canonical transcript joins it. External
@@ -1123,21 +1113,7 @@ function App() {
     !!activeEngineSessionId &&
     !pendingFirstRun &&
     isExternalRuntimeModelKey(activeModelKey) &&
-    (awaitingHydration || historyLoading || feed.phase === "loading" || feed.phase === "failed");
-
-  // The "正在思考…" live line shows whenever a turn is busy. Normally
-  // streamingAssistantId flips it on once stream_request_start arrives; but on
-  // the "打断接力" path (stop → re-send queued input) the new turn is busy with
-  // its user bubble appended BEFORE stream_request_start, and the killed turn's
-  // streaming id was cleared by turn_end. So also light up while busy with the
-  // last message being the just-sent user message — closing the gap that left
-  // the relayed turn with no thinking indicator. (interrupt-relay fix)
-  const lastMessage = state.messages[state.messages.length - 1];
-  const liveTurnActive =
-    (busy && (state.streamingAssistantId !== null || lastMessage?.kind === "user")) ||
-    // 引导打断 gap: turn cancelled, merged re-send pending on the next tick.
-    // Keep the indicator lit so the user sees work is still happening. (#3)
-    relayingBuckets.has(activeBucket);
+    (feed.phase === "loading" || feed.phase === "failed");
 
   const markViewedPetCompletions = useCallback(
     (sessionId?: string): void => {
@@ -1211,7 +1187,7 @@ function App() {
   });
 
   const autoCompaction = useHostSubscriptions({
-    services: { toast, t, dispatch },
+    services: { toast, t, dispatch, dispatchQuestion },
     routing: {
       coalescersRef,
       coalescerSeqRef,
@@ -1224,6 +1200,7 @@ function App() {
       activeBucketRef,
       quickChatSessionsRef,
       transcriptsRef,
+      questionHoldersRef,
     },
     permissions: {
       approvalBucketsRef,
@@ -1242,7 +1219,7 @@ function App() {
       setRevealedSessionIds,
       setModelOverrides,
     },
-    activity: { mobileAnnounceSeqRef, setBusyForKey, setLifecycle, setBusyKeys },
+    activity: { setBusyForKey, setLifecycle, setBusyKeys },
   });
 
   const pendingPermissions = useRef(new Map<string, symbol>());
@@ -1291,7 +1268,7 @@ function App() {
       compactingBucketsRef,
       setCompactingBuckets,
     },
-    transcript: { dispatch, state, transcriptsRef },
+    transcript: { dispatch, transcriptsRef, mainChat, mainChatRef, dispatchMain },
     approvals: {
       approval,
       approvalQueue,
@@ -1313,11 +1290,12 @@ function App() {
     compactActiveSession,
     extendGoal,
     decideEnvelope,
-    showWelcome,
     visibleApproval,
     approvalForBucket,
     setViewMode,
   } = runController;
+  // A conversation with nothing to show yet: no Session feed, or an empty one.
+  const showWelcome = !feed.render;
   const activeQueue = queuedInputs[activeBucket] ?? [];
   const queuedGoalAnswer = activeQueue.find((item) => item.goalReplyKey);
   const queuedFollowUps = activeQueue.filter((item) => !item.goalReplyKey);
@@ -1527,7 +1505,15 @@ function App() {
     cloudBindings: projectRuntime.bindings,
     sandboxSource:
       !cloudSelected && activeEngineSessionId
-        ? { sessionId: activeEngineSessionId, messages: state.messages }
+        ? {
+            sessionId: activeEngineSessionId,
+            items: () => {
+              const client = workbenchClient();
+              return client?.selectedSessionId === activeEngineSessionId
+                ? (client.current?.state.items ?? [])
+                : [];
+            },
+          }
         : undefined,
     onOpenCloudProject: async (binding) => {
       await projectRuntime.select(binding.id);
@@ -1583,8 +1569,8 @@ function App() {
     setSessionIndices,
     activeBucketRef,
     setPanelByBucket,
-    transcriptsRef,
-    dispatch,
+    mainChatRef,
+    dispatchMain,
     engineToBucketRef,
     runningBucketRef,
     coalescersRef,
@@ -1847,7 +1833,7 @@ function App() {
     // session may reuse the request id, so the card is looked up where it is
     // shown (owner.bucket) and by the session that asked; a caller naming
     // neither is accepted only when exactly one such card exists.
-    const origin = findOwnedAskUserOrigin(transcripts, requestId, owner);
+    const origin = findOwnedAskUserOrigin(questionHolders, requestId, owner);
     if (origin === "ambiguous" || !origin) {
       window.codeshell.log("ask_user.answer_unowned", {
         requestId,
@@ -1901,7 +1887,7 @@ function App() {
     const isCurrent = runController.captureApprovalFence(originBucket, requestId);
     if (!isCurrent()) return;
     if (!(await submitAskUserAnswer(engineSessionId, requestId, answer, isCurrent, skip))) return;
-    dispatch({
+    dispatchQuestion({
       type: "ask_user_answered",
       // Mark answered in the bucket that actually holds the prompt (found above),
       // not blindly the active bucket — they differ for a background-session ask.
@@ -1923,10 +1909,6 @@ function App() {
       .catch((error) =>
         window.codeshell.log("ask_user.answer_mirror_failed", { requestId, error: String(error) }),
       );
-  };
-
-  const clearTranscript = (): void => {
-    dispatch({ type: "hydrate", bucket: activeBucket, state: INITIAL_STATE });
   };
 
   const onPermissionChange = (m: PermissionMode): void => {
@@ -1956,10 +1938,7 @@ function App() {
   };
 
   const commitModelChange = (opt: ModelOption): boolean => {
-    if (
-      opt.supportsGoal === false &&
-      (goalEnabled || (state.activeGoal && !state.activeGoal.paused))
-    ) {
+    if (opt.supportsGoal === false && (goalEnabled || (activeGoal && !activeGoal.paused))) {
       toast({ message: t("chat.model.noGoal"), variant: "error" });
       return false;
     }
@@ -2015,10 +1994,10 @@ function App() {
     };
   }, [activeEngineSessionId]);
 
-  const searchMessages = cloudSelected ? (cloudRuntime?.state.messages ?? []) : state.messages;
-  const matchCount = useMemo(
-    () => countMessageMatches(searchMessages, searchQuery),
-    [searchMessages, searchQuery],
+  const cloudMessages = cloudSelected ? cloudRuntime?.state.messages : undefined;
+  const cloudMatchCount = useMemo(
+    () => (cloudMessages ? countMessageMatches(cloudMessages, searchQuery) : 0),
+    [cloudMessages, searchQuery],
   );
 
   const sessionTitleForTop = activeSessionSummary?.title ?? null;
@@ -2170,22 +2149,6 @@ function App() {
     ],
   );
 
-  // Live-activity summary for the TopBar status popover. Recomputed
-  // whenever messages change — cheap (single pass from the most
-  // recent user message), no allocations beyond the returned object.
-  const liveActivity = useMemo(() => summarizeLiveActivity(state.messages), [state.messages]);
-
-  // Latest TaskList snapshot — the engine replaces it in place, so we
-  // walk from the tail and take the first one we hit. Feeds the TopBar
-  // status popover's task overview.
-  const latestTasks = useMemo<TaskListMessage | null>(() => {
-    for (let i = state.messages.length - 1; i >= 0; i--) {
-      const m = state.messages[i]!;
-      if (m.kind === "task_list") return m;
-    }
-    return null;
-  }, [state.messages]);
-
   /** After an RPC rejection/CAS miss, ask disk for the authoritative Goal.
    *  Roll back to the local snapshot only when that reconciliation also fails. */
   const reconcileGoalMutation = async (
@@ -2203,7 +2166,7 @@ function App() {
       if (persisted.goal) {
         const persistedGoalId = persisted.goalId ?? before.goalId;
         const sameGoal = persistedGoalId === before.goalId;
-        dispatch({
+        dispatchMain({
           type: "goal_reconcile",
           bucket,
           expected: expectedProjection
@@ -2225,7 +2188,7 @@ function App() {
         });
         return "active";
       } else {
-        dispatch({
+        dispatchMain({
           type: "goal_reconcile",
           bucket,
           expected: expectedProjection
@@ -2245,7 +2208,7 @@ function App() {
       });
     }
     if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return "superseded";
-    dispatch({
+    dispatchMain({
       type: "goal_reconcile",
       bucket,
       expected: expectedProjection
@@ -2261,7 +2224,7 @@ function App() {
    *  local Goal mutation superseded it. */
   const mutateActiveGoal = (next: ActiveGoal, operation: "edit" | "pause" | "resume"): void => {
     const eid = engineSessionIdForActive();
-    const before = state.activeGoal;
+    const before = activeGoal;
     if (!eid || !before || !before.goalId || before.revision === undefined) return;
     const expectedGoalId = before.goalId;
     const expectedRevision = before.revision;
@@ -2273,16 +2236,13 @@ function App() {
     const mutationSeq = (goalMutationSeqRef.current.get(bucket) ?? 0) + 1;
     goalMutationSeqRef.current.set(bucket, mutationSeq);
     markGoalPending(bucket, true);
-    dispatch({
-      type: "stream",
+    dispatchMain({
+      type: "goal_updated",
       bucket,
-      event: {
-        type: "goal_updated",
-        goalId: optimistic.goalId,
-        revision: optimistic.revision,
-        objective: optimistic.objective,
-        paused: optimistic.paused,
-      } as StreamEvent,
+      goalId: optimistic.goalId,
+      revision: optimistic.revision,
+      objective: optimistic.objective,
+      paused: optimistic.paused,
     });
 
     void (async () => {
@@ -2297,16 +2257,13 @@ function App() {
           throw new Error(result.ok ? "goal was not updated" : "goal update rejected");
         }
         if (goalMutationSeqRef.current.get(bucket) !== mutationSeq) return;
-        dispatch({
-          type: "stream",
+        dispatchMain({
+          type: "goal_updated",
           bucket,
-          event: {
-            type: "goal_updated",
-            goalId: result.goalId ?? optimistic.goalId,
-            revision: result.revision ?? optimistic.revision,
-            objective: result.goal?.trim() || optimistic.objective,
-            paused: result.paused ?? optimistic.paused,
-          } as StreamEvent,
+          goalId: result.goalId ?? optimistic.goalId,
+          revision: result.revision ?? optimistic.revision,
+          objective: result.goal?.trim() || optimistic.objective,
+          paused: result.paused ?? optimistic.paused,
         });
       } catch (error) {
         window.codeshell.log("goal.update.failed", {
@@ -2322,14 +2279,14 @@ function App() {
   };
 
   const handleUpdateGoal = (objective: string): void => {
-    const goal = state.activeGoal;
+    const goal = activeGoal;
     const nextObjective = objective.trim();
     if (!goal || !nextObjective || nextObjective === goal.objective) return;
     mutateActiveGoal({ ...goal, objective: nextObjective }, "edit");
   };
 
   const handleGoalPausedChange = (paused: boolean): void => {
-    const goal = state.activeGoal;
+    const goal = activeGoal;
     if (!goal || paused === goal.paused) return;
     mutateActiveGoal({ ...goal, paused }, paused ? "pause" : "resume");
   };
@@ -2339,7 +2296,7 @@ function App() {
   // goalClear as a runtime fallback for an older preload during hot reload.
   const handleDeleteGoal = (): void => {
     const eid = engineSessionIdForActive();
-    const before = state.activeGoal;
+    const before = activeGoal;
     if (!eid || !before || !before.goalId || before.revision === undefined) return;
     const expectedGoalId = before.goalId;
     const expectedRevision = before.revision;
@@ -2348,14 +2305,11 @@ function App() {
     const mutationSeq = (goalMutationSeqRef.current.get(bucket) ?? 0) + 1;
     goalMutationSeqRef.current.set(bucket, mutationSeq);
     markGoalPending(bucket, true);
-    dispatch({
-      type: "stream",
+    dispatchMain({
+      type: "goal_cleared",
       bucket,
-      event: {
-        type: "goal_cleared",
-        goalId: before.goalId,
-        revision: before.revision,
-      } as StreamEvent,
+      goalId: before.goalId,
+      revision: before.revision,
     });
     setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
 
@@ -2413,23 +2367,8 @@ function App() {
     });
     const inheritedModel = targetOverrides.modelOverrides[bucket];
     const inheritedPermission = targetOverrides.permissionOverrides[bucket];
-    let hydrated: MessagesReducerState;
-    try {
-      const page = window.codeshell.getSessionTranscriptPage
-        ? await window.codeshell.getSessionTranscriptPage(result.sessionId, {
-            maxBytes: 512 * 1024,
-          })
-        : { items: await window.codeshell.getSessionTranscript(result.sessionId) };
-      hydrated = foldTranscript(page.items);
-    } catch {
-      // Core already published the target atomically. Keep it reachable in the
-      // sidebar even if this one hydration read fails; selecting it later will
-      // retry the normal disk hydration path.
-      hydrated = foldTranscript([]);
-    }
-    saveTranscript(projectId, created.sessionId, hydrated);
+    // Its history is the new Session's own; selecting it opens that.
     engineToBucketRef.current.set(result.sessionId, bucket);
-    dispatch({ type: "hydrate", bucket, state: hydrated });
     if (inheritedModel) {
       noteDesktopModelChoice(bucket, inheritedModel);
       setModelOverrides((prev) => ({ ...prev, [bucket]: inheritedModel }));
@@ -2462,16 +2401,14 @@ function App() {
     summaryHandoffsRef.current.add(bucket);
     void send(t("chat.contextPackage.summaryPrompt"), { clientMessageId, suppressGoal: true })
       .then(async () => {
-        let turn = port
-          ? await readSummary(port, connection, activeProjectId, sourceSessionId, clientMessageId)
-          : handoffSummaryFromTurn([], clientMessageId);
-        for (let attempt = 0; !port && attempt < 60 && turn.status === "pending"; attempt += 1) {
-          turn = handoffSummaryFromTurn(
-            transcriptsRef.current[bucket]?.messages ?? [],
-            clientMessageId,
-          );
-          if (turn.status === "pending") await new Promise((resolve) => setTimeout(resolve, 50));
-        }
+        if (!port) throw new Error(t("chat.contextPackage.summaryMissing"));
+        const turn = await readSummary(
+          port,
+          connection,
+          activeProjectId,
+          sourceSessionId,
+          clientMessageId,
+        );
         // A stopped or failed turn already explained itself in the stream.
         if (turn.status === "failed") return;
         if (turn.status !== "ready") throw new Error(t("chat.contextPackage.summaryMissing"));
@@ -2685,27 +2622,12 @@ function App() {
             panelAvailable={isChatView && !cloudSelected}
             statusAvailable={sessionChromeVisible && !cloudSelected}
             contextSelectionAvailable={
-              !cloudSelected &&
-              activeSessionId !== null &&
-              isChatView &&
-              !busy &&
-              !awaitingHydration &&
-              transcriptHistory.displayMessages === undefined
+              !cloudSelected && activeSessionId !== null && isChatView && !busy
             }
             onSelectContext={requestContextSelection}
-            activity={
-              sessionChromeVisible && !cloudSelected
-                ? (feed.overview?.activity ?? liveActivity)
-                : undefined
-            }
-            tasks={
-              sessionChromeVisible && !cloudSelected
-                ? feed.overview
-                  ? feed.overview.tasks
-                  : latestTasks
-                : null
-            }
-            activeGoal={sessionChromeVisible && !cloudSelected ? state.activeGoal : null}
+            activity={sessionChromeVisible && !cloudSelected ? feed.overview?.activity : undefined}
+            tasks={sessionChromeVisible && !cloudSelected ? (feed.overview?.tasks ?? null) : null}
+            activeGoal={sessionChromeVisible && !cloudSelected ? activeGoal : null}
             onUpdateGoal={handleUpdateGoal}
             onGoalPausedChange={handleGoalPausedChange}
             onDeleteGoal={handleDeleteGoal}
@@ -2808,7 +2730,7 @@ function App() {
                     value={searchQuery}
                     onChange={setSearchQuery}
                     onClose={() => setSearchOpen(false)}
-                    matchCount={feed.overview?.matches ?? matchCount}
+                    matchCount={cloudSelected ? cloudMatchCount : (feed.overview?.matches ?? 0)}
                   />
                 ) : null
               }
@@ -3091,16 +3013,9 @@ function App() {
                 <>
                   <ChatView
                     sessionFeed={feed.render?.(busy ? undefined : runController.retryInput)}
-                    messages={
-                      feed.render
-                        ? state.messages.filter(
-                            (m) =>
-                              m.kind === "ask_user" && feed.actionable("question", m.requestId),
-                          )
-                        : state.messages
-                    }
-                    displayMessages={transcriptHistory.displayMessages}
-                    pageHistory={activeSessionId !== null}
+                    messages={mainLocal.messages.filter((m) =>
+                      feed.actionable("question", m.requestId),
+                    )}
                     composerDisabled={feed.offline || externalHandoffPending}
                     recoveryPending={recovery.outputRecoveryPending}
                     deliveryEpoch={runController.deliveryEpoch}
@@ -3117,15 +3032,7 @@ function App() {
                         busy={busy}
                       />
                     }
-                    awaitingHydration={awaitingHydration}
-                    historyHasMore={transcriptHistory.historyHasMore}
-                    historyLoading={historyLoading}
-                    historyFailed={historyFailed}
-                    historyLimitReached={transcriptHistory.historyLimitReached}
-                    onLoadEarlierHistory={transcriptHistory.loadEarlierHistory}
-                    turnEpoch={state.turnEpoch}
-                    engineSessionId={state.sessionId ?? engineSessionIdForActive()}
-                    liveTurnActive={liveTurnActive}
+                    engineSessionId={engineSessionIdForActive()}
                     onSummarizeToNewSession={requestSummaryHandoff}
                     handoffCharLimit={
                       parseExternalRuntimeModelKey(activeModelKey) ? MAX_HANDOFF_CHARS : undefined
@@ -3283,7 +3190,7 @@ function App() {
                     onPermissionChange={onPermissionChange}
                     goalEnabled={goalEnabled}
                     onGoalToggle={onGoalToggle}
-                    activeGoal={cloudSelected ? null : state.activeGoal}
+                    activeGoal={cloudSelected ? null : activeGoal}
                     goalPending={goalPendingBuckets.has(activeBucket)}
                     onUpdateGoal={handleUpdateGoal}
                     onGoalPausedChange={handleGoalPausedChange}
@@ -3378,6 +3285,7 @@ function App() {
                     resolveEngineSessionIdForBucket={resolveEngineSessionIdForBucket}
                     quickChatSessions={quickChatSessions}
                     transcripts={transcripts}
+                    mainChat={mainChat}
                     busyKeys={busyKeys}
                     approvalForBucket={approvalForBucket}
                     noRepoCwd={noRepoCwdRef.current}
@@ -3422,7 +3330,6 @@ function App() {
             taskInboxEnabled,
             toggleSidebar,
             toggleInspector,
-            clearTranscript,
             openSearch: () => setSearchOpen(true),
           })}
         />

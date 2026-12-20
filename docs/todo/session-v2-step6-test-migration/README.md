@@ -18,3 +18,26 @@
 | renderer/app/useTranscriptBuckets.goal-null.test.tsx | useTranscriptBuckets.goal-null.test.md | migrated/goal-null.items.test.tsx |
 | renderer/app/useWorkbenchFeed.goal.test.tsx | useWorkbenchFeed.goal.test.md | migrated/workbenchGoal.items.test.tsx |
 | main/pet/pet-notice-external-stream.test.ts | pet-notice-external-stream.test.md | migrated/petNoticeExternal.items.test.tsx（渲染层部分；其余 31 条留在主进程） |
+| renderer/MessageStream.context-tail-selection.test.tsx (+ fixture) | MessageStream.context-tail-selection.test.md | migrated/contextTailSelection.items.test.tsx |
+| renderer/app/mergeHistoryWindows.test.ts | mergeHistoryWindows.test.md | migrated/mergeHistoryWindows.items.test.tsx |
+| renderer/app/useIdleTranscriptEviction.test.tsx | useIdleTranscriptEviction.test.md | migrated/useIdleTranscriptEviction.items.test.tsx |
+| renderer/app/useTranscriptBuckets.pending-page.test.tsx | useTranscriptBuckets.pending-page.test.md | —（机制已删除，引用既有测试） |
+| renderer/automation/hydrateOrder.steer.test.ts | hydrateOrder.steer.test.md | migrated/hydrateOrder.steer.items.test.tsx |
+| renderer/automation/hydration-turn-timing.test.ts | hydration-turn-timing.test.md | migrated/hydrationTurnTiming.items.test.tsx |
+| renderer/automation/mergeTranscripts.test.ts | mergeTranscripts.test.md | migrated/mergeTranscripts.items.test.tsx |
+| renderer/transcriptHydration.test.ts | transcriptHydration.test.md | —（均为已覆盖或机制已删除） |
+| renderer/transcriptHydration.prefix.test.ts | transcriptHydration.prefix.test.md | migrated/transcriptHydration.items.test.tsx |
+| renderer/contextSelection.test.ts（删去的 3 条） | contextSelection.test.md | migrated/contextSelection.items.test.tsx |
+| renderer/pendingApprovalRecovery.test.ts（删去的 6 条） | pendingApprovalRecovery.test.md | — |
+| renderer/snapshotReplay.test.ts（删去的 5 条） | snapshotReplay.test.md | — |
+| renderer/transcriptsReducer.test.ts（删去的 6 条） | transcriptsReducer.test.md | — |
+| renderer/app/useHostSubscriptions.test.tsx（删去的用例与断言） | useHostSubscriptions.test.md | migrated/useHostSubscriptions.items.test.tsx |
+| renderer/app/useRunController.delivery.test.tsx（删去的用例与断言） | useRunController.delivery.test.md | migrated/useRunController.delivery.items.test.tsx |
+| renderer/app/useRunController.externalGoal.test.tsx（删去的用例与断言） | useRunController.externalGoal.test.md | — |
+| renderer/app/useRunController.launch.test.tsx（改动的断言） | useRunController.launch.test.md | — |
+| renderer/app/useRunController.recovery.test.tsx（改动的断言） | useRunController.recovery.test.md | — |
+| renderer/shell/CommandPalette.availability.test.ts（删去的断言） | CommandPalette.availability.test.md | — |
+
+`migrated/v3Host.fixture.tsx` 是上述新测试共用的 v3 Host 替身（从 `useTranscriptBuckets.items.test.tsx` 复制：真实折叠、公开 v3 校验、多会话、分页、changes/reset、items/read、按订阅编号的通知、重连）。
+
+以下文件本次只改了测试搭建（`transcript.state` 换成 `mainChat`/`mainChatRef`/`dispatchMain`，或 `evict` 换成 `forget`），用例和断言含义不变，没有删去用例，不单列对照表：`useRunController.approvals.test.tsx`、`useRunController.profileRoute.test.tsx`、`useRunController.queue.test.tsx`、`useSessionHistorySync.test.tsx`（会话删除时先 `discard` 再 `forget`，原为 `evict`）、`useWorkbenchFeed.goal.test.tsx`（种子从旧折叠投影换成只含 Goal 的本地状态，见 useWorkbenchFeed.goal.test.md）。

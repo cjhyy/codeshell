@@ -14,7 +14,7 @@ import {
   type SessionSummary,
 } from "../transcripts";
 import { INITIAL_STATE } from "../types";
-import { transcriptsReducer, type TranscriptsMap } from "../transcriptsReducer";
+import { mainChatReducer, type MainChatLocalMap } from "./mainChatLocal";
 import { emptyPanelBucketState, type ComposerDraftsMap, type PanelBucketState } from "./appUtils";
 import type { QueuedInputState } from "../queuedInput";
 import { useSessionHistorySync } from "./useSessionHistorySync";
@@ -49,7 +49,7 @@ describe("session history successful mutation synchronization", () => {
   let queued: ReturnType<typeof stateCell<QueuedInputState>>;
   let drafts: ReturnType<typeof stateCell<ComposerDraftsMap>>;
   let unread: ReturnType<typeof stateCell<Set<string>>>;
-  let transcripts: TranscriptsMap;
+  let mainChat: MainChatLocalMap;
   let busy: Set<string>;
   let activity: string[];
   let ipcCalls: string[];
@@ -93,7 +93,7 @@ describe("session history successful mutation synchronization", () => {
     panels = stateCell<Record<string, PanelBucketState>>({});
     queued = stateCell<QueuedInputState>({});
     drafts = stateCell<ComposerDraftsMap>({});
-    transcripts = {};
+    mainChat = {};
     activity = [];
     busy = new Set([A, B, C, KEEP]);
     unread = stateCell(new Set([A, B, C, KEEP]));
@@ -106,8 +106,8 @@ describe("session history successful mutation synchronization", () => {
       panels.value[bucket] = { ...emptyPanelBucketState(), open: true };
       queued.value[bucket] = [{ id: bucket, text: "queued", clientMessageId: bucket }];
       drafts.value[bucket] = { text: `draft ${bucket}`, attachments: [] };
-      transcripts[bucket] = { ...INITIAL_STATE, snapshotSeq: 99 };
-      saveTranscript(projectId, id, transcripts[bucket]);
+      mainChat[bucket] = { messages: [], activeGoal: null };
+      saveTranscript(projectId, id, { ...INITIAL_STATE, snapshotSeq: 99 });
       savePanelState(bucket, { open: true, tabs: [], activeId: null });
     }
     params = {
@@ -116,10 +116,10 @@ describe("session history successful mutation synchronization", () => {
       setSessionIndices: indices.set,
       activeBucketRef: { current: A },
       setPanelByBucket: panels.set,
-      transcriptsRef: { current: transcripts },
-      dispatch: (action) => {
+      mainChatRef: { current: mainChat },
+      dispatchMain: (action) => {
         activity.push(`${action.type}:${action.bucket}`);
-        transcripts = transcriptsReducer(transcripts, action);
+        mainChat = mainChatReducer(mainChat, action);
       },
       engineToBucketRef: {
         current: new Map([
@@ -241,11 +241,11 @@ describe("session history successful mutation synchronization", () => {
     expect([...busy]).toEqual([KEEP]);
     expect(params.runningBucketRef.current).toBeNull();
     expect([...params.engineToBucketRef.current]).toEqual([["other-engine", KEEP]]);
-    expect(Object.keys(transcripts)).toEqual([KEEP]);
-    expect(params.transcriptsRef.current).toEqual(transcripts);
+    expect(Object.keys(mainChat)).toEqual([KEEP]);
+    expect(params.mainChatRef.current).toEqual(mainChat);
     for (const bucket of [A, B, C]) {
       expect(activity.indexOf(`discard:${bucket}`)).toBeLessThan(
-        activity.indexOf(`evict:${bucket}`),
+        activity.indexOf(`forget:${bucket}`),
       );
       expect(params.coalescersRef.current.has(bucket)).toBe(false);
       expect(params.coalescerSeqRef.current.has(bucket)).toBe(false);

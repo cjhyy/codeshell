@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 import { act, useReducer, type SetStateAction } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { loadProjects, saveProjects, type TrackedProject } from "../projects";
@@ -12,19 +10,13 @@ import {
   type SessionIndex,
 } from "../transcripts";
 import { compactSidebarSessions, sortSidebarSessions } from "../sidebarSessionVisibility";
-import { foldTranscript } from "../automation/foldTranscript";
 import { transcriptsReducer, type TranscriptsAction } from "../transcriptsReducer";
-import { getSessionPersistence } from "../sessionPersistence";
 import { serverResolvedQuestionLabel, useHostSubscriptions } from "./useHostSubscriptions";
 import { approvalKey } from "../approvals/approvalRecords";
 import type { PendingQuestion } from "./questionCards";
 import type { TFunction } from "../i18n/I18nProvider";
 import { INITIAL_STATE, type ApprovalState, type AskUserMessage } from "../types";
-import type {
-  ApprovalRequestEnvelope,
-  ApprovalResolvedEnvelope,
-  StreamEventEnvelope,
-} from "../../preload/types";
+import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope } from "../../preload/types";
 import type { PermissionMode } from "../chat/PermissionPill";
 import { bindThemeSoundPlayer, ThemeAudioPlayback, ThemeSoundPlayer } from "../theme-audio";
 
@@ -183,6 +175,8 @@ describe("host subscriptions and recovery", () => {
         toast: () => {},
         t: ((key: string) => key) as any,
         dispatch: (action) => actions.push(action),
+        // Question cards go wherever the test keeps its card store.
+        dispatchQuestion: (action) => params.services.dispatch(action),
       },
       routing: {
         coalescersRef: { current: new Map() },
@@ -196,6 +190,12 @@ describe("host subscriptions and recovery", () => {
         activeBucketRef: { current: bucketKey("project", "pinned-4") },
         quickChatSessionsRef: { current: {} },
         transcriptsRef: { current: {} },
+        questionHoldersRef: {
+          get current() {
+            return params.routing.transcriptsRef.current;
+          },
+          set current(_value) {},
+        },
       },
       permissions: {
         approvalBucketsRef: { current: new Map() },
@@ -214,7 +214,6 @@ describe("host subscriptions and recovery", () => {
         setModelOverrides: () => {},
       },
       activity: {
-        mobileAnnounceSeqRef: { current: 0 },
         setLifecycle: () => {},
         setBusyKeys: () => {},
         setBusyForKey: (key, value) => {
@@ -628,7 +627,7 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
-  test("durable hydration restores an earlier pending native question in its original session", async () => {
+  test("a replaced card store gets back an earlier pending native question in its original session", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
       const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
@@ -645,23 +644,9 @@ describe("host subscriptions and recovery", () => {
       await flushMicrotasks();
     });
     expect(params.routing.transcriptsRef.current[bucket]!.messages).toHaveLength(1);
-    for (const token of [1, 2]) {
+    for (let restore = 0; restore < 2; restore++) {
       await act(async () => {
-        params.services.dispatch({
-          type: "hydrate_begin",
-          bucket,
-          sessionId: question.sessionId,
-          token,
-        });
-        params.services.dispatch({
-          type: "hydrate_history",
-          bucket,
-          token,
-          state: INITIAL_STATE,
-          history: INITIAL_STATE,
-          goalAtStart: null,
-          outputCursor: "authoritative-prefix",
-        });
+        params.services.dispatch({ type: "hydrate", bucket, state: INITIAL_STATE });
         await flushMicrotasks();
       });
       expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
@@ -679,7 +664,7 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
-  test("a native resolution on another device wins over hydration and an older pending snapshot", async () => {
+  test("a native resolution on another device wins over a replaced card store and an older pending snapshot", async () => {
     const read = deferred<ApprovalRequestEnvelope[]>();
     readApprovals = () => read.promise;
     const bucket = bucketKey("project", "pinned-1");
@@ -712,13 +697,7 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        state: cached,
-        history: cached,
-        goalAtStart: null,
-      });
+      params.services.dispatch({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
     expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
@@ -786,7 +765,7 @@ describe("host subscriptions and recovery", () => {
     expect(approveCalls).toEqual([]);
   });
 
-  test("a timeout still retires a card hydrated after the pending snapshot and resolution", async () => {
+  test("a timeout still retires a card restored after the pending snapshot and resolution", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
       const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
@@ -811,13 +790,7 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        state: cached,
-        history: cached,
-        goalAtStart: null,
-      });
+      params.services.dispatch({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
     expect(params.routing.transcriptsRef.current[bucket]!.messages).toContainEqual(
@@ -828,7 +801,7 @@ describe("host subscriptions and recovery", () => {
     );
   });
 
-  test("an explicit Core expiry stays timed out after cached history is rehydrated", async () => {
+  test("an explicit Core expiry stays timed out after its card is restored", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
       const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
@@ -855,13 +828,7 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        state: cached,
-        history: cached,
-        goalAtStart: null,
-      });
+      params.services.dispatch({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
     expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
@@ -1476,68 +1443,8 @@ describe("host subscriptions and recovery", () => {
     expect(busy.has(bucket)).toBe(true);
     expect(params.routing.engineToBucketRef.current.get("delegated")).toBe(bucket);
     expect(params.routing.sessionIndicesRef.current).toEqual(indices.value);
-    expect(actions).toContainEqual({
-      type: "user_message",
-      bucket,
-      text: "Check the document for changes",
-      clientMessageId: "request:delegated",
-    });
-  });
-
-  test("quit flush commits coalesced events to React before a snapshot reader runs", async () => {
-    const snapshot = { revision: 0, indices: {} };
-    const writes: string[] = [];
-    window.codeshell.sessionCatalog = {
-      load: async () => snapshot,
-      importLegacy: async () => snapshot,
-      apply: async () => snapshot,
-      onChanged: () => () => undefined,
-      readTranscript: async () => ({ value: null, hasEarlier: false }),
-      writeTranscript: async ({ value }) => {
-        writes.push(value);
-      },
-      deleteTranscript: async () => undefined,
-    };
-    const persistence = getSessionPersistence()!;
-    const bucket = bucketKey("project", "pinned-4");
-    params.routing.engineToBucketRef.current.set("engine", bucket);
-    const unsubscribe = persistence.subscribeBeforeFlush(() => {
-      const state = params.routing.transcriptsRef.current[bucket];
-      if (state) persistence.saveTranscript("project", "pinned-4", JSON.stringify(state));
-    });
-    try {
-      hook = await renderHook(() => {
-        const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-        params.services.dispatch = dispatch;
-        params.routing.transcriptsRef.current = transcripts;
-        useHostSubscriptions(params);
-      });
-      listeners.get("onStreamEvent")!({
-        sessionId: "engine",
-        seq: 1,
-        event: { type: "stream_request_start", turnNumber: 1, messageId: "last" },
-      });
-      listeners.get("onStreamEvent")!({
-        sessionId: "engine",
-        seq: 2,
-        event: { type: "text_delta", text: "Last buffered words" },
-      });
-      expect(params.routing.transcriptsRef.current[bucket]).toBeUndefined();
-      await act(async () => {
-        await persistence.flush();
-      });
-      expect(writes).toHaveLength(1);
-      expect(JSON.parse(writes[0]!).messages).toContainEqual(
-        expect.objectContaining({ id: "last", text: "Last buffered words" }),
-      );
-      expect(JSON.parse(writes[0]!).snapshotSeq).toBe(2);
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
-      expect(params.routing.transcriptsRef.current[bucket]!.messages).toHaveLength(1);
-    } finally {
-      unsubscribe();
-    }
+    // The prompt is the Session's own user item; nothing is folded locally.
+    expect(actions).toEqual([]);
   });
 
   test("a slower earlier announcement cannot hide the most recently delegated Session", async () => {
@@ -1565,346 +1472,48 @@ describe("host subscriptions and recovery", () => {
     expect(params.routing.sessionIndicesRef.current).toEqual(indices.value);
   });
 
-  test.each(["live", "cold", "reconnect"])(
-    "changed files remain visible with diagnostics only on live delivery (%s)",
-    async (mode) => {
-      const bucket = bucketKey("project", "pinned-4");
-      const diagnostics: string[] = [];
-      window.codeshell.log = (name) => {
-        if (name.startsWith("changed_files.")) diagnostics.push(name);
-      };
-      const events: StreamEventEnvelope["event"][] = [
-        { type: "session_user_message", sessionId: "engine", text: "edit", clientMessageId: "u" },
-        {
-          type: "tool_use_start",
-          toolCall: {
-            id: "edit",
-            toolName: "Edit",
-            args: { file_path: "example.ts", old_string: "a", new_string: "b" },
-          },
-        },
-        { type: "tool_result", result: { id: "edit", result: "Successfully edited" } },
-        { type: "turn_complete", reason: "completed" },
-      ];
-      const snapshot = events.map((event, index) => ({ event, seq: index + 1 }));
-      function check(state: typeof INITIAL_STATE) {
-        expect(state.messages.filter((m) => m.kind === "files_changed")).toMatchObject([
-          { files: [{ path: "example.ts" }], totalAdded: 1, totalRemoved: 1 },
-        ]);
-      }
-      if (mode === "cold") {
-        for (let i = 0; i < 2; i++)
-          check(foldTranscript(events.map((event) => ({ kind: "stream", event }))));
-      } else {
-        params.routing.engineToBucketRef.current.set("engine", bucket);
-        hook = await renderHook(() => {
-          const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-          params.services.dispatch = dispatch;
-          params.routing.transcriptsRef.current = transcripts;
-          useHostSubscriptions(params);
-        });
-        await act(async () => {
-          if (mode === "live") {
-            for (const entry of snapshot)
-              listeners.get("onStreamEvent")!({ sessionId: "engine", ...entry });
-          } else {
-            params.services.dispatch({ type: "hydrate_begin", bucket, token: 1 });
-            params.services.dispatch({
-              type: "hydrate_history",
-              bucket,
-              token: 1,
-              snapshot,
-              history: INITIAL_STATE,
-              state: INITIAL_STATE,
-              goalAtStart: null,
-            });
-          }
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          listeners.get("onStreamEvent")!({ sessionId: "engine", ...snapshot.at(-1)! });
-          await flushMicrotasks();
-        });
-        check(params.routing.transcriptsRef.current[bucket]!);
-      }
-      expect(diagnostics).toEqual(mode === "live" ? ["changed_files.renderer.aggregated"] : []);
-    },
-  );
-
-  test("live completion remains immediate while recovery preserves exact coalesced sequences", async () => {
-    const bucket = bucketKey("project", "pinned-4");
-    params.routing.engineToBucketRef.current.set("engine", bucket);
-    busy.add(bucket);
-    hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(
-        transcriptsReducer,
-        transcriptsReducer({}, { type: "hydrate_begin", bucket, token: 1 }),
-      );
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
-      useHostSubscriptions(params);
-    });
-    await act(async () => {
-      for (const [seq, event] of [
-        [10, { type: "text_delta", text: "prefix" }],
-        [11, { type: "text_delta", text: " tail" }],
-        [12, { type: "turn_complete" }],
-      ] as const)
-        listeners.get("onStreamEvent")!({ sessionId: "engine", seq, event });
-      expect(busy.has(bucket)).toBe(false);
-      params.routing.coalescersRef.current.get(bucket)!.flush();
-      await flushMicrotasks();
-    });
-    expect(params.routing.appliedSeqRef.current.has(bucket)).toBe(false);
-    await act(async () => {
-      params.services.dispatch({
-        type: "hydrate_history",
-        bucket,
-        token: 1,
-        history: INITIAL_STATE,
-        state: INITIAL_STATE,
-        goalAtStart: null,
-        snapshot: [
-          {
-            seq: 9,
-            event: { type: "stream_request_start", turnNumber: 1, messageId: "recovered" },
-          },
-          { seq: 10, event: { type: "text_delta", text: "prefix" } },
-        ],
-      });
-      await flushMicrotasks();
-    });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages).toContainEqual(
-      expect.objectContaining({ id: "recovered", text: "prefix tail", done: true }),
-    );
-    expect(params.routing.transcriptsRef.current[bucket]?.snapshotSeq).toBe(12);
-    expect(busy.has(bucket)).toBe(false);
-  });
-
-  test("runtime replacement preserves second-turn output, tools and terminal busy state", async () => {
-    // The child uses the real AgentBridge lifecycle and snapshot publisher.
-    // Electron/service mocks stay isolated; neither a worker nor a model runs.
-    const child = spawnSync(
-      process.execPath,
-      [resolve(import.meta.dir, "../../main/__fixtures__/external-runtime-stream-restart.mjs")],
-      { encoding: "utf8", timeout: 20_000, maxBuffer: 512 * 1024 },
-    );
-    if (child.error || child.status !== 0)
-      throw new Error(`Runtime restart fixture failed: ${child.error ?? ""}\n${child.stderr}`);
-    const { first, second } = JSON.parse(child.stdout.trim()) as {
-      first: StreamEventEnvelope[];
-      second: StreamEventEnvelope[];
-    };
-    const bucket = bucketKey("project", "pinned-4");
-    params.routing.engineToBucketRef.current.set("runtime-restart", bucket);
-    const initial = transcriptsReducer(
-      {},
-      {
-        type: "user_message",
-        bucket,
-        text: "first request",
-        clientMessageId: "first-input",
-      },
-    );
-    hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, initial);
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
-      useHostSubscriptions(params);
-    });
-    await act(async () => {
-      for (const envelope of first) listeners.get("onStreamEvent")!(envelope);
-      await flushMicrotasks();
-    });
-    const firstState = params.routing.transcriptsRef.current[bucket]!;
-    expect(firstState.snapshotSeq).toBe(first.at(-1)!.seq!);
-    expect(firstState.messages).toContainEqual(
-      expect.objectContaining({
-        kind: "assistant",
-        id: "first-assistant",
-        text: "first ".repeat(8),
-        done: true,
-      }),
-    );
-    expect(busy.has(bucket)).toBe(false);
-
-    await act(async () => {
-      params.services.dispatch({
-        type: "user_message",
-        bucket,
-        text: "second request",
-        clientMessageId: "second-input",
-      });
-      params.activity.setBusyForKey(bucket, true);
-      await flushMicrotasks();
-    });
-    expect(busy.has(bucket)).toBe(true);
-    await act(async () => {
-      for (const envelope of second) listeners.get("onStreamEvent")!(envelope);
-      await flushMicrotasks();
-    });
-    const current = params.routing.transcriptsRef.current[bucket]!;
-    expect(current.snapshotEpoch).toBe(firstState.snapshotEpoch);
-    expect(current.snapshotSeq).toBeGreaterThan(firstState.snapshotSeq);
-    expect(current.messages).toContainEqual(
-      expect.objectContaining({
-        kind: "assistant",
-        id: "second-assistant",
-        text: "second reply",
-        done: true,
-      }),
-    );
-    expect(current.messages).toContainEqual(
-      expect.objectContaining({
-        kind: "tool",
-        id: "read",
-        toolName: "Read",
-        result: "read ok",
-        status: "succeeded",
-      }),
-    );
-    expect(current.streamingAssistantId).toBeNull();
-    expect(busy.has(bucket)).toBe(false);
-  });
-
   test.each(["turn_complete", "error"])(
-    "late stopped-run %s preserves successor busy and commits current output before idle",
+    "late stopped-run %s preserves successor busy",
     async (oldTerminal) => {
       const bucket = bucketKey("project", "pinned-4");
       params.routing.engineToBucketRef.current.set("engine", bucket);
-      let initial = transcriptsReducer(
-        {},
-        { type: "user_message", bucket, text: "old", clientMessageId: "old-input" },
-      );
-      initial = transcriptsReducer(initial, {
-        type: "stream_batch",
-        bucket,
-        events: [
-          {
-            type: "session_started",
-            sessionId: "engine",
-            promptTokens: 0,
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-          {
-            type: "stream_request_start",
-            turnNumber: 1,
-            messageId: "old-assistant",
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-          {
-            type: "usage_update",
-            promptTokens: 108_800,
-            singleTurnPromptTokens: 108_800,
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-        ],
-      });
-      const idleMessages: string[][] = [];
-      const setBusy = params.activity.setBusyForKey;
-      params.activity.setBusyForKey = (key, value) => {
-        if (!value)
-          idleMessages.push(
-            (params.routing.transcriptsRef.current[key]?.messages ?? []).map(
-              (message) => message.kind,
-            ),
-          );
-        setBusy(key, value);
+      hook = await renderHook(() => useHostSubscriptions(params));
+      const send = (event: Record<string, unknown>) =>
+        listeners.get("onStreamEvent")!({ sessionId: "engine", event: event as never });
+      const oldEnd = {
+        type: oldTerminal,
+        reason: "aborted_streaming",
+        error: "aborted",
+        runId: "old-run",
+        clientMessageId: "old-input",
       };
-      hook = await renderHook(() => {
-        const [transcripts, dispatch] = useReducer(transcriptsReducer, initial);
-        params.services.dispatch = dispatch;
-        params.routing.transcriptsRef.current = transcripts;
-        useHostSubscriptions(params);
-      });
       await act(async () => {
-        params.services.dispatch({
-          type: "turn_end",
-          bucket,
-          reason: "stopped",
-          elapsedMs: 33_000,
-        });
-        params.services.dispatch({
-          type: "user_message",
-          bucket,
-          text: "new",
-          clientMessageId: "new-input",
-        });
-        setBusy(bucket, true);
-        listeners.get("onStreamEvent")!({
-          sessionId: "engine",
-          event: {
-            type: oldTerminal,
-            reason: "aborted_streaming",
-            error: "aborted",
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-        });
-        expect(busy.has(bucket)).toBe(true);
-        expect(idleMessages).toEqual([]);
+        send({ type: "session_started", sessionId: "engine", runId: "old-run" });
+        send({ type: "session_started", sessionId: "engine", runId: "new-run" });
+        send({ type: "text_delta", text: "new partial", runId: "new-run" });
+        send(oldEnd);
         await flushMicrotasks();
       });
+      expect(busy.has(bucket)).toBe(true);
       await act(async () => {
-        for (const event of [
-          { type: "session_started", sessionId: "engine", promptTokens: 0 },
-          { type: "stream_request_start", turnNumber: 1, messageId: "new-assistant" },
-          { type: "text_delta", text: "new partial" },
-          { type: "usage_update", promptTokens: 20, singleTurnPromptTokens: 20 },
-        ])
-          listeners.get("onStreamEvent")!({
-            sessionId: "engine",
-            event: { ...event, runId: "new-run", clientMessageId: "new-input" },
-          });
-        params.routing.coalescersRef.current.get(bucket)!.flush();
+        send(oldEnd);
         await flushMicrotasks();
-        listeners.get("onStreamEvent")!({
-          sessionId: "engine",
-          event: {
-            type: oldTerminal,
-            reason: "aborted_streaming",
-            error: "aborted",
-            runId: "old-run",
-            clientMessageId: "old-input",
-          },
-        });
-        expect(busy.has(bucket)).toBe(true);
-        expect(params.routing.transcriptsRef.current[bucket]!.streamingAssistantId).toBe(
-          "new-assistant",
-        );
-        listeners.get("onStreamEvent")!({
-          sessionId: "engine",
-          event: {
-            type: "turn_complete",
-            reason: "completed",
-            runId: "new-run",
-            clientMessageId: "new-input",
-          },
-        });
-        expect(busy.has(bucket)).toBe(false);
-        expect(idleMessages).toHaveLength(1);
-        expect(idleMessages[0]!.at(-1)).toBe("turn_usage");
       });
+      expect(busy.has(bucket)).toBe(true);
+      await act(async () => {
+        send({ type: "turn_complete", reason: "completed", runId: "new-run" });
+        await flushMicrotasks();
+      });
+      expect(busy.has(bucket)).toBe(false);
+      expect(actions).toEqual([]);
     },
   );
 
-  test("a fast phone follow-up remains visible and idle when its announcement arrives last", async () => {
+  test("a fast phone follow-up stays idle when its announcement arrives last", async () => {
     const id = "pinned-1";
     const bucket = bucketKey("project", id);
     params.routing.engineToBucketRef.current.set(id, bucket);
-    const initial = transcriptsReducer(
-      {},
-      { type: "user_message", bucket, text: "First", clientMessageId: "first" },
-    );
-    hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, initial);
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
-      useHostSubscriptions(params);
-    });
+    hook = await renderHook(() => useHostSubscriptions(params));
     const meta = announcement(id);
     const run = { runId: "native-run", clientMessageId: meta.clientMessageId };
     await act(async () => {
@@ -1921,13 +1530,8 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onMobileSession")!(meta);
       await flushMicrotasks();
     });
-    const messages = params.routing.transcriptsRef.current[bucket]!.messages;
-    expect(
-      messages.filter((m) => m.kind === "user" && m.clientMessageId === meta.clientMessageId),
-    ).toHaveLength(1);
-    expect(messages).toContainEqual(
-      expect.objectContaining({ id: "phone-answer", text: "Reply from phone", done: true }),
-    );
+    // The reply is the Session's own history; nothing is folded locally.
+    expect(actions).toEqual([]);
     expect(busy.has(bucket)).toBe(false);
   });
 
@@ -1998,17 +1602,7 @@ describe("host subscriptions and recovery", () => {
     expect(revealed.value.project).toBe("delegated");
     expect(busy.has(bucket)).toBe(false);
     expect(busy.has(activeBucket)).toBe(true);
-    expect(actions[0]).toMatchObject({ type: "user_message", bucket });
-    expect(actions[1]).toMatchObject({
-      type: "stream_batch",
-      bucket,
-      maxSeq: 3,
-      events: [
-        { type: "session_started", sessionId: "delegated" },
-        { type: "text_delta", text: "The document is ready." },
-        { type: "turn_complete" },
-      ],
-    });
+    expect(actions).toEqual([]);
   });
 
   test("reuses the existing local no-project Session identity", async () => {
@@ -2062,15 +1656,7 @@ describe("host subscriptions and recovery", () => {
       params.routing.coalescersRef.current.get(bucketKey("project", "delegated"))?.flush();
     });
     expect(busy.has(bucketKey("project", "delegated"))).toBe(false);
-    const batch = actions.find((action) => action.type === "stream_batch");
-    expect(batch).toMatchObject({
-      type: "stream_batch",
-      events: [
-        { type: "session_started", sessionId: "delegated" },
-        { type: "text_delta", text: "x".repeat(2_046) },
-        { type: "turn_complete" },
-      ],
-    });
+    expect(actions).toEqual([]);
   });
 
   describe("two sessions reusing one request id", () => {
