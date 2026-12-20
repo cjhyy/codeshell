@@ -3,10 +3,8 @@ import type {
   Message,
   MessagesReducerState,
 } from "../../../packages/desktop/src/renderer/messageTypes";
-import {
-  transcriptsReducer,
-  type TranscriptsMap,
-} from "../../../packages/desktop/src/renderer/transcriptsReducer";
+import { applyTranscriptStreamEvent } from "../../../packages/desktop/src/renderer/transcripts";
+import { INITIAL_STATE } from "../../../packages/desktop/src/renderer/types";
 import {
   applyFoldOps,
   createFoldSnapshot,
@@ -87,18 +85,17 @@ export function* replay(book: Ledger) {
   const state = createFoldState(book.sample.sessionId),
     snapshot = createFoldSnapshot();
   const read = legacyReader();
-  let map: TranscriptsMap = {};
+  let legacy: MessagesReducerState = INITIAL_STATE;
   for (const frame of book.sample.frames) {
     const carried = journalCarries(frame);
-    if (carried)
-      map = transcriptsReducer(map, { type: "stream", bucket: "replay", event: frame.event });
+    if (carried) legacy = applyTranscriptStreamEvent(legacy, frame.event);
     applyFoldOps(snapshot, foldEvent(state, frame));
     const view = viewOf(snapshot);
     assert.equal(
       Object.values(snapshot.items).flatMap((t) => Object.values(t)).length,
       view.turns.flatMap((t) => [...t.items, ...Object.values(t.children).flat()]).length,
     );
-    yield { legacy: read(map.replay, frame.ordinal), view, carried };
+    yield { legacy: read(legacy, frame.ordinal), view, carried };
   }
 }
 

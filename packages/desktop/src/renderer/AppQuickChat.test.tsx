@@ -1,6 +1,7 @@
 import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models.js";
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import React, { act } from "react";
+import { ToastProvider } from "./ui/ToastProvider";
 import { createRoot, type Root } from "react-dom/client";
 import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope, InputAttachmentMeta } from "../preload/types";
 import type { Message } from "./types";
@@ -783,7 +784,9 @@ async function mountApp(options: {
     // so unrelated UI updates do not tear down in-flight IPC subscriptions.
     root?.render(
       <I18nProvider>
-        <App />
+        <ToastProvider>
+          <App />
+        </ToastProvider>
       </I18nProvider>,
     );
     await flushMicrotasks();
@@ -2332,11 +2335,6 @@ describe("App quick-chat integration", () => {
         attachments: [attachment],
       }),
     ]);
-    expect(quickChatProps.get(quick.sessionId)?.messages).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ text: "describe this\n[image:quick-image.png]" }),
-      ]),
-    );
   });
 
   test("keeps a quick-chat model selection local and uses it for that side session", async () => {
@@ -2521,6 +2519,10 @@ describe("App quick-chat integration", () => {
     (window.codeshell as any).run = async () => {
       throw new Error("worker unavailable");
     };
+    const errorToasts: unknown[] = [];
+    (window.codeshell as any).log = (event: string, data: unknown) => {
+      if (event === "ui.toast.error") errorToasts.push(data);
+    };
 
     await act(async () => {
       quick.onSend("show the failure");
@@ -2530,9 +2532,8 @@ describe("App quick-chat integration", () => {
 
     const current = quickChatProps.get(quick.sessionId);
     expect(current?.busy).toBe(false);
-    expect(current?.messages.at(-1)).toEqual(
-      expect.objectContaining({ kind: "turn_end", reason: "error", detail: "worker unavailable" }),
-    );
+    // The rejection is an error toast; the Session's own history comes from the Host.
+    expect(errorToasts).toEqual([{ message: "worker unavailable" }]);
   });
 
   test("defaults to a full fork of the owner engine session before becoming ready", async () => {
@@ -2849,23 +2850,10 @@ describe("App quick-chat integration", () => {
     });
     await flushApp(70);
 
-    const surfaces = [
-      { props: quickChatProps.get(quickOne.sessionId), text: "text-one", tool: "ToolOne" },
-      { props: quickChatProps.get(quickTwo.sessionId), text: "text-two", tool: "ToolTwo" },
-    ];
-    // The normal chat's history and busy state are the Session client's; its
-    // events must only stay out of both side chats.
-    for (const surface of surfaces) {
-      const assistantTexts = surface.props?.messages.flatMap((message) =>
-        message.kind === "assistant" ? [message.text] : [],
-      );
-      const toolNames = surface.props?.messages.flatMap((message) =>
-        message.kind === "tool" ? [message.toolName] : [],
-      );
-      expect(assistantTexts).toEqual([surface.text]);
-      expect(toolNames).toEqual([surface.tool]);
-      expect(surface.props?.busy).toBe(true);
-    }
+    // Text and tools render from each side chat's own Session (v3); see
+    // migrated/quickChatFeed.items.test.tsx. Busy state stays per bucket.
+    for (const quick of [quickOne, quickTwo])
+      expect(quickChatProps.get(quick.sessionId)?.busy).toBe(true);
 
     await act(async () => {
       quickChatProps.get(quickOne.sessionId)?.onStop();
@@ -2877,7 +2865,7 @@ describe("App quick-chat integration", () => {
     expect(quickChatProps.get(quickTwo.sessionId)?.busy).toBe(true);
   });
 
-  test("closing a quick-chat tab immediately evicts its buffered transcript state", async () => {
+  test("closing a quick-chat tab cleans its Session at once and a reused tab id gets a fresh one", async () => {
     const ownerBucket = await mountApp({
       withNormalSession: true,
       panelTabs: [
@@ -2903,11 +2891,6 @@ describe("App quick-chat integration", () => {
     });
     await flushApp(70);
 
-    // Leave one more event buffered inside quickOne's 50ms coalescer window.
-    await act(async () => {
-      emitStream(quickOne.sessionId, { type: "text_delta", text: "orphan-buffer" });
-    });
-
     const cleanup = deferred<{ deleted: boolean }>();
     (window.codeshell as any).cleanupQuickChatSession = async (
       sessionId: string,
@@ -2928,8 +2911,8 @@ describe("App quick-chat integration", () => {
     expect(cleanupQuickChatSessionCalls).toEqual([quickOne.sessionId]);
     expect(quickChatProps.has(quickOne.sessionId)).toBe(false);
 
-    // Neither the buffered event nor a later event from the deleted engine may
-    // revive the old bucket while main-side deletion is still pending.
+    // A later event from the deleted engine may not revive the old bucket
+    // while main-side deletion is still pending.
     await act(async () => {
       emitStream(quickOne.sessionId, { type: "text_delta", text: "late-orphan" });
       emitStream("engine-a", {
@@ -2940,24 +2923,9 @@ describe("App quick-chat integration", () => {
     });
     await flushApp(70);
     expect(quickChatProps.has(quickOne.sessionId)).toBe(false);
-    expect(
-      quickChatProps
-        .get(quickTwo.sessionId)
-        ?.messages.some(
-          (message) =>
-            message.kind === "assistant" &&
-            (message.text.includes("late-orphan") || message.text.includes("parent-late")),
-        ),
-    ).toBe(false);
-    expect(
-      quickChatProps
-        .get(quickTwo.sessionId)
-        ?.messages.some(
-          (message) => message.kind === "assistant" && message.text === "two-must-survive",
-        ),
-    ).toBe(true);
+    expect(quickChatProps.has(quickTwo.sessionId)).toBe(true);
 
-    // Reusing the same panel tab id must allocate a fresh, empty transcript.
+    // Reusing the same panel tab id must allocate a fresh Session.
     await act(async () => {
       panel.setTabs((tabs) => [...tabs, { id: "quickChat-one", kind: "quickChat" }]);
       await flushMicrotasks();

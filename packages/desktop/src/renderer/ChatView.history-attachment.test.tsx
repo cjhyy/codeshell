@@ -236,8 +236,8 @@ async function mount(
       setQueuedInputs: () => {},
       steeredIdsRef: { current: new Set() },
       injectedSteerIdsRef: { current: new Set() },
-      transcriptsRef: { current: {} },
-      dispatch: () => {},
+      mainChatRef: { current: {} },
+      dispatchMain: () => {},
     });
     const none = () => undefined;
     return (

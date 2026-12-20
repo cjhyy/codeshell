@@ -107,7 +107,6 @@ test.each(["run", "compaction"])(
       },
       transcript: {
         dispatch: noop,
-        transcriptsRef: { current: {} },
         mainChat: {},
         mainChatRef: { current: {} },
         dispatchMain: noop,

@@ -8,14 +8,11 @@ import { runStateForReason } from "@cjhyy/code-shell-web";
 
 import {
   bgCompletionText,
-  isCurrentStreamRunEvent,
   type ApprovalState,
   type AskUserOption,
   type AskUserMessage,
 } from "../types";
-import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
 import {
-  bindEngineSession,
   bucketKey,
   loadSessionIndex,
   NO_REPO_KEY,
@@ -28,8 +25,6 @@ import {
 } from "../transcripts";
 import { findAskUserOrigin, resolveBucket } from "../streamRouting";
 import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
-import { createEventCoalescer } from "../streamCoalescer";
-import { logChangedFiles } from "../messages-reducer/helpers";
 import type { PermissionMode } from "../chat/PermissionPill";
 import {
   isQuickChatBucket,
@@ -73,15 +68,10 @@ interface Params {
   services: {
     toast: ReturnType<typeof useToast>;
     t: ReturnType<typeof useT>["t"];
-    /** Quick-chat transcripts only; main-chat history comes from the Session client. */
-    dispatch: Dispatch<TranscriptsAction>;
-    /** Question cards: quick chat keeps them in its transcript, main chat locally. */
+    /** Question cards, kept locally per conversation. */
     dispatchQuestion: QuestionDispatch;
   };
   routing: {
-    coalescersRef: MutableRefObject<Map<string, ReturnType<typeof createEventCoalescer>>>;
-    coalescerSeqRef: MutableRefObject<Map<string, number>>;
-    appliedSeqRef: MutableRefObject<Map<string, number>>;
     engineToBucketRef: MutableRefObject<Map<string, string>>;
     sessionIndicesRef: MutableRefObject<Record<string, SessionIndex>>;
     runningBucketRef: MutableRefObject<string | null>;
@@ -89,8 +79,7 @@ interface Params {
     steeredIdsRef: MutableRefObject<Set<string>>;
     activeBucketRef: MutableRefObject<string>;
     quickChatSessionsRef: MutableRefObject<Record<string, QuickChatSessionRef>>;
-    transcriptsRef: MutableRefObject<TranscriptsMap>;
-    /** Every conversation's question cards (quick-chat transcripts and main-chat cards). */
+    /** Every conversation's local question cards. */
     questionHoldersRef: MutableRefObject<QuestionHolders>;
   };
   permissions: {
@@ -132,7 +121,7 @@ export function serverResolvedQuestionLabel(
     : t("msg.ask.timedOutSkipped");
 }
 
-/** Owns long-lived worker/mobile IPC subscriptions and stream coalescing. */
+/** Owns long-lived worker/mobile IPC subscriptions. */
 export function useHostSubscriptions({
   services,
   routing,
@@ -141,11 +130,8 @@ export function useHostSubscriptions({
   activity,
 }: Params): AutoCompaction {
   const [summaries, setSummaries] = useState<AutoCompaction>(() => new Map());
-  const { toast, t, dispatch, dispatchQuestion } = services;
+  const { toast, t, dispatchQuestion } = services;
   const {
-    coalescersRef,
-    coalescerSeqRef,
-    appliedSeqRef,
     engineToBucketRef,
     sessionIndicesRef,
     runningBucketRef,
@@ -153,7 +139,6 @@ export function useHostSubscriptions({
     steeredIdsRef,
     activeBucketRef,
     quickChatSessionsRef,
-    transcriptsRef,
     questionHoldersRef,
   } = routing;
   const {
@@ -197,42 +182,6 @@ export function useHostSubscriptions({
     projectedInto: new Map<string, QuestionHolders>(),
   });
   const [, refreshExternalApprovals] = useState(0);
-  useEffect(() => {
-    const coalescers = coalescersRef.current;
-    return () => {
-      for (const c of coalescers.values()) c.dispose();
-      coalescers.clear();
-      coalescerSeqRef.current.clear();
-    };
-  }, []);
-
-  function getCoalescer(bucket: string) {
-    let c = coalescersRef.current.get(bucket);
-    if (!c) {
-      c = createEventCoalescer((events, raw) => {
-        let epoch: string | undefined;
-        for (const entry of raw) if (entry.epoch !== undefined) epoch = entry.epoch;
-        const sequences = raw.flatMap((entry) =>
-          entry.seq === undefined || (epoch && entry.epoch && entry.epoch !== epoch)
-            ? []
-            : [entry.seq],
-        );
-        const maxSeq = sequences.length ? Math.max(...sequences) : undefined;
-        coalescerSeqRef.current.delete(bucket);
-        if (maxSeq !== undefined) {
-          const prev =
-            epoch && epoch !== transcriptsRef.current[bucket]?.snapshotEpoch
-              ? 0
-              : (appliedSeqRef.current.get(bucket) ?? 0);
-          appliedSeqRef.current.set(bucket, Math.max(prev, maxSeq));
-        }
-        dispatch({ type: "stream_batch", bucket, events, maxSeq, epoch, raw });
-      });
-      coalescersRef.current.set(bucket, c);
-    }
-    return c;
-  }
-
   useEffect(() => {
     window.codeshell.log("app.mount", { codeshellKeys: Object.keys(window.codeshell ?? {}) });
 
@@ -356,10 +305,9 @@ export function useHostSubscriptions({
       }
 
       // steer_injected: the engine just spliced a queued draft into the running
-      // turn. Now (and only now) remove it from the panel — the coalescer will
-      // also feed this event to the reducer, which renders it as a user bubble.
-      // This is the insert-time ↔ display-time decoupling: the item was visible
-      // and revocable until this confirmation arrived.
+      // turn. Now (and only now) remove it from the panel; the Session client
+      // shows it as a user item. The item was visible and revocable until this
+      // confirmation arrived.
       if (event.type === "steer_injected" && event.id) {
         const id = event.id;
         injectedSteerIdsRef.current.add(id);
@@ -380,50 +328,9 @@ export function useHostSubscriptions({
           engineSessionId: env.sessionId || null,
         });
       }
-      if (typeof env.seq === "number") {
-        const prev = coalescerSeqRef.current.get(target) ?? 0;
-        coalescerSeqRef.current.set(target, Math.max(prev, env.seq));
-      }
-      // The main chat's history has one source, the Session client. Only quick
-      // chats fold the stream; every Session still needs the command lifecycle
-      // and queue acknowledgments below.
-      const items = !isQuickChatBucket(target);
-      const coalescer = items ? undefined : getCoalescer(target);
-      if (
-        coalescer &&
-        !("agentId" in event && event.agentId !== undefined) &&
-        (event.type === "turn_complete" || event.type === "error")
-      ) {
-        // Commit terminal output before busy=false can send the next queued
-        // user bubble. Otherwise the 50 ms stream batch lands in that new turn.
-        const before = transcriptsRef.current[target];
-        flushSync(() => {
-          coalescer.push(event, env.seq, env.epoch);
-          coalescer.flush();
-        });
-        const after = transcriptsRef.current[target];
-        if (event.type === "turn_complete" && after && after.messages !== before?.messages) {
-          // The snapshot may have already consumed this terminal. A surviving
-          // card is not a new aggregation, even when a later batch updates usage.
-          for (let index = after.messages.length - 1; index >= 0; index--) {
-            const card = after.messages[index]!;
-            if (card.kind !== "files_changed") continue;
-            if (before?.messages.includes(card)) break;
-            logChangedFiles("renderer.aggregated", {
-              sessionId: after.sessionId,
-              size: card.files.length,
-              totalAdded: card.totalAdded,
-              totalRemoved: card.totalRemoved,
-            });
-            break;
-          }
-        }
-      } else {
-        coalescer?.push(event, env.seq, env.epoch);
-      }
-      const ownsCurrentTurn = items
-        ? ownsLatestRun(env)
-        : isCurrentStreamRunEvent(transcriptsRef.current[target], event);
+      // Every Session's history has one source, the Session client. The
+      // stream only drives the command lifecycle and queue acknowledgments.
+      const ownsCurrentTurn = ownsLatestRun(env);
 
       if (
         (ownsCurrentTurn &&
@@ -449,22 +356,8 @@ export function useHostSubscriptions({
         // clears it. (session_started carries no agentId, so it's always the
         // top-level run, never a sub-agent.)
         setBusyForKey(target, true);
-        if (isQuickChatBucket(target)) {
-          engineToBucketRef.current.set(event.sessionId, target);
-          return;
-        }
-        if (items) return;
-        const sep = target.indexOf("::");
-        if (sep > 0) {
-          const projectBucketSegment = target.slice(0, sep);
-          const uiSessionId = target.slice(sep + 2);
-          const projectId = projectBucketSegment === NO_REPO_KEY ? null : projectBucketSegment;
-          if (uiSessionId && uiSessionId !== "_none_") {
-            engineToBucketRef.current.set(event.sessionId, target);
-            const nextIdx = bindEngineSession(projectId, uiSessionId, event.sessionId);
-            setSessionIndices((prev) => ({ ...prev, [projectBucketSegment]: nextIdx }));
-          }
-        }
+        if (isQuickChatBucket(target)) engineToBucketRef.current.set(event.sessionId, target);
+        return;
       }
 
       // session_title: LLM-generated sidebar title (first turn only).

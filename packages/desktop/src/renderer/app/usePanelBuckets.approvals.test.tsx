@@ -88,7 +88,7 @@ function useHarness() {
       defaultPermissionMode: "default",
       quickChatDefaultModelKey: null,
       resolveEngineSessionIdForBucket: () => "main-engine",
-      dispatch: () => {},
+      forgetLocal: () => {},
       approvalBucketsRef,
       setApprovalQueue: setQueue,
       setApproval,
@@ -96,9 +96,6 @@ function useHarness() {
     },
     stream: {
       runningBucketRef: useRef(null),
-      coalescersRef: useRef(new Map()),
-      coalescerSeqRef: useRef(new Map()),
-      appliedSeqRef: useRef(new Map()),
     },
     shell: { toast: () => {}, t: (key) => key, setViewMode },
   });

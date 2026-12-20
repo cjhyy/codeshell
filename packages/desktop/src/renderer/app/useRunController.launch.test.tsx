@@ -7,7 +7,6 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
 import { useRunController } from "./useRunController";
-import { transcriptsReducer } from "../transcriptsReducer";
 import { mainChatReducer } from "./mainChatLocal";
 
 function deferred() {
@@ -65,7 +64,6 @@ test.each([
   const first = deferred();
   const second = deferred();
   let calls = 0;
-  let clientMessageId = "";
   let busy = false;
   const actions: unknown[] = [];
   const toasts: any[] = [];
@@ -75,10 +73,7 @@ test.each([
       log: noop,
       registerBrowserSessionBucket: noop,
       cancel: async () => {},
-      run: (_text: string, opts: { clientMessageId: string }) => {
-        clientMessageId = opts.clientMessageId;
-        return ++calls === 1 ? first.promise : second.promise;
-      },
+      run: () => (++calls === 1 ? first.promise : second.promise),
     },
   });
   const index = {
@@ -139,17 +134,10 @@ test.each([
       setCompactingBuckets: noop,
     },
     transcript: {
-      transcriptsRef: { current: {} },
-      dispatch: (action) => {
-        actions.push(action);
-        params.transcript.transcriptsRef.current = transcriptsReducer(
-          params.transcript.transcriptsRef.current,
-          action,
-        );
-      },
       mainChat: {},
       mainChatRef: { current: {} },
       dispatchMain: (action) => {
+        actions.push(action);
         params.transcript.mainChatRef.current = mainChatReducer(
           params.transcript.mainChatRef.current,
           action,
@@ -344,19 +332,8 @@ test.each([
   if (settlement === "terminal-before-stop") {
     const cancel = Promise.withResolvers<undefined>();
     window.codeshell.cancel = () => cancel.promise;
-    const ids = { runId: "first-run", clientMessageId };
     await act(async () => {
-      params.transcript.dispatch({
-        type: "stream",
-        bucket,
-        event: { type: "session_started", sessionId: "session", promptTokens: 0, ...ids },
-      });
       hook.result.current.stop();
-      params.transcript.dispatch({
-        type: "stream",
-        bucket,
-        event: { type: "turn_complete", reason: "completed", ...ids },
-      });
       cancel.resolve(undefined);
       await flushMicrotasks();
       first.resolve({ reason: "completed" });
@@ -367,20 +344,6 @@ test.each([
     return;
   }
   if (["stream-error", "remote-abort", "next-reject"].includes(settlement)) {
-    for (const event of [
-      { type: "session_started", sessionId: "session", promptTokens: 0 },
-      ...(settlement === "remote-abort" ? [] : [{ type: "error", error: "setup failed" }]),
-      {
-        type: "turn_complete",
-        reason: settlement === "remote-abort" ? "aborted_streaming" : "model_error",
-      },
-    ]) {
-      params.transcript.dispatch({
-        type: "stream",
-        bucket,
-        event: { ...event, runId: "first-run", clientMessageId } as any,
-      });
-    }
     await act(async () => {
       first.reject(new Error("RPC initialization rejected"));
       await oldRun;
@@ -517,8 +480,8 @@ test("workbench waits for registration, fences a late page and keeps history rea
       setQueuedInputs: () => {},
       steeredIdsRef: { current: new Set() },
       injectedSteerIdsRef: { current: new Set() },
-      transcriptsRef: { current: {} },
-      dispatch: () => {},
+      mainChatRef: { current: {} },
+      dispatchMain: () => {},
     }),
   );
   cleanup = async () => {

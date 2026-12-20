@@ -3,7 +3,6 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
 import { useRunController } from "./useRunController";
-import { transcriptsReducer } from "../transcriptsReducer";
 import { mainChatReducer } from "./mainChatLocal";
 
 function deferred() {
@@ -115,17 +114,10 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
       setCompactingBuckets: noop,
     },
     transcript: {
-      transcriptsRef: { current: {} },
-      dispatch: (action) => {
-        actions.push(action);
-        params.transcript.transcriptsRef.current = transcriptsReducer(
-          params.transcript.transcriptsRef.current,
-          action,
-        );
-      },
       mainChat: {},
       mainChatRef: { current: {} },
       dispatchMain: (action) => {
+        actions.push(action);
         params.transcript.mainChatRef.current = mainChatReducer(
           params.transcript.mainChatRef.current,
           action,

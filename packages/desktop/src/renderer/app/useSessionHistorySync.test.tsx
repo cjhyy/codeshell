@@ -125,16 +125,6 @@ describe("session history successful mutation synchronization", () => {
         ]),
       },
       runningBucketRef: { current: A },
-      coalescersRef: {
-        current: new Map(
-          [A, B, C, KEEP].map((bucket) => [
-            bucket,
-            { discard: () => activity.push(`discard:${bucket}`) },
-          ]),
-        ),
-      },
-      coalescerSeqRef: { current: new Map([A, B, C, KEEP].map((bucket) => [bucket, 100])) },
-      appliedSeqRef: { current: new Map([A, B, C, KEEP].map((bucket) => [bucket, 99])) },
       setBusyForKey: (bucket, value) => {
         if (value) busy.add(bucket);
         else busy.delete(bucket);
@@ -236,17 +226,8 @@ describe("session history successful mutation synchronization", () => {
     expect([...params.engineToBucketRef.current]).toEqual([["other-engine", KEEP]]);
     expect(Object.keys(mainChat)).toEqual([KEEP]);
     expect(params.mainChatRef.current).toEqual(mainChat);
-    for (const bucket of [A, B, C]) {
-      expect(activity.indexOf(`discard:${bucket}`)).toBeLessThan(
-        activity.indexOf(`forget:${bucket}`),
-      );
-      expect(params.coalescersRef.current.has(bucket)).toBe(false);
-      expect(params.coalescerSeqRef.current.has(bucket)).toBe(false);
-      expect(params.appliedSeqRef.current.has(bucket)).toBe(false);
-    }
-    expect(params.coalescersRef.current.has(KEEP)).toBe(true);
-    expect(params.coalescerSeqRef.current.get(KEEP)).toBe(100);
-    expect(params.appliedSeqRef.current.get(KEEP)).toBe(99);
+    for (const bucket of [A, B, C]) expect(activity).toContain(`forget:${bucket}`);
+    expect(activity).not.toContain(`forget:${KEEP}`);
     expect(ipcCalls).toEqual([]);
   });
 

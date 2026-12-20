@@ -10,7 +10,6 @@ import {
   saveSessionIndex,
   type SessionIndex,
 } from "../transcripts";
-import { transcriptsReducer } from "../transcriptsReducer";
 import { sessionProfileChoice, type SessionProfileChoice } from "../sessionProfileChoice";
 import { parsePanelBucket } from "./appUtils";
 import { boundExecutionRoute, draftExecutionRoute } from "./draftExecutionRoute";
@@ -162,7 +161,6 @@ async function mount(options: {
     });
   };
   const noop = () => {};
-  const transcriptsRef = { current: {} as Parameters<typeof transcriptsReducer>[0] };
   const hook = await renderHook(() => {
     const profiles = useSessionWorkspaceProfiles({
       configurationAvailable: true,
@@ -224,10 +222,6 @@ async function mount(options: {
         setCompactingBuckets: noop,
       },
       transcript: {
-        transcriptsRef,
-        dispatch: (action) => {
-          transcriptsRef.current = transcriptsReducer(transcriptsRef.current, action);
-        },
         mainChat: {},
         mainChatRef: { current: {} },
         dispatchMain: noop,

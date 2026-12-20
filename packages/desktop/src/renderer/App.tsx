@@ -42,7 +42,6 @@ import { startOnBaseFromApp } from "./app/startSessionOnBase";
 import { runtimeBasesFromDirectory } from "../shared/profile-runtime-bases";
 import { sessionProfileChoice, type SessionProfileChoice } from "./sessionProfileChoice";
 import { type ActiveGoal, type ApprovalState, type AskUserAnswerHandler } from "./types";
-import { transcriptsReducer, type TranscriptsMap } from "./transcriptsReducer";
 import {
   loadSessionIndex,
   saveSessionIndex,
@@ -98,7 +97,6 @@ import { SessionSearchModal } from "./shell/SessionSearchModal";
 import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
-import { createEventCoalescer } from "./streamCoalescer";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
 import { copyContextPackageOverrides } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
@@ -109,7 +107,7 @@ import {
   normalizeExternalRuntimeModelKey,
 } from "../shared/external-runtime-models";
 import { catalogModelOptions, type ModelInstance } from "./settings/textConnections";
-import { isQuickChatBucket, type QuickChatSessionRef } from "./quickChatSession";
+import type { QuickChatSessionRef } from "./quickChatSession";
 import { inheritedMimiModelKey, isPetChatModelKey } from "../shared/pet-settings";
 import { defaultSessionModelKeyFromSettingsLayers } from "../shared/session-model-default";
 import type { SettingsModuleId } from "./settings/SettingsPage";
@@ -248,9 +246,8 @@ function App() {
     previewMimi,
     retryMimi,
   } = useMimiPresence();
-  // Quick-chat transcripts. The main chat reads history from the Session client
-  // and keeps only its question cards and Goal control state locally.
-  const [transcripts, dispatch] = useReducer(transcriptsReducer, {} as TranscriptsMap);
+  // Every conversation's history comes from the Session client. Each keeps only
+  // its question cards and Goal control state locally (quick chats included).
   const [mainChat, dispatchMain] = useReducer(mainChatReducer, {} as MainChatLocalMap);
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
@@ -721,21 +718,13 @@ function App() {
    */
   const engineToBucketRef = useRef<Map<string, string>>(new Map());
   const approvalBucketsRef = useRef<Map<string, string>>(new Map());
-  // Live mirror of transcripts so long-lived event listeners (onApprovalResolved,
-  // which is registered once with a [toast]-only dep) can find an ask_user card
-  // by requestId without capturing a stale transcripts snapshot.
-  const transcriptsRef = useRef(transcripts);
+  // Live mirror so long-lived event listeners (onApprovalResolved, registered
+  // once with a [toast]-only dep) can find a question card by requestId.
   const mainChatRef = useRef(mainChat);
-  // Every conversation's question cards: quick-chat transcripts and main-chat cards.
-  const questionHolders = useMemo<QuestionHolders>(
-    () => ({ ...mainChat, ...transcripts }),
-    [mainChat, transcripts],
-  );
+  // Every conversation's question cards.
+  const questionHolders: QuestionHolders = mainChat;
   const questionHoldersRef = useRef(questionHolders);
-  const dispatchQuestion = useCallback<QuestionDispatch>(
-    (action) => (isQuickChatBucket(action.bucket) ? dispatch(action) : dispatchMain(action)),
-    [],
-  );
+  const dispatchQuestion = useCallback<QuestionDispatch>((action) => dispatchMain(action), []);
   /** Latest local Goal mutation per session bucket. Prevents a slower failed
    *  edit from rolling back a newer pause/edit/delete without letting an
    *  operation in another tab suppress this bucket's reconciliation. */
@@ -753,10 +742,6 @@ function App() {
    * the recovery path after a renderer remount.
    */
   const sessionIndicesRef = useRef(sessionIndices);
-  /** Per-bucket event coalescers — buffer rapid text_delta / tool_use_args_delta. */
-  const coalescersRef = useRef<Map<string, ReturnType<typeof createEventCoalescer>>>(new Map());
-  /** Max snapshot seq currently buffered inside each bucket's coalescer window. */
-  const coalescerSeqRef = useRef<Map<string, number>>(new Map());
   const permissionModeRef = useRef<PermissionMode | null>(permissionMode);
   // A persisted project-config route can outlive a removed project. Fail back
   // to chat instead of leaving a full-page overlay with no project to render.
@@ -984,10 +969,9 @@ function App() {
     activeBucketRef.current = activeBucket;
   }, [activeBucket]);
   useEffect(() => {
-    transcriptsRef.current = transcripts;
     mainChatRef.current = mainChat;
     questionHoldersRef.current = questionHolders;
-  }, [transcripts, mainChat, questionHolders]);
+  }, [mainChat, questionHolders]);
   // Fetch the no-repo sandbox cwd once; a no-repo send passes it explicitly.
   useEffect(() => {
     window.codeshell
@@ -1076,8 +1060,7 @@ function App() {
   // "draft" state. A real session row only appears after the user
   // actually sends a message (see `send` below).
 
-  const { appliedSeqRef, setBusyForKey } = useBucketRuntime({
-    transcripts,
+  const { setBusyForKey } = useBucketRuntime({
     busySinceRef,
     setBusyKeys,
   });
@@ -1187,11 +1170,8 @@ function App() {
   });
 
   const autoCompaction = useHostSubscriptions({
-    services: { toast, t, dispatch, dispatchQuestion },
+    services: { toast, t, dispatchQuestion },
     routing: {
-      coalescersRef,
-      coalescerSeqRef,
-      appliedSeqRef,
       engineToBucketRef,
       sessionIndicesRef,
       runningBucketRef,
@@ -1199,7 +1179,6 @@ function App() {
       steeredIdsRef,
       activeBucketRef,
       quickChatSessionsRef,
-      transcriptsRef,
       questionHoldersRef,
     },
     permissions: {
@@ -1268,7 +1247,7 @@ function App() {
       compactingBucketsRef,
       setCompactingBuckets,
     },
-    transcript: { dispatch, transcriptsRef, mainChat, mainChatRef, dispatchMain },
+    transcript: { mainChat, mainChatRef, dispatchMain },
     approvals: {
       approval,
       approvalQueue,
@@ -1372,13 +1351,13 @@ function App() {
       defaultPermissionMode,
       quickChatDefaultModelKey,
       resolveEngineSessionIdForBucket,
-      dispatch,
+      forgetLocal: (bucket) => dispatchMain({ type: "forget", bucket }),
       approvalBucketsRef,
       setApprovalQueue,
       setApproval,
       setBusyForKey,
     },
-    stream: { runningBucketRef, coalescersRef, coalescerSeqRef, appliedSeqRef },
+    stream: { runningBucketRef },
     shell: { toast, t, setViewMode },
   });
 
@@ -1573,9 +1552,6 @@ function App() {
     dispatchMain,
     engineToBucketRef,
     runningBucketRef,
-    coalescersRef,
-    coalescerSeqRef,
-    appliedSeqRef,
     setBusyForKey,
     setUnreadBuckets,
     setQueuedInputs,
@@ -3260,6 +3236,7 @@ function App() {
               >
                 <PanelCatalogContext.Provider value={panelCatalog}>
                   <SessionPanelDock
+                    setBusyForKey={setBusyForKey}
                     panelBuckets={panelBuckets}
                     panelByBucket={panelByBucket}
                     activeBucket={activeBucket}
@@ -3280,7 +3257,6 @@ function App() {
                     updateAnchorComment={updateAnchorComment}
                     resolveEngineSessionIdForBucket={resolveEngineSessionIdForBucket}
                     quickChatSessions={quickChatSessions}
-                    transcripts={transcripts}
                     mainChat={mainChat}
                     busyKeys={busyKeys}
                     approvalForBucket={approvalForBucket}

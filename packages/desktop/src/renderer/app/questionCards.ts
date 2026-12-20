@@ -3,12 +3,34 @@ import type { ApprovalResolvedEnvelope } from "../../preload/types";
 import { approvalIdentity, approvalIdentityParts } from "../approvals/approvalRecords";
 import type { TFunction } from "../i18n/I18nProvider";
 import { findAskUserOrigin } from "../streamRouting";
-import type { TranscriptsAction } from "../transcriptsReducer";
-import type { AskUserMessage, Message } from "../types";
+import type { AskUserMessage, AskUserOption, Message } from "../types";
 
-export type QuestionProjection = Extract<TranscriptsAction, { type: "ask_user" }>;
-export type QuestionAnswered = Extract<TranscriptsAction, { type: "ask_user_answered" }>;
-/** Where question cards are shown: quick-chat transcripts and main-chat local cards. */
+/** A live question from the approval channel, projected as a card into one bucket. */
+export interface QuestionProjection {
+  type: "ask_user";
+  bucket: string;
+  requestId: string;
+  toolCallId?: string;
+  engineSessionId?: string;
+  source?: "external-runtime";
+  expiresAt?: number;
+  question: string;
+  header?: string;
+  options?: AskUserOption[];
+  multiSelect: boolean;
+  optionsOnly?: boolean;
+  maxAnswerLength?: number;
+  asynchronous?: boolean;
+  keepWaitable?: boolean;
+  skippable?: boolean;
+}
+export interface QuestionAnswered {
+  type: "ask_user_answered";
+  bucket: string;
+  requestId: string;
+  answer: string;
+}
+/** Where question cards are shown: the local cards of each chat bucket. */
 export type QuestionHolders = Record<string, { messages: readonly Message[] }>;
 export type QuestionDispatch = (action: QuestionProjection | QuestionAnswered) => void;
 

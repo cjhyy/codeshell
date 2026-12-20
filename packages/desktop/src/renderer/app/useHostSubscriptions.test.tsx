@@ -10,12 +10,12 @@ import {
   type SessionIndex,
 } from "../transcripts";
 import { compactSidebarSessions, sortSidebarSessions } from "../sidebarSessionVisibility";
-import { transcriptsReducer, type TranscriptsAction } from "../transcriptsReducer";
+import { mainChatReducer, type MainChatAction, type MainChatLocalMap } from "./mainChatLocal";
 import { serverResolvedQuestionLabel, useHostSubscriptions } from "./useHostSubscriptions";
 import { approvalKey } from "../approvals/approvalRecords";
 import type { PendingQuestion } from "./questionCards";
 import type { TFunction } from "../i18n/I18nProvider";
-import { INITIAL_STATE, type ApprovalState, type AskUserMessage } from "../types";
+import { type ApprovalState, type AskUserMessage, type Message } from "../types";
 import type { ApprovalRequestEnvelope, ApprovalResolvedEnvelope } from "../../preload/types";
 import type { PermissionMode } from "../chat/PermissionPill";
 import { bindThemeSoundPlayer, ThemeAudioPlayback, ThemeSoundPlayer } from "../theme-audio";
@@ -55,6 +55,20 @@ const announcement = (sessionId: string) => ({
   clientMessageId: `request:${sessionId}`,
 });
 
+/** The card store, plus a test-only wholesale replacement of one bucket's cards. */
+type CardAction =
+  | MainChatAction
+  | { type: "hydrate"; bucket: string; state: { messages: readonly Message[] } };
+function cardsReducer(map: MainChatLocalMap, action: CardAction): MainChatLocalMap {
+  if (action.type !== "hydrate") return mainChatReducer(map, action);
+  const messages = action.state.messages.filter((m): m is AskUserMessage => m.kind === "ask_user");
+  return {
+    ...map,
+    [action.bucket]: { messages, activeGoal: map[action.bucket]?.activeGoal ?? null },
+  };
+}
+let dispatchCards: (action: CardAction) => void = () => {};
+
 describe("host subscriptions and recovery", () => {
   let hook: Awaited<ReturnType<typeof renderHook<void>>> | undefined;
   let savedStorage: PropertyDescriptor | undefined;
@@ -65,7 +79,7 @@ describe("host subscriptions and recovery", () => {
   let collapsed: ReturnType<typeof cell<Set<string>>>;
   let revealed: ReturnType<typeof cell<Record<string, string>>>;
   let params: Parameters<typeof useHostSubscriptions>[0];
-  let actions: TranscriptsAction[];
+  let actions: CardAction[];
   let busy: Set<string>;
   let resolveCwds: (cwds: string[]) => Promise<unknown[]>;
   let readApprovals: () => Promise<ApprovalRequestEnvelope[]>;
@@ -174,14 +188,9 @@ describe("host subscriptions and recovery", () => {
       services: {
         toast: () => {},
         t: ((key: string) => key) as any,
-        dispatch: (action) => actions.push(action),
-        // Question cards go wherever the test keeps its card store.
-        dispatchQuestion: (action) => params.services.dispatch(action),
+        dispatchQuestion: (action) => actions.push(action),
       },
       routing: {
-        coalescersRef: { current: new Map() },
-        coalescerSeqRef: { current: new Map() },
-        appliedSeqRef: { current: new Map() },
         engineToBucketRef: { current: new Map() },
         sessionIndicesRef: { current: indices.value },
         runningBucketRef: { current: null },
@@ -189,13 +198,7 @@ describe("host subscriptions and recovery", () => {
         steeredIdsRef: { current: new Set() },
         activeBucketRef: { current: bucketKey("project", "pinned-4") },
         quickChatSessionsRef: { current: {} },
-        transcriptsRef: { current: {} },
-        questionHoldersRef: {
-          get current() {
-            return params.routing.transcriptsRef.current;
-          },
-          set current(_value) {},
-        },
+        questionHoldersRef: { current: {} },
       },
       permissions: {
         approvalBucketsRef: { current: new Map() },
@@ -589,21 +592,23 @@ describe("host subscriptions and recovery", () => {
       answer: "Original answer",
     });
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {
-        [bucket]: { ...INITIAL_STATE, messages: questions },
+      const [transcripts, dispatch] = useReducer(cardsReducer, {
+        [bucket]: { messages: questions, activeGoal: null },
       });
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages[0]).not.toHaveProperty("answer");
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages[0]).not.toHaveProperty(
+      "answer",
+    );
     await act(async () => {
       read.resolve([
         { ...approval("external-approval-live", "__ask_user__"), source: "external-runtime" },
       ]);
       await flushMicrotasks();
     });
-    const messages = params.routing.transcriptsRef.current[bucket]!.messages;
+    const messages = params.routing.questionHoldersRef.current[bucket]!.messages;
     expect(messages).toContainEqual(
       expect.objectContaining({
         requestId: "external-approval-expired",
@@ -630,9 +635,9 @@ describe("host subscriptions and recovery", () => {
   test("a replaced card store gets back an earlier pending native question in its original session", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const question = {
@@ -643,13 +648,13 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onApprovalRequest")!(question);
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toHaveLength(1);
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toHaveLength(1);
     for (let restore = 0; restore < 2; restore++) {
       await act(async () => {
-        params.services.dispatch({ type: "hydrate", bucket, state: INITIAL_STATE });
+        dispatchCards({ type: "hydrate", bucket, state: { messages: [] } });
         await flushMicrotasks();
       });
-      expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+      expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
         expect.objectContaining({
           kind: "ask_user",
           requestId: question.requestId,
@@ -659,7 +664,7 @@ describe("host subscriptions and recovery", () => {
       ]);
     }
     expect(
-      params.routing.transcriptsRef.current[params.routing.activeBucketRef.current],
+      params.routing.questionHoldersRef.current[params.routing.activeBucketRef.current],
     ).toBeUndefined();
     expect(approveCalls).toEqual([]);
   });
@@ -669,9 +674,9 @@ describe("host subscriptions and recovery", () => {
     readApprovals = () => read.promise;
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const question = approval("answered-on-phone", "__ask_user__");
@@ -685,7 +690,6 @@ describe("host subscriptions and recovery", () => {
       read.resolve([question]);
       await flushMicrotasks();
       const cached = {
-        ...INITIAL_STATE,
         messages: [
           {
             kind: "ask_user" as const,
@@ -697,10 +701,10 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({ type: "hydrate", bucket, state: cached });
+      dispatchCards({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
       expect.objectContaining({ requestId: question.requestId, answer: "Read only" }),
     ]);
     expect(approveCalls).toEqual([]);
@@ -714,15 +718,15 @@ describe("host subscriptions and recovery", () => {
     readApprovals = async () => [question];
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages ?? []).toEqual([]);
+    expect(params.routing.questionHoldersRef.current[bucket]?.messages ?? []).toEqual([]);
     expect(approveCalls).toEqual([]);
   });
 
@@ -740,9 +744,9 @@ describe("host subscriptions and recovery", () => {
   test("a live native question retires at its absolute deadline without a resolution event", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
@@ -756,7 +760,7 @@ describe("host subscriptions and recovery", () => {
       await new Promise((resolve) => setTimeout(resolve, 70));
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
       expect.objectContaining({
         requestId: "deadline-without-notification",
         answer: "msg.ask.timedOut",
@@ -768,9 +772,9 @@ describe("host subscriptions and recovery", () => {
   test("a timeout still retires a card restored after the pending snapshot and resolution", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
@@ -779,7 +783,6 @@ describe("host subscriptions and recovery", () => {
         sessionId: "pinned-1",
       });
       const cached = {
-        ...INITIAL_STATE,
         messages: [
           {
             kind: "ask_user" as const,
@@ -790,10 +793,10 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({ type: "hydrate", bucket, state: cached });
+      dispatchCards({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toContainEqual(
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toContainEqual(
       expect.objectContaining({
         requestId: "external-approval-timeout",
         answer: "msg.ask.timedOut",
@@ -804,9 +807,9 @@ describe("host subscriptions and recovery", () => {
   test("an explicit Core expiry stays timed out after its card is restored", async () => {
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     await act(async () => {
@@ -817,7 +820,6 @@ describe("host subscriptions and recovery", () => {
         status: "expired",
       });
       const cached = {
-        ...INITIAL_STATE,
         messages: [
           {
             kind: "ask_user" as const,
@@ -828,10 +830,10 @@ describe("host subscriptions and recovery", () => {
           },
         ],
       };
-      params.services.dispatch({ type: "hydrate", bucket, state: cached });
+      dispatchCards({ type: "hydrate", bucket, state: cached });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]!.messages).toEqual([
+    expect(params.routing.questionHoldersRef.current[bucket]!.messages).toEqual([
       expect.objectContaining({ requestId: "native-expiry", answer: "msg.ask.timedOut" }),
     ]);
   });
@@ -841,9 +843,9 @@ describe("host subscriptions and recovery", () => {
     readApprovals = () => read.promise;
     const bucket = bucketKey("project", "pinned-1");
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const old = {
@@ -865,7 +867,7 @@ describe("host subscriptions and recovery", () => {
       read.resolve([old]);
       await flushMicrotasks();
     });
-    const messages = params.routing.transcriptsRef.current[bucket]!.messages;
+    const messages = params.routing.questionHoldersRef.current[bucket]!.messages;
     expect(messages).toContainEqual(
       expect.objectContaining({ requestId: old.requestId, answer: "msg.ask.cancelled" }),
     );
@@ -1285,10 +1287,10 @@ describe("host subscriptions and recovery", () => {
   test("asynchronous questions survive turn completion and resolve with the actual remote answer", async () => {
     const bucket = bucketKey("project", "pinned-1");
     params.routing.engineToBucketRef.current.set("pinned-1", bucket);
-    params.services.dispatch = (action) => {
+    params.services.dispatchQuestion = (action) => {
       actions.push(action);
-      params.routing.transcriptsRef.current = transcriptsReducer(
-        params.routing.transcriptsRef.current,
+      params.routing.questionHoldersRef.current = mainChatReducer(
+        params.routing.questionHoldersRef.current as MainChatLocalMap,
         action,
       );
     };
@@ -1303,7 +1305,7 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    const pending = params.routing.transcriptsRef.current[bucket]?.messages.find(
+    const pending = params.routing.questionHoldersRef.current[bucket]?.messages.find(
       (message) => message.kind === "ask_user",
     );
     expect(pending).toMatchObject({
@@ -1322,7 +1324,7 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages).toContainEqual(
+    expect(params.routing.questionHoldersRef.current[bucket]?.messages).toContainEqual(
       expect.objectContaining({ requestId: "async-question", answer: "Read only" }),
     );
   });
@@ -1331,17 +1333,17 @@ describe("host subscriptions and recovery", () => {
     const bucket = bucketKey("project", "pinned-1");
     params.routing.engineToBucketRef.current.set("pinned-1", bucket);
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const question = approval("fast-answer", "__ask_user__");
     question.request.args = { ...question.request.args, asynchronous: true };
     await act(async () => {
       listeners.get("onApprovalRequest")!(question);
-      // The request dispatch is queued and no card exists in transcriptsRef yet.
-      expect(params.routing.transcriptsRef.current[bucket]).toBeUndefined();
+      // The request dispatch is queued and no card exists in the card store yet.
+      expect(params.routing.questionHoldersRef.current[bucket]).toBeUndefined();
       listeners.get("onApprovalResolved")!({
         requestId: question.requestId,
         sessionId: "pinned-1",
@@ -1350,11 +1352,11 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    expect(params.routing.transcriptsRef.current[bucket]?.messages).toContainEqual(
+    expect(params.routing.questionHoldersRef.current[bucket]?.messages).toContainEqual(
       expect.objectContaining({ requestId: "fast-answer", answer: "Read only" }),
     );
     expect(
-      params.routing.transcriptsRef.current[params.routing.activeBucketRef.current],
+      params.routing.questionHoldersRef.current[params.routing.activeBucketRef.current],
     ).toBeUndefined();
   });
 
@@ -1540,9 +1542,9 @@ describe("host subscriptions and recovery", () => {
     const bucket = bucketKey("project", id);
     params.routing.engineToBucketRef.current.set(id, bucket);
     hook = await renderHook(() => {
-      const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-      params.services.dispatch = dispatch;
-      params.routing.transcriptsRef.current = transcripts;
+      const [transcripts, dispatch] = useReducer(cardsReducer, {});
+      params.services.dispatchQuestion = dispatchCards = dispatch;
+      params.routing.questionHoldersRef.current = transcripts;
       useHostSubscriptions(params);
     });
     const send = (event: unknown) => listeners.get("onStreamEvent")!({ sessionId: id, event });
@@ -1596,7 +1598,6 @@ describe("host subscriptions and recovery", () => {
     await act(async () => {
       placement.resolve([{ projectId: "project", rootId: "root", created: false }]);
       await flushMicrotasks();
-      params.routing.coalescersRef.current.get(bucketKey("project", "delegated"))?.flush();
     });
     const bucket = bucketKey("project", "delegated");
     expect(revealed.value.project).toBe("delegated");
@@ -1653,7 +1654,6 @@ describe("host subscriptions and recovery", () => {
       stream({ sessionId: "delegated", event: { type: "turn_complete" } });
       listeners.get("onPetDelegationSession")!(announcement("delegated"));
       await flushMicrotasks();
-      params.routing.coalescersRef.current.get(bucketKey("project", "delegated"))?.flush();
     });
     expect(busy.has(bucketKey("project", "delegated"))).toBe(false);
     expect(actions).toEqual([]);
@@ -1890,9 +1890,9 @@ describe("host subscriptions and recovery", () => {
       published = cell<PendingQuestion[]>([]);
       params.permissions.setPendingQuestions = published.set;
       hook = await renderHook(() => {
-        const [transcripts, dispatch] = useReducer(transcriptsReducer, {});
-        params.services.dispatch = dispatch;
-        params.routing.transcriptsRef.current = transcripts;
+        const [transcripts, dispatch] = useReducer(cardsReducer, {});
+        params.services.dispatchQuestion = dispatchCards = dispatch;
+        params.routing.questionHoldersRef.current = transcripts;
         useHostSubscriptions(params);
         return dispatch;
       });

@@ -94,7 +94,7 @@ const source = `
         projects={[]} updatePanelBucket={panels.updatePanelBucket} onRevealConsumed={panels.onRevealConsumed} onOpenCliSessionConsumed={panels.onOpenCliSessionConsumed}
         panelWidth={paneWidth} beginPanelResize={noop} onAttachImage={noop} anchorsByBucket={panels.anchorsByBucket} removeAnchor={panels.removeAnchor}
         updateAnchorComment={panels.updateAnchorComment} resolveEngineSessionIdForBucket={controls.resolveEngineSessionIdForBucket}
-        quickChatSessions={quickChatSessions} transcripts={{}} busyKeys={new Set()} approvalForBucket={()=>null} noRepoCwd={null}
+        quickChatSessions={quickChatSessions} mainChat={{}} setBusyForKey={noop} busyKeys={new Set()} approvalForBucket={()=>null} noRepoCwd={null}
         permissionOverrides={{}} defaultPermissionMode="default" modelOverrides={{}} defaultSessionModelKey={null} defaultActiveModelKey={null}
         quickChatDrafts={{}} quickChatAttachments={{}} modelOptions={[]} imageDetail={undefined} setQuickChatPermission={noop} setQuickChatModel={noop}
         ensureQuickChatSession={noop} cleanupQuickChatPanelSession={noop} restartQuickChatSession={noop} setQuickChatDraft={noop} setQuickChatAttachmentState={noop}

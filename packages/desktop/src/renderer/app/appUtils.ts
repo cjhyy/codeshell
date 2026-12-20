@@ -4,7 +4,6 @@ import type { OpenCliSessionRequest } from "../cc-room/types";
 import type { ImageAttachment } from "../chat/attachments";
 import type { ComposerMetadata } from "../chat/composerMetadata";
 import type { PermissionMode } from "../chat/PermissionPill";
-import type { MessagesReducerState } from "../types";
 import type { PanelTab } from "../view";
 import type { SubagentSelection } from "../subagents/SubagentNavigation";
 import { mergeLegacyTerminalTabs } from "../panels/terminalTabsState";
@@ -112,11 +111,6 @@ export function parsePanelBucket(bucket: string): {
  * and main compares this string for equality across IPC.
  */
 export { browserPartitionForBucket } from "../../shared/browser-profile";
-
-export function quickChatLiveTurnActive(state: MessagesReducerState, busy: boolean): boolean {
-  const lastMessage = state.messages[state.messages.length - 1];
-  return busy && (state.streamingAssistantId !== null || lastMessage?.kind === "user");
-}
 
 export function resolveMainComposerBucket(
   request: string | { bucket?: string; continueGoal?: boolean; goalReplyKey?: string } | undefined,

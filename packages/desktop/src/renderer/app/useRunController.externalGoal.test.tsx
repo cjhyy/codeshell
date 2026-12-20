@@ -149,7 +149,6 @@ async function mountBusyExternal(goal: ActiveGoal | null, queued: boolean) {
     },
     transcript: {
       dispatch: (action) => actions.push(action),
-      transcriptsRef: { current: {} },
       mainChat: { [A]: { messages: [], activeGoal: goal } },
       mainChatRef: { current: { [A]: { messages: [], activeGoal: goal } } },
       dispatchMain: (action) => {

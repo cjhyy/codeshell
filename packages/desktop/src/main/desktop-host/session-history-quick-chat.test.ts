@@ -133,6 +133,9 @@ test("blank and forked quick chats are readable through Host v3 but never listed
     const page = sessionV3[open].result.parse(result(await desktop(open, address)));
     expect(page.session).toMatchObject({ sessionId, projectId: f.scope.projectId });
     expect(page.turns.map((turn) => turn.turnId)).toContain(runId);
+    // Like Codex /side: the parent's history stays in the child's model context
+    // only; the side chat shows its own turns.
+    expect(page.turns.map((turn) => turn.turnId)).not.toContain("p1");
     const turnItems = sessionV3[items].result.parse(
       result(await desktop(items, { ...address, turnId: runId })),
     );

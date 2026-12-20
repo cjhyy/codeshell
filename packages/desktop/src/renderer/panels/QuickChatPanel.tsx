@@ -19,9 +19,9 @@ interface Props {
   chatComponent?: React.ComponentType<React.ComponentProps<typeof ChatView>>;
   sessionId: string;
   creationNonce: string;
+  /** Live question cards only; the history is `sessionFeed`. */
   messages: Message[];
-  turnEpoch?: number;
-  liveTurnActive?: boolean;
+  sessionFeed?: React.ComponentProps<typeof ChatView>["sessionFeed"];
   cwd?: string | null;
   busy: boolean;
   creationStatus: QuickChatCreationStatus;
@@ -62,8 +62,7 @@ export function QuickChatPanel({
   sessionId,
   creationNonce,
   messages,
-  turnEpoch,
-  liveTurnActive,
+  sessionFeed,
   cwd,
   busy,
   creationStatus,
@@ -195,9 +194,8 @@ export function QuickChatPanel({
           <ChatComponent
             variant="quickChat"
             messages={messages}
-            turnEpoch={turnEpoch}
+            sessionFeed={sessionFeed}
             engineSessionId={sessionId}
-            liveTurnActive={liveTurnActive}
             onSend={onSend}
             onStop={onStop}
             busy={busy}

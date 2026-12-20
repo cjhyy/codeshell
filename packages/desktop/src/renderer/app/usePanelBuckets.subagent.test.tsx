@@ -92,7 +92,7 @@ describe("subagent conversation dock requests", () => {
         quickChatDefaultModelKey: null,
         resolveEngineSessionIdForBucket: (bucket) =>
           bucket === firstBucket ? "engine-parent-a" : "engine-parent-b",
-        dispatch: () => {},
+        forgetLocal: () => {},
         approvalBucketsRef: useRef(new Map()),
         setApprovalQueue: () => {},
         setApproval: () => {},
@@ -100,9 +100,6 @@ describe("subagent conversation dock requests", () => {
       },
       stream: {
         runningBucketRef: useRef(null),
-        coalescersRef: useRef(new Map()),
-        coalescerSeqRef: useRef(new Map()),
-        appliedSeqRef: useRef(new Map()),
       },
       shell: {
         toast: () => {},

@@ -20,7 +20,7 @@ import { foldTranscript } from "../renderer/automation/foldTranscript";
 import { projectAskUserToolCards } from "../renderer/messages/askUserToolProjection";
 import { readApprovalSubmission, externalDecisionPayload } from "../preload/approval-submission";
 import { submitAskUserAnswer } from "../renderer/app/submitAskUserAnswer";
-import { transcriptsReducer } from "../renderer/transcriptsReducer";
+import { mainChatReducer } from "../renderer/app/mainChatLocal";
 import { findAskUserOrigin } from "../renderer/streamRouting";
 import { questionAnswerTooLong } from "../shared/structured-question-answer";
 import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
@@ -359,8 +359,7 @@ for (const [caseName, id, name, field, indices, draft, want] of [
     if (indices.length) expect(args.optionsOnly).toBe(true);
     const bucket = "proj::" + biz;
     let state: any = {};
-    const put = (action: any) => (state = transcriptsReducer(state, { bucket, ...action }));
-    put({ type: "stream", event: f.live[0] });
+    const put = (action: any) => (state = mainChatReducer(state, { bucket, ...action }));
     const presentation = {
       type: "ask_user",
       question: q,
@@ -399,7 +398,6 @@ for (const [caseName, id, name, field, indices, draft, want] of [
     f.stop();
     const h = await f.complete();
     put({ type: "ask_user_answered", requestId: card.requestId, answer });
-    for (const event of f.live.slice(1)) put({ type: "stream", event });
     const visible = projectAskUserToolCards(state[bucket].messages, tr as any);
     expect(visible.filter((x) => x.kind === "ask_user" || x.kind === "tool")).toHaveLength(1);
     expect(f.cards).toHaveLength(1);
@@ -793,8 +791,7 @@ test("contract no answered receipt paired with skipped cold outcome on long free
   expect(questionAnswerTooLong(answer, card.request.args.maxAnswerLength)).toBe(false);
   expect(questionAnswerTooLong(rejected, undefined)).toBe(false);
   let state: any = {};
-  const put = (action: any) => (state = transcriptsReducer(state, { bucket: biz, ...action }));
-  put({ type: "stream", event: f.live[0] });
+  const put = (action: any) => (state = mainChatReducer(state, { bucket: biz, ...action }));
   put({
     type: "ask_user",
     question: q,
@@ -823,7 +820,6 @@ test("contract no answered receipt paired with skipped cold outcome on long free
   const h = await f.complete();
   const recorded = h.cold.find((x) => x.kind === "tool");
   put({ type: "ask_user_answered", requestId: card.requestId, answer });
-  for (const event of f.live.slice(1)) put({ type: "stream", event });
   const visible = projectAskUserToolCards(state[biz].messages, tr as any).find(
     (x) => x.kind === "ask_user",
   ) as any;

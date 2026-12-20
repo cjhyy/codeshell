@@ -3,7 +3,6 @@ import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
 import { useRunController } from "./useRunController";
-import { transcriptsReducer } from "../transcriptsReducer";
 import { mainChatReducer } from "./mainChatLocal";
 import { runDeliveryCheck } from "./runDeliveryReconcile";
 import type { SessionSnapshot } from "../../preload/session-stream-types";
@@ -124,17 +123,10 @@ async function mount(read: Read) {
       setCompactingBuckets: noop,
     },
     transcript: {
-      transcriptsRef: { current: {} },
-      dispatch: (action) => {
-        actions.push(action);
-        params.transcript.transcriptsRef.current = transcriptsReducer(
-          params.transcript.transcriptsRef.current,
-          action,
-        );
-      },
       mainChat: {},
       mainChatRef: { current: {} },
       dispatchMain: (action) => {
+        actions.push(action);
         params.transcript.mainChatRef.current = mainChatReducer(
           params.transcript.mainChatRef.current,
           action,

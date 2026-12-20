@@ -59,7 +59,7 @@ import {
   type QuickChatSessionRef,
 } from "../quickChatSession";
 import { browserPartitionForBucket, parsePanelBucket } from "./appUtils";
-import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
+import { quickChatView } from "./useQuickChatFeed";
 import type { ApprovalState } from "../types";
 import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
 import { timePhase } from "../perf";
@@ -136,10 +136,7 @@ interface Params {
     setCompactingBuckets: Dispatch<SetStateAction<Set<string>>>;
   };
   transcript: {
-    /** Quick-chat transcripts; main-chat history comes from the Session client. */
-    dispatch: Dispatch<TranscriptsAction>;
-    transcriptsRef: MutableRefObject<TranscriptsMap>;
-    /** Main-chat local state: question cards and the Goal control read. */
+    /** Local state: question cards and the Goal control read. */
     mainChat: MainChatLocalMap;
     mainChatRef: MutableRefObject<MainChatLocalMap>;
     dispatchMain: Dispatch<MainChatAction>;
@@ -185,7 +182,7 @@ export function useRunController({
     sessionModelError,
     externalHandoffPending,
   } = preferences;
-  const { dispatch, transcriptsRef, mainChat, mainChatRef } = transcript;
+  const { mainChat, mainChatRef } = transcript;
   const activeGoal = mainChat[activeBucket]?.activeGoal ?? null;
   const {
     setBusyForKey,
@@ -1033,12 +1030,30 @@ export function useRunController({
       opts.permissionMode = toCorePermissionMode(sendPermissionMode);
     }
 
-    dispatch({
-      type: "user_message",
-      bucket,
-      text: sendOpts.displayText ?? prompt,
-      clientMessageId,
-    });
+    // Like the main chat, the input shows at once through the Session client
+    // and stays there, with a retry, if it never reached the Host.
+    let staged: ReturnType<typeof stageWorkbenchInput> | undefined;
+    try {
+      const port = captureWorkbenchPort();
+      staged =
+        port &&
+        stageWorkbenchInput(
+          port,
+          quickChatProjectId ?? null,
+          engineSessionId,
+          clientMessageId,
+          false,
+          {
+            text: prompt,
+            displayText: sendOpts.displayText ?? prompt,
+            ...(attachments.length > 0 ? { attachments } : {}),
+            goalEnabled: false,
+          },
+        );
+    } catch (error) {
+      toast({ message: String((error as Error)?.message ?? error), variant: "error" });
+      return;
+    }
     setBusyForKey(bucket, true);
     runningBucketRef.current = bucket;
     engineToBucketRef.current.set(engineSessionId, bucket);
@@ -1072,6 +1087,7 @@ export function useRunController({
       );
 
     playThemeSound("send");
+    staged?.posted();
     void runAfterModelSwitch({
       sessionId: engineSessionId,
       model: sendModelKey,
@@ -1080,6 +1096,7 @@ export function useRunController({
       run: window.codeshell.run,
     })
       .then((r) => {
+        staged?.accepted();
         if (!isLiveGeneration()) return;
         setBusyForKey(bucket, false);
         if (runningBucketRef.current === bucket) {
@@ -1095,11 +1112,11 @@ export function useRunController({
         if (reason === "image_error" || reason === "model_error" || reason === "prompt_too_long") {
           playThemeSound("error");
           const detail = result?.text?.replace(/^ERROR:\s*/, "") || t("misc.app.requestRejected");
-          dispatch({ type: "turn_end", bucket, reason: "error", detail });
           toast({ message: detail, variant: "error" });
         }
       })
       .catch((err) => {
+        staged?.unknown();
         if (!isLiveGeneration()) return;
         playThemeSound("error");
         setBusyForKey(bucket, false);
@@ -1112,7 +1129,6 @@ export function useRunController({
           error: String((err as Error)?.message ?? err),
         });
         const detail = String((err as Error)?.message ?? err) || t("misc.app.requestRejected");
-        dispatch({ type: "turn_end", bucket, reason: "error", detail });
         toast({ message: detail, variant: "error" });
       });
   };
@@ -1580,17 +1596,17 @@ export function useRunController({
     const attempt = { launch, startedAt, relay: !!opts?.relay };
     stopping.current.set(bucket, attempt);
     const quickChat = isQuickChatBucket(bucket);
-    const snapshot = quickChat ? transcriptsRef.current[bucket] : undefined;
-    const runKey = snapshot?.activeStreamRunKey;
-    const run = runKey ? snapshot?.streamRuns?.[runKey] : undefined;
-    // The main chat's run is the Session's latest turn, as the shared client holds it.
+    // The run is the Session's latest turn, as the shared client holds it: the
+    // selected view for the main chat, the watched view for a quick chat.
     const latestTurn = () => {
+      if (!engineSessionId) return undefined;
+      if (quickChat) return quickChatView(engineSessionId)?.state.turns.at(-1);
       const client = workbenchClient();
-      return engineSessionId && client?.selectedSessionId === engineSessionId
+      return client?.selectedSessionId === engineSessionId
         ? client.current?.state.turns.at(-1)
         : undefined;
     };
-    const turn = quickChat ? undefined : latestTurn();
+    const turn = latestTurn();
     const stillCurrent = () => {
       if (
         stopping.current.get(bucket) !== attempt ||
@@ -1598,17 +1614,9 @@ export function useRunController({
         busySinceRef.current.get(bucket) !== startedAt
       )
         return false;
-      if (!quickChat) {
-        // A later turn of this Session is not the one Stop was pressed for.
-        const latest = latestTurn();
-        return !turn || turn.status !== "inProgress" || latest?.turnId === turn.turnId;
-      }
-      const current = transcriptsRef.current[bucket];
-      if (!runKey || !run || run.completed || run.stopped) return true;
-      const latest = current?.streamRuns?.[runKey];
-      return (
-        current?.activeStreamRunKey === runKey && !!latest && !latest.completed && !latest.stopped
-      );
+      // A later turn of this Session is not the one Stop was pressed for.
+      const latest = latestTurn();
+      return !turn || turn.status !== "inProgress" || latest?.turnId === turn.turnId;
     };
     const cancel = async () => {
       try {
@@ -1641,11 +1649,9 @@ export function useRunController({
       // Only a confirmed Stop retires the launch. Keep the route so its
       // final usage and delayed output can still reach the original turn.
       launchVersionsRef.current.delete(bucket);
-      const elapsedMs = startedAt !== undefined ? Date.now() - startedAt : undefined;
       setBusyForKey(bucket, false);
       if (runningBucketRef.current === bucket) runningBucketRef.current = null;
-      // The main chat shows the Host's interrupted turn; a quick chat marks its own.
-      if (quickChat) dispatch({ type: "turn_end", bucket, reason: "stopped", elapsedMs });
+      // The Host writes the interrupted turn.
     };
     void cancel().finally(() => {
       if (stopping.current.get(bucket) === attempt) stopping.current.delete(bucket);

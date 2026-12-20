@@ -79,7 +79,6 @@ function baseParams(toasts: unknown[]): Omit<Params, "approvals"> {
     },
     transcript: {
       dispatch: noop,
-      transcriptsRef: { current: {} },
       mainChat: {},
       mainChatRef: { current: {} },
       dispatchMain: noop,

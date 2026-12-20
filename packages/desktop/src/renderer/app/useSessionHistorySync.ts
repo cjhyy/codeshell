@@ -29,9 +29,6 @@ interface Params {
   dispatchMain: Dispatch<MainChatAction>;
   engineToBucketRef: MutableRefObject<Map<string, string>>;
   runningBucketRef: MutableRefObject<string | null>;
-  coalescersRef: MutableRefObject<Map<string, { discard(): void }>>;
-  coalescerSeqRef: MutableRefObject<Map<string, number>>;
-  appliedSeqRef: MutableRefObject<Map<string, number>>;
   setBusyForKey: (bucket: string, busy: boolean) => void;
   setUnreadBuckets: Dispatch<SetStateAction<Set<string>>>;
   setQueuedInputs: Dispatch<SetStateAction<QueuedInputState>>;
@@ -162,11 +159,6 @@ export function useSessionHistorySync(params: Params) {
     for (const bucket of deletedBuckets) {
       current.setBusyForKey(bucket, false);
       if (current.runningBucketRef.current === bucket) current.runningBucketRef.current = null;
-      // Discard buffered deltas before evicting so a delayed flush cannot restore them.
-      current.coalescersRef.current.get(bucket)?.discard();
-      current.coalescersRef.current.delete(bucket);
-      current.coalescerSeqRef.current.delete(bucket);
-      current.appliedSeqRef.current.delete(bucket);
       delete remaining[bucket];
       current.dispatchMain({ type: "forget", bucket });
     }

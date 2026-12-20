@@ -1264,3 +1264,9 @@ D3：新增清除命令，删 Host 库里该会话的目录行和历史行。`de
 D4：操作账本保持内存账本。检查改为接受 `ephemeral: true` 且 `startedAt` 相同的 `state.json`。快聊不进用量账本。
 
 D5：`forgetEphemeralSession` 只在显式关闭时删除，空闲卸载不再丢历史。
+
+**第 6 步，渲染层快聊改读 v3（12-20 落地）**
+
+快聊面板改由 `app/useQuickChatFeed.tsx` 用共享客户端 `watch` 读自己的会话，渲染走 `SessionMessages`；不改变主聊天的选中会话，关闭面板时 `client.close` 释放订阅。界面只显示快聊自己的轮次，父会话的历史留在子引擎的模型上下文里（与 Codex /side 一致，`session-history-quick-chat.test.ts` 已断言打开快聊不含父轮次）。发送先用 `stageWorkbenchInput` 暂存本地输入（附件气泡来自这里），运行失败只弹错误提示，不再在本地补一条结束行。忙碌状态按快聊自己会话最新一轮的状态更新。
+
+删除：`renderer/transcriptsReducer.ts` 及其测试、快聊的事件合并器、`turnEpoch`/`liveTurnActive` 等快聊旧参数；问题卡片统一放在 `app/mainChatLocal.ts`。`renderer/streamCoalescer.ts` 暂留，它的最后一个使用方 `main/output-journal-recovery.test.ts` 属于历史 IPC 删除那一批，随那一批一起删。测试搬迁见 `docs/todo/session-v2-step6-test-migration/quick-chat.test.md` 和 `transcriptsReducer.test.md` 第二张表。
