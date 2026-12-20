@@ -53,7 +53,6 @@ export type PhoneApp = Pick<
       | "composerChanging"
       | "composerCatalog"
       | "refreshComposer"
-      | "roomItemDetails"
       | "checkRoomWriter"
       | "roomWriter"
       | "checkDelivery"

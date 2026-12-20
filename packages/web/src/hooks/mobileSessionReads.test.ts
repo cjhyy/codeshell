@@ -677,3 +677,33 @@ test("project removal retires an open input scope and held changes, including on
     reads.disconnect(true);
   }
 });
+
+test("CLI room browser watches v3 independently, expands and reads details without changing selection", async () => {
+  const { reads, host, select, binds } = await fixture(true);
+  try {
+    await select();
+    const room = "room-room_abc_123";
+    host.answers[dir + "open"] = (p) => ({result: {
+      ...opened(p.sessionId), session: row(p.sessionId, {
+        source: {runtime: "codex", origin: "cli-room"}, link: "observing",
+      }),
+    }});
+    const watch = reads.watchRoom(room);
+    const view = await watch.ready;
+    expect(view.state.session?.link).toBe("observing");
+    expect(view.state.turns[0]?.turnId).toBe("turn");
+    await view.expand("turn");
+    expect((await view.readItems({turnId:"turn",itemIds:["c"]})).data[0])
+      .toMatchObject({result:{text:"file\n"}});
+    expect(host.methods()).toContain("session-v2/items/list");
+    expect(host.sent.some((event) => event.type === "session.v2.read" && event.method === dir + "subscribe" &&
+      (event.params as {sessionId: string}).sessionId === room)).toBe(true);
+    const beforeClose = host.count(dir + "unsubscribe");
+    expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
+    expect(binds).toEqual([sessionId]);
+    watch.close();
+    await settle();
+    expect(host.count(dir + "unsubscribe")).toBe(beforeClose + 1);
+    expect(reads.isBound(sessionId)).toBe(true);
+  } finally { reads.disconnect(); }
+});

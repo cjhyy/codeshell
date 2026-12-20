@@ -409,6 +409,38 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
+  test("view-only CLI uses the room Session and discards late opens across selection and leave", async () => {
+    const {hook, ws, host, sent} = await workHost();
+    const open = async (id: string) => {
+      await act(async () => {
+        hook.result.current.openCcSession(id, "/repo", "default");
+        await flushMicrotasks();
+        const request = sent().findLast((e) => e.type === "ccRoom.openSession");
+        expect(request).toMatchObject({view:true, sessionId:id});
+        ws.message({type:"ccRoom.opened",sessionId:id, requestId:request.requestId,roomId:id,status:"idle"});
+        await host.drain(settle);
+      });
+    };
+    try {
+      host.answers[openMethod] = (p) => p.sessionId === "room-first" ? undefined :
+        v3Opened(v3Row(p.sessionId, {origin:"cli-room",runtime:"claude-code"}));
+      await open("first");
+      expect(hook.result.current.loading.roomHistory).toBe(true);
+      const held = host.pending(openMethod)[0]!;
+      expect(held.params.sessionId).toBe("room-first");
+      await open("second");
+      await act(async () => {
+        host.reply(held, v3Opened(v3Row("room-first")));
+        await host.drain(settle);
+      });
+      expect(hook.result.current.workSessionRead.selection).toMatchObject({sessionId:"room-second",phase:"ready"});
+      expect(hook.result.current.loading.roomHistory).toBe(false);
+      expect(sent().some((event) => event.type === "session.select")).toBe(false);
+      await act(async () => { hook.result.current.leaveRoom(); await settle(); });
+      expect(hook.result.current.workSessionRead.selection).toBeUndefined();
+    } finally { await hook.unmount(); }
+  });
+
   test("offline navigation after disconnect cleanup retains the selected conversation", async () => {
     const { hook, ws, sent } = await connected();
     try {
@@ -436,93 +468,6 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
-  test("a CLI open is view-only and its reply carries the transcript: no separate subscribe", async () => {
-    const { hook, ws, sent } = await connected();
-    try {
-      await act(async () => {
-        hook.result.current.openCcSession("cli", "/repo", "default");
-        await flushMicrotasks();
-      });
-      const open = sent().findLast((event) => event.type === "ccRoom.openSession");
-      expect(open).toMatchObject({ sessionId: "cli", view: true, transcriptLimit: 150 });
-      await act(async () => {
-        ws.message({
-          type: "ccRoom.opened",
-          requestId: open.requestId,
-          sessionId: "cli",
-          roomId: "room",
-          status: "idle",
-          permissionMode: "default",
-          transcript: {
-            active: true,
-            messages: [{ role: "user", text: "earlier question", ts: 1 }],
-            hasMore: false,
-            totalCount: 1,
-            roomCursor: 7,
-          },
-        });
-        await flushMicrotasks();
-      });
-      expect(sent().some((event) => event.type === "ccRoom.subscribeTranscript")).toBe(false);
-      expect(hook.result.current.activeRoomId).toBe("room");
-      expect(JSON.stringify(hook.result.current.chat.items)).toContain("earlier question");
-      // The cheap room-log catch-up still closes the delivery race from roomCursor.
-      expect(sent().findLast((event) => event.type === "room.history")).toMatchObject({
-        roomId: "room",
-        sinceSeq: 7,
-      });
-      expect(hook.result.current.loading.roomHistory).toBe(true);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("an open reply without a transcript (older Host) falls back to subscribeTranscript", async () => {
-    const { hook, ws, sent } = await connected();
-    try {
-      await act(async () => {
-        hook.result.current.openCcSession("cli", "/repo", "default");
-        ws.message({ type: "ccRoom.opened", sessionId: "cli", roomId: "room", status: "running" });
-        await flushMicrotasks();
-      });
-      expect(sent().findLast((event) => event.type === "ccRoom.subscribeTranscript")).toMatchObject(
-        { roomId: "room", sessionId: "cli", cwd: "/repo", limit: 150 },
-      );
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  for (const feed of ["cli"] as const)
-    test(`disconnect clears cancelled ${feed} history loading`, async () => {
-      const { hook, ws } = await connected(true);
-      try {
-        await act(async () => {
-          if (feed === "native") hook.result.current.selectSession("native");
-          else {
-            hook.result.current.openCcSession("cli", "/repo", "default");
-            ws.message({
-              type: "ccRoom.opened",
-              sessionId: "cli",
-              roomId: "room",
-              status: "running",
-            });
-          }
-          await flushMicrotasks();
-        });
-        expect(
-          hook.result.current.loading[feed === "native" ? "sessionHistory" : "roomHistory"],
-        ).toBe(true);
-        await act(async () => {
-          ws.close();
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.loading.sessionHistory).toBe(false);
-        expect(hook.result.current.loading.roomHistory).toBe(false);
-      } finally {
-        await hook.unmount();
-      }
-    });
 });
 
 test("the initial active external session establishes viewer selection before its first send", async () => {
@@ -3414,413 +3359,6 @@ describe("useRemoteApp cc transcript streaming", () => {
     await hook.unmount();
   });
 
-  test("subscribes after opening, applies snapshot+seq catchup, and unsubscribes on leave", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-
-    await act(async () => {
-      ws.open();
-      ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      ws.message({
-        type: "room.projects.ok",
-        projects: [{ path: "/repo", name: "repo" }],
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.selectProject("/repo");
-      hook.result.current.openCcSession("thread-1", "/repo", "default");
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      ws.message({
-        type: "ccRoom.opened",
-        roomId: "room-1",
-        sessionId: "thread-1",
-        status: "running",
-      });
-      await flushMicrotasks();
-    });
-
-    const sentAfterOpen = ws.sent.map((payload) => JSON.parse(payload));
-    expect(sentAfterOpen).toContainEqual({
-      type: "ccRoom.subscribeTranscript",
-      roomId: "room-1",
-      cwd: "/repo",
-      sessionId: "thread-1",
-      limit: 150,
-      kind: "claude-code",
-    });
-
-    await act(async () => {
-      ws.message({
-        type: "ccRoom.transcriptSubscribed",
-        roomId: "room-1",
-        sessionId: "thread-1",
-        active: true,
-        messages: [{ role: "user", text: "initial" }],
-        hasMore: false,
-        totalCount: 1,
-        roomCursor: 5,
-      });
-      await flushMicrotasks();
-    });
-    expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
-      type: "room.history",
-      roomId: "room-1",
-      sinceSeq: 5,
-      page: true,
-      requestId: "room-history:1",
-      limit: 200,
-    });
-
-    await act(async () => {
-      ws.message({
-        type: "room.history.ok",
-        roomId: "room-1",
-        messages: [{ seq: 6, from: "agent", type: "text", text: "streamed on phone" }],
-        latestSeq: 6,
-        requestId: "room-history:1",
-        page: { snapshotId: "snapshot", throughSeq: 7, complete: false, nextCursor: "next-page" },
-      });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.chat.items).not.toMatchObject([{ text: "streamed on phone" }]);
-    expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
-      type: "room.history",
-      roomId: "room-1",
-      page: true,
-      cursor: "next-page",
-      limit: 200,
-      requestId: "room-history:1",
-    });
-    await act(async () => {
-      ws.message({
-        type: "room.message",
-        roomId: "room-1",
-        msg: { seq: 8, from: "agent", type: "text", text: "buffered live" },
-      });
-      ws.message({
-        type: "room.history.ok",
-        roomId: "room-1",
-        requestId: "stale-request",
-        messages: [{ seq: 7, from: "agent", type: "text", text: "stale must not apply" }],
-        latestSeq: 7,
-        page: { snapshotId: "snapshot", throughSeq: 7, complete: true },
-      });
-      ws.message({
-        type: "room.history.ok",
-        roomId: "room-1",
-        requestId: "room-history:1",
-        messages: [{ seq: 7, from: "agent", type: "text", text: "second page" }],
-        latestSeq: 7,
-        page: { snapshotId: "snapshot", throughSeq: 7, complete: true },
-      });
-      await flushMicrotasks();
-    });
-    expect(hook.result.current.chat.items).toMatchObject([
-      { kind: "user", text: "initial" },
-      { kind: "assistant", text: "streamed on phone", done: true },
-      { kind: "assistant", text: "second page", done: true },
-      { kind: "assistant", text: "buffered live", done: true },
-    ]);
-
-    await act(async () => {
-      hook.result.current.leaveRoom();
-      await flushMicrotasks();
-    });
-    expect(ws.sent.map((payload) => JSON.parse(payload))).toContainEqual({
-      type: "ccRoom.unsubscribeTranscript",
-      roomId: "room-1",
-    });
-
-    await hook.unmount();
-  });
-
-  for (const failure of ["recovery", "overflow"] as const)
-    test(`a ${failure} barrier cannot be bypassed by an in-flight final Room page`, async () => {
-      setupBrowser();
-      const hook = await renderHook(() => useRemoteApp());
-      const ws = FakeWebSocket.instances[0]!;
-      try {
-        await act(async () => {
-          ws.open();
-          ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-          ws.message({ type: "room.projects.ok", projects: [{ path: "/repo", name: "repo" }] });
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          hook.result.current.selectProject("/repo");
-          hook.result.current.openCcSession("thread-1", "/repo", "default");
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          ws.message({
-            type: "ccRoom.opened",
-            roomId: "room-1",
-            sessionId: "thread-1",
-            status: "running",
-          });
-          ws.message({
-            type: "ccRoom.transcriptSubscribed",
-            roomId: "room-1",
-            sessionId: "thread-1",
-            active: true,
-            messages: [{ role: "user", text: "visible-before-barrier" }],
-            hasMore: false,
-            totalCount: 1,
-            roomCursor: 5,
-          });
-          await flushMicrotasks();
-        });
-        await act(async () => {
-          ws.message({
-            type: "room.error",
-            roomId: "room-1",
-            requestId: "stale",
-            message: "stale-error-must-not-apply",
-          });
-          ws.message({
-            type: "room.history.ok",
-            roomId: "room-1",
-            requestId: "room-history:1",
-            messages: [{ seq: 6, from: "agent", type: "text", text: "pending-first-page" }],
-            latestSeq: 7,
-            page: { snapshotId: "frozen", throughSeq: 7, complete: false, nextCursor: "next" },
-          });
-          if (failure === "recovery")
-            ws.message({
-              type: "room.recovery",
-              roomId: "room-1",
-              message: "prefix rewrite requires recovery",
-            });
-          else
-            for (let n = 0; n <= 10000; n++)
-              ws.message({
-                type: "room.message",
-                roomId: "room-1",
-                msg: { seq: n + 8, from: "agent", type: "text", text: "pending-live" },
-              });
-          ws.message({
-            type: "room.history.ok",
-            roomId: "room-1",
-            requestId: "room-history:1",
-            messages: [{ seq: 7, from: "agent", type: "text", text: "must-not-commit-final-page" }],
-            latestSeq: 7,
-            page: { snapshotId: "frozen", throughSeq: 7, complete: true },
-          });
-          await flushMicrotasks();
-        });
-        expect(hook.result.current.chat.items).toMatchObject([
-          { kind: "user", text: "visible-before-barrier" },
-        ]);
-        expect(hook.result.current.chat.items).toHaveLength(1);
-        expect(hook.result.current.loading.roomHistory).toBe(false);
-        expect(hook.result.current.notice).not.toContain("stale-error");
-        expect(hook.result.current.notice).toContain(
-          failure === "recovery" ? "requires recovery" : "积压的消息过多",
-        );
-        const before = [...ws.sent];
-        await act(async () => saveUILanguage("en"));
-        expect(hook.result.current.notice).toContain(
-          failure === "recovery" ? "requires recovery" : "exceeds its limit",
-        );
-        expect(ws.sent).toEqual(before);
-      } finally {
-        await hook.unmount();
-      }
-    });
-
-  test("opening a second CC room unsubscribes the previous transcript before replacing its ref", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        ws.message({ type: "room.projects.ok", projects: [{ path: "/repo", name: "repo" }] });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        hook.result.current.selectProject("/repo");
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        hook.result.current.openCcSession("thread-A", "/repo", "default");
-        ws.message({
-          type: "ccRoom.opened",
-          roomId: "room-A",
-          sessionId: "thread-A",
-          status: "running",
-        });
-        await flushMicrotasks();
-        hook.result.current.openCcSession("thread-B", "/repo", "default");
-        ws.message({
-          type: "ccRoom.opened",
-          roomId: "room-B",
-          sessionId: "thread-B",
-          status: "running",
-        });
-        await flushMicrotasks();
-      });
-      const events = ws.sent.map((payload) => JSON.parse(payload));
-      const unsubscribe = events.findIndex(
-        (event) => event.type === "ccRoom.unsubscribeTranscript" && event.roomId === "room-A",
-      );
-      const subscribe = events.findIndex(
-        (event) => event.type === "ccRoom.subscribeTranscript" && event.roomId === "room-B",
-      );
-      expect(unsubscribe).toBeGreaterThanOrEqual(0);
-      expect(subscribe).toBeGreaterThan(unsubscribe);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("re-subscribes the active transcript after the phone socket reconnects", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const firstSocket = FakeWebSocket.instances[0]!;
-
-    await act(async () => {
-      firstSocket.open();
-      firstSocket.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      firstSocket.message({
-        type: "room.projects.ok",
-        projects: [{ path: "/repo", name: "repo" }],
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.selectProject("/repo");
-      hook.result.current.openCcSession("thread-1", "/repo", "default");
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      firstSocket.message({
-        type: "ccRoom.opened",
-        roomId: "room-1",
-        sessionId: "thread-1",
-        status: "running",
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      firstSocket.message({
-        type: "ccRoom.transcriptSubscribed",
-        roomId: "room-1",
-        sessionId: "thread-1",
-        active: true,
-        messages: [],
-        hasMore: false,
-        totalCount: 0,
-        roomCursor: 5,
-      });
-      await flushMicrotasks();
-    });
-
-    await act(async () => {
-      firstSocket.close();
-      window.dispatchEvent(new Event("online"));
-      await flushMicrotasks();
-    });
-    const reconnectedSocket = FakeWebSocket.instances[1]!;
-    expect(reconnectedSocket).toBeDefined();
-
-    await act(async () => {
-      reconnectedSocket.open();
-      reconnectedSocket.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-
-    expect(reconnectedSocket.sent.map((payload) => JSON.parse(payload))).toContainEqual({
-      type: "ccRoom.subscribeTranscript",
-      roomId: "room-1",
-      cwd: "/repo",
-      sessionId: "thread-1",
-      limit: 150,
-      kind: "claude-code",
-    });
-
-    await hook.unmount();
-  });
-
-  test("reconnect keeps the open room cwd after selecting another project", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const firstSocket = FakeWebSocket.instances[0]!;
-
-    await act(async () => {
-      firstSocket.open();
-      firstSocket.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      firstSocket.message({
-        type: "room.projects.ok",
-        projects: [
-          { path: "/repo-a", name: "repo-a" },
-          { path: "/repo-b", name: "repo-b" },
-        ],
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.selectProject("/repo-a");
-      hook.result.current.openCcSession("thread-a", "/repo-a", "default");
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      firstSocket.message({
-        type: "ccRoom.opened",
-        roomId: "room-a",
-        sessionId: "thread-a",
-        status: "running",
-      });
-      firstSocket.message({
-        type: "ccRoom.transcriptSubscribed",
-        roomId: "room-a",
-        sessionId: "thread-a",
-        active: true,
-        messages: [],
-        hasMore: false,
-        totalCount: 0,
-        roomCursor: 1,
-      });
-      await flushMicrotasks();
-    });
-    await act(async () => {
-      hook.result.current.selectProject("/repo-b");
-      await flushMicrotasks();
-    });
-
-    await act(async () => {
-      firstSocket.close();
-      window.dispatchEvent(new Event("online"));
-      await flushMicrotasks();
-    });
-    const reconnectedSocket = FakeWebSocket.instances[1]!;
-    await act(async () => {
-      reconnectedSocket.open();
-      reconnectedSocket.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-      await flushMicrotasks();
-    });
-
-    const transcriptSubscriptions = reconnectedSocket.sent
-      .map((payload) => JSON.parse(payload))
-      .filter((event) => event.type === "ccRoom.subscribeTranscript");
-    expect(transcriptSubscriptions).toEqual([
-      {
-        type: "ccRoom.subscribeTranscript",
-        roomId: "room-a",
-        cwd: "/repo-a",
-        sessionId: "thread-a",
-        limit: 150,
-        kind: "claude-code",
-      },
-    ]);
-
-    await hook.unmount();
-  });
 });
 
 describe("useRemoteApp shared workbench integration", () => {
@@ -5150,20 +4688,23 @@ describe("useRemoteApp CLI room controls", () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
     const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws);
+    host.rows = [v3Row("room-" + room.id, {origin:"cli-room",runtime:"claude-code"})];
     await act(async () => {
       ws.open();
       ws.message({
         type: "auth.ok",
         device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
         capabilities: modelSelection ? { ccRoomModelSelection: 1 } : {},
       });
       ws.message({ type: "room.projects.ok", projects: [{ path: "/repo", name: "repo" }] });
-      await flushMicrotasks();
+      await host.drain(flushMicrotasks);
     });
     await act(async () => {
       hook.result.current.selectProject("/repo");
       hook.result.current.openCcSession("thread-cli", "/repo", "bypassPermissions");
-      await flushMicrotasks();
+      await host.drain(flushMicrotasks);
       ws.message({
         type: "ccRoom.opened",
         roomId: room.id,
@@ -5171,7 +4712,7 @@ describe("useRemoteApp CLI room controls", () => {
         status: "running",
       });
       ws.message({ type: "room.list.ok", rooms: [room] });
-      await flushMicrotasks();
+      await host.drain(flushMicrotasks);
     });
     const sent = () => ws.sent.map((payload) => JSON.parse(payload));
     const approval = (requestId: string, askUser?: unknown) =>
@@ -5260,17 +4801,6 @@ describe("useRemoteApp CLI room controls", () => {
             },
           ],
         });
-        ws.message({
-          type: "ccRoom.transcriptSubscribed",
-          roomId: room.id,
-          sessionId: "thread-cli",
-          active: true,
-          messages: [{ role: "user", text: "kept transcript" }],
-          hasMore: false,
-          totalCount: 1,
-          roomCursor: 1,
-        });
-        await flushMicrotasks();
       });
       const transcript = hook.result.current.chat;
       const opens = () => sent().filter((event) => event.type === "ccRoom.openSession");
@@ -5331,7 +4861,7 @@ describe("useRemoteApp CLI room controls", () => {
       });
       expect(hook.result.current.activeRoom?.modelKey).toBeNull();
       expect(hook.result.current.chat).toBe(transcript);
-      expect(sent().filter((event) => event.type === "ccRoom.subscribeTranscript")).toHaveLength(1);
+      expect(sent().filter((event) => event.method === "session-v2/sessions/open")).toHaveLength(1);
     } finally {
       await hook.unmount();
     }
@@ -5824,11 +5354,6 @@ describe("useRemoteApp CLI room controls", () => {
       });
       expect(hook.result.current.activeSessionId).toBe("native-newer");
       expect(hook.result.current.activeRoom).toBeUndefined();
-      expect(
-        ws.sent
-          .map((payload) => JSON.parse(payload))
-          .filter((event) => event.type === "ccRoom.subscribeTranscript"),
-      ).toEqual([]);
     } finally {
       await hook.unmount();
     }
@@ -5964,7 +5489,7 @@ describe("useRemoteApp CLI room controls", () => {
     const { hook, ws, sent } = await openRoom();
     try {
       const subscriptions = () =>
-        sent().filter((event) => event.type === "ccRoom.subscribeTranscript").length;
+        sent().filter((event) => event.method === "session-v2/sessions/open").length;
       const subscribedBefore = subscriptions();
       await act(async () => {
         hook.result.current.setCcRoomPermissionMode!("acceptEdits");
@@ -6039,43 +5564,6 @@ describe("useRemoteApp CLI room controls", () => {
     const { hook, ws, sent } = await openRoom();
     try {
       await act(async () => {
-        ws.message({
-          type: "ccRoom.transcriptSubscribed",
-          roomId: room.id,
-          sessionId: "thread-cli",
-          active: true,
-          messages: [],
-          hasMore: false,
-          totalCount: 0,
-          roomCursor: 0,
-        });
-        await flushMicrotasks();
-        const history = sent().findLast((event) => event.type === "room.history");
-        ws.message({
-          type: "room.history.ok",
-          roomId: room.id,
-          requestId: history.requestId,
-          messages: [],
-          latestSeq: 0,
-          page: { snapshotId: "snapshot", throughSeq: 0, complete: true },
-        });
-        ws.message({
-          type: "room.message",
-          roomId: room.id,
-          msg: {
-            seq: 1,
-            from: "agent",
-            type: "tool",
-            tool: "Bash",
-            toolId: "t1",
-            summary: "sleep",
-          },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.chat.run).toBe("running");
-
-      await act(async () => {
         hook.result.current.stopRun();
         await flushMicrotasks();
       });
@@ -6084,210 +5572,6 @@ describe("useRemoteApp CLI room controls", () => {
 
       await act(async () => {
         ws.message({ type: "room.closed", roomId: room.id });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.chat.run).not.toBe("running");
-      expect(hook.result.current.activeRoom).toMatchObject({ id: room.id, open: false });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  async function runningRoom() {
-    const fixture = await openRoom();
-    const { ws, sent } = fixture;
-    await act(async () => {
-      ws.message({
-        type: "ccRoom.transcriptSubscribed",
-        roomId: room.id,
-        sessionId: "thread-cli",
-        active: true,
-        messages: [],
-        hasMore: false,
-        totalCount: 0,
-        roomCursor: 0,
-      });
-      await flushMicrotasks();
-      const history = sent().findLast((event) => event.type === "room.history");
-      ws.message({
-        type: "room.history.ok",
-        roomId: room.id,
-        requestId: history.requestId,
-        messages: [],
-        latestSeq: 0,
-        page: { snapshotId: "snapshot", throughSeq: 0, complete: true },
-      });
-      ws.message({
-        type: "room.message",
-        roomId: room.id,
-        msg: { seq: 1, from: "agent", type: "tool", tool: "Bash", toolId: "t1", summary: "sleep" },
-      });
-      await flushMicrotasks();
-    });
-    expect(fixture.hook.result.current.chat.run).toBe("running");
-    return fixture;
-  }
-
-  test("a room wait survives reconnect and paging once without clearing approvals or ending a turn", async () => {
-    const { hook, ws: first, approval } = await runningRoom();
-    let ws = first;
-    const reply = { seq: 2, ts: 20, from: "agent", type: "text", text: "reply" };
-    const wait = { seq: 3, ts: 30, from: "system", type: "status", text: "waiting" };
-    const live = (msg: unknown, roomId = room.id) =>
-      ws.message({ type: "room.message", roomId, msg });
-    const items = () => hook.result.current.chat.items.map((item) => item.kind);
-    try {
-      await act(async () => {
-        approval("still-open");
-        live(wait, "other-room");
-        live(reply);
-        live(wait);
-        live(wait);
-        await flushMicrotasks();
-      });
-      expect(items()).toEqual(["tool", "assistant", "system"]);
-      expect(hook.result.current.chat.run).toBe("running");
-      expect(hook.result.current.approvals.map((a) => a.requestId)).toContain("still-open");
-      await act(async () => {
-        ws.close();
-        window.dispatchEvent(new Event("online"));
-        await flushMicrotasks();
-      });
-      ws = FakeWebSocket.instances.at(-1)!;
-      expect(ws).not.toBe(first);
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
-        await flushMicrotasks();
-        ws.message({
-          type: "ccRoom.transcriptSubscribed",
-          roomId: room.id,
-          sessionId: "thread-cli",
-          active: true,
-          messages: [{ role: "assistant", text: "continued", ts: 40 }],
-          hasMore: true,
-          totalCount: 2,
-          startIndex: 1,
-          roomCursor: 4,
-          roomActivity: [wait, wait],
-        });
-        await flushMicrotasks();
-        const request = ws.sent
-          .map((line) => JSON.parse(line))
-          .findLast((e) => e.type === "room.history");
-        expect(request.sinceSeq).toBe(4);
-        const next = { ...wait, seq: 5, ts: 50, text: "waiting again" };
-        live(next);
-        ws.message({
-          type: "room.history.ok",
-          roomId: room.id,
-          requestId: request.requestId,
-          messages: [next],
-          latestSeq: 5,
-          page: { snapshotId: "catchup", throughSeq: 5, complete: true },
-        });
-        live(wait);
-        await flushMicrotasks();
-      });
-      expect(items()).toEqual(["assistant", "system"]);
-      await act(async () => {
-        const loaded = hook.result.current.loadEarlierHistory!();
-        await flushMicrotasks();
-        ws.message({
-          type: "ccRoom.readHistory.ok",
-          sessionId: "thread-cli",
-          messages: [{ role: "assistant", text: "reply", ts: 20 }],
-          hasMore: false,
-          totalCount: 2,
-          startIndex: 0,
-          before: 1,
-        });
-        await loaded;
-      });
-      expect(items()).toEqual(["assistant", "system", "assistant", "system"]);
-      expect(hook.result.current.chat.items.map((item) => "text" in item && item.text)).toEqual([
-        "reply",
-        "waiting",
-        "continued",
-        "waiting again",
-      ]);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("a late wait in a plain room cannot reappear after its sequence leaves the recent set", async () => {
-    setupBrowser();
-    const hook = await renderHook(() => useRemoteApp());
-    const ws = FakeWebSocket.instances[0]!;
-    const request = (type: string) =>
-      ws.sent.map((line) => JSON.parse(line)).findLast((e) => e.type === type);
-    try {
-      await act(async () => {
-        ws.open();
-        ws.message({ type: "auth.ok", capabilities: { roomCreate: 1 } });
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        hook.result.current.createCcRoom?.(room.cwd, room.kind, "default");
-        await flushMicrotasks();
-        ws.message({
-          type: "room.opened",
-          roomId: room.id,
-          status: "running",
-          requestId: request("room.create").requestId,
-        });
-        await flushMicrotasks();
-      });
-      const wait = { from: "system", type: "status", seq: 2, text: "old wait" };
-      const rows = [
-        { from: "agent", type: "text", seq: 1, text: "reply" },
-        wait,
-        ...Array.from({ length: 1000 }, (_, i) => ({
-          from: "system",
-          type: "approval",
-          seq: i + 3,
-        })),
-        { from: "agent", type: "turn_end", seq: 1003, reason: "completed" },
-        { from: "agent", type: "text", seq: 1004, text: "new turn" },
-      ];
-      await act(async () => {
-        for (let start = 0; start < rows.length; start += 200) {
-          const complete = start + 200 >= rows.length;
-          ws.message({
-            type: "room.history.ok",
-            roomId: room.id,
-            requestId: request("room.history").requestId,
-            messages: rows.slice(start, start + 200),
-            latestSeq: rows.length,
-            page: {
-              snapshotId: "many",
-              throughSeq: rows.length,
-              complete,
-              nextCursor: complete ? undefined : String(start + 200),
-            },
-          });
-        }
-        ws.message({ type: "room.message", roomId: room.id, msg: wait });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.chat.items.map((i) => i.kind)).toEqual([
-        "assistant",
-        "system",
-        "assistant",
-      ]);
-      expect(hook.result.current.chat.run).toBe("running");
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("a room closed on Desktop (only an authoritative room list arrives) ends the remote run", async () => {
-    const { hook, ws } = await runningRoom();
-    try {
-      // Desktop's close path republishes the room list; no room.closed reaches this phone.
-      await act(async () => {
-        ws.message({ type: "room.list.ok", rooms: [{ ...room, open: false }] });
         await flushMicrotasks();
       });
       expect(hook.result.current.chat.run).not.toBe("running");
@@ -6477,73 +5761,6 @@ describe("useRemoteApp CLI room controls", () => {
     }
   });
 
-  test("assistant output in another room marks it unread; opening it clears unread and approvals", async () => {
-    const { hook, ws, sent } = await openRoom();
-    try {
-      await act(async () => {
-        ws.message({ type: "room.list.ok", rooms: [room, other] });
-        ws.message({
-          type: "room.message",
-          roomId: other.id,
-          msg: { seq: 1, from: "agent", type: "tool", tool: "Bash", summary: "ls" },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.roomAttention).toEqual([]);
-      await act(async () => {
-        ws.message({
-          type: "room.message",
-          roomId: other.id,
-          msg: { seq: 2, from: "agent", type: "text", text: "done" },
-        });
-        ws.message({
-          type: "ccRoom.approvalRequest",
-          roomId: other.id,
-          req: { requestId: "o-1", toolName: "Bash", input: {} },
-        });
-        // Output of the viewed room is read already.
-        ws.message({
-          type: "room.message",
-          roomId: room.id,
-          msg: { seq: 1, from: "agent", type: "text", text: "here" },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.roomAttention).toEqual([
-        expect.objectContaining({ roomId: other.id, unread: true, approvalIds: ["o-1"] }),
-      ]);
-
-      await act(async () => {
-        hook.result.current.openCcSession("thread-other", "/repo", "bypassPermissions", "codex");
-        await flushMicrotasks();
-      });
-      const open = sent().findLast((event) => event.type === "ccRoom.openSession");
-      expect(open).toMatchObject({ sessionId: "thread-other", kind: "codex" });
-      await act(async () => {
-        ws.message({
-          type: "ccRoom.opened",
-          roomId: other.id,
-          sessionId: "thread-other",
-          status: "running",
-          requestId: open.requestId,
-        });
-        await flushMicrotasks();
-        // The Host replays the still-pending request on open: one card, in this room.
-        ws.message({
-          type: "ccRoom.approvalRequest",
-          roomId: other.id,
-          req: { requestId: "o-1", toolName: "Bash", input: {} },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.activeRoomId).toBe(other.id);
-      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["o-1"]);
-      expect(hook.result.current.roomAttention).toEqual([]);
-    } finally {
-      await hook.unmount();
-    }
-  });
-
   test("a failed approval response restores that room's card with the Host's reason", async () => {
     const { hook, ws, approval } = await openRoom();
     try {
@@ -6643,195 +5860,6 @@ describe("useRemoteApp CLI room controls", () => {
     }
   });
 
-  test("earlier CLI history pages prepend in order, ignore stale replies and stop at the start", async () => {
-    const { hook, ws, sent } = await openRoom();
-    const msg = (n: number) => ({ role: "user" as const, text: `m${n}` });
-    const texts = () =>
-      hook.result.current.chat.items.flatMap((item) =>
-        item.kind === "user" || item.kind === "assistant" ? [item.text] : [],
-      );
-    try {
-      await act(async () => {
-        ws.message({
-          type: "ccRoom.transcriptSubscribed",
-          roomId: room.id,
-          sessionId: "thread-cli",
-          active: true,
-          messages: [msg(8), msg(9)],
-          hasMore: true,
-          totalCount: 10,
-          roomCursor: 0,
-        });
-        await flushMicrotasks();
-        const history = sent().findLast((event) => event.type === "room.history");
-        ws.message({
-          type: "room.history.ok",
-          roomId: room.id,
-          requestId: history.requestId,
-          messages: [],
-          latestSeq: 0,
-          page: { snapshotId: "snapshot", throughSeq: 0, complete: true },
-        });
-        ws.message({
-          type: "room.message",
-          roomId: room.id,
-          msg: { seq: 1, from: "agent", type: "text", text: "live" },
-        });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.historyHasEarlier).toBe(true);
-      let loaded!: Promise<void>;
-      await act(async () => {
-        loaded = hook.result.current.loadEarlierHistory!();
-        await flushMicrotasks();
-      });
-      const request = sent().findLast((event) => event.type === "ccRoom.readHistory");
-      expect(request).toMatchObject({ sessionId: "thread-cli", cwd: "/repo", before: 8, limit: 8 });
-      expect(hook.result.current.historyLoadingEarlier).toBe(true);
-      await act(async () => {
-        // A late reply for another boundary is not this page.
-        ws.message({
-          type: "ccRoom.readHistory.ok",
-          sessionId: "thread-cli",
-          messages: [msg(4)],
-          hasMore: true,
-          totalCount: 10,
-          startIndex: 4,
-          before: 5,
-        });
-        ws.message({
-          type: "ccRoom.readHistory.ok",
-          sessionId: "thread-cli",
-          messages: [0, 1, 2, 3, 4, 5, 6, 7].map(msg),
-          hasMore: false,
-          totalCount: 10,
-          startIndex: 0,
-          before: 8,
-        });
-        await loaded;
-        await flushMicrotasks();
-      });
-      expect(texts()).toEqual(["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "live"]);
-      expect(hook.result.current.historyHasEarlier).toBe(false);
-      expect(hook.result.current.historyLoadingEarlier).toBe(false);
-      await expect(hook.result.current.loadEarlierHistory!()).rejects.toThrow();
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("linked cold history retains the occupied input and pages it once by its original order", async () => {
-    const { hook, ws, sent } = await openRoom();
-    const row = {
-      seq: 6,
-      ts: 60,
-      from: "user",
-      type: "text",
-      text: "held input",
-      attachments: [1, 2, 3].map((n) => ({
-        name: `photo-${n}.png`,
-        path: `attachments/${n}.png`,
-        size: n,
-      })),
-    };
-    const reason = {
-      seq: 7,
-      ts: 70,
-      from: "system",
-      type: "error",
-      reason: "thread_occupied",
-      text: "原线程正在占用",
-      summary: "原线程 · original-id",
-    };
-    const linked = {
-      type: "ccRoom.transcriptSubscribed",
-      roomId: room.id,
-      sessionId: "thread-cli",
-      active: true,
-      messages: [{ role: "assistant", text: "writer-echo", ts: 80 }],
-      hasMore: true,
-      totalCount: 3,
-      startIndex: 2,
-      roomCursor: 8,
-      roomActivity: [row, reason],
-    };
-    const page = {
-      type: "ccRoom.readHistory.ok",
-      sessionId: "thread-cli",
-      messages: [
-        { role: "user", text: "original", ts: 15 },
-        { role: "assistant", text: "answer", ts: 50 },
-      ],
-      hasMore: false,
-      totalCount: 3,
-      startIndex: 0,
-      before: 2,
-    };
-    const visible = () =>
-      hook.result.current.chat.items.flatMap((item) =>
-        item.kind === "user" || item.kind === "assistant" || item.kind === "system_error"
-          ? [item]
-          : [],
-      );
-    try {
-      await act(async () => {
-        ws.message({ ...linked, roomId: "wrong-room" });
-        ws.message({ ...linked, sessionId: "wrong-thread" });
-        ws.message(linked);
-        await flushMicrotasks();
-        const history = sent().findLast((event) => event.type === "room.history");
-        expect(history).toMatchObject({ roomId: room.id, sinceSeq: 8 });
-        ws.message({
-          type: "room.history.ok",
-          roomId: room.id,
-          requestId: history.requestId,
-          messages: [],
-          latestSeq: 8,
-          page: { snapshotId: "occ", throughSeq: 8, complete: true },
-        });
-        for (const msg of [row, reason, row, reason])
-          ws.message({ type: "room.message", roomId: room.id, msg });
-        await flushMicrotasks();
-      });
-      expect(visible().map((item) => item.text)).toEqual(["writer-echo"]);
-      let loading!: Promise<void>;
-      await act(async () => {
-        loading = hook.result.current.loadEarlierHistory!();
-        await flushMicrotasks();
-      });
-      await act(async () => {
-        ws.message({ ...page, sessionId: "wrong-thread" });
-        ws.message(page);
-        ws.message(page);
-        await loading;
-      });
-      expect(visible().map((item) => item.text)).toEqual([
-        "original",
-        "answer",
-        "held input",
-        "原线程正在占用",
-        "writer-echo",
-      ]);
-      expect(visible()[2]).toMatchObject({ kind: "user", attachments: row.attachments });
-      expect(visible()[3]).toMatchObject({ kind: "system_error", detail: reason.summary });
-    } finally {
-      await hook.unmount();
-    }
-  });
-
-  test("a room list that still shows the room running keeps the run", async () => {
-    const { hook, ws } = await runningRoom();
-    try {
-      await act(async () => {
-        ws.message({ type: "room.list.ok", rooms: [{ ...room, open: true }] });
-        ws.message({ type: "room.list.ok", rooms: [{ ...room }] });
-        await flushMicrotasks();
-      });
-      expect(hook.result.current.chat.run).toBe("running");
-    } finally {
-      await hook.unmount();
-    }
-  });
 });
 
 describe("remote subagents", () => {
@@ -7607,12 +6635,8 @@ test("a phone-created CLI room is matched by its requestId, then chats and answe
     });
     expect(hook.result.current.activeRoomId).toBe("mine");
     expect(hook.result.current.ccRoomCreating).toBeUndefined();
-    // No CLI transcript exists yet: the room log is the whole feed.
-    expect(sent().some((event) => event.type === "ccRoom.subscribeTranscript")).toBe(false);
-    expect(sent()).toContainEqual(
-      expect.objectContaining({ type: "room.history", roomId: "mine", page: true }),
-    );
 
+    expect(hook.result.current.workSessionRead.selection?.sessionId).toBe("room-mine");
     // Input goes straight to the new room before any CLI session id exists.
     await act(async () => {
       void hook.result.current.sendChat({ text: "hello", attachments: [] });

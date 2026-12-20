@@ -337,10 +337,8 @@ export function useDesktopController(
   const activeId = app.activeRoom
     ? `room:${app.activeRoom.id}`
     : (app.activeSessionId ?? newDraftId);
-  // Work Sessions read only through Session v3; rooms keep their own feed.
-  const sessionFeed = app.activeRoom
-    ? undefined
-    : remoteSessionFeed(app.workSessionRead, app.activeSessionId);
+  const feedId = app.activeRoomId ? "room-" + app.activeRoomId : app.activeSessionId;
+  const sessionFeed = remoteSessionFeed(app.workSessionRead, feedId);
   if (sessionFeed && app.subagents)
     sessionFeed.openSubAgent = (item) => app.subagents?.open(sessionFeed.sessionId, item.itemId);
   const feedHasInput = (clientMessageId: string) =>
@@ -767,7 +765,7 @@ export function useDesktopController(
   const running =
     app.chat.run === "running" ||
     app.chat.run === "waiting" ||
-    (!app.activeRoom && remoteSessionRunning(app.workSessionRead, app.activeSessionId)) ||
+    remoteSessionRunning(app.workSessionRead, feedId) ||
     app.approvals.some((approval) => !approval.asynchronous);
   // Only a Host FIFO may accept a turn while this conversation is busy; it runs
   // after the current turn (and its approvals) through the same submit path.

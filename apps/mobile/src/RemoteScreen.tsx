@@ -57,7 +57,7 @@ import { forgetPairedDisplay, usePairedDisplay } from "./use-paired-display";
 import { PanelsTool } from "./PanelsTool";
 import { NativeTerminal, terminalInProject } from "./NativeTerminal";
 import { ChatImageScope } from "./ChatImage";
-import { TranscriptError, writerConflict, type TranscriptRow } from "./ChatItemView";
+import { type TranscriptRow } from "./ChatItemView";
 import { AccountScreen } from "./AccountScreen";
 import { ChatSettings, SessionGoal, modelRoute, NATIVE_PREFIX } from "./ChatSettings";
 import {
@@ -1565,9 +1565,7 @@ export function RemoteScreen({
 }
 
 function WorkbenchNotice({ text }: { text: string }) {
-  return writerConflict.test(text) ? (
-    <TranscriptError text={text} />
-  ) : (
+  return (
     <Text accessibilityRole="alert" style={styles.notice}>
       {text}
     </Text>

@@ -15,12 +15,12 @@ import { usePhoneLanguage } from "./phone-language";
 import {
   ChatItemView,
   TranscriptError,
-  writerConflict,
   transcriptRows,
   transcriptKey,
   type TranscriptRow,
 } from "./ChatItemView";
-import { RoomDetailContext } from "./RoomToolDetail";
+import { WorkSessionTranscript } from "./WorkSessionTranscript";
+import { workSelectionRunning } from "@codeshell/web/hooks/mobileSessionReads";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
 import { PhoneComposer } from "./PhoneComposer";
@@ -49,22 +49,23 @@ export function PhoneConversation({
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList<TranscriptRow>>(null);
   const { sending } = composer;
-  const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const read = app.workSessionRead;
+  const roomSessionId = roomId ? "room-" + roomId : undefined;
+  const selection = read?.selection?.sessionId === roomSessionId ? read?.selection : undefined;
+  const running = roomId ? workSelectionRunning(selection, roomSessionId)
+    : app.chat.run === "running" || app.chat.run === "waiting";
   const rows = useMemo(
     () => transcriptRows(app.chat.items, running).reverse(),
     [app.chat.items, running],
   );
   const room = roomId && app.activeRoom?.id === roomId ? app.activeRoom : undefined;
   const kind = roomId ? "room" : "session";
-  const latest = app.chat.items.at(-1);
-  const writerDiagnostic =
-    app.checkRoomWriter &&
-    latest?.kind === "system_error" &&
-    writerConflict.test(latest.detail ?? latest.text);
+  const state = selection?.session;
+  const writerDiagnostic = (state?.status?.link ?? state?.session?.link) === "occupied";
   const loadingHistory = roomId ? app.loading.roomHistory || !room : app.loading.sessionHistory;
   const writable = !roomId || (!!room && !room.observing && !app.ccModeRequest);
   const online = app.status === "online";
-  const blocked = app.roomWriter?.writer === "occupied";
+  const blocked = app.roomWriter?.writer === "occupied" || (writerDiagnostic && !app.roomWriter);
   const canSend = online && writable && !loadingHistory && (!blocked || composer.deliveryUncertain);
   const approvals = app.approvals.filter((approval) =>
     roomId
@@ -133,12 +134,6 @@ export function PhoneConversation({
     [observedQuestionHint, composer, visible],
   );
 
-  // Room tool cards read their stored bodies through this room's scope only.
-  const roomDetails = useMemo(
-    () => (roomId ? { roomId, reads: app.roomItemDetails } : undefined),
-    [roomId, app.roomItemDetails],
-  );
-
   const send = () => {
     if (!canSend) return;
     list.current?.scrollToOffset({ offset: 0, animated: false });
@@ -164,13 +159,17 @@ export function PhoneConversation({
           app={app}
         />
       )}
-      {loadingHistory ? (
+      {loadingHistory && !roomId ? (
         <View style={[ui.row, styles.loading]}>
           <ActivityIndicator color={colors.muted} />
           <Text style={[ui.muted, { marginLeft: 8 }]}>{t("loadingSession")}</Text>
         </View>
       ) : null}
-      <RoomDetailContext.Provider value={roomDetails}>
+      {roomId ? (
+        read && <WorkSessionTranscript key={roomId} read={read} selection={selection}
+          openSubagent={app.subagents ? (item) => app.subagents?.open("room-" + roomId, item.itemId) : undefined}
+        />
+      ) : (
         <FlatList
           {...transcriptPaint(roomId ?? sessionId, loadingHistory)}
           ref={list}
@@ -193,8 +192,8 @@ export function PhoneConversation({
           }
           keyboardDismissMode="interactive"
         />
-      </RoomDetailContext.Provider>
-      {scroll.scrolledUp && (
+      )}
+      {!roomId && scroll.scrolledUp && (
         <LatestMessageButton
           onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
         />

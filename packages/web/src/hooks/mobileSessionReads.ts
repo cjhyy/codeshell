@@ -763,6 +763,24 @@ export class MobileSessionReads {
     }
   }
 
+  /** A catalog detail can coexist with the foreground conversation. */
+  watchRoom(sessionId: string) {
+    const client = this.link.client;
+    const port = this.link.connection;
+    const ready = client.watch(sessionId);
+    return {
+      ready,
+      valid: () => !!port && this.link.connection === port && !client.isRevoked(sessionId),
+      close: () => {
+        if (client.selectedSessionId !== sessionId) client.close(sessionId);
+      },
+    };
+  }
+
+  get connected() {
+    return !!this.link.connection;
+  }
+
   private view(turnId?: string) {
     const selected = this.selected;
     const view = this.link.client.current;

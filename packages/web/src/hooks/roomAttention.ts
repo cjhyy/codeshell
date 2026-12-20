@@ -88,12 +88,6 @@ export function roomsThatStopped(
     .map((room) => room.id);
 }
 
-/** New assistant output in a room log (see RoomManager's persisted shapes). */
-export function isRoomAssistantOutput(msg: unknown): boolean {
-  const m = msg as { from?: unknown; type?: unknown } | null;
-  return m?.from === "agent" && m.type === "text";
-}
-
 export interface RoomAttention {
   roomId: string;
   kind: RoomPublic["kind"];
@@ -169,7 +163,7 @@ export function useRoomAttention() {
   const [rooms, setRooms] = useState<readonly RoomPublic[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string>();
 
-  const observe = useCallback((event: MobileServerEvent, viewedRoomId: string | undefined) => {
+  const observe = useCallback((event: MobileServerEvent, _viewedRoomId: string | undefined) => {
     switch (event.type) {
       case "room.list.ok":
         setRooms(event.rooms);
@@ -197,10 +191,6 @@ export function useRoomAttention() {
             event.rooms.map((room) => room.id),
           ),
         );
-        break;
-      case "room.message":
-        if (event.roomId !== viewedRoomId && isRoomAssistantOutput(event.msg))
-          setUnread((prev) => markSessionUnread(prev, event.roomId));
         break;
       case "room.closed":
       case "ccRoom.opened":
@@ -240,5 +230,8 @@ export function useRoomAttention() {
     () => roomAttentionList(rooms, unread, approvals.index, activeRoomId, approvals.snapshotRooms),
     [rooms, unread, approvals, activeRoomId],
   );
-  return { attention, observe, viewing };
+  const markRoomUnread = useCallback((id: string) => {
+    setUnread((prev) => markSessionUnread(prev, id));
+  }, []);
+  return { attention, observe, viewing, markRoomUnread };
 }

@@ -9,7 +9,7 @@ import type { OpenFile } from "./WorkspaceFilePreview";
 import { WorkSessionAttachment } from "./WorkSessionAttachment";
 import { MarkdownBody } from "./MarkdownBody";
 import { blocks, DiffLines, LongText, TerminalBlock } from "./item-blocks";
-import { commandTerminal, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
+import { commandTerminal, changedFileTitle, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
 import { colors, ui } from "./theme";
 
 type Read = NonNullable<RemoteApp["workSessionRead"]>;
@@ -209,13 +209,13 @@ function FileDiffRow({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={file.path + counts}
+        accessibilityLabel={changedFileTitle(file, t) + counts}
         style={[ui.row, styles.fileHeader]}
         onPress={toggle}
       >
         <Feather name={open ? "chevron-down" : "chevron-right"} size={14} color={colors.muted} />
         <Text numberOfLines={2} style={styles.filePath}>
-          {file.path}
+          {changedFileTitle(file, t)}
         </Text>
         {file.added !== undefined && (
           <Text style={[styles.count, { color: colors.ok }]}>+{file.added}</Text>
