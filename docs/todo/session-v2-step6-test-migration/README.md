@@ -41,3 +41,5 @@
 `migrated/v3Host.fixture.tsx` 是上述新测试共用的 v3 Host 替身（从 `useTranscriptBuckets.items.test.tsx` 复制：真实折叠、公开 v3 校验、多会话、分页、changes/reset、items/read、按订阅编号的通知、重连）。
 
 以下文件本次只改了测试搭建（`transcript.state` 换成 `mainChat`/`mainChatRef`/`dispatchMain`，或 `evict` 换成 `forget`），用例和断言含义不变，没有删去用例，不单列对照表：`useRunController.approvals.test.tsx`、`useRunController.profileRoute.test.tsx`、`useRunController.queue.test.tsx`、`useSessionHistorySync.test.tsx`（会话删除时先 `discard` 再 `forget`，原为 `evict`）、`useWorkbenchFeed.goal.test.tsx`（种子从旧折叠投影换成只含 Goal 的本地状态，见 useWorkbenchFeed.goal.test.md）。
+| renderer/runtime/CloudProjectRuntime.test.ts | CloudProjectRuntime.test.md | runtime/CloudProjectRuntime.test.ts（重写） |
+| renderer/runtime/cloudHistory.recovery.test.ts | cloudHistory.recovery.test.md | —（机制已删除） |

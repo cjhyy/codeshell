@@ -1,6 +1,8 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { Loader2 } from "lucide-react";
 import { ChatView } from "../ChatView";
+import { SessionMessages } from "../messages/session/SessionMessages";
+import { Optimistic } from "../messages/session/Item";
 import { CloudProjectSignIn } from "../projects/CloudProjectSignIn";
 import type { TrackedProject } from "../projects";
 import { useT } from "../i18n/I18nProvider";
@@ -50,10 +52,53 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
     runtime.error,
     runtime.uncertain,
     runtime.historyFailed,
-    runtime.historyPartial,
     runtime.webOnly,
     runtime.uploading,
   ]);
+  // This window's own input until the Hub's user item with the same id arrives.
+  const pending = runtime.pendingSubmission && (
+    <Optimistic
+      key={runtime.pendingSubmission.clientMessageId}
+      entry={{
+        clientMessageId: runtime.pendingSubmission.clientMessageId,
+        input: {
+          task: runtime.pendingSubmission.text,
+          attachments: runtime.pendingSubmission.uploads.map((upload) => ({ name: upload.name })),
+        },
+        status: runtime.uncertain ? "unknown" : "sending",
+      }}
+    />
+  );
+  // History and live output: the Hub's v3 view of the selected Session.
+  const sessionFeed = runtime.viewing
+    ? (
+        sendEpoch: number,
+        trailing: React.ReactNode,
+        actions: import("../messages/session/SessionMessages").SessionMessageActions,
+      ) => (
+        <SessionMessages
+          key={runtime.remoteSessionId}
+          client={runtime.client}
+          sendEpoch={sendEpoch}
+          actions={actions}
+          trailing={
+            <>
+              {pending}
+              {trailing}
+            </>
+          }
+        />
+      )
+    : pending
+      ? (_sendEpoch: number, trailing: React.ReactNode) => (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-4xl space-y-4 py-4">
+              {pending}
+              {trailing}
+            </div>
+          </div>
+        )
+      : undefined;
   const models =
     runtime.configuration?.connections
       .filter((connection) => connection.tag === "text")
@@ -117,13 +162,6 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
                 {zh
                   ? "正在确认远程发送状态，请重新连接后恢复。"
                   : "Delivery is uncertain. Reconnect to recover the remote status."}
-              </span>
-            )}
-            {runtime.historyPartial && (
-              <span>
-                {zh
-                  ? "已显示已保存的内容；运行中尚未保存的部分暂不可见，运行结束后会自动重新读取。"
-                  : "Showing saved content. Unsaved output from the running task is not visible yet and is reloaded when the run ends."}
               </span>
             )}
             {runtime.webOnly && (
@@ -190,11 +228,12 @@ export function CloudProjectWorkspace({ runtime, ...projects }: CloudProjectWork
               runtime.uploading ||
               runtime.uncertain ||
               runtime.historyFailed ||
-              runtime.historyPartial ||
               runtime.webOnly
             }
-            messages={runtime.state.messages}
+            sessionFeed={sessionFeed}
+            messages={runtime.questions}
             awaitingHydration={runtime.loading}
+            historyFailed={runtime.historyFailed}
             engineSessionId={runtime.remoteSessionId}
             busy={runtime.busy}
             liveTurnActive={runtime.busy}

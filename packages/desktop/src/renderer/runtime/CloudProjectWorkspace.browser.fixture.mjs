@@ -91,11 +91,15 @@ function Fixture(initial) {
     sessions: [],
     activeSessionId: "remote-session",
     remoteSessionId: "remote-session",
-    state: {
-      messages: [
-        { kind: "user", id: "human", text: "Review this cloud project." },
-        { kind: "assistant", id: "assistant", text: "Earlier output.\n".repeat(40), done: true },
-      ],
+    // No v3 view in this layout fixture: only this window's pending input is shown.
+    client: null,
+    viewing: false,
+    questions: [],
+    pendingSubmission: {
+      sessionId: "remote-session",
+      clientMessageId: "human",
+      text: "Review this cloud project.\n" + "Earlier output.\n".repeat(40),
+      uploads: [],
     },
     busy: false,
     loading: false,

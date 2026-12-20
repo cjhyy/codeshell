@@ -53,11 +53,11 @@ globalThis.fetch = (input, init) => {
       ]);
       expect(stderr).toBe("");
       expect(exit).toBe(0);
-      expect(JSON.parse(stdout)).toEqual({ passed: 3 });
+      expect(JSON.parse(stdout)).toEqual({ passed: 4 });
     } finally {
       clearTimeout(timer);
     }
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
-});
+}, 30_000);

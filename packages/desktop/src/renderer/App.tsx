@@ -132,7 +132,7 @@ import { useBucketOverrides } from "./app/useBucketOverrides";
 import { readSummary } from "./app/workbenchInput";
 import { workbenchClient } from "./session-connection";
 import { useWorkbenchRecovery } from "./app/useWorkbenchRecovery";
-import { countMessageMatches } from "./app/useWorkbenchOverview";
+import { useCloudMatchCount } from "./runtime/useCloudMatchCount";
 import { useWorkbenchFeed } from "./app/useWorkbenchFeed";
 import { useAutomationSessionImport } from "./app/useAutomationSessionImport";
 import { useMimiPresence } from "./app/useMimiPresence";
@@ -1994,11 +1994,7 @@ function App() {
     };
   }, [activeEngineSessionId]);
 
-  const cloudMessages = cloudSelected ? cloudRuntime?.state.messages : undefined;
-  const cloudMatchCount = useMemo(
-    () => (cloudMessages ? countMessageMatches(cloudMessages, searchQuery) : 0),
-    [cloudMessages, searchQuery],
-  );
+  const cloudMatchCount = useCloudMatchCount(cloudSelected ? cloudRuntime : null, searchQuery);
 
   const sessionTitleForTop = activeSessionSummary?.title ?? null;
   const profileChoiceGenerationsRef = useRef(new Map<string, number>());
