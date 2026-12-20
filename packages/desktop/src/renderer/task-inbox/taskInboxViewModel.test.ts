@@ -223,7 +223,7 @@ describe("task inbox original detail routing", () => {
     expect(calls).toEqual([]);
   });
   test("Mimi, automation, Runs preserve selected source identity and missing sessions fail closed", async () => {
-    const { value, calls } = adapter();
+    const { value, calls } = adapter({ openHistorySession: async () => "unavailable" });
     for (const [source, id] of [
       ["mimi-delegation", "m1"],
       ["automation", "cron1"],
