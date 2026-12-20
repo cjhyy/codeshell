@@ -4,6 +4,7 @@
  * store follow the same rules; tests compare against this one.
  */
 import type { SessionItem, ToolArguments } from "../../protocol/session-v3-items.js";
+import { idTable } from "./id-table.js";
 import { sessionItemLimits } from "./limits.js";
 import type { FoldOp, FoldSnapshot, LargeText, TurnRow } from "./types.js";
 import { compareIds, utf8Length, utf8Prefix } from "./utf8.js";
@@ -89,7 +90,15 @@ export function boundedArguments(args: Record<string, unknown>): ToolArguments {
 }
 
 export function createFoldSnapshot(): FoldSnapshot {
-  return { turns: {}, items: {}, removed: [] };
+  return { turns: idTable(), items: idTable(), removed: [] };
+}
+
+/** A restored snapshot may have ordinary objects at either level. Only
+ * normalize the touched turn, and never create a bucket for a missing patch. */
+export function turnItems(snapshot: FoldSnapshot, turnId: string) {
+  if (!Object.hasOwn(snapshot.items, turnId)) return;
+  const items = snapshot.items[turnId]!;
+  return Object.getPrototypeOf(items) === null ? items : (snapshot.items[turnId] = idTable(items));
 }
 
 function defined<T extends object>(fields: T): Partial<T> {
@@ -131,6 +140,8 @@ export function removedItemIds(
 }
 
 export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): FoldSnapshot {
+  snapshot.turns = idTable(snapshot.turns);
+  snapshot.items = idTable(snapshot.items);
   for (const op of ops) {
     switch (op.op) {
       case "startTurn": {
@@ -151,7 +162,8 @@ export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): Fo
       }
       case "upsertItem": {
         const { turnId, itemId } = op.item;
-        const items = (snapshot.items[turnId] ??= {});
+        const items =
+          turnItems(snapshot, turnId) ?? (snapshot.items[turnId] = idTable<SessionItem>());
         const existing = items[itemId];
         if (existing && existing.updatedOrdinal > op.item.updatedOrdinal) break;
         if (
@@ -170,12 +182,13 @@ export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): Fo
         break;
       }
       case "patchItem": {
-        const item = snapshot.items[op.turnId]?.[op.itemId];
-        if (!item || item.updatedOrdinal > op.updatedOrdinal) break;
+        const items = turnItems(snapshot, op.turnId);
+        const item = items?.[op.itemId];
+        if (!items || !item || item.updatedOrdinal > op.updatedOrdinal) break;
         const patched: Record<string, unknown> = { ...item };
         for (const key of op.clear ?? []) delete patched[key];
         const receipt =
-          op.receiptFrom && snapshot.items[op.receiptFrom.turnId]?.[op.receiptFrom.itemId];
+          op.receiptFrom && turnItems(snapshot, op.receiptFrom.turnId)?.[op.receiptFrom.itemId];
         if (op.receiptFrom && !receipt) break;
         if (receipt) {
           for (const key of [
@@ -197,18 +210,20 @@ export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): Fo
           updatedOrdinal: Math.max(item.updatedOrdinal, op.updatedOrdinal),
         };
         if (item.parentItemId === undefined) delete next.parentItemId;
-        snapshot.items[op.turnId]![op.itemId] = next as SessionItem;
+        items[op.itemId] = next as SessionItem;
         break;
       }
       case "appendItem": {
-        const item = snapshot.items[op.turnId]?.[op.itemId];
+        const items = turnItems(snapshot, op.turnId);
+        const item = items?.[op.itemId];
         if (
+          !items ||
           !item ||
           item.updatedOrdinal > op.updatedOrdinal ||
           (item.type !== "agentMessage" && item.type !== "reasoning")
         )
           break;
-        snapshot.items[op.turnId]![op.itemId] = {
+        items[op.itemId] = {
           ...item,
           text: appendLargeText(item.text, op.offset, op.delta),
           updatedOrdinal: Math.max(item.updatedOrdinal, op.updatedOrdinal),
@@ -216,7 +231,7 @@ export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): Fo
         break;
       }
       case "removeItems": {
-        const items = snapshot.items[op.turnId];
+        const items = turnItems(snapshot, op.turnId);
         for (const itemId of removedItemIds(items, op)) {
           if (!items?.[itemId] || items[itemId].updatedOrdinal > op.ordinal) continue;
           delete items[itemId];

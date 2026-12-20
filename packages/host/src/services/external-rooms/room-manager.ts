@@ -540,7 +540,7 @@ export class RoomManager extends RoomMetadata {
   }
 
   private mintRoomId(): string {
-    return `room_${this.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    return `room_${this.now().toString(36)}_${randomUUID().replaceAll("-", "")}`;
   }
 
   private createRoomWithId(id: string, input: Parameters<RoomManager["createRoom"]>[0]): RoomMeta {

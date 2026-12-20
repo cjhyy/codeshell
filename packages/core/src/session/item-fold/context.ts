@@ -2,6 +2,7 @@
 import type { SessionItem, TurnStats } from "../../protocol/session-v3-items.js";
 import { selectItemId } from "./presentation.js";
 import type { FoldEvent } from "./events.js";
+import { idTable } from "./id-table.js";
 import {
   foldStateLimits,
   sessionItemLimits,
@@ -45,7 +46,7 @@ const OPENERS: ReadonlySet<FoldEvent["type"]> = new Set([
   "stream_request_start",
 ]);
 
-export const newScope = (): FoldScope => ({ counters: {}, tools: {} });
+export const newScope = (): FoldScope => ({ counters: {}, tools: idTable() });
 
 export interface FoldParent {
   agentId: string;
@@ -143,7 +144,8 @@ export class FoldContext {
   }
 
   turn(turnId: string): FoldTurn | undefined {
-    return this.state.turns[turnId];
+    const { turns } = this.state;
+    return Object.hasOwn(turns, turnId) ? turns[turnId] : undefined;
   }
 
   /** Children carry their agent's id, so equal tool ids in two agents never collide. */

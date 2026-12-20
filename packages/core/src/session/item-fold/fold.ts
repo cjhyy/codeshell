@@ -28,6 +28,7 @@ import { boundedArguments, boundedText } from "./apply.js";
 import { assistantBody, assistantText, displayedResult, userMessageText } from "./detail.js";
 import { snapshotStats, FoldContext, remember, statNames, type FoldTarget } from "./context.js";
 import type { FoldEvent, FoldInput, TurnUsage } from "./events.js";
+import { idTable } from "./id-table.js";
 import { foldStateLimits, sessionItemLimits, type SessionItemType } from "./limits.js";
 import { fallbackPresentation, redactEventForJournal } from "./presentation.js";
 import type { FoldOp, FoldState, ItemPatch, OpenTool, TurnPatch } from "./types.js";
@@ -73,20 +74,31 @@ export function createFoldState(sessionId: string): FoldState {
   return {
     version: 1,
     sessionId,
-    turns: {},
+    turns: idTable(),
     frame: { ordinal: -1, next: 0 },
     retiredTurns: [],
-    agents: {},
+    agents: idTable(),
     agentOrder: [],
-    works: {},
+    works: idTable(),
     workOrder: [],
-    questions: {},
-    approvals: {},
+    questions: idTable(),
+    approvals: idTable(),
   };
 }
 
 export function serializeFoldState(state: FoldState): string {
   return JSON.stringify(state);
+}
+
+function restoreIdTables(state: FoldState) {
+  state.turns = idTable(state.turns);
+  state.agents = idTable(state.agents);
+  state.works = idTable(state.works);
+  state.questions = idTable(state.questions);
+  state.approvals = idTable(state.approvals);
+  for (const owner of [...Object.values(state.turns), ...Object.values(state.agents)])
+    owner.scope.tools = idTable(owner.scope.tools);
+  return state;
 }
 
 /** Refuses a state written by another fold version or for another Session. */
@@ -107,11 +119,13 @@ export function parseFoldState(serialized: string, sessionId?: string): FoldStat
     !state.approvals
   )
     throw new Error("Unusable item-fold state");
-  return state;
+  return restoreIdTables(state);
 }
 
 /** Mutates `state`. Persist it together with the returned operations. */
 export function foldEvent(state: FoldState, input: FoldInput): FoldOp[] {
+  // A caller can also pass a plain JSON clone without going through parseFoldState.
+  if (Object.getPrototypeOf(state.turns) !== null) restoreIdTables(state);
   const event = redactEventForJournal(input.event);
   if (IGNORED.has(event.type)) return [];
   const c = new FoldContext(state, event, input.ordinal);

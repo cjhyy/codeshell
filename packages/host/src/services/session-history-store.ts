@@ -313,7 +313,8 @@ export class HistoryBatch {
     )
       throw new Error("Damaged Session history field selector");
     this.items.set(id, meta);
-    if (row) (this.scratch.items[turnId] ??= {})[itemId] = storedHistoryItemOf(row);
+    if (row)
+      (this.scratch.items[turnId] ??= Object.create(null))[itemId] = storedHistoryItemOf(row);
     const gone = this.db.get<Row>(`SELECT removedOrdinal FROM removed_items ${AT}`, at);
     if (gone)
       this.scratch.removed.push({ turnId, itemId, removedOrdinal: gone.removedOrdinal as number });
