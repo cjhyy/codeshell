@@ -8,39 +8,31 @@ function reads() {
       calls.push(input);
       return { sessions: [], hasMore: false } as never;
     },
-    externalHistory: async (input: unknown) => {
-      calls.push(input);
-      return { messages: [], hasMore: false, totalCount: 0 } as never;
-    },
   };
   return { calls, rooms: ccRoomReads(history) };
 }
 
-test("windows can only probe and list CLI sessions; CLI history stays on the phone routes", () => {
+test("both window and native CLI routes only expose discovery", () => {
   const { rooms } = reads();
-  expect(rooms.methods.map(([name]) => name)).toEqual(["ccRoom/probe", "ccRoom/sessions"]);
-  expect(Object.keys(rooms.native).sort()).toEqual([
-    "ccRoom/history",
-    "ccRoom/probe",
-    "ccRoom/sessions",
-  ]);
+  const methods = ["ccRoom/probe", "ccRoom/sessions"];
+  expect(rooms.methods.map(([name]) => name)).toEqual(methods);
+  expect(Object.keys(rooms.native).sort()).toEqual(methods);
 });
 
-test("the phone's CLI history read rejects a session id outside the project before any I/O", async () => {
+test("discovery rejects history selectors before reading any CLI files", async () => {
   const { calls, rooms } = reads();
   const read = rooms.read(new AbortController().signal);
-  for (const sessionId of ["../other", "", 7])
+  for (const selector of [
+    { sessionId: "../other" },
+    { sessionId: "" },
+    { sessionId: 7 },
+    { limit: 0 },
+    { limit: 501 },
+    { limit: 1.5 },
+  ]) {
     await expect(
-      read("ccRoom/history", {
-        kind: "claude-code",
-        cwd: "/fixture",
-        sessionId: sessionId as string,
-        limit: 4,
-      }),
-    ).rejects.toThrow("Invalid CLI history request");
-  for (const limit of [0, 501, 1.5])
-    await expect(
-      read("ccRoom/history", { kind: "codex", cwd: "/fixture", sessionId: "thread", limit }),
-    ).rejects.toThrow("Invalid CLI history request");
+      read("ccRoom/sessions", { kind: "codex", cwd: "/fixture", ...selector }),
+    ).rejects.toThrow("Unexpected business read arguments");
+  }
   expect(calls).toEqual([]);
 });

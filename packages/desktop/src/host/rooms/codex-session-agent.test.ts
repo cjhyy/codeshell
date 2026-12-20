@@ -115,7 +115,10 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
   const roomEvents: RoomRuntimeEvent[] = [];
   const writers = join(data, "writers");
   const logs = roomLogs(join(data, "sessions"));
+  const { SessionLiveDecisions } = await import("@cjhyy/code-shell-host/session-v2");
+  const decisions = new SessionLiveDecisions({ publish: () => true });
   const rooms = createOwnedRooms({
+    decisions,
     journal: logs.journal,
     codexThreadWriter: (claim) => createCodexThreadWriter(writers, claim),
     directory: data,
@@ -383,18 +386,23 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     await wait(() => roomEvents.some((event) => event.type === "ccRoom.approvalRequest"));
     const requests = roomEvents.filter((event) => event.type === "ccRoom.approvalRequest");
     expect(requests).toHaveLength(1);
+    const requestId = requests[0]!.req.requestId;
+    const turnId = decisions.find("room-" + room.id, requestId)?.runId;
+    expect(turnId).toBeTruthy();
     expect(requests[0]!.req.input).toMatchObject({ command: "current fixture action" });
     expect(
       await desktop.run(
         {
           op: "respond",
           roomId: room.id,
-          requestId: requests[0]!.req.requestId,
+          requestId,
+          turnId: turnId!,
           decision: { behavior: "allow" },
         },
         doc,
       ),
     ).toBe(true);
+    expect(decisions.find("room-" + room.id, requestId)).toBeUndefined();
     await wait(() =>
       history()
         .slice(6)
