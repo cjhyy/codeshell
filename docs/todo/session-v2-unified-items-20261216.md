@@ -1057,3 +1057,9 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 后台工作（§13.12） | DriveAgent、后台命令、视频任务按 id 写开始、更新和完成；前台 DriveAgent 转后台仍是同一条目；完成事件带工作树路径、分支和去留；前台完成只记日志，不当唤醒；`observeOnly` 仍只发一次显式回执。视频完成不再用时间戳当 id | §13.12 |
 | 核实：原生工具除提问外没有声明条目类型 | Bash 声明为 `commandExecution` | §13.3 |
 | 房间附件 | 房间写日志时用户消息只记正文，附件未进日志 | §13.6 |
+
+§6.1、§9 第 8.5 步。退出桌面及共用数据目录的 Host 后手动运行 bun scripts/migrate-sessions-to-v2.ts。默认预览全部，按行输出会话、文件总字节数、项目、主根、处理结果及跳过或失败原因。--session 可重复，--project 按主根目录匹配，--since 按本地创建日期含当天筛选，多个条件取交集。--apply 须明确选择范围，全选单用 --all。用 --local-storage 指定可信 JSON 导出，可传 codeshell.overrides.permission 和 codeshell.overrides.model 的原始字符串或解码后的映射。按旧目录的引擎会话 ID 找到界面 ID，再取对应的标题、置顶和设置，侧栏与磁盘任一处归档即保留归档。
+
+§6.1 的执行顺序调整为先验证再登记。逐个核对项目绑定、续发所需的 transcript 和已发布日志，用 Host 的 SessionHistoryIndex 在临时库从头校验并投影。再用 SessionV2Directory 的登记事务复核发布头，写入目录、来源、元数据、设置、活动摘要及该会话的索引。任一步写入失败就回滚，首次登记只推进一次项目版本。预览和 --rebuild 使用目录库副本，--rebuild 配合 --apply 只替换已登记会话的索引。保留原有 hostId、草稿及输入回执，不恢复未完成的归档操作，不新增协议或启动时迁移。
+
+缺少可核实的创建来源时保留 unknown。无项目会话只接受 Host 的 no-repo 根，自动化须有项目绑定。缺少登记或续发所需字段、只有 transcript、日志校验失败、子会话和临时会话均列明原因后跳过。日志绑定包含目录和文件的物理身份，复制到其他位置后身份变化也会被拒绝。脚本不修改旧文件，不重绑日志或补造事件。
