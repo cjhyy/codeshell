@@ -159,6 +159,30 @@ describe("handleBrowserAction", () => {
     }
   });
 
+  test("manual-only panel fields are redacted and refuse activation", async () => {
+    const guest = fakeGuest({
+      id: 720,
+      elements: [
+        { role: "textbox", name: "Manual", requiresHumanInput: true, value: "fixture-private" },
+        { role: "textbox", name: "Name" },
+      ],
+    });
+    const host = deps({ activeGuest: () => guest });
+    try {
+      const snapshot = JSON.parse(await handleBrowserAction({ action: "snapshot" }, host));
+      const [manual, name] = snapshot.elements;
+      expect(manual.value).toBeUndefined();
+      expect(
+        JSON.parse(await handleBrowserAction({ action: "click", ref: manual.ref }, host)),
+      ).toMatchObject({ ok: false, code: "NEEDS_HUMAN" });
+      expect(
+        JSON.parse(await handleBrowserAction({ action: "click", ref: name.ref }, host)).ok,
+      ).toBe(true);
+    } finally {
+      releaseGuest(guest.id);
+    }
+  });
+
   test("captures the cached guest through Electron and keeps snapshot refs isolated", async () => {
     const captures: unknown[] = [];
     const image = {

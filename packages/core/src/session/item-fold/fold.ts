@@ -8,7 +8,7 @@
  * plain JSON (`serializeFoldState` / `parseFoldState`) and bounded.
  */
 import type { SessionItemOf } from "../../protocol/session-v3-items.js";
-import type { ToolResult } from "../../types.js";
+import type { ToolFileChange, ToolResult } from "../../types.js";
 import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
 import {
   ownAnswers,
@@ -23,7 +23,7 @@ import { activity, journalActivity } from "./browser.js";
 import { trackBrowser, settleBrowser } from "./browser-work.js";
 import { imageMetadata } from "./tool-images.js";
 import { turnDiff } from "./turn-files.js";
-import { utf8Prefix } from "./utf8.js";
+import { utf8Length, utf8Prefix } from "./utf8.js";
 import { boundedArguments, boundedText } from "./apply.js";
 import { assistantBody, assistantText, displayedResult, userMessageText } from "./detail.js";
 import { snapshotStats, FoldContext, remember, statNames, type FoldTarget } from "./context.js";
@@ -718,8 +718,14 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
       fields: {},
     });
   }
+  // A withheld or sensitive result never reaches the journal with its files.
+  const changes =
+    tool.type === "fileChange" && !fields.withheld && result.fileChanges?.length
+      ? boundedFiles(result.fileChanges)
+      : undefined;
   c.patch(turnId, itemId, {
     ...fields,
+    ...changes,
     ...(uiVisibility && { uiVisibility }),
     ...(browser && {
       browser,
@@ -842,6 +848,27 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   };
   delete turn.lastError;
   c.ops.push({ op: "endTurn", turnId, updatedOrdinal: c.ordinal, fields });
+}
+
+/** Files with their diffs while the item's diff budget lasts; later ones are read per file. */
+function boundedFiles(list: readonly ToolFileChange[]) {
+  let budget: number = sessionItemLimits.itemDiffBudget;
+  const files = list.slice(0, sessionItemLimits.filesPerChange).map((file) => {
+    const diff = file.diff === undefined ? undefined : boundedText(file.diff);
+    const bytes = diff ? utf8Length(diff.text) : 0;
+    const fits = bytes <= budget;
+    if (diff && fits) budget -= bytes;
+    return {
+      path: file.path.slice(0, 4096),
+      status: file.status,
+      ...(file.movePath ? { movePath: file.movePath.slice(0, 4096) } : {}),
+      ...(diff ? (fits ? { diff } : { diffDeferred: true as const }) : {}),
+      ...(diff && file.diffFormat ? { diffFormat: file.diffFormat } : {}),
+      added: count(file.added) ?? 0,
+      removed: count(file.removed) ?? 0,
+    };
+  });
+  return { files, ...(list.length > files.length ? { filesTruncated: true as const } : {}) };
 }
 
 function goal(

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Check, Forward, Loader2, MessageSquare, X } from "lucide-react";
 import type { Message } from "./types";
 import { ToolCard } from "./tool-cards";
+import { ChatFilePathsContext, useChatFilePaths, useChangedFiles } from "./markdown/chatFilePaths";
 import { UserMessageView } from "./messages/UserMessageView";
 import { AssistantMessageView } from "./messages/AssistantMessageView";
 import { ThinkingMessageView } from "./messages/ThinkingMessageView";
@@ -416,6 +417,17 @@ export function MessageStream({
   // 50ms stream batches. prevItemsRef survives renders; the useMemo only
   // recomputes when messages/liveTurnActive change.
   const baseStreamMessages = selectionOpen ? messages : (displayMessages ?? messages);
+  const filePaths = useChatFilePaths(
+    localRuntime && rootStatus === "ok" ? engineSessionId : null,
+    rootId,
+    cwd,
+    historyKey,
+  );
+  const changes = useMemo(
+    () => baseStreamMessages.filter((row) => row.kind === "files_changed").map((row) => row.files),
+    [baseStreamMessages],
+  );
+  useChangedFiles(filePaths, changes);
   // Context selection aligns raw turns; ordinary reading draws each blocking
   // question at its recorded call (see askUserToolProjection).
   const streamMessages = useMemo(
@@ -1048,7 +1060,7 @@ export function MessageStream({
   return (
     <SubagentNavigationContext.Provider value={subagentNavigation}>
       <TranscriptScrollContext.Provider value={preserveScrollOnChange}>
-        {stream}
+        <ChatFilePathsContext.Provider value={filePaths}>{stream}</ChatFilePathsContext.Provider>
       </TranscriptScrollContext.Provider>
     </SubagentNavigationContext.Provider>
   );

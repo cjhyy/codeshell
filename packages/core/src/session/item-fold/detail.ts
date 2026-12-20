@@ -199,6 +199,24 @@ export function historyDetailField(
         event.result.question?.status === "answered"
       )
         return event.result.question.answer;
+      if (field === "diff") {
+        if (
+          !path ||
+          item.type !== "fileChange" ||
+          item.scope !== "tool" ||
+          item.toolCallId !== event.result.id ||
+          item.source.agentId !== event.agentId
+        )
+          return;
+        // The unique original record by path, as for a turn's capture below.
+        let selected: NonNullable<typeof event.result.fileChanges>[number] | undefined;
+        for (const entry of event.result.fileChanges ?? []) {
+          if (entry?.path !== path) continue;
+          if (selected) return;
+          selected = entry;
+        }
+        return selected?.diff;
+      }
       return field === "result" ? shown : field === "error" ? error : undefined;
     }
     case "agent_end":

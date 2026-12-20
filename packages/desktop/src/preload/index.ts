@@ -1017,7 +1017,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   openExternal: (url: string) => ipcRenderer.invoke("shell:openExternal", url),
   revealInFinder: (path: string, cwd?: string) =>
     ipcRenderer.invoke("shell:revealInFinder", path, cwd),
-  openPath: (path: string, cwd?: string) => ipcRenderer.invoke("shell:openPath", path, cwd),
+  openPath: (path: string, cwd?: string, requireFile?: boolean) =>
+    ipcRenderer.invoke("shell:openPath", path, cwd, requireFile),
   /** Open a path in an external editor (Cursor/VS Code; CODE_SHELL_EDITOR override). */
   openInEditor: (path: string, cwd?: string) =>
     ipcRenderer.invoke("shell:openInEditor", path, cwd) as Promise<string>,

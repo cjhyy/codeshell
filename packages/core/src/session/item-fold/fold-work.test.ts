@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { sessionItem, sessionTurn } from "../../protocol/session-v3-items.js";
+import type { ToolFileChange } from "../../types.js";
 import type { FoldEvent } from "./events.js";
+import { historyDetailField } from "./detail.js";
 import {
   applyFoldOps,
   claudeCodeToolPresentation,
@@ -191,6 +193,48 @@ test("an external CLI's items are not duplicated when observation hands over to 
     operations: 1,
     byType: { userMessage: 1, agentMessage: 2, commandExecution: 1 },
   });
+});
+
+test("a file change result keeps the provider's per-file metadata across a checkpoint", () => {
+  const change: ToolFileChange = {
+    path: "a.ts",
+    movePath: "b.ts",
+    status: "modified",
+    diff: "-a\n+b",
+    diffFormat: "unified",
+    added: 1,
+    removed: 1,
+  };
+  const { snapshot } = project(
+    [
+      start(),
+      call("edit", "Edit", { presentation: "fileChange" }),
+      result("edit", "Edit", { fileChanges: [change] }),
+      done(),
+    ],
+    [2],
+  );
+  expect(item(snapshot, R1, "edit").files).toEqual([{ ...change, diff: { text: change.diff } }]);
+});
+
+test("a deferred tool-result diff is read by its unique path from the owning result only", () => {
+  const change: ToolFileChange = { path: "a.ts", status: "modified", diff: "-a\n+b" };
+  const own = result("edit", "Edit", { fileChanges: [change] });
+  const { snapshot } = project([
+    start(),
+    call("edit", "Edit", { presentation: "fileChange" }),
+    own,
+    done(),
+  ]);
+  const edit = item(snapshot, R1, "edit");
+  expect(historyDetailField(own, edit, "diff", undefined, "a.ts")).toBe(change.diff);
+  expect(historyDetailField(own, edit, "diff", undefined, "b.ts")).toBeUndefined();
+  expect(historyDetailField(own, edit, "diff")).toBeUndefined();
+  // Another call's result or an ambiguous path never answers for this item.
+  const other = result("other", "Edit", { fileChanges: [change] });
+  expect(historyDetailField(other, edit, "diff", undefined, "a.ts")).toBeUndefined();
+  const twice = result("edit", "Edit", { fileChanges: [change, { ...change, diff: "x" }] });
+  expect(historyDetailField(twice, edit, "diff", undefined, "a.ts")).toBeUndefined();
 });
 
 test("a withheld result never reaches the journal event or the item", () => {
@@ -564,6 +608,51 @@ test("DriveAgent is one external sub-agent item, foreground or background", () =
     backgroundRunning: 0,
     workChanges: [{ workId: "work-bg", files: 2, isolated: false }],
   });
+});
+
+test("a foreground DriveAgent handed off to the background stays one running item", () => {
+  const started = (background: boolean): FoldEvent => ({
+    type: "background_work_started",
+    workId: "work-1",
+    toolCallId: "call-1",
+    workKind: "cc",
+    description: "placeholder",
+    background,
+    cli: "codex",
+    runId: R1,
+  });
+  const launched = [
+    start(),
+    user("drive", R1, { clientMessageId: "client-1" }),
+    call("call-1", "DriveAgent", { presentation: "subAgent" }),
+    started(false),
+    started(true),
+    result("call-1", "DriveAgent"),
+    done(),
+  ];
+  const running = project(launched);
+  expect(outline(running.snapshot)[0]).toEqual([
+    R1,
+    "completed",
+    ["userMessage:client-1:completed", "subAgent:work-1:inProgress"],
+  ]);
+  expect(item(running.snapshot, R1, "work-1").background).toBe(true);
+  expect(listTurns(running.snapshot)[0]!.stats.backgroundRunning).toBe(1);
+  const settled = project([
+    ...launched,
+    start(R2),
+    finished("work-1", {
+      workKind: "cc",
+      finalText: "late result",
+      originClientMessageId: "client-1",
+    }),
+    done(R2),
+  ]);
+  expect(item(settled.snapshot, R1, "work-1")).toMatchObject({
+    status: "completed",
+    result: { text: "late result" },
+  });
+  expect(listTurns(settled.snapshot)[0]!.stats.backgroundRunning).toBe(0);
 });
 
 test("work in an isolated worktree keeps its changes apart and records the outcome", () => {

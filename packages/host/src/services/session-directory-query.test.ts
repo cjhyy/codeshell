@@ -12,7 +12,11 @@ import { join } from "node:path";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
 import { SessionOutputJournal, historyAttachmentInput } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
-import { sessionV3, type SessionMetaPatch } from "@cjhyy/code-shell-core/session-v2";
+import {
+  sessionV3,
+  type SessionDirectoryEntry,
+  type SessionMetaPatch,
+} from "@cjhyy/code-shell-core/session-v2";
 import { SessionV2Directory } from "./session-v2-directory.js";
 import {
   directoryMethods as methods,
@@ -57,6 +61,7 @@ function fixture() {
     pendingQuestions: 0,
     repairs: 0,
     unavailableModels: [] as string[],
+    link: undefined as SessionDirectoryEntry["link"],
   };
   const projects = ["a", "b"];
   const auth: DirectoryAuthority = {
@@ -76,6 +81,7 @@ function fixture() {
           unavailableModels: state.unavailableModels,
           pendingApprovals: 0,
           pendingQuestions: state.pendingQuestions,
+          ...(state.link && { link: state.link }),
         },
         assertCurrent: () => auth.assertCurrent(),
       };
@@ -441,6 +447,22 @@ test("目录不能替代 CLI 房间的权限链路", async () => {
   ).toBe(true);
   await expect(f.settings("room", { permission: "plan" })).rejects.toMatchObject({ code: -32010 });
   expect((await f.list()).sessions[0]?.settings).toEqual({ permission: "default" });
+});
+
+test("CLI 房间的观察、接管和被占用状态写在会话记录上，随房间变化重算", async () => {
+  const f = fixture();
+  const createdAt = f.register("room-link", "a", false).startedAt;
+  f.store.register({
+    sessionId: "room-link",
+    projectId: "a",
+    createdAt,
+    source: { origin: "cli-room", runtime: "codex" },
+  });
+  expect((await f.list()).sessions[0]).not.toHaveProperty("link");
+  for (const link of ["observing", "controlled", "occupied"] as const) {
+    f.state.link = link;
+    expect((await f.list()).sessions[0]?.link).toBe(link);
+  }
 });
 
 test("归档释放先挡发送，失败不提交，提交后磁盘故障由重开修复，旧命令与取消归档同源", async () => {

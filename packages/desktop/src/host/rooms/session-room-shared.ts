@@ -11,6 +11,7 @@ import type {
   RoomTurnContext,
   RoomTurnInput,
 } from "@cjhyy/code-shell-host/external-rooms";
+import type { RoomJournalTurn } from "./room-journal.js";
 
 type ToolResult = Extract<StreamEvent, { type: "tool_result" }>["result"];
 
@@ -67,6 +68,7 @@ export async function roomInputAttachments(
 export function sessionRoomOutput(
   context: RoomTurnContext,
   toolResult: (result: ToolResult) => Extract<RoomAgentEvent, { type: "tool_result" }>,
+  journal?: RoomJournalTurn,
 ) {
   let text = "";
   let answer = "";
@@ -78,6 +80,8 @@ export function sessionRoomOutput(
   };
   return {
     observe(event: StreamEvent) {
+      // The Session journal first, with everything: the room view lowers below.
+      journal?.observe(event);
       if (reason || ("agentId" in event && event.agentId)) return;
       switch (event.type) {
         case "text_delta":
@@ -128,6 +132,7 @@ export function sessionRoomOutput(
     },
     finish(): boolean {
       flush();
+      journal?.finish("replay_incomplete");
       context.emit({ type: "turn_end", reason: reason ?? "replay_incomplete" });
       return !reason || reason === "replay_incomplete";
     },

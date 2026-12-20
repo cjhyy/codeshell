@@ -44,3 +44,34 @@ test("stores bounded user-only previews keyed to the same session and tool call"
   expect(serialized).not.toContain("token=fixture");
   expect(serialized.length).toBeLessThan(6 * 35_000 + 512);
 });
+
+test("manual fields suppress subsequent previews until a clean observation", async () => {
+  await mkdir(directory, { recursive: true });
+  let captures = 0;
+  const contents = {
+    isDestroyed: () => false,
+    getURL: () => "https://fixture.test/",
+    getTitle: () => "Form",
+    capturePage: async () => {
+      captures++;
+      return undefined;
+    },
+  } as unknown as WebContents;
+  const record = (action: "snapshot" | "click", reply: object) =>
+    recordBrowserActivity(
+      sessionId,
+      { action, activityId: "form" },
+      contents,
+      JSON.stringify(reply),
+      () => true,
+    );
+  for (const field of [{ sensitive: true }, { requiresHumanInput: true }]) {
+    await record("snapshot", { elements: [field] });
+    await record("click", { ok: true });
+    await record("snapshot", { elements: [], warnings: ["partial"] });
+    expect(await readBrowserActivity(sessionId, ["form"])).toBeNull();
+  }
+  expect(captures).toBe(0);
+  await record("snapshot", { elements: [] });
+  expect(await readBrowserActivity(sessionId, ["form"])).toMatchObject({ title: "Form" });
+});

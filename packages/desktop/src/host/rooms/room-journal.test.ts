@@ -1,0 +1,274 @@
+/**
+ * A CLI room's provider stream is written to the room Session's journal before
+ * the room driver lowers it, and that journal folds to the same typed items a
+ * native or external-runtime Session has. The three room capabilities that
+ * must survive the move: each file's diff, the complete tool result, and a
+ * sensitive result that stays hidden.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { SessionManager, sessionsRoot, type StreamEvent } from "@cjhyy/code-shell-core";
+import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
+import {
+  applyFoldOps,
+  createFoldSnapshot,
+  createFoldState,
+  foldEvent,
+  listTurns,
+} from "@cjhyy/code-shell-core/session-v2";
+import {
+  CodexEventTranslator,
+  type ExternalRuntimeSession,
+} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type {
+  RoomAgentEvent,
+  RoomMeta,
+  RoomTurnContext,
+} from "@cjhyy/code-shell-host/external-rooms";
+import { CodexSessionRoomAgent } from "./codex-session-agent.js";
+import { RoomSessionJournal } from "./room-journal.js";
+
+const THREAD = "thread-room";
+const TURN = "turn-room";
+const LONG = "line of fixture output\n".repeat(900);
+const DIFF = "@@ -1 +1 @@\n-old\n+new\n";
+const ADDED = "first\nsecond\n";
+const SECRET = "fixture-secret-value";
+const created: string[] = [];
+
+afterEach(() => {
+  for (const id of created.splice(0))
+    rmSync(join(sessionsRoot(), id), { recursive: true, force: true });
+});
+
+function roomSession(): { room: RoomMeta; sessionId: string } {
+  const id = `journal-${Date.now()}-${Math.floor(Math.random() * 1e8)}`;
+  const sessionId = "room-" + id;
+  const root = sessionsRoot();
+  new SessionManager(root).create(root, "/synthetic/project", "fixture", sessionId);
+  created.push(sessionId);
+  return {
+    sessionId,
+    room: {
+      id,
+      name: "R",
+      cwd: "/synthetic/project",
+      kind: "codex",
+      permissionMode: "default",
+      createdAt: 1,
+      lastActiveAt: 1,
+    },
+  };
+}
+
+/** What the Codex app-server sends for one turn, through the real translator. */
+function providerTurn(onEvent: (event: StreamEvent) => void): void {
+  const translator = new CodexEventTranslator({ sessionId: "provider", threadId: THREAD });
+  const emit = (method: string, fields: Record<string, unknown> = {}) => {
+    for (const event of translator.translate({
+      method,
+      params: { threadId: THREAD, turnId: TURN, ...fields },
+    }))
+      onEvent(event);
+  };
+  emit("turn/started", { turn: { id: TURN } });
+  const changes = [
+    { path: "src/a.ts", kind: { type: "update" }, diff: DIFF },
+    { path: "src/new.ts", kind: { type: "add" }, diff: ADDED },
+  ];
+  emit("item/started", {
+    item: { id: "patch", type: "fileChange", status: "inProgress", changes },
+  });
+  emit("item/completed", {
+    item: { id: "patch", type: "fileChange", status: "completed", changes },
+  });
+  const command = { id: "cmd", type: "commandExecution", command: "fixture --list", cwd: "/w" };
+  emit("item/started", { item: { ...command, status: "inProgress" } });
+  emit("item/completed", {
+    item: { ...command, status: "completed", aggregatedOutput: LONG, exitCode: 0 },
+  });
+  // A Host tool whose body must not be shown or stored.
+  onEvent({ type: "tool_use_start", toolCall: { id: "secret", toolName: "Lookup", args: {} } });
+  onEvent({
+    type: "tool_result",
+    result: { id: "secret", toolName: "Lookup", result: SECRET, sensitive: true },
+  });
+  emit("item/agentMessage/delta", { itemId: "reply", delta: "Done " });
+  emit("item/agentMessage/delta", { itemId: "reply", delta: "here." });
+  emit("item/completed", { item: { id: "reply", type: "agentMessage", text: "Done here." } });
+  emit("turn/completed", { turn: { id: TURN, status: "completed" } });
+}
+
+async function runRoomTurn(room: RoomMeta, journal: RoomSessionJournal) {
+  const roomEvents: RoomAgentEvent[] = [];
+  let finished!: () => void;
+  const done = new Promise<void>((resolve) => (finished = resolve));
+  const agent = new CodexSessionRoomAgent(
+    room,
+    async () => ({
+      options: {} as never,
+      assertCurrent() {},
+      release() {},
+    }),
+    { request: async () => ({ behavior: "deny", message: "" }), cancelRoom: () => {} } as never,
+    () => {},
+    undefined,
+    async () =>
+      ({
+        runtimeSessionId: THREAD,
+        async send(_input: unknown, onEvent: (event: StreamEvent) => void) {
+          providerTurn(onEvent);
+          return { accepted: true, done: Promise.resolve() };
+        },
+        interrupt: async () => {},
+        close: async () => {},
+      }) as unknown as ExternalRuntimeSession,
+    journal,
+  );
+  agent.start();
+  const context: RoomTurnContext = {
+    signal: new AbortController().signal,
+    authorize: async () => {},
+    handoff: () => {},
+    confirmThread: () => {},
+    emit: (event) => {
+      roomEvents.push(event);
+      if (event.type === "turn_end") finished();
+    },
+  };
+  const delivery = await agent.submitTurn(
+    { text: "change the files", clientMessageId: "client-1", attachments: [] },
+    context,
+  );
+  await done;
+  return { delivery, roomEvents };
+}
+
+function foldJournal(sessionId: string) {
+  const page = readOutputJournal(sessionsRoot(), sessionId);
+  expect(page.status).toBe("ok");
+  const events = page.frames.flatMap((frame) => (frame.event ? [frame.event] : []));
+  const state = createFoldState(sessionId);
+  const snapshot = createFoldSnapshot();
+  events.forEach((event, index) =>
+    applyFoldOps(snapshot, foldEvent(state, { event, ordinal: index + 1 })),
+  );
+  return { events, snapshot };
+}
+
+describe("a CLI room's stream lands in its Session journal", () => {
+  test("Codex room: per-file diffs, the complete result and a hidden sensitive result", async () => {
+    const { room, sessionId } = roomSession();
+    const published: StreamEvent[] = [];
+    const journal = new RoomSessionJournal({
+      root: sessionsRoot(),
+      sessionId,
+      publish: (event) => published.push(event),
+      failed: (error) => {
+        throw error;
+      },
+    });
+    const { delivery, roomEvents } = await runRoomTurn(room, journal);
+    expect(delivery).toBe("accepted");
+
+    // The room view is unchanged: it still gets the files and the full body.
+    const roomFiles = roomEvents.find(
+      (event) => event.type === "tool_result" && event.id === "patch",
+    );
+    expect(roomFiles).toMatchObject({
+      detail: { files: [{ path: "src/a.ts" }, { path: "src/new.ts" }] },
+    });
+    expect(
+      roomEvents.find((event) => event.type === "tool_result" && event.id === "secret"),
+    ).toMatchObject({
+      summary: "结果已隐藏",
+    });
+
+    // Every durable event went live with its journal cursor.
+    const durable = published.filter((event) => event.type !== "text_delta");
+    expect(durable.every((event) => typeof event.outputCursor === "string")).toBe(true);
+
+    const { events, snapshot } = foldJournal(sessionId);
+    expect(JSON.stringify(events)).not.toContain(SECRET);
+    const [turn] = listTurns(snapshot);
+    expect(turn).toMatchObject({ status: "completed" });
+    const items = turn!.items as Array<Record<string, any>>;
+    expect(items.map((item) => `${item.type}:${item.itemId}`)).toEqual([
+      "userMessage:client-1",
+      "fileChange:patch",
+      "commandExecution:cmd",
+      "toolCall:secret",
+      "agentMessage:reply",
+    ]);
+    const patch = items[1]!;
+    expect(patch.files).toEqual([
+      expect.objectContaining({
+        path: "src/a.ts",
+        status: "modified",
+        diff: expect.objectContaining({ text: DIFF }),
+        diffFormat: "unified",
+        added: 1,
+        removed: 1,
+      }),
+      expect.objectContaining({
+        path: "src/new.ts",
+        status: "added",
+        diff: expect.objectContaining({ text: ADDED }),
+        diffFormat: "content",
+        added: 2,
+      }),
+    ]);
+    expect(items[2]!.result).toMatchObject({ text: LONG });
+    expect(items[2]!.result.truncated).toBeFalsy();
+    expect(items[3]).toMatchObject({ withheld: true, status: "completed" });
+    expect(items[3]!.result).toBeUndefined();
+    expect(items[4]!.text).toMatchObject({ text: "Done here." });
+    // The CLI's own ids, labelled as coming from the room driver.
+    expect(
+      events.find((event) => event.type === "tool_result" && event.result.id === "patch")
+        ?.itemSource,
+    ).toEqual({ channel: "roomAgent", itemId: "patch" });
+  });
+
+  test("an input the provider never took leaves no turn in the journal", async () => {
+    const { room, sessionId } = roomSession();
+    const journal = new RoomSessionJournal({
+      root: sessionsRoot(),
+      sessionId,
+      publish: () => {},
+    });
+    const agent = new CodexSessionRoomAgent(
+      room,
+      async () => ({ options: {} as never, assertCurrent() {}, release() {} }),
+      { request: async () => ({ behavior: "deny", message: "" }), cancelRoom: () => {} } as never,
+      () => {},
+      undefined,
+      async () =>
+        ({
+          runtimeSessionId: THREAD,
+          send: async () => {
+            throw new Error("refused before dispatch");
+          },
+          interrupt: async () => {},
+          close: async () => {},
+        }) as unknown as ExternalRuntimeSession,
+      journal,
+    );
+    agent.start();
+    const delivery = await agent.submitTurn(
+      { text: "x", clientMessageId: "client-2", attachments: [] },
+      {
+        signal: new AbortController().signal,
+        authorize: async () => {},
+        handoff: () => {},
+        confirmThread: () => {},
+        emit: () => {},
+      },
+    );
+    expect(delivery).toBe("rejected");
+    expect(() => readOutputJournal(sessionsRoot(), sessionId)).not.toThrow();
+    const page = readOutputJournal(sessionsRoot(), sessionId);
+    expect(page.frames.filter((frame) => frame.event)).toEqual([]);
+  });
+});

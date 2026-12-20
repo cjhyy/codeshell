@@ -49,14 +49,24 @@ export async function revealInFinder(targetPath: string, cwd?: string): Promise<
  * containing directory in Finder, which is what people usually want
  * when a generated file moved or was renamed.
  */
-export async function openPath(targetPath: string, cwd?: string): Promise<string> {
+export async function openPath(
+  targetPath: string,
+  cwd?: string,
+  requireFile = false,
+): Promise<string> {
   const absolute = resolveTargetPath(targetPath, cwd);
-  try {
-    await fs.access(absolute);
-  } catch {
-    // Best-effort: show the parent directory so the user can find it.
-    shell.showItemInFolder(path.dirname(absolute));
-    return absolute;
+  // A chat link names one confirmed file. If it disappeared after the
+  // renderer check, never reveal its parent or open a replacement directory.
+  if (requireFile) {
+    if (!(await fs.stat(absolute)).isFile()) throw new Error("Expected a file");
+  } else {
+    try {
+      await fs.access(absolute);
+    } catch {
+      // Best-effort: show the parent directory so the user can find it.
+      shell.showItemInFolder(path.dirname(absolute));
+      return absolute;
+    }
   }
   const err = await shell.openPath(absolute);
   if (err) throw new Error(`openPath failed: ${err}`);

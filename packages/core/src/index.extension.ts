@@ -144,9 +144,18 @@ export type {
 export { BUILTIN_AGENT_PRESETS } from "./preset/index.js";
 export type { AgentPreset } from "./preset/index.js";
 export type { TaskToolRoutingPolicy, TaskToolRoutingRule } from "./preset/task-tool-routing.js";
-export { BUILTIN_TOOLS, derivePresetExposure } from "./tool-system/builtin/index.js";
-export type { BuiltinTool } from "./tool-system/builtin/index.js";
+export {
+  BUILTIN_TOOLS,
+  derivePresetExposure,
+  type BuiltinTool,
+  type BuiltinToolExposure,
+} from "./tool-system/builtin/index.js";
 export { SessionManager, codeShellHome } from "./session/session-manager.js";
+// The fixed external-runtime tool tables: producers classify, never parse output.
+export {
+  claudeCodeToolPresentation,
+  codexItemPresentation,
+} from "./session/item-fold/presentation.js";
 // Reviewed Optimization Lab foundations:
 // read-only Skill snapshots, shared cross-process persistence, and the existing
 // text-connection resolver. Skill editing remains on the host-only surface.
@@ -188,7 +197,6 @@ export type {
   ProtocolObserver,
   ProtocolObserverHost,
 } from "./tool-system/capability-module.js";
-export type { BuiltinToolExposure } from "./tool-system/builtin/index.js";
 export { ApprovalRouter } from "./tool-system/permission.js";
 
 export { runIsolatedInstruction } from "./skills/isolated-instruction-run.js";

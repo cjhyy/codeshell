@@ -1,6 +1,6 @@
 import { browserDisplay } from "./browser-display.js";
 import { expireRunContextReminders } from "./context-reminders.js";
-import { keepExplicitEffort, withReasoningEffort } from "../llm/reasoning-effort.js";
+import { withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
 import {
@@ -14,6 +14,7 @@ import { normalizeSessionToolSelection } from "../tool-system/run-tool-surface.j
 
 import {
   ConfiguredTextModelBinding,
+  prepareWorkspaceModel,
   registerConfiguredTextModels,
   resolveWorkspaceModelEntry,
 } from "./configured-text-model.js";
@@ -996,22 +997,25 @@ export class Engine {
     }
   }
 
-  private refreshCurrentModelConfig(): void {
-    if (this.configuredModels.id && !this.pendingLlm) return;
+  private applyPendingModel(): void {
     if (this.pendingLlm) {
       this.configuredModels.clear();
       this.config = { ...this.config, llm: this.pendingLlm };
       this.boundModelKey = this.pendingLlm.modelKey;
       this.pendingLlm = undefined;
     }
+  }
+
+  private refreshCurrentModelConfig(cwd = this.config.cwd) {
     const key = this.boundModelKey;
-    if (!key) return; // Explicit SDK configs have no catalog/connection binding.
-    const entry = this.resolveModelEntry(key);
-    if (!entry)
-      throw new ConfigError(
-        `Selected model connection "${key}" is unavailable (no longer configured in this workspace)`,
-      );
-    this.config = { ...this.config, llm: keepExplicitEffort(this.config.llm, this.modelPool.toLLMConfig(entry)) };
+    if (!key) return;
+    const settings =
+      cwd === this.config.cwd
+        ? this.getSettingsManager()
+        : new SettingsManager(cwd, this.config.settingsScope, this.config.projectTrusted);
+    const model = prepareWorkspaceModel(key, this.config.llm, this.modelPool, settings);
+    this.config = { ...this.config, llm: model.llm };
+    return model;
   }
 
   /**
@@ -1425,10 +1429,10 @@ export class Engine {
     };
     try {
       options.goalWrite = captureRunGoalWrite(this.sessionManager, options);
+      // A switch arriving after run() starts belongs to the next turn, even during ready().
+      if (!options.configuredModel) this.applyPendingModel();
       await this.ready();
       if (this.disposed) throw new Error("Engine has been disposed");
-      if (!options?.configuredModel && (!this.configuredModels.id || this.pendingLlm))
-        this.refreshCurrentModelConfig();
       const result = await this.runExclusive(task, options, runTiming);
       if (result.sessionId) this.sessionManager.prepareNextRun(result.sessionId);
       return result;
@@ -1574,6 +1578,7 @@ export class Engine {
     // Freeze permission context once, before the first await. Per-turn protocol
     // overrides live only for this run; persistent setPermissionMode/setPlanMode
     // calls made while busy are staged separately and cannot mutate this pair.
+    if (this.boundModelKey && !options.configuredModel) this.getSettingsManager().invalidate();
     const workspaceResolved = await resolveRunWorkspace({
       options,
       sessionManager: this.sessionManager,
@@ -1609,6 +1614,9 @@ export class Engine {
       this.sessionManager,
     );
     if (configured.replayed) return configured.replayed;
+    const claim = configured.llm
+      ? { modelConnectionId: this.configuredModels.id, assertCurrent: configured.assertCurrent }
+      : this.refreshCurrentModelConfig(cwd);
     if (configured.llm) {
       this.config = { ...this.config, llm: configured.llm };
       this.boundModelKey = undefined;
@@ -1737,7 +1745,7 @@ export class Engine {
 
     // Resume persisted state or create the Host-minted/new ID, then atomically claim
     // the accepted input and its actual model identity. Duplicate inputs return early.
-    configured.assertCurrent?.();
+    claim?.assertCurrent?.();
     const openedResult = await openRunSession(
       {
         sessionManager: this.sessionManager,
@@ -1759,14 +1767,14 @@ export class Engine {
         ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
         llmModel: this.config.llm.model,
         llmProvider: this.config.llm.provider,
-        modelConnectionId: this.configuredModels.id,
+        modelConnectionId: claim?.modelConnectionId,
         isSubAgent: this.config.isSubAgent === true,
         origin: this.config.origin,
         costStore: this.config.costStore,
         onAgentDirectionsDelivered: (ids) => this.agentDirectionsDeliveredListener?.(ids),
         cachedCompactedMessages: (resumed) => this.compactedMessagesBySession.read(resumed),
       },
-      { assertCurrent: configured.assertCurrent },
+      { assertCurrent: claim?.assertCurrent },
     );
     if (!openedResult.ok) return openedResult.result;
     this.configuredModelRunAccepted = true;
@@ -4871,7 +4879,10 @@ export class Engine {
     profileMemoryDir?: string,
   ): ToolContext {
     if (this.disposed || this.lifetime.disposed) throw new Error("Engine has been disposed");
-    if (!this.runInProgress) this.refreshCurrentModelConfig();
+    if (!this.runInProgress) {
+      this.applyPendingModel();
+      if (!this.configuredModels.id) this.refreshCurrentModelConfig();
+    }
     const { disabledSkills, disabledPlugins } = this.readDisabledLists(
       cwd,
       explicitProfileOverrides,

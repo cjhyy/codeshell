@@ -958,6 +958,8 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
           }),
         );
       }
+      // Acknowledge this request only after routing it to its owner's dock.
+      if (event.cancelable) event.preventDefault();
     };
     window.addEventListener("codeshell:open-cli-session", onOpenCliSession);
     return () => window.removeEventListener("codeshell:open-cli-session", onOpenCliSession);
@@ -1017,6 +1019,7 @@ export function usePanelBuckets({ sessions, quickChat, controls, stream, shell }
         open: true,
         revealFile: {
           path: detail.path!,
+          ...(detail.line ? { line: detail.line } : {}),
           cwd: detail.cwd ?? null,
           nonce,
           consumed: false,

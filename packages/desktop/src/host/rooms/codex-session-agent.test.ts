@@ -51,14 +51,22 @@ for await (const line of createInterface({ input: process.stdin })) {
     return readFileSync(image).toString("base64");
   });
   appendFileSync(dir+"/received", JSON.stringify({ input, inputId: params.clientUserMessageId, ...(images.length && {images}) })+"\n");
-  send({ method: "turn/started", params: { threadId: thread, turn: { id: turnId } } });
+  const started = { method: "turn/started", params: { threadId: thread, turn: { id: turnId } } };
   if (input === "approval") {
     approving=turnId;
-    send({id,result:{turn:{id:turnId}}});
-    send({id:"old-approval",method:"item/commandExecution/requestApproval",params:{threadId:thread,turnId:"retired",itemId:"old",command:"old fixture action"}});
-    send({id:"current-approval",method:"item/commandExecution/requestApproval",params:{threadId:thread,turnId,itemId:"current",command:"current fixture action"}});
+    // A single pipe read can contain the start answer and both requests.
+    // A delayed announcement of another turn must never own this approval.
+    const batch = [
+      started,
+      {method:"turn/started",params:{threadId:thread,turn:{id:"retired"}}},
+      {id,result:{turn:{id:turnId}}},
+      {id:"old-approval",method:"item/commandExecution/requestApproval",params:{threadId:thread,turnId:"retired",itemId:"old",command:"old fixture action"}},
+      {id:"current-approval",method:"item/commandExecution/requestApproval",params:{threadId:thread,turnId,itemId:"current",command:"current fixture action"}},
+    ];
+    process.stdout.write(batch.map(row => JSON.stringify(row)+"\n").join(""));
     continue;
   }
+  send(started);
   send({ method: "item/agentMessage/delta", params: { threadId: "foreign", turnId, delta: "wrong" } });
   send({ method: "item/agentMessage/delta", params: { threadId: thread, turnId, delta: "reply to "+input } });
   send({ method: "turn/completed", params: { threadId: thread, turn: { id: turnId, status: "completed" } } });

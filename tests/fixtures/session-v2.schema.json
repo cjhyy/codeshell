@@ -4002,8 +4002,20 @@
             "deleted"
           ]
         },
+        "movePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
         "diff": {
           "$ref": "#/$defs/__schema53"
+        },
+        "diffFormat": {
+          "type": "string",
+          "enum": [
+            "content",
+            "unified"
+          ]
         },
         "diffDeferred": {
           "$ref": "#/$defs/__schema55"

@@ -270,7 +270,7 @@ export function useHostSubscriptions({
         }
         return;
       }
-      if (event.type === "background_agent_completed") {
+      if (event.type === "background_agent_completed" && !event.foreground) {
         toast({
           message: bgCompletionText(event),
           ...(env.sessionId ? { sessionId: env.sessionId } : {}),

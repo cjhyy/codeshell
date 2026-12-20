@@ -44,9 +44,7 @@ import {
   externalToolHostContext,
   externalRuntimePermissionPolicy,
 } from "./external-runtime-tool-profile.js";
-import {
-  ExternalRuntimeToolPresets,
-} from "./external-runtime-tool-presets.js";
+import { ExternalRuntimeToolPresets } from "./external-runtime-tool-presets.js";
 import {
   externalAskUser,
   externalRuntimeApprovalOptions,
@@ -61,9 +59,7 @@ import {
   runtimeUsageAccounting,
   startExternalRuntimeSession,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes";
-import type {
-  ExternalRuntimeSession,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes";
+import type { ExternalRuntimeSession } from "@cjhyy/code-shell-capability-coding/external-runtimes";
 import {
   SessionManager,
   sessionsRoot,
@@ -82,6 +78,11 @@ import {
   type ExternalRuntimeAuthority,
 } from "./external-runtime-authority.js";
 import { dlog } from "./desktop-logger.js";
+import {
+  scheduleBackgroundWake,
+  type BackgroundWakeResult,
+} from "./external-runtime-background-wake.js";
+import { logBackgroundWakeSkip } from "./external-runtime-background-wake-reason.js";
 import {
   assertLocalRuntimeSelection,
   connectExternalRuntimeProvider,
@@ -148,10 +149,7 @@ import {
 } from "../shared/external-runtime-models.js";
 import { composeExternalRuntimeInstructions } from "./external-runtime-instructions.js";
 import { ExternalRuntimeWorkspaceGate } from "./external-runtime-workspace-gate.js";
-import {
-  assertExternalSubmission,
-  ExternalRunEnvelope,
-} from "./external-runtime-run-envelope.js";
+import { assertExternalSubmission, ExternalRunEnvelope } from "./external-runtime-run-envelope.js";
 
 export type {
   ExternalRuntimeBackgroundWorkDelivery,
@@ -643,39 +641,22 @@ export class ExternalRuntimeLifecycle {
    * while a job is running does not consume a result nobody can receive.
    */
   private maybeWakeForBackgroundWork(sessionId: string): void {
-    if (
-      !this.deps.backgroundWork?.hasPending(sessionId) ||
-      this.backgroundWakeups.has(sessionId) ||
-      !this.mayWakeForBackgroundWork(sessionId)
-    )
-      return;
-    this.backgroundWakeups.add(sessionId);
-    const owner = this.sessions.get(sessionId);
-    let recheckPending = false;
-    void this.wakeForBackgroundWork(sessionId)
-      .then((result) => {
-        recheckPending = result !== "unaccepted";
-      })
-      .catch((error) => {
-        dlog("external-runtime", "background_wakeup.failed", {
+    void scheduleBackgroundWake(sessionId, this.backgroundWakeups, {
+      hasPending: () => this.deps.backgroundWork?.hasPending(sessionId) ?? false,
+      canWake: () => this.backgroundContinuation(sessionId)?.canContinue() ?? false,
+      currentOwner: () => this.sessions.get(sessionId),
+      wake: () => this.wakeForBackgroundWork(sessionId),
+      onSkip: () => {
+        const entry = this.sessions.get(sessionId);
+        logBackgroundWakeSkip(
           sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      })
-      .finally(() => {
-        this.backgroundWakeups.delete(sessionId);
-        if (
-          (recheckPending || this.sessions.get(sessionId) !== owner) &&
-          this.mayWakeForBackgroundWork(sessionId) &&
-          this.deps.backgroundWork?.hasPending(sessionId)
-        ) {
-          this.maybeWakeForBackgroundWork(sessionId);
-        }
-      });
-  }
-
-  private mayWakeForBackgroundWork(sessionId: string): boolean {
-    return this.backgroundContinuation(sessionId)?.canContinue() ?? false;
+          entry,
+          this.backgroundWakePaused.has(sessionId),
+          () => (entry ? this.authorityStillCurrent(entry.cwd, entry.authority) : false),
+          this.goals,
+        );
+      },
+    });
   }
 
   private backgroundContinuation(sessionId: string, automatic = true) {
@@ -696,9 +677,7 @@ export class ExternalRuntimeLifecycle {
     });
   }
 
-  private async wakeForBackgroundWork(
-    sessionId: string,
-  ): Promise<"accepted" | "skipped" | "unaccepted"> {
+  private async wakeForBackgroundWork(sessionId: string): Promise<BackgroundWakeResult> {
     const entry = this.sessions.get(sessionId);
     const continuation = this.backgroundContinuation(sessionId);
     if (!entry || !continuation) return "skipped";
@@ -945,7 +924,9 @@ export class ExternalRuntimeLifecycle {
       await this.authorizeStart(request.startAuthority);
       if (needsRuntimeLaunchRenewal(entry.admission)) {
         if (this.isSessionRunning(request.sessionId))
-          throw new Error("Wait for the current external runtime turn to finish before starting another");
+          throw new Error(
+            "Wait for the current external runtime turn to finish before starting another",
+          );
         return this.startExclusive(request, requireContinuation, entry.session.runtimeSessionId);
       }
       if (entry.kind === "acp") {
@@ -1100,11 +1081,7 @@ export class ExternalRuntimeLifecycle {
     const projectTrusted = authority.projectTrusted;
     const planMode = request.planMode === true || request.permissionMode === "plan";
     const configuredMcp =
-      projectTrusted &&
-      !admission &&
-      this.areHostToolsEnabled() &&
-      !planMode &&
-      !toolProfile;
+      projectTrusted && !admission && this.areHostToolsEnabled() && !planMode && !toolProfile;
 
     const { registry, exposure, mimiTools, managerReadNotice, goalToolsAvailable, presetRules } =
       createExternalRuntimeToolSurface({

@@ -5,8 +5,8 @@ import type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 export type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 
 import type { ProtocolStreamObservation, StreamEventMetadata } from "./protocol/stream-event.js";
-import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
-export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
+import type { ToolFileChange, TurnDiffSnapshot } from "./session/turn-diff-types.js";
+export type { ToolFileChange, TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
 import type { ProfileChoice } from "./session/profile-choice.js";
 import type {
@@ -165,6 +165,11 @@ export interface ToolResult {
    * be parsed to recover this outcome.
    */
   question?: AskUserQuestionOutcome;
+  /**
+   * Per-file changes the provider itself reported for this call (a Codex
+   * `fileChange` item), already structured; never derived from `result` text.
+   */
+  fileChanges?: ToolFileChange[];
 }
 
 /**
@@ -1063,7 +1068,14 @@ type StreamEventPayload =
   | { type: "tombstone"; messageId: string; agentId?: string }
   | Extract<
       SessionItemEvent,
-      { type: "approval_requested" | "approval_resolved" | "question_closed" }
+      {
+        type:
+          | "approval_requested"
+          | "approval_resolved"
+          | "question_closed"
+          | "background_work_started"
+          | "background_work_updated";
+      }
     >
   | ProtocolStreamObservation
   | { type: "task_update"; tasks: TaskInfo[]; agentId?: string }
@@ -1236,6 +1248,11 @@ type StreamEventPayload =
       sandboxBlocked?: number;
       /** Isolated worktree the work ran in, and what happened to it. */
       worktree?: BackgroundWorktree;
+      /**
+       * Closes a foreground DriveAgent's start/completion pair. The caller got
+       * the answer as its tool result, so this is a journal record, not a wake.
+       */
+      foreground?: true;
       /** When the bg agent finished (Date.now() value). */
       enqueuedAt: number;
     };

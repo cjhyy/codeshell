@@ -3,6 +3,9 @@ import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import puppeteer from "puppeteer-core";
 import type { Browser, Page } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
+import type { WebContents } from "electron";
+import { BackgroundBrowserRuntime } from "../main/browser-driver/background-runtime.js";
+import { InAppBrowserBackend } from "../main/browser-runtime/in-app-browser-backend.js";
 import { PuppeteerBrowserDriver } from "./puppeteer-browser-driver.js";
 import { encodeReadCursor, hashText, normalizePageText, parseReadCursor } from "./page-utils.js";
 
@@ -175,6 +178,195 @@ describe("Puppeteer exact-node BrowserBridge", () => {
       });
     },
   );
+  test.skipIf(!executablePath)(
+    "mixed forms stay interactive across observations and explicit return, but unattended runs stop",
+    async () => {
+      await withPage(async (page, first) => {
+        await page.setOfflineMode(true);
+        await page.setContent(`<label>Name<input id="name"></label>
+          <label>Manual<input type="password"></label><input autocomplete="one-time-code">`);
+        let driver = first;
+        const events: string[] = [];
+        const runtime = new BackgroundBrowserRuntime({
+          deps: {
+            openHost: async () => ({
+              webContents: { getURL: () => page.url() } as WebContents,
+              show: () => events.push("show"),
+              hide: () => events.push("hide"),
+              close() {},
+              isVisible: () => false,
+              onClosed() {},
+              loadURL: async () => {},
+              executeJavaScript: async () => undefined as never,
+              getCookies: async () => [],
+            }),
+            policy: () => ({ allowedDomains: [] }),
+            createDriver: () => driver,
+            resumeDriver: () => (driver = new PuppeteerBrowserDriver(page)),
+            detach: () => events.push("detach"),
+          },
+        });
+        const backend = new InAppBrowserBackend({
+          targetPool: runtime,
+          partitionForProfile: () => "fixture",
+        });
+        const lease = await backend.acquire({ profileId: "fixture", ownerId: "interactive" });
+        const { bridge } = lease;
+        try {
+          const snap = await bridge.snapshot();
+          expect(events).toEqual([]);
+          expect(snap.needsHuman).toBeUndefined();
+          const [name, password, code] = snap.elements;
+          for (const field of [password!, code!]) {
+            expect(field).toMatchObject({ sensitive: true, requiresHumanInput: true });
+            expect(await bridge.type(field.ref, "ignored")).toMatchObject({ code: "NEEDS_HUMAN" });
+          }
+          expect((await bridge.type(name!.ref, "Ada")).ok).toBe(true);
+          const fresh = (await bridge.snapshot()).elements[0]!.ref;
+          expect((await bridge.insertText!(fresh, " A")).ok).toBe(true);
+          expect(events).toEqual([]);
+          expect((await bridge.requestHumanTakeover!()).ok).toBe(true);
+          expect(events).toContain("show");
+          expect((await bridge.type(fresh, "ignored")).ok).toBe(false);
+          lease.hide();
+          expect((await bridge.resumeControl!()).ok).toBe(true);
+          expect((await bridge.type(fresh, "ignored")).code).toBe("STALE_SNAPSHOT");
+          events.length = 0;
+          const resumed = await bridge.snapshot();
+          expect(resumed.elements[0]!.value).toBe("Ada A");
+          expect((await bridge.type(resumed.elements[0]!.ref, "Lee")).ok).toBe(true);
+          expect(await page.$eval("#name", (el: HTMLInputElement) => el.value)).toBe("Lee");
+          expect(events).toEqual([]);
+          lease.release();
+          runtime.closeAll();
+
+          driver = new PuppeteerBrowserDriver(page);
+          const job = runtime.acquire({ ownerId: "job", partition: "job", unattended: true });
+          events.length = 0;
+          const login = await job.bridge.snapshot();
+          expect(login.needsHuman).toBeTruthy();
+          expect(events).toEqual(["detach"]);
+          expect((await job.bridge.type(login.elements[0]!.ref, "ignored")).ok).toBe(false);
+          job.release();
+        } finally {
+          lease.release();
+          runtime.closeAll();
+          driver.dispose();
+        }
+      });
+    },
+  );
+
+  test.skipIf(!executablePath)(
+    "manual fields reject actions without receiving events",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setOfflineMode(true);
+        await page.setContent(`<label tabindex="0">Card<input autocomplete="section-x CC-NUMBER"></label>
+        <textarea autocomplete="cc-csc">fixture-private</textarea>
+        <select autocomplete="cc-exp-month"><option>fixture-private</option></select>
+        <div contenteditable autocomplete="one-time-code">fixture-private</div>
+        <script>for (const event of ["focusin","click","keydown","input","change","mouseover"])
+          document.addEventListener(event, () => document.body.dataset.received = event)</script>`);
+        const snap = await driver.snapshot();
+        expect(JSON.stringify(snap)).not.toContain("fixture-private");
+        expect((await driver.readContent()).text).not.toContain("fixture-private");
+        for (const { ref } of snap.elements) {
+          for (const result of [
+            await driver.click(ref),
+            await driver.hover(ref),
+            await driver.type(ref, "ignored"),
+            await driver.insertText(ref, "ignored"),
+            await driver.pressKey("A", ref),
+            await driver.selectOption(ref, "ignored"),
+          ])
+            expect(result).toMatchObject({ ok: false, code: "NEEDS_HUMAN", retryable: false });
+          expect((await driver.screenshot(ref)).ok).toBe(false);
+        }
+        expect((await driver.screenshot()).ok).toBe(false);
+        expect(await page.evaluate(() => document.body.dataset.received)).toBeUndefined();
+      });
+    },
+  );
+
+  test.skipIf(!executablePath)(
+    "rechecks live field kind and actual focus before keyboard input",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setOfflineMode(true);
+        await page.setContent(`<input id="name"><input id="manual" type="password">
+          <input onfocus="document.getElementById('manual').focus()"><div id="host"></div>`);
+        const [name, manual, redirect] = (await driver.snapshot()).elements;
+        await page.$eval("#name", (el) => el.setAttribute("autocomplete", "one-time-code"));
+        expect((await driver.type(name!.ref, "ignored")).code).toBe("NEEDS_HUMAN");
+        await page.$eval("#manual", (el) => el.removeAttribute("type"));
+        expect((await driver.click(manual!.ref)).code).toBe("NEEDS_HUMAN");
+        await page.focus("#manual");
+        expect((await driver.pressKey("A")).code).toBe("NEEDS_HUMAN");
+        await page.$eval("#manual", (el) => el.setAttribute("type", "password"));
+        expect((await driver.insertText(redirect!.ref, "ignored")).ok).toBe(false);
+        expect((await driver.pressKey("A", redirect!.ref)).ok).toBe(false);
+        expect((await driver.pressKey("A")).code).toBe("NEEDS_HUMAN");
+        await page.$eval("#host", (el) => {
+          const root = el.attachShadow({ mode: "open" });
+          root.innerHTML = '<input autocomplete="cc-csc">';
+          root.querySelector("input")!.focus();
+        });
+        expect((await driver.pressKey("A")).code).toBe("NEEDS_HUMAN");
+        expect(await page.$$eval("input", (nodes) => nodes.every((el) => !el.value))).toBe(true);
+      });
+    },
+  );
+
+  test.skipIf(!executablePath)(
+    "a child frame cannot keep typing after a parent field takes focus",
+    async () => {
+      await withPage(async (page, driver) => {
+        await page.setOfflineMode(true);
+        await page.setContent('<input type="password"><iframe></iframe>');
+        const child = page.frames()[1]!;
+        await child.setContent('<input aria-label="Name">');
+        const ref = (await driver.snapshot()).elements.find((item) => item.name === "Name")!.ref;
+        expect((await driver.type(ref, "Ada")).ok).toBe(true);
+        await child.$eval("input", (field) => {
+          field.onfocus = () => window.parent.document.querySelector("input")!.focus();
+          field.blur();
+        });
+        expect((await driver.type(ref, "ignored")).ok).toBe(false);
+        expect(await page.$eval("input", (field) => field.value)).toBe("");
+        expect(await child.$eval("input", (field) => field.value)).toBe("Ada");
+      });
+    },
+  );
+
+  test.skipIf(!executablePath)(
+    "a field that changes during the input gate or covers a button cannot receive input",
+    async () => {
+      await withPage(async (page) => {
+        await page.setOfflineMode(true);
+        await page.setContent(`<button style="position:absolute;inset:0">Submit</button>
+          <input style="position:absolute;inset:0;width:100%;height:100%"
+            onclick="this.dataset.clicked='yes'">`);
+        const guarded = new PuppeteerBrowserDriver(page, {
+          beforeInput: async () => {
+            await page.$eval("input", (el) => el.setAttribute("autocomplete", "new-password"));
+          },
+        });
+        try {
+          const [button, field] = (await guarded.snapshot()).elements;
+          expect((await guarded.type(field!.ref, "ignored")).code).toBe("NEEDS_HUMAN");
+          expect((await guarded.click(button!.ref)).code).toBe("NEEDS_HUMAN");
+          expect(await page.$eval("input", (el) => [el.value, el.dataset.clicked])).toEqual([
+            "",
+            null,
+          ]);
+        } finally {
+          guarded.dispose();
+        }
+      });
+    },
+  );
+
   test.skipIf(!executablePath)("only structural signals redact form values", async () => {
     await withPage(async (page, driver) => {
       const tokens = ["current-password", "new-password", "one-time-code", "cc-number", "cc-csc"];

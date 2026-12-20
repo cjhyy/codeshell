@@ -173,7 +173,11 @@ const turnSource = z.discriminatedUnion("kind", [
 const changedFile = z.strictObject({
   path: z.string().min(1).max(4096),
   status: z.enum(["added", "modified", "deleted"]).optional(),
+  /** The new path of a moved file. */
+  movePath: z.string().min(1).max(4096).optional(),
   diff: largeText.optional(),
+  /** `content` is a whole added or deleted body; `unified` a unified diff. */
+  diffFormat: z.enum(["content", "unified"]).optional(),
   /** The diff exists but did not fit this item; read it per file with `items/read`. */
   diffDeferred: flag,
   added: count.optional(),

@@ -808,9 +808,10 @@ const timer = setInterval(() => {
     if (event.type === "text_delta" && event.text === "Order ") writeFileSync(fake.marker, "seen");
   });
   await turn.done;
+  const block = { channel: "externalRuntime", itemId: "msg-live", blockIndex: 0 };
   expect(events.filter((event) => event.type === "text_delta")).toEqual([
-    { type: "text_delta", text: "Order " },
-    { type: "text_delta", text: "total is 47." },
+    { type: "text_delta", text: "Order ", itemSource: block },
+    { type: "text_delta", text: "total is 47.", itemSource: block },
   ]);
   expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
 });

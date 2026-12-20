@@ -8,14 +8,15 @@ type Transition = { sessionId: string; incarnation: string; token: string; commi
 /** One durable fence across the workspace release and the SQLite/state.json
  * boundary. Only the committed metadata can supply the Core execution guard. */
 export class DirectoryArchives {
-  private readonly manager: SessionManager;
+  private readonly manager?: SessionManager;
   private readonly owner = process.pid + "/" + randomUUID() + "/";
   constructor(
     private readonly db: StorageDatabase,
-    root: string,
+    root: string | undefined,
     private readonly current: (id: string, coverage: string) => SessionState | undefined,
   ) {
-    this.manager = new SessionManager(root);
+    // Offline registration must not initialize, chmod or clean the source tree.
+    if (root !== undefined) this.manager = new SessionManager(root);
   }
 
   pending(id: string) {
@@ -62,6 +63,7 @@ export class DirectoryArchives {
       if (!row) return true;
       if (row.token !== pending.token || !this.current(id, row.incarnation)) return false;
       const archivedAt = storedSessionMeta(this.db, id).archivedAt;
+      if (!this.manager) return false;
       this.manager.setSessionArchived(id, archivedAt);
       const after = this.current(id, row.incarnation);
       if (!after || after.archivedAt !== archivedAt) throw Error("Archive guard unavailable");

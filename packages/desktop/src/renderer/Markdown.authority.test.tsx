@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { createRoot, type Root } from "react-dom/client";
 import type { SessionWorkspaceAuthority } from "../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
@@ -418,4 +419,54 @@ test("a session scope change re-renders links in place instead of remounting the
   expect(before).not.toBeNull();
   await renderMarkdown(<Markdown text={text} sessionId="scope-a" rootStatus="ok" />);
   expect(find(container!)).toBe(before);
+});
+
+describe("chat filename references", () => {
+  test.each([
+    ["README.md and `README.md:7`", []],
+    ["src/README.md and `README.md:7`", ["src/README.md", "src/README.md:7"]],
+    ["README.md (line 5) [source](docs/README.md)", ["docs/README.md:5", "docs/README.md"]],
+    ["one/README.md two/README.md README.md", ["one/README.md", "two/README.md"]],
+    ["missing/README.md docs/README.md README.md", ["docs/README.md", "docs/README.md"]],
+    ["`src/readme.md` README.md", ["src/readme.md"]],
+    ["[remote](https://example.test/src/README.md) README.md", []],
+    ["```\nsrc/README.md\n```\nREADME.md", []],
+  ] as const)("links only confirmed exact matches in %s", async (text, expected) => {
+    const previous = window.codeshell;
+    const checked: string[] = [];
+    Object.assign(window, {
+      codeshell: {
+        sessionFileExists: async (_session: string, _root: string, path: string) => {
+          checked.push(path);
+          return !path.startsWith("missing/");
+        },
+      },
+    });
+    try {
+      await renderMarkdown(
+        <Markdown
+          text={text}
+          cwd="/project"
+          sessionId="chat-files"
+          sessionMainRootId="root"
+          rootStatus="ok"
+        />,
+      );
+      function titles(node: MiniElementNode): string[] {
+        return node.getAttribute?.("data-path-link") === "true"
+          ? [node.getAttribute?.("title") ?? ""]
+          : (node.childNodes ?? []).flatMap(titles);
+      }
+      expect(titles(container!)).toEqual(expected.map((path) => "/project/" + path));
+      expect(checked).not.toContain("README.md");
+    } finally {
+      window.codeshell = previous;
+    }
+  });
+});
+
+test("unresolved citations preserve inline code, ranges and the original line annotation", () => {
+  const html = renderToStaticMarkup(<Markdown text="`README.md:8-10` and README.md (line 9)" />);
+  expect(html).toContain("<code>README.md:8-10</code>");
+  expect(html).toContain("README.md (line 9)");
 });
