@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBunTestEnvironment } from "../../../scripts/bun-test-completion.mjs";
+import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = await mkdtemp(join(tmpdir(), "codeshell-output-recovery-ui-"));
@@ -313,10 +314,12 @@ try {
         );
       // Recovery also promises a valid legacy checkpoint. Audit it
       // independently after comparing the actual v3 UI to every source byte.
-      const audited = await win.evaluate(async (id) => {
+      // The Desktop reads it through the Host v3 reader; audit the journal directly.
+      const sessions = dirname(seed.directory);
+      const recoveredPages = (() => {
         let after, through;
         for (let pages = 1; pages <= 64; pages++) {
-          const page = await window.codeshell.getSessionOutputJournal(id, { after, through });
+          const page = readOutputJournal(sessions, seed.id, { after, through });
           if (
             page.status !== "ok" ||
             !page.historicalGap ||
@@ -329,20 +332,9 @@ try {
           through = page.through;
         }
         throw Error("Unbounded recovery checkpoint");
-      }, seed.id);
-      const operations = await rows(join(isolated.home, "recovery-operations.jsonl"));
-      const afterApply = operations.slice(
-        operations.findIndex((item) => item.operation === "sessions:outputRecoveryApply") + 1,
-      );
-      const recoveredPages = afterApply.filter(
-        (item) => item.operation === "sessions:outputJournal",
-      ).length;
-      assert.equal(recoveredPages, audited);
+      })();
       assert.ok(recoveredPages >= 2, "fresh checkpoint must complete multiple real journal pages");
-      const oldRead = await win.evaluate(
-        ({ id, cursor }) => window.codeshell.getSessionOutputJournal(id, { after: cursor }),
-        { id: seed.id, cursor: seed.oldCursor },
-      );
+      const oldRead = readOutputJournal(sessions, seed.id, { after: seed.oldCursor });
       assert.equal(oldRead.status, "cursor_invalid");
       const fresh = await win.evaluate((id) => window.codeshell.subscribeSession(id, 0), seed.id);
       assert.equal(fresh.historicalGap, true);
@@ -356,9 +348,6 @@ try {
             oldCursorRejected: true,
             recoveredPages,
             receiptSourceNames: receipt.source.map((item) => item.name),
-            journalReads: (await rows(join(isolated.home, "recovery-operations.jsonl"))).filter(
-              (item) => item.operation === "sessions:outputJournal",
-            ).length,
           },
           null,
           2,
@@ -438,10 +427,7 @@ try {
       const operations = await rows(join(isolated.home, "recovery-operations.jsonl"));
       assert.deepEqual(
         operations.filter(
-          (item) =>
-            item.operation === "sessions:outputRecoveryApply" ||
-            item.operation === "sessions:outputJournal" ||
-            item.kind === "forbidden",
+          (item) => item.operation === "sessions:outputRecoveryApply" || item.kind === "forbidden",
         ),
         [],
       );

@@ -48,12 +48,6 @@ export function createSessionTranscriptApi(
     applySessionOutputRecovery: (sessionId: string, acceptance: OutputHistoryRecoveryAcceptance) =>
       ipc.invoke("sessions:outputRecoveryApply", sessionId, acceptance),
     getSessionTranscript: (sessionId: string) => ipc.invoke("sessions:transcript", sessionId),
-    getSessionOutputJournal: (
-      sessionId: string,
-      options?: import("@cjhyy/code-shell-core/internal").OutputJournalOptions,
-    ) => ipc.invoke("sessions:outputJournal", sessionId, options),
-    getSessionTranscriptPage: (sessionId: string, options?: { maxBytes?: number }) =>
-      ipc.invoke("sessions:transcriptPage", sessionId, options),
     listDiskSessions:
       host && desktopHostRoutes.diskSessions === "host"
         ? (opts: DiskSessionListOptions = {}) => host.listDiskSessions(opts, readIpc)

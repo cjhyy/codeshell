@@ -1,23 +1,31 @@
 import type { StreamEvent } from "@cjhyy/code-shell-core";
-import { createEventCoalescer } from "../renderer/streamCoalescer.js";
-import { applyTranscriptStreamEvent } from "../renderer/transcripts.js";
-import { INITIAL_STATE, type MessagesReducerState } from "../renderer/types.js";
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { SessionOutputJournal, SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
-import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
+import {
+  applyFoldOps,
+  createFoldSnapshot,
+  createFoldState,
+  foldEvent,
+  listTurns,
+} from "@cjhyy/code-shell-core/session-v2";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
-import { recoverDesktopOutputJournal } from "../renderer/app/outputJournalRecovery.js";
+import {
+  cleanupHistoryFixtures,
+  hostItems,
+  reference,
+} from "../../../host/src/services/session-history-pages.fixture.js";
 
-test("actual Main IPC recovers output evicted from the snapshot and survives Main restart", async () => {
+// The Desktop reads every Session through the Host v3 reader, not a renderer journal fold.
+afterEach(cleanupHistoryFixtures);
+
+test("the Host v3 read recovers output evicted from the snapshot and survives Main restart", () => {
   const root = sessionsRoot();
   const id = `journal-main-${Date.now()}-${Math.floor(Math.random() * 1e8)}`;
   const manager = new SessionManager(root);
   const session = manager.create(root, "fixture", "fixture", id);
-  for (let index = 0; index < 3; index++)
-    session.transcript.appendMessage("assistant", `legacy-${index}:` + "中".repeat(220000));
   manager.startSessionRun(session.state, "run");
   const writer = new SessionOutputJournal(
     root,
@@ -28,12 +36,6 @@ test("actual Main IPC recovers output evicted from the snapshot and survives Mai
   const snapshots = new SessionSnapshotStore({
     maxPerSession: 2,
     coverage: new SessionOutputCoverageStore(() => root),
-  });
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({
-    handle: (channel, listener) => {
-      handlers.set(channel, listener);
-    },
   });
   const publish = (event: any) =>
     snapshots.append(id, { ...event, outputCursor: writer.append(event) });
@@ -46,181 +48,30 @@ test("actual Main IPC recovers output evicted from the snapshot and survives Mai
     publish({ type: "tool_result", result: { id: "read", result: "data" } });
     publish({ type: "text_delta", text: "after ", timestamp: 42 });
     publish({ type: "text_delta", text: "the tool", timestamp: 43 });
-    const recover = (store: SessionSnapshotStore) =>
-      recoverDesktopOutputJournal({
-        read: (options) =>
-          handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames: 3 }),
-        snapshot: async () => store.get(id) as any,
-        canContinue: () => true,
-        latestObservedCursor: () => undefined,
-      });
-    const before = await recover(snapshots);
-    expect(before?.state.messages.filter((item) => item.kind === "assistant")).toHaveLength(5);
-    expect(before?.state.messages.slice(-3)).toEqual([
-      expect.objectContaining({
-        kind: "assistant",
-        text: Array.from({ length: 8 }, (_, index) => `汉🙂${index}`).join(""),
-        done: true,
-      }),
-      expect.objectContaining({ kind: "tool", id: "read", result: "data" }),
-      expect.objectContaining({
-        kind: "assistant",
-        text: "after the tool",
-        createdAt: 42,
-        done: false,
-      }),
+    expect(snapshots.get(id).events).toHaveLength(2);
+    const before = hostItems(root, id);
+    expect(before.map((item) => [item.type, item.status])).toEqual([
+      ["agentMessage", "completed"],
+      ["toolCall", "completed"],
+      ["agentMessage", "inProgress"],
     ]);
-    expect(before?.outputCursor).toBe(snapshots.get(id).outputCursor);
+    expect(before).toMatchObject([
+      { text: { text: Array.from({ length: 8 }, (_, index) => `汉🙂${index}`).join("") } },
+      { toolName: "Read", result: { text: "data" } },
+      { text: { text: "after the tool" } },
+    ]);
+    // A Main restart drops every snapshot; the Host reads the same durable items.
     const restarted = new SessionSnapshotStore({
       coverage: new SessionOutputCoverageStore(() => root),
     });
-    const after = await recover(restarted);
-    expect(after?.outputCursor).toBe(before?.outputCursor);
-    expect(after?.snapshot.epoch).not.toBe(before?.snapshot.epoch);
-    expect(after?.state.messages.filter((item) => item.kind === "turn_end")).toEqual([]);
-    await expect(handlers.get("sessions:outputJournal")!({}, "../outside", {})).rejects.toThrow(
-      "invalid desktop sessionId",
-    );
+    expect(restarted.get(id).events).toEqual([]);
+    expect(hostItems(root, id)).toEqual(before);
   } finally {
     rmSync(join(root, id), { recursive: true, force: true });
   }
 });
 
-test("a new Session whose journal appears before the snapshot is read again, not reported lost", async () => {
-  const root = sessionsRoot();
-  const id = `journal-race-${Date.now()}-${Math.floor(Math.random() * 1e8)}`;
-  const manager = new SessionManager(root);
-  const snapshots = new SessionSnapshotStore({
-    coverage: new SessionOutputCoverageStore(() => root),
-  });
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({
-    handle: (channel, listener) => {
-      handlers.set(channel, listener);
-    },
-  });
-  const reads: string[] = [];
-  let writer: SessionOutputJournal | undefined;
-  try {
-    const recovered = await recoverDesktopOutputJournal({
-      read: async (options) => {
-        const page = await handlers.get("sessions:outputJournal")!({}, id, options);
-        reads.push(page.status);
-        return page;
-      },
-      snapshot: async () => {
-        if (!writer) {
-          // The first read ran before the Session existed. The runtime creates
-          // it and commits its journal now, but its first frames have not
-          // reached Main's live stream yet (an external runtime buffers them).
-          const session = manager.create(root, "fixture", "fixture", id);
-          manager.startSessionRun(session.state, "run");
-          writer = new SessionOutputJournal(
-            root,
-            id,
-            "run",
-            session.transcript.getEvents().at(-1)!.id,
-          );
-          writer.append({ type: "session_user_message", text: "question", clientMessageId: "c" });
-        }
-        return snapshots.get(id) as any;
-      },
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
-    expect(reads[0]).toBe("unavailable");
-    expect(reads).toContain("ok");
-    expect(recovered?.state.messages).toEqual([
-      expect.objectContaining({ kind: "user", text: "question", clientMessageId: "c" }),
-    ]);
-  } finally {
-    rmSync(join(root, id), { recursive: true, force: true });
-  }
-});
-
-test("a committed journal that is still unreadable when read again is reported lost", async () => {
-  const unavailable = { version: 1, status: "unavailable", frames: [], complete: false } as const;
-  let reads = 0;
-  await expect(
-    recoverDesktopOutputJournal({
-      read: async () => {
-        reads++;
-        return unavailable as any;
-      },
-      snapshot: async () =>
-        ({
-          epoch: "epoch",
-          events: [],
-          nextSeq: 1,
-          topLevelRunning: false,
-          outputJournalIdentity: "a".repeat(64),
-        }) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    }),
-  ).rejects.toThrow("Output recovery journal is unavailable");
-  expect(reads).toBe(2);
-});
-
-test("recovery appends the snapshot's uncommitted live deltas exactly once", async () => {
-  const root = sessionsRoot();
-  const id = `journal-tail-${Date.now()}-${Math.floor(Math.random() * 1e8)}`;
-  const manager = new SessionManager(root);
-  const session = manager.create(root, "fixture", "fixture", id);
-  session.transcript.appendMessage("user", "question");
-  manager.startSessionRun(session.state, "run");
-  const writer = new SessionOutputJournal(
-    root,
-    id,
-    "run",
-    session.transcript.getEvents().at(-1)!.id,
-  );
-  const snapshots = new SessionSnapshotStore({
-    coverage: new SessionOutputCoverageStore(() => root),
-  });
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({
-    handle: (channel, listener) => {
-      handlers.set(channel, listener);
-    },
-  });
-  const durable = (event: any) =>
-    snapshots.append(id, { ...event, outputCursor: writer.append(event) });
-  const live = (text: string) => snapshots.append(id, { type: "text_delta", text });
-  const recover = () =>
-    recoverDesktopOutputJournal({
-      read: (options) => handlers.get("sessions:outputJournal")!({}, id, options),
-      snapshot: async () => snapshots.get(id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
-  try {
-    durable({ type: "session_started", sessionId: id, runId: "run", promptTokens: 0 });
-    durable({ type: "stream_request_start", turnNumber: 1, messageId: "reply" });
-    // Committed: live deltas, then their merged run and a checkpoint.
-    live("Hello ");
-    live("there");
-    const committed = writer.append({ type: "text_delta", text: "Hello there" });
-    snapshots.append(id, { type: "output_checkpoint", outputCursor: committed });
-    // Uncommitted: only in the snapshot's live tail.
-    live(", still ");
-    live("streaming");
-    expect(snapshots.get(id).liveTail).toEqual([
-      { type: "text_delta", text: ", still " },
-      { type: "text_delta", text: "streaming" },
-    ]);
-    const recovered = await recover();
-    const reply = recovered?.state.messages.filter((item) => item.kind === "assistant");
-    expect(reply?.map((item) => (item as { text: string }).text)).toEqual([
-      "Hello there, still streaming",
-    ]);
-    expect(recovered?.outputCursor).toBe(committed);
-  } finally {
-    rmSync(join(root, id), { recursive: true, force: true });
-  }
-});
-
-test("cold Desktop replay uses the owning frame of an older same-run Goal reply", async () => {
+test("the Host v3 read keeps an older same-run Goal reply inside its run", () => {
   const root = sessionsRoot();
   const id = `goal-replay-${crypto.randomUUID()}`;
   const manager = new SessionManager(root);
@@ -229,30 +80,28 @@ test("cold Desktop replay uses the owning frame of an older same-run Goal reply"
     const run = { runId: "run", clientMessageId: "input" };
     manager.startSessionRun(session.state, run.runId);
     const writer = new SessionOutputJournal(root, id, run.runId, session.transcript.lastEvent?.id);
-    writer.append({ type: "session_user_message", text: "start", clientMessageId: "input" });
+    // The admitted input carries its run, as the Engine's echo writes it.
+    writer.append({ type: "session_user_message", text: "start", ...run });
     writer.append({ type: "session_started", sessionId: id, promptTokens: 0, ...run });
     writer.append({ type: "stream_request_start", turnNumber: 1, ...run });
     writer.append({ type: "text_delta", text: "question", ...run });
     writer.append({ type: "session_user_message", sessionId: id, text: "answer", clientMessageId: "reply" });
     writer.append({ type: "text_delta", text: "next", ...run });
     writer.append({ type: "turn_complete", reason: "completed", ...run });
-    const handlers = new Map<string, (...args: any[]) => any>();
-    registerSessionTranscriptIpc({ handle: (channel, listener) => handlers.set(channel, listener) });
-    const cold = new SessionSnapshotStore({ coverage: new SessionOutputCoverageStore(() => root) });
-    const recovered = await recoverDesktopOutputJournal({
-      read: (options) => handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames: 2 }),
-      snapshot: async () => cold.get(id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
-    expect(recovered?.state.messages.filter((m) => m.kind === "user" || m.kind === "assistant"))
-      .toMatchObject([{ text: "start" }, { text: "question" }, { text: "answer" }, { text: "next" }]);
+    const items = hostItems(root, id);
+    expect(items.map((item) => item.turnId)).toEqual(Array(4).fill(items[0]!.turnId));
+    expect(items).toMatchObject([
+      { type: "userMessage", text: { text: "start" } },
+      { type: "agentMessage", text: { text: "question" } },
+      { type: "userMessage", text: { text: "answer" }, clientMessageId: "reply" },
+      { type: "agentMessage", text: { text: "next" } },
+    ]);
   } finally {
     rmSync(join(root, id), { recursive: true, force: true });
   }
 });
 
-test.each(["native", "external"])("live and paged %s output keep the same boundaries", async (source) => {
+test.each(["native", "external"])("live and indexed %s output keep the same boundaries", (source) => {
   const root = sessionsRoot();
   const id = `paged-${crypto.randomUUID()}`;
   const manager = new SessionManager(root);
@@ -260,35 +109,16 @@ test.each(["native", "external"])("live and paged %s output keep the same bounda
   const run = { runId: "run", clientMessageId: "input" };
   manager.startSessionRun(session.state, run.runId);
   const writer = new SessionOutputJournal(root, id, run.runId, session.transcript.lastEvent?.id);
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({ handle: (channel, listener) => handlers.set(channel, listener) });
-  const cold = new SessionSnapshotStore({ coverage: new SessionOutputCoverageStore(() => root) });
-  let live = INITIAL_STATE;
-  const coalescer = createEventCoalescer((events) => {
-    for (const event of events) live = applyTranscriptStreamEvent(live, event);
-  });
+  // Live: the same fold applied to each event as it is published.
+  const state = createFoldState(id);
+  const live = createFoldSnapshot();
+  let ordinal = 0;
   const send = (payload: StreamEvent, legacy = false) => {
     const event = { ...run, ...payload };
-    const outputCursor = writer.append(legacy ? { ...event, runId: undefined } : event);
-    coalescer.push({ ...event, outputCursor });
+    const journaled = (legacy ? { ...event, runId: undefined } : event) as StreamEvent;
+    const outputCursor = writer.append(journaled);
+    applyFoldOps(live, foldEvent(state, { event: { ...journaled, outputCursor }, ordinal: ++ordinal }));
   };
-  const display = (state: MessagesReducerState) => state.messages.map((row) => {
-    switch (row.kind) {
-      case "assistant":
-      case "thinking":
-        return [row.kind, row.text, row.done];
-      case "user":
-        return [row.kind, row.text, row.injected];
-      case "tool":
-        return [row.kind, row.id, row.status, row.result];
-      case "turn_usage":
-        return [row.kind, row.promptTokens];
-      case "context_boundary":
-        return [row.kind, row.strategy, row.before, row.after];
-      default:
-        return [row.kind];
-    }
-  });
   try {
     send({ type: "session_user_message", text: "start" });
     send({ type: "session_started", sessionId: id, promptTokens: 0 });
@@ -319,26 +149,21 @@ test.each(["native", "external"])("live and paged %s output keep the same bounda
     send({ type: "text_delta", text: "last" });
     send({ type: "usage_update", promptTokens: 40, singleTurnPromptTokens: 40 });
     send({ type: "turn_complete", reason: "completed" });
-    coalescer.flush();
-    expect(live.messages.filter((row) => row.kind === "context_boundary")).toHaveLength(source === "native" ? 1 : 0);
-    for (const maxFrames of [1, 2, 5]) {
-      const recovered = await recoverDesktopOutputJournal({
-        read: (options) => handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames }),
-        snapshot: async () => cold.get(id) as any,
-        canContinue: () => true,
-        latestObservedCursor: () => undefined,
-      });
-      expect(display(recovered!.state)).toEqual(display(live));
-      expect(recovered?.state.streamingAssistantId).toBeNull();
-      expect(recovered?.state.outputCursor).toBe(live.outputCursor);
-    }
+    const liveItems = listTurns(live).flatMap((turn) => turn.items);
+    expect(liveItems.filter((item) => item.type === "contextCompaction")).toHaveLength(
+      source === "native" ? 1 : 0,
+    );
+    // Indexed: the production Host reader over the journal, and a whole-journal fold.
+    const indexed = hostItems(root, id);
+    expect(indexed).toEqual(liveItems);
+    expect(listTurns(reference({ root } as never, id)).flatMap((turn) => turn.items)).toEqual(indexed);
+    expect(indexed.every((item) => item.status !== "inProgress")).toBe(true);
   } finally {
-    coalescer.discard();
     rmSync(join(root, id), { recursive: true, force: true });
   }
 });
 
-test("a native automatic summary reaches the live controller but never reopens on cold IPC recovery", async () => {
+test("a native automatic summary reaches the live controller and the Host v3 read keeps its boundary", async () => {
   const { Engine, LLMClientBase, registerProvider } = await import("@cjhyy/code-shell-core");
   const { advanceAutoCompaction } = await import("../renderer/app/autoCompaction.js");
   const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
@@ -403,24 +228,11 @@ test("a native automatic summary reaches the live controller but never reopens o
     expect(progress).toHaveLength(seen.length * 2);
     expect(progress.every((event) => !!event.outputCursor)).toBe(true);
     expect(live.has(id)).toBe(false);
-    const handlers = new Map<string, (...args: any[]) => any>();
-    registerSessionTranscriptIpc({
-      handle: (channel, listener) => handlers.set(channel, listener),
-    });
-    const cold = new SessionSnapshotStore({ coverage: new SessionOutputCoverageStore(() => root) });
-    const recovered = await recoverDesktopOutputJournal({
-      read: (options) =>
-        handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames: 5 }),
-      snapshot: async () => cold.get(id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
     expect(
-      recovered?.state.messages.filter(
-        (item) => item.kind === "context_boundary" && item.strategy === "summary",
+      hostItems(root, id).filter(
+        (item) => item.type === "contextCompaction" && item.strategy === "summary",
       ),
     ).toHaveLength(seen.length);
-    expect(recovered?.state).not.toHaveProperty("autoCompact");
   } finally {
     await engine.dispose();
     rmSync(join(root, id), { recursive: true, force: true });

@@ -654,8 +654,7 @@ if (process.argv[2] === "--append-worker") {
   const core = await import("@cjhyy/code-shell-core");
   const journalCore = await import("@cjhyy/code-shell-core/internal");
   const journalWeb = await import(pathToFileURL(join(repo, "packages/web/dist/index.js")));
-  const { registerSessionTranscriptIpc, SessionSnapshotStore, recoverDesktopOutputJournal } =
-    await import(pathToFileURL(adapters));
+  const { SessionSnapshotStore } = await import(pathToFileURL(adapters));
   const storage = dirname(core.sessionsRoot());
   const cwd = join(root, "workspace");
   mkdirSync(cwd);
@@ -748,11 +747,9 @@ if (process.argv[2] === "--append-worker") {
       cwd,
     );
     console.log(JSON.stringify({ modelJournalTiming, nearBudgetTiming, concurrentAppendTiming }));
-    const handlers = new Map();
-    registerSessionTranscriptIpc({ handle: (name, listener) => handlers.set(name, listener) });
-    // The real compiled Main IPC consumes the segmented journal and preserves
+    // The compiled journal reader consumes the segmented journal and preserves
     // its original retained cursor, rather than relying on the anchor's EOF.
-    const segmentedMain = await handlers.get("sessions:outputJournal")({}, "near-budget", {
+    const segmentedMain = journalCore.readOutputJournal(budgetRoot, "near-budget", {
       after: budgetCursor,
       through: budgetCursor,
     });
@@ -760,30 +757,13 @@ if (process.argv[2] === "--append-worker") {
     assert.equal(segmentedMain.complete, true);
     assert.equal(segmentedMain.through, budgetCursor);
     for (let index = 0; index < 8; index++) writer.append({ type: "text_delta", text: budgetText });
-    const expiredMain = await handlers.get("sessions:outputJournal")({}, "near-budget");
+    const expiredMain = journalCore.readOutputJournal(budgetRoot, "near-budget");
     assert.equal(expiredMain.status, "incomplete");
     assert.equal(expiredMain.reason, "retention_expired");
     assert.equal(expiredMain.complete, false);
-    const recover = (store) =>
-      recoverDesktopOutputJournal({
-        read: (options) => handlers.get("sessions:outputJournal")({}, "long-output", options),
-        snapshot: async () => store.get("long-output"),
-        canContinue: () => true,
-        latestObservedCursor: () => undefined,
-      });
-    const before = await recover(snapshots);
-    const desktopText = before.state.messages
-      .filter((item) => item.kind === "assistant")
-      .map((item) => item.text)
-      .join("");
-    assert.equal(hash(desktopText), expectedHash);
-    const after = await recover(
-      new SessionSnapshotStore({
-        coverage: new journalCore.SessionOutputCoverageStore(core.sessionsRoot),
-      }),
-    );
-    assert.equal(before.outputCursor, after.outputCursor);
-    assert.notEqual(before.snapshot.epoch, after.snapshot.epoch);
+    // measureJournal above already rebuilt the whole answer from the journal.
+    const longOutput = journalCore.readOutputJournal(core.sessionsRoot(), "long-output");
+    assert.equal(longOutput.status, "ok");
     const independentManager = new core.SessionManager(core.sessionsRoot());
     const independent = independentManager.create(cwd, "fixture", "fixture", "independent-output");
     assert.equal(
@@ -798,23 +778,14 @@ if (process.argv[2] === "--append-worker") {
     const noRunTwo = await stdioQuery(root, storage, cwd, origin, "independent-output");
     assert.equal(noRunOne.through, noRunTwo.through);
     assert.equal(independentManager.readSessionState("independent-output").runId, undefined);
-    const noRunHandlers = new Map();
-    registerSessionTranscriptIpc({ handle: (name, listener) => noRunHandlers.set(name, listener) });
-    const noRunSnapshots = new SessionSnapshotStore({
-      coverage: new journalCore.SessionOutputCoverageStore(core.sessionsRoot),
-    });
-    const noRunRecovered = await recoverDesktopOutputJournal({
-      read: (options) =>
-        noRunHandlers.get("sessions:outputJournal")({}, "independent-output", options),
-      snapshot: async () => noRunSnapshots.get("independent-output"),
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
-    assert.equal(noRunRecovered.outputCursor, noRunOne.through);
+    assert.equal(
+      journalCore.readOutputJournal(core.sessionsRoot(), "independent-output").through,
+      noRunOne.through,
+    );
     const workerOne = await stdioQuery(root, storage, cwd, origin, "long-output");
     const workerTwo = await stdioQuery(root, storage, cwd, origin, "long-output");
     assert.equal(workerOne.through, workerTwo.through);
-    assert.equal(workerOne.through, before.outputCursor);
+    assert.equal(workerOne.through, longOutput.through);
     assert.notEqual(workerOne.pid, workerTwo.pid);
     let compiledSdkFailure = false;
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
@@ -879,12 +850,9 @@ if (process.argv[2] === "--append-worker") {
         modelRunMs,
         outputBytes: Buffer.byteLength(expected),
         recoveredHash: expectedHash,
-        compiledNoRunStdioAndMainRecovery: true,
-        compiledSegmentedMainRecovery: true,
-        compiledMainRetentionExpired: true,
-        desktopRecovery: true,
-        desktopRestartCursorStable: true,
-        desktopTransportEpochChanged: true,
+        compiledNoRunStdioAndJournalRecovery: true,
+        compiledSegmentedJournalRecovery: true,
+        compiledJournalRetentionExpired: true,
         stdioRestartCursorStable: true,
         actualWorkerReceipts: 2,
         compiledSdkFailure,

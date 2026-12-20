@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import http from "node:http";
@@ -38,10 +38,8 @@ const { SessionOutputCoverageStore } =
   await import("../packages/core/src/session/output-coverage-state.js");
 const { SessionSnapshotStore } =
   await import("../packages/desktop/src/main/SessionSnapshotStore.js");
-const { registerSessionTranscriptIpc } =
-  await import("../packages/desktop/src/main/session-transcript-ipc.js");
-const { recoverDesktopOutputJournal } =
-  await import("../packages/desktop/src/renderer/app/outputJournalRecovery.js");
+const { hostItems, cleanupHistoryFixtures } =
+  await import("../packages/host/src/services/session-history-pages.fixture.js");
 const { MobileOutputRecovery } =
   await import("../packages/desktop/src/main/mobile-remote/output-recovery.js");
 const { recoverMobileOutput } = await import("../packages/web/src/lib/mobileOutputRecovery.js");
@@ -53,6 +51,7 @@ const { NotificationQueue } =
 const { lockSync } = await import("../packages/core/src/utils/lockfile.js");
 const { SessionOutputPublisher } = await import("../packages/core/src/session/output-publisher.js");
 const cleanups: Array<() => void> = [];
+afterEach(cleanupHistoryFixtures);
 afterAll(() => {
   const failures: unknown[] = [];
   try {
@@ -126,20 +125,9 @@ function fixture() {
     updateActiveGoalOnDisk: (sid, patch) => manager.updateActiveGoal(sid, patch)?.goal,
     clearActiveGoalOnDisk: (sid, expected) => manager.clearActiveGoal(sid, expected),
   });
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({ handle: (key, handler) => handlers.set(key, handler) });
-  const read = async (options = {}) =>
-    handlers.get("sessions:outputJournal")!({}, id, {
-      ...options,
-      maxFrames: 2,
-    });
-  const desktop = () =>
-    recoverDesktopOutputJournal({
-      read,
-      snapshot: async () => snapshots.get(id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
+  const read = async (options = {}) => readOutputJournal(root, id, { ...options, maxFrames: 2 });
+  // The Desktop entrance is the Host v3 reader over the same sessions root.
+  const desktop = () => hostItems(root, id);
   const hubRecover = async () => {
     const page = readOutputJournal(root, id);
     const base = readOutputJournalLegacyBase(root, id, page.legacyBaseThroughEventId);
@@ -253,13 +241,18 @@ test("cold Goal controls persist real no-run events before Main/Hub publication 
   ).toBe(true);
   expect(f.manager.readSessionState(f.id)?.runId).toBeUndefined();
   expect(f.snapshots().get(f.id).outputUnpaired).toBeUndefined();
-  const before = await f.desktop();
-  expect(before?.outputCursor).toBe(page.through);
+  const before = f.desktop();
+  expect(before).toContainEqual(
+    expect.objectContaining({
+      type: "goal",
+      objective: expect.objectContaining({ text: "updated" }),
+    }),
+  );
   expect((await f.hubRecover())?.outputCursor).toBe(page.through);
   expect((await f.mobileRecover())?.outputCursor).toBe(page.through);
   const epoch = f.snapshots().epoch;
   f.restart();
-  expect((await f.desktop())?.outputCursor).toBe(page.through);
+  expect(f.desktop()).toEqual(before);
   expect((await f.hubRecover())?.outputCursor).toBe(page.through);
   expect((await f.mobileRecover())?.outputCursor).toBe(page.through);
   expect(f.snapshots().epoch).not.toBe(epoch);
@@ -298,11 +291,13 @@ test("actual background queue completion remains durable during an active Run wi
   expect(bgPage.frames.at(-1)?.producer?.kind).toBe("protocol");
   expect(bgPage.frames.at(-1)?.runId).toBeUndefined();
   expect(f.manager.readSessionState(f.id)?.runId).toBe(runId);
-  expect(
-    (await f.desktop())?.state.messages.some(
-      (item) => item.kind === "system" && item.text.includes("DURABLE_BG_汉🙂"),
-    ),
-  ).toBe(true);
+  expect(f.desktop()).toContainEqual(
+    expect.objectContaining({
+      type: "subAgent",
+      agentId: "background",
+      result: { text: "DURABLE_BG_汉🙂" },
+    }),
+  );
   const hub = await f.hubRecover();
   expect(
     hub?.chat.items.some((item) => item.kind === "system" && item.text.includes("DURABLE_BG_汉🙂")),
@@ -336,7 +331,6 @@ test("independent producers retain old gaps and reject deletion/reuse, corruptio
   coverage.record(f.id, { unpaired: true, inputIds: [] });
   publisher.project(f.id, { type: "goal_cleared", goalId: "goal", revision: 3 });
   expect(coverage.read(f.id).unpaired).toBe(true);
-  await expect(f.desktop()).rejects.toThrow("unpaired");
   expect(() => publisher.project("../outside", event)).toThrow();
   const file = join(f.root, f.id, "output-journal.jsonl");
   const original = readFileSync(file, "utf8");
@@ -437,11 +431,12 @@ test("a no-run background result larger than the Main RAM budget recovers exact 
   expect(restored).toHaveLength(1);
   expect(restored[0].finalText).toBe(finalText);
   expect(restored[0].outputCursor).toBe(notice.outputCursor);
-  const desktop = await f.desktop();
-  const d = desktop?.state.messages.find(
-    (item) => item.kind === "system" && item.text.includes("后台🙂"),
-  );
-  expect(d?.kind === "system" && d.text.includes(finalText.slice(0, 160))).toBe(true);
+  // v3 items carry a bounded preview and the exact full length of the result.
+  const d = f
+    .desktop()
+    .find((item) => item.type === "subAgent" && item.agentId === "large-background");
+  expect(d?.type === "subAgent" && d.result?.text.startsWith(finalText.slice(0, 160))).toBe(true);
+  expect(d?.type === "subAgent" && d.result?.totalLength).toBe(Buffer.byteLength(finalText));
   const hub = await f.hubRecover();
   const h = hub?.chat.items.find((item) => item.kind === "system" && item.text.includes("后台🙂"));
   expect(h?.kind === "system" && h.text.includes(finalText.slice(0, 160))).toBe(true);

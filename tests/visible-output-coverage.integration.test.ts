@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -41,10 +41,9 @@ const { SessionSnapshotStore } =
   await import("../packages/desktop/src/main/SessionSnapshotStore.js");
 const { publishOwnedExternalStream } =
   await import("../packages/desktop/src/main/owned-external-stream.js");
-const { registerSessionTranscriptIpc } =
-  await import("../packages/desktop/src/main/session-transcript-ipc.js");
-const { recoverDesktopOutputJournal } =
-  await import("../packages/desktop/src/renderer/app/outputJournalRecovery.js");
+const { hostItems, cleanupHistoryFixtures } =
+  await import("../packages/host/src/services/session-history-pages.fixture.js");
+const { INITIAL_STATE } = await import("../packages/desktop/src/renderer/types.js");
 const { MobileOutputRecovery } =
   await import("../packages/desktop/src/main/mobile-remote/output-recovery.js");
 const { recoverMobileOutput } = await import("../packages/web/src/lib/mobileOutputRecovery.js");
@@ -58,6 +57,7 @@ const { NotificationQueue, agentNotificationBus } =
 const { outputUserInputFixture } = await import("./fixtures/output-journal-user-input.js");
 const { lockSync } = await import("../packages/core/src/utils/lockfile.js");
 const cleanups: Array<() => void> = [];
+afterEach(cleanupHistoryFixtures);
 afterAll(() => {
   const failures: unknown[] = [];
   try {
@@ -130,21 +130,8 @@ function fixture(prestate = false) {
     hub?.append(id, recorded);
     return emit(recorded);
   };
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({
-    handle: (channel, listener) => {
-      handlers.set(channel, listener);
-    },
-  });
-  const read = async (options = {}) =>
-    handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames: 2 });
-  const desktop = () =>
-    recoverDesktopOutputJournal({
-      read,
-      snapshot: async () => snapshots.get(id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
+  // The Desktop entrance is the Host v3 reader over the same sessions root.
+  const desktop = () => hostItems(root, id);
   let authority = "root-authority";
   const replies: any[] = [];
   const mobile = new MobileOutputRecovery({
@@ -180,7 +167,13 @@ function fixture(prestate = false) {
       canContinue: () => true,
       latestCursor: () => undefined,
     });
-  publish({ type: "session_user_message", text: "question", clientMessageId: "input" });
+  // Recorded inputs carry their Session, as `outputUserMessage` writes them.
+  publish({
+    type: "session_user_message",
+    sessionId: id,
+    text: "question",
+    clientMessageId: "input",
+  });
   publish({ type: "stream_request_start", turnNumber: 1, messageId: "reply" });
   publish({ type: "text_delta", text: "recorded answer" });
   publish({ type: "turn_complete", reason: "completed", turnNumber: 1 });
@@ -212,19 +205,17 @@ function fixture(prestate = false) {
 test("actual owned Main publication + IPC/Desktop/Mobile recover a healthy cursor and fresh Host generation", async () => {
   const f = fixture();
   await f.mobileSelect();
-  const desktop = await f.desktop(),
+  const desktop = f.desktop(),
     mobile = await f.mobileRecover();
-  expect(
-    desktop?.state.messages.some(
-      (item) => item.kind === "assistant" && item.text === "recorded answer",
-    ),
-  ).toBe(true);
+  expect(desktop).toContainEqual(
+    expect.objectContaining({ type: "agentMessage", text: { text: "recorded answer" } }),
+  );
   expect(
     mobile?.chat.items.some((item) => item.kind === "assistant" && item.text === "recorded answer"),
   ).toBe(true);
   const epoch = f.snapshots().epoch;
   f.restart();
-  expect((await f.desktop())?.outputCursor).toBe(desktop?.outputCursor);
+  expect(f.desktop()).toEqual(desktop);
   expect((await f.mobileRecover())?.outputCursor).toBe(mobile?.outputCursor);
   expect(f.snapshots().epoch).not.toBe(epoch);
   expect(f.sends).toHaveLength(4);
@@ -234,10 +225,10 @@ test("a withheld pre-state user echo recovers its real journal on the same Main 
   const f = fixture(true);
   const epoch = f.snapshots().epoch;
   await f.mobileSelect();
-  const desktop = await f.desktop(),
+  const desktop = f.desktop(),
     mobile = await f.mobileRecover();
-  expect(desktop?.state.messages.find((item) => item.kind === "user")).toMatchObject({
-    text: "question",
+  expect(desktop.find((item) => item.type === "userMessage")).toMatchObject({
+    text: { text: "question" },
     clientMessageId: "input",
   });
   expect(mobile?.chat.items.find((item) => item.kind === "user")).toMatchObject({
@@ -300,10 +291,10 @@ for (const type of [
           : type === "context_compact"
             ? { type, strategy: "full", before: 100, after: 10 }
             : { type, goalId: "goal", revision: 1, goal: "new objective" };
-    const beforeDisplay = type === "context_compact" ? (await f.desktop())!.state : undefined;
+    const durable = f.desktop();
     f.emit(event);
     if (type === "context_compact") {
-      const state = applyTranscriptStreamEvent(beforeDisplay!, event as any);
+      const state = applyTranscriptStreamEvent(INITIAL_STATE, event as any);
       expect(state.messages).toContainEqual(
         expect.objectContaining({ kind: "context_boundary", before: 100, after: 10 }),
       );
@@ -314,7 +305,8 @@ for (const type of [
     hub.finish(f.id, "request");
     expect(hub.snapshot(f.id, []).liveStream).toBeUndefined();
     expect(f.snapshots().get(f.id).events).toHaveLength(1);
-    await expect(f.desktop()).rejects.toThrow("unpaired");
+    // v3 has no unpaired refusal: Desktop serves exactly the durable prefix.
+    expect(f.desktop()).toEqual(durable);
     await f.mobileSelect();
     // The phone view is read-only: unpaired output is served as a known gap.
     expect((await f.mobileRecover())?.snapshot).toMatchObject({
@@ -338,7 +330,7 @@ for (const type of [
       );
     await expect(hubRecover(hub)).rejects.toThrow("unpaired");
     f.restart();
-    await expect(f.desktop()).rejects.toThrow("unpaired");
+    expect(f.desktop()).toEqual(durable);
     // The phone view is read-only: unpaired output is served as a known gap.
     expect((await f.mobileRecover())?.snapshot).toMatchObject({
       unpaired: false,
@@ -355,7 +347,7 @@ for (const type of [
 
 test("actual notification queue/bus completion displays in Desktop and shared Hub/Mobile reducer without finishing active turn", async () => {
   const f = fixture();
-  let desktop = (await f.desktop())!.state;
+  let desktop = INITIAL_STATE;
   let web = reduceStream(initialChatState(), { type: "stream_request_start", turnNumber: 1 });
   web = reduceStream(web, { type: "agent_start", agentId: "background", description: "working" });
   const unsubscribe = agentNotificationBus.subscribe((sessionId, event) => {
@@ -393,7 +385,6 @@ test("actual notification queue/bus completion displays in Desktop and shared Hu
       expect.objectContaining({ kind: "subagent", agentId: "background", status: "completed" }),
     );
     expect(web.run).toBe("running");
-    await expect(f.desktop()).rejects.toThrow("unpaired");
   } finally {
     unsubscribe();
   }
@@ -405,13 +396,19 @@ test("pending user inputs settle only from real durable anchors across more than
     const id = `next-${index}`;
     f.emit({ type: "session_user_message", text: "next", clientMessageId: id });
     expect(f.snapshots().get(f.id).outputInputIds).toContain(id);
-    f.publish({ type: "session_user_message", text: "next", clientMessageId: id });
+    f.publish({ type: "session_user_message", sessionId: f.id, text: "next", clientMessageId: id });
     expect(f.snapshots().get(f.id).outputInputIds).toBeUndefined();
   }
   expect(f.snapshots().get(f.id).outputUnpaired).toBeUndefined();
-  expect((await f.desktop())?.outputCursor).toBeDefined();
+  const anchors = () =>
+    f
+      .desktop()
+      .flatMap((item) => (item.type === "userMessage" ? [item.clientMessageId] : []))
+      .filter((id) => id?.startsWith("next-"));
+  const expected = Array.from({ length: 140 }, (_, index) => `next-${index}`);
+  expect(anchors()).toEqual(expected);
   f.restart();
-  expect((await f.desktop())?.outputCursor).toBeDefined();
+  expect(anchors()).toEqual(expected);
 });
 
 test("real Engine-generated journal input and output remain recoverable with current coverage contract", async () => {
@@ -457,52 +454,18 @@ test("whole-state save preserves coverage; a missing required field cannot becom
   delete state.outputCoverage;
   writeFileSync(path, JSON.stringify(state));
   f.restart();
-  await expect(f.desktop()).rejects.toThrow("unpaired");
   await f.mobileSelect();
   // The phone serves unpaired output as a gap, but a missing proof still fails closed.
   await expect(f.mobileRecover()).rejects.toThrow("incarnation");
 });
 
-test("authority revocation and deletion/reuse during final join never publish a stale candidate or resurrect Session", async () => {
+test("authority revocation and deletion/reuse never publish a stale candidate or resurrect Session", async () => {
   const f = fixture();
   await f.mobileSelect();
   f.revoke();
   await expect(f.mobileRecover()).rejects.toThrow();
-  const page = await (async () => {
-    const handlers = new Map<string, any>();
-    registerSessionTranscriptIpc({
-      handle: (channel, listener) => {
-        handlers.set(channel, listener);
-      },
-    });
-    return handlers.get("sessions:outputJournal")({}, f.id);
-  })();
   rmSync(join(f.root, f.id), { recursive: true, force: true });
   expect(new SessionOutputCoverageStore(() => f.root).read(f.id).status).toBe("unavailable");
-  await expect(
-    recoverDesktopOutputJournal({
-      read: async () => page,
-      snapshot: async () => {
-        const replacement = f.manager.create(f.root, "fixture", "fixture", f.id);
-        f.manager.startSessionRun(replacement.state, "new-run");
-        const journal = new SessionOutputJournal(
-          f.root,
-          f.id,
-          "new-run",
-          replacement.transcript.getEvents()[0].id,
-        );
-        journal.append({
-          type: "session_user_message",
-          text: "new",
-          clientMessageId: "replacement",
-        });
-        f.restart();
-        return f.snapshots().get(f.id) as any;
-      },
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    }),
-  ).rejects.toThrow("incarnation");
   // No proof write manufactures a missing state/directory.
   const missing = "coverage-missing";
   expect(
@@ -533,13 +496,10 @@ test("actual Main publication survives coverage lock failure without sending the
   f.publish({ type: "turn_complete", reason: "completed", turnNumber: 2 });
   expect(f.sends).toHaveLength(sent + 3);
   expect(f.manager.readSessionState(f.id)!.outputRecoveryIncomplete).toBeUndefined();
-  await expect(f.desktop()).rejects.toThrow("unpaired");
   f.restart();
-  expect(
-    (await f.desktop())?.state.messages.some(
-      (item) => item.kind === "assistant" && item.text === "next healthy run",
-    ),
-  ).toBe(true);
+  expect(f.desktop()).toContainEqual(
+    expect.objectContaining({ type: "agentMessage", text: { text: "next healthy run" } }),
+  );
 });
 
 test("visible publication before a real Session exists is withheld and never manufactures lifecycle state", () => {
@@ -564,23 +524,6 @@ test("visible publication before a real Session exists is withheld and never man
   expect(sends).toHaveLength(0);
   expect(store.get(id).outputUnpaired).toBeUndefined();
   expect(() => readFileSync(join(root, id, "state.json"))).toThrow();
-});
-
-test("a valid page followed by plain Session deletion cannot become a legacy complete candidate", async () => {
-  const f = fixture();
-  const handlers = new Map<string, any>();
-  registerSessionTranscriptIpc({ handle: (name, handler) => handlers.set(name, handler) });
-  const page = await handlers.get("sessions:outputJournal")({}, f.id);
-  rmSync(join(f.root, f.id), { recursive: true, force: true });
-  f.restart();
-  await expect(
-    recoverDesktopOutputJournal({
-      read: async () => page,
-      snapshot: async () => f.snapshots().get(f.id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    }),
-  ).rejects.toThrow();
 });
 
 test("FIFO state is rejected by a bounded guarded child without blocking Host coverage I/O", async () => {
@@ -729,13 +672,6 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
     }
     const read = async () => readOutputJournal(root, id);
     expect((await read()).status).toBe("unavailable");
-    const desktop = () =>
-      recoverDesktopOutputJournal({
-        read,
-        snapshot: async () => snapshots.get(id) as any,
-        canContinue: () => true,
-        latestObservedCursor: () => undefined,
-      });
     const replies: any[] = [];
     const mobile = new MobileOutputRecovery({
       root: () => root,
@@ -763,7 +699,6 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
       return replies.at(-1);
     };
     const consumers = [
-      desktop,
       () =>
         recoverMobileOutput({
           read: mobileRead,
@@ -787,7 +722,7 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
     ];
     for (const [index, consume] of consumers.entries()) {
       if (kind === "legacy") expect(await consume()).toBeNull();
-      else if (kind === "background" && index === 1)
+      else if (kind === "background" && index === 0)
         // The phone view is read-only: with no journal it falls back to the
         // legacy transcript instead of refusing an unpaired Session.
         expect(await consume()).toBeNull();

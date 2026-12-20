@@ -15,8 +15,10 @@ import {
   assertOutputHistoryWriteAvailable,
   outputHistoryRecoveryRevision,
 } from "./session-output-history-lease.js";
-import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
-import { recoverDesktopOutputJournal } from "../renderer/app/outputJournalRecovery.js";
+import {
+  cleanupHistoryFixtures,
+  hostItems,
+} from "../../../host/src/services/session-history-pages.fixture.js";
 
 let previous: string | undefined, directory: string;
 beforeEach(() => {
@@ -218,18 +220,14 @@ test("confirmed Host recovery fences pending ingress and fully reloads canonical
   expect(() => assertOutputHistoryWriteAvailable(f.id, revision)).toThrow();
   expect(() => assertOutputHistoryWriteAvailable(f.id)).not.toThrow();
   expect(f.retired()).toBe(1);
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({ handle: (name, handler) => handlers.set(name, handler) });
-  const result = await recoverDesktopOutputJournal({
-    read: (options) => handlers.get("sessions:outputJournal")!({}, f.id, options),
-    snapshot: async () => f.snapshots.get(f.id) as any,
-    canContinue: () => true,
-    latestObservedCursor: () => undefined,
-  });
-  expect(result?.state.messages).toContainEqual(
-    expect.objectContaining({ kind: "assistant", text: "synthetic answer" }),
-  );
-  expect(result?.snapshot.historicalGap).toBe(true);
+  try {
+    // The Desktop reloads through the Host v3 reader over the new checkpoint.
+    expect(hostItems(sessionsRoot(), f.id)).toContainEqual(
+      expect.objectContaining({ type: "agentMessage", text: { text: "synthetic answer" } }),
+    );
+  } finally {
+    cleanupHistoryFixtures();
+  }
   expect(() => f.recorder.recordIndependentOutput({ type: "error", error: "late" })).toThrow();
   const next = new ExternalRuntimeSessionRecorder(f.id, directory, "fixture", "codex");
   f.snapshots.append(f.id, next.beginTurn({ text: "explicit new question" }));

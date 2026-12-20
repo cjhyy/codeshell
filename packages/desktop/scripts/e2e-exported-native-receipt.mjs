@@ -3,6 +3,7 @@ import { cp, mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Engine, LLMClientBase, registerProvider } from "@cjhyy/code-shell-core";
+import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
   findCodeShellWindow,
@@ -92,17 +93,17 @@ try {
   });
   const window = await findCodeShellWindow(app);
   await fixture.assertWorker(app, { requireWorker: false });
-  const actual = await window.evaluate(async (sessionId) => {
-    const { items } = await globalThis.window.codeshell.getSessionTranscriptPage(sessionId, {});
-    const journal = await globalThis.window.codeshell.getSessionOutputJournal(sessionId, {});
-    return {
-      journal: journal.status,
-      frames: journal.frames.length,
-      reasons: items.flatMap((item) =>
+  const journal = readOutputJournal(exportSessions, id);
+  const actual = {
+    journal: journal.status,
+    frames: journal.frames.length,
+    reasons: await window.evaluate(async (sessionId) => {
+      const items = await globalThis.window.codeshell.getSessionTranscript(sessionId);
+      return items.flatMap((item) =>
         item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
-      ),
-    };
-  }, id);
+      );
+    }, id),
+  };
   const after = await stat(transcript, { bigint: true });
   assert.equal(after.mtimeNs, before.mtimeNs);
   assert.equal(after.ctimeNs, before.ctimeNs);

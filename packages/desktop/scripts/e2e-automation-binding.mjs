@@ -286,7 +286,6 @@ async function installFixture() {
       fixture.transcriptReads.push(sessionId);
       return [];
     });
-    replace("sessions:transcriptPage", () => ({ items: [], loadedBytes: 0, hasMore: false }));
     replace("agent:subscribe", () => ({ events: [], nextSeq: 0, topLevelRunning: false }));
   });
   const fixtureNow = Date.now();

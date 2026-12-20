@@ -318,12 +318,6 @@ export type FoldItem =
   // it the interrupted turn folds behind the process-card header on reload.
   | { kind: "turn_stopped"; timestamp?: number };
 
-export interface SessionTranscriptPage {
-  items: FoldItem[];
-  loadedBytes: number;
-  hasMore: boolean;
-}
-
 /**
  * The wire envelope the agent server sends for tool approvals. The
  * outer requestId is what the renderer echoes back via approve();
@@ -1840,19 +1834,6 @@ export interface CodeshellApi
   listRuns(options?: { includeSessions?: boolean }): Promise<RunSummary[]>;
   getRun(runId: string): Promise<RunDetail | null>;
   getSessionTranscript(sessionId: string): Promise<FoldItem[]>;
-  getSessionOutputJournal?(
-    sessionId: string,
-    options?: import("@cjhyy/code-shell-core/internal").OutputJournalOptions,
-  ): Promise<
-    import("@cjhyy/code-shell-core/internal").OutputJournalPage & {
-      legacyBaseComplete?: boolean;
-      legacyBaseItems?: FoldItem[];
-    }
-  >;
-  getSessionTranscriptPage?(
-    sessionId: string,
-    options?: { maxBytes?: number },
-  ): Promise<SessionTranscriptPage>;
   listDiskSessions(opts?: DiskSessionListOptions): Promise<{
     sessions: Array<{
       id: string;

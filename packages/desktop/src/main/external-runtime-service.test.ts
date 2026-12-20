@@ -51,8 +51,10 @@ import {
   legacySingleRootWorkspace,
 } from "@cjhyy/code-shell-core/internal";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
-import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
-import { recoverDesktopOutputJournal } from "../renderer/app/outputJournalRecovery.js";
+import {
+  cleanupHistoryFixtures,
+  hostItems,
+} from "../../../host/src/services/session-history-pages.fixture.js";
 import { acquireOutputHistoryRecovery } from "./session-output-history-lease.js";
 import {
   createSessionToolHost,
@@ -1433,7 +1435,7 @@ describe("ExternalRuntimeService", () => {
   );
 
   for (const kind of ["codex", "claude-code"] as const) {
-    test(`${kind} journals background completion after a failed turn for cold Desktop recovery`, async () => {
+    test(`${kind} journals background completion after a failed turn for the Host v3 read`, async () => {
       const background = backgroundDelivery();
       const coverage = new SessionOutputCoverageStore(() => sessionsRoot());
       const snapshots = new SessionSnapshotStore({ coverage, maxPerSession: 1 });
@@ -1441,8 +1443,6 @@ describe("ExternalRuntimeService", () => {
         backgroundWork: background.delivery,
         emit: (sessionId: string, event: StreamEvent) => snapshots.append(sessionId, event),
       });
-      const handlers = new Map<string, (...args: any[]) => any>();
-      registerSessionTranscriptIpc({ handle: (name, listener) => handlers.set(name, listener) });
       try {
         await svc.start({ ...request, kind });
         failNextSend = true;
@@ -1455,20 +1455,16 @@ describe("ExternalRuntimeService", () => {
         background.pending.clear();
         expect(new SessionManager().readSessionState(request.sessionId)!.runId).toBe(runId);
         expect(snapshots.get(request.sessionId).outputUnpaired).not.toBe(true);
-        const cold = new SessionSnapshotStore({ coverage });
-        const recovered = await recoverDesktopOutputJournal({
-          read: (options) =>
-            handlers.get("sessions:outputJournal")!({}, request.sessionId, options),
-          snapshot: async () => cold.get(request.sessionId) as any,
-          canContinue: () => true,
-          latestObservedCursor: () => undefined,
-        });
-        expect(
-          recovered?.state.messages.filter((message) => message.kind === "system"),
-        ).toContainEqual(
-          expect.objectContaining({ text: expect.stringContaining("delegated task") }),
+        expect(new SessionSnapshotStore({ coverage }).get(request.sessionId).events).toEqual([]);
+        expect(hostItems(sessionsRoot(), request.sessionId)).toContainEqual(
+          expect.objectContaining({
+            type: "subAgent",
+            background: true,
+            description: expect.stringContaining("delegated task"),
+          }),
         );
       } finally {
+        cleanupHistoryFixtures();
         await svc.stopAll();
       }
     });

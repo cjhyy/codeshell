@@ -160,13 +160,6 @@ try {
       await win.getByRole("button", { name: "Allow once fixture", exact: true }).isEnabled(),
       true,
     );
-    const journalReads = (await rows(join(isolated.home, "confirmation-operations.jsonl"))).filter(
-      (item) => item.operation === "sessions:outputJournal" && item.sessionId === target,
-    );
-    assert.ok(
-      journalReads.length > 0,
-      "target uses real durable journal hydration after the prompt arrived",
-    );
     await win.screenshot({
       path: join(evidence, "pending-after-hydration.png"),
       animations: "disabled",

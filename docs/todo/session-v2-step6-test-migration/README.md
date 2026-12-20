@@ -47,3 +47,4 @@
 | App 级测试的主聊天旧断言（AppQuickChat、AppCodexSession、AppPet、transcriptsReducer.system-notice，6b46eb88b 漏搬） | App-main-chat.test.md | migrated/workbenchGoal.items.test.tsx（新增打开时按 Host 轮状态设 busy 两条） |
 | 快聊旧折叠（AppQuickChat 四条、external-runtime-question-consistency、useHostSubscriptions/useSessionHistorySync/useRunController.launch 的事件合并器断言） | quick-chat.test.md | migrated/quickChatFeed.items.test.tsx |
 | renderer/transcriptsReducer.test.ts（整个文件删除） | transcriptsReducer.test.md（第二张表） | — |
+| 历史读口 IPC `sessions:outputJournal` / `sessions:transcriptPage`（tests/visible-output-coverage、tests/independent-output、main/output-journal-recovery 等测试，冒烟与 e2e 脚本） | history-ipc-routes.test.md | —（桌面入口改用 Host v3 读口 `hostItems`；渲染层 `outputJournalRecovery.ts` 已删） |

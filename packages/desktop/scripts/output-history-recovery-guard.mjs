@@ -30,12 +30,9 @@ if (process.versions.electron && process.type === "browser") {
         throw Error("History recovery acceptance never submits provider work");
       }
       if (
-        [
-          "sessions:outputRecoveryPlan",
-          "sessions:outputRecoveryApply",
-          "sessions:outputJournal",
-          "agent:subscribe",
-        ].includes(channel)
+        ["sessions:outputRecoveryPlan", "sessions:outputRecoveryApply", "agent:subscribe"].includes(
+          channel,
+        )
       )
         record("ipc", channel);
       return listener(event, ...args);
