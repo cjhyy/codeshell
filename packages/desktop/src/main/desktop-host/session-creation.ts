@@ -271,6 +271,26 @@ export class SessionCreation {
     return this.commit(state, { origin: "desktop", runtime: "native" });
   }
 
+  async contextFork(
+    sessionId: string,
+    source: { sessionId: string; projectId: string; settings: SessionSettingChoices },
+    mode: "summary" | "selection",
+  ) {
+    const state = this.sessions.readSessionState(sessionId);
+    if (
+      !state ||
+      state.ephemeral ||
+      !this.matchesNative(state, sessionId) ||
+      state.forkedFrom?.sessionId !== source.sessionId ||
+      state.forkedFrom.mode !== mode ||
+      this.identity(state).projectId !== source.projectId
+    )
+      throw new SessionCreationConflict(
+        "Context fork has no matching creation proof: " + sessionId,
+      );
+    return this.commit(state, { origin: "desktop", runtime: "native" }, source.settings);
+  }
+
   async automation(
     sessionId: string,
     proofId: string,

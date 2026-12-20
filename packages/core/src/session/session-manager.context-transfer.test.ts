@@ -1,8 +1,35 @@
+import { selectForkRanges } from "./session-fork.js";
+import { SessionOutputJournal, readPublishedOutputStream } from "./output-journal.js";
+import {
+  createFoldState,
+  foldEvent,
+  createFoldSnapshot,
+  applyFoldOps,
+  listTurns,
+  type FoldEvent,
+} from "./item-fold/index.js";
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "./session-manager.js";
+
+function publishedTurns(root: string, ...turnIds: string[]) {
+  const journal = new SessionOutputJournal(root, "source", { kind: "host", id: "owner" });
+  for (const runId of turnIds) {
+    journal.append({
+      type: "session_user_message",
+      sessionId: "source",
+      runId,
+      text: "inspect",
+      clientMessageId: runId,
+    });
+    journal.append({ type: "turn_complete", runId, reason: "completed", text: "answer" });
+  }
+  const read = readPublishedOutputStream(root, "source", {}, () => {});
+  if (read.status !== "ok") throw Error(read.status);
+  return { incarnation: read.incarnation, watermark: read.next.sequence };
+}
 
 describe("SessionManager context-transfer fork", () => {
   let dir: string | undefined;
@@ -15,7 +42,7 @@ describe("SessionManager context-transfer fork", () => {
   it("persists one context_transfer event and hydrates it as model background", () => {
     dir = mkdtempSync(join(tmpdir(), "session-context-transfer-"));
     const manager = new SessionManager(dir);
-    const source = manager.create("/project", "model", "provider", "source");
+    const source = manager.create(dir, "model", "provider", "source");
     const from = source.transcript.appendMessage("user", "selected original text");
     const to = source.transcript.appendMessage("assistant", "selected original answer");
 
@@ -56,7 +83,7 @@ describe("SessionManager context-transfer fork", () => {
   it("covers the whole source when its own model already wrote the summary", () => {
     dir = mkdtempSync(join(tmpdir(), "session-provided-summary-"));
     const manager = new SessionManager(dir);
-    const source = manager.create("/project", "claude-code/opus", "claude-code", "source");
+    const source = manager.create(dir, "claude-code/opus", "claude-code", "source");
     source.transcript.appendMessage("user", "ask");
     const last = source.transcript.appendMessage("assistant", "the handoff summary");
     const events = source.transcript.getEvents();
@@ -73,17 +100,18 @@ describe("SessionManager context-transfer fork", () => {
     dir = mkdtempSync(join(tmpdir(), "session-selection-fork-"));
     const manager = new SessionManager(dir);
     // An external-runtime source: its model is never in a core model pool.
-    const source = manager.create("/project", "claude-code/opus", "claude-code", "source");
-    const turn = (text: string) => {
-      const from = source.transcript.appendMessage("user", `ask ${text}`);
+    const source = manager.create(dir, "claude-code/opus", "claude-code", "source");
+    const turnIds = ["one", "two", "three"];
+    for (const text of turnIds) {
+      source.transcript.appendMessage("user", `ask ${text}`, { clientMessageId: text });
       source.transcript.appendMessage("assistant", `answer ${text}`);
-      return { fromEventId: from.id, toEventId: source.transcript.appendTurnBoundary().id };
-    };
-    const [first, second, third] = [turn("one"), turn("two"), turn("three")];
-
+      source.transcript.appendTurnBoundary();
+    }
+    const snapshot = publishedTurns(dir, ...turnIds);
     const result = manager.createSelectionFork("source", {
       targetSessionId: "target",
-      ranges: [first, third],
+      ...snapshot,
+      turnIds: ["one", "three"],
     });
 
     expect(result.lineage).toMatchObject({ mode: "selection", sourceEventCount: 6 });
@@ -110,11 +138,16 @@ describe("SessionManager context-transfer fork", () => {
     ]);
     expect(contents.filter((content) => content.includes("1 turn(s)"))).toHaveLength(1);
     // Adjacent picks have nothing between them to announce.
-    const adjacent = manager.createSelectionFork("source", { ranges: [first, second] });
+    const adjacent = manager.createSelectionFork("source", {
+      ...snapshot,
+      turnIds: ["one", "two"],
+    });
     expect(adjacent.bundle.transcript.toMessages()).toHaveLength(4);
 
-    for (const ranges of [[third, first], [first, first], [second, { ...second }], []]) {
-      expect(() => manager.createSelectionFork("source", { ranges })).toThrow(/selection/i);
+    for (const turnIds of [["three", "one"], ["one", "one"], ["two", "two"], []]) {
+      expect(() => manager.createSelectionFork("source", { ...snapshot, turnIds })).toThrow(
+        /selection/i,
+      );
     }
   });
 
@@ -123,14 +156,13 @@ describe("SessionManager context-transfer fork", () => {
     (provider) => {
       dir = mkdtempSync(join(tmpdir(), "session-external-selection-"));
       const manager = new SessionManager(dir);
-      const { transcript } = manager.create("/project", provider + "/model", provider, "source");
+      const { transcript } = manager.create(dir, provider + "/model", provider, "source");
       const slow = { type: "tool_use", id: "slow", name: "commandExecution", input: {} } as const;
       const fast = { type: "tool_use", id: "fast", name: "get_goal", input: {} } as const;
-      const from = transcript.appendMessage(
-        "user",
-        "inspect the project",
-        provider === "synthetic-local" ? { externalRuntimeSubmission: {} } : undefined,
-      );
+      const from = transcript.appendMessage("user", "inspect the project", {
+        clientMessageId: "chosen",
+        ...(provider === "synthetic-local" && { externalRuntimeSubmission: {} }),
+      });
       transcript.appendToolUse(fast.name, fast.id, fast.input);
       const intro = { type: "text", text: "I will inspect the project" } as const;
       transcript.appendMessage("assistant", [intro, slow, fast]);
@@ -141,16 +173,19 @@ describe("SessionManager context-transfer fork", () => {
       const to = transcript.appendTurnBoundary();
 
       expect(() =>
-        manager.createSelectionFork("source", {
-          targetSessionId: "partial",
-          ranges: [{ fromEventId: from.id, toEventId: partial.id }],
-        }),
+        selectForkRanges(
+          transcript.getEvents(),
+          [{ fromEventId: from.id, toEventId: partial.id }],
+          provider,
+        ),
       ).toThrow(/incomplete or mismatched tool round/);
       expect(manager.exists("partial")).toBe(false);
 
+      const snapshot = publishedTurns(dir, "chosen");
       const conversation = manager.createSelectionFork("source", {
         targetSessionId: "conversation",
-        ranges: [{ fromEventId: from.id, toEventId: partial.id }],
+        ...snapshot,
+        turnIds: ["chosen"],
         includeToolHistory: false,
       });
       expect(conversation.bundle.transcript.getEvents("tool_use")).toEqual([]);
@@ -163,7 +198,8 @@ describe("SessionManager context-transfer fork", () => {
 
       const result = manager.createSelectionFork("source", {
         targetSessionId: "target",
-        ranges: [{ fromEventId: from.id, toEventId: to.id }],
+        ...snapshot,
+        turnIds: ["chosen"],
       });
       expect(result.lineage).toMatchObject({ throughEventId: to.id, sourceEventCount: 8 });
       const target = new SessionManager(dir).resume("target");
@@ -182,4 +218,186 @@ describe("SessionManager context-transfer fork", () => {
       ]);
     },
   );
+});
+
+describe("v3 turn selection", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true });
+  });
+  function setup() {
+    const root = mkdtempSync(join(tmpdir(), "turn-selection-"));
+    dirs.push(root);
+    const manager = new SessionManager(root);
+    const { transcript } = manager.create(root, "model", "native", "source");
+    const journal = new SessionOutputJournal(root, "source", { kind: "host", id: "writer" });
+    const add = (id: string, input = "input-" + id, live = false) => {
+      const from = transcript.appendMessage("user", "identical", { clientMessageId: input });
+      const to = transcript.appendMessage("assistant", "answer-" + id);
+      journal.append({
+        type: "session_user_message",
+        sessionId: "source",
+        runId: id,
+        text: "identical",
+        clientMessageId: input,
+      });
+      if (!live)
+        journal.append({
+          type: "turn_complete",
+          runId: id,
+          reason: "completed",
+          text: "answer-" + id,
+        });
+      return { from, to };
+    };
+    const source = () => {
+      transcript.sync();
+      const read = readPublishedOutputStream(root, "source", {}, () => {});
+      if (read.status !== "ok") throw Error(read.status);
+      return { incarnation: read.incarnation, watermark: read.next.sequence };
+    };
+    return { root, manager, transcript, journal, add, source };
+  }
+  it("uses verified submit identities, merges ordered adjacent tasks and skips unselected tasks", () => {
+    const f = setup();
+    const first = f.add("v3-first");
+    f.transcript.appendTurnBoundary();
+    f.transcript.appendMessage("user", "injected", { injected: true });
+    f.transcript.appendMessage("assistant", "continued");
+    f.transcript.appendMessage("user", "held", {
+      pendingRunInput: true,
+      clientMessageId: "ignored",
+    });
+    f.add("next");
+    f.add("excluded");
+    const last = f.add("last");
+    const result = f.manager.createSelectionFork("source", {
+      ...f.source(),
+      turnIds: ["v3-first", "next", "last"],
+      includeToolHistory: false,
+      targetSessionId: "picked",
+    });
+    expect(result.lineage).toMatchObject({
+      fromEventId: first.from.id,
+      throughEventId: last.to.id,
+    });
+    const text = JSON.stringify(result.bundle.transcript.toMessages());
+    expect(text).toContain("continued");
+    expect(text).toContain("answer-next");
+    expect(text).not.toContain("answer-excluded");
+    expect(text).not.toContain("held");
+    expect(text).toContain("1 turn(s)");
+    const target = f.manager.readSessionState("picked")!;
+    expect(target.sessionV2Creation?.origin).toBe("desktop");
+    const state = createFoldState("picked"),
+      snapshot = createFoldSnapshot();
+    const read = readPublishedOutputStream(f.root, "picked", {}, ({ event, through }) =>
+      applyFoldOps(
+        snapshot,
+        foldEvent(state, { event: event as FoldEvent, ordinal: through.sequence }),
+      ),
+    );
+    expect(read.status).toBe("ok");
+    const turns = listTurns(snapshot);
+    expect(turns).toHaveLength(3);
+    expect(turns.every((turn) => turn.status === "completed")).toBe(true);
+    expect(JSON.stringify(turns)).toContain("answer-last");
+    expect(JSON.stringify(turns)).not.toContain("answer-excluded");
+  });
+  it("rejects raw event ids, duplicate, reordered, foreign, live or stale turns before publication", () => {
+    const f = setup();
+    const a = f.add("a");
+    f.add("b");
+    const stale = f.source();
+    f.add("live", "live", true);
+    const now = f.source();
+    for (const turnIds of [[], ["a", "a"], ["b", "a"], ["unknown"], [a.from.id], ["live"]]) {
+      expect(() =>
+        f.manager.createSelectionFork("source", { ...now, turnIds, targetSessionId: "invalid" }),
+      ).toThrow();
+    }
+    for (const bad of [stale, { ...now, incarnation: "other-session" }])
+      expect(() =>
+        f.manager.createSelectionFork("source", {
+          ...bad,
+          turnIds: ["a"],
+          targetSessionId: "invalid",
+        }),
+      ).toThrow();
+    expect(f.manager.exists("invalid")).toBe(false);
+  });
+  it("rejects a gap between allegedly adjacent tasks and an ambiguous input", () => {
+    const f = setup();
+    f.add("a");
+    f.transcript.appendMessage("user", "unseen task", { clientMessageId: "unseen" });
+    f.add("b");
+    expect(() =>
+      f.manager.createSelectionFork("source", { ...f.source(), turnIds: ["a", "b"] }),
+    ).toThrow();
+    f.transcript.append("message", {
+      role: "user",
+      content: "duplicate",
+      clientMessageId: "input-a",
+    });
+    expect(() =>
+      f.manager.createSelectionFork("source", { ...f.source(), turnIds: ["a"] }),
+    ).toThrow();
+  });
+  it("binds a summary to its source and publishes only the transfer", () => {
+    const f = setup();
+    const { from, to } = f.add("a");
+    const options = {
+      summary: "portable",
+      sourceEventCount: 2,
+      estimatedTokens: 4,
+      fromEventId: from.id,
+      toEventId: to.id,
+      targetSessionId: "summary",
+    };
+    const { incarnation } = f.source();
+    expect(() =>
+      f.manager.createSummaryFork("source", { ...options, incarnation: "foreign" }),
+    ).toThrow();
+    f.manager.createSummaryFork("source", { ...options, incarnation });
+    const seen: string[] = [];
+    readPublishedOutputStream(f.root, "summary", {}, ({ event }) => seen.push(event.type));
+    expect(seen).toEqual(["context_transfer", "turn_complete"]);
+  });
+  it("uses the source tool policy for both model history and displayed history", () => {
+    const f = setup();
+    f.add("a");
+    f.transcript.appendMessage("assistant", [
+      { type: "tool_use", name: "Read", id: "tool", input: {} },
+    ]);
+    f.transcript.appendToolUse("Read", "tool", {});
+    f.transcript.appendToolResult("tool", "Read", "tool output");
+    f.journal.append({
+      type: "tool_use_start",
+      runId: "a",
+      toolCall: { id: "tool", toolName: "Read", args: {} },
+    });
+    f.journal.append({
+      type: "tool_result",
+      runId: "a",
+      result: { id: "tool", toolName: "Read", result: "tool output" },
+    });
+    for (const includeToolHistory of [false, true]) {
+      const targetSessionId = includeToolHistory ? "tools" : "plain";
+      const result = f.manager.createSelectionFork("source", {
+        ...f.source(),
+        turnIds: ["a"],
+        includeToolHistory,
+        targetSessionId,
+      });
+      expect(JSON.stringify(result.bundle.transcript.toMessages()).includes("tool output")).toBe(
+        includeToolHistory,
+      );
+      const seen: string[] = [];
+      const read = readPublishedOutputStream(f.root, targetSessionId, {}, ({ event }) =>
+        seen.push(event.type),
+      );
+      expect(read.status).toBe("ok");
+      expect(seen.includes("tool_result")).toBe(includeToolHistory);
+    }
+  });
 });

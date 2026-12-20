@@ -1,4 +1,11 @@
 import {
+  publishContextFork,
+  verifySummarySource,
+  resolveTurnSelection,
+  type SelectionForkOptions,
+  type SummaryForkOptions,
+} from "./context-fork.js";
+import {
   armedGoalLifecycle,
   captureGoalWrite,
   matchesGoalWrite,
@@ -128,7 +135,6 @@ import {
   buildSummaryTransferEvent,
   cleanupStaleForkStaging,
   freezeForkSnapshot,
-  selectForkRanges,
   type FrozenForkSnapshot,
 } from "./session-fork.js";
 import { listSessionEntries, type SessionListEntry } from "./session-list.js";
@@ -226,22 +232,7 @@ export interface ForkSessionResult {
   copiedEventCount: number;
 }
 
-export interface SummaryForkOptions {
-  targetSessionId?: string;
-  fromEventId: string;
-  toEventId: string;
-  summary: string;
-  sourceEventCount: number;
-  estimatedTokens: number;
-}
-
-export interface SelectionForkOptions {
-  targetSessionId?: string;
-  /** Inclusive source ranges, in source order and non-overlapping. */
-  ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>;
-  /** Keep tool calls and results unless explicitly disabled. */
-  includeToolHistory?: boolean;
-}
+export type { SelectionForkOptions, SummaryForkOptions } from "./context-fork.js";
 
 export type SessionWorkspaceResumeResolution =
   | {
@@ -2349,6 +2340,8 @@ export class SessionManager {
     }
     if (!options.summary.trim())
       throw new SessionError("Summary fork requires a non-empty summary");
+    if (options.incarnation)
+      verifySummarySource(this.sessionsDir, sourceSessionId, options.incarnation);
     const source = this.resume(sourceSessionId);
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();
@@ -2364,6 +2357,7 @@ export class SessionManager {
     const [meta] = buildForkTranscript([], state);
     const summaryEvent = buildSummaryTransferEvent(sourceSessionId, options, createdAt);
     const bundle = this.publishSessionAtomically(targetSessionId, state, [meta!, summaryEvent]);
+    if (options.incarnation) publishContextFork(this, source.state, bundle.state, [summaryEvent]);
     return { bundle, lineage, copiedEventCount: 0 };
   }
 
@@ -2371,29 +2365,29 @@ export class SessionManager {
   createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
     assertSafeSessionId(sourceSessionId);
     if (options.targetSessionId !== undefined) assertSafeSessionId(options.targetSessionId);
-    if (options.ranges.length === 0) {
-      throw new SessionError("Selection fork requires at least one source event range");
-    }
     const source = this.resume(sourceSessionId);
-    const selected = selectForkRanges(
-      this.readSourceEvents(sourceSessionId),
-      options.ranges,
+    const raw = this.readSourceEvents(sourceSessionId);
+    const { ranges, tools, selected } = resolveTurnSelection(
+      this.sessionsDir,
+      sourceSessionId,
+      raw,
+      options,
       source.state.provider,
-      options.includeToolHistory,
     );
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();
     const lineage: SessionForkLineage = {
       sessionId: sourceSessionId,
       mode: "selection",
-      fromEventId: options.ranges[0]!.fromEventId,
-      throughEventId: options.ranges[options.ranges.length - 1]!.toEventId,
+      fromEventId: ranges[0]!.fromEventId,
+      throughEventId: ranges[ranges.length - 1]!.toEventId,
       sourceEventCount: selected.sourceEventCount,
       createdAt,
     };
     const state = buildForkState(source.state, targetSessionId, lineage, createdAt);
     const events = buildForkTranscript(selected.events, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
+    publishContextFork(this, source.state, bundle.state, events, tools);
     return { bundle, lineage, copiedEventCount: selected.sourceEventCount };
   }
 

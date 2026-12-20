@@ -178,7 +178,7 @@ describe("AgentServer agent/forkSession", () => {
     ]);
   });
 
-  it("copies picked ranges from a cold source without restoring its model", async () => {
+  it("copies picked turns from a cold source without restoring its model", async () => {
     const fake = fakeEngine();
     const manager = new ChatSessionManager({
       runtime: {} as never,
@@ -190,16 +190,12 @@ describe("AgentServer agent/forkSession", () => {
     });
     const transport = makeTransport();
     new AgentServer({ transport: transport.transport, chatManager: manager });
-    const ranges = [
-      { fromEventId: "a", toEventId: "b" },
-      { fromEventId: "e", toEventId: "f" },
-    ];
-
+    const selection = { turnIds: ["first", "third"], incarnation: "stream", watermark: 27 };
     transport.deliver({
       jsonrpc: "2.0",
       id: 1,
       method: Methods.ForkSession,
-      params: { sourceSessionId: "source", mode: "selection", ranges },
+      params: { sourceSessionId: "source", mode: "selection", ...selection },
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -214,7 +210,7 @@ describe("AgentServer agent/forkSession", () => {
     expect(fake.calls).toEqual([
       {
         sourceSessionId: "source",
-        options: { targetSessionId: undefined, ranges },
+        options: { targetSessionId: undefined, ...selection },
         operation: "selection",
       },
     ]);
@@ -223,22 +219,32 @@ describe("AgentServer agent/forkSession", () => {
       jsonrpc: "2.0",
       id: 2,
       method: Methods.ForkSession,
-      params: { sourceSessionId: "source", mode: "selection", ranges, includeToolHistory: false },
+      params: {
+        sourceSessionId: "source",
+        mode: "selection",
+        ...selection,
+        includeToolHistory: false,
+      },
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(transport.sent.at(-1)?.error).toBeUndefined();
     expect(fake.calls.at(-1)).toEqual({
       sourceSessionId: "source",
-      options: { targetSessionId: undefined, ranges, includeToolHistory: false },
+      options: { targetSessionId: undefined, ...selection, includeToolHistory: false },
       operation: "selection",
     });
 
     for (const params of [
-      { ranges: [] },
+      { ...selection, turnIds: [] },
+      { ...selection, turnIds: ["a", "a"] },
+      { ...selection, turnIds: [3] },
+      { ...selection, turnIds: [" "] },
+      { ...selection, incarnation: "" },
+      { ...selection, ranges: [{ fromEventId: "a", toEventId: "z" }] },
       { ranges: [{ fromEventId: "a" }] },
-      { ranges, throughEventId: "z" },
-      { ranges, fromEventId: "a", toEventId: "b" },
-      { ranges, includeToolHistory: "false" },
+      { ...selection, throughEventId: "z" },
+      { ...selection, fromEventId: "a", toEventId: "b" },
+      { ...selection, includeToolHistory: "false" },
     ]) {
       transport.deliver({
         jsonrpc: "2.0",

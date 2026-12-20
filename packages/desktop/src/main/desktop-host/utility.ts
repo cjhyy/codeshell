@@ -110,6 +110,7 @@ import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
 import { HostApprovalState } from "./approval-state.js";
 import { hostLiveDecisions } from "./live-decisions.js";
@@ -1274,6 +1275,7 @@ parent.on("message", ({ data, ports }) => {
             }
           },
           historyFence,
+          contextForks(sessionReads, creation, sessionReadHostId),
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(
