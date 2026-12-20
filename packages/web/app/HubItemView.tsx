@@ -1,4 +1,5 @@
 import React from "react";
+import { stripSystemReminders } from "../src/lib/toolOutput.js";
 import type { LargeText, SessionItem, SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
 import { getApiProject } from "./api-context.js";
 import {
@@ -288,7 +289,7 @@ function ToolBody({ item, context }: { item: ToolItem; context: HubItemContext }
       {item.summary && <p className="hub-item-meta">{item.summary}</p>}
       {item.result && (
         <LargeTextView value={item.result} item={item} field="result" context={context}>
-          {pre}
+          {(text) => pre(stripSystemReminders(text))}
         </LargeTextView>
       )}
       {item.error && (

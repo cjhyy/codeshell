@@ -1,4 +1,4 @@
-/** Verify the fixed old-reducer browser failure retains its actual owned HOME.
+/** Verify the controlled missing-result browser failure retains its actual owned HOME.
  * This expected negative run is separate from the ordinary eight passing cases.
  * Read-only except for a new verification receipt inside that evidence directory.
  */
@@ -28,22 +28,18 @@ const regularBytes = async (file, limit) => {
 };
 const receiptBytes = await regularBytes(path.join(evidence, "receipt.json"), 2 * 1024 * 1024);
 const report = JSON.parse(receiptBytes);
-const reducerRef = "a3a735643bf6acd1f53d86bb7c13112a6ca8fd18";
-const reducerPath = "packages/web/src/lib/streamReducer.ts";
-const reducerSHA256 = "3b3245e5be1a4c66fccb5f3494dca9b94bb81d01ebc0bbc9200773a30b02b1a5";
 assert.equal(report.fixture, "real-web-subagent-state");
 assert.equal(report.status, "failed");
 assert.equal(report.evidence, evidence);
 assert.equal(report.sourceHead, sourceHead);
 assert.equal(report.sourceDirty, false);
-assert.equal(report.reducerRef, reducerRef);
-assert.equal(report.reducerSHA256, reducerSHA256);
+assert.equal(report.omitChildResult, true);
 assert.equal(report.privateHomeRemoved, false, "Failed UI evidence HOME must remain available");
 const expectedCases = [1280, 390].flatMap((width) => [
   [`${width}-normal-completed-snapshot-send-once`, "passed"],
   [`${width}-completed-parent-child-details-send-once`, "failed"],
-  [`${width}-child-error-keeps-parent-and-sibling-live-stop`, "failed"],
-  [`${width}-ordered-orphan-results-clean-identically`, "failed"],
+  [`${width}-child-error-keeps-parent-and-sibling-live-stop`, "passed"],
+  [`${width}-ordered-orphan-results-clean-identically`, "passed"],
 ]);
 assert.deepEqual(
   report.cases.map((item) => [item.name, item.status]),
@@ -92,27 +88,21 @@ for (const directory of [privateRoot, home, profile]) {
 }
 const profileEntries = await readdir(profile);
 assert.ok(profileEntries.length > 0, "The actual browser profile must remain on disk");
-assert.equal(
-  hash(await regularBytes(path.join(evidence, "reducer-frozen.ts"), 256 * 1024)),
-  reducerSHA256,
-);
 const git = (...args) =>
   execFileSync("git", args, { cwd: repo, timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
 assert.equal(git("rev-parse", "HEAD").toString().trim(), sourceHead);
 assert.equal(git("status", "--porcelain", "--untracked-files=no").toString().trim(), "");
-assert.equal(hash(git("show", `${reducerRef}:${reducerPath}`)), reducerSHA256);
 assert.equal(
   report.fixtureSHA256,
   hash(git("show", `${sourceHead}:packages/web/scripts/test-subagent-state-browser.mjs`)),
 );
-assert.equal(report.reducerExportAlias, "reduceStream as reduceScopedStream");
 const sources = Object.entries(report.productSources);
 assert.ok(sources.length > 0 && sources.length <= 512);
 for (const [relative, expected] of sources) {
   assert.ok(!path.posix.isAbsolute(relative) && !relative.split("/").includes(".."));
   assert.match(expected, /^[a-f0-9]{64}$/);
   assert.equal(
-    hash(git("show", `${relative === reducerPath ? reducerRef : sourceHead}:${relative}`)),
+    hash(git("show", `${sourceHead}:${relative}`)),
     expected,
     `Product source mismatch: ${relative}`,
   );
@@ -120,11 +110,10 @@ for (const [relative, expected] of sources) {
 const verification = {
   status: "passed",
   sourceHead,
-  reducerRef,
-  reducerSHA256,
+  omitChildResult: true,
   receiptSHA256: hash(receiptBytes),
-  expectedPassedControls: 2,
-  expectedFailedUICases: 6,
+  expectedPassedControls: 6,
+  expectedFailedUICases: 2,
   privateHome: home,
   privateHomeRetained: true,
   profileEntryCount: profileEntries.length,
@@ -132,7 +121,7 @@ const verification = {
   settlement,
   sourceHashesVerified: sources.length,
   boundary:
-    "Expected old-reducer UI failures with normal browser exit and retained owned HOME/profile. Separate from the current reducer's eight passing browser cases. No real account/provider or all-OS-descendant claim.",
+    "Expected missing-result UI failures with normal browser exit and retained owned HOME/profile. Separate from the regular fixture's eight passing browser cases. No real account/provider or all-OS-descendant claim.",
 };
 await writeFile(
   path.join(evidence, "retention-verification.json"),
@@ -140,5 +129,5 @@ await writeFile(
   { flag: "wx", mode: 0o600 },
 );
 console.log(
-  JSON.stringify({ status: "passed", expectedFailedUICases: 6, privateHomeRetained: true }),
+  JSON.stringify({ status: "passed", expectedFailedUICases: 2, privateHomeRetained: true }),
 );
