@@ -146,9 +146,9 @@ describe("v3 context package registration", () => {
         directory.select(project, id);
       },
     );
-    const sidebar = directory.refresh();
+    const secondFork = directory.refreshAfterRegistration();
     release();
-    await Promise.all([previous, completion, sidebar]);
+    expect(await Promise.all([previous, completion, secondFork])).toEqual([true, undefined, true]);
     expect(reads).toBe(2);
     expect(writes).toEqual(["target"]);
     expect(directory.project("p").activeSessionId).toBe("target");
@@ -160,7 +160,7 @@ describe("v3 context package registration", () => {
       reads++;
       return true;
     });
-    const pending = [directory.refresh(), directory.refresh()];
+    const pending = [directory.refresh(), directory.refreshAfterRegistration()];
     directory.disconnect();
     expect(await Promise.all(pending)).toEqual([false, false]);
     expect(reads).toBe(1);

@@ -75,20 +75,25 @@ export class WorkbenchDirectory {
   async refresh(): Promise<boolean> {
     const reader = this.reader;
     if (!reader) return false;
-    // A fork can finish after an earlier list took its snapshot. Wait for that
-    // list, then share the next refresh with other callers waiting on it.
-    if (reader.pending) {
+    // Delegation announcements may resolve out of order. Let each try its read
+    // immediately, retaining the active list if the transport declines a second.
+    const request = reader.read().then((loaded) => this.reader === reader && loaded);
+    reader.pending ??= request;
+    try {
+      return await request;
+    } finally {
+      if (reader.pending === request) reader.pending = undefined;
+    }
+  }
+  async refreshAfterRegistration(): Promise<boolean> {
+    const reader = this.reader;
+    // A list started before the fork can only prove the older snapshot.
+    if (reader?.pending) {
       await reader.pending;
       if (this.reader !== reader) return false;
       if (reader.pending) return reader.pending;
     }
-    try {
-      reader.pending = reader.read();
-      const loaded = await reader.pending;
-      return this.reader === reader && loaded;
-    } finally {
-      reader.pending = undefined;
-    }
+    return this.refresh();
   }
   disconnect() {
     this.attach(this.reader?.read);

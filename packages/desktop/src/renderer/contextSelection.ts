@@ -89,7 +89,7 @@ export async function finishContextPackage(
   select: (project: string | null, id: string, current?: () => boolean) => Promise<void>,
   options?: ContextPackageCreatedOptions,
 ) {
-  if (!(await directory.refresh())) throw Error("Session unavailable");
+  if (!(await directory.refreshAfterRegistration())) throw Error("Session unavailable");
   const target = directory.project(projectId).sessions.find((row) => row.id === sessionId);
   if (!target?.directory || target.archived) throw Error("Session unavailable");
   if (title) await directory.meta(projectId, sessionId, { customTitle: title });
