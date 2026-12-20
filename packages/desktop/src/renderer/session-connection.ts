@@ -1,3 +1,4 @@
+import { SessionSettingsQueue } from "./app/sessionSettingsQueue";
 import {
   SessionClient,
   type Hello,
@@ -192,6 +193,7 @@ export function readWorkbenchAttachment(
 }
 
 /** Pin a launch across persistence, model setup and external/start. */
+const queues = new WeakMap<Hello, SessionSettingsQueue>();
 export function captureWorkbenchPort() {
   const bridge = window.codeshell.sessionV3;
   if (!bridge) return;
@@ -214,36 +216,41 @@ export function captureWorkbenchPort() {
     },
     async configure(sessionId: string, projectId: string | null, patch: SessionSettingsPatch) {
       verify();
-      const reader = owner.client.inspect(sessionId, projectId ?? bridge.unassignedProject);
-      try {
-        await reader.view.refresh();
+      const queue = queues.get(hello) ?? new SessionSettingsQueue();
+      queues.set(hello, queue);
+      return queue.configure(sessionId, patch, async () => {
         verify();
-        const row = reader.view.state.session;
-        if (
-          !row ||
-          row.archivedAt !== undefined ||
-          row.parentSessionId !== undefined ||
-          row.link === "occupied" ||
-          row.link === "observing"
-        )
-          throw Error("Session is not writable");
-        const result = await owner.client.updateSettings({
-          hostId: hello.hostId,
-          sessionId,
-          operationId: crypto.randomUUID(),
-          ...patch,
-        });
-        verify();
-        if (
-          Object.entries(patch).some(
-            ([field, value]) =>
-              (result.settings[field as keyof SessionSettingsPatch] ?? null) !== value,
+        const reader = owner.client.inspect(sessionId, projectId ?? bridge.unassignedProject);
+        try {
+          await reader.view.refresh();
+          verify();
+          const row = reader.view.state.session;
+          if (
+            !row ||
+            row.archivedAt !== undefined ||
+            row.parentSessionId !== undefined ||
+            row.link === "occupied" ||
+            row.link === "observing"
           )
-        )
-          throw Error("Session settings changed");
-      } finally {
-        reader.close();
-      }
+            throw Error("Session is not writable");
+          const result = await owner.client.updateSettings({
+            hostId: hello.hostId,
+            sessionId,
+            operationId: crypto.randomUUID(),
+            ...patch,
+          });
+          verify();
+          if (
+            Object.entries(patch).some(
+              ([field, value]) =>
+                (result.settings[field as keyof SessionSettingsPatch] ?? null) !== value,
+            )
+          )
+            throw Error("Session settings changed");
+        } finally {
+          reader.close();
+        }
+      });
     },
   };
 }

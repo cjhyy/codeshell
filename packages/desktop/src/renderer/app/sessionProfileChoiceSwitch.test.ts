@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionIndex, SessionSummary } from "../../shared/session-catalog";
+import type { SessionIndex, SessionSummary } from "../../shared/workbench-session";
 import type { SessionProfileChoice } from "../sessionProfileChoice";
 import {
   switchSessionProfileChoice,

@@ -261,19 +261,10 @@ test("a fresh plan finishes failed snapshot retirement without another epoch", a
   );
 });
 
-test("backs up current and legacy projections for every Main catalog alias", async () => {
+test("backs up recovery evidence only for the canonical project and Session", async () => {
   const f = fixture();
-  const { SessionCatalogStore } = await import("./session-catalog-store.js");
-  await new SessionCatalogStore().importLegacy({
-    project: {
-      sessions: [
-        { id: "ui-alias", engineSessionId: f.id, title: "synthetic", createdAt: 1, updatedAt: 1 },
-      ],
-      activeSessionId: "ui-alias",
-    },
-  });
   const hash = createHash("sha256")
-    .update(JSON.stringify(["project", "ui-alias"]))
+    .update(JSON.stringify(["__no_repo__", f.id]))
     .digest("hex");
   for (const kind of ["transcript-cache", "legacy-transcript-cache"]) {
     const path = join(directory, "desktop", kind);

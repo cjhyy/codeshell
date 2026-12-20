@@ -1,3 +1,8 @@
+import { workbenchDirectory as view } from "./workbenchDirectory";
+import { mockDirectoryModel, directoryRow } from "./test-utils/directory.fixture";
+import { spyOn } from "bun:test";
+let restoreModel: () => void, missing: boolean;
+import { directoryProject, seedDirectory } from "./test-utils/directory.fixture";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import React, { act } from "react";
@@ -237,18 +242,6 @@ function installBridge() {
       subscribeSession: async () => ({ entries: [], nextSeq: 0 }),
       goalGet: async () => ({ goal: null }),
       listRuns: async () => [],
-      listDiskSessions: async ({ sessionId }: { sessionId?: string } = {}) => ({
-        sessions:
-          sessionId === "engine-a" || sessionId === "engine-b"
-            ? [{
-                id: sessionId,
-                engineSessionId: sessionId,
-                provider: "openai",
-                modelConnectionId: sessionId === "engine-a" ? "native-a" : "native-b",
-              }]
-            : [],
-        nextCursor: null,
-      }),
       onStreamEvent: off,
       onAutomationSession: off,
       onMobileSession: off,
@@ -391,7 +384,7 @@ async function preparePdfDraft(path: string) {
   });
   expect(chatProps?.configurationTarget).toEqual({ projectId: "repoA" });
   await dropPdf(path);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   const owner = index.sessions.find((session: any) => session.id === index.activeSessionId);
   expect(owner).toBeDefined();
   expect(owner.pendingFirstRun).toBe(true);
@@ -425,6 +418,16 @@ beforeEach(async () => {
       subtle: { digest: async () => new Uint8Array(32).buffer },
     },
   });
+  missing = false;
+  restoreModel = mockDirectoryModel((id) =>
+    id === "engine-a" ? "native-a" : missing ? null : "native-b",
+  );
+  spyOn(view, "meta").mockImplementation(async (project, id, patch) => {
+    view.edit(project, id, (s) => ({
+      ...s,
+      directory: { ...directoryRow(id, project!), archivedAt: patch.archived ? 1 : undefined },
+    }));
+  });
   storage.clear();
   staged.length = 0;
   imageReads.length = 0;
@@ -439,16 +442,13 @@ beforeEach(async () => {
     "codeshell.view",
     JSON.stringify({ viewMode: "chat", sidebarCollapsed: false, inspectorCollapsed: false }),
   );
-  storage.setItem(
-    "codeshell.sessionIndex.repoA",
-    JSON.stringify({
-      activeSessionId: "session-a",
-      sessions: [
-        { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
-        { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
-      ],
-    }),
-  );
+  seedDirectory("repoA", {
+    activeSessionId: "session-a",
+    sessions: [
+      { id: "session-a", engineSessionId: "engine-a", title: "A", createdAt: 1, updatedAt: 2 },
+      { id: "session-b", engineSessionId: "engine-b", title: "B", createdAt: 1, updatedAt: 2 },
+    ],
+  });
   installBridge();
   chatProps = null;
   sidebarProps = null;
@@ -467,6 +467,8 @@ beforeEach(async () => {
   expect(chatProps?.conversationRootId).toBe("root-a");
 });
 afterEach(async () => {
+  restoreModel();
+  view.meta.mockRestore();
   await act(async () => {
     root?.unmount();
     await settle();
@@ -612,7 +614,7 @@ test("archiving A before its file read finishes prevents staging and stale error
     await archive("repoA", "session-a", true);
     await settle();
   });
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   expect(index.sessions.find((session: any) => session.id === "session-a").archived).toBe(true);
   await act(async () => {
     ControlledFileReader.reads[0].finish();
@@ -637,7 +639,7 @@ test("deleting A while its staged result is pending cannot resurrect its attachm
     await remove("repoA", "session-a");
     await settle();
   });
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   expect(index.sessions.some((session: any) => session.id === "session-a")).toBe(false);
   await act(async () => {
     staged[0].result.resolve(imageMeta(staged[0].input));
@@ -681,7 +683,7 @@ test("valid draft staging materializes only its own session and preserves its co
     await settle();
   });
   expect(staged).toHaveLength(1);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   const owner = index.sessions.find((session: any) => session.id === staged[0].input.sessionId);
   expect(owner).toBeDefined();
   expect(owner.pendingFirstRun).toBe(true);
@@ -720,7 +722,7 @@ test("an invalid image leaves the real project draft unmaterialized", async () =
   });
   expect(ControlledFileReader.reads).toHaveLength(0);
   expect(staged).toHaveLength(0);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   expect(index.activeSessionId).toBeNull();
   expect(index.sessions).toHaveLength(2);
   expect(chatProps?.configurationTarget).toEqual({ projectId: "repoA" });
@@ -738,9 +740,9 @@ test("navigation's live owner fences a late A stage before React commits B", asy
   await act(async () => {
     select("repoA", "session-b");
     await flushMicrotasks();
-    const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+    const index = structuredClone(directoryProject("repoA"));
     expect(index.activeSessionId).toBe("session-b");
-    expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+    expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-b" });
     staged[0].result.resolve(imageMeta(staged[0].input));
     await settle();
   });
@@ -778,44 +780,30 @@ test("B's real Enter submit contains neither A's selected path nor its structure
   }).toEqual({ text: "B own text", displayText: "B own text", attachments: [] });
 });
 
-test.each(["missing", "wrong row", "wrong engine ID"] as const)(
-  "a PDF remains with B while its directory identity requires reselection (%s)",
-  async (fault) => {
-    await dropPdf("/fixture/repo-a/selected-A.pdf");
-    const originalList = window.codeshell.listDiskSessions;
-    window.codeshell.listDiskSessions = async (query) => {
-      if (query?.sessionId !== "engine-b") return originalList(query);
-      const { sessions, nextCursor } = await originalList(query);
-      if (fault === "missing") return { sessions: [], nextCursor };
-      return {
-        sessions: sessions.map((row) => fault === "wrong row"
-          ? { ...row, id: "engine-a", engineSessionId: "engine-a" }
-          : { ...row, engineSessionId: "engine-a" }),
-        nextCursor,
-      };
-    };
-    await selectB();
-    expect(chatProps?.sessionModelError).toMatch(/请重新选择模型|Select a model again/);
-    const path = "/fixture/repo-a/selected-B.pdf";
-    await dropPdf(path);
-    await submitText("B pending PDF", 0);
-    expect(chatProps?.draft).toBe("B pending PDF");
-    expect(propsOf(find((props) => props.title === path)).title).toBe(path);
-    await act(async () => {
-      await chatProps!.onModelChange(
-        { key: "native-b", label: "Native B", provider: "openai" },
-        new AbortController().signal,
-      );
-      await settle();
-    });
-    await submitText("B pending PDF");
-    expect(sendCalls[0]).toMatchObject({
-      configurationTarget: { sessionId: "engine-b" },
-      opts: { attachments: [expect.objectContaining({ absPath: path, sessionId: "engine-b" })] },
-    });
-    expect(sendCalls[0].text).not.toContain("selected-A.pdf");
-  },
-);
+test("a PDF remains with B while its directory identity requires reselection", async () => {
+  await dropPdf("/fixture/repo-a/selected-A.pdf");
+  missing = true;
+  await selectB();
+  expect(chatProps?.sessionModelError).toMatch(/请重新选择模型|Select a model again/);
+  const path = "/fixture/repo-a/selected-B.pdf";
+  await dropPdf(path);
+  await submitText("B pending PDF", 0);
+  expect(chatProps?.draft).toBe("B pending PDF");
+  expect(propsOf(find((props) => props.title === path)).title).toBe(path);
+  await act(async () => {
+    await chatProps!.onModelChange(
+      { key: "native-b", label: "Native B", provider: "openai" },
+      new AbortController().signal,
+    );
+    await settle();
+  });
+  await submitText("B pending PDF");
+  expect(sendCalls[0]).toMatchObject({
+    configurationTarget: { sessionId: "engine-b" },
+    opts: { attachments: [expect.objectContaining({ absPath: path, sessionId: "engine-b" })] },
+  });
+  expect(sendCalls[0].text).not.toContain("selected-A.pdf");
+});
 
 test("an already-visible A attachment error is not displayed after selecting B", async () => {
   await pick("already-failed-A.png");
@@ -926,7 +914,7 @@ test("a PDF drop materializes its own draft metadata and a later image keeps tha
   expect(chatProps?.configurationTarget).toEqual({ projectId: "repoA" });
   const path = "/fixture/repo-a/draft-owned.pdf";
   await dropPdf(path);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   const owner = index.sessions.find((session: any) => session.id === index.activeSessionId);
   expect(owner).toBeDefined();
   expect(owner.pendingFirstRun).toBe(true);
@@ -996,7 +984,7 @@ test("an image stage error after its own draft materialization stays with that n
     await settle();
   });
   expect(staged).toHaveLength(1);
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   const owner = index.sessions.find((session: any) => session.id === staged[0].input.sessionId);
   expect(owner).toBeDefined();
   expect(index.activeSessionId).toBe(owner.id);
@@ -1026,11 +1014,11 @@ test("an image stage error after its own draft materialization stays with that n
 });
 
 test("a restored pending UI row without this App's creation pin cannot stage an image", async () => {
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   const restored = index.sessions.find((session: any) => session.id === "session-b");
   delete restored.engineSessionId;
   restored.pendingFirstRun = true;
-  storage.setItem("codeshell.sessionIndex.repoA", JSON.stringify(index));
+  seedDirectory("repoA", index);
   const select = sidebarProps?.onSelectSession;
   expect(typeof select).toBe("function");
   await act(async () => {
@@ -1051,9 +1039,9 @@ test("a restored pending UI row without this App's creation pin cannot stage an 
 
 test("an App-created row that is no longer pending cannot reuse its draft staging pin", async () => {
   const owner = await preparePdfDraft("/fixture/repo-a/invalidated-pending.pdf");
-  const index = JSON.parse(storage.getItem("codeshell.sessionIndex.repoA")!);
+  const index = structuredClone(directoryProject("repoA"));
   index.sessions.find((session: any) => session.id === owner.id).pendingFirstRun = false;
-  storage.setItem("codeshell.sessionIndex.repoA", JSON.stringify(index));
+  seedDirectory("repoA", index);
   const select = sidebarProps?.onSelectSession;
   expect(typeof select).toBe("function");
   await act(async () => {

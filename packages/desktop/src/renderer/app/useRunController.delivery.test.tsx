@@ -1,7 +1,8 @@
+import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
 import { mainChatReducer } from "./mainChatLocal";
 import { runDeliveryCheck } from "./runDeliveryReconcile";
@@ -70,7 +71,7 @@ async function mount(read: Read) {
     sessions: [{ id: "session", title: "Session", createdAt: 1, updatedAt: 1 }],
     activeSessionId: "session",
   };
-  saveSessionIndex(null, index);
+  seedDirectory(null, index);
   const params: Parameters<typeof useRunController>[0] = {
     shell: {
       t: ((key: string) => key) as any,

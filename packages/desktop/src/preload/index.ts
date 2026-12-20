@@ -75,7 +75,6 @@ import { createPetApi } from "./pet-api";
 import { createProjectAuthorityApi } from "./project-authority-api";
 import { createProjectPanelVersionApi } from "./project-panel-version-api";
 import { createPanelMutationApi } from "./panel-mutation-api";
-import { createSessionCatalogApi } from "./session-catalog-api";
 import { createApprovalLogApi } from "./approval-log-api";
 import { createPreloadRpcIdFactory, takePreloadRpcResponse } from "./rpc-identity";
 import {
@@ -719,11 +718,10 @@ contextBridge.exposeInMainWorld("codeshell", {
   },
   ...createProfilePluginExportApi(ipcRenderer),
   ...createProfileMemoryPromotionApi(ipcRenderer, configurationHost),
-  /** Main-process platform, exposed explicitly so renderer layout doesn't infer it from UA strings. */
   platform: process.platform,
   hasWindowTitleBarOverlay:
     process.platform === "win32" && process.argv.includes("--codeshell-titlebar-overlay"),
-  sessionCatalog: createSessionCatalogApi(ipcRenderer, configurationHost),
+  workbenchSlot: process.argv.find((arg) => arg.startsWith("--codeshell-workbench-slot="))?.split("=")[1],
   approvalLog: createApprovalLogApi(desktopHost),
   /**
    * Resolve a browser File created by an explicit picker/drop to its local
@@ -1717,6 +1715,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       hasGoal?: boolean;
       initialContext?: string;
       developerInstructions?: string;
+      sessionBrief?: string;
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
     }): Promise<ExternalStartReceipt> =>

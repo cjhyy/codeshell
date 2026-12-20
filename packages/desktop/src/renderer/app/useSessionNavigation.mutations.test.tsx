@@ -1,8 +1,13 @@
+import { spyOn } from "bun:test";
+import { workbenchDirectory as view } from "../workbenchDirectory";
+import { useSessionIndices } from "./useSessionIndices";
+import { directoryRow } from "../test-utils/directory.fixture";
+import { directoryProject, seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { loadProjects, saveProjects, type TrackedProject } from "../projects";
-import { loadSessionIndex, saveSessionIndex, type SessionIndex } from "../transcripts";
+import { type SessionIndex } from "../transcripts";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { ToastProvider } from "../ui/ToastProvider";
 import { useSessionNavigation } from "./useSessionNavigation";
@@ -18,7 +23,7 @@ const project: TrackedProject = {
 
 const index: SessionIndex = {
   sessions: [
-    { id: "ui-1", engineSessionId: "engine-1", title: "First", createdAt: 1, updatedAt: 2 },
+    { id: "ui-1", engineSessionId: "ui-1", title: "First", createdAt: 1, updatedAt: 2 },
     { id: "ui-2", title: "Second", createdAt: 1, updatedAt: 1 },
   ],
   activeSessionId: "ui-1",
@@ -36,9 +41,7 @@ describe("sidebar project and session mutations", () => {
 
   function useHarness() {
     const [projects, setProjects] = useState<TrackedProject[]>([project]);
-    const [sessionIndices, setSessionIndices] = useState<Record<string, SessionIndex>>({
-      [project.id]: loadSessionIndex(project.id),
-    });
+    const { sessionIndices } = useSessionIndices();
     const [activeProjectId, setActiveProjectId] = useState<string | null>(project.id);
     const activeBucketRef = useRef("");
     const navigation = useSessionNavigation({
@@ -47,7 +50,6 @@ describe("sidebar project and session mutations", () => {
       activeProjectId,
       setActiveProjectId,
       sessionIndices,
-      setSessionIndices,
       setCollapsedProjects: () => {},
       setUnreadBuckets: () => {},
       setPermissionOverrides: () => {},
@@ -96,7 +98,18 @@ describe("sidebar project and session mutations", () => {
       },
     });
     saveProjects([project]);
-    saveSessionIndex(project.id, index);
+    view.disconnect();
+    view.publish(index.sessions.map((s) => directoryRow(s.id, project.id)));
+    view.select(project.id, "ui-1");
+    spyOn(view, "meta").mockImplementation(async (projectId, id, patch) => {
+      if (patch.archived) await bridge.releaseSessionWorkspace(id);
+      await bridge.setSessionArchived(id, patch.archived);
+      view.edit(projectId, id, (row) => ({
+        ...row,
+        archived: patch.archived,
+        directory: { ...directoryRow(id, project.id), archivedAt: patch.archived ? 3 : undefined },
+      }));
+    });
     calls = [];
     logs = [];
     bridge = {
@@ -104,10 +117,6 @@ describe("sidebar project and session mutations", () => {
       releaseSessionWorkspace: async (id: string) => {
         calls.push(`release:${id}`);
         return { sessionId: id, ok: true, status: "released" };
-      },
-      releaseManySessionWorkspaces: async (ids: string[]) => {
-        calls.push(`releaseMany:${ids.join(",")}`);
-        return ids.map((id) => ({ sessionId: id, ok: true, status: "released" }));
       },
       setSessionArchived: async (id: string, archived: boolean) => {
         calls.push(`archive:${id}:${archived}`);
@@ -137,6 +146,8 @@ describe("sidebar project and session mutations", () => {
       root?.unmount();
       await flushMicrotasks();
     });
+    view.meta.mockRestore();
+    view.disconnect();
     saveProjects(savedProjects);
     if (savedStorage) Object.defineProperty(globalThis, "localStorage", savedStorage);
     else Reflect.deleteProperty(globalThis, "localStorage");
@@ -151,13 +162,14 @@ describe("sidebar project and session mutations", () => {
     });
 
     expect(calls).toEqual([
-      "releaseMany:engine-1,ui-2",
-      "archive:engine-1:true",
+      "release:ui-1",
+      "archive:ui-1:true",
+      "release:ui-2",
       "archive:ui-2:true",
       `remove:${project.id}`,
     ]);
     expect(result.current.projects).toEqual([]);
-    expect(loadSessionIndex(project.id).sessions.every((session) => session.archived)).toBe(true);
+    expect(directoryProject(project.id).sessions).toEqual([]);
   });
 
   test("a refused project removal keeps the project row and reports the failure", async () => {
@@ -212,8 +224,8 @@ describe("sidebar project and session mutations", () => {
 
     const ids = (value: SessionIndex) => value.sessions.map((session) => session.id);
     expect(ids(result.current.sessionIndices[project.id]!)).toEqual(["ui-1", "ui-2"]);
-    expect(ids(loadSessionIndex(project.id))).toEqual(["ui-1", "ui-2"]);
-    expect(loadSessionIndex(project.id).activeSessionId).toBe("ui-1");
+    expect(ids(directoryProject(project.id))).toEqual(["ui-1", "ui-2"]);
+    expect(directoryProject(project.id).activeSessionId).toBe("ui-1");
     expect(errorToasts()).toHaveLength(1);
     expect(JSON.stringify(errorToasts()[0]!.data)).toContain("EACCES");
   });
@@ -224,7 +236,7 @@ describe("sidebar project and session mutations", () => {
       await result.current.handleDeleteSession(project.id, "ui-1");
     });
 
-    expect(calls).toEqual(["delete:engine-1"]);
+    expect(calls).toEqual(["delete:ui-1"]);
     expect(
       result.current.sessionIndices[project.id]!.sessions.map((session) => session.id),
     ).toEqual(["ui-2"]);
@@ -248,13 +260,13 @@ describe("sidebar project and session mutations", () => {
     const row = () =>
       result.current.sessionIndices[project.id]!.sessions.find((s) => s.id === "ui-1");
     expect(row()?.archived).toBe(true);
-    expect(calls).toEqual(["release:engine-1"]);
+    expect(calls).toEqual(["release:ui-1"]);
 
     await act(async () => {
       releaseWorkspace();
       await archived;
     });
-    expect(calls).toEqual(["release:engine-1", "archive:engine-1:true"]);
+    expect(calls).toEqual(["release:ui-1", "archive:ui-1:true"]);
     expect(row()?.archived).toBe(true);
     expect(errorToasts()).toEqual([]);
   });
@@ -276,14 +288,14 @@ describe("sidebar project and session mutations", () => {
       restored = result.current.handleRestoreArchivedSession(project.id, "ui-1");
       await flushMicrotasks();
     });
-    expect(calls).toEqual(["release:engine-1"]);
-    expect(loadSessionIndex(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(true);
+    expect(calls).toEqual(["release:ui-1"]);
+    expect(directoryProject(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(true);
     await act(async () => {
       release();
       await Promise.all([archived, restored]);
     });
-    expect(calls).toEqual(["release:engine-1", "archive:engine-1:true", "archive:engine-1:false"]);
-    expect(loadSessionIndex(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(
+    expect(calls).toEqual(["release:ui-1", "archive:ui-1:true", "archive:ui-1:false"]);
+    expect(directoryProject(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(
       false,
     );
   });
@@ -301,7 +313,7 @@ describe("sidebar project and session mutations", () => {
       result.current.sessionIndices[project.id]!.sessions.find((s) => s.id === "ui-1");
     expect(row()?.archived).toBeFalsy();
     expect(
-      loadSessionIndex(project.id).sessions.find((s) => s.id === "ui-1")?.archived,
+      directoryProject(project.id).sessions.find((s) => s.id === "ui-1")?.archived,
     ).toBeFalsy();
     expect(errorToasts()).toHaveLength(1);
   });
@@ -333,29 +345,37 @@ describe("sidebar project and session mutations", () => {
 
     const row = result.current.sessionIndices[project.id]!.sessions.find((s) => s.id === "ui-1");
     expect(row?.archived).toBeFalsy();
-    expect(calls).toEqual(["release:engine-1", "archive:engine-1:true", "archive:engine-1:false"]);
+    expect(calls).toEqual(["release:ui-1", "archive:ui-1:true", "archive:ui-1:false"]);
   });
 
   test("restoring an archived Session clears Core's archive marker before the catalog", async () => {
-    saveSessionIndex(project.id, {
+    seedDirectory(project.id, {
       ...index,
-      sessions: index.sessions.map((session) => ({ ...session, archived: true })),
+      sessions: index.sessions.map((session) => ({
+        ...session,
+        archived: true,
+        directory: { ...directoryRow(session.id, project.id), archivedAt: 1 },
+      })),
     });
     await mount();
     await act(async () => {
       await result.current.handleRestoreArchivedSession(project.id, "ui-1");
     });
 
-    expect(calls).toEqual(["archive:engine-1:false"]);
-    expect(loadSessionIndex(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(
+    expect(calls).toEqual(["archive:ui-1:false"]);
+    expect(directoryProject(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(
       false,
     );
   });
 
   test("a refused restore keeps the Session archived and reports the failure", async () => {
-    saveSessionIndex(project.id, {
+    seedDirectory(project.id, {
       ...index,
-      sessions: index.sessions.map((session) => ({ ...session, archived: true })),
+      sessions: index.sessions.map((session) => ({
+        ...session,
+        archived: true,
+        directory: { ...directoryRow(session.id, project.id), archivedAt: 1 },
+      })),
     });
     bridge.setSessionArchived = async () => {
       throw new Error("EACCES: permission denied");
@@ -365,7 +385,7 @@ describe("sidebar project and session mutations", () => {
       await result.current.handleRestoreArchivedSession(project.id, "ui-1");
     });
 
-    expect(loadSessionIndex(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(true);
+    expect(directoryProject(project.id).sessions.find((s) => s.id === "ui-1")?.archived).toBe(true);
     expect(errorToasts()).toHaveLength(1);
   });
 });

@@ -13,7 +13,7 @@ export function registerNativeShutdown(options: {
   ownsDesktopInstance: boolean;
   preferredMainWindow(): BrowserWindow | null;
   restoreMainWindow(): Promise<unknown>;
-  flushRenderers(): Promise<unknown>;
+  flushRenderers?(): Promise<unknown>;
   disposeOperationBatchHost: Stop;
   disposeOperationResolutionHost: Stop;
   stopHostTimers: readonly Stop[];
@@ -26,7 +26,7 @@ export function registerNativeShutdown(options: {
   mimiShell: { dispose: Stop };
   mobileShell: { stop: Stop; disposeUploads(): Promise<void> };
   panelAppBridge: { shutdownMedia: Stop };
-  finalize(): Promise<unknown>;
+  finalize?(): Promise<unknown>;
 }) {
   const { desktopHost, desktopModules } = options;
   let windowWrites: Promise<void> | undefined;
@@ -76,7 +76,7 @@ export function registerNativeShutdown(options: {
     },
     async finalize() {
       try {
-        await options.finalize();
+        await options.finalize?.();
       } finally {
         await windowWrites;
       }

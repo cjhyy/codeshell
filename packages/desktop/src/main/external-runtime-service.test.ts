@@ -267,7 +267,6 @@ function service(
 const { createExternalRuntimeSessionContext } =
   await import("./external-runtime-session-context.js");
 const { startExternalRendererSession } = await import("./external-runtime-renderer-start.js");
-const { SessionCatalogStore } = await import("./session-catalog-store.js");
 
 type Service = InstanceType<typeof ExternalRuntimeService>;
 
@@ -6631,7 +6630,7 @@ describe("ExternalRuntimeService", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "external-catalog-")));
     const projectDir = join(root, "project");
     mkdirSync(projectDir);
-    const catalog = new SessionCatalogStore({ file: join(root, "catalog.json") });
+
     const projects = new ProjectStore({
       file: join(root, "projects.json"),
       recentsFile: join(root, "recents.json"),
@@ -6640,7 +6639,28 @@ describe("ExternalRuntimeService", () => {
       resolveProjectRoot: (path) => path,
     });
     const project = await projects.createFromPath(projectDir);
-    const readContext = createExternalRuntimeSessionContext(projects, () => catalog.load());
+    let brief = "Stay within the brief.";
+    let title = "Draft";
+    const readContext = createExternalRuntimeSessionContext(
+      projects,
+      async (projectId, sessionId) => {
+        expect(projectId).toBe(project.id);
+        expect(sessionId).toBe(request.sessionId);
+        return {
+          brief,
+          rows: [
+            { projectId, sessionId, title },
+            { projectId, sessionId: "teammate", title: "Teammate" },
+            { projectId, sessionId: "archived", title: "Archived Session", archivedAt: 1 },
+            {
+              projectId: "other-project",
+              sessionId: "private-target",
+              title: "Other project target",
+            },
+          ],
+        };
+      },
+    );
     const runtimeWorkspace = { cwd: projectDir, mainRoot: projectDir, assertStartAuthority() {} };
     const modelKey = "codex/gpt-5.6-sol";
     const payload = { sessionId: request.sessionId, cwd: projectDir, modelKey };
@@ -6654,31 +6674,7 @@ describe("ExternalRuntimeService", () => {
         async () => runtimeWorkspace,
       );
 
-    const timestamps = { createdAt: 1, updatedAt: 1 };
     try {
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [
-          {
-            id: "workbench-row",
-            values: {
-              ...timestamps,
-              engineSessionId: request.sessionId,
-              title: "Draft",
-              sessionBrief: "Stay within the brief.",
-            },
-          },
-          { id: "teammate", values: { ...timestamps, title: "Teammate" } },
-          { id: "archived", values: { ...timestamps, title: "Archived Session", archived: true } },
-        ],
-      });
-      await catalog.apply({
-        projectKey: "other-project",
-        upserts: [
-          { id: "private-target", values: { ...timestamps, title: "Other project target" } },
-        ],
-      });
-
       await control.ensure({
         ...request,
         ...runtimeWorkspace,
@@ -6691,21 +6687,13 @@ describe("ExternalRuntimeService", () => {
       expect(starts[0]!.developerInstructions).toContain("Teammate: teammate");
       expect(starts[0]!.developerInstructions).not.toMatch(/Archived Session|Other project target/);
 
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [
-          { id: "workbench-row", values: { title: "First user prompt", updatedAt: Date.now() } },
-        ],
-      });
+      title = "First user prompt";
       await launchWorkbench();
       await control.send(request.sessionId, { text: "next prompt from workbench" });
       expect(starts).toHaveLength(1);
       expect(closed).toEqual([]);
 
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [{ id: "workbench-row", values: { sessionBrief: "Updated instructions." } }],
-      });
+      brief = "Updated instructions.";
       await launchWorkbench();
       expect(starts).toHaveLength(2);
       expect(starts[1]!.developerInstructions).toContain("Updated instructions.");

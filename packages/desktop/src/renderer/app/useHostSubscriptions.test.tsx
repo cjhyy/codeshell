@@ -1,14 +1,12 @@
+import { workbenchDirectory as view } from "../workbenchDirectory";
+import { directoryRow } from "../test-utils/directory.fixture";
+import { useBucketOverrides } from "./useBucketOverrides";
+import { directoryProject, seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, useReducer, type SetStateAction } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { loadProjects, saveProjects, type TrackedProject } from "../projects";
-import {
-  bucketKey,
-  loadSessionIndex,
-  NO_REPO_KEY,
-  saveSessionIndex,
-  type SessionIndex,
-} from "../transcripts";
+import { bucketKey, NO_REPO_KEY, type SessionIndex } from "../transcripts";
 import { compactSidebarSessions, sortSidebarSessions } from "../sidebarSessionVisibility";
 import { mainChatReducer, type MainChatAction, type MainChatLocalMap } from "./mainChatLocal";
 import { serverResolvedQuestionLabel, useHostSubscriptions } from "./useHostSubscriptions";
@@ -131,7 +129,9 @@ describe("host subscriptions and recovery", () => {
       },
       [NO_REPO_KEY]: { sessions: [], activeSessionId: null },
     });
-    saveSessionIndex("project", indices.value.project!);
+    view.disconnect();
+    view.attach();
+    seedDirectory("project", indices.value.project!);
     collapsed = cell(new Set(["project", "unrelated"]));
     revealed = cell<Record<string, string>>({});
     actions = [];
@@ -270,7 +270,7 @@ describe("host subscriptions and recovery", () => {
     ["goal_budget_exhausted", "completed"],
     ["hook_stopped", "completed"],
     ["stop_hook_prevented", "completed"],
-  ])("automation %s retains its actual terminal status %s", async (reason, status) => {
+  ])("automation %s waits for the directory to report completion (%s)", async (reason) => {
     const sessionId = "automation-session";
     const bucket = bucketKey("project", sessionId);
     const index: SessionIndex = {
@@ -288,7 +288,7 @@ describe("host subscriptions and recovery", () => {
       activeSessionId: sessionId,
     };
     indices.value = { project: index };
-    saveSessionIndex("project", index);
+    view.publish([{ ...directoryRow(sessionId, "project"), runState: "running" }]);
     params.routing.sessionIndicesRef.current = indices.value;
     params.routing.engineToBucketRef.current.set(sessionId, bucket);
     hook = await renderHook(() => useHostSubscriptions(params));
@@ -299,8 +299,13 @@ describe("host subscriptions and recovery", () => {
       });
       await flushMicrotasks();
     });
-    expect(indices.value.project?.sessions[0]?.runStatus).toBe(status);
-    expect(loadSessionIndex("project").sessions[0]?.runStatus).toBe(status);
+    expect(
+      directoryProject("project").sessions.find((row) => row.id === sessionId)?.runStatus,
+    ).toBe("running");
+    view.publish([{ ...directoryRow(sessionId, "project"), runState: "idle" }]);
+    expect(
+      directoryProject("project").sessions.find((row) => row.id === sessionId)?.runStatus,
+    ).toBe("idle");
   });
 
   test.each(["exited", "gave_up"])(
@@ -1076,165 +1081,28 @@ describe("host subscriptions and recovery", () => {
     expect(params.permissions.approvalBucketsRef.current.get(approvalKey(env))).toBe(bucket);
   });
 
-  test("an explicit mobile restriction is retained for its own session", async () => {
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
+  test("the latest authorized settings win before and after mobile announcements, scoped to one session", async () => {
+    const row = directoryRow("mobile", "project");
+    const publish = (model: string, permission: "default" | "acceptEdits") =>
+      view.publish([{ ...row, effective: { model, permission } }]);
+    publish("first", "default");
     hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({
-        sessionId: "pinned-1",
-        permissionMode: "default",
+    const settings = await renderHook(useBucketOverrides);
+    try {
+      expect(settings.result.current.permissionOverrides["project::mobile"]).toBe("default");
+      await act(async () => {
+        publish("latest", "acceptEdits");
+        listeners.get("onMobileSession")!({ ...announcement("mobile"), permissionMode: "default" });
+        await flushMicrotasks();
       });
-    });
-    expect(overrides.value).toEqual({ [bucketKey("project", "pinned-1")]: "default" });
-  });
-
-  test("a Host-accepted mobile model becomes that session's Desktop model", async () => {
-    const models = cell<Record<string, string>>({
-      [bucketKey("project", "pinned-1")]: "openrouter-gpt",
-      [bucketKey("project", "pinned-2")]: "deepseek",
-    });
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.sessions.setModelOverrides = models.set;
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({
-        sessionId: "pinned-1",
-        modelKey: "codex/gpt-6.1-sol",
-      });
-    });
-    expect(models.value).toEqual({
-      [bucketKey("project", "pinned-1")]: "codex/gpt-6.1-sol",
-      [bucketKey("project", "pinned-2")]: "deepseek",
-    });
-    // A model-only change must not reset the session's permission choice.
-    expect(overrides.value).toEqual({});
-  });
-
-  test("mobile settings received before their bucket exists are all adopted with the session", async () => {
-    const sessionId = "mobile-settings-before-adoption";
-    const models = cell<Record<string, string>>({});
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.sessions.setModelOverrides = models.set;
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      listeners.get("onMobileSessionSettings")!({ sessionId, modelKey: "codex/gpt-6.1-sol" });
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("accept_edits");
-    expect(models.value[bucketKey("project", sessionId)]).toBe("codex/gpt-6.1-sol");
-  });
-
-  test("a new mobile default is installed before adoption can publish the Desktop bypass default", async () => {
-    const sessionId = "mobile-default";
-    const bucket = bucketKey("project", sessionId);
-    const foreground = bucketKey("project", "pinned-4");
-    const overrides = cell<Record<string, PermissionMode>>({ [foreground]: "bypass" });
-    userSettings = { permissionMode: "bypass" };
-    params.permissions.setPermissionOverrides = overrides.set;
-    const published: Array<PermissionMode | undefined> = [];
-    params.sessions.setSessionIndices = (action) => {
-      published.push(overrides.value[bucket]);
-      indices.set(action);
-    };
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(published).toEqual(["default"]);
-    expect(overrides.value).toEqual({ [foreground]: "bypass", [bucket]: "default" });
-    const request = { ...approval(), sessionId };
-    await act(async () => {
-      listeners.get("onApprovalRequest")!(request);
-      await flushMicrotasks();
-    });
-    expect(approveCalls).toEqual([]);
-    expect(approvals.value).toEqual([request]);
-  });
-
-  test("an explicit mobile mode received before its bucket exists survives first adoption", async () => {
-    const sessionId = "mobile-before-adoption";
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "default" });
-      listeners.get("onMobileSession")!({
-        ...announcement(sessionId),
-        permissionMode: "bypassPermissions",
-      });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("default");
-  });
-
-  test("the latest explicit mode during project lookup wins over the announcement", async () => {
-    const sessionId = "mobile-during-adoption";
-    const placement = deferred<unknown[]>();
-    resolveCwds = () => placement.promise;
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "bypassPermissions" });
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      placement.resolve([{ projectId: "project", rootId: "root", created: false }]);
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("accept_edits");
-  });
-
-  test("a delayed duplicate announcement cannot overwrite a later explicit mobile choice", async () => {
-    const sessionId = "mobile-duplicate-adoption";
-    const first = deferred<unknown[]>();
-    let lookups = 0;
-    resolveCwds = () =>
-      ++lookups === 1
-        ? first.promise
-        : Promise.resolve([{ projectId: "project", rootId: "root", created: false }]);
-    const overrides = cell<Record<string, PermissionMode>>({});
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({
-        ...announcement(sessionId),
-        permissionMode: "bypassPermissions",
-      });
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("default");
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      first.resolve([{ projectId: "project", rootId: "root", created: false }]);
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucketKey("project", sessionId)]).toBe("accept_edits");
-  });
-
-  test("existing Desktop sessions keep their choice while new explicit mobile events still apply", async () => {
-    const sessionId = "pinned-1";
-    const bucket = bucketKey("project", sessionId);
-    const overrides = cell<Record<string, PermissionMode>>({ [bucket]: "bypass" });
-    params.permissions.setPermissionOverrides = overrides.set;
-    hook = await renderHook(() => useHostSubscriptions(params));
-    await act(async () => {
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucket]).toBe("bypass");
-    await act(async () => {
-      listeners.get("onMobileSessionSettings")!({ sessionId, permissionMode: "acceptEdits" });
-      listeners.get("onMobileSession")!({ ...announcement(sessionId), permissionMode: "default" });
-      await flushMicrotasks();
-    });
-    expect(overrides.value[bucket]).toBe("accept_edits");
+      expect(settings.result.current.modelOverrides["project::mobile"]).toBe("latest");
+      expect(settings.result.current.permissionOverrides["project::mobile"]).toBe("accept_edits");
+      expect(settings.result.current.permissionOverrides["project::pinned-4"]).toBeUndefined();
+      await act(async () => view.publish([]));
+      expect(settings.result.current.modelOverrides["project::mobile"]).toBeUndefined();
+    } finally {
+      await settings.unmount();
+    }
   });
 
   test("a resolved approval is not displayed", async () => {
@@ -1416,6 +1284,11 @@ describe("host subscriptions and recovery", () => {
   });
 
   test("reveals a new Session immediately without changing the active conversation", async () => {
+    view.attach(async () => {
+      view.publish([{ ...directoryRow("delegated", "project"), runState: "running" }]);
+      indices.value = view.snapshot();
+      return true;
+    });
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onPetDelegationSession")!(announcement("delegated"));
@@ -1452,10 +1325,14 @@ describe("host subscriptions and recovery", () => {
   test("a slower earlier announcement cannot hide the most recently delegated Session", async () => {
     const first = deferred<unknown[]>();
     let calls = 0;
-    resolveCwds = () =>
-      ++calls === 1
-        ? first.promise
-        : Promise.resolve([{ projectId: "project", rootId: "root", created: false }]);
+    view.attach(async () => {
+      if (calls++ === 0) {
+        await first.promise;
+        view.publish([directoryRow("older", "project"), directoryRow("newer", "project")]);
+      } else view.publish([directoryRow("newer", "project")]);
+      indices.value = view.snapshot();
+      return true;
+    });
     hook = await renderHook(() => useHostSubscriptions(params));
     await act(async () => {
       listeners.get("onPetDelegationSession")!(announcement("older"));
@@ -1567,7 +1444,11 @@ describe("host subscriptions and recovery", () => {
 
   test("preserves a delegated run that starts and finishes before its sidebar placement resolves", async () => {
     const placement = deferred<unknown[]>();
-    resolveCwds = () => placement.promise;
+    view.attach(async () => {
+      await placement.promise;
+      view.publish([directoryRow("delegated", "project")]);
+      return true;
+    });
     const activeBucket = params.routing.activeBucketRef.current;
     params.routing.runningBucketRef.current = activeBucket;
     busy.add(activeBucket);
@@ -1607,10 +1488,10 @@ describe("host subscriptions and recovery", () => {
   });
 
   test("reuses the existing local no-project Session identity", async () => {
-    saveSessionIndex(null, {
+    seedDirectory(null, {
       sessions: [
         {
-          id: "local",
+          id: "delegated",
           engineSessionId: "delegated",
           title: "Saved title",
           createdAt: 1,
@@ -1618,7 +1499,7 @@ describe("host subscriptions and recovery", () => {
           pinned: true,
         },
       ],
-      activeSessionId: "local",
+      activeSessionId: "delegated",
     });
     resolveCwds = async () => {
       throw new Error("Existing Sessions do not need cwd resolution");
@@ -1628,13 +1509,13 @@ describe("host subscriptions and recovery", () => {
       listeners.get("onPetDelegationSession")!({ ...announcement("delegated"), cwd: "/no-repo" });
       await flushMicrotasks();
     });
-    expect(loadSessionIndex(null).sessions).toHaveLength(1);
-    expect(revealed.value[NO_REPO_KEY]).toBe("local");
+    expect(directoryProject(null).sessions).toHaveLength(1);
+    expect(revealed.value[NO_REPO_KEY]).toBe("delegated");
     expect(params.routing.engineToBucketRef.current.get("delegated")).toBe(
-      bucketKey(null, "local"),
+      bucketKey(null, "delegated"),
     );
-    expect(loadSessionIndex(null).sessions[0]).toMatchObject({
-      id: "local",
+    expect(directoryProject(null).sessions[0]).toMatchObject({
+      id: "delegated",
       title: "Saved title",
       pinned: true,
     });

@@ -6,7 +6,7 @@ import type {
   PetLongTaskControlResult,
   PetLongTaskSnapshot,
 } from "@cjhyy/code-shell-pet";
-import type { SessionCatalogSnapshot, SessionSummary } from "../../shared/session-catalog.js";
+import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
 import type { AutomationSummary } from "../automation-service.js";
 import type { RunSummary } from "../runs-service.js";
 import type {
@@ -83,7 +83,7 @@ export interface TaskInboxSourcesDeps {
     | (DiskSessionMeta & { projectId?: string; createdAt?: number; automationId?: string })
     | undefined
   >;
-  sessionCatalog?(): Promise<SessionCatalogSnapshot>;
+  sessionDirectory?(): Promise<SessionDirectoryEntry[]>;
   sessionProjection?(): DesktopPetProjectionSnapshot | undefined;
   native: {
     hasLiveWorker(): boolean;
@@ -138,7 +138,8 @@ export const backgroundTaskSourceId = (
   startedAt: number,
   workId: string,
   generation?: number | string,
-) => `${workId}:${revision(origin === "host" ? "main" : origin, sessionId, startedAt, generation).slice(0, 24)}`;
+) =>
+  `${workId}:${revision(origin === "host" ? "main" : origin, sessionId, startedAt, generation).slice(0, 24)}`;
 
 function statusOf(value: string | undefined): TaskStatus {
   switch (value) {
@@ -181,13 +182,13 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
   let pendingDisk: ReturnType<TaskInboxSourcesDeps["diskSessions"]> | undefined;
   let pendingBackground: Promise<TaskInboxBackgroundEntry[]> | undefined;
 
-  let pendingCatalog: Promise<SessionCatalogSnapshot | undefined> | undefined;
-  const catalogSnapshot = () => {
-    if (!pendingCatalog)
-      pendingCatalog = Promise.resolve(deps.sessionCatalog?.()).finally(() => {
-        pendingCatalog = undefined;
+  let pendingDirectory: Promise<SessionDirectoryEntry[] | undefined> | undefined;
+  const directorySnapshot = () => {
+    if (!pendingDirectory)
+      pendingDirectory = Promise.resolve(deps.sessionDirectory?.()).finally(() => {
+        pendingDirectory = undefined;
       });
-    return pendingCatalog;
+    return pendingDirectory;
   };
 
   const diskSessions = (): ReturnType<TaskInboxSourcesDeps["diskSessions"]> => {
@@ -219,19 +220,17 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
   const sessions = (id?: string): Promise<TaskInboxRecordV1[]> => {
     if (id === undefined && pendingSessions) return pendingSessions;
     const work = (async () => {
-      const [disk, catalog] = await Promise.all([diskFor(id), catalogSnapshot()]);
+      const [disk, catalog] = await Promise.all([diskFor(id), directorySnapshot()]);
       const children = new Set(
         disk
           .filter((row) => row.origin === "subagent" || row.parentSessionId)
           .map((row) => row.engineSessionId),
       );
-      const metadata = new Map<string, { row: SessionSummary; workspacePath: string }>();
-      for (const [workspacePath, index] of Object.entries(catalog?.indices ?? {})) {
-        for (const row of index.sessions) {
-          if (row.engineSessionId && (id === undefined || row.engineSessionId === id))
-            metadata.set(row.engineSessionId, { row, workspacePath });
-        }
-      }
+      const metadata = new Map(
+        catalog
+          ?.filter((row) => !row.parentSessionId && (id === undefined || row.sessionId === id))
+          .map((row) => [row.sessionId, row]),
+      );
       const projection = new Map(
         (deps.sessionProjection?.()?.sessions ?? [])
           .filter((row) => id === undefined || row.agentSessionId === id)
@@ -239,11 +238,12 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
       );
       const diskById = new Map(disk.map((row) => [row.engineSessionId, row]));
       const records: TaskInboxRecordV1[] = [];
-      for (const id of new Set([...diskById.keys(), ...projection.keys()])) {
+      for (const id of new Set([...metadata.keys(), ...diskById.keys(), ...projection.keys()])) {
         if (children.has(id)) continue;
         const durable = diskById.get(id);
         const live = projection.get(id);
         const meta = metadata.get(id);
+        if (catalog && !meta && !live?.external?.cli) continue;
         const isExternal =
           !!live?.external || !!deps.external?.kind?.(id) || !!deps.external?.hasSession(id);
         const source: TaskSource = isExternal ? "external-runtime" : "session";
@@ -290,7 +290,7 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
         const updatedAt = Math.max(
           durable?.updatedAt ?? 0,
           live?.lastActivityAt ?? 0,
-          meta?.row.updatedAt ?? 0,
+          meta?.lastActivityAt ?? 0,
         );
         records.push(
           mapTaskInboxRecord({
@@ -298,10 +298,10 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
             sourceId: id,
             sessionId: id,
             ...((live?.runId ?? durable?.runId) ? { runId: live?.runId ?? durable?.runId } : {}),
-            title: clean(meta?.row.title ?? durable?.title ?? live?.title, 1024) ?? id,
+            title: clean(meta?.title ?? durable?.title ?? live?.title, 1024) ?? id,
             status,
             capabilities,
-            createdAt: durable?.createdAt ?? meta?.row.createdAt ?? updatedAt,
+            createdAt: meta?.createdAt ?? durable?.createdAt ?? updatedAt,
             updatedAt,
             sourceRevision: revision(
               id,
@@ -320,13 +320,13 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
                 ? updatedAt
                 : undefined,
             ),
-            ...(durable?.automationId || meta?.row.cronJobId
-              ? { automationId: durable?.automationId ?? meta?.row.cronJobId }
+            ...(durable?.automationId ? { automationId: durable?.automationId } : {}),
+            ...((meta?.projectId ?? durable?.projectId)
+              ? { projectId: meta?.projectId ?? durable?.projectId }
               : {}),
-            ...(durable?.projectId ? { projectId: durable.projectId } : {}),
             ...(live?.external?.cli ? { externalCli: live.external.cli } : {}),
-            ...(durable?.cwd || live?.external?.cwd || meta?.workspacePath
-              ? { workspacePath: live?.external?.cwd || durable?.cwd || meta?.workspacePath }
+            ...(meta?.workspace?.root || durable?.cwd || live?.external?.cwd
+              ? { workspacePath: meta?.workspace?.root || live?.external?.cwd || durable?.cwd }
               : {}),
             ...(clean(live?.summary) ? { summary: clean(live?.summary) } : {}),
             ...(live?.terminal?.at !== undefined && TERMINAL.has(status)
@@ -546,7 +546,8 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
       return (await sessions()).filter((record) => record.source === source);
     if (source === "automation")
       return ((await deps.automations?.list()) ?? []).map(automationRecord);
-    if (source === "mimi-delegation") return (await deps.mimi?.snapshot())?.tasks.map(mimiRecord) ?? [];
+    if (source === "mimi-delegation")
+      return (await deps.mimi?.snapshot())?.tasks.map(mimiRecord) ?? [];
     if (source === "subagent") return subagents();
     if (source === "legacy-run")
       return ((await deps.runs?.list()) ?? []).map((run) =>

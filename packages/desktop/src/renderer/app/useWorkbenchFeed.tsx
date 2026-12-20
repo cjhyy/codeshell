@@ -1,5 +1,5 @@
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
-import { loadSessionIndex, renameSessionLocal } from "../transcripts";
+
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/I18nProvider";
 import { openAfterRecoveryStatus } from "./workbenchRecoveryStatus";
@@ -176,7 +176,7 @@ export function useWorkbenchFeed(controls: Controls) {
     // resumed this Session rereads once even if no turn or status changed.
     let read: { connection: object; view: object; key: string } | undefined;
     let running: string | undefined;
-    let title: string | undefined;
+
     const update = () => {
       if (!alive || latest.current.bucket !== bucket || client.selectedSessionId !== sessionId)
         return;
@@ -195,18 +195,6 @@ export function useWorkbenchFeed(controls: Controls) {
       )
         return;
       const c = latest.current;
-      if (
-        !state.syncing &&
-        state.session.titleSource === "generated" &&
-        title !== state.session.title
-      ) {
-        title = state.session.title;
-        const alias = loadSessionIndex(c.projectId).sessions.find(
-          (row) => (row.engineSessionId ?? row.id) === sessionId,
-        );
-        if (alias && !alias.titleManual && alias.title !== state.session.title)
-          renameSessionLocal(c.projectId, alias.id, state.session.title);
-      }
       acknowledgeSteers(c, state);
       const turn = state.turns.at(-1);
       if (state.syncing || state.phase === "failed" || state.hasNewer) return;

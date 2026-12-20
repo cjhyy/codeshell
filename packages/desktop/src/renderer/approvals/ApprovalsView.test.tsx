@@ -7,7 +7,7 @@ import type {
   ApprovalLogQuery,
   ApprovalLogRecord,
 } from "../../shared/approval-log";
-import type { SessionIndex } from "../../shared/session-catalog";
+import type { SessionIndex } from "../../shared/workbench-session";
 import type { TrackedProject } from "../projects";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { UI_LANGUAGE_STORAGE_KEY } from "../uiLanguage";

@@ -2,6 +2,7 @@ import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
+import { workbenchContext } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
@@ -93,7 +94,6 @@ import { HostBusinessCalls } from "../../host/composition/business-calls.js";
 import { catalogEdits } from "../../host/composition/catalog-edits.js";
 import { projectRegistryOperations } from "../../host/composition/project-registry.js";
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
-import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
 import { externalRuntimeModelRead } from "./external-runtime-model-read.js";
 import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
@@ -176,15 +176,12 @@ const storage = openStateStorage(sessionsRoot(), {
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
 });
-const catalogChanged = (snapshot: import("../../shared/session-catalog.js").SessionCatalogSnapshot) =>
-  parent.postMessage({ type: "session-catalog-changed", snapshot });
 async function archiveState(id: string) {
   const state = await (await storage).request<ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>>("session-v2/archiveState", id);
   if (!state) throw Error("Session archive unavailable");
   return state;
 }
 setSessionArchiveAuthority(archiveState);
-const catalogFiles = catalogOperations(storage, catalogChanged);
 const runKeys = new RunKeyClient((frame) => parent.postMessage(frame));
 const runOperations = new HostRunOperations(
   storage,
@@ -693,6 +690,17 @@ const business = new HostBusinessCalls({
     if (!result) throw new Error("Session registry unavailable");
     return result;
   },
+  "session/workbenchDirectory": async ({ projectId, sessionId }, grant) => {
+    const authority = {
+      ...mobileSessionAuthority("desktop", grant.assertCurrent),
+      key: "desktop", principal: "desktop",
+    };
+    const { sessions: rows } = await sessionReads.directorySnapshot(authority, projectId);
+    grant.assertCurrent();
+    const result = await workbenchContext(rows, { projectId, sessionId }, captureSessionWorkspace);
+    grant.assertCurrent();
+    return result;
+  },
   "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
     sessionReads.directorySnapshot(
       {
@@ -832,7 +840,6 @@ const business = new HostBusinessCalls({
   "external-runtime/session": (input, grant) => callExternalRuntime("external-runtime/session", input, grant.signal),
   "external-runtime/goal": (input, grant) => callExternalRuntime("external-runtime/goal", input, grant.signal),
   ...roomReads.native,
-  ...catalogFiles,
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
@@ -853,7 +860,6 @@ const business = new HostBusinessCalls({
     storage,
     (id) => index.changed(id),
     () => output.drain(),
-    catalogChanged,
     id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
   ),
   ...projectRegistryOperations(
@@ -1240,7 +1246,6 @@ parent.on("message", ({ data, ports }) => {
         ...marketplace.reads,
         ...scopedConfigurationReads((options) => catalog.list(options), historyWorker),
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
-        businessRead("catalog/load", noBusinessArguments, catalogFiles["catalog/load"]),
         ...ingressMethods(
           async (req, current, beforeDispatch, sent) => {
             const connection = runtimeControl;

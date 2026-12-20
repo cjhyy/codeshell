@@ -96,7 +96,7 @@ export type {
   SessionSnapshot,
   RawTranscriptEvent,
 } from "./session-stream-types";
-import type { SessionCatalogApi } from "../shared/session-catalog";
+
 import type { ApprovalLogApi } from "./approval-log-api";
 import type {
   PanelAppBindInput,
@@ -1128,8 +1128,8 @@ export interface CodeshellApi
   >;
   /** Workbench only. Subscribers receive the current connection state immediately. */
   onDesktopHostStatus?(listener: (status: DesktopHostStatus) => void): () => void;
-  /** Main-owned sidebar catalogue and transcript checkpoints. Optional for older hosts. */
-  sessionCatalog?: SessionCatalogApi;
+  /** Stable slot in workbench creation order, independent of popouts. */
+  workbenchSlot?: string;
   /** The Host's log of decisions people made; workbench only, no IPC fallback. */
   approvalLog: ApprovalLogApi;
   /** Read-only bounded Pet projection. */
@@ -1569,6 +1569,7 @@ export interface CodeshellApi
       hasGoal?: boolean;
       initialContext?: string;
       developerInstructions?: string;
+      sessionBrief?: string;
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
     }): Promise<{

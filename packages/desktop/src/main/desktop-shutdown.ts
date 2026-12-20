@@ -78,7 +78,7 @@ export function desktopShutdownDialogChoice(
 /** Once disposal starts, every outcome proceeds toward quit rather than reopening disposed services. */
 export function createDesktopShutdownHandler(deps: {
   ownsInstance(): boolean;
-  flushRenderers(): Promise<unknown>;
+  flushRenderers?(): Promise<unknown>;
   disposeOperationResolution(): Promise<unknown>;
   settleAccountRefresh?(): Promise<unknown>;
   /** Irreversible. Stop producers while their Host and native effect handlers are still live. */
@@ -109,7 +109,7 @@ export function createDesktopShutdownHandler(deps: {
     if (errors.length) throw new AggregateError(errors, "Host timer shutdown failed");
   }
   const steps = [
-    ["session.quit_save_failed", deps.flushRenderers],
+    ["session.quit_save_failed", () => deps.flushRenderers?.()],
     ["operation_review.shutdown_unproven", deps.disposeOperationResolution],
     ["account.shutdown_failed", () => deps.settleAccountRefresh?.()],
     ["desktop.stop_timers_failed", stopHostTimers],

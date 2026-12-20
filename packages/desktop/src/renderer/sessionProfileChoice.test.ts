@@ -1,3 +1,4 @@
+import { directoryProject, seedDirectory } from "./test-utils/directory.fixture";
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   sessionProfileChoice,
@@ -6,8 +7,6 @@ import {
 } from "./sessionProfileChoice";
 import {
   createSession,
-  loadSessionIndex,
-  saveSessionIndex,
   setSessionProfileChoiceLocal,
   setSessionWorkspaceProfileLocal,
   unbindWorkspaceProfileEverywhere,
@@ -92,7 +91,7 @@ describe("session profile choice (renderer)", () => {
       profileChoice: { kind: "profile", name: "pm" },
     });
     const plain = createSession("p", "plain");
-    const sessions = loadSessionIndex("p").sessions;
+    const sessions = directoryProject("p").sessions;
     const byId = (id: string) => sessions.find((session) => session.id === id)!;
     expect(byId(none.sessionId).profileChoice).toEqual({ kind: "none" });
     expect(byId(none.sessionId).workspaceProfile).toBeUndefined();
@@ -102,30 +101,30 @@ describe("session profile choice (renderer)", () => {
   });
 
   test("one Session's choice never leaks into its sibling, and undefined restores 'no field'", () => {
-    saveSessionIndex("p", { activeSessionId: "a", sessions: [row("a"), row("b")] });
+    seedDirectory("p", { activeSessionId: "a", sessions: [row("a"), row("b")] });
     setSessionProfileChoiceLocal("p", "a", { kind: "none" });
-    let sessions = loadSessionIndex("p").sessions;
+    let sessions = directoryProject("p").sessions;
     expect(sessions.find((s) => s.id === "a")?.profileChoice).toEqual({ kind: "none" });
     expect("profileChoice" in sessions.find((s) => s.id === "b")!).toBe(false);
     setSessionProfileChoiceLocal("p", "a", undefined);
-    sessions = loadSessionIndex("p").sessions;
+    sessions = directoryProject("p").sessions;
     expect("profileChoice" in sessions.find((s) => s.id === "a")!).toBe(false);
     expect("workspaceProfile" in sessions.find((s) => s.id === "a")!).toBe(false);
   });
 
   test("the legacy name writer drops any three-state choice", () => {
-    saveSessionIndex("p", {
+    seedDirectory("p", {
       activeSessionId: "a",
       sessions: [row("a", { profileChoice: { kind: "none" } })],
     });
     setSessionWorkspaceProfileLocal("p", "a", "pm");
-    const [session] = loadSessionIndex("p").sessions;
+    const [session] = directoryProject("p").sessions;
     expect(session?.workspaceProfile).toBe("pm");
     expect(session?.profileChoice).toBeUndefined();
   });
 
   test("deleting a profile unbinds named choices but keeps none", () => {
-    saveSessionIndex("p", {
+    seedDirectory("p", {
       activeSessionId: "a",
       sessions: [
         row("a", { profileChoice: { kind: "profile", name: "pm" }, workspaceProfile: "pm" }),
@@ -133,7 +132,7 @@ describe("session profile choice (renderer)", () => {
       ],
     });
     expect(unbindWorkspaceProfileEverywhere("pm", ["p"])).toEqual(["p"]);
-    const sessions = loadSessionIndex("p").sessions;
+    const sessions = directoryProject("p").sessions;
     const a = sessions.find((s) => s.id === "a")!;
     expect(a.profileChoice).toBeUndefined();
     expect(a.workspaceProfile).toBeUndefined();

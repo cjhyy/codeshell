@@ -46,10 +46,6 @@ import { isProjectRegistryCommand } from "../../shared/project-registry-operatio
 import { getTrust } from "../trust-store.js";
 import { writeHostedProjectTrust } from "../hosted-project-trust.js";
 import { writeHostedSettings } from "../hosted-settings-write.js";
-import { readCatalogArchive } from "../session-catalog-archive.js";
-import { SessionCatalogStore } from "../session-catalog-store.js";
-import { claimBusinessCommit } from "../../host/composition/business-calls.js";
-import type { SessionCatalogPatch, SessionIndex } from "../../shared/session-catalog.js";
 import {
   credentialCommands,
   credentialFileCommand,
@@ -79,12 +75,6 @@ if (taskRefreshPort instanceof MessagePort) {
   });
   taskRefreshPort.unref();
 }
-const catalog = new SessionCatalogStore();
-let catalogRevision: number | undefined;
-catalog.onChanged((snapshot) => {
-  catalogRevision = snapshot.revision;
-  tasks.mark("session");
-});
 let runLedger: RunOperationStorage | undefined;
 let ledger: OperationStorage | undefined;
 let attentionReceipts: ReturnType<typeof storedAttentionReceipts> | undefined;
@@ -112,10 +102,6 @@ await serveSessionIndexWorker({
     const directory = () => sessionV2 ??= new SessionV2Directory(
         join(codeShellHome(), "session-v2"), ctx.sessionsRoot, join(codeShellHome(), "no-repo"),
       );
-    const catalogArchive = (id: string) => {
-      const state = directory().archiveState(id);
-      return state.registered ? state.archivedAt !== undefined : readCatalogArchive(ctx.sessionsRoot, id);
-    };
     if (command.startsWith("session-v2/")) {
       sessionV2 = directory();
       switch (command) {
@@ -309,28 +295,6 @@ await serveSessionIndexWorker({
       if (command === "operations/resolve") return ledger.resolve(payload as ResolveOperation);
       const { sessionId, key } = payload as { sessionId: string; key: PreparedOperationKey | null };
       return ledger.review(sessionId, key);
-    }
-    if (command === "catalog/reconcileArchives") {
-      if (!Array.isArray(payload) || payload.length > 64 || !payload.every(id => typeof id === "string"))
-        throw Error("Invalid catalog archive batch");
-      const before = catalogRevision;
-      const snapshot = await catalog.reconcileArchives(payload, catalogArchive);
-      return before === catalogRevision ? {} : { snapshot };
-    }
-    if (
-      command === "catalog/load" ||
-      command === "catalog/apply" ||
-      command === "catalog/importLegacy"
-    ) {
-      const { input, permit } = payload as { input: unknown; permit: Int32Array };
-      const commit = () => claimBusinessCommit(permit);
-      if (command === "catalog/load") return { snapshot: await catalog.load(), changed: false };
-      const before = catalogRevision;
-      const snapshot =
-        command === "catalog/apply"
-          ? await catalog.commitPatch(input as SessionCatalogPatch, commit, catalogArchive)
-          : await catalog.commitLegacy(input as Record<string, SessionIndex>, commit);
-      return { snapshot, changed: before !== catalogRevision };
     }
     if (credentialCommands.includes(command as CredentialFileCommand)) {
       const req = payload as { payload?: unknown; permit?: unknown };

@@ -100,8 +100,6 @@ import { registerImGatewayIpc } from "./im-gateway-ipc.js";
 import { QuickChatOwnershipRegistry } from "./quick-chat-ownership.js";
 import { revealInFinder, openPath } from "./desktop-services.js";
 import { registerDesktopOutputHistoryHost } from "./session-output-history-host.js";
-import { registerSessionCatalogIpc } from "./session-catalog-ipc.js";
-import { hostCatalogClient } from "./desktop-host/catalog-client.js";
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
 import { registerOptimizationLabHost } from "./optimization-lab-host.js";
 import { assertDesktopSessionId } from "./session-validation.js";
@@ -284,7 +282,8 @@ const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
 const desktopManagedRuntimes = createDesktopManagedRuntimeWiring(app, process.resourcesPath);
 const readExternalRuntimeSessionContext = createExternalRuntimeSessionContext(
   getProjectStore(),
-  () => desktopHost.callBusiness("catalog/load", undefined),
+  (projectId, sessionId) =>
+    desktopHost.callBusiness("session/workbenchDirectory", { projectId, sessionId }),
 );
 const panelAppBridge = new PanelAppBridge({
   isTrustedHost: (sender) =>
@@ -442,17 +441,18 @@ let prepareAccountGitHubLink:
 const mobileMimiChat = (
   request: Parameters<typeof dispatchGatewayPetChat>[1],
   mobileApp?: Parameters<typeof dispatchGatewayPetChat>[2],
-) => dispatchGatewayPetChat(
-            {
-              host: desktopHost.mimiDispatch,
-              dispatcher: () => mimiRuntime.dispatcher,
-              decisions: () => mimiRuntime.decisions,
-              notices: () => mimiRuntime.notices,
-              chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
-            },
-            request,
-            mobileApp,
-          );
+) =>
+  dispatchGatewayPetChat(
+    {
+      host: desktopHost.mimiDispatch,
+      dispatcher: () => mimiRuntime.dispatcher,
+      decisions: () => mimiRuntime.decisions,
+      notices: () => mimiRuntime.notices,
+      chat: (entries) => desktopHost.callBusiness("mimi/chat.append", { entries }),
+    },
+    request,
+    mobileApp,
+  );
 const mobileShell = createMobileGatewayShell({
   mimi: createMobileMimiSettings({
     presence: mimiShell.owner,
@@ -460,8 +460,7 @@ const mobileShell = createMobileGatewayShell({
     gateway: imGatewayService,
     async changed(field) {
       mimiRuntime.notices?.settingsChanged();
-      if (field.startsWith(externalSessionVisibilityPrefix))
-        await mimiRuntime.reconcileSources();
+      if (field.startsWith(externalSessionVisibilityPrefix)) await mimiRuntime.reconcileSources();
     },
   }),
   // The paired phone app is its own Mimi entrance, not an IM route.
@@ -1199,7 +1198,10 @@ ipcMain.handle("no-repo:cwd", async () => resolveNoRepoCwd());
 registerConfigurationSettingsIpc(ipcMain, desktopHost);
 desktopHost.externalRuntimeCatalogListeners.add(
   registerRuntimeSettingsIpc(
-    ipcMain, mainWindows, (event) => appRendererNavigation.assertSender(event), desktopHost,
+    ipcMain,
+    mainWindows,
+    (event) => appRendererNavigation.assertSender(event),
+    desktopHost,
   ),
 );
 
@@ -1248,10 +1250,6 @@ ipcMain.handle("agent:subscribe", async (event, sessionId: string, sinceSeq?: nu
   assertPet();
   return snapshot;
 });
-const sessionCatalogStore = hostCatalogClient(
-  desktopHost.callBusiness,
-  desktopHost.catalogListeners,
-);
 const {
   taskInboxService,
   listAllDiskSessions,
@@ -1267,7 +1265,8 @@ const {
   externalRuntime,
   worker: () => bridge,
   sessionProjection: () => mimiRuntime.projection?.getSnapshot(),
-  sessionCatalogStore,
+  sessionDirectory: async () =>
+    (await desktopHost.callBusiness("session/workbenchDirectory", {})).rows,
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
@@ -1293,14 +1292,6 @@ registerDesktopOutputHistoryHost({
     closeActivityHistory = cleanup;
   },
 });
-const sessionCatalogIpc = registerSessionCatalogIpc(
-  ipcMain,
-  () => {
-    return [...mainWindows, ...mimiShell.windows()];
-  },
-  sessionCatalogStore,
-  desktopHost.documentSignal,
-);
 taskInboxDisposers.push(
   registerOptimizationLabHost({
     business: desktopHost.callBusiness,
@@ -1339,7 +1330,6 @@ registerNativeShutdown({
   ownsDesktopInstance,
   preferredMainWindow,
   restoreMainWindow,
-  flushRenderers: () => sessionCatalogIpc.flushRenderers(),
   disposeOperationBatchHost,
   disposeOperationResolutionHost,
   stopHostTimers: [() => taskInboxService.dispose(), () => nativeMimiScheduler.stop()],
@@ -1360,5 +1350,4 @@ registerNativeShutdown({
   mimiShell,
   mobileShell,
   panelAppBridge,
-  finalize: () => sessionCatalogIpc.close(),
 });

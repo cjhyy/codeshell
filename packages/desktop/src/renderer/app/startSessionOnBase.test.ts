@@ -1,7 +1,7 @@
+import { directoryProject } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { startOnBaseFromApp, startSessionOnBase } from "./startSessionOnBase";
 import { hasDesktopModelChoice } from "./useSessionModelReconcile";
-import { loadSessionIndex, type SessionIndex } from "../transcripts";
 
 class MemoryStorage {
   private data = new Map<string, string>();
@@ -40,12 +40,12 @@ describe("DK-25 use directly", () => {
       title: "Codex",
       modelKey: "codex/gpt-5",
     });
-    const entry = loadSessionIndex("p1").sessions.find(
+    const entry = directoryProject("p1").sessions.find(
       (session) => session.id === started.sessionId,
     );
     expect(entry?.profileChoice).toEqual({ kind: "none" });
     expect(entry?.workspaceProfile).toBeUndefined();
-    expect(loadSessionIndex("p1").activeSessionId).toBe(started.sessionId);
+    expect(directoryProject("p1").activeSessionId).toBe(started.sessionId);
     expect(hasDesktopModelChoice(started.bucket, "codex/gpt-5")).toBe(true);
     // Only the Session index is written; nothing touches a profile store.
     expect(storage.writes.every((key) => !/profile/i.test(key))).toBe(true);
@@ -77,7 +77,6 @@ describe("App onStartWithBase wiring", () => {
   test("starts one Session, wires every App projection and writes no profile", () => {
     const events: unknown[] = [];
     const ipc: string[] = [];
-    let projected: SessionIndex | undefined;
     // Draft issuance is local to the preload. No IPC or profile write.
     const projects: string[] = [];
     const draft = "s-" + crypto.randomUUID();
@@ -103,10 +102,6 @@ describe("App onStartWithBase wiring", () => {
         markLocallyCreated: (sessionId) => events.push(["local", sessionId]),
         activate: (bucket) => events.push(["activate", bucket]),
         setModelOverride: (bucket, key) => events.push(["model", bucket, key]),
-        setSessionIndex: (segment, index) => {
-          events.push(["index", segment, index.activeSessionId]);
-          projected = index;
-        },
         notify: (label) => events.push(["toast", label]),
         showChat: () => events.push(["chat"]),
       },
@@ -120,12 +115,11 @@ describe("App onStartWithBase wiring", () => {
       ["local", id],
       ["activate", bucket],
       ["model", bucket, "codex/gpt-5"],
-      ["index", "seg:p1", id],
       ["toast", "Codex"],
       ["chat"],
     ]);
     // The index the App projects is the created one: no digital human, no profile name.
-    const row = projected?.sessions.find((session) => session.id === id);
+    const row = directoryProject("p1").sessions.find((session) => session.id === id);
     expect(row?.profileChoice).toEqual({ kind: "none" });
     expect(row?.workspaceProfile).toBeUndefined();
     expect(ipc).toEqual([]);
@@ -143,7 +137,6 @@ describe("App onStartWithBase wiring", () => {
           markLocallyCreated: noop,
           activate: noop,
           setModelOverride: noop,
-          setSessionIndex: noop,
           notify: noop,
           showChat: noop,
         },

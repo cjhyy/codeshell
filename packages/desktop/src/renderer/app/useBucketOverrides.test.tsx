@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { act } from "react";
-import { loadOverrideMap } from "../transcripts";
+import { directoryRow } from "../test-utils/directory.fixture";
+import { workbenchDirectory } from "../workbenchDirectory";
 import { renderHook } from "../test-utils/renderHook";
 import { useBucketOverrides } from "./useBucketOverrides";
 
@@ -26,42 +27,32 @@ afterEach(async () => {
   else Reflect.deleteProperty(globalThis, "localStorage");
 });
 
-test("a second window saving its Session model keeps the first window's saved model", async () => {
-  // Both windows are open (and have read the shared map) before either saves.
-  const windowA = await renderHook(useBucketOverrides);
-  const windowB = await renderHook(useBucketOverrides);
-  hooks.push(windowA, windowB);
-
+test("目录中的模型权限变化会保留未发草稿，各窗口 Goal 开关独立，旧数据不读写", async () => {
+  const old = JSON.stringify({ "p::s": "old-model" });
+  localStorage.setItem("codeshell.overrides.model", old);
+  const row = directoryRow("s");
+  workbenchDirectory.publish([row]);
+  const a = await renderHook(useBucketOverrides),
+    b = await renderHook(useBucketOverrides);
+  hooks.push(a, b);
+  expect(a.result.current.modelOverrides["p::s"]).toBeUndefined();
   await act(async () => {
-    windowA.result.current.setModelOverrides((prev) => ({ ...prev, "p::s1": "model-a" }));
+    a.result.current.setGoalOverrides({ "p::s": true });
+    a.result.current.setModelOverrides({ "p::_none_": "draft" });
+    workbenchDirectory.publish([
+      {
+        ...row,
+        settings: { model: "new", permission: "acceptEdits" },
+        effective: { model: "new", permission: "acceptEdits" },
+      },
+    ]);
   });
-  await act(async () => {
-    windowB.result.current.setModelOverrides((prev) => ({ ...prev, "p::s2": "model-b" }));
-  });
-
-  expect(loadOverrideMap<string>("model")).toEqual({ "p::s1": "model-a", "p::s2": "model-b" });
-
-  // A window clearing its own choice removes only that entry.
-  await act(async () => {
-    windowB.result.current.setModelOverrides(({ "p::s2": _drop, ...rest }) => rest);
-  });
-  expect(loadOverrideMap<string>("model")).toEqual({ "p::s1": "model-a" });
-});
-
-test("a window adopts another window's saved choice and keeps its own draft choice", async () => {
-  const windowA = await renderHook(useBucketOverrides);
-  hooks.push(windowA);
-  await act(async () => {
-    windowA.result.current.setModelOverrides({ "p::_none_": "draft-model" });
-  });
-
-  localStorage.setItem("codeshell.overrides.model", JSON.stringify({ "p::s2": "model-b" }));
-  await act(async () => {
-    window.dispatchEvent(Object.assign(new Event("storage"), { key: "codeshell.overrides.model" }));
-  });
-
-  expect(windowA.result.current.modelOverrides).toEqual({
-    "p::s2": "model-b",
-    "p::_none_": "draft-model",
-  });
+  expect(a.result.current.modelOverrides).toEqual({ "p::_none_": "draft", "p::s": "new" });
+  expect(b.result.current.modelOverrides).toEqual({ "p::s": "new" });
+  expect(b.result.current.permissionOverrides["p::s"]).toBe("accept_edits");
+  expect(b.result.current.goalOverrides).toEqual({});
+  await act(async () => workbenchDirectory.publish([]));
+  expect(a.result.current.modelOverrides).toEqual({ "p::_none_": "draft" });
+  expect(localStorage.getItem("codeshell.overrides.model")).toBe(old);
+  workbenchDirectory.disconnect();
 });

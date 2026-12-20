@@ -1,4 +1,5 @@
-import { loadSessionIndex, type SessionIndex } from "../transcripts";
+import { workbenchDirectory } from "../workbenchDirectory";
+import { type SessionIndex } from "../transcripts";
 import { sessionProfileRunFields } from "../sessionProfileChoice";
 import { browserPartitionForBucket } from "./appUtils";
 import { toCorePermissionMode, type PermissionMode } from "../chat/PermissionPill";
@@ -236,7 +237,7 @@ export function workbenchOptions({
   };
   if (targetProject) {
     opts.sessionMessageTargets = messageTargets(
-      sessions ?? loadSessionIndex(targetProject.id).sessions,
+      sessions ?? workbenchDirectory.project(targetProject.id).sessions,
       targetProject.path,
       engineSessionId,
       summary,

@@ -1,15 +1,9 @@
+import { directoryProject, seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { act, useRef } from "react";
 import type { RendererConfigurationTarget } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import {
-  bucketKey,
-  createSession,
-  loadSessionIndex,
-  NO_REPO_KEY,
-  saveSessionIndex,
-  type SessionIndex,
-} from "../transcripts";
+import { bucketKey, createSession, NO_REPO_KEY, type SessionIndex } from "../transcripts";
 import { sessionProfileChoice, type SessionProfileChoice } from "../sessionProfileChoice";
 import { parsePanelBucket } from "./appUtils";
 import { boundExecutionRoute, draftExecutionRoute } from "./draftExecutionRoute";
@@ -116,7 +110,7 @@ async function mount(options: {
     sessions: options.sessions,
     activeSessionId: options.view.activeSessionId,
   };
-  saveSessionIndex(null, index);
+  seedDirectory(null, index);
   const sessionIndices = { [NO_REPO_KEY]: index };
   const overrides = options.overrides ?? {};
   let view = options.view;
@@ -128,7 +122,7 @@ async function mount(options: {
     const { sessionId } = parsePanelBucket(bucket);
     // App reads the stored index when its state has not caught up yet.
     const summary = sessionId
-      ? loadSessionIndex(null).sessions.find((row) => row.id === sessionId)
+      ? directoryProject(null).sessions.find((row) => row.id === sessionId)
       : undefined;
     if (!sessionId || (summary?.pendingFirstRun && !summary.engineSessionId))
       return draftExecutionRoute({

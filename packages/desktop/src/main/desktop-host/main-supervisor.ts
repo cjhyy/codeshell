@@ -5,7 +5,6 @@ import type { LocalProject } from "../../preload/project-authority-types.js";
 import { isSettingsChange, type SettingsChange } from "../../shared/settings-change.js";
 import type { PreparedOperationKey } from "../../host/composition/operation-key.js";
 import type { ShellBusinessOperations } from "../../shared/shell-business-contracts.js";
-import type { SessionCatalogSnapshot } from "../../shared/session-catalog.js";
 import {
   credentialCommands,
   type CredentialFileCommand,
@@ -59,7 +58,6 @@ export class DesktopHostSupervisor {
   >();
   readonly knownGitRoots = new Set<string>();
   readonly automationListeners = new Set<(notice: AutomationRunNotice) => void>();
-  readonly catalogListeners = new Set<(snapshot: SessionCatalogSnapshot) => void>();
   readonly externalRuntimeCatalogListeners = new Set<() => void>();
   private readonly owners = new Map<string, number>();
   private sequence = 0;
@@ -209,8 +207,6 @@ export class DesktopHostSupervisor {
         for (const listener of this.mimiRecordListeners) listener(message.domain);
       } else if (message?.type === "automation-notice" && this.ready) {
         for (const listener of this.automationListeners) listener(message.notice);
-      } else if (message?.type === "session-catalog-changed" && this.ready) {
-        for (const listener of this.catalogListeners) listener(message.snapshot);
       } else if (message?.type === "external-runtime-catalog-changed" && this.ready) {
         for (const listener of this.externalRuntimeCatalogListeners) listener();
       } else if (isRpcRequest(message)) {

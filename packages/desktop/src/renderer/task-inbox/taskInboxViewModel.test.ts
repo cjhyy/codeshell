@@ -90,13 +90,9 @@ describe("task inbox presentation", () => {
 function adapter(overrides: Partial<TaskInboxNavigationAdapter> = {}) {
   const calls: unknown[][] = [];
   const value: TaskInboxNavigationAdapter = {
-    sessionIndices: {},
-    selectSession: (...args) => {
-      calls.push(["session", ...args]);
-    },
-    listDiskSessions: async () => ({ sessions: [] }),
-    openDiskSession: async (row) => {
-      calls.push(["disk", row]);
+    openHistorySession: async (id) => {
+      calls.push(["session", id]);
+      return "opened";
     },
     openMimi: (id) => {
       calls.push(["mimi", id]);
@@ -113,19 +109,10 @@ function adapter(overrides: Partial<TaskInboxNavigationAdapter> = {}) {
 }
 
 describe("task inbox original detail routing", () => {
-  test("engine IDs resolve to the actual UI Session, including no-project bucket", async () => {
-    const { value, calls } = adapter({
-      sessionIndices: {
-        __no_repo__: {
-          activeSessionId: null,
-          sessions: [
-            { id: "ui-a", engineSessionId: "engine-a", title: "a", createdAt: 1, updatedAt: 2 },
-          ],
-        },
-      },
-    });
+  test("open uses the authorized directory id", async () => {
+    const { value, calls } = adapter();
     expect(await openTaskInboxRecord(record("a", { sessionId: "engine-a" }), value)).toBe(true);
-    expect(calls).toEqual([["session", null, "ui-a"]]);
+    expect(calls).toEqual([["session", "engine-a"]]);
   });
   test("Mimi hidden delegation sessions use their existing authoritative navigation resolver", async () => {
     const ids: string[] = [];
@@ -134,7 +121,7 @@ describe("task inbox original detail routing", () => {
         ids.push(id);
         return true;
       },
-      listDiskSessions: async () => {
+      openHistorySession: async () => {
         throw new Error("Hidden sessions are not ordinary catalog entries");
       },
     });
@@ -154,7 +141,7 @@ describe("task inbox original detail routing", () => {
         locators.push(target);
         return true;
       },
-      listDiskSessions: async () => {
+      openHistorySession: async () => {
         throw new Error("External CLI IDs are not native Session IDs");
       },
     });
@@ -178,32 +165,20 @@ describe("task inbox original detail routing", () => {
     expect(calls).toEqual([]);
   });
   test("owned external runtimes without an external observer locator still open the native Session", async () => {
-    const { value, calls } = adapter({
-      sessionIndices: {
-        project: {
-          activeSessionId: null,
-          sessions: [
-            {
-              id: "ui-owned",
-              engineSessionId: "engine-owned",
-              title: "owned",
-              createdAt: 1,
-              updatedAt: 2,
-            },
-          ],
-        },
-      },
-    });
+    const { value, calls } = adapter({});
     expect(
       await openTaskInboxRecord(
         record("owned", { source: "external-runtime", sessionId: "engine-owned" }),
         value,
       ),
     ).toBe(true);
-    expect(calls).toEqual([["session", "project", "ui-owned"]]);
+    expect(calls).toEqual([["session", "engine-owned"]]);
   });
   test("missing linked Sessions fall back to retained Run or Mimi source details", async () => {
-    const { value, calls } = adapter({ openMimiSession: async () => false });
+    const { value, calls } = adapter({
+      openHistorySession: async () => "unavailable",
+      openMimiSession: async () => false,
+    });
     expect(
       await openTaskInboxRecord(
         record("retained-run", { source: "legacy-run", sessionId: "deleted-run-session" }),
@@ -221,38 +196,15 @@ describe("task inbox original detail routing", () => {
       ["mimi", "retained-mimi"],
     ]);
   });
-  test("disk pagination finds and imports the original Session metadata", async () => {
-    const seen: unknown[] = [];
-    const disk = {
-      id: "ui-disk",
-      engineSessionId: "engine-disk",
-      cwd: "/real/workspace",
-      title: "disk",
-      updatedAt: 2,
-    };
-    const { value, calls } = adapter({
-      listDiskSessions: async (query) => {
-        seen.push(query);
-        return query.cursor ? { sessions: [disk] } : { sessions: [], nextCursor: "page-2" };
-      },
-    });
-    expect(await openTaskInboxRecord(record("disk", { sessionId: "engine-disk" }), value)).toBe(
-      true,
+  test("a missing session is not imported from disk", async () => {
+    const { value } = adapter({ openHistorySession: async () => "unavailable" });
+    expect(await openTaskInboxRecord(record("missing", { sessionId: "missing" }), value)).toBe(
+      false,
     );
-    expect(seen).toEqual([{ limit: 200 }, { limit: 200, cursor: "page-2" }]);
-    expect(calls).toEqual([["disk", disk]]);
   });
   test("an asynchronous session selection failure reaches the caller instead of reporting success", async () => {
     const { value } = adapter({
-      sessionIndices: {
-        project: {
-          activeSessionId: "ui-a",
-          sessions: [
-            { id: "ui-a", engineSessionId: "engine-a", title: "a", createdAt: 1, updatedAt: 2 },
-          ],
-        },
-      },
-      selectSession: async () => {
+      openHistorySession: async () => {
         throw new Error("Workspace unavailable");
       },
     });

@@ -1,3 +1,5 @@
+import { workbenchDirectory as view } from "../workbenchDirectory";
+import { addFixtureRow, directoryProject, directoryRow } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, useRef, useState } from "react";
 import type { LocalProject } from "../../preload/project-authority-types";
@@ -8,12 +10,7 @@ import {
   trackedProjectFromRegistry,
   type TrackedProject,
 } from "../projects";
-import {
-  bucketKey,
-  loadSessionIndex,
-  upsertImportedSession,
-  type SessionIndex,
-} from "../transcripts";
+import { bucketKey, type SessionIndex } from "../transcripts";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
 import { useTrackedProjects } from "./useTrackedProjects";
 import { useProjectRegistrySync } from "./useProjectRegistrySync";
@@ -62,7 +59,6 @@ describe("project picker and registry synchronization", () => {
     const activeBucketRef = useRef("");
     useProjectRegistrySync({
       setProjects,
-      setSessionIndices,
       setActiveProjectId,
       setPermissionOverrides: () => {},
       setModelOverrides: () => {},
@@ -74,7 +70,6 @@ describe("project picker and registry synchronization", () => {
       activeProjectId,
       setActiveProjectId,
       sessionIndices,
-      setSessionIndices,
       setCollapsedProjects: () => {},
       setUnreadBuckets: () => {},
       setPermissionOverrides: () => {},
@@ -115,6 +110,8 @@ describe("project picker and registry synchronization", () => {
     });
     saveProjects([]);
     diskProjects = [];
+    view.disconnect();
+    view.attach();
     initialIndices = {};
     pendingPicks = [];
     listeners = new Set();
@@ -124,7 +121,6 @@ describe("project picker and registry synchronization", () => {
       configurable: true,
       value: {
         log: () => {},
-        listDiskSessions: async () => ({ sessions: [], nextCursor: null }),
         projectRegistry: {
           list: async () => diskProjects,
           beginLegacyMigration: async () => ({ completed: true }),
@@ -257,10 +253,7 @@ describe("project picker and registry synchronization", () => {
     await broadcast([project]);
 
     expect(hook.result.current.projects).toEqual([trackedProjectFromRegistry(project)]);
-    expect(hook.result.current.sessionIndices[project.id]).toEqual({
-      sessions: [],
-      activeSessionId: null,
-    });
+    expect(directoryProject(project.id)).toEqual({ sessions: [], activeSessionId: null });
   });
 
   test("selects an existing project without replacing its sessions", async () => {
@@ -354,9 +347,9 @@ describe("project picker and registry synchronization", () => {
   function seedLocalSession() {
     diskProjects = [project];
     initialIndices = {
-      [project.id]: upsertImportedSession(project.id, {
+      [project.id]: addFixtureRow(project.id, {
         ...activeIndex.sessions[0]!,
-        engineSessionId: "local-engine-session",
+        engineSessionId: "travel-session",
       }),
     };
   }
@@ -367,14 +360,14 @@ describe("project picker and registry synchronization", () => {
     if (kind === "disk")
       return navigation.handleOpenAutomationDiskSession({
         id: "travel-session",
-        engineSessionId: "local-engine-session",
+        engineSessionId: "travel-session",
         cwd: project.roots[0]!.path,
         title: "行程规划",
         updatedAt: 2,
       });
     return navigation.handleOpenAutomationRunSession({
       runId: "automation-run",
-      sessionId: "local-engine-session",
+      sessionId: "travel-session",
       cwd: project.roots[0]!.path,
       objective: "行程规划",
       status: "completed",
@@ -417,7 +410,7 @@ describe("project picker and registry synchronization", () => {
       expect(hook!.result.current.activeBucketRef.current).toBe(
         bucketKey(project.id, "travel-session"),
       );
-      expect(loadSessionIndex(project.id).activeSessionId).toBe("travel-session");
+      expect(directoryProject(project.id).activeSessionId).toBe("travel-session");
       await selected;
     });
     expect(hook.result.current.activeProjectId).toBe(project.id);
@@ -442,7 +435,7 @@ describe("project picker and registry synchronization", () => {
       expect(checkedProjects).toEqual([project.id]);
       expect(completed).toBe(false);
       expect(hook.result.current.activeBucketRef.current).toBe("");
-      expect(loadSessionIndex(project.id).activeSessionId).toBeNull();
+      expect(directoryProject(project.id).activeSessionId).toBeNull();
       await act(async () => {
         pending.resolve(true);
         await opened;
@@ -471,7 +464,7 @@ describe("project picker and registry synchronization", () => {
         pending.resolve([{ projectId: project.id, rootId: project.primaryRootId, created: false }]);
         await opened;
       });
-      expect(loadSessionIndex(project.id).activeSessionId).toBeNull();
+      expect(directoryProject(project.id).activeSessionId).toBeNull();
       expect(hook.result.current.activeBucketRef.current).toBe(bucketKey(project.id, null));
     },
   );
@@ -490,14 +483,18 @@ describe("project picker and registry synchronization", () => {
       });
       expect(hook.result.current.activeProjectId).toBeNull();
       expect(hook.result.current.activeBucketRef.current).toBe("");
-      expect(loadSessionIndex(project.id).activeSessionId).toBeNull();
+      expect(directoryProject(project.id).activeSessionId).toBeNull();
     },
   );
 
   test.each(["disk", "run"] as const)(
-    "%s imports history before awaiting local runtime activation",
+    "%s refreshes the directory before awaiting local runtime activation",
     async (kind) => {
       diskProjects = [project];
+      view.attach(async () => {
+        view.publish([directoryRow("travel-session", project.id)]);
+        return true;
+      });
       const pending = deferred<boolean>();
       let asked = false;
       beforeSelectLocalSession = () => {
@@ -512,25 +509,21 @@ describe("project picker and registry synchronization", () => {
       await act(flushMicrotasks);
       expect(asked).toBe(true);
       expect(completed).toBe(false);
-      expect(loadSessionIndex(project.id).sessions[0]!.engineSessionId).toBe(
-        "local-engine-session",
-      );
-      expect(loadSessionIndex(project.id).activeSessionId).toBeNull();
+      expect(directoryProject(project.id).sessions[0]!.engineSessionId).toBe("travel-session");
+      expect(directoryProject(project.id).activeSessionId).toBeNull();
       await act(async () => {
         pending.resolve(true);
         await opened;
       });
       expect(completed).toBe(true);
       expect(hook.result.current.activeProjectId).toBe(project.id);
-      expect(loadSessionIndex(project.id).activeSessionId).toBe(
-        kind === "disk" ? "travel-session" : "local-engine-session",
-      );
+      expect(directoryProject(project.id).activeSessionId).toBe("travel-session");
     },
   );
 
   test("an older runtime completion cannot overwrite a newer selected local session", async () => {
     seedLocalSession();
-    initialIndices[project.id] = upsertImportedSession(project.id, {
+    initialIndices[project.id] = addFixtureRow(project.id, {
       id: "newer-session",
       engineSessionId: "newer-engine-session",
       title: "新会话",
@@ -548,12 +541,12 @@ describe("project picker and registry synchronization", () => {
       second.resolve(true);
       await newer;
     });
-    expect(loadSessionIndex(project.id).activeSessionId).toBe("newer-session");
+    expect(directoryProject(project.id).activeSessionId).toBe("newer-session");
     await act(async () => {
       first.resolve(true);
       await older;
     });
-    expect(loadSessionIndex(project.id).activeSessionId).toBe("newer-session");
+    expect(directoryProject(project.id).activeSessionId).toBe("newer-session");
     expect(hook.result.current.activeBucketRef.current).toBe(
       bucketKey(project.id, "newer-session"),
     );
@@ -571,12 +564,12 @@ describe("project picker and registry synchronization", () => {
       await act(async () => {
         hook!.result.current.handleNewConversationForProject(project.id);
       });
-      expect(loadSessionIndex(project.id).activeSessionId).toBeNull();
+      expect(directoryProject(project.id).activeSessionId).toBeNull();
       await act(async () => {
         pending.resolve(true);
         await opened;
       });
-      expect(loadSessionIndex(project.id).activeSessionId).toBeNull();
+      expect(directoryProject(project.id).activeSessionId).toBeNull();
       expect(hook.result.current.activeBucketRef.current).toBe(bucketKey(project.id, null));
     },
   );
@@ -585,7 +578,13 @@ describe("project picker and registry synchronization", () => {
     "rechecks disk navigation currency after runtime persistence (existing=%s)",
     async (existing) => {
       if (existing) seedLocalSession();
-      else diskProjects = [project];
+      else {
+        diskProjects = [project];
+        view.attach(async () => {
+          view.publish([directoryRow("travel-session", project.id)]);
+          return true;
+        });
+      }
       const pending = deferred<boolean>();
       let asked = false;
       let current = true;
@@ -594,16 +593,7 @@ describe("project picker and registry synchronization", () => {
         return pending.promise;
       };
       hook = await renderHook(useHarness);
-      const opened = hook.result.current.handleOpenAutomationDiskSession(
-        {
-          id: "travel-session",
-          engineSessionId: "local-engine-session",
-          cwd: project.roots[0]!.path,
-          title: "行程规划",
-          updatedAt: 2,
-        },
-        { isCurrent: () => current, validate: async () => true },
-      );
+      const opened = hook.result.current.handleOpenHistorySession("travel-session", () => current);
       await act(flushMicrotasks);
       expect(asked).toBe(true);
       current = false;
@@ -613,7 +603,7 @@ describe("project picker and registry synchronization", () => {
       });
       expect(hook.result.current.activeProjectId).toBeNull();
       expect(hook.result.current.activeBucketRef.current).toBe("");
-      expect(loadSessionIndex(project.id).activeSessionId).toBeNull();
+      expect(directoryProject(project.id).activeSessionId).toBeNull();
     },
   );
 
@@ -635,15 +625,12 @@ describe("project picker and registry synchronization", () => {
         const runtime = deferred<boolean>();
         let runtimeChecks = 0;
         let viewRevision = 0;
-        const bridge = window.codeshell as any;
-        bridge.listDiskSessions = () =>
-          phase === "scan" ? scan.promise : Promise.resolve({ sessions: [disk], nextCursor: null });
-        bridge.projectRegistry.resolveForCwdBatch = () =>
-          phase === "workspace"
-            ? workspace.promise
-            : Promise.resolve([
-                { projectId: project.id, rootId: project.primaryRootId, created: false },
-              ]);
+        view.attach(async () => {
+          if (phase === "scan") await scan.promise;
+          if (phase === "workspace") await workspace.promise;
+          view.publish([directoryRow(disk.id, project.id)]);
+          return true;
+        });
         beforeSelectLocalSession = () =>
           phase === "runtime" && runtimeChecks++ === 0 ? runtime.promise : Promise.resolve(true);
         hook = await renderHook(useHarness);
@@ -669,29 +656,18 @@ describe("project picker and registry synchronization", () => {
           expect(await opening).toBe("cancelled");
         });
         expect(hook.result.current.activeBucketRef.current).toBe(expectedBucket);
-        if (phase !== "runtime")
-          expect(
-            loadSessionIndex(project.id).sessions.some((session) => session.id === disk.id),
-          ).toBe(false);
+        expect(directoryProject(project.id).activeSessionId).not.toBe(disk.id);
         await hook.unmount();
         hook = undefined;
       }
     },
   );
 
-  test("history uses its reserved intent through disk import and reports a successful selection", async () => {
+  test("history uses its reserved intent through directory refresh and reports a successful selection", async () => {
     diskProjects = [project];
-    (window.codeshell as any).listDiskSessions = async () => ({
-      sessions: [
-        {
-          id: "imported-history",
-          engineSessionId: "imported-history",
-          cwd: project.roots[0]!.path,
-          title: "Imported history",
-          updatedAt: 2,
-        },
-      ],
-      nextCursor: null,
+    view.attach(async () => {
+      view.publish([directoryRow("imported-history", project.id)]);
+      return true;
     });
     hook = await renderHook(useHarness);
     await act(async () => {
@@ -699,6 +675,6 @@ describe("project picker and registry synchronization", () => {
         "opened",
       );
     });
-    expect(loadSessionIndex(project.id).activeSessionId).toBe("imported-history");
+    expect(directoryProject(project.id).activeSessionId).toBe("imported-history");
   });
 });
