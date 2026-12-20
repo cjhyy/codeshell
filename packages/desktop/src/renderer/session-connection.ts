@@ -20,6 +20,29 @@ type Page = Pick<Document, "hidden" | "addEventListener" | "removeEventListener"
   Partial<Pick<Document, "defaultView">>;
 const installed = new WeakMap<DesktopSessionBridge, DesktopSessions>();
 
+// Consecutive commits can invalidate more than one Host snapshot. Only
+// repeat reads or idempotent writes while the original binding is current.
+export async function withCurrentProjection(verify: () => void, request: () => Promise<unknown>) {
+  const delays = [0, 50, 100];
+  for (let attempt = 0; ; attempt++) {
+    verify();
+    try {
+      await request();
+      return;
+    } catch (error) {
+      const delay = delays[attempt];
+      if (
+        delay === undefined ||
+        !(error instanceof Error) ||
+        !("code" in error) ||
+        error.code !== -32012
+      )
+        throw error;
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 function connectionAttempt() {
   const attempt = Promise.withResolvers<Hello>();
   // A background reconnect can fail without an outstanding ready() caller.

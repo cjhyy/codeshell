@@ -1,7 +1,7 @@
 import { afterRecoveryStatus } from "./app/workbenchRecoveryStatus";
 import type { SessionDirectoryEntry, SessionMetaPatch } from "@cjhyy/code-shell-core/session-v2";
 import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/workbench-session";
-import { workbenchClient } from "./session-connection";
+import { withCurrentProjection, workbenchClient } from "./session-connection";
 
 type Selection = { read(): string | null; write(id: string | null): void };
 type Index = Record<string, SessionIndex>;
@@ -236,6 +236,36 @@ export class WorkbenchDirectory {
     }));
     if (active && this.project(project).activeSessionId === id) this.select(project, null);
   }
+  async bindRegistered(
+    port: {
+      hostId: string;
+      verify(): void;
+      client: {
+        updateMeta(
+          input: SessionMetaPatch & { hostId: string; sessionId: string; operationId: string },
+        ): Promise<unknown>;
+      };
+    },
+    sessionId: string,
+    patch: SessionMetaPatch,
+  ) {
+    // Registration, title generation and the first turn all publish together.
+    // Keep the operation identity across a busy projection and let the write
+    // settle before starting a fresh listing of the registered session.
+    try {
+      if (Object.keys(patch).length) {
+        const input = {
+          hostId: port.hostId,
+          sessionId,
+          operationId: crypto.randomUUID(),
+          ...patch,
+        };
+        await withCurrentProjection(port.verify, () => port.client.updateMeta(input));
+      }
+    } finally {
+      await this.refreshAfterRegistration();
+    }
+  }
   async inspectModel(
     engineSessionId: string,
     projectId: string | null,
@@ -254,30 +284,11 @@ export class WorkbenchDirectory {
     // Recheck the effective choice after a run without retiring the live feed.
     const reader = client.inspect(engineSessionId, projectId ?? bridge.unassignedProject);
     onClose(reader.close);
-    // Cancellation followed by another send can change the first page
-    // twice in succession. Keep the same inspection and allow a short
-    // backoff only for the Host's retryable snapshot error.
-    const delays = [0, 50, 100];
-    for (let attempt = 0; ; attempt++) {
+    const verify = () => {
       if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
-      try {
-        await reader.view.refresh();
-        break;
-      } catch (error) {
-        const delay = delays[attempt];
-        if (
-          delay === undefined ||
-          !isCurrent() ||
-          client.hello !== hello ||
-          !(error instanceof Error) ||
-          !("code" in error) ||
-          error.code !== -32012
-        )
-          throw error;
-        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    }
-    if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
+    };
+    await withCurrentProjection(verify, () => reader.view.refresh());
+    verify();
     const session = reader.view.state.session;
     const view = client.current;
     const failure = view?.state.error;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DirectoryView, Hello, SessionClient } from "@cjhyy/code-shell-session-client";
 import type { SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
-import { installDesktopSessions } from "../session-connection";
+import { installDesktopSessions, withCurrentProjection } from "../session-connection";
 
 export type HistoryRow = SessionDirectoryEntry;
 type Listing = {
@@ -95,7 +95,18 @@ export function connectDirectory(publish: (listing: Listing, projects?: string[]
             }
           : undefined;
       }
-      await directory?.view.refresh();
+      const view = directory?.view;
+      if (view && loaded) {
+        // Re-subscribing while the first turn commits may report a busy
+        // snapshot. Keep the workbench mounted until this refresh settles.
+        await withCurrentProjection(
+          () => {
+            if (disposed || binding !== client.hello || view !== directory?.view)
+              throw Error("Desktop Session changed");
+          },
+          () => view.refresh(),
+        );
+      } else await view?.refresh();
       if (binding !== client.hello || disposed) return false;
       failure = undefined;
       loaded = true;
