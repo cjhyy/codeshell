@@ -29,7 +29,6 @@ import {
 import { findAskUserOrigin, resolveBucket } from "../streamRouting";
 import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
 import { createEventCoalescer } from "../streamCoalescer";
-import { subscribeSessionPersistenceFlush } from "../sessionPersistence";
 import { logChangedFiles } from "../messages-reducer/helpers";
 import type { PermissionMode } from "../chat/PermissionPill";
 import {
@@ -198,16 +197,6 @@ export function useHostSubscriptions({
     projectedInto: new Map<string, QuestionHolders>(),
   });
   const [, refreshExternalApprovals] = useState(0);
-  useEffect(
-    () =>
-      subscribeSessionPersistenceFlush((scope) => {
-        flushSync(() => {
-          for (const [bucket, coalescer] of coalescersRef.current)
-            if (!scope || bucket === scope.bucket) coalescer.flush();
-        });
-      }, "events"),
-    [coalescersRef],
-  );
   useEffect(() => {
     const coalescers = coalescersRef.current;
     return () => {

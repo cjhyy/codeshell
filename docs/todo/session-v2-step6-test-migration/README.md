@@ -43,3 +43,5 @@
 以下文件本次只改了测试搭建（`transcript.state` 换成 `mainChat`/`mainChatRef`/`dispatchMain`，或 `evict` 换成 `forget`），用例和断言含义不变，没有删去用例，不单列对照表：`useRunController.approvals.test.tsx`、`useRunController.profileRoute.test.tsx`、`useRunController.queue.test.tsx`、`useSessionHistorySync.test.tsx`（会话删除时先 `discard` 再 `forget`，原为 `evict`）、`useWorkbenchFeed.goal.test.tsx`（种子从旧折叠投影换成只含 Goal 的本地状态，见 useWorkbenchFeed.goal.test.md）。
 | renderer/runtime/CloudProjectRuntime.test.ts | CloudProjectRuntime.test.md | runtime/CloudProjectRuntime.test.ts（重写） |
 | renderer/runtime/cloudHistory.recovery.test.ts | cloudHistory.recovery.test.md | —（机制已删除） |
+| 本地转录缓存（main/session-transcript-cache-worker.test.ts、scripts/session-transcript-cache.test.mjs、renderer/sessionPersistence.test.ts、transcripts.test.ts、transcripts.quota.test.ts 等） | transcript-cache.test.md | —（机制已删除） |
+| App 级测试的主聊天旧断言（AppQuickChat、AppCodexSession、AppPet、transcriptsReducer.system-notice，6b46eb88b 漏搬） | App-main-chat.test.md | migrated/workbenchGoal.items.test.tsx（新增打开时按 Host 轮状态设 busy 两条） |

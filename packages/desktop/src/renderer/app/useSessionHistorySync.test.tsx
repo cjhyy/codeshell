@@ -5,15 +5,12 @@ import {
   bucketKey,
   loadPanelState,
   loadSessionIndex,
-  loadTranscript,
   NO_REPO_KEY,
   savePanelState,
   saveSessionIndex,
-  saveTranscript,
   type SessionIndex,
   type SessionSummary,
 } from "../transcripts";
-import { INITIAL_STATE } from "../types";
 import { mainChatReducer, type MainChatLocalMap } from "./mainChatLocal";
 import { emptyPanelBucketState, type ComposerDraftsMap, type PanelBucketState } from "./appUtils";
 import type { QueuedInputState } from "../queuedInput";
@@ -97,7 +94,7 @@ describe("session history successful mutation synchronization", () => {
     activity = [];
     busy = new Set([A, B, C, KEEP]);
     unread = stateCell(new Set([A, B, C, KEEP]));
-    for (const [projectId, id, bucket] of [
+    for (const [, , bucket] of [
       ["project", "ui-a", A],
       ["project", "ui-b", B],
       [null, "ui-c", C],
@@ -107,7 +104,6 @@ describe("session history successful mutation synchronization", () => {
       queued.value[bucket] = [{ id: bucket, text: "queued", clientMessageId: bucket }];
       drafts.value[bucket] = { text: `draft ${bucket}`, attachments: [] };
       mainChat[bucket] = { messages: [], activeGoal: null };
-      saveTranscript(projectId, id, { ...INITIAL_STATE, snapshotSeq: 99 });
       savePanelState(bucket, { open: true, tabs: [], activeId: null });
     }
     params = {
@@ -229,9 +225,6 @@ describe("session history successful mutation synchronization", () => {
     expect(indices.value[NO_REPO_KEY]).toEqual({ sessions: [], activeSessionId: null });
     expect(params.activeBucketRef.current).toBe(bucketKey("project", null));
     expect(loadSessionIndex("project")).toEqual(indices.value.project);
-    expect(loadTranscript("project", "ui-a").snapshotSeq).toBe(0);
-    expect(loadTranscript(null, "ui-c").snapshotSeq).toBe(0);
-    expect(loadTranscript("project", TARGET).snapshotSeq).toBe(99);
     expect(loadPanelState(A).open).toBe(false);
     expect(loadPanelState(KEEP).open).toBe(true);
     expect(Object.keys(panels.value)).toEqual([KEEP]);
@@ -277,7 +270,6 @@ describe("session history successful mutation synchronization", () => {
     expect(params.activeBucketRef.current).toBe(KEEP);
     expect(params.runningBucketRef.current).toBe(KEEP);
     expect(busy.has(KEEP)).toBe(true);
-    expect(loadTranscript("project", TARGET).snapshotSeq).toBe(99);
   });
 
   test("an unbound local UI id remains a valid canonical match", async () => {

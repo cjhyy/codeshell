@@ -1,24 +1,17 @@
 /**
- * Per-(project, session) transcripts (renderer-side persistence).
+ * Per-project session index (renderer-side list metadata).
  *
- * A project holds many UI sessions. Each session is keyed by a local
- * UI sessionId (generated client-side) and stores:
- *   - title:    short label shown in sidebar (first user prompt by default)
- *   - createdAt / updatedAt
- *   - state:    MessagesReducerState
+ * A project holds many UI sessions. Each session is keyed by a local UI
+ * sessionId and stores its title, timestamps and engine identity. History is
+ * not kept here: it is read from the Host through the Session client.
  *
- * Two legacy localStorage keys per project:
- *   codeshell.sessionIndex.<projectBucketSegment>          → SessionIndex (list metadata)
- *   codeshell.transcript.<projectBucketSegment>.<sessionId>→ MessagesReducerState
+ * Legacy localStorage key per project:
+ *   codeshell.sessionIndex.<projectBucketSegment> → SessionIndex
  *
  * `projectBucketSegment` is the stable project id, or the legacy NO_REPO_KEY
  * ("__no_repo__") when the conversation runs without a project. No-project sessions
  * render under the sidebar's bottom `对话` section instead of under
  * any project.
- *
- * Why split: writing the full session list on every stream delta would
- * grow O(N · runs); keeping the index thin lets the sidebar render
- * cheaply while the heavy transcript only writes for the active session.
  */
 
 import type { RendererStreamEvent } from "../preload/types";
@@ -31,14 +24,9 @@ import {
 import { getSessionPersistence } from "./sessionPersistence";
 export type { SessionIndex, SessionSummary } from "../shared/session-catalog";
 import type { MessagesReducerState } from "./types";
-import { INITIAL_STATE, applyStreamEvent } from "./types";
+import { applyStreamEvent } from "./types";
 import { compareOutputCursors } from "@cjhyy/code-shell-web";
 
-const TRANSCRIPT_MSG_CAP = 500;
-// Tool output and screenshots can make even a short conversation enormous.
-// Disk holds the authoritative history; keep completed renderer caches small
-// enough that they cannot crowd out the sidebar's session identities.
-const TRANSCRIPT_CACHE_MAX_BYTES = 1024 * 1024;
 const pendingSessionIndices = new WeakMap<
   Storage,
   Map<string, { previous: string | null; value: string }>
@@ -290,9 +278,6 @@ export function saveOverrideMap<V>(namespace: string, map: Record<string, V>): v
 function indexKey(projectId: string | null): string {
   return `codeshell.sessionIndex.${projectBucketSegment(projectId)}`;
 }
-function transcriptKey(projectId: string | null, sessionId: string): string {
-  return `codeshell.transcript.${projectBucketSegment(projectId)}.${sessionId}`;
-}
 
 /**
  * Per-(project, session) right-dock panel state (open/tabs/activeId). The dock's
@@ -512,15 +497,13 @@ export function saveSessionIndex(projectId: string | null, idx: SessionIndex): v
       localStorage.setItem(key, value);
     } catch (error) {
       if (!isStorageQuotaError(error)) throw error;
-      if (!reclaimTranscriptCacheForIndex(key, value)) {
-        let pending = pendingSessionIndices.get(localStorage);
-        if (!pending) {
-          pending = new Map();
-          pendingSessionIndices.set(localStorage, pending);
-        }
-        pending.set(key, { previous: localStorage.getItem(key), value });
-        throw error;
+      let pending = pendingSessionIndices.get(localStorage);
+      if (!pending) {
+        pending = new Map();
+        pendingSessionIndices.set(localStorage, pending);
       }
+      pending.set(key, { previous: localStorage.getItem(key), value });
+      throw error;
     }
     pendingSessionIndices.get(localStorage)?.delete(key);
   } catch (error) {
@@ -540,94 +523,6 @@ function isStorageQuotaError(error: unknown): boolean {
     "name" in error &&
     (error.name === "QuotaExceededError" || error.name === "NS_ERROR_DOM_QUOTA_REACHED")
   );
-}
-
-/** Only discard completed, engine-bound caches, never an unflushed user tail. */
-function isRecoverableTranscriptCache(
-  state: Partial<MessagesReducerState>,
-  engineSessionId: string,
-): boolean {
-  if (
-    state.sessionId !== engineSessionId ||
-    state.streamingAssistantId ||
-    state.streamingThinkingId ||
-    Object.keys(state.activeAgents ?? {}).length > 0 ||
-    !Array.isArray(state.messages)
-  )
-    return false;
-  let completed = false;
-  for (const message of state.messages) {
-    if (message.kind === "user") {
-      if (message.pending) return false;
-      completed = false;
-    } else if (
-      message.kind === "assistant" ||
-      message.kind === "thinking" ||
-      message.kind === "agent"
-    ) {
-      if (!message.done) return false;
-      if (
-        message.kind === "agent" &&
-        message.toolCalls.some((tool) => tool.status === "queued" || tool.status === "running")
-      )
-        return false;
-      if (message.kind === "assistant") completed = true;
-    } else if (message.kind === "tool") {
-      if (message.status === "queued" || message.status === "running") return false;
-      completed = false;
-    } else if (message.kind === "ask_user" && message.answer === undefined) {
-      return false;
-    } else if (message.kind === "turn_end" || message.kind === "turn_usage") {
-      completed = true;
-    }
-  }
-  return completed;
-}
-
-/** Quota recovery runs only after a failed index write, not on every delta. */
-function reclaimTranscriptCacheForIndex(key: string, value: string): boolean {
-  const candidates: Array<{ key: string; raw: string; engineSessionId: string }> = [];
-  for (let i = 0; i < localStorage.length; i += 1) {
-    const candidateKey = localStorage.key(i);
-    if (!candidateKey?.startsWith(INDEX_KEY_PREFIX)) continue;
-    let index: SessionIndex;
-    try {
-      index = JSON.parse(localStorage.getItem(candidateKey) ?? "null") as SessionIndex;
-      if (!Array.isArray(index?.sessions)) continue;
-    } catch {
-      continue;
-    }
-    const projectId = candidateKey.slice(INDEX_KEY_PREFIX.length);
-    for (const summary of index.sessions) {
-      if (!summary.engineSessionId || summary.id === index.activeSessionId) continue;
-      const cacheKey = transcriptKey(projectId, summary.id);
-      const raw = localStorage.getItem(cacheKey);
-      if (raw) candidates.push({ key: cacheKey, raw, engineSessionId: summary.engineSessionId });
-    }
-  }
-  // Free the fewest caches possible, and parse large JSON only on this rare path.
-  candidates.sort((a, b) => b.raw.length - a.raw.length);
-  let reclaimedBytes = 0;
-  let removed = 0;
-  for (const candidate of candidates) {
-    try {
-      if (!isRecoverableTranscriptCache(JSON.parse(candidate.raw), candidate.engineSessionId))
-        continue;
-    } catch {
-      continue;
-    }
-    localStorage.removeItem(candidate.key);
-    reclaimedBytes += (candidate.key.length + candidate.raw.length) * 2;
-    removed += 1;
-    try {
-      localStorage.setItem(key, value);
-      logSessionDiagnostic("session.index_quota_recovered", { removed, reclaimedBytes });
-      return true;
-    } catch (error) {
-      if (!isStorageQuotaError(error)) throw error;
-    }
-  }
-  return false;
 }
 
 /**
@@ -674,153 +569,7 @@ export function loadDeletedArchivedIndices(
   return out;
 }
 
-export function loadTranscript(projectId: string | null, sessionId: string): MessagesReducerState {
-  const persistence = getSessionPersistence();
-  if (persistence)
-    return parseTranscriptSnapshot(
-      persistence.getTranscript(projectBucketSegment(projectId), sessionId),
-    );
-  try {
-    return parseTranscriptSnapshot(localStorage.getItem(transcriptKey(projectId, sessionId)));
-  } catch {
-    return INITIAL_STATE;
-  }
-}
-
-export async function loadPersistedTranscript(
-  projectId: string | null,
-  sessionId: string,
-  maxBytes?: number,
-): Promise<{ state: MessagesReducerState; hasEarlier: boolean; readDeferred?: true }> {
-  const persistence = getSessionPersistence();
-  if (!persistence) return { state: loadTranscript(projectId, sessionId), hasEarlier: false };
-  const result = await persistence.readTranscript(
-    projectBucketSegment(projectId),
-    sessionId,
-    maxBytes,
-  );
-  return {
-    state: parseTranscriptSnapshot(result.value),
-    hasEarlier: result.hasEarlier,
-    ...(result.readDeferred ? { readDeferred: true as const } : {}),
-  };
-}
-
-function parseTranscriptSnapshot(raw: string | null): MessagesReducerState {
-  try {
-    if (!raw) return INITIAL_STATE;
-    const parsed = JSON.parse(raw) as Partial<MessagesReducerState>;
-    if (!parsed || !Array.isArray(parsed.messages)) return INITIAL_STATE;
-    return {
-      messages: parsed.messages,
-      streamingAssistantId: parsed.streamingAssistantId ?? null,
-      streamingThinkingId: parsed.streamingThinkingId ?? null,
-      sessionId: parsed.sessionId ?? null,
-      promptTokens: parsed.promptTokens ?? 0,
-      singleTurnPromptTokens: parsed.singleTurnPromptTokens ?? 0,
-      singleTurnCacheReadTokens: parsed.singleTurnCacheReadTokens ?? 0,
-      singleTurnCacheCreationTokens: parsed.singleTurnCacheCreationTokens ?? 0,
-      // Whole-session cache/prompt totals: persisted so the cumulative hit-rate
-      // tooltip survives a refresh / localStorage reload. Legacy saved
-      // transcripts used session* names, so fall back to those.
-      ...(parsed.cacheUsageVersion === 1 ? { cacheUsageVersion: 1 } : {}),
-      cumulativePromptTokens: parsed.cumulativePromptTokens ?? parsed.sessionPromptTokens ?? 0,
-      cumulativeCacheReadTokens:
-        parsed.cumulativeCacheReadTokens ?? parsed.sessionCacheReadTokens ?? 0,
-      cumulativeCacheCreationTokens:
-        parsed.cumulativeCacheCreationTokens ?? parsed.sessionCacheCreationTokens ?? 0,
-      sessionCacheReadTokens:
-        parsed.cumulativeCacheReadTokens ?? parsed.sessionCacheReadTokens ?? 0,
-      sessionCacheCreationTokens:
-        parsed.cumulativeCacheCreationTokens ?? parsed.sessionCacheCreationTokens ?? 0,
-      sessionPromptTokens: parsed.cumulativePromptTokens ?? parsed.sessionPromptTokens ?? 0,
-      activeAgents: parsed.activeAgents ?? {},
-      agentMessageIndex: parsed.agentMessageIndex ?? {},
-      snapshotSeq: parsed.snapshotSeq ?? 0,
-      ...(typeof parsed.outputCursor === "string" && parsed.outputCursor.length <= 2048
-        ? { outputCursor: parsed.outputCursor }
-        : {}),
-      ...(typeof parsed.snapshotEpoch === "string" && parsed.snapshotEpoch
-        ? { snapshotEpoch: parsed.snapshotEpoch }
-        : {}),
-      turnEpoch: parsed.turnEpoch ?? 0,
-      // Persisted so the active-goal marker + popover survive a refresh /
-      // localStorage reload (core also persists it in session state, but the
-      // goal_set event isn't replayed from the transcript). Absent on legacy
-      // saved transcripts → null.
-      activeGoal: parsed.activeGoal
-        ? {
-            ...parsed.activeGoal,
-            // Legacy localStorage projections predate pause/resume. Treat an
-            // absent flag as running so old sessions remain loadable.
-            paused: parsed.activeGoal.paused ?? false,
-          }
-        : null,
-    };
-  } catch {
-    return INITIAL_STATE;
-  }
-}
-
-export function saveTranscript(
-  projectId: string | null,
-  sessionId: string,
-  state: MessagesReducerState,
-): void {
-  const persistence = getSessionPersistence();
-  if (persistence) {
-    persistence.saveSnapshot(projectBucketSegment(projectId), sessionId, state);
-    return;
-  }
-  try {
-    const capped: MessagesReducerState =
-      state.messages.length <= TRANSCRIPT_MSG_CAP
-        ? state
-        : {
-            ...state,
-            messages: state.messages.slice(state.messages.length - TRANSCRIPT_MSG_CAP),
-            // Indices were computed against the un-capped array; clearing
-            // them is correct because any agent whose AgentMessage survived
-            // the cap will no longer be subject to in-flight updates after
-            // restore — the session has already been persisted.
-            agentMessageIndex: {},
-          };
-    const serialized = JSON.stringify(capped);
-    const key = transcriptKey(projectId, sessionId);
-    if ((key.length + serialized.length) * 2 > TRANSCRIPT_CACHE_MAX_BYTES) {
-      const summary = loadSessionIndex(projectId).sessions.find(
-        (session) => session.id === sessionId,
-      );
-      if (
-        summary?.engineSessionId &&
-        isRecoverableTranscriptCache(capped, summary.engineSessionId)
-      ) {
-        // Replace an older, potentially unfinished snapshot with disk hydration,
-        // rather than leaving a giant streaming cache permanently ineligible.
-        localStorage.removeItem(key);
-        return;
-      }
-    }
-    localStorage.setItem(key, serialized);
-  } catch {
-    // best effort
-  }
-}
-
-export function clearTranscript(projectId: string | null, sessionId: string): void {
-  const persistence = getSessionPersistence();
-  if (persistence) {
-    persistence.saveTranscript(projectBucketSegment(projectId), sessionId, null);
-    return;
-  }
-  try {
-    localStorage.removeItem(transcriptKey(projectId, sessionId));
-  } catch {
-    // best effort
-  }
-}
-
-/** Merge one project bucket into another, moving index rows and transcript blobs. */
+/** Merge one project bucket into another, moving index rows. */
 export async function migrateProjectSessionBucket(
   fromProjectId: string,
   toProjectId: string,
@@ -831,13 +580,7 @@ export async function migrateProjectSessionBucket(
   const existing = new Set(to.sessions.map((s) => s.engineSessionId || s.id));
   const moved = from.sessions.filter((s) => !existing.has(s.engineSessionId || s.id));
   const persistence = getSessionPersistence();
-  for (const s of moved) {
-    if (persistence) persistence.copyTranscript(fromProjectId, toProjectId, s.id);
-    else saveTranscript(toProjectId, s.id, loadTranscript(fromProjectId, s.id));
-  }
   if (persistence) {
-    // Keep the source catalog authoritative until every complete snapshot has
-    // been copied. A failed copy or process exit leaves the original route usable.
     await persistence.flush();
     const currentFrom = loadSessionIndex(fromProjectId);
     const currentTo = loadSessionIndex(toProjectId);
@@ -860,9 +603,6 @@ export async function migrateProjectSessionBucket(
       activeSessionId: null,
     });
     await persistence.flush();
-    // Source snapshots are deleted only after both directory patches commit.
-    for (const session of moved) persistence.saveTranscript(fromProjectId, session.id, null);
-    await persistence.flush();
     return next;
   }
   const next: SessionIndex = {
@@ -872,7 +612,6 @@ export async function migrateProjectSessionBucket(
   saveSessionIndex(toProjectId, next);
   try {
     localStorage.removeItem(indexKey(fromProjectId));
-    for (const s of from.sessions) localStorage.removeItem(transcriptKey(fromProjectId, s.id));
   } catch {
     // best effort
   }
@@ -941,7 +680,6 @@ export function deleteSessionLocal(projectId: string | null, sessionId: string):
     "delete",
   );
   saveSessionIndex(projectId, next);
-  clearTranscript(projectId, sessionId);
   return next;
 }
 
@@ -987,8 +725,7 @@ export function bindEngineSession(
 
 /**
  * Insert or update an imported (automation) session summary in a project's
- * index, keyed by engineSessionId. Returns the new index. Does NOT write
- * the transcript (caller does that via saveTranscript). Idempotent: a second
+ * index, keyed by engineSessionId. Returns the new index. Idempotent: a second
  * call with the same engineSessionId updates in place instead of duplicating.
  */
 export function upsertImportedSession(

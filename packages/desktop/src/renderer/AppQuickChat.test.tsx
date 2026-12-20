@@ -381,7 +381,6 @@ function seedApp(options: {
   panelTabs: Array<{ id: string; kind: string }>;
   sidebarCollapsed?: boolean;
   startInDraft?: boolean;
-  savedTranscript?: Record<string, unknown>;
   modelOverrides?: Record<string, string>;
 }): string {
   const hasActiveSession = options.withNormalSession && !options.startInDraft;
@@ -486,12 +485,6 @@ function seedApp(options: {
       activeId: options.panelTabs[0]?.id ?? null,
     }),
   );
-  if (hasActiveSession && options.savedTranscript) {
-    localStorageMock.setItem(
-      "codeshell.transcript.repoA.session-a",
-      JSON.stringify(options.savedTranscript),
-    );
-  }
   if (options.modelOverrides) {
     localStorageMock.setItem("codeshell.overrides.model", JSON.stringify(options.modelOverrides));
   }
@@ -704,7 +697,6 @@ async function mountApp(options: {
   panelTabs: Array<{ id: string; kind: string }>;
   sidebarCollapsed?: boolean;
   startInDraft?: boolean;
-  savedTranscript?: Record<string, unknown>;
   modelOverrides?: Record<string, string>;
   persistedModel?: { provider: string; model?: string; modelConnectionId?: string };
   listDiskSessions?: (opts?: { sessionId?: string }) => Promise<any>;
@@ -1999,60 +1991,11 @@ describe("App quick-chat integration", () => {
     },
   );
 
-  test("marks an existing session as awaiting hydration after it is selected from draft", async () => {
-    const diskTranscript = deferred<any>();
-    await mountApp({
-      withNormalSession: true,
-      startInDraft: true,
-      panelTabs: [],
-      sidebarCollapsed: false,
-      getSessionTranscript: () => diskTranscript.promise,
-    });
-    if (!sidebarProps) throw new Error("sidebar was not rendered");
-
-    await act(async () => {
-      sidebarProps?.onSelectSession("repoA", "session-a");
-      await flushMicrotasks();
-    });
-
-    expect(chatProps?.sendBucket).toBe("repoA::session-a");
-    expect(chatProps?.messages).toEqual([]);
-    expect(chatProps?.awaitingHydration).toBe(true);
-  });
-
-  test("restores busy when the remount snapshot contains an unfinished turn", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      subscribeSession: async () => ({
-        events: [
-          {
-            seq: 1,
-            event: { type: "stream_request_start", messageId: "assistant-running" },
-          },
-        ],
-        nextSeq: 2,
-      }),
-    });
-
-    expect(chatProps?.messages).toEqual([
-      expect.objectContaining({ kind: "assistant", id: "assistant-running" }),
-    ]);
-    expect(chatProps?.busy).toBe(true);
-  });
-
-  test("external Goal sends establish the top-bar projection and restore paused goals across sessions", async () => {
+  test("external Goal sends carry their Goal flags without a renderer-assembled objective", async () => {
     const objective = "Complete the fund research";
     const modelKey = "codex/gpt-5.6-sol";
     const starts: Array<Record<string, any>> = [];
     const sends: Array<Record<string, any>> = [];
-    const goalGetCalls: string[] = [];
-    let canonical: {
-      goal: string;
-      goalId: string;
-      revision: number;
-      paused: boolean;
-    } | null = null;
     await mountApp({
       withNormalSession: true,
       withSecondSession: true,
@@ -2061,12 +2004,6 @@ describe("App quick-chat integration", () => {
       externalRuntimeKinds: ["codex"],
       modelOverrides: { "repoA::session-a": modelKey, "repoA::session-b": modelKey },
       persistedModel: { provider: "codex", model: modelKey },
-      goalGet: async (sessionId) => {
-        goalGetCalls.push(sessionId);
-        return sessionId === "session-a" && canonical
-          ? { ok: true, ...canonical }
-          : { ok: true, goal: null };
-      },
     });
     Object.assign(window.codeshell.externalRuntime, {
       start: async (payload: Record<string, any>) => {
@@ -2075,30 +2012,7 @@ describe("App quick-chat integration", () => {
       },
       send: async (payload: Record<string, any>) => {
         sends.push(payload);
-        if (payload.goal) {
-          canonical = { goal: payload.goal, goalId: "external-goal", revision: 1, paused: false };
-          emitStream(payload.sessionId, {
-            type: "goal_set",
-            objective: canonical.goal,
-            goalId: canonical.goalId,
-            revision: canonical.revision,
-            paused: false,
-            replaced: false,
-          });
-        }
         return { ok: true, streamed: true };
-      },
-    });
-    Object.assign(window.codeshell, {
-      goalUpdate: async (sessionId: string, update: Record<string, any>) => {
-        expect(sessionId).toBe("session-a");
-        expect(update).toEqual({
-          paused: true,
-          expectedGoalId: "external-goal",
-          expectedRevision: 1,
-        });
-        canonical = { ...canonical!, paused: true, revision: 2 };
-        return { ok: true, updated: true, ...canonical };
       },
     });
 
@@ -2116,11 +2030,6 @@ describe("App quick-chat integration", () => {
     // catalog; the renderer never assembles those instructions or the goal.
     expect(starts[0]?.developerInstructions).toBeUndefined();
     expect(chatProps?.goalEnabled).toBe(false);
-    expect(topBarProps?.activeGoal).toMatchObject({
-      objective,
-      goalId: "external-goal",
-      paused: false,
-    });
     expect(runCalls).toHaveLength(0);
 
     await act(async () => {
@@ -2130,10 +2039,6 @@ describe("App quick-chat integration", () => {
     expect(sends[1]).toMatchObject({ text: "Check the evidence" });
     expect(sends[1]).not.toHaveProperty("goal");
     expect(sends[1]).not.toHaveProperty("disableGoal");
-    // The legacy fixture's engine-a binding is repaired to session-a on its
-    // first send, so the related-session instructions may also refresh.
-    expect(starts.every((start) => start.hasGoal === true)).toBe(true);
-    expect(topBarProps?.activeGoal.goalId).toBe("external-goal");
 
     await act(async () => {
       await chatProps!.onSend("Only summarize this reply", { suppressGoal: true });
@@ -2142,42 +2047,6 @@ describe("App quick-chat integration", () => {
     expect(sends[2]).toMatchObject({ text: "Only summarize this reply", disableGoal: true });
     expect(sends[2]).not.toHaveProperty("goal");
     expect(starts.at(-1)?.hasGoal).toBe(false);
-    expect(topBarProps?.activeGoal).toMatchObject({ goalId: "external-goal", paused: false });
-
-    await act(async () => {
-      topBarProps!.onGoalPausedChange(true);
-      await flushMicrotasks();
-    });
-    expect(topBarProps?.activeGoal).toMatchObject({
-      goalId: "external-goal",
-      revision: 2,
-      paused: true,
-    });
-    await act(async () => {
-      sidebarProps!.onSelectSession("repoA", "session-b");
-      await flushMicrotasks();
-    });
-    expect(topBarProps?.activeGoal).toBeNull();
-    await act(async () => {
-      sidebarProps!.onSelectSession("repoA", "session-a");
-      await flushMicrotasks();
-    });
-    await flushApp();
-    expect(goalGetCalls).toContain("session-a");
-    expect(topBarProps?.activeGoal).toMatchObject({
-      objective,
-      goalId: "external-goal",
-      revision: 2,
-      paused: true,
-    });
-    await act(async () => {
-      await chatProps!.onSend("Answer a separate question");
-      await flushMicrotasks();
-    });
-    expect(starts.at(-1)?.hasGoal).toBe(false);
-    expect(sends[3]).not.toHaveProperty("goal");
-    expect(sends[3]).not.toHaveProperty("disableGoal");
-    expect(starts.at(-1)?.developerInstructions ?? "").not.toContain(objective);
     expect(runCalls).toHaveLength(0);
   });
 
@@ -2418,164 +2287,6 @@ describe("App quick-chat integration", () => {
       .sessionStatuses;
     expect(statuses["repoA::session-a"]).toBe("asking");
     expect(statuses["repoA::session-b"]).not.toBe("asking");
-  });
-
-  test("hydrates a persisted paused goal before rendering the top-bar projection", async () => {
-    const goalGetCalls: string[] = [];
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      goalGet: async (sessionId) => {
-        goalGetCalls.push(sessionId);
-        return {
-          ok: true,
-          goal: "pause-aware goal",
-          goalId: "goal-a",
-          revision: 3,
-          paused: true,
-        };
-      },
-    });
-
-    expect(goalGetCalls).toEqual(["engine-a"]);
-    await flushApp(650);
-    const saved = JSON.parse(
-      localStorageMock.getItem("codeshell.transcript.repoA.session-a") ?? "null",
-    ) as { activeGoal?: Record<string, unknown> } | null;
-    expect(saved?.activeGoal).toEqual({
-      objective: "pause-aware goal",
-      goalId: "goal-a",
-      revision: 3,
-      round: 0,
-      paused: true,
-    });
-  });
-
-  test("restores busy from a session_started-only snapshot", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      subscribeSession: async () => ({
-        events: [{ seq: 1, event: { type: "session_started", sessionId: "engine-a" } }],
-        nextSeq: 2,
-      }),
-    });
-
-    expect(chatProps?.busy).toBe(true);
-  });
-
-  test("restores busy from the authoritative marker after the start event was evicted", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      subscribeSession: async () => ({
-        events: [{ seq: 20, event: { type: "text_delta", text: "still working" } }],
-        nextSeq: 21,
-        topLevelRunning: true,
-      }),
-    });
-
-    expect(chatProps?.busy).toBe(true);
-  });
-
-  test("keeps idle when the authoritative marker overrides an unterminated start", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      subscribeSession: async () => ({
-        events: [{ seq: 1, event: { type: "session_started", sessionId: "engine-a" } }],
-        nextSeq: 2,
-        topLevelRunning: false,
-      }),
-    });
-
-    expect(chatProps?.busy).toBe(false);
-  });
-
-  test("keeps busy after a streaming tombstone while the top-level turn is unfinished", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      subscribeSession: async () => ({
-        events: [
-          {
-            seq: 1,
-            event: { type: "stream_request_start", messageId: "assistant-fallback" },
-          },
-          { seq: 2, event: { type: "tombstone", messageId: "assistant-fallback" } },
-        ],
-        nextSeq: 3,
-      }),
-    });
-
-    expect(chatProps?.messages).toEqual([]);
-    expect(chatProps?.busy).toBe(true);
-  });
-
-  test("restores busy from the full snapshot when the persisted cursor has no new tail", async () => {
-    const subscribeCalls: Array<number | undefined> = [];
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      savedTranscript: {
-        messages: [
-          {
-            kind: "assistant",
-            id: "assistant-persisted",
-            text: "",
-            done: false,
-            createdAt: 1,
-          },
-        ],
-        streamingAssistantId: "assistant-persisted",
-        streamingThinkingId: null,
-        snapshotSeq: 1,
-      },
-      subscribeSession: async (_sessionId, sinceSeq) => {
-        subscribeCalls.push(sinceSeq);
-        return {
-          events:
-            sinceSeq === 0
-              ? [
-                  {
-                    seq: 1,
-                    event: {
-                      type: "stream_request_start",
-                      messageId: "assistant-persisted",
-                    },
-                  },
-                ]
-              : [],
-          nextSeq: 2,
-        };
-      },
-    });
-
-    expect(subscribeCalls).toContain(0);
-    expect(chatProps?.messages).toEqual([
-      expect.objectContaining({ kind: "assistant", id: "assistant-persisted" }),
-    ]);
-    expect(chatProps?.busy).toBe(true);
-  });
-
-  test("does not restore busy when the snapshot top-level turn completed", async () => {
-    await mountApp({
-      withNormalSession: true,
-      panelTabs: [],
-      subscribeSession: async () => ({
-        events: [
-          { seq: 1, event: { type: "session_started", sessionId: "engine-a" } },
-          {
-            seq: 2,
-            event: { type: "stream_request_start", messageId: "assistant-complete" },
-          },
-          { seq: 3, event: { type: "turn_complete", reason: "completed" } },
-        ],
-        nextSeq: 4,
-      }),
-    });
-
-    expect(chatProps?.busy).toBe(false);
   });
 
   test("routes composer attachments only to the owning quick-chat run", async () => {
@@ -2903,13 +2614,10 @@ describe("App quick-chat integration", () => {
     });
     await flushApp(70);
 
-    const parentText = chatProps.messages.flatMap((message) =>
-      message.kind === "assistant" ? [message.text] : [],
-    );
+    // The parent's own history is the Session client's; only the side chat's is local.
     const childText = quickChatProps
       .get(quick.sessionId)
       ?.messages.flatMap((message) => (message.kind === "assistant" ? [message.text] : []));
-    expect(parentText).toContain("parent context added later");
     expect(childText).not.toContain("parent context added later");
     expect(quickChatProps.get(quick.sessionId)?.busy).toBe(false);
   });
@@ -3094,7 +2802,7 @@ describe("App quick-chat integration", () => {
     expect(cleanupQuickChatSessionCalls).toEqual([]);
   });
 
-  test("two quick chats and a normal chat isolate drafts, text, tools, busy state, and stop", async () => {
+  test("two quick chats and a normal chat isolate drafts; side chats isolate text, tools, busy state, and stop", async () => {
     await mountApp({
       withNormalSession: true,
       panelTabs: [
@@ -3144,8 +2852,9 @@ describe("App quick-chat integration", () => {
     const surfaces = [
       { props: quickChatProps.get(quickOne.sessionId), text: "text-one", tool: "ToolOne" },
       { props: quickChatProps.get(quickTwo.sessionId), text: "text-two", tool: "ToolTwo" },
-      { props: chatProps, text: "text-normal", tool: "ToolNormal" },
     ];
+    // The normal chat's history and busy state are the Session client's; its
+    // events must only stay out of both side chats.
     for (const surface of surfaces) {
       const assistantTexts = surface.props?.messages.flatMap((message) =>
         message.kind === "assistant" ? [message.text] : [],
@@ -3166,7 +2875,6 @@ describe("App quick-chat integration", () => {
     expect(cancelCalls).toEqual([quickOne.sessionId]);
     expect(quickChatProps.get(quickOne.sessionId)?.busy).toBe(false);
     expect(quickChatProps.get(quickTwo.sessionId)?.busy).toBe(true);
-    expect(chatProps?.busy).toBe(true);
   });
 
   test("closing a quick-chat tab immediately evicts its buffered transcript state", async () => {
@@ -3248,17 +2956,6 @@ describe("App quick-chat integration", () => {
           (message) => message.kind === "assistant" && message.text === "two-must-survive",
         ),
     ).toBe(true);
-    expect(
-      chatProps.messages.some(
-        (message) =>
-          message.kind === "assistant" && message.text.includes("parent-late-stays-parent"),
-      ),
-    ).toBe(true);
-    expect(
-      chatProps.messages.some(
-        (message) => message.kind === "assistant" && message.text.includes("late-orphan"),
-      ),
-    ).toBe(false);
 
     // Reusing the same panel tab id must allocate a fresh, empty transcript.
     await act(async () => {

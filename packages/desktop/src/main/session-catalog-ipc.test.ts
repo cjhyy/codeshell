@@ -6,7 +6,6 @@ import { join } from "node:path";
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, IpcRenderer } from "electron";
 import { createSessionCatalogApi } from "../preload/session-catalog-api";
 import { SessionCatalogStore } from "./session-catalog-store";
-import { SessionTranscriptCache } from "./session-transcript-cache";
 import { registerSessionCatalogIpc } from "./session-catalog-ipc";
 
 const folders: string[] = [];
@@ -45,8 +44,7 @@ async function setup() {
   }) as unknown as BrowserWindow;
   const catalog = new SessionCatalogStore({ file: join(directory, "catalog.json") });
   // These cases exercise the metadata boundary only; no default-path cache IO occurs.
-  const transcriptCache = { flush: async () => undefined } as SessionTranscriptCache;
-  const registration = registerSessionCatalogIpc(ipc, () => [window], catalog, transcriptCache);
+  const registration = registerSessionCatalogIpc(ipc, () => [window], catalog);
   const event = { sender, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent;
   const preload = createSessionCatalogApi(
     Object.assign(renderer, {

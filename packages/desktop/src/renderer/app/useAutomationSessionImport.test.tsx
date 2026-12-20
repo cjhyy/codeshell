@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { useRef, useState } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
-import { foldTranscript } from "../automation/foldTranscript";
 import { loadProjects, saveProjects, type TrackedProject } from "../projects";
-import { loadTranscript, saveTranscript, type SessionIndex } from "../transcripts";
+import type { SessionIndex } from "../transcripts";
 import { useAutomationSessionImport } from "./useAutomationSessionImport";
 
 describe("automation catalog import", () => {
@@ -88,9 +87,7 @@ describe("automation catalog import", () => {
     else Reflect.deleteProperty(window, "codeshell");
   });
 
-  test("registers a running session without reading or replacing its live snapshot", async () => {
-    const live = foldTranscript([{ kind: "user", text: "Live request", timestamp: 1 }]);
-    saveTranscript("project", "session", live);
+  test("registers a running session without reading its history", async () => {
     hook = await renderHook(useHarness);
     expect(hook.result.current.project.sessions).toMatchObject([
       {
@@ -101,7 +98,6 @@ describe("automation catalog import", () => {
       },
     ]);
     expect(transcriptReads).toBe(0);
-    expect(loadTranscript("project", "session")).toEqual(live);
   });
 
   test("registers a completed session even while transcript IO is unavailable", async () => {
@@ -115,6 +111,5 @@ describe("automation catalog import", () => {
       },
     ]);
     expect(transcriptReads).toBe(0);
-    expect(loadTranscript("project", "session").messages).toHaveLength(0);
   });
 });

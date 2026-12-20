@@ -38,6 +38,7 @@ test("DIFFERS: the v3 main chat offers no turn selection; a selection request re
   const previous = Object.getOwnPropertyDescriptor(window, "codeshell");
   Object.defineProperty(window, "codeshell", {
     configurable: true,
+    writable: true,
     value: new Proxy(
       {},
       {

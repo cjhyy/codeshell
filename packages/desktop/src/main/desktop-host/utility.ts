@@ -85,7 +85,6 @@ import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
 import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
-import { SessionTranscriptCache } from "../session-transcript-cache.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import { RunKeyClient } from "./run-key-client.js";
 import { HostRunOperations } from "../../host/composition/run-operations.js";
@@ -186,13 +185,6 @@ async function archiveState(id: string) {
 }
 setSessionArchiveAuthority(archiveState);
 const catalogFiles = catalogOperations(storage, catalogChanged);
-const transcripts = new SessionTranscriptCache(
-  {},
-  (options) =>
-    new Worker(new URL("./session-transcript-cache-worker.mjs", import.meta.url), {
-      workerData: options,
-    }),
-);
 const runKeys = new RunKeyClient((frame) => parent.postMessage(frame));
 const runOperations = new HostRunOperations(
   storage,
@@ -839,9 +831,6 @@ const business = new HostBusinessCalls({
   "external-runtime/goal": (input, grant) => callExternalRuntime("external-runtime/goal", input, grant.signal),
   ...roomReads.native,
   ...catalogFiles,
-  "transcripts/read": (input) => transcripts.read(input),
-  "transcripts/write": (input, grant) => transcripts.commitWrite(input, grant.permit),
-  "transcripts/delete": (input, grant) => transcripts.commitDelete(input, grant.permit),
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
@@ -1131,7 +1120,6 @@ parent.on("message", ({ data, ports }) => {
         mimiTasks.close(),
         projection.close(),
         worker?.close(),
-        transcripts.close(),
         automation.close(),
         remote?.close(),
         im?.close(),

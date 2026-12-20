@@ -30,9 +30,6 @@ export function createSessionCatalogApi(
     load: () => (host ? host.readBusiness("catalog/load", {}, load) : load()),
     importLegacy: (indices) => ipc.invoke("sessionCatalog:importLegacy", indices),
     apply: (patch) => ipc.invoke("sessionCatalog:apply", patch),
-    writeTranscript: (input) => ipc.invoke("sessionCatalog:writeTranscript", input),
-    readTranscript: (input) => ipc.invoke("sessionCatalog:readTranscript", input),
-    deleteTranscript: (input) => ipc.invoke("sessionCatalog:deleteTranscript", input),
     onFlushRequested(listener) {
       const save = () => listener();
       flushListeners.add(save);

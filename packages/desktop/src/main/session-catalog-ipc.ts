@@ -6,7 +6,6 @@ import type {
   SessionCatalogPatch,
 } from "../shared/session-catalog.js";
 import { SessionCatalogStore } from "./session-catalog-store.js";
-import { SessionTranscriptCache } from "./session-transcript-cache.js";
 
 interface CatalogDirectory {
   load(signal?: AbortSignal): Promise<SessionCatalogSnapshot>;
@@ -23,22 +22,6 @@ export function registerSessionCatalogIpc(
   ipc: Pick<IpcMain, "handle" | "removeHandler">,
   windows: () => BrowserWindow[],
   catalog: CatalogDirectory = new SessionCatalogStore(),
-  transcripts: {
-    read(
-      input: Parameters<SessionTranscriptCache["read"]>[0],
-      signal?: AbortSignal,
-    ): ReturnType<SessionTranscriptCache["read"]>;
-    write(
-      input: Parameters<SessionTranscriptCache["write"]>[0],
-      signal?: AbortSignal,
-    ): Promise<void>;
-    delete(
-      input: Parameters<SessionTranscriptCache["delete"]>[0],
-      signal?: AbortSignal,
-    ): Promise<void>;
-    flush(): Promise<void>;
-    close(): Promise<void>;
-  } = new SessionTranscriptCache(),
   documentSignal?: (e: IpcMainInvokeEvent) => AbortSignal,
 ) {
   const channels: string[] = [];
@@ -67,9 +50,6 @@ export function registerSessionCatalogIpc(
   handle("sessionCatalog:load", (_, signal) => catalog.load(signal));
   handle("sessionCatalog:importLegacy", (indices, signal) => catalog.importLegacy(indices, signal));
   handle("sessionCatalog:apply", (patch, signal) => catalog.apply(patch, signal));
-  handle("sessionCatalog:writeTranscript", (input, signal) => transcripts.write(input, signal));
-  handle("sessionCatalog:readTranscript", (input, signal) => transcripts.read(input, signal));
-  handle("sessionCatalog:deleteTranscript", (input, signal) => transcripts.delete(input, signal));
   channels.push("sessionCatalog:flushComplete");
   ipc.handle("sessionCatalog:flushComplete", (event, input) => {
     if (!trustedEvent(event) || typeof input?.requestId !== "string") return;
@@ -121,14 +101,10 @@ export function registerSessionCatalogIpc(
               }),
           ),
       );
-      await Promise.all([catalog.flush(), transcripts.flush()]);
+      await catalog.flush();
     },
-    flush: async () => {
-      await Promise.all([catalog.flush(), transcripts.flush()]);
-    },
-    close: async () => {
-      await Promise.all([catalog.flush(), transcripts.close()]);
-    },
+    flush: () => catalog.flush(),
+    close: () => catalog.flush(),
     dispose: () => {
       unsubscribe();
       for (const channel of channels) ipc.removeHandler(channel);

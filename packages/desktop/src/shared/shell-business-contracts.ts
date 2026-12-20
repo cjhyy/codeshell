@@ -172,9 +172,6 @@ export interface ShellBusinessOperations extends CookieFileOperations, AgentDefi
     result: "delivered" | "absent" | "unknown";
   };
   "transcripts/context": { input: { sessionId: string; kind: "handoff" | "lastUserMessage" }; result: string | undefined };
-  "transcripts/read": Operation<SessionCatalogApi["readTranscript"]>;
-  "transcripts/write": Operation<SessionCatalogApi["writeTranscript"]>;
-  "transcripts/delete": Operation<SessionCatalogApi["deleteTranscript"]>;
   "operations/ledger": {
     input: { action: string; caller: DesktopHostIdentity; payload: Record<string, unknown> };
     result: unknown;

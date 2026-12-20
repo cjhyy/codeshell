@@ -3,7 +3,6 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ModelOption } from "./chat/ModelPill";
 import type { SessionIndex } from "./transcripts";
-import { INITIAL_STATE, type Message } from "./types";
 import { resetExternalRuntimeSessions } from "./externalRuntimeRun";
 import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
 import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models";
@@ -13,7 +12,6 @@ import { initializeSessionPersistence } from "./sessionPersistence";
 import type { SessionCatalogApi, SessionCatalogSnapshot } from "../shared/session-catalog";
 
 interface ChatProps {
-  messages: Message[];
   busy: boolean;
   sendBucket?: string;
   activeModelKey: string | null;
@@ -219,15 +217,8 @@ test.each([
     }
   };
   const { storage, exhaustQuota } = installStorage();
-  const fillTranscriptCache = () => {
-    storage.setItem(
-      "codeshell.transcript.repoA.previous-session",
-      JSON.stringify({
-        ...INITIAL_STATE,
-        sessionId: "previous-session",
-        messages: [{ kind: "assistant", id: "old-answer", done: true, text: "x".repeat(100_000) }],
-      }),
-    );
+  const fillLocalStorage = () => {
+    storage.setItem("codeshell.unrelated-large-entry", "x".repeat(100_000));
     exhaustQuota();
   };
   const diskSession = {
@@ -282,9 +273,6 @@ test.each([
       return structuredClone(catalog);
     },
     onChanged: () => () => undefined,
-    writeTranscript: async () => undefined,
-    readTranscript: async () => ({ value: null, hasEarlier: false }),
-    deleteTranscript: async () => undefined,
   };
   let finishTurn!: (result: { ok: boolean; reason: string; streamed: boolean }) => void;
   const completion = new Promise<{ ok: boolean; reason: string; streamed: boolean }>((resolve) => {
@@ -368,22 +356,6 @@ test.each([
       rootStatus: "ok",
     }),
     getSessionWorkspace: async () => ({ root: "/tmp/repo-a", kind: "main" }),
-    getSessionTranscript: async (sessionId: string) =>
-      sessionId === diskSession.id
-        ? [
-            { kind: "stream", event: { type: "session_started", sessionId } },
-            { kind: "user", text: "Codex question recovered from disk" },
-            { kind: "stream", event: { type: "stream_request_start", turnNumber: 1 } },
-            {
-              kind: "stream",
-              event: {
-                type: "assistant_message",
-                message: { role: "assistant", content: "Codex recovered answer" },
-              },
-            },
-            { kind: "stream", event: { type: "turn_complete", reason: "completed" } },
-          ]
-        : [],
     subscribeSession: async () => ({ events: [], nextSeq: 1 }),
     goalGet: async () => ({ ok: true, goal: null }),
     listRuns: async () => [],
@@ -426,7 +398,7 @@ test.each([
   await flushApp();
   expect(sidebarProps?.activeSessionId).toBe("previous-session");
   if (fromDisk) {
-    fillTranscriptCache();
+    fillLocalStorage();
     await act(async () => {
       finishDiskPage({ sessions: [diskSession], nextCursor: null });
       await flushMicrotasks();
@@ -440,9 +412,6 @@ test.each([
     await flushApp();
     expect(sidebarProps?.activeSessionId).toBe(diskSession.id);
     expect(chatProps?.sendBucket).toBe(`repoA::${diskSession.id}`);
-    expect(chatProps?.messages).toContainEqual(
-      expect.objectContaining({ kind: "assistant", text: "Codex recovered answer" }),
-    );
     expect(visibleSessionIds).toContain(diskSession.id);
     return;
   }
@@ -464,7 +433,7 @@ test.each([
     await flushMicrotasks();
   });
   expect(chatProps?.activeModelKey).toBe(codex.key);
-  if (quotaFull) fillTranscriptCache();
+  if (quotaFull) fillLocalStorage();
   let pendingSend: Promise<void> | void;
   await act(async () => {
     pendingSend = chatProps?.onSend("Codex first message", { bucket: chatProps?.sendBucket });
@@ -482,9 +451,6 @@ test.each([
       await pendingSend;
       await flushApp();
       expect(chatProps?.busy).toBe(false);
-      expect(chatProps?.messages).toContainEqual(
-        expect.objectContaining({ kind: "user", text: "Codex first message" }),
-      );
       expect(catalog.indices.repoA?.sessions.some((row) => row.id === sessionId)).toBe(false);
       return;
     }
@@ -508,9 +474,6 @@ test.each([
   expect(nativeRuns).toEqual([]);
   expect(visibleSessionIds).toContain(sessionId);
   expect(chatProps?.busy).toBe(true);
-  expect(chatProps?.messages).toContainEqual(
-    expect.objectContaining({ kind: "user", text: "Codex first message" }),
-  );
   await act(async () => {
     stream?.({ sessionId, event: { type: "text_delta", text: "Codex completed reply" } });
     stream?.({ sessionId, event: { type: "turn_complete", reason: "completed" } });
@@ -521,6 +484,11 @@ test.each([
   await flushApp();
   expect(chatProps?.busy).toBe(false);
   expect(visibleSessionIds).toContain(sessionId);
+  if (quotaFull && persistenceMode === "legacy") {
+    // No renderer cache is left to reclaim: the row lives in memory until storage recovers.
+    expect(storage.getItem("codeshell.sessionIndex.repoA")).not.toContain(sessionId);
+    return;
+  }
   const persisted =
     persistenceMode === "legacy"
       ? JSON.parse(storage.getItem("codeshell.sessionIndex.repoA") ?? "{}")

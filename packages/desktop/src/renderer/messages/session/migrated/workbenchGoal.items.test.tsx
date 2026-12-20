@@ -70,6 +70,11 @@ const empty = { ok: true, goal: null, paused: false };
 const goalFrame = (fields: Record<string, unknown>, type = "goal_set"): Frame =>
   ({ type, ...fields }) as Frame;
 
+// Another file in the same process may leave the bridge non-writable.
+function installBridge(value: object) {
+  Object.defineProperty(window, "codeshell", { configurable: true, writable: true, value });
+}
+
 type Reply = { id: string; resolve(value: unknown): void; reject(error: unknown): void };
 type Stream = { frames: Frame[]; incarnation: string };
 
@@ -114,15 +119,15 @@ async function mount(initial: Frame[]) {
       return () => {};
     },
   };
-  const before = (window as any).codeshell;
-  (window as any).codeshell = {
+  const before = Object.getOwnPropertyDescriptor(window, "codeshell");
+  installBridge({
     sessionV3: bridge,
     goalGet(id: string) {
       const reply = Promise.withResolvers<unknown>();
       replies.push({ id, resolve: reply.resolve, reject: reply.reject });
       return reply.promise;
     },
-  };
+  });
   const shell = installDesktopSessions(bridge as any, new EventTarget() as any);
   const connect = async () => {
     order = 0;
@@ -208,7 +213,8 @@ async function mount(initial: Frame[]) {
     shell.dispose();
     f.client.dispose();
     window.removeEventListener("codeshell:files-changed", onFiles);
-    (window as any).codeshell = before;
+    if (before) Object.defineProperty(window, "codeshell", before);
+    else Reflect.deleteProperty(window, "codeshell");
   });
   await act(async () => {
     await connect();
@@ -624,4 +630,16 @@ test("the Session's own Goal rows follow the Host: newest identity, revision and
     paused: false,
   });
   expect(goalItems(h.node)).toBe(2);
+});
+
+// AppQuickChat "restores busy when the remount snapshot contains an unfinished turn" and the
+// other snapshot busy cases (see App-main-chat.test.md): busy now follows the Host's turn.
+test("opening a Session whose last turn is still in progress marks it busy", async () => {
+  const h = await mount(streaming());
+  expect(h.busy).toContainEqual([bucketKey(project_, A), true]);
+});
+
+test("opening a Session whose last turn completed never marks it busy", async () => {
+  const h = await mount(completed());
+  expect(h.busy.filter(([, value]) => value)).toEqual([]);
 });

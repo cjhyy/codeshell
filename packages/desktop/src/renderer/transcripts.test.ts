@@ -11,13 +11,11 @@ import {
   deleteSessionLocal,
   loadSessionIndex,
   loadPanelState,
-  loadTranscript,
   NO_REPO_KEY,
   projectBucketSegment,
   repoKeyOf,
   savePanelState,
   saveSessionIndex,
-  saveTranscript,
   setActiveSession,
   setSessionPinnedLocal,
   setSessionWorkspaceProfileLocal,
@@ -42,7 +40,7 @@ function createStorage(): StorageLike {
   };
 }
 
-describe("transcript snapshot cursor persistence", () => {
+describe("session index persistence", () => {
   const originalLocalStorage = globalThis.localStorage;
   let storage: StorageLike;
 
@@ -61,61 +59,6 @@ describe("transcript snapshot cursor persistence", () => {
     });
   });
 
-  it("round-trips snapshotSeq through saveTranscript/loadTranscript", () => {
-    saveTranscript(null, "s1", {
-      ...INITIAL_STATE,
-      snapshotSeq: 42,
-      messages: [{ kind: "assistant", id: "a1", text: "hi", done: true }],
-    });
-
-    expect(loadTranscript(null, "s1").snapshotSeq).toBe(42);
-  });
-
-  it("round-trips the main-call cache scope with its counters", () => {
-    saveTranscript(null, "cache-scope", {
-      ...INITIAL_STATE,
-      cacheUsageVersion: 1,
-      cumulativePromptTokens: 1000,
-      cumulativeCacheReadTokens: 800,
-    });
-    expect(loadTranscript(null, "cache-scope")).toMatchObject({
-      cacheUsageVersion: 1,
-      cumulativePromptTokens: 1000,
-      cumulativeCacheReadTokens: 800,
-    });
-  });
-
-  it("round-trips the Main epoch together with its snapshot sequence", () => {
-    saveTranscript(null, "epoch", { ...INITIAL_STATE, snapshotSeq: 2, snapshotEpoch: "new-main" });
-    expect(loadTranscript(null, "epoch")).toMatchObject({
-      snapshotSeq: 2,
-      snapshotEpoch: "new-main",
-    });
-  });
-
-  it("defaults legacy saved transcripts without snapshotSeq to 0", () => {
-    storage.setItem(`codeshell.transcript.${NO_REPO_KEY}.legacy`, JSON.stringify({ messages: [] }));
-
-    expect(loadTranscript(null, "legacy").snapshotSeq).toBe(0);
-  });
-
-  it("defaults legacy active goals without paused to running", () => {
-    storage.setItem(
-      `codeshell.transcript.${NO_REPO_KEY}.legacy-goal`,
-      JSON.stringify({
-        messages: [],
-        activeGoal: { objective: "legacy", goalId: "goal-a", round: 2 },
-      }),
-    );
-
-    expect(loadTranscript(null, "legacy-goal").activeGoal).toEqual({
-      objective: "legacy",
-      goalId: "goal-a",
-      round: 2,
-      paused: false,
-    });
-  });
-
   it("keeps no-project and conversation bucket strings byte-identical", () => {
     expect(NO_REPO_KEY).toBe("__no_repo__");
     expect(projectBucketSegment(null)).toBe("__no_repo__");
@@ -126,7 +69,7 @@ describe("transcript snapshot cursor persistence", () => {
     expect(bucketKey("stable-project-id", "session-1")).toBe("stable-project-id::session-1");
   });
 
-  it("continues to read and write the legacy session-index and transcript keys", () => {
+  it("continues to read and write the legacy session-index key", () => {
     const index = {
       sessions: [],
       activeSessionId: null,
@@ -136,15 +79,9 @@ describe("transcript snapshot cursor persistence", () => {
     expect(loadSessionIndex(null)).toEqual(index);
 
     saveSessionIndex("stable-project-id", index);
-    saveTranscript("stable-project-id", "session-1", {
-      ...INITIAL_STATE,
-      messages: [],
-    });
 
     expect(storage.getItem("codeshell.sessionIndex.stable-project-id")).toBe(JSON.stringify(index));
-    expect(storage.getItem("codeshell.transcript.stable-project-id.session-1")).not.toBeNull();
     expect(storage.getItem("codeshell.projectSessionIndex.stable-project-id")).toBeNull();
-    expect(storage.getItem("codeshell.projectTranscript.stable-project-id.session-1")).toBeNull();
   });
 
   it("normalizes a dangling persisted active session to draft", () => {

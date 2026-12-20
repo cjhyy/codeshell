@@ -1293,7 +1293,6 @@ const sessionCatalogIpc = registerSessionCatalogIpc(
     return [...mainWindows, ...mimiShell.windows()];
   },
   sessionCatalogStore,
-  sessionCatalogStore.transcripts,
   desktopHost.documentSignal,
 );
 taskInboxDisposers.push(

@@ -99,16 +99,6 @@ export interface SessionCatalogPatch {
   deletedProjectLabel?: string | null;
 }
 
-export interface SessionTranscriptCacheKey {
-  projectKey: string;
-  sessionId: string;
-}
-
-export interface SessionTranscriptCacheRead {
-  value: string | null;
-  hasEarlier: boolean;
-}
-
 export interface SessionCatalogApi {
   load(): Promise<SessionCatalogSnapshot>;
   importLegacy(indices: Record<string, SessionIndex>): Promise<SessionCatalogSnapshot>;
@@ -116,11 +106,4 @@ export interface SessionCatalogApi {
   onChanged(listener: (snapshot: SessionCatalogSnapshot) => void): () => void;
   /** Let Main wait for queued renderer edits before normal application quit. */
   onFlushRequested?(listener: () => Promise<void>): () => void;
-  writeTranscript(
-    input: SessionTranscriptCacheKey & { value: string; legacy?: boolean },
-  ): Promise<void>;
-  readTranscript(
-    input: SessionTranscriptCacheKey & { maxBytes?: number },
-  ): Promise<SessionTranscriptCacheRead>;
-  deleteTranscript(input: SessionTranscriptCacheKey): Promise<void>;
 }
