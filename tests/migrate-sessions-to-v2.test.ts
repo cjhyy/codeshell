@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { SESSION_HISTORY_FILE } from "@cjhyy/code-shell-host/session-v2";
 import { migrationHost, publish } from "./helpers/session-v2/migration-host.js";
 
 const paths: string[] = [];
@@ -224,7 +225,7 @@ test("resumed input commits once, replay survives a rerun, rebuild replaces just
   } finally {
     host.close();
   }
-  const history = f.db("history-1.sqlite");
+  const history = f.db(SESSION_HISTORY_FILE);
   history.run("DELETE FROM items WHERE sessionId='one'");
   history.close();
   const directory = join(f.store, "directory.sqlite");
@@ -301,7 +302,7 @@ test("ineligible, damaged or incomplete sessions are isolated and leave no parti
   }
   for (const [name, tables] of [
     ["directory.sqlite", ["registered_sessions", "directory_activity", "session_sources"]],
-    ["history-1.sqlite", ["turns", "items", "projection_state"]],
+    [SESSION_HISTORY_FILE, ["turns", "items", "projection_state"]],
   ] as const) {
     const db = f.db(name);
     for (const table of tables)
@@ -315,7 +316,7 @@ test("a failed history write rolls back registration, metadata and project versi
   f.create("control");
   f.run("--apply", "--all");
   f.create("candidate");
-  const history = f.db("history-1.sqlite");
+  const history = f.db(SESSION_HISTORY_FILE);
   history.exec(`CREATE TRIGGER blocked BEFORE INSERT ON items
       WHEN NEW.sessionId='candidate' BEGIN SELECT RAISE(ABORT,'write blocked'); END;`);
   history.close();
@@ -330,7 +331,7 @@ test("a failed history write rolls back registration, metadata and project versi
   const before = readFileSync(directory);
   expect(() => f.run("--apply", "--session", "candidate")).toThrow("write blocked");
   expect(readFileSync(directory).equals(before)).toBe(true);
-  const after = f.db("history-1.sqlite");
+  const after = f.db(SESSION_HISTORY_FILE);
   expect(after.all("SELECT sessionId FROM turns")).toEqual([{ sessionId: "control" }]);
   after.close();
 });
@@ -361,7 +362,7 @@ test("size counts nested files without following links, and a linked database ca
   symlinkSync(f.root, join(dir, "loop"));
   expect(f.run("--all").byId.sample.bytes).toBe(initial + 3);
   mkdirSync(f.store);
-  symlinkSync(f.file("sample"), join(f.store, "history-1.sqlite"));
+  symlinkSync(f.file("sample"), join(f.store, SESSION_HISTORY_FILE));
   const before = fingerprint(f.home);
   expect(() => f.run("--all", "--apply")).toThrow("Unsafe database file");
   expect(fingerprint(f.home)).toBe(before);
@@ -413,7 +414,7 @@ test("rebuild proves the original journal from the start and retains the last go
   const f = fixture();
   f.create("published");
   f.run("--all", "--apply");
-  const path = join(f.store, "history-1.sqlite");
+  const path = join(f.store, SESSION_HISTORY_FILE);
   const before = readFileSync(path);
   const journal = f.file("published", "output-journal.jsonl");
   const text = readFileSync(journal, "utf8");

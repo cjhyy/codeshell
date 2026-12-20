@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { codeShellHome, sessionsRoot } from "@cjhyy/code-shell-core";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { scanSessionDirectoriesSync } from "@cjhyy/code-shell-host/session-files";
-import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { SESSION_HISTORY_FILE, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { readLegacy } from "./session-migration/legacy.js";
 import {
   checkState,
@@ -72,7 +72,7 @@ function options(args: string[]) {
 // With all writers stopped, a private copy also lets the Host upgrade old
 // directory schemas without creating locks or SQLite sidecars at the source.
 function prepareLedger(store: string, scratch: string, copy: boolean) {
-  for (const database of ["directory.sqlite", "history-1.sqlite"]) {
+  for (const database of ["directory.sqlite", SESSION_HISTORY_FILE]) {
     for (const suffix of ["", "-wal", "-journal", "-shm"]) {
       const name = database + suffix;
       const path = join(store, name);

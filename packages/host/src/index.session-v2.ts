@@ -147,3 +147,5 @@ export {
   type SessionHistoryReadReply,
   type SessionV2Registration,
 };
+
+export { SESSION_HISTORY_FILE } from "./services/session-history-store.js";
