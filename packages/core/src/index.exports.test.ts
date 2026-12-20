@@ -151,6 +151,7 @@ const expectedRuntimeExportsByPartition = {
     "withMemoryClosureLease",
     "auxCachedRequest",
     "isEphemeralSessionState",
+    "isQuickChatSessionId",
     "isExecutionEventQuery",
     "sanitizeContent",
   ],

@@ -11,6 +11,7 @@ import {
   type OutputJournalBinding,
 } from "./output-journal-binding.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
+import { isProcessLocalSessionState } from "./session-state-shape.js";
 import { stampOutputFileStats } from "./output-journal-file-stamp.js";
 import {
   JournalError,
@@ -109,7 +110,8 @@ export function sessionLocation(root: string, sessionId: string) {
     !/^[a-f0-9]{64}$/.test(state.outputJournalIdentity)
   )
     throw new JournalError("incomplete", "Invalid output journal identity pin");
-  if (state.ephemeral || sessionId.startsWith("qchat-"))
+  // A Quick Chat is ephemeral but persisted; only a process-local run has no journal.
+  if (isProcessLocalSessionState({ sessionId, ephemeral: state.ephemeral }))
     throw Object.assign(
       new JournalError("unavailable", "Ephemeral Session output is process-local"),
       {

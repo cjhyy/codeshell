@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { needsInputAdmission } from "../session/run-input-admission.js";
 import { builtinQueryHandlers } from "./queries/index.js";
 import { trackRunStart, cancelRunStarts, hasPendingRunStarts } from "./run-start-claims.js";
@@ -117,7 +118,11 @@ import {
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
-import { assertSafeSessionId, SessionManager } from "../session/session-manager.js";
+import {
+  assertSafeSessionId,
+  isQuickChatSessionId,
+  SessionManager,
+} from "../session/session-manager.js";
 import type {
   ExtensionQueryHandler,
   ProtocolObserver,
@@ -1624,7 +1629,14 @@ export class AgentServer {
         : engine.forkSession(
             sourceSessionId,
             isSideFork
-              ? { targetSessionId, snapshotMode: "completed", ephemeral: true }
+              ? {
+                  targetSessionId,
+                  snapshotMode: "completed",
+                  ephemeral: true,
+                  // The Desktop owner commits this proof, hidden, once the fork succeeds.
+                  ...(targetSessionId &&
+                    isQuickChatSessionId(targetSessionId) && { creationProofId: randomUUID() }),
+                }
               : { targetSessionId, throughEventId },
           );
       const workspace = result.bundle.state.workspace ?? {

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
-import { creationMount, outputCoverageIncarnation } from "@cjhyy/code-shell-core/internal";
+import {
+  creationMount,
+  isQuickChatSessionId,
+  outputCoverageIncarnation,
+} from "@cjhyy/code-shell-core/internal";
 import {
   unassignedSessionProject,
   type SessionSettingChoices,
@@ -150,7 +154,8 @@ export class SessionCreation {
       state.sessionId === sessionId &&
       state.kind === "work" &&
       state.parentSessionId === null &&
-      !state.ephemeral &&
+      // A Quick Chat is the one ephemeral Session registered (hidden).
+      (!state.ephemeral || isQuickChatSessionId(sessionId)) &&
       !state.outputRecoveryIncomplete &&
       state.archivedAt === undefined &&
       state.sessionV2CreatedAt === state.startedAt &&
@@ -248,6 +253,22 @@ export class SessionCreation {
       throw new SessionCreationConflict("Session creation project changed");
     await this.submit(input, pending, current);
     return true;
+  }
+
+  /**
+   * Main, once a Quick Chat fork it owns succeeded: commit the proof the fork
+   * wrote. The receipt is hidden, so the chat is readable but never listed.
+   */
+  async quickChatFork(sessionId: string) {
+    const state = this.sessions.readSessionState(sessionId);
+    if (
+      !state ||
+      !isQuickChatSessionId(sessionId) ||
+      state.ephemeral !== true ||
+      !this.matchesNative(state, sessionId)
+    )
+      throw new SessionCreationConflict("Quick Chat fork has no creation proof: " + sessionId);
+    return this.commit(state, { origin: "desktop", runtime: "native" });
   }
 
   async automation(

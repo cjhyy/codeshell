@@ -2,6 +2,7 @@ import { sessionArchiveTime } from "../session-archive-authority.js";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
+import { isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { getProjectStore } from "../project-store.js";
 import { assertDesktopSessionId } from "../session-validation.js";
 import { getSessionWorkspaceAuthorityForUi } from "../session-workspace-service.js";
@@ -58,20 +59,17 @@ export async function mobileSessionReadAuthority(sessionId: string) {
 }
 
 async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUnarchived = false) {
-  const refused = (state: { kind?: string; archivedAt?: number } | undefined) =>
-    state?.kind === "pet" && !readsMimi;
+  // Commands and Desktop v3 reads admit a Quick Chat, the one ephemeral Session
+  // the directory holds; the phone's read-only variant still refuses it.
+  const refused = (state: { kind?: string; ephemeral?: boolean } | undefined) =>
+    (state?.kind === "pet" && !readsMimi) ||
+    (state?.ephemeral === true && (readsMimi || !isQuickChatSessionId(sessionId)));
   assertDesktopSessionId(sessionId);
   const directory = lstatSync(join(sessionsRoot(), sessionId));
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("invalid Session");
   const manager = new SessionManager();
   const state = manager.readSessionState(sessionId);
-  if (
-    !state ||
-    state.ephemeral ||
-    state.parentSessionId ||
-    refused(state) ||
-    state.outputRecoveryIncomplete
-  )
+  if (!state || state.parentSessionId || refused(state) || state.outputRecoveryIncomplete)
     throw new Error("Session recovery unavailable");
   const authority = await getSessionWorkspaceAuthorityForUi(sessionId);
   if (authority.rootStatus !== "ok") throw new Error("Session project unavailable");
@@ -87,7 +85,6 @@ async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUn
     boundState.startedAt !== state.startedAt ||
     JSON.stringify([boundState.cwd, boundState.project, boundState.workspace]) !==
       JSON.stringify([state.cwd, state.project, state.workspace]) ||
-    boundState.ephemeral ||
     boundState.parentSessionId ||
     refused(boundState) ||
     boundState.outputRecoveryIncomplete ||
@@ -154,7 +151,6 @@ async function sessionAuthority(sessionId: string, readsMimi: boolean, requireUn
       : getProjectStore().resolveExactRootSync(authority.mainRoot);
     if (
       !now ||
-      now.ephemeral ||
       now.parentSessionId ||
       refused(now) ||
       now.outputRecoveryIncomplete ||

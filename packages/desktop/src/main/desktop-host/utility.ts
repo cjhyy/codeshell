@@ -14,7 +14,7 @@ import { HostRevokedError } from "./authority.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
-import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
+import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange, isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
 import { serveExternalRuntimeControl } from "../../host/composition/external-runtime-control-port.js";
 import { createHostedExternalRuntime } from "../../host/composition/external-runtime-lifecycle.js";
@@ -523,7 +523,8 @@ const runAdmissions = sessionRunAdmissions({
   },
   async authority(sessionId) {
     const state = new SessionManager().readSessionState(sessionId);
-    if (state && (state.ephemeral || state.parentSessionId || state.kind !== "work"))
+    // A Quick Chat is the one ephemeral Session the directory holds.
+    if (state && ((state.ephemeral && !isQuickChatSessionId(sessionId)) || state.parentSessionId || state.kind !== "work"))
       return "outside";
     // The directory's own archive mark decides; the disk flag is not an access boundary.
     return mobileSessionCommandAuthority(sessionId);
@@ -732,7 +733,8 @@ const business = new HostBusinessCalls({
   ...sessionHistoryAttachmentOperation(sessionReads, mobileSessionAuthority, (command) =>
     index.readHistory(command),
   ),
-  ...startupOperations,
+  ...startupOperations(storage),
+  "sessions/quickChatCreated": async ({ sessionId }) => void (await creation.quickChatFork(sessionId)),
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),
   "panels/taskModels": readPanelTaskModels,

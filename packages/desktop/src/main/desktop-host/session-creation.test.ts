@@ -19,7 +19,7 @@ import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
 import { sessionRoomOutput } from "../../host/rooms/session-room-shared.js";
-import { SessionCreation, type Creation } from "./session-creation.js";
+import { SessionCreation, SessionCreationConflict, type Creation } from "./session-creation.js";
 import { backgroundHostAction } from "../run-admission-client.js";
 import { createAutomationResumeTurn } from "../automation-resume-turn.js";
 import { PetWorkDelegationHost } from "../pet/pet-work-delegation-host.js";
@@ -855,3 +855,42 @@ for (const race of ["failure", "cancel", "rename", "manual", "second", "revoked"
     if (race === "second") expect(state.tokenUsage.totalTokens).toBe(3);
   });
 }
+
+test("Quick Chats register hidden: a blank one through its first run, a fork through Main", async () => {
+  const f = fixture();
+  const listed = () =>
+    f.directory.list({ hostId: f.hostId, projectId: "project" })?.sessions.map((s) => s.sessionId);
+  const parent = f.native("parent");
+  expect(await f.creation.native(parent)).toBe(true);
+  const blank = "qchat-blank";
+  const { state } = f.sessions.create(
+    f.cwd,
+    "model",
+    "openai",
+    blank,
+    null,
+    "desktop",
+    "work",
+    true,
+    undefined,
+    { capture: true, project: f.project, proof: { runtime: "native", origin: "desktop", id: "b" } },
+  );
+  expect(state.ephemeral).toBe(true);
+  const input = { ...parent, sessionId: blank, proofId: "b", createdAt: state.startedAt };
+  expect(await f.creation.native(input)).toBe(true);
+  // A fork without a proof is never registered.
+  f.sessions.fork("parent", { targetSessionId: "qchat-plain", ephemeral: true });
+  await expect(f.creation.quickChatFork("qchat-plain")).rejects.toThrow(SessionCreationConflict);
+  f.sessions.fork("parent", {
+    targetSessionId: "qchat-fork",
+    ephemeral: true,
+    creationProofId: "f",
+  });
+  expect(await f.creation.quickChatFork("qchat-fork")).toBe("created");
+  expect(await f.creation.quickChatFork("qchat-fork")).toBe("duplicate");
+  for (const id of [blank, "qchat-fork"]) expect(f.directory.registeredProject(id)).toBe("project");
+  expect(f.directory.registeredProject("qchat-plain")).toBeUndefined();
+  expect(listed()).toEqual(["parent"]);
+  // An ordinary Session cannot take the Quick Chat path.
+  await expect(f.creation.quickChatFork("parent")).rejects.toThrow(SessionCreationConflict);
+});

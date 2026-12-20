@@ -558,6 +558,12 @@ async function createWindow(): Promise<BrowserWindow> {
         },
         isClaimActive: ({ sessionId, ownerId, claimId }) =>
           quickChatOwnership.isClaimActive(sessionId, ownerId, claimId),
+        created: ({ sessionId }) =>
+          desktopHost
+            .callBusiness("sessions/quickChatCreated", { sessionId })
+            .catch((error) =>
+              dlog("bridge", "quick_chat.fork_register_failed", { error: String(error) }),
+            ),
       },
       async (input) =>
         (await cron.call("create", input as unknown as CreateAutomationInput)) as unknown as Record<

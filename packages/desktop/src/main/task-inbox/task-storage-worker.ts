@@ -141,6 +141,9 @@ await serveSessionIndexWorker({
           return sessionV2.confirmRuntime(
             payload as Parameters<SessionV2Directory["confirmRuntime"]>[0],
           );
+        case "session-v2/purgeQuickChats":
+          sessionV2.purgeQuickChats((payload as string | null) ?? undefined);
+          return true;
         case "session-v2/registeredProject":
           return { projectId: sessionV2.registeredProject(payload as string) ?? null };
         // Only the Host's fenced output-history recovery sends these three.

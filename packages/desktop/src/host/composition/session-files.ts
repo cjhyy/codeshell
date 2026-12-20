@@ -1,7 +1,12 @@
 import { reconcileCatalogArchives } from "./session-catalog.js";
 import type { SessionCatalogSnapshot } from "../../shared/session-catalog.js";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
-import { archiveDiskSession, deleteSessionDir } from "@cjhyy/code-shell-server/storage";
+import {
+  archiveDiskSession,
+  deleteSessionDir,
+  purgeQuickChatsCommand,
+} from "@cjhyy/code-shell-server/storage";
+import { isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
 import type { BusinessGrant } from "./business-calls.js";
 import { claimBusinessCommit } from "./business-calls.js";
@@ -47,6 +52,13 @@ export function sessionFileOperations(
       fence = undefined;
     } finally {
       if (fence) await db.request("session-v2/directory", { kind: "cancel", token: fence });
+    }
+    // A closed Quick Chat leaves nothing behind: its Host rows go with its files.
+    // An ordinary Session keeps its rows for now (TODO B-41).
+    if (command === "sessions/deleteFiles" && isQuickChatSessionId(input.sessionId)) {
+      grant.assertCurrent();
+      if (!(await db.request<boolean>(purgeQuickChatsCommand, input.sessionId)))
+        throw Error("Session storage is unavailable");
     }
     await changed(input.sessionId);
     if (command === "sessions/archive" && catalogChanged)

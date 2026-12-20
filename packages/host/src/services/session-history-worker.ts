@@ -83,6 +83,13 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
         return prepared(pages, current, sessionsRoot);
       }) as Reply;
     },
+    /** Rows of one Quick Chat, or of every Quick Chat when no id is given. */
+    purgeQuickChats(sessionId?: string) {
+      return withIndex((current) => ({
+        status: "ok" as const,
+        purged: current.purgeQuickChats(sessionId),
+      }));
+    },
     close() {
       if (closed) return;
       closed = true;

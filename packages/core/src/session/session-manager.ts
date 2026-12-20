@@ -101,7 +101,8 @@ import { shellHistory, shellSummary } from "./shell-deliveries.js";
 import type { ShellDeliveryRef } from "../runtime/background-shell-delivery.js";
 import { assertSafeSessionId, sessionsRoot } from "./session-paths.js";
 import {
-  isEphemeralSessionState,
+  isProcessLocalSessionState,
+  isQuickChatSessionId,
   isSessionWorkspace,
   normalizedSessionKind,
   sessionMainRoot,
@@ -133,7 +134,11 @@ import {
 import { listSessionEntries, type SessionListEntry } from "./session-list.js";
 
 export { assertSafeSessionId, codeShellHome, sessionsRoot } from "./session-paths.js";
-export { isEphemeralSessionState, sessionMainRoot } from "./session-state-shape.js";
+export {
+  isEphemeralSessionState,
+  isQuickChatSessionId,
+  sessionMainRoot,
+} from "./session-state-shape.js";
 export { buildForkState, buildForkTranscript } from "./session-fork.js";
 export { listSessionEntries, type SessionListEntry } from "./session-list.js";
 
@@ -195,11 +200,12 @@ export interface SessionBundle {
   transcript: Transcript;
 }
 
-// Quick Chat sessions are intentionally process-local. SessionManager
-// instances are created per Engine, so this registry lives at module scope to
-// let a fork created by one Engine be resumed by another without touching
-// disk. The storage root remains part of the key to preserve identity/data-root
-// isolation.
+// Process-local ephemeral runs (Panel agent tasks, isolated validation,
+// optimization runs) never touch disk. Quick Chats are persisted like ordinary
+// Sessions and are not kept here. SessionManager instances are created per
+// Engine, so this registry lives at module scope to let a fork created by one
+// Engine be resumed by another. The storage root remains part of the key to
+// preserve identity/data-root isolation.
 const processLocalSessionBundles = new Map<string, SessionBundle>();
 
 export interface ForkSessionOptions {
@@ -208,8 +214,10 @@ export interface ForkSessionOptions {
   throughEventId?: string;
   /** `completed` is the interrupted snapshot used by ephemeral side chats. */
   snapshotMode?: "tail" | "completed";
-  /** Keep this temporary fork in process memory only. */
+  /** Mark the fork ephemeral. Only a non-Quick Chat target stays in process memory. */
   ephemeral?: boolean;
+  /** Creation proof id for a Quick Chat target; the Host commits it hidden. */
+  creationProofId?: string;
 }
 
 export interface ForkSessionResult {
@@ -288,9 +296,8 @@ export class SessionManager {
   /**
    * Tolerant state read for the cheap single-field probes below: the
    * process-local state when loaded, otherwise state.json. Undefined for an
-   * unsafe id, a Quick Chat without process-local state, or a missing or
-   * unparseable file. The process-local object is returned by reference, so
-   * callers must copy nested values they hand out.
+   * unsafe id or a missing or unparseable file. The process-local object is
+   * returned by reference, so callers must copy nested values they hand out.
    */
   private peekSessionState(sessionId: string): SessionState | undefined {
     try {
@@ -300,7 +307,6 @@ export class SessionManager {
     }
     const processLocal = this.processLocalBundle(sessionId);
     if (processLocal) return processLocal.state;
-    if (sessionId.startsWith("qchat-")) return undefined;
     try {
       const state: unknown = JSON.parse(
         readFileSync(join(this.sessionsDir, sessionId, "state.json"), "utf-8"),
@@ -318,11 +324,15 @@ export class SessionManager {
     });
   }
 
-  /** Forget a Quick Chat/side-chat bundle immediately; nothing remains on disk. */
+  /**
+   * Forget a process-local ephemeral bundle immediately; nothing remains on
+   * disk. A Quick Chat is persisted: its owner deletes its directory and Host
+   * rows when the chat is explicitly closed, so this is a no-op for it.
+   */
   forgetEphemeralSession(sessionId: string): boolean {
     assertSafeSessionId(sessionId);
     const bundle = this.processLocalBundle(sessionId);
-    if (!bundle || !isEphemeralSessionState(bundle.state)) return false;
+    if (!bundle || !isProcessLocalSessionState(bundle.state)) return false;
     return processLocalSessionBundles.delete(this.processLocalKey(sessionId));
   }
 
@@ -442,8 +452,9 @@ export class SessionManager {
   }
 
   /**
-   * Create a session. `qchat-` sessions stay process-local; ordinary sessions
-   * materialize state.json + transcript.jsonl before return.
+   * Create a session. Process-local ephemeral runs stay in memory; ordinary
+   * sessions and Quick Chats materialize state.json + transcript.jsonl before
+   * return.
    */
   create(
     cwd: string,
@@ -485,7 +496,7 @@ export class SessionManager {
       continuation,
     );
 
-    if (isEphemeralSessionState(state)) {
+    if (isProcessLocalSessionState(state)) {
       if (this.processLocalBundle(sessionId)) {
         throw new SessionError(`Session already exists: ${sessionId}`);
       }
@@ -553,9 +564,6 @@ export class SessionManager {
       return false;
     }
     if (this.processLocalBundle(sessionId)) return true;
-    // Never resurrect a legacy Quick Chat directory after the process-local
-    // record has expired.
-    if (sessionId.startsWith("qchat-")) return false;
     return existsSync(join(this.sessionsDir, sessionId));
   }
 
@@ -930,7 +938,6 @@ export class SessionManager {
       });
       return;
     }
-    if (sessionId.startsWith("qchat-")) return;
     const transcriptFile = join(this.sessionsDir, sessionId, "transcript.jsonl");
     if (!existsSync(transcriptFile)) return;
     try {
@@ -1100,7 +1107,6 @@ export class SessionManager {
         return undefined;
       }
     }
-    if (sessionId.startsWith("qchat-")) return undefined;
     const stateFile = join(this.sessionsDir, sessionId, "state.json");
     if (!existsSync(stateFile)) return undefined;
     try {
@@ -1286,9 +1292,6 @@ export class SessionManager {
       delete state.lastModelStop;
       Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
       return { state, transcript: processLocal.transcript };
-    }
-    if (sessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session not found: ${sessionId}`);
     }
     const sessionDir = join(this.sessionsDir, sessionId);
     if (!existsSync(sessionDir)) {
@@ -2160,7 +2163,7 @@ export class SessionManager {
 
     // A closed process-local session must stay gone even if a late writer
     // races the close fence.
-    if (isEphemeralSessionState(state)) {
+    if (isProcessLocalSessionState(state)) {
       return { ok: false, reason: "revision_conflict" };
     }
 
@@ -2252,9 +2255,6 @@ export class SessionManager {
   private static readStateAt(storageDir: string, sessionId: string): SessionState {
     const processLocal = processLocalSessionBundles.get(`${storageDir}\0${sessionId}`);
     if (processLocal) return hydrateGoalLifecycle(structuredClone(processLocal.state));
-    if (sessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session state file not found: ${sessionId}`);
-    }
     const stateFile = join(storageDir, sessionId, "state.json");
     if (!existsSync(stateFile)) {
       throw new SessionError(`Session state file not found: ${sessionId}`);
@@ -2296,8 +2296,18 @@ export class SessionManager {
     };
     const state = buildForkState(snapshot.sourceState, targetSessionId, lineage, createdAt);
     if (options.ephemeral === true) state.ephemeral = true;
+    const proofId = options.creationProofId;
+    // Only a hidden Quick Chat fork carries a proof; it covers the published directory.
+    if (proofId !== undefined && (!isQuickChatSessionId(targetSessionId) || !state.ephemeral))
+      throw new SessionError("Only a Quick Chat fork carries a creation proof");
     const events = buildForkTranscript(snapshot.replayEvents ?? snapshot.copiedEvents, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
+    if (proofId !== undefined) {
+      const { project } = snapshot.sourceState;
+      const proof = { id: proofId, origin: "desktop", runtime: "native" } as const;
+      bindSessionCreation(this.sessionsDir, bundle.state, { ...(project && { project }), capture: true, proof });
+      if (!this.saveState(bundle.state)) throw new SessionError("Quick Chat creation proof was not saved");
+    }
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }
 
@@ -2305,9 +2315,6 @@ export class SessionManager {
     assertSafeSessionId(sourceSessionId);
     const processLocal = this.processLocalBundle(sourceSessionId);
     if (processLocal) return processLocal.transcript.getEvents();
-    if (sourceSessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session not found: ${sourceSessionId}`);
-    }
     const transcriptFile = join(this.sessionsDir, sourceSessionId, "transcript.jsonl");
     const stateFile = join(this.sessionsDir, sourceSessionId, "state.json");
     if (!existsSync(stateFile)) throw new SessionError(`Session not found: ${sourceSessionId}`);
@@ -2405,9 +2412,6 @@ export class SessionManager {
         snapshotMode,
       );
     }
-    if (sourceSessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session not found: ${sourceSessionId}`);
-    }
     const sessionDir = join(this.sessionsDir, sourceSessionId);
     const stateFile = join(sessionDir, "state.json");
     const transcriptFile = join(sessionDir, "transcript.jsonl");
@@ -2441,7 +2445,7 @@ export class SessionManager {
     events: readonly TranscriptEvent[],
   ): SessionBundle {
     const targetDir = join(this.sessionsDir, targetSessionId);
-    if (isEphemeralSessionState(state)) {
+    if (isProcessLocalSessionState(state)) {
       if (this.processLocalBundle(targetSessionId) || existsSync(targetDir)) {
         throw new SessionError(`Session already exists: ${targetSessionId}`);
       }

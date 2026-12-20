@@ -16,6 +16,7 @@ import {
 import { join } from "node:path";
 import { lockSync } from "../utils/lockfile.js";
 import { hasHistoricalOutputGap } from "./output-history-gap.js";
+import { isProcessLocalSessionState } from "./session-state-shape.js";
 import {
   validateOutputJournalBinding,
   type OutputJournalBinding,
@@ -161,7 +162,7 @@ function location(root: string, sessionId: string) {
     !Number.isFinite(state.startedAt)
   )
     throw failed();
-  if (state.ephemeral || sessionId.startsWith("qchat-"))
+  if (isProcessLocalSessionState({ sessionId, ephemeral: state.ephemeral === true }))
     throw Object.assign(failed(), { code: "ENOENT" });
   if (
     state.outputJournalIdentity !== undefined &&

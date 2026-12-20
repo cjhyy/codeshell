@@ -88,7 +88,11 @@ export {
   withoutContextEvents,
   withoutLocalContextState,
 } from "./session/context-messages.js";
-export { isEphemeralSessionState, listSessionEntries } from "./session/session-manager.js";
+export {
+  isEphemeralSessionState,
+  isQuickChatSessionId,
+  listSessionEntries,
+} from "./session/session-manager.js";
 export { readTranscriptLastMessage, type TranscriptLastMessage } from "./session/session-list.js";
 export { outputHistoryEvents } from "./session/output-history-events.js";
 export { openRegularSessionListFile } from "./session/session-list.js";

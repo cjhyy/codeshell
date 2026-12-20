@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import {
   creationMount,
+  isQuickChatSessionId,
   outputCoverageIncarnation,
   parseHistoryAttachmentInput,
   readOutputJournal,
@@ -77,6 +78,23 @@ type DirectoryAccess = {
 };
 const DIRECTORY_PAGE_SIZE = 64;
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
+/** Every directory table keyed by one Session id (`session_input_offsets` follows its inputs). */
+const purgedTables = [
+  "registered_sessions",
+  "mobile_session_drafts",
+  "session_inputs",
+  "session_settings",
+  "session_meta",
+  "session_sources",
+  "session_creation_receipts",
+  "session_title_attempts",
+  "directory_activity",
+  "directory_order",
+  "directory_archives",
+  "directory_writes",
+  "directory_recovery_rebinds",
+  "session_child_links",
+] as const;
 /** Whole-record confirmation bound, kept for reservations without an offset. */
 const LEGACY_CONFIRM_BYTES = 16 * 1024 * 1024;
 /** Bytes scanned after a reservation's recorded transcript offset. */
@@ -237,10 +255,12 @@ export class SessionV2Directory {
       }
       this.insert({ sessionId, projectId, createdAt, incarnation }, source, settings);
       if (expected) {
+        // A Quick Chat is readable through v3 but never listed.
         const visible =
           expected.source.origin === "desktop" &&
           expected.source.runtime === "native" &&
-          projectId !== unassignedSessionProject;
+          projectId !== unassignedSessionProject &&
+          !state.ephemeral;
         this.db.run("INSERT INTO session_creation_receipts VALUES (?, ?, ?, ?)", [
           sessionId,
           incarnation,
@@ -611,6 +631,43 @@ export class SessionV2Directory {
       advanceProjectVersion(this.db, row.projectId, sessionId);
       if (!this.current({ ...row, incarnation: next })) throw Error("Recovered Session changed");
       return "rebound";
+    });
+  }
+
+  /**
+   * Remove every directory row of one Quick Chat, or of every Quick Chat when
+   * no id is given (startup sweep). Only Quick Chats are purged here: an
+   * ordinary deleted Session keeps its rows (TODO B-41).
+   */
+  purgeQuickChats(sessionId?: string): string[] {
+    if (
+      sessionId !== undefined &&
+      (!SESSION_ID.test(sessionId) || !isQuickChatSessionId(sessionId))
+    )
+      throw new Error("Only a Quick Chat can be purged");
+    return this.db.transaction(() => {
+      const ids =
+        sessionId !== undefined
+          ? [sessionId]
+          : this.db
+              .all<{ sessionId: string }>(
+                purgedTables
+                  .map((table) => `SELECT sessionId FROM ${table} WHERE sessionId LIKE 'qchat-%'`)
+                  .join(" UNION "),
+              )
+              .map((row) => row.sessionId)
+              .filter(isQuickChatSessionId);
+      for (const id of ids) {
+        const projectId = this.registeredProject(id);
+        this.db.run(
+          "DELETE FROM session_input_offsets WHERE token IN (SELECT token FROM session_inputs WHERE sessionId=?)",
+          [id],
+        );
+        for (const table of purgedTables)
+          this.db.run(`DELETE FROM ${table} WHERE sessionId=?`, [id]);
+        if (projectId) advanceProjectVersion(this.db, projectId, id);
+      }
+      return ids;
     });
   }
 
@@ -1321,7 +1378,8 @@ export class SessionV2Directory {
         typeof state.cwd !== "string" ||
         state.kind !== "work" ||
         state.parentSessionId !== null ||
-        state.ephemeral ||
+        // A Quick Chat is the one ephemeral Session the directory holds.
+        (state.ephemeral && !isQuickChatSessionId(sessionId)) ||
         (state.project && typeof state.project.mainRootId !== "string") ||
         !this.project(state) ||
         !Number.isSafeInteger(state.startedAt) ||

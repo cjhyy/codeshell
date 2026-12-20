@@ -5,6 +5,8 @@ export interface QuickChatForkLifecycle {
   begin(request: QuickChatForkRequest): boolean;
   settle(request: QuickChatForkRequest & { succeeded: boolean }): Promise<void> | void;
   isClaimActive?(request: QuickChatRunRequest): boolean;
+  /** The fork succeeded: register its creation proof with the Host (hidden). */
+  created?(request: QuickChatForkRequest): Promise<void> | void;
 }
 
 export interface QuickChatForkResponseTarget {
@@ -94,10 +96,20 @@ export class QuickChatForkRouter {
     this.pending.delete(wireId);
 
     const { request, target } = pending;
-    this.sendToTarget(target, JSON.stringify({ ...response, id: request.requestId }));
     const succeeded = !response.error && response.result?.sessionId === request.sessionId;
-    return Promise.resolve()
-      .then(() => (succeeded ? this.onSucceeded?.(request, response.result ?? {}) : undefined))
+    const reply = () =>
+      this.sendToTarget(target, JSON.stringify({ ...response, id: request.requestId }));
+    // Main registers a successful fork before the window sees it, so the chat
+    // it opens next is already readable through the Host. A failed
+    // registration only costs that view; the lifecycle reports it.
+    const created = succeeded ? this.lifecycle.created?.(request) : undefined;
+    if (!created) reply();
+    return Promise.resolve(created)
+      .catch(() => undefined)
+      .then(() => {
+        if (created) reply();
+        return succeeded ? this.onSucceeded?.(request, response.result ?? {}) : undefined;
+      })
       .then(() => this.lifecycle.settle({ ...request, succeeded }));
   }
 

@@ -149,11 +149,12 @@ export class SessionDirectoryQuery {
     private readonly now: () => number,
   ) {}
 
-  private candidate(row: Registration): DirectoryCandidate | undefined {
+  /** `listing`: a whole-project inventory, which never shows an ephemeral Quick Chat. */
+  private candidate(row: Registration, listing: boolean): DirectoryCandidate | undefined {
     const { sessionId } = row;
     if (sessionId.startsWith("pet-work-")) return;
     const state = this.current(row);
-    if (!state || state.outputRecoveryIncomplete) return;
+    if (!state || state.outputRecoveryIncomplete || (listing && state.ephemeral)) return;
     return {
       ...row,
       rootId: state.project?.mainRootId ?? unassignedSessionProject,
@@ -453,7 +454,7 @@ export class SessionDirectoryQuery {
           "SELECT * FROM registered_sessions WHERE projectId=?" + query + " ORDER BY sessionId",
           command.sessionId ? [project, command.sessionId] : [project],
         )) {
-          const candidate = this.candidate(row);
+          const candidate = this.candidate(row, !command.sessionId);
           if (candidate) rows.push(candidate);
         }
       }
