@@ -168,6 +168,7 @@ test.each(
     const unified: StreamEvent[] = [];
     const sequence: string[] = [];
     const seen: string[] = [];
+    const started: string[][] = [];
     let stops: unknown;
     const runtime = new CodexRuntime(
       {
@@ -179,6 +180,7 @@ test.each(
         client: { command: process.execPath, args: [server(), flow, mode] },
       },
       {
+        onTurnStarted: (threadId, turnId) => started.push([threadId, turnId]),
         onNotification: (method, params) => {
           const record = params as { turnId?: string; turn?: { id?: string }; stops?: unknown };
           const turnId = record?.turn?.id ?? record?.turnId;
@@ -215,6 +217,7 @@ test.each(
       unified.length = 0;
       sequence.length = 0;
       seen.length = 0;
+      started.length = 0;
     }
     const sending = runtime.send({ text: "go" }, sink);
     const stopping2 = stopping ? Promise.all([runtime.interrupt(), runtime.interrupt()]) : null;
@@ -224,6 +227,7 @@ test.each(
 
     const events = second ? perTurn : unified;
     expect(handle.turnId).toBe(own);
+    expect(started).toEqual([["t-fake", own]]);
     expect(stops).toEqual(stopping ? [own] : []);
     expect(chunks.map((chunk) => [chunk.turnId, chunk.offset, chunk.delta])).toEqual(
       stopping

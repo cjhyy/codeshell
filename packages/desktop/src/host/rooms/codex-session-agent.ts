@@ -63,7 +63,6 @@ export class CodexSessionRoomAgent implements RoomAgent {
   private closing?: Promise<void>;
   private lease?: Awaited<ReturnType<CodexRoomLaunch>>;
   private approvals = 0;
-  private announcedTurnId?: string;
   private runtimeTurnId?: string;
 
   constructor(
@@ -99,7 +98,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
   async submitTurn(input: RoomTurnInput, context: RoomTurnContext): Promise<RoomTurnDelivery> {
     if (!this.running || this.active) return "rejected";
     this.active = context;
-    this.announcedTurnId = this.runtimeTurnId = undefined;
+    this.runtimeTurnId = undefined;
     let readyForHandoff = false;
     let handedOff = false;
     let providerStarted = false;
@@ -121,10 +120,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
           attachments,
         },
         (event) => {
-          if (event.type === "stream_request_start" && !providerStarted) {
-            providerStarted = true;
-            this.runtimeTurnId = this.announcedTurnId;
-          }
+          if (event.type === "stream_request_start") providerStarted = true;
           output.observe(event);
         },
       );
@@ -237,14 +233,9 @@ export class CodexSessionRoomAgent implements RoomAgent {
             : "read-only",
         approvalPolicy: !bypass && this.lease.canApproveNative ? "on-request" : "never",
         hooks: {
-          onNotification: (method, params) => {
-            if (method !== "turn/started" || !this.active || this.runtimeTurnId) return;
-            const notification = params as { threadId?: unknown; turn?: { id?: unknown } } | null;
-            if (
-              notification?.threadId === this.session?.runtimeSessionId &&
-              typeof notification?.turn?.id === "string"
-            )
-              this.announcedTurnId = notification.turn.id;
+          onTurnStarted: (threadId, turnId) => {
+            if (this.active && !this.runtimeTurnId && threadId === this.session?.runtimeSessionId)
+              this.runtimeTurnId = turnId;
           },
           onNativeApproval: (request) => this.approve(request),
         },

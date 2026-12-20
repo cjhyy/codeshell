@@ -162,6 +162,8 @@ export interface CodexRuntimeHooks {
    * only: for a host that needs item boundaries `StreamEvent` does not carry.
    */
   onNotification?: (method: string, params: unknown) => void;
+  /** A translated turn start, after filtering out other turns on a resumed thread. */
+  onTurnStarted?: (threadId: string, turnId: string) => void;
   /** Answer Codex's request_user_input tool through the owning CodeShell UI. */
   onUserInput?: (request: { method: string; params: unknown }) => Promise<unknown> | unknown;
   /**
@@ -966,6 +968,20 @@ export class CodexRuntime {
         const turn = this.activeTurn;
         const turnId = notificationTurnId(params);
         if (turn && !turn.id && turnId) this.bindTurnId(turn, turnId);
+        if (
+          turnId &&
+          turn?.id === turnId &&
+          this.threadId &&
+          objectOf(params)?.threadId === this.threadId
+        ) {
+          try {
+            this.hooks.onTurnStarted?.(this.threadId, turnId);
+          } catch (error) {
+            this.log("runtime.turn_started_hook_failed", {
+              error: error instanceof Error ? error.name : "unknown",
+            });
+          }
+        }
       }
       const turn = this.activeTurn;
       if (event.type !== "turn_complete" || !turn) {
@@ -1105,6 +1121,27 @@ export class CodexRuntime {
    * implicit yes.
    */
   private async onServerRequest(method: string, params: unknown): Promise<unknown> {
+    const starting = this.activeTurn;
+    if (
+      starting?.deferred &&
+      (method.includes("requestApproval") || method === "item/tool/requestUserInput")
+    ) {
+      // readline can dispatch several lines synchronously. Let send() consume
+      // an already received turn/start answer before the following request.
+      // Never wait for a future answer: the server may need our reply first.
+      await Promise.resolve();
+      if (
+        this.activeTurn !== starting ||
+        !starting.id ||
+        starting.completed ||
+        this.client.isClosed
+      ) {
+        if (method === "item/tool/requestUserInput") return { answers: {} };
+        if (method === "item/permissions/requestApproval")
+          return permissionsResponse(params, "decline");
+        return { decision: "decline" };
+      }
+    }
     // Codex asks for approval of OUR OWN MCP server's tools through
     // `mcpServer/elicitation/request`, NOT through `item/permissions/requestApproval`.
     // Measured: leaving it unhandled makes the app-server log
