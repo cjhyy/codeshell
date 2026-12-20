@@ -1,3 +1,4 @@
+import { providedSummaryFork, type ProvidedSummary } from "./provided-summary-fork.js";
 import { browserDisplay } from "./browser-display.js";
 import { expireRunContextReminders } from "./context-reminders.js";
 import { withReasoningEffort } from "../llm/reasoning-effort.js";
@@ -1320,24 +1321,8 @@ export class Engine {
   }
 
   /** Publish a fork from a summary the source's own model wrote. No model runs. */
-  createProvidedSummaryFork(
-    sourceSessionId: string,
-    options: { targetSessionId?: string; summary: string },
-  ): {
-    result: ForkSessionResult;
-    sourceRange: { fromEventId: string; toEventId: string };
-    estimatedTokens: number;
-  } {
-    const { sourceEventCount, ...sourceRange } =
-      this.sessionManager.wholeSourceRange(sourceSessionId);
-    const estimatedTokens = estimateTokens([{ role: "user", content: options.summary }]);
-    const result = this.sessionManager.createSummaryFork(sourceSessionId, {
-      ...options,
-      ...sourceRange,
-      sourceEventCount,
-      estimatedTokens,
-    });
-    return { result, sourceRange, estimatedTokens };
+  createProvidedSummaryFork(sourceSessionId: string, options: ProvidedSummary) {
+    return providedSummaryFork(this.sessionManager, sourceSessionId, options);
   }
 
   createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {

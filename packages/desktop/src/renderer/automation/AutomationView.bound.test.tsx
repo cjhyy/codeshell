@@ -37,7 +37,7 @@ const mk = (resumeSessionId: string | null, sessions: unknown[] = []) =>
   ({
     job: { ...baseJob, resumeSessionId },
     projects: [],
-    sessions,
+    sessions: [],
     conversations: sessions.map((link: any) => ({
       sessionId: link.session.engineSessionId,
       title: link.session.title,

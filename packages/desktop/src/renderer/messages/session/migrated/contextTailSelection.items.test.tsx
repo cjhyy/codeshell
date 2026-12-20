@@ -1,8 +1,4 @@
-// The eight scenarios of the old MessageStream.context-tail-selection test
-// (select turns of a persisted history window and create a context package
-// from their raw event range) checked against the v3 main chat, where ChatView
-// renders the shared-client feed instead of MessageStream. Mapping:
-// docs/todo/session-v2-step6-test-migration/MessageStream.context-tail-selection.test.md
+// The top-bar request selects only the turns visible in the shared-client feed.
 import { expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -31,10 +27,11 @@ const history = [
   ),
 ];
 
-test("DIFFERS: the v3 main chat offers no turn selection; a selection request reads nothing", async () => {
+test("the v3 chat offers only visible turns and sends their ids without a second history read", async () => {
   ensureMiniDom();
   const f = await fixture(history);
   const bridgeCalls: string[] = [];
+  const forks: unknown[] = [];
   const previous = Object.getOwnPropertyDescriptor(window, "codeshell");
   Object.defineProperty(window, "codeshell", {
     configurable: true,
@@ -47,6 +44,10 @@ test("DIFFERS: the v3 main chat offers no turn selection; a selection request re
             ? undefined
             : (..._args: unknown[]) => {
                 bridgeCalls.push(String(name));
+                if (name === "forkSession") {
+                  forks.push(_args[0]);
+                  return Promise.resolve({ mode: "selection", sessionId: "target" });
+                }
                 return Promise.resolve(undefined);
               },
       },
@@ -68,7 +69,9 @@ test("DIFFERS: the v3 main chat offers no turn selection; a selection request re
       root.render(
         <ToastProvider>
           <ChatView
-            sessionFeed={() => <SessionMessages client={f.client} />}
+            sessionFeed={(_send, _trail, actions) => (
+              <SessionMessages client={f.client} actions={actions} />
+            )}
             messages={[]}
             sendBucket="p::s"
             engineSessionId="s"
@@ -100,7 +103,7 @@ test("DIFFERS: the v3 main chat offers no turn selection; a selection request re
           />
         </ToastProvider>,
       );
-      await f.client.open("s");
+      if (!request) await f.client.open("s");
       await flushMicrotasks();
     });
   await render(0);
@@ -108,13 +111,30 @@ test("DIFFERS: the v3 main chat offers no turn selection; a selection request re
   // The Host history is shown by the shared-client feed…
   expect(content(el)).toContain("RECENT visible owned task");
   expect(content(el)).toContain("OLD unrelated owned task");
-  // …but the request from the top bar opens nothing: no selectable turns, no merge
-  // action, no raw-event read and no fork. Old: MessageStream read the raw events,
-  // offered one button per turn (or an alignment notice) and forked the chosen range.
-  const nodes = all(el);
-  expect(nodes.filter((n) => props(n)["data-context-turn-index"] !== undefined)).toHaveLength(0);
-  expect(nodes.filter((n) => props(n)["data-context-action"] !== undefined)).toHaveLength(0);
-  expect(
-    bridgeCalls.filter((name) => name === "getSessionRawEvents" || name === "forkSession"),
-  ).toEqual([]);
+  const turns = all(el)
+    .map(props)
+    .filter((p) => p["data-context-turn-index"] !== undefined);
+  expect(turns).toHaveLength(2);
+  act(() => {
+    turns[1].onClick();
+  });
+  await act(async () => {
+    all(el)
+      .map(props)
+      .find((p) => p["data-context-action"] === "merge")
+      .onClick();
+    await flushMicrotasks();
+  });
+  expect(forks).toEqual([
+    {
+      sourceSessionId: "s",
+      mode: "selection",
+      incarnation: "stream",
+      watermark: 6,
+      turnIds: ["recent"],
+      includeToolHistory: false,
+    },
+  ]);
+  expect(bridgeCalls).not.toContain("getSessionRawEvents");
+  expect(f.calls.filter((call) => call.method === "session-v2/sessions/open")).toHaveLength(1);
 });

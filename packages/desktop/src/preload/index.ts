@@ -98,6 +98,7 @@ import type {
   DesktopHostStatus,
   RpcResponse,
   ForkSessionResult,
+  ForkSessionParams,
   StreamEventEnvelope,
   ApprovalRequestEnvelope,
   ApprovalResolvedEnvelope,
@@ -451,7 +452,10 @@ function rpc(
   timeoutMs: number = RPC_TIMEOUT_MS,
 ): Promise<RpcResponse> {
   const id = nextRpcId();
-  const sendIpc = () => rpcIpc(id, method, params, timeoutMs);
+  const sendIpc = () =>
+    method === "agent/forkSession" && (params?.mode === "summary" || params?.mode === "selection")
+      ? Promise.reject(new Error("Context packages require the workbench Host"))
+      : rpcIpc(id, method, params, timeoutMs);
   return agentCommandsHost && isDesktopAgentMethod(method)
     ? agentCommandsHost.agentCommand(method, params, timeoutMs, id, sendIpc)
     : sendIpc();
@@ -869,17 +873,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   keepWaitingForQuestion: (sessionId: string, requestId: string) =>
     rpc("agent/approvalKeepWaiting", { sessionId, requestId }),
   closeSession: (sessionId: string) => rpc("agent/closeSession", { sessionId }),
-  forkSession: (params: {
-    sourceSessionId: string;
-    targetSessionId?: string;
-    mode: "full" | "summary" | "selection";
-    forkKind?: "side";
-    throughEventId?: string;
-    ranges?: Array<{ fromEventId: string; toEventId: string }>;
-    includeToolHistory?: boolean;
-    summary?: string;
-    quickChatClaimId?: string;
-  }) => rpc("agent/forkSession", params).then(rpcResult<ForkSessionResult>),
+  forkSession: (params: ForkSessionParams) =>
+    rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>),
   compactSession: (sessionId: string) =>
     rpc("agent/query", { type: "compact", sessionId }).then(rpcResult) as Promise<{
       type: "compact";

@@ -5,7 +5,6 @@ import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMet
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
 import { useCloudProjectRuntime } from "./runtime/useCloudProjectRuntime";
 import { CloudProjectWorkspace } from "./runtime/CloudProjectWorkspace";
-import type { ContextPackageCreatedOptions } from "./MessageStream";
 import { Sidebar } from "./app/AppSidebar";
 import { ResponsiveSidebar, SIDEBAR_NAVIGATION_ID } from "./app/ResponsiveSidebar";
 import { useResponsiveSidebar } from "./app/useResponsiveSidebar";
@@ -91,7 +90,7 @@ import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
-import { copyContextPackageOverrides } from "./contextSelection";
+import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { parseExternalRuntimeModelKey } from "../shared/external-runtime-models";
 import type { ModelOption } from "./chat/ModelPill";
@@ -164,11 +163,7 @@ import {
   useExternalRuntimeModelCatalog,
   useSelectedExternalRuntimeModel,
 } from "./app/useExternalRuntimeModels";
-import {
-  noteDesktopModelChoice,
-  useSessionModelReconcile,
-  type WorkbenchModelRoute,
-} from "./app/useSessionModelReconcile";
+import { useSessionModelReconcile, type WorkbenchModelRoute } from "./app/useSessionModelReconcile";
 
 // Large, low-frequency pages stay off the chat startup path. Each route keeps
 // its own visible loading state through the Suspense boundaries below.
@@ -2230,40 +2225,16 @@ function App() {
 
   const handleContextPackageCreated = async (
     result: SelectionForkSessionResult | SummaryForkSessionResult,
-    sourceBucket: string,
     options?: ContextPackageCreatedOptions,
   ): Promise<void> => {
-    const projectId = activeProjectId;
-    const title = result.titleSuggestion?.trim() || t("chat.contextPackage.cardTitle");
-    await workbenchDirectory.refresh();
-    const target = workbenchDirectory
-      .project(projectId)
-      .sessions.find((row) => row.id === result.sessionId);
-    if (!target || target.archived) throw Error("Session unavailable");
-    if (title) await workbenchDirectory.meta(projectId, result.sessionId, { customTitle: title });
-    const bucket = bucketKey(projectId, result.sessionId);
-    const targetOverrides = copyContextPackageOverrides({
-      sourceBucket,
-      targetBucket: bucket,
-      modelOverrides,
-      permissionOverrides,
-      goalOverrides,
-      defaultModel: defaultActiveModelKey,
-      defaultPermission: defaultPermissionMode,
-    });
-    const inheritedModel = targetOverrides.modelOverrides[bucket];
-    const inheritedPermission = targetOverrides.permissionOverrides[bucket];
-    // Its history is the new Session's own; selecting it opens that.
-    engineToBucketRef.current.set(result.sessionId, bucket);
-    if (inheritedModel) {
-      noteDesktopModelChoice(bucket, inheritedModel);
-      setModelOverrides((prev) => ({ ...prev, [bucket]: inheritedModel }));
-    }
-    if (inheritedPermission) {
-      setPermissionOverrides((prev) => ({ ...prev, [bucket]: inheritedPermission }));
-    }
-    setGoalOverrides((prev) => ({ ...prev, [bucket]: false }));
-    if (options?.shouldActivate() ?? true) await handleSelectSession(projectId, result.sessionId);
+    await finishContextPackage(
+      workbenchDirectory,
+      activeProjectId,
+      result.sessionId,
+      result.titleSuggestion?.trim() || t("chat.contextPackage.cardTitle"),
+      handleSelectSession,
+      options,
+    );
   };
 
   /**
@@ -2307,7 +2278,6 @@ function App() {
               ? { titleSuggestion: t("chat.contextPackage.summaryTitle", { title: sourceTitle }) }
               : {}),
           },
-          bucket,
           { shouldActivate: () => activeBucketRef.current === bucket },
         );
       })
@@ -2866,7 +2836,10 @@ function App() {
                 <>
                   <ChatView
                     linkEvidence={feed.overview?.linkEvidence}
-                    sessionFeed={feed.render?.(busy ? undefined : runController.retryInput)}
+                    sessionFeed={feed.render?.(
+                      busy ? undefined : runController.retryInput,
+                      openSubagent,
+                    )}
                     messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending}
                     recoveryPending={recovery.outputRecoveryPending}
@@ -2889,11 +2862,8 @@ function App() {
                     handoffCharLimit={
                       parseExternalRuntimeModelKey(activeModelKey) ? MAX_HANDOFF_CHARS : undefined
                     }
-                    onContextPackageCreated={(result, options) =>
-                      handleContextPackageCreated(result, activeBucket, options)
-                    }
+                    onContextPackageCreated={handleContextPackageCreated}
                     contextSelectionRequest={contextSelectionRequest}
-                    onViewSubagent={openSubagent}
                     sendBucket={activeBucket}
                     onPrepareLinkSubmission={() => {
                       const context = prepareAttachmentSession();

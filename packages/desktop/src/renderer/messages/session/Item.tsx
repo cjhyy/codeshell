@@ -369,6 +369,19 @@ const Prose = React.memo(function Prose({
   );
 });
 
+export function ChildItems({ rows, childRows }: { rows: SessionItem[]; childRows: Children }) {
+  return browserGroups(rows).map((group) => {
+    const child = group[0]!;
+    return browserStep(child) ? (
+      <BrowserActivity key={itemKey(child)} items={group}>
+        {(row) => <Item item={row} childRows={childRows} />}
+      </BrowserActivity>
+    ) : (
+      <Item key={itemKey(child)} item={child} childRows={childRows} />
+    );
+  });
+}
+
 function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
   const { t } = useT(),
     { identity } = useScope();
@@ -405,16 +418,7 @@ function Body({ item, childRows }: { item: SessionItem; childRows: Children }) {
       const children = childRows.get(JSON.stringify([item.turnId, item.itemId])) ?? [];
       return (
         <SubAgent item={item}>
-          {browserGroups(children).map((group) => {
-            const child = group[0]!;
-            return browserStep(child) ? (
-              <BrowserActivity key={itemKey(child)} items={group}>
-                {(row) => <Item item={row} childRows={childRows} />}
-              </BrowserActivity>
-            ) : (
-              <Item key={itemKey(child)} item={child} childRows={childRows} />
-            );
-          })}
+          <ChildItems rows={children} childRows={childRows} />
           {item.childCount > children.length && (
             <ItemPages turnId={item.turnId} parentItemId={item.itemId} />
           )}

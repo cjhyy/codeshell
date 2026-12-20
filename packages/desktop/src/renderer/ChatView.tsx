@@ -20,8 +20,7 @@ import {
   Plug,
   X,
 } from "lucide-react";
-import type { ContextPackageCreatedHandler } from "./MessageStream";
-import type { SubagentSelection } from "./subagents/SubagentNavigation";
+import type { ContextPackageCreatedHandler } from "./contextSelection";
 import type { ActiveGoal } from "./types";
 import { loadHistory, pushHistory } from "./promptHistory";
 import { PermissionPill, type PermissionMode } from "./chat/PermissionPill";
@@ -152,7 +151,6 @@ interface Props {
   onContextPackageCreated?: ContextPackageCreatedHandler;
   onSummarizeToNewSession?: () => void;
   handoffCharLimit?: number;
-  onViewSubagent?: (selection: SubagentSelection) => void;
   contextSelectionRequest?: number;
   sendBucket?: string;
   /** Retain the operation ID of a draft restored before delivery. */
@@ -334,6 +332,10 @@ export function ChatView({
   onRemoveRemoteFile,
   messages,
   sessionFeed,
+  onContextPackageCreated,
+  onSummarizeToNewSession,
+  handoffCharLimit,
+  contextSelectionRequest,
   linkEvidence = NO_LINK_EVIDENCE,
   outputHistoryRecovery,
   deliveryEpoch = 0,
@@ -470,7 +472,7 @@ export function ChatView({
   const setLocalFilePaths: React.Dispatch<React.SetStateAction<string[]>> = (next) =>
     updateMetadataField("localFilePaths", next);
   const [dragOver, setDragOver] = useState(false);
-  const [contextSelectionOpen] = useState(false);
+  const [contextSelectionOpen, setContextSelectionOpen] = useState(false);
   // Lightbox for staged attachment thumbnails.
   const [zoomed, setZoomed] = useState<{ items: LightboxItem[]; index: number } | null>(null);
   const historyAttachment = useHistoryAttachment();
@@ -1973,6 +1975,17 @@ export function ChatView({
         </>,
         {
           onExtendGoal,
+          contextSelection:
+            localRuntime && onContextPackageCreated
+              ? {
+                  request: contextSelectionRequest,
+                  busy,
+                  onCreated: onContextPackageCreated,
+                  onChange: setContextSelectionOpen,
+                  onSummarize: onSummarizeToNewSession,
+                  handoffCharLimit,
+                }
+              : undefined,
           onAttachment: historyAttachment.onAttachment,
           onApproval: pendingApproval
             ? ({ request }) => {

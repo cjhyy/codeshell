@@ -792,7 +792,11 @@ export class DesktopHostServer {
     if (sessionInitialize) handler = this.sessionV2?.initialize;
     else if (!sessionRequest) {
       handler = this.methods.get(method);
-      if (handler?.historyRead === "session-v2") {
+      if (
+        handler?.historyRead === "session-v2" ||
+        (method === "agent/forkSession" &&
+          (params?.mode === "selection" || params?.mode === "summary"))
+      ) {
         itemGrant = session.version === 3 ? session.readGrant(itemRead) : undefined;
         if (!itemGrant) handler = undefined;
       }

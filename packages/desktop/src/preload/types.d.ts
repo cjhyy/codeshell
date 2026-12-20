@@ -242,17 +242,17 @@ export interface FullForkSessionParams {
 /** A summary of the whole source that its own main model already wrote; no model runs. */
 export interface SummaryForkSessionParams {
   sourceSessionId: string;
-  targetSessionId?: string;
   mode: "summary";
   summary: string;
 }
 
-/** Copy hand-picked source ranges; no model runs. */
+/** Copy hand-picked source turns; no model runs. */
 export interface SelectionForkSessionParams {
   sourceSessionId: string;
-  targetSessionId?: string;
   mode: "selection";
-  ranges: Array<{ fromEventId: string; toEventId: string }>;
+  turnIds: string[];
+  incarnation: string;
+  watermark: number;
   includeToolHistory?: boolean;
 }
 

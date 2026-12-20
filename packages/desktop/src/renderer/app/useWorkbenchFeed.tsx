@@ -8,6 +8,7 @@ import { openAfterRecoveryStatus } from "./workbenchRecoveryStatus";
 import type { SessionState } from "@cjhyy/code-shell-session-client";
 
 export type WorkbenchContext = NonNullable<NonNullable<SessionState["status"]>["context"]>;
+import { openChild, type SubagentSelection } from "../subagents/SubagentNavigation";
 import { workbenchClient } from "../session-connection";
 import { SessionMessages, type SessionMessageActions } from "../messages/session/SessionMessages";
 import { desktopBrowserActions } from "../messages/session/browserActions";
@@ -317,7 +318,10 @@ export function useWorkbenchFeed(controls: Controls) {
     !client.localInputs(sessionId, projectId).length;
   const render =
     client && sessionId && projectId && phase && !empty
-      ? (onRetry?: (id: string) => void) =>
+      ? (
+          onRetry?: (id: string) => void,
+          onViewSubagent?: (target: SubagentSelection) => void,
+        ) =>
           (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) =>
             waiting ? (
               <AwaitingRecoveryStatus key={bucket} />
@@ -329,6 +333,7 @@ export function useWorkbenchFeed(controls: Controls) {
                 sendEpoch={sendEpoch}
                 actions={{
                   ...interaction,
+                  onChild: onViewSubagent && openChild(onViewSubagent),
                   browser: hello && desktopBrowserActions(hello.hostId),
                   onReview: controls.review
                     ? ({ item, path }) => {

@@ -1,276 +1,137 @@
 import { describe, expect, it } from "bun:test";
-import type { RawTranscriptEvent } from "../preload/types";
-import {
-  buildSelectableContextTurns,
-  alignContextSelectionGroups,
-  copyContextPackageOverrides,
-  groupStreamItemsIntoContextTurns,
-  selectedTurnRanges,
-} from "./contextSelection";
-import type { Message } from "./types";
+import { delta, done, project, tool, result, user } from "../../scripts/session-items-fixture";
+import { contextTurns, finishContextPackage } from "./contextSelection";
 
-const event = (
-  id: string,
-  type: string,
-  turnNumber: number,
-  data: Record<string, unknown> = {},
-): RawTranscriptEvent => ({ id, type, turnNumber, timestamp: turnNumber, data });
+import { WorkbenchDirectory } from "./workbenchDirectory";
+import { directoryRow } from "./test-utils/directory.fixture";
 
-describe("MessageStream context selection", () => {
-  it("aligns a same-text tail by durable event identity, independently of its local row index", () => {
-    const turns = buildSelectableContextTurns(
-      [
-        event("old", "message", 0, { role: "user", content: "continue" }),
-        event("b1", "turn_boundary", 1),
-        event("recent", "message", 1, { role: "user", content: "continue" }),
-        event("b2", "turn_boundary", 2),
-      ],
-      false,
-    );
-    const groups = groupStreamItemsIntoContextTurns([
-      { id: "random-renderer-id", kind: "user", text: "continue", sourceEventId: "recent" },
-    ]);
-    expect(groups[0]?.selectionIndex).toBe(0);
-    expect(alignContextSelectionGroups(groups, turns)?.[0]?.selectionIndex).toBe(1);
+describe("v3 context selection", () => {
+  const { open } = project([
+    user("same", "first"),
+    delta("one"),
+    done("one"),
+    { ...user("same", "last"), runId: "end" },
+    { ...done("two"), runId: "end" },
+  ]);
+  const turns = open.turns.slice().reverse(),
+    items = turns.flatMap((t) => t.items ?? []);
+  const last = turns[1]!;
+  it("addresses the same-text tail by the turn's first user item", () => {
+    expect(contextTurns([last], items).map((t) => t.turnId)).toEqual(["end"]);
   });
-
-  it("does not replace a missing raw identity with a coincident submit id or UI position", () => {
-    const turns = buildSelectableContextTurns(
-      [
-        event("u1", "message", 0, { role: "user", content: "one", clientMessageId: "client" }),
-        event("b1", "turn_boundary", 1),
-      ],
-      false,
-    );
-    for (const user of [
-      { id: "ui", kind: "user", text: "one" },
-      { id: "ui", kind: "user", text: "one", sourceEventId: "missing", clientMessageId: "client" },
-    ])
-      expect(
-        alignContextSelectionGroups(groupStreamItemsIntoContextTurns([user]), turns),
-      ).toBeNull();
+  it("never substitutes another item or a local index for a missing anchor", () => {
+    expect(contextTurns([{ ...last, firstUserItemId: "missing" }], items)).toEqual([]);
     expect(
-      alignContextSelectionGroups(
-        groupStreamItemsIntoContextTurns([{ id: "ui", kind: "user", clientMessageId: "client" }]),
+      contextTurns(
+        [last],
+        items.filter((i) => i.turnId !== last.turnId),
+      ),
+    ).toEqual([]);
+  });
+  it("rejects reordered windows and duplicate ids", () => {
+    expect(contextTurns(open.turns, items)).toEqual([]);
+    expect(contextTurns([last, last], items)).toEqual([]);
+  });
+  it("excludes an unfinished tail and retains the previous complete turn", () => {
+    expect(
+      contextTurns([turns[0]!, { ...last, status: "inProgress" }], items).map((t) => t.turnId),
+    ).toEqual(["run"]);
+  });
+  it("skips unanchored and background turns", () => {
+    for (const turn of [
+      { ...last, firstUserItemId: undefined },
+      { ...last, trigger: "backgroundWake" as const },
+    ])
+      expect(contextTurns([turn], items)).toEqual([]);
+  });
+  it("does not promote a steer or an injected continuation into a task", () => {
+    for (const patch of [
+      { steer: true },
+      { withinRun: true },
+      { parentItemId: "nested" },
+      { clientMessageId: undefined },
+    ]) {
+      const changed = items.map((i) => (i.type === "userMessage" ? { ...i, ...patch } : i));
+      expect(contextTurns(turns, changed)).toEqual([]);
+    }
+  });
+  it("does not infer a system injection from user text", () => {
+    const { open } = project([user("<system-reminder>literal</system-reminder>"), done("ok")]);
+    expect(contextTurns(open.turns, open.turns[0]!.items!)).toHaveLength(1);
+  });
+  it("includes only visible identities even with identical prompts", () => {
+    expect(contextTurns(turns, items).map((t) => t.turnId)).toEqual(["run", "end"]);
+    expect(
+      contextTurns(
         turns,
-      )?.[0]?.selectionIndex,
-    ).toBe(0);
+        items.map((i) => (i.type === "userMessage" ? { ...i, clientMessageId: "duplicate" } : i)),
+      ),
+    ).toEqual([]);
   });
-
-  it("rejects reordered or noncontiguous display windows rather than forwarding unseen turns", () => {
-    const turns = buildSelectableContextTurns(
-      [0, 1, 2].flatMap((index) => [
-        event(`u${index}`, "message", index, { role: "user", content: "same" }),
-        event(`b${index}`, "turn_boundary", index + 1),
-      ]),
-      false,
-    );
-    for (const indices of [
-      [2, 1],
-      [0, 2],
-    ])
-      expect(
-        alignContextSelectionGroups(
-          groupStreamItemsIntoContextTurns(
-            indices.map((index) => ({
-              id: `ui${index}`,
-              kind: "user",
-              sourceEventId: `u${index}`,
-            })),
-          ),
-          turns,
-        ),
-      ).toBeNull();
-  });
-
-  it("groups complete turns, keeps tool cards with their turn and excludes a streaming tail", () => {
-    const turns = buildSelectableContextTurns(
-      [
-        event("meta", "session_meta", 0),
-        event("u1", "message", 0, { role: "user", content: "first" }),
-        event("a1", "message", 0, { role: "assistant", content: "answer" }),
-        event("tu1", "tool_use", 0, { toolCallId: "call-1" }),
-        event("tr1", "tool_result", 0, { toolCallId: "call-1", result: "ok" }),
-        event("b1", "turn_boundary", 1),
-        event("u2", "message", 1, { role: "user", content: "streaming" }),
-      ],
-      true,
-    );
-
-    expect(turns).toHaveLength(1);
-    expect(turns[0]).toMatchObject({
-      turnNumber: 0,
-      fromEventId: "u1",
-      toEventId: "b1",
-      eventIds: ["u1", "a1", "tu1", "tr1", "b1"],
-    });
-  });
-
-  it("only exposes units anchored by a user message", () => {
-    const turns = buildSelectableContextTurns(
-      [
-        event("context", "context_transfer", 0, { summary: "background" }),
-        event("context-boundary", "turn_boundary", 1),
-        event("assistant-only", "message", 1, { role: "assistant", content: "orphan" }),
-        event("assistant-boundary", "turn_boundary", 2),
-        event("u1", "message", 2, { role: "user", content: "recognizable turn" }),
-        event("a1", "message", 2, { role: "assistant", content: "answer" }),
-        event("b1", "turn_boundary", 3),
-      ],
-      false,
-    );
-
-    expect(turns).toHaveLength(1);
-    expect(turns[0]).toMatchObject({
-      fromEventId: "u1",
-      toEventId: "b1",
-      eventIds: ["u1", "a1", "b1"],
-      preview: "recognizable turn",
-    });
-  });
-
-  it("merges injected system-reminder work into the preceding task turn", () => {
-    const turns = buildSelectableContextTurns(
-      [
-        event("u1", "message", 0, { role: "user", content: "ship the release" }),
-        event("a1", "message", 0, { role: "assistant", content: "starting" }),
-        event("b1", "turn_boundary", 1),
-        event("reminder", "message", 1, {
-          role: "user",
-          content: "<system-reminder>background task finished</system-reminder>",
-          injected: true,
-        }),
-        event("task-reply", "message", 1, { role: "assistant", content: "verified" }),
-        event("b2", "turn_boundary", 2),
-        event("u2", "message", 2, { role: "user", content: "next request" }),
-        event("a2", "message", 2, { role: "assistant", content: "done" }),
-        event("b3", "turn_boundary", 3),
-      ],
-      false,
-    );
-
-    expect(turns).toHaveLength(2);
-    expect(turns[0]).toMatchObject({
-      preview: "ship the release",
-      fromEventId: "u1",
-      toEventId: "b2",
-      eventIds: ["u1", "a1", "b1", "reminder", "task-reply", "b2"],
-    });
-    expect(turns[1]).toMatchObject({ preview: "next request", fromEventId: "u2" });
-  });
-
-  it("groups rendered reminder continuations inside the same selectable task", () => {
-    const messages: Message[] = [
-      { kind: "user", id: "ui-u1", text: "ship the release" },
-      { kind: "assistant", id: "ui-a1", text: "starting", done: true },
-      {
-        kind: "user",
-        id: "ui-reminder",
-        text: "<system-reminder>background task finished</system-reminder>",
-        injected: true,
-      },
-      { kind: "assistant", id: "ui-task-reply", text: "verified", done: true },
-      { kind: "user", id: "ui-u2", text: "next request" },
-      { kind: "assistant", id: "ui-a2", text: "done", done: true },
-    ];
-
-    const groups = groupStreamItemsIntoContextTurns(messages);
-    expect(groups).toHaveLength(2);
-    expect(groups[0]?.selectionIndex).toBe(0);
-    expect(groups[0]?.items.map((item) => item.id)).toEqual([
-      "ui-u1",
-      "ui-a1",
-      "ui-reminder",
-      "ui-task-reply",
+  it("sizes individual handoff lines and excludes tools when the switch is off", () => {
+    const { open } = project([
+      user("x".repeat(13000)),
+      tool("t"),
+      result("t", "output"),
+      delta("ok"),
+      done("ok"),
     ]);
-    expect(groups[1]?.selectionIndex).toBe(1);
-  });
-
-  it("returns one closed event range for a continuous turn selection", () => {
-    const turns = buildSelectableContextTurns(
-      [
-        event("u1", "message", 0, { role: "user", content: "one" }),
-        event("b1", "turn_boundary", 1),
-        event("u2", "message", 1, { role: "user", content: "two" }),
-        event("b2", "turn_boundary", 2),
-        event("u3", "message", 2, { role: "user", content: "three" }),
-        event("b3", "turn_boundary", 3),
-      ],
-      false,
-    );
-
-    expect(selectedTurnRanges(turns, [1, 0])).toEqual([{ fromEventId: "u1", toEventId: "b2" }]);
-    expect(selectedTurnRanges(turns, new Set([2, 0]))).toEqual([
-      { fromEventId: "u1", toEventId: "b1" },
-      { fromEventId: "u3", toEventId: "b3" },
-    ]);
-    expect(() => selectedTurnRanges(turns, [3])).toThrow(/outside/i);
-  });
-
-  it("pins the source model and permission/plan mode onto the target without inheriting goal", () => {
-    expect(
-      copyContextPackageOverrides({
-        sourceBucket: "repo::source",
-        targetBucket: "repo::target",
-        modelOverrides: {},
-        permissionOverrides: {},
-        goalOverrides: { "repo::source": true },
-        defaultModel: "global-model",
-        defaultPermission: "plan",
-      }),
-    ).toEqual({
-      modelOverrides: { "repo::target": "global-model" },
-      permissionOverrides: { "repo::target": "plan" },
-      goalOverrides: { "repo::source": true, "repo::target": false },
-    });
-  });
-
-  it("sizes each turn the way the external handoff counts it", () => {
-    const turns = buildSelectableContextTurns(
-      [
-        event("u1", "message", 0, { role: "user", content: "x".repeat(100) }),
-        event("a1", "message", 0, { role: "assistant", content: "y".repeat(20_000) }),
-        event("tool1", "tool_result", 0, { result: "z".repeat(20_000) }),
-        event("b1", "turn_boundary", 1),
-        event("u2", "message", 1, { role: "user", content: "short" }),
-        event("b2", "turn_boundary", 2),
-      ],
-      false,
-    );
-    // One line is capped at 12k, so a huge reply cannot claim more than that.
-    expect(turns.map((turn) => turn.handoffChars)).toEqual([24_100, 5]);
-    expect(turns.map((turn) => turn.conversationChars)).toEqual([12_100, 5]);
+    const [entry] = contextTurns(open.turns, open.turns[0]!.items!);
+    expect(entry!.conversationChars).toBe(12000 + "ASSISTANT: ok".length);
+    expect(entry!.handoffChars).toBe(entry!.conversationChars + "TOOL sample: output".length);
   });
 });
 
-it("the context picker skips held Goal input without hiding a later same-text turn", () => {
-  const attempt = (id: string) =>
-    event(id, "message", 1, {
-      role: "user",
-      content: "same",
-      clientMessageId: id,
-      pendingRunInput: true,
-    });
-  const raw = [
-    event("before", "run_input_admitted", 0, { inputEventId: "held" }),
-    attempt("held"),
-    event("init", "error", 1, { phase: "initialization", runId: "held" }),
-    attempt("current"),
-    event("commit", "run_input_admitted", 1, { inputEventId: "current" }),
-    event("done", "turn_boundary", 1),
-    event("ordinary", "message", 2, { role: "user", content: "same" }),
-    event("background", "message", 2, {
-      role: "user",
-      content: "machine",
-      pendingRunInput: true,
-      injected: true,
-    }),
-    event("last", "turn_boundary", 2),
-  ];
-  const turns = buildSelectableContextTurns(raw, false);
-  expect(turns.map((turn) => turn.fromEventId)).toEqual(["current", "ordinary"]);
-  expect(turns.map((turn) => turn.conversationChars)).toEqual([4, 4]);
-  expect(turns.flatMap((turn) => turn.eventIds)).not.toContain("background");
-  expect(buildSelectableContextTurns(raw.slice(0, 4), false)).toEqual([]);
-  expect(raw[1]?.data.pendingRunInput).toBe(true);
+describe("v3 context package registration", () => {
+  it.each([true, false])(
+    "titles the Host session and rechecks focus after the write (still active %p)",
+    async (stay) => {
+      const directory = new WorkbenchDirectory();
+      directory.publish([directoryRow("source")]);
+      directory.select("p", "source");
+      directory.attach(async () => {
+        directory.publish([directoryRow("source"), directoryRow("target")]);
+        return true;
+      });
+      let active = true;
+      const writes: unknown[] = [];
+      directory.meta = async (...args) => {
+        writes.push(args);
+        active = stay;
+      };
+      const current = () => active;
+      await finishContextPackage(
+        directory,
+        "p",
+        "target",
+        "Title",
+        async (project, id, check) => {
+          expect(check).toBe(current);
+          directory.select(project, id);
+        },
+        { shouldActivate: current },
+      );
+      expect(writes).toEqual([["p", "target", { customTitle: "Title" }]]);
+      expect(directory.project("p").activeSessionId).toBe(stay ? "target" : "source");
+    },
+  );
+  it("rejects an unregistered, archived or wrong-project target before writing or selecting", async () => {
+    const directory = new WorkbenchDirectory();
+    directory.publish([
+      { ...directoryRow("archived"), archivedAt: 5 },
+      directoryRow("foreign", "other"),
+    ]);
+    const calls: string[] = [];
+    directory.meta = async () => {
+      calls.push("meta");
+    };
+    for (const id of ["missing", "archived", "foreign"]) {
+      await expect(
+        finishContextPackage(directory, "p", id, "Title", async () => {
+          calls.push("select");
+        }),
+      ).rejects.toThrow();
+    }
+    expect(calls).toEqual([]);
+  });
 });

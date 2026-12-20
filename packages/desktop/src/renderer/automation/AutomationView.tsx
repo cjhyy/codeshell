@@ -12,7 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Clock3, Link2, Loader2, PackageOpen, Play, Plus, Repeat2, Trash2 } from "lucide-react";
-import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../transcripts";
+import type { SessionIndex } from "../transcripts";
 import {
   parseSchedule,
   buildSchedule,
@@ -36,7 +36,8 @@ import { fmtRelative } from "./relativeTime";
 import { AutomationExecutionSettings } from "./AutomationExecutionSettings";
 import { AutomationTargetSettings, useAutomationProfiles } from "./AutomationTargetSettings";
 import { buildAutomationConversations, type AutomationConversation } from "./sessionOptions";
-import { isCaseInsensitivePlatform } from "./pathMatch";
+import { useHistoryDirectory } from "../sessions/useHistoryDirectory";
+import { useAutomationRuns, type AutomationRun } from "./automationHistory";
 import { useT, type TFunction } from "../i18n/I18nProvider";
 import type { TranslationKey } from "../i18n/dict";
 
@@ -122,137 +123,11 @@ function RunStatus({ status, t }: { status?: string; t: TFunction }) {
   );
 }
 
-type AutomationSessionLink = {
-  projectId: string | null;
-  session: SessionSummary;
-  run?: RunSummary;
-  disk?: DiskSessionMeta;
-  needsImport?: boolean;
-};
-
-export function automationSessionLinks(
-  job: AutomationSummary,
-  sessionIndices: Record<string, SessionIndex>,
-  runs: RunSummary[],
-  diskSessions: DiskSessionMeta[],
-): AutomationSessionLink[] {
-  const runsById = new Map(runs.map((r) => [r.runId, r]));
-  const runsBySessionId = new Map(
-    runs.filter((r) => r.sessionId).map((r) => [r.sessionId as string, r]),
-  );
-  // Matched by job NAME only. `lastRunId` used to be part of this, but nothing
-  // in production sets it (see the note at the detail header), so it only ever
-  // widened the predicate with a null.
-  const matchingRunIds = new Set(
-    runs.filter((r) => r.source === "automation" && r.cronJobName === job.name).map((r) => r.runId),
-  );
-
-  const out: AutomationSessionLink[] = [];
-  const seenRunIds = new Set<string>();
-  const seenSessionIds = new Set<string>();
-  for (const [projectBucketSegment, idx] of Object.entries(sessionIndices)) {
-    const projectId = projectBucketSegment === NO_REPO_KEY ? null : projectBucketSegment;
-    for (const session of idx.sessions) {
-      if (session.source !== "automation" || session.archived) continue;
-      const run = session.runId
-        ? runsById.get(session.runId)
-        : runsBySessionId.get(session.engineSessionId ?? session.id);
-      // A session that records its owning job is claimed by that id alone. The
-      // name match is only for legacy rows written before cronJobId existed.
-      const matches = session.cronJobId
-        ? session.cronJobId === job.id
-        : session.title === job.name ||
-          (session.runId ? matchingRunIds.has(session.runId) : false) ||
-          run?.cronJobName === job.name;
-      if (matches) {
-        // Locally-present session (found in a repo's session index) → already
-        // imported, so never flag it for import. Set explicitly so the render
-        // site can trust `link.needsImport` instead of re-deriving it.
-        out.push({ projectId, session, run, needsImport: false });
-        if (session.runId) seenRunIds.add(session.runId);
-        if (session.engineSessionId) seenSessionIds.add(session.engineSessionId);
-        seenSessionIds.add(session.id);
-      }
-    }
-  }
-
-  for (const run of runs) {
-    if (
-      run.source !== "automation" ||
-      !run.sessionId ||
-      seenRunIds.has(run.runId) ||
-      seenSessionIds.has(run.sessionId) ||
-      run.cronJobName !== job.name
-    ) {
-      continue;
-    }
-    out.push({
-      projectId: null,
-      run,
-      needsImport: true,
-      session: {
-        id: run.sessionId,
-        title: (run.cronJobName || run.objective || job.name || "automation").slice(0, 60),
-        createdAt: run.createdAt,
-        updatedAt: run.updatedAt,
-        engineSessionId: run.sessionId,
-        source: "automation",
-        runId: run.runId,
-        runStatus: run.status,
-      },
-    });
-  }
-
-  // Headless runs persist `automation:<jobId>:<promptHash>` as their
-  // clientMessageId; that identity decides ownership whenever it is present.
-  // Older or later-continued sessions fall back to the job prompt. Sharing a
-  // project and a time window with the job proves nothing: another automation
-  // in the same project would be claimed.
-  const promptNeedle = job.prompt.trim().slice(0, 36);
-  const ownRunPrefix = `automation:${job.id}:`;
-  for (const disk of diskSessions) {
-    if (
-      disk.origin !== "automation" ||
-      seenSessionIds.has(disk.engineSessionId) ||
-      (job.cwd && disk.cwd !== job.cwd)
-    ) {
-      continue;
-    }
-    const runIdentity = disk.clientMessageId?.startsWith("automation:")
-      ? disk.clientMessageId
-      : undefined;
-    const matches = runIdentity
-      ? runIdentity.startsWith(ownRunPrefix)
-      : promptNeedle.length > 0 && disk.title.includes(promptNeedle);
-    if (!matches) continue;
-    out.push({
-      projectId: null,
-      disk,
-      needsImport: true,
-      session: {
-        id: disk.id,
-        title: (disk.title || job.name || "automation").slice(0, 60),
-        createdAt: disk.updatedAt,
-        updatedAt: disk.updatedAt,
-        engineSessionId: disk.engineSessionId,
-        source: "automation",
-      },
-    });
-  }
-
-  return out.sort((a, b) => {
-    const at = a.run?.updatedAt ?? a.session.updatedAt;
-    const bt = b.run?.updatedAt ?? b.session.updatedAt;
-    return bt - at;
-  });
-}
-
 type ActionErrorSlot = "general" | "binding" | "target";
 
 export function AutomationView({
   initialAutomationId,
   onCreateConversational,
-  onOpenRunSession,
   onOpenDiskSession,
   onOpenSession,
   sessionIndices,
@@ -272,11 +147,7 @@ export function AutomationView({
   const { t } = useT();
   const detailId = useId();
   const [jobs, setJobs] = useState<AutomationSummary[] | null>(null);
-  const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [diskSessions, setDiskSessions] = useState<DiskSessionMeta[]>([]);
-  const [diskCursor, setDiskCursor] = useState<string | null>(null);
-  const [loadingConversations, setLoadingConversations] = useState(false);
-  const conversationsLoadingRef = useRef(false);
+  const directory = useHistoryDirectory();
   const [selected, setSelected] = useState<string | null>(initialAutomationId ?? null);
   useEffect(() => {
     if (initialAutomationId) setSelected(initialAutomationId);
@@ -295,61 +166,54 @@ export function AutomationView({
   const refresh = async () => {
     const seq = ++refreshSeq.current;
     try {
-      const [list, runList] = await Promise.all([
-        window.codeshell.listAutomations(),
-        window.codeshell.listRuns(),
-      ]);
+      const list = await window.codeshell.listAutomations();
       // Action and background refreshes can overlap; only the newest read lands.
       if (seq !== refreshSeq.current) return;
       setJobs(list);
-      setRuns(runList);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
-    }
-  };
-
-  const loadConversations = async (cursor?: string) => {
-    if (conversationsLoadingRef.current) return;
-    conversationsLoadingRef.current = true;
-    setLoadingConversations(true);
-    setError(null);
-    try {
-      const page = await window.codeshell.listDiskSessions({
-        limit: 100,
-        ...(cursor ? { cursor } : {}),
-      });
-      setDiskSessions((previous) => (cursor ? [...previous, ...page.sessions] : page.sessions));
-      setDiskCursor(page.nextCursor ?? null);
-    } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
-    } finally {
-      conversationsLoadingRef.current = false;
-      setLoadingConversations(false);
     }
   };
 
   useEffect(() => {
     void refresh();
-    void loadConversations();
   }, []);
-
   // Runs settle in the background (completion, auto-disable after a failed
   // trigger guard). Every scheduler lifecycle event refreshes the Host task
   // inbox, whose change feed therefore also keeps this open page current.
   useEffect(() => window.codeshell.taskInbox?.onChanged(() => void refresh()), []);
 
-  const conversations = useMemo(
-    () =>
-      buildAutomationConversations(sessionIndices, diskSessions, projects, {
-        includeArchived: true,
-        caseInsensitive: isCaseInsensitivePlatform(),
-        noProjectLabel: t("auto.projectOptions.noProject"),
-        unknownProjectLabel: t("auto.detail.unknownProject"),
-      }),
-    [sessionIndices, diskSessions, projects, t],
-  );
-
+  const rows = directory.unavailable ? null : directory.sessions;
+  const conversations = buildAutomationConversations(rows ?? [], projects, {
+    unassignedProject: window.codeshell.sessionV3?.unassignedProject,
+    noProjectLabel: t("auto.projectOptions.noProject"),
+    unknownProjectLabel: t("auto.detail.unknownProject"),
+  });
+  // Only the navigation callback needs the local id. Neither the picker nor
+  // execution history takes its data or job ownership from a local index.
+  const openConversation = (sessionId: string) => {
+    const row = rows?.find((r) => r.sessionId === sessionId);
+    const conversation = conversations.find((c) => c.sessionId === sessionId);
+    if (!row || !conversation || conversation.archived) return;
+    const projectId = conversation.projectId;
+    const local = Object.values(sessionIndices)
+      .flatMap((index) => index.sessions)
+      .find((s) => s.engineSessionId === sessionId);
+    if (local) return onOpenSession(projectId, local.id);
+    const cwd = row.workspace?.root ?? projects.find((p) => p.id === projectId)?.path;
+    if (cwd)
+      return onOpenDiskSession({
+        id: sessionId,
+        engineSessionId: sessionId,
+        cwd,
+        title: row.title,
+        updatedAt: row.lastActivityAt,
+        ...(row.source.origin === "automation" && { origin: "automation" }),
+      });
+    onOpenSession(projectId, sessionId);
+  };
   const detail = jobs?.find((j) => j.id === selected) ?? null;
+  const history = useAutomationRuns(directory.client, rows, detail, directory.generation);
   const detailErrors = detail ? actionErrors[detail.id] : undefined;
 
   useEffect(() => {
@@ -535,7 +399,10 @@ export function AutomationView({
                 t={t}
                 job={detail}
                 projects={projects}
-                sessions={automationSessionLinks(detail, sessionIndices, runs, diskSessions)}
+                sessions={history?.runs ?? []}
+                historyFailed={!!directory.error || directory.unavailable || history?.failed}
+                historyLoading={!history}
+                onOpenConversation={openConversation}
                 conversations={conversations}
                 bindingError={detailErrors?.binding}
                 targetError={detailErrors?.target}
@@ -545,11 +412,8 @@ export function AutomationView({
                     [detail.id]: { ...previous[detail.id], binding: undefined },
                   }))
                 }
-                conversationsLoading={loadingConversations}
-                onRefreshConversations={() => void loadConversations()}
-                onLoadMoreConversations={
-                  diskCursor ? () => void loadConversations(diskCursor) : undefined
-                }
+                conversationsLoading={directory.refreshing}
+                onRefreshConversations={() => void directory.refresh()}
                 onToggleEnabled={(next) =>
                   act(detail.id, "toggle:" + detail.id, () =>
                     next
@@ -584,9 +448,6 @@ export function AutomationView({
                 deleteBusy={!!pending["delete:" + detail.id]}
                 toggleBusy={!!pending["toggle:" + detail.id]}
                 saveBusy={!!pending["save:" + detail.id]}
-                onOpenRunSession={onOpenRunSession}
-                onOpenDiskSession={onOpenDiskSession}
-                onOpenSession={onOpenSession}
               />
             ) : (
               <div className="rounded-2xl border border-dashed p-6 text-sm text-muted-foreground">
@@ -637,7 +498,10 @@ export function AutomationDetail(props: {
     modelKey?: string | null;
   }) => void | Promise<unknown>;
   modelOptions?: ReadonlyArray<{ key: string; label: string }>;
-  sessions: AutomationSessionLink[];
+  sessions: AutomationRun[];
+  historyFailed?: boolean;
+  historyLoading?: boolean;
+  onOpenConversation: (sessionId: string) => void;
   conversations?: AutomationConversation[];
   bindingError?: string | null;
   onClearBindingError?: () => void;
@@ -650,9 +514,6 @@ export function AutomationDetail(props: {
   deleteBusy: boolean;
   toggleBusy: boolean;
   saveBusy: boolean;
-  onOpenRunSession: (run: RunSummary) => void;
-  onOpenDiskSession: (session: DiskSessionMeta) => void;
-  onOpenSession: (projectId: string | null, sessionId: string) => void;
 }) {
   const { job } = props;
   // `t` is normally supplied by the parent (which holds the provider-bound
@@ -970,11 +831,7 @@ export function AutomationDetail(props: {
         onLoadMore={props.onLoadMoreConversations}
         t={t}
         onSave={props.onSave}
-        onOpen={(conversation) => {
-          if (conversation.session)
-            props.onOpenSession(conversation.projectId, conversation.session.id);
-          else if (conversation.disk) props.onOpenDiskSession(conversation.disk);
-        }}
+        onOpen={(conversation) => props.onOpenConversation(conversation.sessionId)}
       />
 
       <AutomationTargetSettingsForJob
@@ -1246,7 +1103,7 @@ export function AutomationDetail(props: {
         )}
       </div>
 
-      {!job.resumeSessionId && (
+      {(!job.resumeSessionId || sessions.length > 0) && (
         <div className="min-w-0 rounded-2xl border border-border/70 bg-card p-4">
           <div className="mb-3 flex items-center justify-between gap-3">
             <div>
@@ -1256,46 +1113,45 @@ export function AutomationDetail(props: {
               <p className="mt-1 text-xs text-muted-foreground">
                 {lastSession
                   ? t("auto.detail.recentAt", {
-                      when: shortDate(lastSession.run?.updatedAt ?? lastSession.session.updatedAt),
+                      when: shortDate(lastSession.when),
                     })
-                  : t("auto.detail.noSession")}
+                  : props.historyFailed || props.historyLoading
+                    ? null
+                    : t("auto.detail.noSession")}
               </p>
             </div>
-            {/* The "view last run" button is gone: `lastRunId` is only ever set
-                by bindCronToRunManager, and production automation runs through
-                startAutomation({ runner }) — a plain Engine Session, never
-                RunManager. So the field was permanently null and this button
-                never rendered. Automation history IS the session list below. */}
           </div>
+          {props.historyFailed && (
+            <p className="text-sm text-muted-foreground">{t("sessionItems.failed")}</p>
+          )}
+          {props.historyLoading && !props.historyFailed && (
+            <p className="text-sm text-muted-foreground">{t("auto.sessions.loading")}</p>
+          )}
           {sessions.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border/70 bg-muted/20 p-4 text-sm leading-relaxed text-muted-foreground">
-              {t("auto.detail.noJumpableSession")}
-            </div>
+            props.historyFailed || props.historyLoading ? null : (
+              <div className="rounded-xl border border-dashed border-border/70 bg-muted/20 p-4 text-sm leading-relaxed text-muted-foreground">
+                {t("auto.detail.noJumpableSession")}
+              </div>
+            )
           ) : (
             <ul className="space-y-1">
-              {sessions.map(({ projectId, session, run, disk, needsImport }) => {
-                // Trust the flag set at link synthesis (automationSessionLinks):
-                // local-present links carry needsImport=false, disk/run-only links
-                // carry true. The old per-row `props.sessions.find()` was O(rows²)
-                // and used a different predicate, risking re-import of an
-                // already-local session.
-                const status = run?.status ?? session.runStatus;
-                const when = run?.updatedAt ?? session.updatedAt;
+              {sessions.map(({ sessionId, turnId, title, status, when, result }) => {
                 return (
-                  <li key={`${projectId ?? NO_REPO_KEY}:${session.id}`}>
+                  <li key={JSON.stringify([sessionId, turnId])}>
                     <Button
                       type="button"
                       variant="ghost"
                       className="h-auto min-w-0 w-full flex-wrap justify-start gap-2 whitespace-normal rounded-xl px-3 py-3 text-left"
-                      onClick={() => {
-                        if (needsImport && run) props.onOpenRunSession(run);
-                        else if (disk) props.onOpenDiskSession(disk);
-                        else props.onOpenSession(projectId, session.id);
-                      }}
+                      onClick={() => props.onOpenConversation(sessionId)}
                     >
                       <Clock3 size={16} aria-hidden="true" className="text-muted-foreground" />
                       <span className="min-w-0 flex-1 basis-40">
-                        <span className="block truncate text-sm font-medium">{session.title}</span>
+                        <span className="block truncate text-sm font-medium">{title}</span>
+                        {result && (
+                          <span className="line-clamp-2 whitespace-pre-wrap break-words text-sm">
+                            {result}
+                          </span>
+                        )}
                         <span className="mt-1 flex flex-wrap items-center gap-2">
                           <small className="text-xs text-muted-foreground tabular-nums">
                             {shortDate(when)}
