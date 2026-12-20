@@ -159,6 +159,25 @@ export interface ToolResult {
    * be parsed to recover this outcome.
    */
   question?: AskUserQuestionOutcome;
+  /**
+   * Per-file changes the provider itself reported for this call (a Codex
+   * `fileChange` item), already structured; never derived from `result` text.
+   */
+  fileChanges?: ToolFileChange[];
+}
+
+/** One file a tool call changed, as its provider reported it. */
+export interface ToolFileChange {
+  path: string;
+  status?: "added" | "modified" | "deleted";
+  /** The new path of a moved file. */
+  movePath?: string;
+  /** Exactly as the provider sent it. */
+  diff?: string;
+  /** `content` is a whole added or deleted body; `unified` a unified diff. */
+  diffFormat?: "content" | "unified";
+  added?: number;
+  removed?: number;
 }
 
 /**

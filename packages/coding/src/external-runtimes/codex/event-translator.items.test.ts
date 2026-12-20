@@ -334,6 +334,25 @@ describe("Codex tool presentation", () => {
     expect(parseCodexFileChanges(raw)?.map((file) => file.diff)).toEqual(
       changes.map((change) => change.diff),
     );
+    // The same change list, structured once, so a history reader needs no Codex parser.
+    expect(patch!.type === "tool_result" && patch.result.fileChanges).toEqual([
+      {
+        path: "a.ts",
+        status: "modified",
+        diff: changes[0]!.diff,
+        diffFormat: "unified",
+        added: 1,
+        removed: 1,
+      },
+      {
+        path: "new.ts",
+        status: "added",
+        diff: changes[1]!.diff,
+        diffFormat: "content",
+        added: 2,
+        removed: 0,
+      },
+    ]);
     const [exit] = emit("item/completed", {
       item: command("exit", { status: "completed", aggregatedOutput: "boom", exitCode: 2 }),
     });

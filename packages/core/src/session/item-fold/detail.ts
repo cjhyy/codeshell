@@ -96,6 +96,10 @@ export function historyDetailField(
       if (event.result.uiVisibility === "hidden") return;
       const { withheld, shown, error } = displayedResult(event.result);
       if (withheld) return;
+      if (field === "diff" && file) {
+        const selected = event.result.fileChanges?.[file.index];
+        return selected?.path === file.path ? selected.diff : undefined;
+      }
       return field === "result" ? shown : field === "error" ? error : undefined;
     }
     case "agent_end":

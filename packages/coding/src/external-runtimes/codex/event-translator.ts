@@ -29,6 +29,28 @@ import {
   type TerminalReason,
 } from "@cjhyy/code-shell-core/extension";
 import { externalItemSource as itemSource, visiblePresentation } from "../shared/item-source.js";
+import { parseCodexFileChanges } from "./file-changes.js";
+
+type FileChange = NonNullable<
+  Extract<StreamEvent, { type: "tool_result" }>["result"]["fileChanges"]
+>[number];
+const FILE_STATUS = { add: "added", delete: "deleted", update: "modified" } as const;
+
+/** The app-server's own change list, structured once here for every consumer. */
+function fileChangesOf(changes: unknown): FileChange[] | undefined {
+  const files = parseCodexFileChanges(changes);
+  return files?.length
+    ? files.map(({ path, kind, movePath, diff, diffFormat, added, removed }) => ({
+        path,
+        status: FILE_STATUS[kind],
+        ...(movePath ? { movePath } : {}),
+        ...(diff !== undefined ? { diff } : {}),
+        ...(diffFormat ? { diffFormat } : {}),
+        added,
+        removed,
+      }))
+    : undefined;
+}
 
 /** MCP server name CodeShell advertises its own tools under. */
 const CODESHELL_MCP_SERVER = "codeshell_tools";
@@ -617,6 +639,7 @@ export class CodexEventTranslator {
       }
     }
     const errorMessage = toolErrorOf(item, type);
+    const fileChanges = type === "fileChange" ? fileChangesOf(item.changes) : undefined;
     const events: StreamEvent[] = [];
     // Correct the arguments first when they only materialized now, so the
     // recorded call shows what actually ran before its result.
@@ -641,6 +664,7 @@ export class CodexEventTranslator {
         presentation: presentationOf(type),
         ...(output !== undefined ? { result: output } : {}),
         ...(errorMessage ? { error: errorMessage, isError: true } : {}),
+        ...(fileChanges ? { fileChanges } : {}),
       },
       itemSource: itemSource(id),
     });

@@ -24,6 +24,7 @@ import {
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { codexRoomToolResult } from "./codex-room-items.js";
+import type { RoomSessionJournal } from "./room-journal.js";
 
 type CodexLaunchOptions = Pick<
   ExternalRuntimeSessionOptions,
@@ -72,6 +73,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
     private readonly onEvent: (event: RoomAgentEvent) => void,
     private readonly threadWriter?: () => CodexThreadWriter,
     private readonly startSession: StartRoomSession = startExternalRuntimeSession,
+    private readonly journal?: RoomSessionJournal,
   ) {}
 
   start(): void {
@@ -101,6 +103,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
     let readyForHandoff = false;
     let handedOff = false;
     let providerStarted = false;
+    const journal = this.journal?.turn(input);
     try {
       const attachments = await roomInputAttachments(this.room, input);
       await context.authorize();
@@ -110,7 +113,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
       this.lease?.assertCurrent();
       context.handoff(session.runtimeSessionId);
       handedOff = true;
-      const output = sessionRoomOutput(context, codexRoomToolResult);
+      const output = sessionRoomOutput(context, codexRoomToolResult, journal);
       const turn = await session.send(
         {
           text: input.text,
@@ -127,6 +130,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
       );
       if (turn.accepted !== true) {
         void turn.done.catch(() => {});
+        journal?.finish("replay_incomplete");
         this.stop();
         return "unknown";
       }
@@ -147,6 +151,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
         throw error;
       }
       if (providerStarted || error instanceof UnknownExternalRuntimeDelivery) {
+        journal?.finish("replay_incomplete");
         this.stop();
         return "unknown";
       }
