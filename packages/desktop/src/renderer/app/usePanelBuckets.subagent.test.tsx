@@ -17,13 +17,15 @@ const firstSelection: SubagentSelection = {
   agentId: "child-a",
   parentSessionId: "engine-parent-a",
   label: "Link investigation",
-  running: true,
+  turnId: "run",
+  childSessionId: "session-a",
 };
 const secondSelection: SubagentSelection = {
   agentId: "child-b",
   parentSessionId: "engine-parent-b",
   label: "Authorization investigation",
-  running: false,
+  turnId: "run",
+  childSessionId: "session-b",
 };
 
 describe("subagent conversation dock requests", () => {
@@ -350,6 +352,8 @@ describe("subagent conversation dock requests", () => {
     const originalIndices = hook.result.current.sessionIndices;
 
     await act(async () => {
+      hook!.result.current.openSubagent({ ...firstSelection, childSessionId: undefined });
+      hook!.result.current.openSubagent({ ...firstSelection, turnId: undefined });
       for (const agentId of [undefined, "", "   "]) {
         hook!.result.current.openSubagent({
           agentId,

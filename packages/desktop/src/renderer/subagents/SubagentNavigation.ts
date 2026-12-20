@@ -1,43 +1,47 @@
 import { createContext, useContext } from "react";
-import type { AgentMessage, ToolMessage } from "../types";
-import { parsedArgs } from "../tool-cards/utils";
-
-export type SubagentSummary = Pick<AgentMessage, "id" | "description" | "done"> &
-  Partial<Pick<AgentMessage, "name" | "startedAt" | "endedAt" | "error">>;
+import type { SessionItem, SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
+import type { SessionMessageActions } from "../messages/session/scope";
 
 export interface SubagentSelection {
-  agentId?: string;
   parentSessionId?: string | null;
+  /** Address in the root Session's journal. Never substitute the child Session id. */
+  agentId?: string;
+  turnId?: string;
+  parentItemId?: string;
+  childSessionId?: string;
   label?: string;
-  running?: boolean;
-  /** Lean summaries from this parent conversation, used until its disk catalog loads. */
-  agents?: readonly SubagentSummary[];
   /** Explicit chat reopen requests reset local list/detail navigation. */
   navigationNonce?: number;
 }
 
-export const SubagentNavigationContext = createContext<{
-  sessionId?: string | null;
-  agents: readonly SubagentSummary[];
-  onView: (selection: SubagentSelection) => void;
-} | null>(null);
+export type LinkedAgent = SessionItemOf<"subAgent"> & { childSessionId: string };
 
-export function useSubagentNavigation() {
-  return useContext(SubagentNavigationContext);
+export function linkedAgent(item: SessionItem): item is LinkedAgent {
+  return item.type === "subAgent" && item.agentKind === "native" && !!item.childSessionId;
 }
 
-/** Background launch results and follow-up tools carry the child's persisted ID.
- * Foreground launches also have an agent_start card; use it only when the task
- * description identifies a single child, otherwise let the user select one. */
-export function subagentIdForTool(
-  message: ToolMessage,
-  agents: readonly SubagentSummary[] = [],
-): string | undefined {
-  const args = parsedArgs(message);
-  if (typeof args.agent_id === "string" && args.agent_id.trim()) return args.agent_id.trim();
-  const resultId = message.result?.match(/^agent_id:\s*([A-Za-z0-9_-]+)\b/m)?.[1];
-  if (resultId) return resultId;
-  if (typeof args.description !== "string") return undefined;
-  const matches = agents.filter((agent) => agent.description === args.description);
-  return matches.length === 1 ? matches[0].id : undefined;
+export function selection(parentSessionId: string, item: LinkedAgent) {
+  return {
+    parentSessionId,
+    agentId: item.itemId,
+    turnId: item.turnId,
+    parentItemId: item.parentItemId,
+    childSessionId: item.childSessionId,
+    label: item.name || item.description || item.itemId,
+  };
+}
+
+export function openChild(
+  onView: (target: SubagentSelection) => void,
+): NonNullable<SessionMessageActions["onChild"]> {
+  return ({ sessionId, item, childSessionId }) => {
+    if (linkedAgent(item) && item.childSessionId === childSessionId)
+      onView(selection(sessionId, item));
+  };
+}
+
+// Delivery review in older message cards needs only the owning Session.
+export const SubagentNavigationContext = createContext<{ sessionId?: string | null } | null>(null);
+export function useSubagentNavigation() {
+  return useContext(SubagentNavigationContext);
 }

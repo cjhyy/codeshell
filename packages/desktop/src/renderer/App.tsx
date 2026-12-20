@@ -2984,7 +2984,10 @@ function App() {
               ) : (
                 <>
                   <ChatView
-                    sessionFeed={feed.render?.(busy ? undefined : runController.retryInput)}
+                    sessionFeed={feed.render?.(
+                      busy ? undefined : runController.retryInput,
+                      openSubagent,
+                    )}
                     messages={mainLocal.messages.filter((m) =>
                       feed.actionable("question", m.requestId),
                     )}
