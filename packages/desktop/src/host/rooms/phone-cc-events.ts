@@ -1,12 +1,8 @@
 import type { MobileServerEvent } from "@cjhyy/code-shell-core";
-import type { RoomKind, RoomManager } from "@cjhyy/code-shell-host/external-rooms";
+import type { RoomManager } from "@cjhyy/code-shell-host/external-rooms";
 import type { ReadCcRoom } from "../../shared/cc-room-reads.js";
 import type { RoomModeAuthority } from "../../main/cc-room/room-mode-authority.js";
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
-import type { TranscriptSubscriptionManager } from "../../main/cc-room/transcript-subscriptions.js";
-import {
-  mobileTranscriptSubscriberId,
-} from "@cjhyy/code-shell-server/mobile-remote";
 import type { AuthenticatedRoomPhoneEvent, RoomPhoneTransport } from "./phone-contracts.js";
 import { mobileRoomModeRequesterKey } from "../../main/cc-room/room-mode-authority.js";
 import { takeOverLinkedSessionAtHost } from "../../main/cc-room/linked-session-ipc.js";
@@ -15,11 +11,10 @@ export interface MobileCcRoomContext {
   roomManager: RoomManager;
   roomModes?: RoomModeAuthority;
   approvalBridge: Pick<ApprovalBridge, "respond" | "pendingRequests">;
-  transcriptSubscriptions: TranscriptSubscriptionManager;
+  opened?(id:string,status:string):Promise<void>;
   readCcRoom: ReadCcRoom;
   requireLinkedSessionPath?(cwd: unknown): Promise<string>;
   broadcastRoomState?(roomId: string): void;
-  roomMatchesTranscript(roomId: string, cwd: string, sessionId: string, kind: RoomKind): boolean;
   assertCurrent?(): void;
   remote: RoomPhoneTransport;
 }
@@ -27,7 +22,7 @@ export interface MobileCcRoomContext {
 /**
  * CC Room (external `claude` CLI sessions) for mobile — mirrors the desktop
  * ccRoom:* IPC handlers, reusing the SAME core discovery + roomManager
- * backend. Discovery replies (probe/listSessions/readHistory) go per-device;
+ * backend. Discovery replies (probe/listSessions) go per-device;
  * open and approval-response feed the shared roomManager / approvalBridge
  * (the room is dual-ended, like desktop). listSessions echoes the cwd so a
  * phone that has since switched projects can discard a stale reply.
@@ -124,10 +119,7 @@ export async function handleCcRoomEvent(
             },
           },
         });
-        const transcript =
-          event.transcriptLimit && result.status !== "missing"
-            ? subscribeOnOpen(ctx, event, result.roomId)
-            : undefined;
+        await ctx.opened?.(result.roomId,result.status);
         reply({
           type: "ccRoom.opened",
           roomId: result.roomId,
@@ -138,7 +130,6 @@ export async function handleCcRoomEvent(
           modelKey: result.modelKey ?? null,
           changed: result.changed,
           ...(requestId ? { requestId } : {}),
-          ...(transcript ? { transcript } : {}),
         });
         // Other phones and Desktop windows must not keep showing the old mode.
         if (result.changed) ctx.broadcastRoomState?.(result.roomId);
@@ -190,54 +181,6 @@ export async function handleCcRoomEvent(
       }
       return;
     }
-    if (event.type === "ccRoom.subscribeTranscript") {
-      const kind = event.kind ?? "claude-code";
-      if (!ctx.roomMatchesTranscript(event.roomId, event.cwd, event.sessionId, kind)) {
-        throw new Error("cc-room transcript subscription does not match the opened room");
-      }
-      const snapshot = ctx.transcriptSubscriptions.subscribe({
-        subscriberId: mobileTranscriptSubscriberId(event.viewerId ?? ""),
-        roomId: event.roomId,
-        cwd: event.cwd,
-        sessionId: event.sessionId,
-        kind,
-        limit: event.limit,
-      });
-      reply({
-        type: "ccRoom.transcriptSubscribed",
-        roomId: event.roomId,
-        sessionId: event.sessionId,
-        ...snapshot,
-      });
-      replayPendingApprovals(event.roomId);
-      return;
-    }
-    if (event.type === "ccRoom.unsubscribeTranscript") {
-      ctx.transcriptSubscriptions.unsubscribe(
-        mobileTranscriptSubscriberId(event.viewerId ?? ""),
-        event.roomId,
-      );
-      return;
-    }
-    if (event.type === "ccRoom.readHistory") {
-      const h = await ctx.readCcRoom("ccRoom/history", {
-        kind: event.kind ?? "claude-code",
-        cwd: event.cwd,
-        sessionId: event.sessionId,
-        limit: event.limit,
-        before: event.before,
-      });
-      reply({
-        type: "ccRoom.readHistory.ok",
-        sessionId: event.sessionId,
-        messages: h.messages,
-        hasMore: h.hasMore,
-        totalCount: h.totalCount,
-        startIndex: h.startIndex,
-        ...(event.before !== undefined ? { before: event.before } : {}),
-      });
-      return;
-    }
     if (event.type === "ccRoom.respondApproval") {
       ctx.assertCurrent?.();
       if (!ctx.approvalBridge.respond(event.roomId, event.requestId, event.decision)) {
@@ -254,29 +197,5 @@ export async function handleCcRoomEvent(
       ...("roomId" in event && event.roomId ? { roomId: event.roomId } : {}),
       ...(event.type === "ccRoom.respondApproval" ? { approvalRequestId: event.requestId } : {}),
     });
-  }
-}
-
-/** Subscribe the opening viewer in the same round trip as the open. A failure
- * is not the open's failure: the viewer falls back to ccRoom.subscribeTranscript. */
-function subscribeOnOpen(
-  ctx: MobileCcRoomContext,
-  event: Extract<AuthenticatedRoomPhoneEvent, { type: "ccRoom.openSession" }>,
-  roomId: string,
-): ReturnType<MobileCcRoomContext["transcriptSubscriptions"]["subscribe"]> | undefined {
-  const kind = event.kind ?? "claude-code";
-  try {
-    if (!event.viewerId || !ctx.roomMatchesTranscript(roomId, event.cwd, event.sessionId, kind))
-      return undefined;
-    return ctx.transcriptSubscriptions.subscribe({
-      subscriberId: mobileTranscriptSubscriberId(event.viewerId),
-      roomId,
-      cwd: event.cwd,
-      sessionId: event.sessionId,
-      kind,
-      limit: event.transcriptLimit ?? 150,
-    });
-  } catch {
-    return undefined;
   }
 }

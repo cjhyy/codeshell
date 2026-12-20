@@ -4,7 +4,6 @@ import {
   roomInputReceipt,
 } from "@cjhyy/code-shell-host/external-rooms";
 import {
-  mobileTranscriptSubscriberId,
   type TurnQueueDispatchResult,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import type { MobileServerEvent } from "@cjhyy/code-shell-core";
@@ -70,11 +69,10 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
     checkWriter: rooms.checkWriter,
     settleMobileUploadClaims: effects.settle,
     approvalBridge: rooms.approvals,
-    transcriptSubscriptions: rooms.transcripts,
+    opened: rooms.opened,
     readCcRoom: effects.read,
     requireLinkedSessionPath: requireRendererLinkedSessionPath,
     broadcastRoomState: rooms.changed,
-    roomMatchesTranscript: rooms.matches,
   };
   async function queued(dispatch: QueuedDispatch): Promise<TurnQueueDispatchResult> {
     const { event, deviceId, roomMode, assertRoomTarget } = dispatch;
@@ -400,14 +398,12 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         event.type === "room.open" ||
         event.type === "room.create" ||
         event.type === "room.close" ||
-        event.type === "ccRoom.openSession" ||
-        event.type === "ccRoom.unsubscribeTranscript"
+        event.type === "ccRoom.openSession"
       )
         proposals.revoke(viewerId);
       if (
         event.type === "room.open" ||
-        event.type === "room.create" ||
-        event.type === "ccRoom.unsubscribeTranscript"
+        event.type === "room.create"
       )
         rooms.modes.cancelRequester(mobileRoomModeRequesterKey(viewerId));
       if (
@@ -435,8 +431,6 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
         event = { ...event, cwd };
       }
       if (event.type.startsWith("ccRoom.")) {
-        let subscribed = false;
-        let watched: string | undefined;
         await handleCcRoomEvent(
           {
             ...ctx,
@@ -458,21 +452,12 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
             },
             remote: {
               ...remote,
-              sendToViewer: (v, e) => {
-                if (v === viewerId && e.type === "ccRoom.transcriptSubscribed") subscribed = true;
-                if (v === viewerId && e.type === "ccRoom.opened" && e.transcript)
-                  watched = e.roomId;
-                remote.sendToViewer(v, e);
-              },
               hasAuthenticatedViewer: (v, d) =>
                 !signal.aborted && remote.hasAuthenticatedViewer(v, d),
             },
           },
           event,
         );
-        if (event.type === "ccRoom.subscribeTranscript") return subscribed;
-        // Native re-subscribes this view after a Host restart, like a subscribe.
-        if (event.type === "ccRoom.openSession" && watched) return { transcriptRoomId: watched };
       } else {
         await handleRoomEvent(
           {
@@ -498,7 +483,6 @@ export function roomPhoneActions(rooms: Owned, effects: RoomPhoneEffects) {
       viewers.delete(viewer);
       queue.releaseViewer(viewer);
       rooms.modes.cancelRequester(mobileRoomModeRequesterKey(viewer));
-      rooms.transcripts.unsubscribeSubscriber(mobileTranscriptSubscriberId(viewer));
     },
     cancel(viewer: string) {
       proposals.revoke(viewer);

@@ -23,10 +23,9 @@ import type { RoomSessionJournal } from "./room-journal.js";
 import { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { assertExternalSessionIdle } from "../../main/cc-room/background-work-ipc.js";
 import { resolveLinkedSessionFromDisk } from "../../main/cc-room/linked-session-resolver.js";
-import { createRoomTranscriptSubscriptions } from "../../main/cc-room/transcript-subscriptions.js";
+import { RoomTranscriptTracker } from "../../main/cc-room/transcript-tracker.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
 import { createRoomModeAuthority } from "./mode.js";
-import { canonicalRoomDirectory } from "../../main/cc-room/room-mode-authority.js";
 
 type AgentFactory = ConstructorParameters<typeof RoomManager>[0]["createAgent"];
 type ModeSources = Pick<
@@ -41,7 +40,6 @@ export type RoomRuntimeEvent =
           | "room.message"
           | "room.list.ok"
           | "room.closed"
-          | "room.recovery"
           | "ccRoom.approvalRequest"
           | "ccRoom.approvalResolved";
       }
@@ -50,6 +48,7 @@ export type RoomRuntimeEvent =
 
 export function createOwnedRooms(
   options: ModeSources & {
+    ready?(): Promise<void>;
     directory: string;
     sessions: string;
     emit(event: RoomRuntimeEvent): void;
@@ -186,8 +185,11 @@ export function createOwnedRooms(
     assertExternalSessionAvailable: assertExternalSessionIdle,
     assertRoomWriterAvailable: (room) =>
       assertRoomProcessAvailable(processDirectory, ownerKeys(room)),
-    authorizeStart: (room) => modes.authorizeStart(room),
-    onRoomClosed: (roomId) => modes.revoke(roomId),
+    authorizeStart: (room) => {
+      modes.authorizeStart(room);
+      transcripts.endRoom(room.id);
+    },
+    onRoomClosed: (roomId) => { transcripts.endRoom(roomId); modes.revoke(roomId); },
     onRoomStateChanged: (roomId) => changed(roomId),
     createAgent: options.createAgent ?? createAgent,
     onMessage: (roomId, msg) => emit({ type: "room.message", roomId, msg }),
@@ -205,12 +207,19 @@ export function createOwnedRooms(
     roomManager: manager,
     approvalBridge: approvals,
   });
-  const transcripts = createRoomTranscriptSubscriptions({
-    roomManager: manager,
-    checkpointDir: join(options.directory, "transcript-checkpoints"),
-    broadcast: emit,
-    ...(options.journal && { journal: (roomId) => options.journal!(roomId).transcript() }),
+  const transcripts = new RoomTranscriptTracker({
+    checkpointDir: join(options.directory,"session-transcript-checkpoints"),
+    write: (id,events) => options.journal!(id).recordTranscript(events),
+    onFailure: (id,reason) => console.warn("[Rooms] transcript stopped",id,reason),
   });
+  async function opened(roomId:string,status:string) {
+    const revision=manager.roomRevision(roomId);
+    await options.ready?.();
+    if (!options.journal || (status!=="idle" && status!=="observing"))return;
+    const room=manager.getRoom(roomId);
+    if (!room?.claudeSessionId || manager.isOpen(roomId) || revision!==manager.roomRevision(roomId))return;
+    transcripts.start({roomId,cwd:room.cwd,kind:room.kind,sessionId:room.claudeSessionId});
+  }
   function publicRoom(room: RoomMeta): RoomPublic {
     return {
       ...room,
@@ -225,14 +234,5 @@ export function createOwnedRooms(
     const room = manager.getRoom(id);
     if (room) emit({ type: "room.changed", room: publicRoom(room) });
   }
-  function matches(roomId: string, cwd: string, sessionId: string, kind: RoomMeta["kind"]) {
-    const room = manager.getRoom(roomId);
-    return (
-      !!room &&
-      canonicalRoomDirectory(room.cwd) === canonicalRoomDirectory(cwd) &&
-      room.claudeSessionId === sessionId &&
-      room.kind === kind
-    );
-  }
-  return { manager, modes, approvals, transcripts, publicRoom, changed, matches, checkWriter };
+  return { manager, modes, approvals, transcripts, publicRoom, changed, opened, checkWriter };
 }

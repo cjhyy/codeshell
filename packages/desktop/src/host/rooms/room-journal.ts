@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import {
   isStreamDelta,
+  readOutputJournal,
   OutputDeltaJournal,
   SessionOutputJournal,
 } from "@cjhyy/code-shell-core/internal";
@@ -26,7 +27,7 @@ export interface RoomJournalOptions {
 
 /**
  * The output journal of one CLI room Session. Every provider event is written
- * here before the room driver lowers it to room messages, so history and the
+ * here, so history and the
  * live view read the same items a native or external-runtime Session has.
  * Item ids are the CLI's own (`itemSource.itemId`), so the same message from
  * the room driver and from the transcript follower is one item. One instance
@@ -42,6 +43,50 @@ export class RoomSessionJournal {
   private readonly prompts: { text: string; at: number }[] = [];
   private readonly replies = { roomAgent: new RoomReply(), fileTracker: new RoomReply() };
   private follower?: RoomTranscriptJournal;
+  private restored = false;
+  private readonly observed = new Set<string>();
+
+  recordTranscript(events: readonly StreamEvent[]): void {
+    this.transcript().write(events);
+    this.flush();
+    if (this.broken) throw Error("Room journal did not commit");
+  }
+
+  // A new Host has neither the previous driver's ids nor the last observed
+  // run in memory. Recover both from the same frozen journal prefix.
+  private restore() {
+    if (this.restored) return;
+    const { root, sessionId } = this.options;
+    let page = readOutputJournal(root, sessionId);
+    let active: string | undefined;
+    for (;;) {
+      for (const { event } of page.frames) {
+        if (!event) continue;
+        if (event.type === "session_started") active = event.runId;
+        if (event.type === "turn_complete" && event.agentId === undefined) active = undefined;
+        if (event.itemSource?.channel === "fileTracker") {
+          this.rememberObserved(event);
+          this.replies.fileTracker.observe(event);
+        } else if (event.itemSource?.channel === "roomAgent") {
+          const key = itemKey(event);
+          if (key !== undefined) this.driven.set(key, true);
+        }
+      }
+      if (page.complete || !page.next || page.status !== "ok") break;
+      page = readOutputJournal(root, sessionId, { after: page.next, through: page.through });
+    }
+    this.restored = true;
+    this.follower = new RoomTranscriptJournal(this, active);
+  }
+
+  rememberObserved(event: StreamEvent) {
+    const key = itemKey(event);
+    if (key === undefined) return true;
+    const marker = event.type + "\0" + key;
+    if (this.observed.has(marker)) return false;
+    this.observed.add(marker);
+    return true;
+  }
 
   constructor(private readonly options: RoomJournalOptions) {}
 
@@ -52,13 +97,15 @@ export class RoomSessionJournal {
   /** One provider turn, opened by the user's message. */
   turn(input: { text: string; clientMessageId?: string }): RoomJournalTurn {
     // The driver takes over: an observed turn left open ends here.
+    this.restore();
     this.follower?.close();
     return new RoomJournalTurn(this, input);
   }
 
   /** The writer for what the CLI's own transcript file shows. */
   transcript(): RoomTranscriptJournal {
-    return (this.follower ??= new RoomTranscriptJournal(this));
+    this.restore();
+    return this.follower!;
   }
 
   /** @internal The driver sent this prompt; its transcript echo is not a new turn. */
@@ -85,12 +132,12 @@ export class RoomSessionJournal {
 
   write(raw: StreamEvent, channel: RoomOutputChannel): void {
     if (this.broken) return;
+    if (channel === "roomAgent" && this.observed.has(raw.type + "\0" + itemKey(raw))) return;
     const event = this.prepare(this.replies[channel].observe(raw), channel);
     const key = channel === "roomAgent" ? itemKey(event) : undefined;
     if (key !== undefined) {
       this.driven.delete(key);
       this.driven.set(key, true);
-      if (this.driven.size > 4096) this.driven.delete(this.driven.keys().next().value!);
     }
     try {
       const deltas = this.open();
@@ -192,23 +239,22 @@ export class RoomJournalTurn {
  * are not written twice.
  */
 export class RoomTranscriptJournal {
-  private runId?: string;
-  /** Items this follower started, so a replayed record does not start them again. */
-  private readonly started = new Map<string, true>();
-
-  constructor(private readonly journal: RoomSessionJournal) {}
+  constructor(
+    private readonly journal: RoomSessionJournal,
+    private runId?: string,
+  ) {}
 
   write(events: readonly StreamEvent[]): void {
     for (const event of events) {
       if (event.type === "session_user_message") {
-        if (this.journal.echoed(event.text)) continue;
+        if (!this.journal.rememberObserved(event) || this.journal.echoed(event.text)) continue;
         this.close();
         this.open(event);
       } else if (event.type === "turn_complete" && event.agentId === undefined) {
         if (this.runId === undefined) continue;
         this.journal.write({ ...event, runId: this.runId }, "fileTracker");
         this.runId = undefined;
-      } else if (!this.journal.driverWrote(event) && this.first(event)) {
+      } else if (!this.journal.driverWrote(event) && this.journal.rememberObserved(event)) {
         const runId = this.runId ?? this.open();
         this.journal.write({ ...event, runId }, "fileTracker");
       }
@@ -223,17 +269,6 @@ export class RoomTranscriptJournal {
       "fileTracker",
     );
     this.runId = undefined;
-  }
-
-  /** Text and tool starts are whole records here; a second one is the same record again. */
-  private first(event: StreamEvent): boolean {
-    const key = itemKey(event);
-    if (key === undefined || event.type === "tool_result") return true;
-    const seen = `${event.type}\u0000${key}`;
-    if (this.started.has(seen)) return false;
-    this.started.set(seen, true);
-    if (this.started.size > 4096) this.started.delete(this.started.keys().next().value!);
-    return true;
   }
 
   private open(prompt?: Extract<StreamEvent, { type: "session_user_message" }>): string {

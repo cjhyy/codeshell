@@ -1,4 +1,4 @@
-import type { TranscriptSubscriptionManager } from "../../main/cc-room/transcript-subscriptions.js";
+import type { RoomTranscriptTracker } from "../../main/cc-room/transcript-tracker.js";
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 /**
  * RoomManager.onRoomEnded for Desktop. RoomManager calls it for EVERY way a
@@ -12,7 +12,7 @@ import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 export function publishRoomEnded(
   deps: {
     approvals: Pick<ApprovalBridge, "cancelRoom">;
-    transcripts: Pick<TranscriptSubscriptionManager, "endRoom">;
+    transcripts: Pick<RoomTranscriptTracker, "endRoom">;
     remote: { broadcast(event: { type: "room.closed"; roomId: string }): void };
   },
   roomId: string,

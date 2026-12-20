@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import type { ClaimedMobileUpload } from "@cjhyy/code-shell-server/mobile-remote";
 import type { ActivityHistoryWorker } from "../../main/activity-history-worker-client.js";
-import { RoomObservers } from "../../main/desktop-host/room-observers.js";
 import type { AuthenticatedRoomPhoneEvent } from "./phone-contracts.js";
 import type { ExternalRuntimeModelEntry } from "../../shared/external-runtime-models.js";
 import type { ReadCcRoom } from "../../shared/cc-room-reads.js";
@@ -39,7 +38,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     workbench?: { caller: DesktopHostIdentity; action: WorkbenchRoomCall };
   }>();
   const life = new AbortController();
-  const observations = new RoomObservers();
   const documents = new WeakSet<AbortSignal>();
   const currentSignal = () => running.getStore()?.signal ?? life.signal;
   // One writer per room Session: its driver and its transcript follower share it.
@@ -62,6 +60,10 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     directory: join(data, "mobile-remote"),
     sessions: sessionsRoot(),
     createAgent: sources.createAgent,
+    async ready(){
+      await running.getStore()?.creation;
+      currentSignal().throwIfAborted();
+    },
     beforeTurn: sources.beforeTurn && (async (room) => {
       await running.getStore()?.creation;
       currentSignal().throwIfAborted();
@@ -101,7 +103,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
     },
     emit(event) {
       if (event.type === "room.closed") {
-        observations.ended(event.roomId);
         desktop.forgetRoom(event.roomId);
       }
       if (event.type === "room.message") phone.observed(event.roomId, event.msg);
@@ -132,7 +133,7 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
   };
   const desktop = workbenchRoomActions(owned, () => {
     const view = running.getStore()?.workbench;
-    if (view?.action.op !== "linked" && view?.action.op !== "subscribe")
+    if (view?.action.op !== "linked")
       throw Error("No transcript observation request");
     return peer().call("rooms/backgroundWorkbench", { caller: view.caller }, currentSignal());
   });
@@ -184,7 +185,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         const { key } = document;
         documents.add(signal);
         signal.addEventListener("abort", () => {
-          observations.remove(key);
           desktop.release(key);
         }, { once: true, signal: life.signal });
       }
@@ -201,11 +201,6 @@ export function hostedRooms(peer: () => PrivateHostPeer, data: string, sources: 
         assertCurrent();
         return value;
       };
-      if (action.op === "subscribe")
-        return observations.subscribe(document.key, action.roomId, (_resume, pending) =>
-          invoke(AbortSignal.any([active, pending])),
-        );
-      if (action.op === "unsubscribe") observations.remove(document.key, action.roomId);
       return invoke(active);
     },
     async run(method: string, raw: unknown, signal: AbortSignal) {

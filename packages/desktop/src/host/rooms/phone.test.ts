@@ -73,8 +73,8 @@ test("an uncorrelated room command still fails as before", async () => {
   actions.close();
 });
 
-test("a view open that subscribed on open tells Native which room to re-subscribe", async () => {
-  const status = { seq: 1, ts: 10, from: "system", type: "status", text: "waiting" };
+test("a view open starts tracking before the phone can open its v3 session", async () => {
+  const tracked:string[]=[];
   const sent: Array<{ scope: string; id?: string; event: MobileServerEvent }> = [];
   const rooms = {
     manager: { setHostTurnHooks() {} },
@@ -88,17 +88,7 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
       }),
     },
     approvals: { pendingRequests: () => [] },
-    transcripts: {
-      subscribe: () => ({
-        active: true,
-        messages: [],
-        hasMore: false,
-        totalCount: 0,
-        roomCursor: 1,
-        roomActivity: [status],
-      }),
-    },
-    matches: () => true,
+    opened: async (id:string,status:string)=>{tracked.push(id,status);},
     changed: () => undefined,
   };
   const actions = roomPhoneActions(rooms as never, {
@@ -119,17 +109,10 @@ test("a view open that subscribed on open tells Native which room to re-subscrib
     requestId: "open-v",
     view: true,
   };
-  await expect(
-    actions.handle({ ...open, transcriptLimit: 150 } as never, new AbortController().signal),
-  ).resolves.toEqual({ transcriptRoomId: "room-v" });
+  await actions.handle(open as never, new AbortController().signal);
+  expect(tracked).toEqual(["room-v","idle"]);
   expect(sent.at(-1)?.event).toMatchObject({ type: "ccRoom.opened", status: "idle" });
-  expect(sent.at(-1)?.event).toMatchObject({
-    transcript: { roomCursor: 1, roomActivity: [status] },
-  });
-  // Without subscribe-on-open there is nothing for Native to resume.
-  await expect(
-    actions.handle(open as never, new AbortController().signal),
-  ).resolves.toBeUndefined();
+  expect(sent.at(-1)?.event).not.toHaveProperty("transcript");
   actions.close();
 });
 

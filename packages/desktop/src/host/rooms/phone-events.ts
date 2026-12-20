@@ -21,6 +21,7 @@ import type { AuthenticatedRoomPhoneEvent, RoomPhoneTransport } from "./phone-co
 import { replyRoomItemDetail } from "./phone-item-detail.js";
 
 export interface MobileRoomContext {
+  opened?(id:string,status:string):Promise<void>;
   roomManager: RoomManager;
   roomModes?: RoomModeAuthority;
   roomHistory?: RoomHistoryAccess;
@@ -109,6 +110,7 @@ export async function handleRoomEvent(
       });
       if (decided.trustedBypass) ctx.roomModes?.grantTrusted(room.id, room.cwd, room.kind);
       const opened = ctx.roomManager.open(room.id);
+      await ctx.opened?.(room.id,opened.status);
       ctx.remote.broadcast({
         type: "room.list.ok",
         rooms: ctx.roomManager.listRooms().map((r) => ctx.roomToPublic(r)),
@@ -124,6 +126,7 @@ export async function handleRoomEvent(
     }
     if (event.type === "room.open") {
       const res = ctx.roomManager.open(event.roomId);
+      await ctx.opened?.(event.roomId,res.status);
       ctx.remote.broadcast({
         type: "room.opened",
         roomId: event.roomId,
