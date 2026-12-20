@@ -91,7 +91,7 @@ function Fixture(){
   const workSessionRead={selection:id?{sessionId:id,phase:state.historyLoading?'loading':'ready',session:{phase:'ready',turns,visibleItems:turns.flatMap(t=>t.items),optimistic:[]}}:undefined};
   const app={...state,workSessionRead,projects,conversationRevision:historyGeneration.current,permissionMode:'default',
     approvals:[],unreadSessionIds:new Set(),loading:{sessions:state.catalogLoading,sessionHistory:state.historyLoading,
-      rooms:false,projects:false,roomHistory:false,ccSessions:false},ccSessions:[],ccProbe:null,ccCliKind:'claude-code',
+      rooms:false,projects:false,roomOpening:false,ccSessions:false},ccSessions:[],ccProbe:null,ccCliKind:'claude-code',
     logout:noop,respondApproval:noop,setPermissionMode:noop,extendGoal:noop,clearGoal:noop,leaveRoom:noop,
     setCcCliKind:noop,openCcSession:noop,respondCcApproval:noop,stopRun:noop,outputHistoryFailed:false,
     refreshSessions:cwds=>window.fixture.refreshes.push(cwds??null),

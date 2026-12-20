@@ -52,7 +52,8 @@ export function PhoneConversation({
   const read = app.workSessionRead;
   const roomSessionId = roomId ? "room-" + roomId : undefined;
   const selection = read?.selection?.sessionId === roomSessionId ? read?.selection : undefined;
-  const running = roomId ? workSelectionRunning(selection, roomSessionId)
+  const running = roomId
+    ? workSelectionRunning(selection, roomSessionId)
     : app.chat.run === "running" || app.chat.run === "waiting";
   const rows = useMemo(
     () => transcriptRows(app.chat.items, running).reverse(),
@@ -156,9 +157,18 @@ export function PhoneConversation({
         </View>
       ) : null}
       {roomId ? (
-        read && <WorkSessionTranscript key={roomId} read={read} selection={selection}
-          openSubagent={app.subagents ? (item) => app.subagents?.open("room-" + roomId, item.itemId) : undefined}
-        />
+        read && (
+          <WorkSessionTranscript
+            key={roomId}
+            read={read}
+            selection={selection}
+            openSubagent={
+              app.subagents
+                ? (item) => app.subagents?.open("room-" + roomId, item.itemId)
+                : undefined
+            }
+          />
+        )
       ) : (
         <FlatList
           {...transcriptPaint(roomId ?? sessionId, loadingHistory)}

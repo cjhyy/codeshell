@@ -76,7 +76,7 @@ function toolResultsOf(content: unknown): Extract<SessionTailEvent, { type: "too
 export function countClaudeMessages(raw: string): number {
   let count = 0;
   for (const line of raw.split("\n")) {
-    let entry;
+    let entry: { type?: string; message?: { content?: unknown } } | null;
     try {
       entry = JSON.parse(line);
     } catch {

@@ -8,7 +8,11 @@ import type {
 import { projectForCwd } from "../lib/format.js";
 import type { ConnStatus } from "./useRemoteSocket.js";
 
-import type { MobileSessionReads, WorkSessionSnapshot, WorkSelection } from "./mobileSessionReads.js";
+import type {
+  MobileSessionReads,
+  WorkSessionSnapshot,
+  WorkSelection,
+} from "./mobileSessionReads.js";
 import type { RemoteApp } from "./remoteAppTypes.js";
 import type { SessionView } from "../session/mobileSession.js";
 import { useState } from "react";
@@ -119,8 +123,7 @@ export class RoomBrowserModel {
   constructor(
     private readonly send: (event: MobileClientEvent, generation: number) => boolean,
     private readonly timers: RoomBrowserTimers = realTimers,
-  ) {
-  }
+  ) {}
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -379,10 +382,16 @@ export class RoomBrowserModel {
   activity(roomId: string, lastActivityAt: number, changed: boolean) {
     const record = this.records.get(roomId);
     if (!record || !this.online || !this.catalogReady) return;
-    const unread = changed && this.state.detail?.roomId !== roomId
-      ? Math.min(MAX_UNREAD, record.unread + 1) : record.unread;
+    const unread =
+      changed && this.state.detail?.roomId !== roomId
+        ? Math.min(MAX_UNREAD, record.unread + 1)
+        : record.unread;
     if (unread === record.unread && record.lastActivityAt >= lastActivityAt) return;
-    this.records.set(roomId, { ...record, unread, lastActivityAt: Math.max(record.lastActivityAt, lastActivityAt) });
+    this.records.set(roomId, {
+      ...record,
+      unread,
+      lastActivityAt: Math.max(record.lastActivityAt, lastActivityAt),
+    });
     this.update({ ...this.state, list: this.buildList(this.state.list.status) });
   }
 
@@ -427,8 +436,10 @@ export function useRoomBrowser(
     if (status !== "online") model.disconnected(connectionGeneration);
   }, [model, status, connectionGeneration]);
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
-  const id = enabled && status === "online" && !state.list.stale && state.detail?.phase === "ready"
-    ? "room-" + state.detail.roomId : undefined;
+  const id =
+    enabled && status === "online" && !state.list.stale && state.detail?.phase === "ready"
+      ? "room-" + state.detail.roomId
+      : undefined;
   const read = useBrowserSession(reads, snapshot, id, connectionGeneration);
   return useMemo((): RoomBrowser | undefined => {
     if (!enabled) return undefined;
@@ -498,7 +509,10 @@ export function useRoomListRequest(
 
 /** Read a second Session without changing the foreground input target or its draft. */
 function useBrowserSession(
-  reads: MobileSessionReads, snapshot: WorkSessionSnapshot, id: string | undefined, generation: number,
+  reads: MobileSessionReads,
+  snapshot: WorkSessionSnapshot,
+  id: string | undefined,
+  generation: number,
 ): RemoteApp["workSessionRead"] | undefined {
   const [attempt, retry] = useState(0);
   const [opened, setOpened] = useState<{
@@ -514,10 +528,14 @@ function useBrowserSession(
     if (!id || !ready) return;
     let current = true;
     const watch = reads.watchRoom(id);
-    setOpened({id, generation, watch});
+    setOpened({ id, generation, watch });
     void watch.ready.then(
-      (view) => { if (current) setOpened({id, generation, watch, view}); },
-      () => { if (current) setOpened({id, generation, watch, failed: true}); },
+      (view) => {
+        if (current) setOpened({ id, generation, watch, view });
+      },
+      () => {
+        if (current) setOpened({ id, generation, watch, failed: true });
+      },
     );
     return () => {
       current = false;
@@ -529,9 +547,16 @@ function useBrowserSession(
   const session = current?.watch.valid() ? current.view?.state : undefined;
   const selection: WorkSelection = {
     sessionId: id,
-    phase: snapshot.status === "upgrade" ? "upgrade" :
-      current && !current.watch.valid() ? "denied" :
-      current?.failed ? "error" : session ? "ready" : "loading",
+    phase:
+      snapshot.status === "upgrade"
+        ? "upgrade"
+        : current && !current.watch.valid()
+          ? "denied"
+          : current?.failed
+            ? "error"
+            : session
+              ? "ready"
+              : "loading",
     session,
     cwd: session?.session?.workspace?.root,
   };
@@ -540,13 +565,22 @@ function useBrowserSession(
     return current.view;
   }
   return {
-    ...snapshot, selection, hostId: reads.hostId, readFile: reads.readFile,
+    ...snapshot,
+    selection,
+    hostId: reads.hostId,
+    readFile: reads.readFile,
     retry: () => retry((n) => n + 1),
-    expand: async (turnId) => { await view().expand(turnId); },
-    collapse: async (turnId) => { await view().collapse(turnId); },
-    loadEarlier: async () => { if (view().state.hasOlder) await view().older(); },
+    expand: async (turnId) => {
+      await view().expand(turnId);
+    },
+    collapse: async (turnId) => {
+      await view().collapse(turnId);
+    },
+    loadEarlier: async () => {
+      if (view().state.hasOlder) await view().older();
+    },
     readItem: async (turnId, itemId) => {
-      const result = await view().readItems({turnId, itemIds: [itemId]});
+      const result = await view().readItems({ turnId, itemIds: [itemId] });
       const item = result.data.find((value) => value.itemId === itemId);
       if (!item) throw Error("Session item unavailable");
       return item;

@@ -13,16 +13,8 @@ type Scope = {
   id: string;
 };
 const ImageContext = createContext<Scope | undefined>(undefined);
-export function ChatImageScope({
-  api,
-  cwd,
-  id,
-  children,
-}: Scope & { children: ReactNode }) {
-  const scope = useMemo(
-    () => ({ api, cwd, id }),
-    [api, cwd, id],
-  );
+export function ChatImageScope({ api, cwd, id, children }: Scope & { children: ReactNode }) {
+  const scope = useMemo(() => ({ api, cwd, id }), [api, cwd, id]);
   return <ImageContext.Provider value={scope}>{children}</ImageContext.Provider>;
 }
 
@@ -49,10 +41,7 @@ export function ChatImage({
 }) {
   const { t } = usePhoneLanguage();
   const scope = useContext(ImageContext);
-  const relative =
-    scope &&
-    !markdown &&
-    chatAttachmentPath(path, scope.cwd, scope.id);
+  const relative = scope && !markdown && chatAttachmentPath(path, scope.cwd, scope.id);
   const [requested, setRequested] = useState(false);
   const workspace = scope?.cwd?.replace(/\\/g, "/").replace(/\/$/, "");
   const normalized = path?.replace(/\\/g, "/");

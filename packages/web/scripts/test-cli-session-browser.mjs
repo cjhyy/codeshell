@@ -56,7 +56,7 @@ function Fixture(){
     chat:{...initialChatState(),items:[{kind:'assistant',id:'owned-message',text:'Owned CLI transcript',done:true}],run:state.running?'running':'idle'},
     approvals:state.approving?[{requestId:'owned-approval',roomId:room.id,toolName:'Bash',summary:'Owned command',description:'Owned command',risk:'low'}]:[],
     permissionMode:'default',unreadSessionIds:new Set(),notice:state.notice,
-    loading:{sessions:false,sessionHistory:false,rooms:false,projects:false,roomHistory:state.historyLoading,ccSessions:false},
+    loading:{sessions:false,sessionHistory:false,rooms:false,projects:false,roomOpening:state.historyLoading,ccSessions:false},
     ccCliKind:state.kind,ccProbe:{available:true},ccSessions:[
       {sessionId:'owned-cli',firstMessage:long,cwd:'/owned/repo',messageCount:12},
       {sessionId:'unknown-count',firstMessage:'Unknown message count',cwd:'/owned/repo',lastModified:Date.now()-60000},

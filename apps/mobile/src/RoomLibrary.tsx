@@ -198,7 +198,11 @@ export function RoomLibrary({ browser, online }: { browser: Browser; online: boo
         />
       </View>
       {active && detail && browser.read && (
-        <WorkSessionTranscript key={active.roomId} read={browser.read} selection={browser.read.selection} />
+        <WorkSessionTranscript
+          key={active.roomId}
+          read={browser.read}
+          selection={browser.read.selection}
+        />
       )}
     </View>
   );

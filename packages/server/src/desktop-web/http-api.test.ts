@@ -1347,9 +1347,13 @@ test("old room coordinates cannot read originals or thumbnails", async () => {
   let calls = 0;
   const f = await fixture({
     sessionAttachment: async () => {
+      calls++;
       throw Error("wrong reader");
     },
-    sessionAttachmentThumbnail: () => ({ bytes: Buffer.from("thumb"), mime: "image/png" }),
+    sessionAttachmentThumbnail: () => {
+      calls++;
+      return { bytes: Buffer.from("thumb"), mime: "image/png" };
+    },
   });
   const query = new URLSearchParams({
     hostId: "fixture",
