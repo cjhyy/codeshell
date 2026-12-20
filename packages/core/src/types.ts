@@ -5,8 +5,8 @@ import type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 export type { OpenAIResponsesReplay } from "./llm/openai-responses-replay.js";
 
 import type { ProtocolStreamObservation, StreamEventMetadata } from "./protocol/stream-event.js";
-import type { TurnDiffSnapshot } from "./session/turn-diff-types.js";
-export type { TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
+import type { ToolFileChange, TurnDiffSnapshot } from "./session/turn-diff-types.js";
+export type { ToolFileChange, TurnDiffFile, TurnDiffSnapshot } from "./session/turn-diff-types.js";
 import type { GoalConfig, GoalLifecycleV1, GoalTerminal } from "./goal/lifecycle.js";
 import type { ProfileChoice } from "./session/profile-choice.js";
 import type {
@@ -164,20 +164,6 @@ export interface ToolResult {
    * `fileChange` item), already structured; never derived from `result` text.
    */
   fileChanges?: ToolFileChange[];
-}
-
-/** One file a tool call changed, as its provider reported it. */
-export interface ToolFileChange {
-  path: string;
-  status?: "added" | "modified" | "deleted";
-  /** The new path of a moved file. */
-  movePath?: string;
-  /** Exactly as the provider sent it. */
-  diff?: string;
-  /** `content` is a whole added or deleted body; `unified` a unified diff. */
-  diffFormat?: "content" | "unified";
-  added?: number;
-  removed?: number;
 }
 
 /**

@@ -8,7 +8,7 @@
  * plain JSON (`serializeFoldState` / `parseFoldState`) and bounded.
  */
 import type { SessionItemOf } from "../../protocol/session-v3-items.js";
-import type { ToolResult } from "../../types.js";
+import type { ToolFileChange, ToolResult } from "../../types.js";
 import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
 import { trackReply, terminalSegment, segmentId } from "./segments.js";
 import { updateChanges } from "./changes.js";
@@ -729,17 +729,7 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
 }
 
 /** Files with their diffs while the item's diff budget lasts; later ones are read per file. */
-function boundedFiles(
-  list: readonly {
-    path: string;
-    status?: "added" | "modified" | "deleted";
-    movePath?: string;
-    diff?: string;
-    diffFormat?: "content" | "unified";
-    added?: number;
-    removed?: number;
-  }[],
-) {
+function boundedFiles(list: readonly ToolFileChange[]) {
   let budget: number = sessionItemLimits.itemDiffBudget;
   const files = list.slice(0, sessionItemLimits.filesPerChange).map((file) => {
     const diff = file.diff === undefined ? undefined : boundedText(file.diff);

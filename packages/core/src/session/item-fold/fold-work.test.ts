@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { sessionItem, sessionTurn } from "../../protocol/session-v3-items.js";
+import type { ToolFileChange } from "../../types.js";
 import type { FoldEvent } from "./events.js";
 import {
   applyFoldOps,
@@ -191,6 +192,28 @@ test("an external CLI's items are not duplicated when observation hands over to 
     operations: 1,
     byType: { userMessage: 1, agentMessage: 2, commandExecution: 1 },
   });
+});
+
+test("a file change result keeps the provider's per-file metadata across a checkpoint", () => {
+  const change: ToolFileChange = {
+    path: "a.ts",
+    movePath: "b.ts",
+    status: "modified",
+    diff: "-a\n+b",
+    diffFormat: "unified",
+    added: 1,
+    removed: 1,
+  };
+  const { snapshot } = project(
+    [
+      start(),
+      call("edit", "Edit", { presentation: "fileChange" }),
+      result("edit", "Edit", { fileChanges: [change] }),
+      done(),
+    ],
+    [2],
+  );
+  expect(item(snapshot, R1, "edit").files).toEqual([{ ...change, diff: { text: change.diff } }]);
 });
 
 test("a withheld result never reaches the journal event or the item", () => {
