@@ -4,13 +4,11 @@ import type { DiskSessionMeta } from "@cjhyy/code-shell-server/storage";
 import { assertDesktopSessionId } from "../session-validation.js";
 
 /**
- * Remote read access to subagents: the same data Desktop's subagent panel
- * reads (child Sessions listed by parentSessionId, one child's folded
- * transcript). A device may read a child only when the top-level
+ * A device may read a child only when the top-level
  * Session it descends from passes the ordinary remote Session authority.
  */
 
-/** Children returned per request (Desktop's panel page size). */
+/** Children returned per remote request. */
 export const MAX_SUBAGENT_PAGE = 100;
 /** Nested children a remote may walk up through to reach the authorized Session. */
 const MAX_SUBAGENT_DEPTH = 8;
@@ -81,6 +79,23 @@ function summary(child: DiskSessionMeta): MobileSubagentSummary {
   };
 }
 
+// Only the live worker can issue an attempt. Keep credential lookup separate
+// from stop/guide dispatch and the caller's final authorization check.
+async function resolveSubagentControl(
+  deps: SubagentCommandDeps,
+  root: string,
+  parent: string,
+  child: string,
+  assertLineage: () => void,
+): Promise<MobileSubagentControl | undefined> {
+  try {
+    const live = await deps.control?.(root, parent, child, { action: "inspect" }, assertLineage);
+    return live?.control ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function handleSubagentCommand(
   deps: SubagentCommandDeps,
   event: SubagentEvent,
@@ -140,18 +155,16 @@ export async function handleSubagentCommand(
       reply({ type: "session.subagentControl.ok", ...target, status: result?.status ?? "stale" });
       return;
     }
-    const [events, live] = await Promise.all([
+    const [events, control] = await Promise.all([
       deps.readTranscript(sessionId),
-      deps
-        .control?.(root, parentSessionId, sessionId, { action: "inspect" }, assertLineage)
-        .catch(() => undefined),
+      resolveSubagentControl(deps, root, parentSessionId, sessionId, assertLineage),
     ]);
     assertLineage();
     reply({
       type: "session.subagentTranscript.ok",
       ...target,
       events,
-      ...(live?.control ? { control: live.control } : {}),
+      ...(control ? { control } : {}),
     });
   } catch (error) {
     if (event.type === "session.subagentControl") {
