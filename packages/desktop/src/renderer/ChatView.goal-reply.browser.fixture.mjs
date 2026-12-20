@@ -1,5 +1,5 @@
 /* Real ChatView + Tailwind: the goal question banner, answered through the main composer. */
-/* global window, requestAnimationFrame, KeyboardEvent, CompositionEvent */
+/* global window, document, getComputedStyle, requestAnimationFrame, KeyboardEvent, CompositionEvent */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -17,16 +17,47 @@ const output =
 await mkdir(output, { recursive: true });
 const source = `
 import React from 'react';import {createRoot} from 'react-dom/client';
-import {ChatView} from './ChatView';import {I18nProvider} from './i18n/I18nProvider';
-import {ToastProvider} from './ui/ToastProvider';import {saveUILanguage} from './uiLanguage';
+import {ChatView} from './ChatView';import {I18nProvider,useT} from './i18n/I18nProvider';
+import {ToastProvider,useToast} from './ui/ToastProvider';import {saveUILanguage} from './uiLanguage';
 import {applyTheme,saveTheme} from './theme';
+import {usePanelBuckets} from './app/usePanelBuckets';
+import {CCRoomView} from './cc-room/CCRoomView';
+import {BackgroundShellPanel} from './panels/BackgroundShellPanel';
 const noop=()=>{};
 window.codeshell={sttAvailable:async()=>({available:false}),listPluginCommands:async()=>[],onPluginCommandsChanged:()=>noop,listSkills:async()=>[],inspectAttachments:async()=>[],getProjectGitBranches:async()=>({isRepo:true,current:'main',branches:['main']}),localFileExists:async()=>true,sessionFileExists:async()=>true,readImageDataUrl:async()=>null,openPath:async(...args)=>{window.calls.push(['open',...args]);return ''},log:noop};
 window.codeshell.listBackgroundWork=async(id,opts)=>{
  window.calls.push(['background-work',id,opts.scope]);
  const row=(jobId,owner,finalText)=>({kind:'job',jobId,description:'Review draft',status:'completed',startedAt:1,finishedAt:2,finalText,sourceSession:{sessionId:owner,shortId:owner,current:id===owner}});
- return {items:[row('review-a','session-a','First record'),row('review-b','session-b','Wrong owner record'),row('review-b','session-a','Second record')]};
+ const items=[row('review-a','session-a','First record'),row('review-b','session-b','Wrong owner record'),row('review-b','session-a','Second record')];
+ if(window.progress) return {items:items.filter(item=>item.sourceSession.current).map(item=>({
+   ...item,jobKind:'drive-agent',cli:item.jobId==='review-a'?'claude':'codex',cwd:'/fixture'
+ }))};
+ return {items};
 };
+Object.assign(window.codeshell,{
+ onBrowserAnchorFromPopout:()=>noop,onBrowserAnchorRemoveFromPopout:()=>noop,
+ onBrowserAnchorUpdateFromPopout:()=>noop,syncBrowserAnchors:noop,
+});
+window.requests=[];
+window.addEventListener('codeshell:open-cli-session',event=>window.requests.push(event.detail));
+function ProgressDock({mode}){
+ const bucket='fixture::chat';
+ const owners=React.useRef(new Map(mode==='missing'?[]:[['session-a',bucket]]));
+ const {activePanelState:panel,onOpenCliSessionConsumed}=usePanelBuckets({
+   sessions:{activeBucket:bucket,activeBucketRef:React.useRef(bucket),activeProjectId:'fixture',
+     sessionIndices:{},sessionIndicesRef:React.useRef({})},
+   controls:{engineToBucketRef:owners},
+   quickChat:{quickChatSessions:{},quickChatSessionsRef:React.useRef({})},
+   stream:{},shell:{toast:useToast(),t:useT().t,setViewMode:noop},
+ });
+ window.panel=panel;
+ return <aside style={{position:'fixed',right:0,width:400,height:'100%'}}>
+   {panel.open && panel.requestKind==='ccRoom'
+     ? <CCRoomView cwd="/fixture" openRequest={panel.openCliSession}
+         onOpenRequestConsumed={nonce=>onOpenCliSessionConsumed(bucket,nonce)}/>
+     : mode==='standalone' && <BackgroundShellPanel sessionId="session-a"/>}
+ </aside>;
+}
 window.addEventListener('codeshell:open-file',event=>window.calls.push(['file',event.detail]));
 const question='请按 100% 显示查看当前原尺寸对照：[查看对照图](/fixture/compare.png)。这处效果在实际编辑时是否仍明显不一致？请回复“这处可接受”，或指出具体异常位置。';
 const initialGoal={objective:'优化设计工作台，一直优化到没有太多样式差异',goalId:'goal-one',revision:2,round:3,paused:false,setAtMs:Date.now()-251174000,activeMs:65000,waitingForUser:question};
@@ -40,7 +71,8 @@ const details={
  consent:()=>({waitingDetail:{level:'consent'}}),
 };
 const history=[{kind:'user',id:'human',text:'优化设计工作台'},{kind:'assistant',id:'assistant',text:'已完成当前对照，请确认这处效果。',done:true}];
-function Fixture({width=760,height=800,legacy=false,longQuestion=false,sendFailure='none',detail='none',taskWait=false}){
+function Fixture({width=760,height=800,legacy=false,longQuestion=false,sendFailure='none',detail='none',taskWait=false,progress}){
+ window.progress=progress;
  const [session,setSession]=React.useState('session-a');
  const [draft,setDraft]=React.useState('');
  const [goal,setGoal]=React.useState(()=>({...initialGoal,...(legacy?{activeMs:undefined}:{}),...(longQuestion?{waitingForUser:question+' 很长的问题内容。'.repeat(100)}:{}),...details[detail](longQuestion?question+' 很长的问题内容。'.repeat(100):question)}));
@@ -54,6 +86,7 @@ function Fixture({width=760,height=800,legacy=false,longQuestion=false,sendFailu
  const messages=taskWait?[...history,waiting]:openAsk?[...history,{kind:'ask_user',id:'ask',requestId:'owned-ask',question:'真正的 AskUser 问题',options:[{label:'继续'},{label:'停止'}]}]:history;
  return <main data-fixture-pane style={{position:'fixed',top:0,left:0,width,height,overflow:'hidden',display:'flex',flexDirection:'column'}}>
  <ChatView messages={messages} onSend={send} onQueueInput={queue} pendingGoalAnswer={pendingGoalAnswer} onCancelGoalAnswer={()=>setPendingGoalAnswer(undefined)} onStop={()=>setBusy(false)} onAskUserAnswer={(id,answer)=>window.calls.push(['ask',id,answer])} busy={busy} liveTurnActive={busy} permissionMode='default' onPermissionChange={noop} modelOptions={[{key:'fixture',label:'Fixture model',provider:'fixture',supportsVision:true}]} activeModelKey='fixture' onModelChange={noop} draft={draft} onDraftChange={setDraft} attachments={[]} onAttachmentsChange={noop} variant='main' activeProjectId='fixture' engineSessionId={session} sendBucket={session} goalEnabled activeGoal={goal} onGoalToggle={noop} onGoalPausedChange={paused=>setGoal(previous=>({...previous,paused}))} onUpdateGoal={noop} onDeleteGoal={noop} contextTokens={0} projects={[]} onSelectProject={noop} onAddProject={noop} configurationTarget={{projectId:'fixture'}} configurationAvailable conversationRoot='/fixture' conversationRootId='root' conversationRootStatus='ok'/>
+ {progress && <ProgressDock mode={progress}/>}
  </main>;
 }
 const root=createRoot(document.getElementById('root'));let generation=0;
@@ -148,6 +181,105 @@ async function check(name, test) {
   console.log("PASS " + name);
 }
 try {
+  const taskPage = (progress) => mount({ taskWait: true, progress, width: 600 });
+  const task = (page) => page.locator("[data-goal-wait] button");
+  const dialog = (page) => page.getByRole("dialog", { name: "Review draft" });
+  const overlay = (page) => page.locator("body > .fixed.inset-0[data-state]");
+  const progressButton = (scope, cli = "Codex") =>
+    scope.getByRole("button", { name: "查看 " + cli + " 进度", exact: true });
+  const codex = {
+    jobId: "review-b",
+    sourceSessionId: "session-a",
+    cliKind: "codex",
+    title: "Review draft",
+    cwd: "/fixture",
+  };
+  await check("Goal progress opens the owned task once and releases the modal", async () => {
+    const page = await taskPage("goal");
+    try {
+      await task(page).nth(1).click();
+      await dialog(page).getByText("Second record").waitFor();
+      await overlay(page).waitFor();
+      await page.screenshot({ path: path.join(output, "task-detail.png") });
+      await dialog(page).getByRole("button", { name: "刷新" }).click();
+      assert.ok(await dialog(page).getByText("Second record").isVisible());
+      await progressButton(dialog(page)).click();
+      const dock = page.locator("aside");
+      await dock.getByText("Second record").waitFor();
+      await frames(page);
+      await page.screenshot({ path: path.join(output, "task-progress.png") });
+      assert.deepEqual(await page.evaluate(() => window.requests), [codex]);
+      const { nonce, consumed, ...route } = await page.evaluate(() => window.panel.openCliSession);
+      assert.ok(nonce > 0 && consumed);
+      assert.deepEqual(route, { ...codex, externalSessionId: undefined });
+      assert.equal(await dialog(page).count(), 0);
+      assert.equal(await overlay(page).count(), 0);
+      assert.notEqual(
+        await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+        "none",
+      );
+      await dock.getByRole("button", { name: "刷新" }).click();
+      await page.keyboard.press("Tab");
+      const back = dock.getByRole("button", { name: "返回主会话" });
+      assert.ok(await back.evaluate((button) => button === document.activeElement));
+      await page.keyboard.press("Enter");
+      await back.waitFor({ state: "detached" });
+      await task(page).first().click();
+      await progressButton(dialog(page), "Claude Code").press("Enter");
+      await dock.getByText("First record").waitFor();
+      assert.equal(await dialog(page).count(), 0);
+      assert.equal(await overlay(page).count(), 0);
+      assert.deepEqual(await page.evaluate(() => window.requests), [
+        codex,
+        { ...codex, jobId: "review-a", cliKind: "claude-code" },
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+  await check("Goal progress keeps details and feedback when the owner is missing", async () => {
+    const page = await taskPage("missing");
+    try {
+      await task(page).nth(1).click();
+      await progressButton(dialog(page)).click();
+      await page.getByText("无法定位此任务所属的会话").waitFor();
+      assert.deepEqual(await page.evaluate(() => window.requests), [codex]);
+      assert.equal(await page.evaluate(() => window.panel.open), false);
+      assert.ok(await dialog(page).getByText("Second record").isVisible());
+      assert.ok(await overlay(page).isVisible());
+      await page.evaluate(() => window.fixture.setSession("session-b"));
+      await dialog(page).waitFor({ state: "detached" });
+      await overlay(page).waitFor({ state: "detached" });
+      assert.deepEqual(await page.evaluate(() => window.requests), [codex]);
+    } finally {
+      await page.close();
+    }
+  });
+  await check("Goal progress ignores unrelated requests and standalone links", async () => {
+    const page = await taskPage("standalone");
+    try {
+      await task(page).nth(1).click();
+      await dialog(page).getByText("Second record").waitFor();
+      await page.evaluate((request) => {
+        for (const detail of [{ ...request, autoOpen: true }, { ...request, cwd: "" }, request])
+          window.dispatchEvent(
+            new window.CustomEvent("codeshell:open-cli-session", { detail, cancelable: true }),
+          );
+      }, codex);
+      const dock = page.locator("aside");
+      await dock.getByText("Second record").waitFor();
+      assert.equal(await page.evaluate(() => window.panel.requestNonce), 1);
+      assert.ok(await dialog(page).getByText("Second record").isVisible());
+      await page.keyboard.press("Escape");
+      await dock.getByRole("button", { name: "返回主会话" }).click();
+      await progressButton(dock).click();
+      await dock.getByText("Second record").waitFor();
+      assert.equal(await page.evaluate(() => window.panel.requestNonce), 2);
+      assert.equal(await dialog(page).count(), 0);
+    } finally {
+      await page.close();
+    }
+  });
   await check("the waiting marker opens the exact task in the source session", async () => {
     const page = await mount({ taskWait: true });
     try {

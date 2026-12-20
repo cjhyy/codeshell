@@ -3,7 +3,13 @@ import { ExternalLink } from "lucide-react";
 import { useT } from "../i18n/I18nProvider";
 import type { OpenCliSessionEventDetail } from "./types";
 
-export function DriveAgentLinkButton({ detail }: { detail: OpenCliSessionEventDetail }) {
+export function DriveAgentLinkButton({
+  detail,
+  onOpened,
+}: {
+  detail: OpenCliSessionEventDetail;
+  onOpened?: () => void;
+}) {
   const { t } = useT();
   const label = detail.jobId
     ? t("panels.shells.viewAgentProgress", {
@@ -23,11 +29,12 @@ export function DriveAgentLinkButton({ detail }: { detail: OpenCliSessionEventDe
       title={label}
       onClick={(event) => {
         event.stopPropagation();
-        window.dispatchEvent(
-          new CustomEvent("codeshell:open-cli-session", {
-            detail,
-          }),
-        );
+        const request = new CustomEvent("codeshell:open-cli-session", {
+          detail,
+          cancelable: !!onOpened,
+        });
+        window.dispatchEvent(request);
+        if (request.defaultPrevented) onOpened?.();
       }}
     >
       <ExternalLink className="h-3.5 w-3.5" />

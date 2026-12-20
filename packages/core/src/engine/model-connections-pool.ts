@@ -10,12 +10,32 @@ import { applyParams } from "../model-catalog/params.js";
 import type { CatalogEntry } from "../model-catalog/index.js";
 import type { ModelEntry } from "../llm/model-pool.js";
 import type { ReasoningSetting } from "../llm/reasoning-setting.js";
+import { requiresOpenAIResponsesApi } from "../llm/openai-direct-responses.js";
 
 export type { ModelInstance, Credential } from "../model-catalog/resolve.js";
 
 /** Map a catalog entry's protocol to the ModelPool `provider` (LLM client). */
 function clientProvider(entry: CatalogEntry): string {
   return entry.protocol === "anthropic-style" ? "anthropic" : "openai";
+}
+
+/**
+ * The catalog protocol, except that a direct OpenAI Chat connection whose
+ * effective endpoint (connection → credential → catalog default) is the
+ * official API and whose model needs Responses for function tools uses the
+ * existing Responses client. The URL is never rewritten; explicit Responses
+ * templates are already selected, and every other endpoint keeps Chat.
+ */
+function openaiApi(entry: CatalogEntry, baseUrl: string, model: string): "responses" | undefined {
+  if (entry.protocol === "openai-responses") return "responses";
+  return requiresOpenAIResponsesApi({
+    provider: clientProvider(entry),
+    providerKind: entry.adapterKind,
+    baseUrl,
+    model,
+  })
+    ? "responses"
+    : undefined;
 }
 
 /**
@@ -57,11 +77,12 @@ export function modelEntriesFromConnections(
     // emitting it here too would double-send it.
     const passthroughParams = (preset?.params ?? []).filter((p) => p.name !== "reasoning");
     const extraBody = applyParams(inst.paramValues ?? {}, passthroughParams);
+    const api = openaiApi(entry, resolved.baseUrl, resolved.model);
     const e: ModelEntry = {
       key: inst.id,
       configuredConnectionId: inst.id,
       provider: clientProvider(entry),
-      ...(entry.protocol === "openai-responses" ? { openaiApi: "responses" } : {}),
+      ...(api ? { openaiApi: api } : {}),
       providerKind: entry.adapterKind,
       model: resolved.model,
       ...(preset?.supportsVision !== undefined ? { supportsVision: preset.supportsVision } : {}),

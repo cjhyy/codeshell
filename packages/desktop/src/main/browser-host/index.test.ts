@@ -18,6 +18,7 @@ type ElectronMockState = {
   openPath: (...args: unknown[]) => Promise<string>;
   showItemInFolder: (...args: unknown[]) => void;
   browserLoadError?: Error;
+  defaultUserAgent?: string;
   browserWindows?: MockBrowserWindow[];
 };
 
@@ -61,14 +62,20 @@ const electronSessionMock = {
 
 class MockBrowserWindow {
   closed = false;
+  userAgent = electronMockState().defaultUserAgent ?? "Chrome/test Electron/test Safari/test";
+  readonly navigationAgents: string[] = [];
   readonly webContents = Object.assign(new EventEmitter(), {
     setWindowOpenHandler: () => undefined,
-    setUserAgent: () => undefined,
+    getUserAgent: () => this.userAgent,
+    setUserAgent: mock((value: string) => {
+      this.userAgent = value;
+    }),
   });
   constructor(_options: unknown) {
     (electronMockState().browserWindows ??= []).push(this);
   }
   async loadURL(_url: string) {
+    this.navigationAgents.push(this.userAgent);
     if (electronMockState().browserLoadError) throw electronMockState().browserLoadError;
   }
   isDestroyed() {
@@ -122,6 +129,7 @@ beforeAll(() => {
 afterEach(() => {
   clearRegisteredElectronSessions();
   delete electronMockState().browserLoadError;
+  delete electronMockState().defaultUserAgent;
   electronMockState().browserWindows = [];
 });
 
@@ -170,6 +178,41 @@ describe("shouldBlockNavigation", () => {
 });
 
 describe("openBrowserHost", () => {
+  test("only task windows use the runtime Chromium UA before their first load", async () => {
+    const options = { kind: "window", url: "about:blank", partition: "shared" } as const;
+    const task = await openBrowserHost({ ...options, useChromiumUserAgent: true });
+    const login = await openBrowserHost(options);
+    const custom = await openBrowserHost({
+      ...options,
+      useChromiumUserAgent: true,
+      userAgent: "Custom/test Electron/test",
+    });
+    await task.loadURL("about:blank#next");
+    const [first, second, third] = electronMockState().browserWindows!;
+    expect(first!.navigationAgents).toEqual(["Chrome/test Safari/test", "Chrome/test Safari/test"]);
+    expect(second!.webContents.setUserAgent).not.toHaveBeenCalled();
+    expect(second!.navigationAgents).toEqual(["Chrome/test Electron/test Safari/test"]);
+    expect(third!.navigationAgents).toEqual(["Custom/test Electron/test"]);
+    task.close();
+    login.close();
+    custom.close();
+  });
+
+  test("preserves the exact window default when it has no Electron product", async () => {
+    const original = "Chrome/test  OtherElectron/test Safari/test";
+    electronMockState().defaultUserAgent = original;
+    const handle = await openBrowserHost({
+      kind: "window",
+      url: "about:blank",
+      partition: "other",
+      useChromiumUserAgent: true,
+    });
+    const win = electronMockState().browserWindows![0]!;
+    expect(win.webContents.setUserAgent).not.toHaveBeenCalled();
+    expect(win.navigationAgents).toEqual([original]);
+    handle.close();
+  });
+
   test("rejects unimplemented kinds", async () => {
     // @ts-expect-error intentional bad kind for the guard test
     await expect(

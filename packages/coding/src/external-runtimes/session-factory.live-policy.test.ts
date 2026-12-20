@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ToolRegistry } from "@cjhyy/code-shell-core";
+import { builtinExternalRuntimes } from "./registry/registry.js";
 import {
   startExternalRuntimeSession,
   type ExternalRuntimeKind,
@@ -19,7 +20,12 @@ afterEach(async () => {
 });
 
 /** Both fake CLIs use their real factory-supplied MCP configuration and transport. */
-function runtimeFixture(kind: ExternalRuntimeKind, directory: string, responseFile: string) {
+function runtimeFixture(
+  kind: ExternalRuntimeKind,
+  directory: string,
+  responseFile: string,
+  scenarioFile?: string,
+) {
   const requests = [
     { method: "tools/list", params: {} },
     { method: "tools/call", params: { name: "browser_observe", arguments: { mode: "vision" } } },
@@ -40,6 +46,13 @@ function runtimeFixture(kind: ExternalRuntimeKind, directory: string, responseFi
       },
     },
   ];
+  const imageRequests = [
+    ...requests.slice(0, 2),
+    {
+      method: "tools/call",
+      params: { name: "browser_observe", arguments: { mode: "image", refs: ["img1"] } },
+    },
+  ];
   const probe = `
 async function probe(urlValue, authorization) {
   const url = new URL(urlValue);
@@ -47,7 +60,7 @@ async function probe(urlValue, authorization) {
     throw new Error("Unexpected fixture MCP origin");
   }
   const responses = [];
-  for (const [index, request] of ${JSON.stringify(requests)}.entries()) {
+  for (const [index, request] of ${JSON.stringify(scenarioFile ? imageRequests : requests)}.entries()) {
     const response = await fetch(url, {
       method: "POST",
       headers: { authorization, "content-type": "application/json", accept: "application/json" },
@@ -100,9 +113,14 @@ const input = readFileSync(0, "utf8");
 const argv = process.argv.slice(2);
 const config = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1], "utf8"));
 const entry = config.mcpServers.codeshell_tools;
-send({ type: "system", subtype: "init", session_id: "policy-session",
-  capabilities: input.includes("Omit capability declaration") ? { releaseIdle: true } : { toolResultImages: true } });
-await probe(entry.url, entry.headers.Authorization);
+const scenarioFile = ${JSON.stringify(scenarioFile)};
+const scenario = scenarioFile ? JSON.parse(readFileSync(scenarioFile, "utf8")) : {
+  frames: [{ capabilities: input.includes("Omit capability declaration") ? { releaseIdle: true } : { toolResultImages: true } }]
+};
+for (const frame of scenario.frames) {
+  send({ type: "system", subtype: "init", session_id: "policy-session", ...frame });
+}
+if (!scenario.skipProbe) await probe(entry.url, entry.headers.Authorization);
 send({ type: "result", subtype: "success", is_error: false });
 `,
   );
@@ -114,7 +132,7 @@ type ProbeResponse = {
   result: {
     tools?: Array<{ name: string }>;
     isError?: boolean;
-    content?: Array<{ type: string; text?: string }>;
+    content?: Array<{ type: string; text?: string; mimeType?: string; data?: string }>;
   };
 };
 
@@ -236,4 +254,150 @@ test("successive Claude processes renegotiate actual MCP pixels within the narro
     expect(observed!.result.content!.some((part) => part.type === "image")).toBe(expected);
     expect(session.capabilities?.toolResultImages).toBe(expected);
   }
+});
+
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const accept = { capabilities: { toolResultImages: true } };
+const decline = { capabilities: { toolResultImages: false } };
+
+async function claudeImages(options: {
+  model?: string;
+  modelSupportsVision?: boolean;
+  local?: boolean;
+  authorized?: boolean;
+  tools?: boolean;
+  revokeDuringScreenshot?: boolean;
+}) {
+  const cwd = mkdtempSync(join(tmpdir(), "codeshell-claude-images-"));
+  directories.push(cwd);
+  const responseFile = join(cwd, "responses.json");
+  const scenarioFile = join(cwd, "scenario.json");
+  const fixture = runtimeFixture("claude-code", cwd, responseFile, scenarioFile);
+  let authorized = options.authorized ?? true;
+  let screenshots = 0;
+  let fetches = 0;
+  const image = { ok: true, base64: png, mediaType: "image/png" };
+  const session = await startExternalRuntimeSession({
+    kind: "claude-code",
+    cwd,
+    model: options.model,
+    modelSupportsVision: options.modelSupportsVision,
+    businessSessionId: "claude-images",
+    registry: new ToolRegistry({ builtinTools: ["browser_observe"] }),
+    permissionMode: "default",
+    settingsScope: "full",
+    presetRules: [{ tool: "browser_observe", decision: "allow" }],
+    projectTrusted: true,
+    planMode: false,
+    visibility: { cwd, hasGoal: false, host: "desktop", isSubAgent: false },
+    getRuntimeAuthorization: () => ({ toolResultImages: authorized }),
+    getRuntimeToolAuthorization: () => options.tools ?? true,
+    contextOverrides: {
+      browser: {
+        screenshot: async () => {
+          screenshots++;
+          if (options.revokeDuringScreenshot) authorized = false;
+          return image;
+        },
+        fetchImages: async () => {
+          fetches++;
+          return [{ ...image, ref: "img1" }];
+        },
+      } as never,
+    },
+    ...(options.local
+      ? {
+          admission: {
+            descriptor: {
+              ...builtinExternalRuntimes.get("claude-code")!,
+              id: "local-claude",
+              permissions: "reviewed-bridge" as const,
+              nativeTools: "disabled" as const,
+            },
+            revision: "fixture",
+            command: fixture.claudeCommand!,
+            environment: {},
+            assertCurrent() {},
+          },
+        }
+      : fixture),
+  });
+  sessions.push(session);
+  expect(session.capabilities?.toolResultImages).toBe(false);
+  return async (frames: object[], expected: boolean | "skip" | "mismatch") => {
+    screenshots = fetches = 0;
+    rmSync(responseFile, { force: true });
+    writeFileSync(
+      scenarioFile,
+      JSON.stringify({ frames, skipProbe: typeof expected !== "boolean" }),
+    );
+    await (
+      await session.send({ text: "Check image delivery" })
+    ).done;
+    if (expected === "mismatch") {
+      expect(session.continuation).toBe("pending_provider_confirmation");
+      expect(session.capabilities?.toolResultImages).toBe(false);
+      return;
+    }
+    // Deliberately leave a refusal unread until after process replacement.
+    if (expected === "skip") {
+      expect(session.runtimeSessionId).toBe("policy-session");
+      return;
+    }
+    const [, observed, fetched] = JSON.parse(readFileSync(responseFile, "utf8")) as ProbeResponse[];
+    expect(screenshots).toBe(expected || options.revokeDuringScreenshot ? 1 : 0);
+    expect(fetches).toBe(expected ? 1 : 0);
+    for (const response of [observed!, fetched!]) {
+      expect(response.result.isError).toBe(false);
+      expect(response.result.content!.filter((part) => part.type === "image")).toEqual(
+        expected ? [{ type: "image", mimeType: "image/png", data: png }] : [],
+      );
+    }
+    expect(session.capabilities?.toolResultImages).toBe(expected);
+  };
+}
+
+test("built-in Claude verifies image delivery anew on every root init", async () => {
+  const probe = await claudeImages({ model: "sonnet" });
+  await probe([{ capabilities: { toolResultImages: "false" } }], false);
+  await probe([{ model: "resolved-alias" }], true);
+  await probe([{ ...accept, session_id: "wrong-root" }], "mismatch");
+  await probe([], false);
+  await probe([{ ...accept, parent_tool_use_id: "child" }], false);
+  await probe([{ capabilities: { releaseIdle: true } }], true);
+  await probe([accept, decline, {}, accept], false);
+  await probe([accept], false);
+});
+
+test("Claude remembers a refusal even when no tool ran before process exit", async () => {
+  const probe = await claudeImages({ model: "opus" });
+  await probe([decline], "skip");
+  await probe([accept], false);
+});
+
+test("Claude default needs current evidence, never a previous model or a similar name", async () => {
+  const probe = await claudeImages({});
+  await probe([{ model: "haiku", capabilities: {} }], true);
+  await probe([{}], false);
+  await probe([{ model: "custom-haiku" }], false);
+  await probe([{}, { type: "assistant", message: { model: "haiku", content: [] } }], false);
+  await probe([accept], true);
+});
+
+test("a local Claude descriptor still needs explicit image negotiation", async () => {
+  const probe = await claudeImages({ model: "sonnet", local: true, modelSupportsVision: true });
+  await probe([{ model: "sonnet" }], false);
+  await probe([accept], true);
+});
+
+test.each([
+  { modelSupportsVision: false },
+  { authorized: false },
+  { tools: false },
+  { revokeDuringScreenshot: true },
+])("Claude image delivery respects %j", async (policy) => {
+  const probe = await claudeImages({ model: "opus", ...policy });
+  await probe([{}], false);
+  if (!("revokeDuringScreenshot" in policy)) await probe([accept], false);
 });

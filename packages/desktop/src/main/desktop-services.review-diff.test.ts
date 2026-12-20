@@ -356,3 +356,32 @@ describe("getGitDiffForReview real Git snapshots", () => {
     await expect(getGitDiffForReview(root)).rejects.toThrow();
   });
 });
+
+test("chat opens only the checked file, never its parent after deletion or replacement", async () => {
+  const { openPath } = await import("./shell/open-local.js");
+  const previous = electronMockGlobal.__codeshellElectronMockState;
+  const opened: unknown[] = [],
+    revealed: unknown[] = [];
+  electronMockGlobal.__codeshellElectronMockState = {
+    openPath: async (path) => {
+      opened.push(path);
+      return "";
+    },
+    showItemInFolder: (path) => {
+      revealed.push(path);
+    },
+  };
+  try {
+    const file = join(repo, "report.md");
+    await fs.writeFile(file, "fixture");
+    await openPath(file + ":7", undefined, true);
+    await fs.unlink(file);
+    await expect(openPath(file + ":7", undefined, true)).rejects.toThrow();
+    await fs.mkdir(file);
+    await expect(openPath(file, undefined, true)).rejects.toThrow();
+    expect(opened).toEqual([file]);
+    expect(revealed).toEqual([]);
+  } finally {
+    electronMockGlobal.__codeshellElectronMockState = previous;
+  }
+});

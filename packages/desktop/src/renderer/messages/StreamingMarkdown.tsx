@@ -1,6 +1,7 @@
 import { PagedText, needsPagedMarkdown } from "../components/PagedText";
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { ChatFilePathsContext } from "../markdown/chatFilePaths";
 import remarkGfm from "remark-gfm";
 import {
   Markdown,
@@ -50,11 +51,13 @@ export function StreamingMarkdown({
   rootStatus,
   streamingRichRender = true,
 }: StreamingMarkdownProps) {
+  const filePaths = React.useContext(ChatFilePathsContext);
   if (text === "") return null;
   if (needsPagedMarkdown(text)) return <PagedText text={text} sourceNotice live={!done} />;
   if (done) {
     return (
       <Markdown
+        filePaths={filePaths}
         text={text}
         cwd={cwd}
         sessionId={sessionId}

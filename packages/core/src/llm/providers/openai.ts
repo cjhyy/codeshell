@@ -68,6 +68,7 @@ import {
 import { STREAM_WATCHDOG_CONFIG, StreamIdleTimeoutError } from "../stream-watchdog.js";
 import { joinToolResultText } from "../../utils/tool-schema-discovery.js";
 import { wireToolInputSchema } from "../tool-wire-schema.js";
+import { requiresOpenAIResponsesApi } from "../openai-direct-responses.js";
 
 /**
  * Extract prompt-cache counts from an OpenAI-compatible usage object.
@@ -1785,12 +1786,16 @@ export class OpenAIClient extends LLMClientBase {
       // Drop reasoning_effort for the lifetime of the client so the retry —
       // and every later tool-calling turn — goes through. We can't switch to
       // /v1/responses here, but tool calls work on /v1/chat/completions as long
-      // as reasoning_effort is absent.
+      // as reasoning_effort is absent. Not for Responses requests (their body
+      // never carries reasoning_effort) or direct GPT-5.6/GPT-6.x, which also
+      // reject tools without it: the retry would only repeat a known 400.
       if (
         err.status === 400 &&
         msg.includes("reasoning_effort") &&
         (msg.includes("tools") || msg.includes("/v1/responses")) &&
-        !this._dropReasoningEffort
+        !this._dropReasoningEffort &&
+        this.config.openaiApi !== "responses" &&
+        !requiresOpenAIResponsesApi(this.config)
       ) {
         this._dropReasoningEffort = true;
         selfCorrected = true;

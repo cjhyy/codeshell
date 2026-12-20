@@ -27,6 +27,7 @@ import {
 } from "../src/main/browser-runtime/automation-browser.js";
 import { createServer } from "node:http";
 import { app, BrowserWindow, session, type WebContents } from "electron";
+import { openBrowserHost } from "../src/main/browser-host/index.js";
 import { driverFor } from "../src/main/browser-driver/electron-cdp.js";
 import {
   BackgroundBrowserRuntime,
@@ -39,9 +40,19 @@ import {
 
 async function listen(port = 0): Promise<{
   url: string;
+  userAgents: Map<string, string>;
   close: () => Promise<void>;
 }> {
+  const userAgents = new Map<string, string>();
   const server = createServer((request, response) => {
+    if (request.url?.startsWith("/ua-")) {
+      userAgents.set(request.url, request.headers["user-agent"] ?? "");
+      if (request.url === "/ua-start") {
+        response.writeHead(302, { Location: "/ua-redirect" });
+        response.end();
+        return;
+      }
+    }
     if (request.url === "/seed-account") {
       response.writeHead(200, { "content-type": "text/html" });
       response.end('<script>localStorage.setItem("legacy-pref", "saved preference");</script>');
@@ -101,11 +112,65 @@ async function listen(port = 0): Promise<{
   if (!address || typeof address === "string") throw new Error("smoke server has no TCP address");
   return {
     url: `http://127.0.0.1:${address.port}/`,
+    userAgents,
     close: () =>
       new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       ),
   };
+}
+
+async function checkTaskUserAgent({ url, userAgents }: Awaited<ReturnType<typeof listen>>) {
+  const partition = "task-ua";
+  const taskSession = session.fromPartition(partition);
+  const original = taskSession.getUserAgent();
+  const other = session.fromPartition("other-ua");
+  const otherAgent = other.getUserAgent();
+  const globalAgent = session.defaultSession.getUserAgent();
+  const runtime = new BackgroundBrowserRuntime();
+  const lease = runtime.acquire({ ownerId: "ua", partition, initialUrl: url + "ua-start" });
+  try {
+    const snapshot = await lease.bridge.snapshot();
+    assert.equal(snapshot.url, url + "ua-redirect");
+    const contents = lease.takeoverContents!()!;
+    const agent = await contents.executeJavaScript("navigator.userAgent");
+    assert.equal(userAgents.get("/ua-start"), agent);
+    assert.equal(userAgents.get("/ua-redirect"), agent);
+    assert.equal(contents.getUserAgent(), agent);
+    assert(agent.includes("Chrome/" + process.versions.chrome.split(".")[0] + "."));
+    assert.equal(
+      agent,
+      original
+        .split(" ")
+        .filter((part) => !part.startsWith("Electron/"))
+        .join(" "),
+    );
+
+    const userAgent = "Custom/test Electron/test";
+    const custom = await openBrowserHost({
+      kind: "window",
+      partition,
+      show: false,
+      url: url + "ua-custom",
+      useChromiumUserAgent: true,
+      userAgent,
+    });
+    try {
+      assert.equal(userAgents.get("/ua-custom"), userAgent);
+      assert.equal(await custom.executeJavaScript("navigator.userAgent"), userAgent);
+      await contents.loadURL(url + "ua-next");
+      assert.equal(userAgents.get("/ua-next"), agent);
+      assert.equal(await contents.executeJavaScript("navigator.userAgent"), agent);
+      assert.equal(taskSession.getUserAgent(), original);
+      assert.equal(other.getUserAgent(), otherAgent);
+      assert.equal(session.defaultSession.getUserAgent(), globalAgent);
+    } finally {
+      custom.close();
+    }
+  } finally {
+    lease.release();
+    runtime.closeAll();
+  }
 }
 
 async function checkAutomationPartitions(
@@ -234,6 +299,7 @@ async function main(): Promise<void> {
   const secondJob = randomUUID();
   const testSignal = new AbortController().signal;
   try {
+    await checkTaskUserAgent(page);
     await checkAutomationPartitions(home, page.url, scheduler, false);
     await session.fromPartition(partitionForAutomation(firstJob)).cookies.set({
       url: page.url,
@@ -405,6 +471,7 @@ async function main(): Promise<void> {
         elements: snapshot.elements.length,
         screenshotBytes: Math.floor((screenshot.base64.length * 3) / 4),
         runtime: runtime.stats(),
+        taskUserAgent: true,
         automationAccountIsolation: true,
         retainedJobCookieAndWebStorage: true,
         keyboardShortcut: true,
