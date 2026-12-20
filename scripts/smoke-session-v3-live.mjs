@@ -17,9 +17,17 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createBunTestEnvironment } from "./bun-test-completion.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
-const mode = process.argv[2];
-if (!["--live", "--check"].includes(mode) || process.argv.length !== 3 || process.env.CI) {
-  throw Error("手动使用 node scripts/smoke-session-v3-live.mjs --check 或 --live（付费）");
+const [, , mode, only] = process.argv;
+const cases = ["native", "codex", "claude-code", "room"];
+if (
+  !["--live", "--check"].includes(mode) ||
+  (only !== undefined && !cases.includes(only)) ||
+  process.argv.length > 4 ||
+  process.env.CI
+) {
+  throw Error(
+    "手动使用 node scripts/smoke-session-v3-live.mjs --check 或 --live（付费），可指定单项 native、codex、claude-code 或 room",
+  );
 }
 
 // An overridden TMPDIR may point at the checkout, including an ignored
@@ -128,7 +136,7 @@ try {
     );
     if (compiled.status !== 0) throw Error("编译失败 " + entry);
   }
-  for (const kind of ["native", "codex", "claude-code", "room"]) {
+  for (const kind of only ? [only] : cases) {
     const root = realpathSync(mkdtempSync(join(temp, "codeshell-v3-live-")));
     let result = "配置不可用";
     try {
@@ -156,7 +164,9 @@ try {
         process.exitCode = 1;
         break;
       }
-      const status = child.output?.[3]?.trim().split("\n").at(-1);
+      const stages = child.output?.[3]?.trim().split("\n") ?? [];
+      for (const line of stages) if (line.startsWith("诊断 ")) console.log(kind, line);
+      const status = stages.at(-1);
       const ok = mode === "--check" ? "准备就绪" : "通过";
       if (child.status === 0 && status === ok) {
         console.log(kind, ok);
