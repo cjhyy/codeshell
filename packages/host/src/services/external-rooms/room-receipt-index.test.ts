@@ -70,9 +70,11 @@ test("startup imports old receipts asynchronously once and new receipts survive 
     setImmediate(() => {
       yielded = true;
     });
-    await manager.prepareInputReceipts(room.id);
+    const submitted = manager.sendTurn(room.id, "hello", [], receipt);
+    expect(inputs).toHaveLength(0);
+    expect(await submitted).toBe(true);
     expect(yielded).toBe(true);
-    expect(manager.hasAcceptedInput(room.id, receipt)).toBe(false);
+    expect(manager.hasAcceptedInput(room.id, receipt)).toBe(true);
     expect(synchronousBytes).toBe(0);
     expect(manager.send(room.id, "hello", [], receipt)).toBe(true);
     synchronousBytes = 0;

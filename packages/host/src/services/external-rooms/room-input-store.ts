@@ -85,6 +85,10 @@ export class RoomInputStore {
     return this.db.get("SELECT 1 FROM room_input_imports WHERE roomId=?", [room]);
   }
 
+  importing(room: string) {
+    return this.pending.has(room);
+  }
+
   async ready(room: string) {
     await this.pending.get(room);
     if (this.closed) throw Error("room receipt database closed");

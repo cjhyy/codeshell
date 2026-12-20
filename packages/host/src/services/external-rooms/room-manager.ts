@@ -612,11 +612,7 @@ export class RoomManager extends RoomMetadata {
   /**
    * Refresh the room's `lastActiveAt`, throttled.
    *
-   * This re-read and rewrote the whole room.json on EVERY appended message. The
-   * field only feeds idle-based pruning (measured in hours), so second-level
-   * precision is worthless while the write cost is paid per message — together
-   * with the old full-history seq scan it made a busy room progressively slower.
-   *
+   * The timestamp feeds idle-based pruning. Keep activity in memory between writes.
    * Writes at most once per THROTTLE window per room; `flushLastActive` forces
    * one out at close/prune time so a room that goes quiet still records its real
    * last activity.
@@ -1568,6 +1564,10 @@ export class RoomManager extends RoomMetadata {
     receipt?: RoomInputReceipt,
     authority: RoomTurnAuthority = {},
   ): Promise<boolean> {
+    if (receipt && this.inputs.importing(id)) {
+      await this.prepareInputReceipts(id);
+      authority.assertCurrent?.();
+    }
     const active = this.pendingTurns.get(id);
     if (
       active &&
