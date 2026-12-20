@@ -33,27 +33,47 @@ import {CCConversationView} from './cc-room/CCConversationView';
 import {I18nProvider} from './i18n/I18nProvider';
 import {ToastProvider} from './ui/ToastProvider';
 import {saveUILanguage} from './uiLanguage';
+import {installDesktopSessions} from './session-connection';
+import {sessionHostInitialize,sessionHistoryReadMethods} from '@cjhyy/code-shell-core/session-v2';
 const long='verylongownedidentifier'.repeat(24),noop=()=>{};
-const listeners={state:new Set(),message:new Set(),approval:new Set(),resolved:new Set()};
+const listeners={state:new Set(),approval:new Set(),resolved:new Set()};
 const listen=(name,cb)=>{listeners[name].add(cb);return()=>listeners[name].delete(cb)};
 const emit=(name,event)=>{for(const listener of listeners[name])listener(event)};
 let authority={roomId:'owned-room',sessionId:'owned-session-'+long,cwd:'/owned/'+long,kind:'codex',
   permissionMode:'default',modelKey:'codex/owned-a',observing:false};
 let pendingSettings,pendingSend,settingsHolds=[],historyHolds=[];
 window.fixture={opens:[],sends:[],modelReads:0,holdSettings:true,holdHistory:false};
-const snapshot=()=>({active:true,messages:[{role:'assistant',text:'Owned native CLI transcript'}],roomCursor:0});
+// The room's history is its Session room-<roomId>, read from this Host stand-in.
+const roomRow={session:{hostId:'host',projectId:'p',sessionId:'room-owned-room',kind:'work',
+  source:{runtime:'native',origin:'desktop'},title:'Owned room',titleSource:'custom',createdAt:1,lastActivityAt:1,
+  runState:'idle',settings:{},effective:{},pendingQuestions:0,pendingApprovals:0},
+  incarnation:'stream',watermark:0,pending:{questions:[],approvals:[]},turns:[]};
+const host={
+  initialize:p=>sessionHostInitialize(3,'host',p,sessionHistoryReadMethods,{push:true},true),
+  'session-v2/sessions/open':()=>roomRow,
+  'session-v2/sessions/subscribe':()=>({subscriptionId:'owned-sub',epoch:'epoch',watermark:0}),
+  'session-v2/sessions/unsubscribe':()=>({}),
+  'session-v2/sessions/changes':({since})=>({turns:[],items:[],removed:[],next:since,more:false,reset:false}),
+};
+const historyReads=new Set(['session-v2/sessions/open','session-v2/sessions/changes','session-v2/sessions/subscribe']);
+const sessionV3={listen(receive){queueMicrotask(()=>receive({type:'ready',frameGeneration:1,retireSession:noop,
+  async request(method,params){
+    if(window.fixture.holdHistory&&historyReads.has(method))await new Promise(resolve=>historyHolds.push(resolve));
+    if(!host[method])return{ok:false,code:-32601};
+    return{ok:true,result:host[method](params)};
+  }}));return noop}};
+const snapshot=()=>({active:true,messages:[{role:'assistant',text:'Owned native CLI snapshot (not rendered)'}],roomCursor:0});
 const readSettings=async()=>window.fixture.holdSettings?new Promise(resolve=>settingsHolds.push(resolve)):{...authority};
-window.codeshell={log:noop,externalRuntime:{models:async()=>{window.fixture.modelReads++;return[
+window.codeshell={log:noop,sessionV3,externalRuntime:{models:async()=>{window.fixture.modelReads++;return[
   {key:'codex/owned-a',kind:'codex',provider:'codex',label:'Codex Owned A'},
   {key:'codex/owned-b',kind:'codex',provider:'codex',label:'Codex Owned B '+long},
   {key:'claude-code/owned-c',kind:'claude-code',provider:'claude-code',label:'Claude Owned C'},
 ]}},ccRoom:{
   settingsState:readSettings,
-  onRoomState:cb=>listen('state',cb),onRoomMessage:cb=>listen('message',cb),
+  onRoomState:cb=>listen('state',cb),
   onApprovalRequest:cb=>listen('approval',cb),onApprovalResolved:cb=>listen('resolved',cb),
-  subscribeTranscript:async()=>window.fixture.holdHistory?new Promise(resolve=>historyHolds.push(resolve)):snapshot(),
+  subscribeTranscript:async()=>snapshot(),
   unsubscribeTranscript:async()=>{},
-  roomHistoryPage:async(_room,request)=>({snapshotId:'owned-snapshot',throughSeq:request.sinceSeq??0,messages:[],complete:true}),
   openSession:(session,cwd,mode,kind,settings)=>{window.fixture.opens.push({session,cwd,mode,kind,settings});
     return new Promise((resolve,reject)=>{pendingSettings={resolve,reject,mode,settings}})},
   send:(_room,text)=>{window.fixture.sends.push(text);return new Promise(resolve=>{pendingSend=resolve})},
@@ -61,7 +81,8 @@ window.codeshell={log:noop,externalRuntime:{models:async()=>{window.fixture.mode
 }};
 window.WebSocket=class {constructor(){throw Error('No socket allowed in owned native CLI fixture')}};
 window.fixture.releaseSettings=()=>{window.fixture.holdSettings=false;for(const resolve of settingsHolds.splice(0))resolve({...authority})};
-window.fixture.releaseHistory=()=>{window.fixture.holdHistory=false;for(const resolve of historyHolds.splice(0))resolve(snapshot())};
+window.fixture.releaseHistory=()=>{window.fixture.holdHistory=false;for(const resolve of historyHolds.splice(0))resolve()};
+installDesktopSessions(sessionV3);
 window.fixture.authority=patch=>{authority={...authority,...patch};emit('state',{id:authority.roomId})};
 window.fixture.acceptSettings=()=>{const pending=pendingSettings;pendingSettings=undefined;
   authority={...authority,permissionMode:pending.mode,

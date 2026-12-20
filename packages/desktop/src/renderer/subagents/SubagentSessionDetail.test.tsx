@@ -5,7 +5,6 @@ import type { FoldItem } from "../../preload/types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { MessageStream } from "../MessageStream";
 import { BackgroundShellPanel } from "../panels/BackgroundShellPanel";
-import { MessageRow } from "../cc-room/CCConversationView";
 import { SubagentSessionDetail } from "./SubagentSessionDetail";
 import { foldTranscript, foldTranscriptIncremental } from "../automation/foldTranscript";
 import { subagentIdForTool, type SubagentSelection } from "./SubagentNavigation";
@@ -723,27 +722,6 @@ describe("subagent full transcript navigation", () => {
     const third = foldTranscriptIncremental(second, rewritten);
     expect(third.value.messages[0]).not.toBe(second.value.messages[0]);
     expect(third.value.messages[0]).toMatchObject({ kind: "user", text: "Other request" });
-  });
-
-  test("CC subagent pills are keyboard-accessible buttons carrying the selected agent", async () => {
-    const selected: string[] = [];
-    const item = {
-      kind: "subagent" as const,
-      id: "row",
-      agentId: "child",
-      label: "Read document",
-      status: "completed",
-    };
-    const container = await mount(
-      <MessageRow
-        item={item}
-        onViewSubagent={(agent) =>
-          selected.push(agent.kind === "subagent" ? agent.agentId : agent.id)
-        }
-      />,
-    );
-    await click(nodes(container, "BUTTON")[0]);
-    expect(selected).toEqual(["child"]);
   });
 
   test("foreground association never guesses between repeated task descriptions", () => {

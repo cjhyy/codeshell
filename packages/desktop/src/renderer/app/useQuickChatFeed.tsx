@@ -1,6 +1,6 @@
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useSyncExternalStore } from "react";
 import type { SessionView } from "@cjhyy/code-shell-session-client";
-import { workbenchClient } from "../session-connection";
+import { useWatchedSession } from "./useWatchedSession";
 import { SessionMessages, type SessionMessageActions } from "../messages/session/SessionMessages";
 
 /** Live quick-chat views by engine Session id, for Stop's latest-turn fence. */
@@ -35,33 +35,15 @@ export function useQuickChatFeed({
   ready: boolean;
   setBusyForKey: (bucket: string, busy: boolean) => void;
 }): Feed | undefined {
-  const client = workbenchClient();
   const project = projectId ?? window.codeshell.sessionV3?.unassignedProject;
-  const hello = useSyncExternalStore(
-    React.useCallback((notify: () => void) => client?.observe(notify) ?? (() => {}), [client]),
-    () => client?.hello,
-  );
-  const [view, setView] = useState<SessionView>();
+  const { client, view } = useWatchedSession(sessionId, ready && project);
   useEffect(() => {
-    if (!client || !hello || !ready || !project) return;
-    let alive = true;
-    let watched: SessionView | undefined;
-    void client
-      .watch(sessionId)
-      .then((next) => {
-        if (!alive) return;
-        watched = next;
-        views.set(sessionId, next);
-        setView(next);
-      })
-      .catch(() => {});
+    if (!view) return;
+    views.set(sessionId, view);
     return () => {
-      alive = false;
-      setView(undefined);
-      if (watched && views.get(sessionId) === watched) views.delete(sessionId);
-      if (client.selectedSessionId !== sessionId) client.close(sessionId);
+      if (views.get(sessionId) === view) views.delete(sessionId);
     };
-  }, [client, hello, ready, project, sessionId]);
+  }, [sessionId, view]);
   // A run started elsewhere (or still running after a remount) is the Host's.
   useEffect(() => {
     if (!client || !view) return;
