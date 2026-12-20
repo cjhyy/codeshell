@@ -14,7 +14,7 @@
  * control state is never held back behind a frame. Callers must
  * also `flush()` before any other state change that depends on the stream
  * having been applied (history replay, reset, approvals, …). Pure logic, no
- * React; mirrors the idea of Desktop's streamCoalescer without merging events,
+ * React. It does not merge events,
  * so every envelope reaches the reducer unchanged.
  */
 
