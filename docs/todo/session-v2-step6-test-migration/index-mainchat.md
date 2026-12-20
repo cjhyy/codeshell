@@ -143,14 +143,36 @@
 
 | 原测试 | 新测试或删除原因 |
 | --- | --- |
-| 11.1 首读为空 | 11.1 明确的空状态清除控制栏，历史 Goal 条目仍可见 |
-| 11.2 同一暂停目标 | 11.2 保留修订、计时和恢复按钮 |
-| 11.3 新目标、11.4 新修订与空读竞态、旧修订迟到 | 11.3–4、11.3–6 覆盖两种顺序和身份，mainChatLocal.test.ts 验证同批通知顺序及旧修订被拒 |
-| 11.5 换流、新目标，11.6 换流、同一目标 | 11.5–6 流式和已完成轮分别覆盖重连，旧订阅不能清除新目标 |
-| 11.7 切换会话，离线时不读 | 11.7 在连接和断线两种情况下切至 B，A 的迟到通知被拒 |
-| 11.8 读取拒绝、11.9 返回失败，重连失败不重试 | 11.8–9 缺失状态时保留最近核实的目标。独立读取的 reject 和失败回执已无对应接口 |
-| reconnect rereads、连续两次重连、已完成轮重连后空读、同连接重复通知 | 11.5–6、11.8–9 和 duplicate statuses 校验每次只订阅一次，旧连接通知失效，明确空值和重复通知按序处理 |
-| 撤权时有未完成读取 | 撤权后旧订阅的 Goal 无法重新显示，已撤权的通知不能改动目标 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · 11.1 a successful empty Goal read clears the cached Goal bar after the feed opens | 11.1 验证明确空值清除控制栏，历史条目保留。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · 11.2 the same canonical Goal keeps its identity and paused bar and control | 11.2 验证当前目标身份、暂停状态和恢复按钮。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · `${name} (${order})` | 11.3–4 和 11.3–6 覆盖新目标和新修订，分别让旧订阅通知先到和后到。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · 11.4 an older revision answer cannot replace the newer revision | mainChatLocal.test.ts 验证同一批次的旧修订无法回退新状态，11.3–4 验证换订阅。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · 11.5 a new stream and its Goal survive the old empty read | 11.5–6 和 11.3–6 验证换流、新目标及旧通知乱序。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · 11.6 a new stream protects the same Goal identity and revision from an old empty read | 11.5–6 验证换流后同身份和修订仍能抵御旧连接的空状态。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · `11.7 a late empty read from A cannot clear the newly selected B (${order})` | 11.7 在线及离线切至 B，A 的迟到通知无效。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · 11.8 a rejected Goal read keeps the cached Goal bar | 11.8–9 缺失状态时保留上一次核实的 Goal。已无独立读取的拒绝分支。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · 11.9 a failed Goal read keeps the cached Goal bar | 11.8–9 缺失状态时保留控制栏。独立读取的失败回执已删除。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · `reconnect rereads the Goal once (${label}, old answer ${order})` | 11.5–6 分别覆盖流式和已完成轮，重连只建一次订阅，旧通知按两种顺序到达。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · an empty answer on the new connection clears the Goal after a completed turn | 11.5–6 和 11.8–9 覆盖已完成轮重连后明确空值。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · a failed read on the new connection keeps the Goal and is not retried | 11.8–9 重连缺少状态时保留原值，核对订阅次数，无额外读取。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · two consecutive reconnections read once each and drop old answers in any order | 11.8–9 验证连续两次重连，两份过期通知均不生效。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · identical notices on one connection do not multiply Goal reads | duplicate statuses 验证重复状态不增加订阅，恢复执行后清掉已回答的问题。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · no Goal read while offline; the new connection reads the selected Session only | 11.7 离线切换时不订阅，恢复后只订阅选中会话。 |
+| renderer/app/useWorkbenchFeed.goal.test.tsx · a revoked Session ignores its pending Goal read | 11.8–9 和撤权测试分别验证旧通知不能改动或恢复已撤权的目标。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · 11.2 the canonical Goal read restores identity, paused bar and control | 11.2 验证当前目标身份、暂停状态和恢复按钮。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · `${name} (${order})` | 11.3–4 和 11.3–6 覆盖新目标和新修订，分别让旧订阅通知先到和后到。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · 11.4 an older revision answer cannot replace the newer revision | mainChatLocal.test.ts 验证同一批次的旧修订无法回退新状态，11.3–4 验证换订阅。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · 11.5 a new stream and its Goal survive the old connection's answer | 11.5–6 和 11.3–6 验证换流、新目标及旧通知乱序。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · 11.6 a new stream protects the same Goal identity and revision from an old empty read | 11.5–6 验证换流后同身份和修订仍能抵御旧连接的空状态。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · `11.7 a late answer from A cannot reach the newly selected B (${order})` | 11.7 在线及离线切至 B，A 的迟到通知无效。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · `11.${label === "rejected" ? 8 : 9} a ${label} Goal read keeps the shown Goal bar` | 11.8–9 缺失状态时保留上一次核实的 Goal。已无独立读取的拒绝分支。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · `reconnect rereads the Goal once (${label}, old answer ${order})` | 11.5–6 分别覆盖流式和已完成轮，重连只建一次订阅，旧通知按两种顺序到达。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · an empty answer on the new connection clears the Goal after a completed turn | 11.5–6 和 11.8–9 覆盖已完成轮重连后明确空值。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · a failed read on the new connection keeps the Goal and is not retried | 11.8–9 重连缺少状态时保留原值，核对订阅次数，无额外读取。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · two consecutive reconnections read once each and drop old answers in any order | 11.8–9 验证连续两次重连，两份过期通知均不生效。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · identical notices on one connection do not multiply Goal reads | duplicate statuses 验证重复状态不增加订阅，恢复执行后清掉已回答的问题。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · no Goal read while offline; the new connection reads the selected Session only | 11.7 离线切换时不订阅，恢复后只订阅选中会话。 |
+| renderer/messages/session/migrated/workbenchGoal.items.test.tsx · a revoked Session ignores its pending Goal read | 11.8–9 和撤权测试分别验证旧通知不能改动或恢复已撤权的目标。 |
 | mainChatLocal 的目标读取围栏 | 同文件验证有序状态替换问题字段、旧的操作回执不能回滚新目标 |
 
 ## 主聊天显示和翻页
