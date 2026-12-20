@@ -9,7 +9,6 @@ import { useWorkbenchFeed } from "../app/useWorkbenchFeed";
 import { SubagentSessionDetail } from "./SubagentSessionDetail";
 import type { SubagentSelection } from "./SubagentNavigation";
 import {
-  frames,
   list,
   mountDetail,
   nested,
@@ -21,7 +20,7 @@ import {
   target,
 } from "./subagentHost.fixture";
 
-async function bench(h: Awaited<ReturnType<typeof subagentHost>>) {
+async function bench() {
   const el = document.createElement("div"),
     root = createRoot(el);
   const selections: SubagentSelection[] = [];
@@ -116,7 +115,7 @@ test("D1 background status has no child navigation or history reads", async () =
 test("D2 a verified workbench card opens a reused child by item address, back via siblings", async () => {
   const h = await subagentHost();
   h.links.set("a", "reused");
-  const b = await bench(h);
+  const b = await bench();
   await b.click("data-disclosure", "subAgent");
   await b.click("data-open-child");
   expect(b.selections[0]).toMatchObject({ ...target(), childSessionId: "reused" });
@@ -149,7 +148,7 @@ test("D3 delivery alone never grants an entry, inline steps still load", async (
     ],
   });
   h.links.set("a", undefined);
-  const b = await bench(h);
+  const b = await bench();
   await b.click("data-disclosure", "subAgent");
   expect(b.find("data-open-child")).toHaveLength(0);
   expect(content(b.main())).toContain("Process a");
@@ -159,7 +158,7 @@ test("D3 delivery alone never grants an entry, inline steps still load", async (
 
 test("D4 the dock preserves the parent DOM, selection and subsequent output", async () => {
   const h = await subagentHost();
-  const b = await bench(h);
+  const b = await bench();
   const parent = b.main(),
     turn = b.find("data-turn-id")[0];
   await b.click("data-disclosure", "subAgent");
@@ -316,7 +315,7 @@ test("D14 paging appends typed rows, keeps the first row and refresh replaces re
 test("D15 repeated descriptions cannot substitute a missing or revoked child link", async () => {
   const h = await subagentHost();
   h.links.set("a", undefined);
-  const b = await bench(h);
+  const b = await bench();
   await b.click("data-disclosure", "subAgent");
   expect(b.find("data-open-child")).toHaveLength(0);
   await act(async () => {

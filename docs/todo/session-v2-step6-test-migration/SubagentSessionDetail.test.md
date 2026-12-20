@@ -40,3 +40,11 @@ N 对应 `SubagentSessionDetail.navigation.test.tsx` → `SubagentSessionDetail.
 `panels/PanelArea.subagent.test.tsx` 检查同一个面板标签、草稿和父列表节点，
 `task-inbox/TaskInboxPage.interaction.test.tsx` 从任务记录查验关联后只读父条目，
 `app/usePanelBuckets.subagent.test.tsx` 验证缺少条目地址或关联不能打开面板。
+
+## 浏览器验证
+
+| 夹具 | 迁移后的核对内容 |
+|---|---|
+| `SubagentSessionDetail.list.browser.fixture.mjs` | 从父条目打开过程，状态分组和翻页，刷新保留工具折叠状态，隐藏暂停，迟到响应，孙代理返回，列表失败重试 |
+| `SessionPanelDock.subagent.browser.fixture.mjs` | 工作台真实读口、已核实入口的可点击区域和键盘操作、复用标签、草稿保留、切换父会话、无目标时不读 |
+| `chat-content.browser.fixture.mjs` | 旧摘要卡片仅能展开自己的内容。长标题、空结果、折叠和展开状态均无独立会话入口。原有的独立导航检查移至上两组 |
