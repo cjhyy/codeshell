@@ -46,6 +46,7 @@ export type DesktopHostControl =
   | { type: "external-runtime-port"; id: string; sessionId: string; mainRoot: string }
   | { type: "remote-services-port" }
   | { type: "im-gateway-port" }
+  | { type: "health-check"; id: number }
   | { type: "shutdown" }
   | { type: "remote-terminal-port" }
   | { type: "window-closed"; webContentsId: number }
@@ -110,6 +111,8 @@ export function isDesktopHostIdentity(value: unknown): value is DesktopHostIdent
 
 export function isDesktopHostControl(value: unknown): value is DesktopHostControl {
   if (!record(value)) return false;
+  if (value.type === "health-check")
+    return hasOnly(value, ["type", "id"]) && positiveId(value.id);
   if (value.type === "external-runtime-control-port" || value.type === "mimi-dispatch-port" || value.type === "mimi-tasks-port" || value.type === "remote-services-port" || value.type === "im-gateway-port")
     return hasOnly(value, ["type"]);
   if (value.type === "output-recovery-fence")

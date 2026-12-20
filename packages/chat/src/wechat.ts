@@ -1,7 +1,21 @@
-import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
+import {
+  CHANNEL_MESSAGE_FORMATS,
+  formatOutgoingMessage,
+  textWithButton,
+} from "./message-format.js";
+import {
+  GET_UPDATES,
+  requestWechatJson,
+  WechatHttpError,
+  WechatRequestTimeoutError,
+} from "./wechat-transport.js";
 import { createWechatTyping, type WechatTyping } from "./wechat-typing.js";
 import { fetchMediaHop } from "./media-transport.js";
-import { decodeWechatAesKey, readBoundedWechatResponse, safeWechatFileName } from "./wechat-media.js";
+import {
+  decodeWechatAesKey,
+  readBoundedWechatResponse,
+  safeWechatFileName,
+} from "./wechat-media.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
@@ -32,6 +46,7 @@ export const WECHAT_PROTOCOL_VERSION = "2.4.6";
 export const WECHAT_DEFAULT_BOT_AGENT = "CodeShellChat/0.7.1";
 
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000;
+const MAX_LONG_POLL_TIMEOUT_MS = 90_000;
 const DEFAULT_MESSAGE_AGE_MS = 5 * 60_000;
 const DEFAULT_RATE_LIMIT_RETRIES = 2;
 const DEFAULT_RATE_LIMIT_RETRY_BASE_MS = 500;
@@ -310,7 +325,7 @@ export class WechatAdapter implements ChannelAdapter {
           const requestedCursor = this.state.cursor ?? "";
           const retryingHeldBatch = this.heldCursor === requestedCursor;
           const response = await this.post<GetUpdatesResponse>(
-            "ilink/bot/getupdates",
+            GET_UPDATES,
             {
               get_updates_buf: this.state.cursor ?? "",
               base_info: this.baseInfo(),
@@ -320,7 +335,7 @@ export class WechatAdapter implements ChannelAdapter {
           );
           retryMs = 1_000;
           if (response.longpolling_timeout_ms && response.longpolling_timeout_ms > 0) {
-            nextTimeoutMs = response.longpolling_timeout_ms;
+            nextTimeoutMs = Math.min(response.longpolling_timeout_ms, MAX_LONG_POLL_TIMEOUT_MS);
           }
           const errorCode = response.errcode || response.ret;
           if (errorCode && errorCode !== 0) {
@@ -1334,106 +1349,10 @@ export async function loginWechatWithQr(
   throw new Error("微信登录超时，请重试");
 }
 
-interface WechatRequestOptions {
-  fetchFn: typeof fetch;
-  baseUrl: string;
-  endpoint: string;
-  method: "GET" | "POST";
-  body?: unknown;
-  token?: string;
-  timeoutMs: number;
-  signal?: AbortSignal;
-  protocolVersion: string;
-  commonHeadersOnly?: boolean;
-}
-
-class WechatRequestTimeoutError extends Error {}
-
-class WechatHttpError extends Error {
-  constructor(readonly status: number) {
-    super(`微信 API 返回 HTTP ${status}`);
-  }
-}
-
 class WechatCdnUploadClientError extends Error {
   constructor(readonly status: number) {
     super(`微信附件上传失败（HTTP ${status}）`);
   }
-}
-
-async function requestWechatJson<T>(options: WechatRequestOptions): Promise<T> {
-  const controller = new AbortController();
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, options.timeoutMs);
-  const abort = () => controller.abort();
-  options.signal?.addEventListener("abort", abort, { once: true });
-  try {
-    const response = await options.fetchFn(
-      new URL(options.endpoint, `${options.baseUrl.replace(/\/$/, "")}/`),
-      {
-        method: options.method,
-        headers: buildWechatHeaders({
-          token: options.token,
-          protocolVersion: options.protocolVersion,
-          commonOnly: options.commonHeadersOnly,
-        }),
-        ...(options.method === "POST" ? { body: JSON.stringify(options.body ?? {}) } : {}),
-        signal: controller.signal,
-        // An automatic redirect could forward the bearer token away from the
-        // already-validated API origin. iLink expresses regional redirects in
-        // its JSON protocol, so HTTP redirects are never required here.
-        redirect: "manual",
-      },
-    );
-    if (!response.ok) throw new WechatHttpError(response.status);
-    try {
-      const parsed: unknown = await response.json();
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("微信 API 返回的 JSON 不是对象");
-      }
-      return parsed as T;
-    } catch (error) {
-      if (error instanceof Error && error.message === "微信 API 返回的 JSON 不是对象") {
-        throw error;
-      }
-      throw new Error("微信 API 返回了无效 JSON", { cause: error });
-    }
-  } catch (error) {
-    if (timedOut) throw new WechatRequestTimeoutError("微信 API 请求超时", { cause: error });
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-    options.signal?.removeEventListener("abort", abort);
-  }
-}
-
-function buildWechatHeaders(options: {
-  token?: string;
-  protocolVersion: string;
-  commonOnly?: boolean;
-}): Record<string, string> {
-  const headers: Record<string, string> = {
-    "iLink-App-Id": "bot",
-    "iLink-App-ClientVersion": String(encodeClientVersion(options.protocolVersion)),
-  };
-  if (options.commonOnly) return headers;
-  headers["Content-Type"] = "application/json";
-  headers.AuthorizationType = "ilink_bot_token";
-  headers["X-WECHAT-UIN"] = Buffer.from(String(randomBytes(4).readUInt32BE(0)), "utf8").toString(
-    "base64",
-  );
-  if (options.token?.trim()) headers.Authorization = `Bearer ${options.token.trim()}`;
-  return headers;
-}
-
-function encodeClientVersion(version: string): number {
-  const [major = 0, minor = 0, patch = 0] = version
-    .split(".")
-    .map((part) => Number.parseInt(part, 10) || 0);
-  return ((major & 0xff) << 16) | ((minor & 0xff) << 8) | (patch & 0xff);
 }
 
 function sanitizeBotAgent(value: string): string {
