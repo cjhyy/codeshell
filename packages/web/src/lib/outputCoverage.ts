@@ -10,7 +10,6 @@ const visible = new Set([
   "stream_request_start",
   "tool_use_start",
   "tool_result",
-  "room_tool_result",
   "tool_summary",
   "tombstone",
   "assistant_message",
@@ -27,8 +26,6 @@ const visible = new Set([
   "error",
   "session_user_message",
   "steer_injected",
-  "user_message",
-  "assistant_text",
 ]);
 function validCursor(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(value))
@@ -93,7 +90,7 @@ export class OutputCoverage {
     }
     if (!event.type || !visible.has(event.type)) return;
     if (
-      ["session_user_message", "steer_injected", "user_message"].includes(event.type) &&
+      ["session_user_message", "steer_injected"].includes(event.type) &&
       (event.agentId ||
         event.injected === true ||
         ["agent", "system", "policy"].includes(String(event.authority)))
