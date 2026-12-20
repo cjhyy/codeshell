@@ -1,7 +1,7 @@
 import { afterRecoveryStatus } from "./app/workbenchRecoveryStatus";
 import type { SessionDirectoryEntry, SessionMetaPatch } from "@cjhyy/code-shell-core/session-v2";
 import { NO_REPO_KEY, type SessionIndex, type SessionSummary } from "../shared/workbench-session";
-import { workbenchClient } from "./session-connection";
+import { withCurrentProjection, workbenchClient } from "./session-connection";
 
 type Selection = { read(): string | null; write(id: string | null): void };
 type Index = Record<string, SessionIndex>;
@@ -108,12 +108,14 @@ export class WorkbenchDirectory {
     const keyFor = (id: string) => (id === unassigned ? NO_REPO_KEY : id);
     const available = projects && new Set(projects.map(keyFor));
     const scope = JSON.stringify([unassigned, projects]);
+    // A newly issued draft can precede the first listing of its project.
+    // Replaying an unchanged snapshot does not revoke that draft. A changed
+    // scope still reconciles every row, including drafts, below.
     if (
       !this.restore &&
       this.scope === scope &&
       this.previous.length === rows.length &&
-      this.previous.every((r, i) => r === rows[i]) &&
-      ![...this.drafts.values()].some((d) => available && !available.has(d.key))
+      this.previous.every((r, i) => r === rows[i])
     )
       return;
     this.scope = scope;
@@ -234,6 +236,36 @@ export class WorkbenchDirectory {
     }));
     if (active && this.project(project).activeSessionId === id) this.select(project, null);
   }
+  async bindRegistered(
+    port: {
+      hostId: string;
+      verify(): void;
+      client: {
+        updateMeta(
+          input: SessionMetaPatch & { hostId: string; sessionId: string; operationId: string },
+        ): Promise<unknown>;
+      };
+    },
+    sessionId: string,
+    patch: SessionMetaPatch,
+  ) {
+    // Registration, title generation and the first turn all publish together.
+    // Keep the operation identity across a busy projection and let the write
+    // settle before starting a fresh listing of the registered session.
+    try {
+      if (Object.keys(patch).length) {
+        const input = {
+          hostId: port.hostId,
+          sessionId,
+          operationId: crypto.randomUUID(),
+          ...patch,
+        };
+        await withCurrentProjection(port.verify, () => port.client.updateMeta(input));
+      }
+    } finally {
+      await this.refreshAfterRegistration();
+    }
+  }
   async inspectModel(
     engineSessionId: string,
     projectId: string | null,
@@ -252,22 +284,11 @@ export class WorkbenchDirectory {
     // Recheck the effective choice after a run without retiring the live feed.
     const reader = client.inspect(engineSessionId, projectId ?? bridge.unassignedProject);
     onClose(reader.close);
-    try {
-      await reader.view.refresh();
-    } catch (error) {
-      // A just-completed turn can precede its history projection. Only
-      // retry that read once, never a denial, a command or a stale view.
-      if (
-        !isCurrent() ||
-        client.hello !== hello ||
-        !(error instanceof Error) ||
-        !("code" in error) ||
-        error.code !== -32012
-      )
-        throw error;
-      await reader.view.refresh();
-    }
-    if (client.hello !== hello) throw Error("Desktop Session changed");
+    const verify = () => {
+      if (!isCurrent() || client.hello !== hello) throw Error("Desktop Session changed");
+    };
+    await withCurrentProjection(verify, () => reader.view.refresh());
+    verify();
     const session = reader.view.state.session;
     const view = client.current;
     const failure = view?.state.error;

@@ -2,7 +2,7 @@ import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
-import { workbenchContext } from "./workbench-directory.js";
+import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
@@ -680,17 +680,12 @@ const business = new HostBusinessCalls({
     runAdmissions.assertCurrent(request, admission),
   "session/archiveState": archiveState,
   "mobile/sessionV2Host": sessionReadHostId,
-  "session/workbenchDirectory": async ({ projectId, sessionId }, grant) => {
-    const authority = {
-      ...mobileSessionAuthority("desktop", grant.assertCurrent),
-      key: "desktop", principal: "desktop",
-    };
-    const { sessions: rows } = await sessionReads.directorySnapshot(authority, projectId);
-    grant.assertCurrent();
-    const result = await workbenchContext(rows, { projectId, sessionId }, captureSessionWorkspace);
-    grant.assertCurrent();
-    return result;
-  },
+  ...workbenchDirectoryOperation(
+    sessionReads,
+    mobileSessionAuthority,
+    () => server!.sessionV2VisibilityRevision(),
+    captureSessionWorkspace,
+  ),
   "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
     sessionReads.directorySnapshot(
       {

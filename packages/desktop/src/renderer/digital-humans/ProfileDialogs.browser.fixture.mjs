@@ -986,7 +986,7 @@ try {
             if (route.request().url() === "http://profiles-owned.test/")
               return route.fulfill({
                 contentType: "text/html",
-                body: '<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><button id="outside" style="position:fixed;right:0;bottom:0;z-index:200;pointer-events:auto">Outside focus</button>',
+                body: '<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><button id="outside" aria-label="Outside focus" style="position:fixed;right:0;bottom:0;width:8px;height:8px;z-index:200;pointer-events:auto"></button>',
               });
             blocked.push(route.request().url());
             return route.abort();

@@ -15,6 +15,7 @@ import {
   captureRendererErrors,
   findCodeShellWindow,
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   makeIsolatedElectronHome,
   seedOfflinePluginBootstrap,
 } from "./electron-harness.mjs";
@@ -201,6 +202,7 @@ try {
     guardModule: new URL("./runtime-cost-gui-guard.mjs", import.meta.url).href,
   });
   fixture.env.CODESHELL_COST_GUI_GUARD_LOG = join(isolated.home, "cost-gui-guard.jsonl");
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
@@ -211,21 +213,15 @@ try {
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
-  const trust = win.getByRole("button", { name: /仅查看|View only/i });
-  if (
-    await trust
-      .waitFor({ timeout: 5000 })
-      .then(() => true)
-      .catch(() => false)
-  )
-    await trust.click();
   await win.evaluate(() => {
     localStorage.setItem("codeshell.uiLanguage", "zh");
     window.dispatchEvent(new window.Event("codeshell:language-changed"));
   });
 
   const evidence = process.argv[2] || join(isolated.home, "history-evidence");
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   await recordRequests(app, win);
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   const runs = await win.evaluate(async () => ({
     legacy: await window.codeshell.listRuns(),
     activity: await window.codeshell.listRuns({ includeSessions: true }),
@@ -242,9 +238,8 @@ try {
     "Opt-in run IPC reads the archived Session receipt",
   );
 
-  await app.evaluate(() => {
-    globalThis.historyRequests.length = 0;
-  });
+  // The page shares the workbench's existing directory subscription. Keep
+  // that handshake in the request audit alongside the page's own reads.
   await navigate("会话管理", "会话管理");
   await exercise(app, win, evidence, "electron", title, objective);
   await win

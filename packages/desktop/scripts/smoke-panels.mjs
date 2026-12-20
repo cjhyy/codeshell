@@ -20,6 +20,7 @@ import {
   expandSidebar,
   findCodeShellWindow,
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   makeIsolatedElectronHome,
   navigateSettingsMenu,
   waitForAsyncFunction,
@@ -275,19 +276,11 @@ async function writeFixtureConfig() {
   );
 }
 
-/**
- * Guarantee an active session before typing. Idempotent: with a conversation
- * already open the empty-state button is absent and this returns immediately.
- */
 async function dismissTrustDialog(win) {
   const dialog = win
     .getByRole("dialog")
     .filter({ has: win.getByRole("heading", { name: /信任此项目|Trust this project/i }) });
-  const opened = await dialog
-    .waitFor({ state: "visible", timeout: 5_000 })
-    .then(() => true)
-    .catch(() => false);
-  if (!opened) return;
+  await dialog.getByText(projectPath, { exact: true }).waitFor();
   await dialog.getByRole("button", { name: /信任并继续|Trust and continue/i }).click();
   await dialog.waitFor({ state: "hidden" });
 }
@@ -338,26 +331,6 @@ async function registerFixtureProject() {
   }
 }
 
-async function ensureConversation(win) {
-  // The first launch in an isolated home raises the trust prompt over a modal
-  // overlay that swallows every click, so it must go before anything else.
-  // The other e2e scripts already do this; this one never did.
-  await dismissTrustDialog(win);
-  const newChat = win
-    .locator("button")
-    .filter({ hasText: /直接新建对话|New chat|新建对话/ })
-    .first();
-  if ((await newChat.count()) === 0) return;
-  if (!(await newChat.isVisible().catch(() => false))) return;
-  await newChat.click();
-  // The composer only becomes usable once the session exists.
-  await win.waitForFunction(
-    () => [...document.querySelectorAll("textarea")].some((n) => n.offsetParent !== null),
-    undefined,
-    { timeout: 20_000 },
-  );
-}
-
 async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
   const modelButton = win.locator("button[data-active-model]");
   await modelButton.waitFor({ state: "visible", timeout: 20_000 });
@@ -375,17 +348,21 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
   }
   const before = await win.locator('[data-message-kind="assistant"]').count();
   const previousErrors = await win.getByText(/^Error: /).allTextContents();
-  // A fresh isolated home has no project and no session, and the composer on
-  // that welcome screen has nowhere to send: pressing Enter clears the textarea
-  // and silently drops the input, so the run stalls waiting for a reply that
-  // was never requested (the mock provider records zero requests). Create the
-  // conversation first when none exists.
-  await ensureConversation(win);
-  const composer = win.locator("textarea:visible").last();
+  const composer = win.locator('textarea[aria-autocomplete="list"]:visible');
   await composer.waitFor({ state: "visible", timeout: 10_000 });
+  await composer.focus();
   await composer.fill(prompt);
   await composer.press("Enter");
   await verifiedProcesses();
+  if (expectedError) {
+    const failure = win.getByText(expectedError, { exact: false }).first();
+    await failure.waitFor({ state: "visible" });
+    assert(
+      (await failure.innerText()).includes(expectedError),
+      "Expected visible Host signing error",
+    );
+    return;
+  }
   await win.waitForFunction(
     ({ count, previousErrors }) =>
       document.querySelectorAll('[data-message-kind="assistant"][data-message-state="done"]')
@@ -402,14 +379,7 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
   const errors = (await win.getByText(/^Error: /).allTextContents()).filter(
     (message) => !previousErrors.includes(message),
   );
-  if (expectedError) {
-    assert(
-      errors.some((message) => message.includes(expectedError)),
-      "Expected visible Host signing error",
-    );
-  } else {
-    assert(errors.length === 0, `Provider scenario failed: ${errors.join("; ")}`);
-  }
+  assert(errors.length === 0, `Provider scenario failed: ${errors.join("; ")}`);
 }
 
 async function openPanelDock(win) {
@@ -476,6 +446,7 @@ async function openSettings(win) {
 
 try {
   await writeFixtureConfig();
+  await seedViewOnlyWorkbench(isolated);
   app = await launchCodeShellElectron({
     appDir,
     home: isolated.home,
@@ -486,7 +457,6 @@ try {
   win = await findCodeShellWindow(app);
   const rendererErrors = captureRendererErrors(win);
   await win.locator("#root").waitFor({ state: "visible", timeout: 20_000 });
-  await dismissTrustDialog(win);
   await acceptancePhase("before-picker");
   await registerFixtureProject();
   await acceptancePhase("after-picker");
@@ -500,7 +470,13 @@ try {
     .click();
   await acceptancePhase("after-project-click");
   await acceptancePhase("before-trust");
-  await dismissTrustDialog(win);
+  assert(
+    await win.evaluate(
+      async (path) => (await window.codeshell.getTrust(path)) === "trusted",
+      projectPath,
+    ),
+    "The selected fixture project retains the user's trust decision",
+  );
   await acceptancePhase("after-trust");
   await acceptancePhase("before-storage-inspection");
   const storage = await inspectNativeStorage();
@@ -522,6 +498,12 @@ try {
     undefined,
     { timeout: 20_000 },
   );
+  // Click the project-scoped action to issue the first draft on the native port.
+  await win
+    .getByRole("button", {
+      name: /^(在 smoke-project 中开始新对话|Start a new chat in smoke-project)$/,
+    })
+    .click();
   await sendScenario(win, "mock-plain-text", "Run the plain provider smoke scenario.");
   assert(
     (await win.locator('[data-message-kind="assistant"][data-message-state="done"]').count()) > 0,
@@ -570,8 +552,8 @@ try {
     };
   });
   try {
-    // Observe the notification from the start of this request. Clicking it
-    // after the next model picker opens would dismiss that picker as well.
+    // Read the signing failure before dismissing its notification. A late
+    // click would also dismiss the next scenario’s model picker.
     const dismissRejection = win
       .getByRole("status")
       .locator(":scope > div")
@@ -580,12 +562,10 @@ try {
       })
       .getByRole("button", { name: /^(关闭提示|Dismiss notification)$/ })
       .first();
-    await Promise.all([
-      sendScenario(win, "mock-plain-text", unavailablePrompt, {
-        expectedError: "Host could not securely sign this Session",
-      }),
-      dismissRejection.click({ timeout: 30_000 }),
-    ]);
+    await sendScenario(win, "mock-plain-text", unavailablePrompt, {
+      expectedError: "Host could not securely sign this Session",
+    });
+    await dismissRejection.click({ timeout: 30_000 });
     await dismissRejection.waitFor({ state: "hidden" });
     console.log("smoke L2: dismissed the expected signing rejection notice");
     assert(
@@ -621,10 +601,22 @@ try {
 
   await sendScenario(win, "mock-tool-call", "Run the provider tool-call smoke scenario.");
   try {
-    await win.locator('[data-message-kind="process"][data-tool-names~="Glob"]').last().waitFor({
-      state: "attached",
-      timeout: 20_000,
-    });
+    const turn = win
+      .locator('[data-turn-status="completed"]')
+      .filter({ hasText: "Run the provider tool-call smoke scenario." });
+    const processHeading = turn.locator("[data-process]");
+    if ((await processHeading.getAttribute("aria-expanded", { timeout: 20_000 })) === "false")
+      await processHeading.click();
+    const card = turn
+      .locator("[data-tool-card]")
+      .filter({ has: win.getByText("Listed files", { exact: true }) });
+    await card.waitFor({ state: "visible", timeout: 20_000 });
+    assert(
+      await card.evaluate(
+        (node) => node.closest("[data-item-id]").dataset.itemId === "call_codeshell_smoke",
+      ),
+      "The Glob card belongs to the scripted tool call",
+    );
   } catch (error) {
     const providerRequests = mock.requests
       .filter((request) => request.scenario === "tool-call")

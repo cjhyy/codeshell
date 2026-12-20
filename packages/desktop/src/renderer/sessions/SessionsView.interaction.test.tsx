@@ -371,6 +371,23 @@ describe("SessionsView editing and recovery", () => {
     expect(document.activeElement === search()).toBe(true);
   });
 
+  test("a busy directory subscription during registration refreshes the same loaded scope", async () => {
+    sessions = [];
+    await render();
+    expect(rows()).toHaveLength(0);
+    sessions = [FIRST];
+    let subscriptions = 0;
+    read = (method) => {
+      if (method === "session-v2/sessions/subscribeDirectory" && ++subscriptions === 1)
+        throw Object.assign(Error("busy"), { code: -32012 });
+    };
+    await click(button("刷新"));
+    expect(subscriptions).toBe(2);
+    expect(rows()).toHaveLength(1);
+    expect(textOf(rows()[0])).toContain("Alpha review");
+    expect(textOf(container)).not.toContain("会话记录暂时无法读取");
+  });
+
   test("retries initial and refresh read failures while preserving a loaded list", async () => {
     readFailure = "offline";
     await render();

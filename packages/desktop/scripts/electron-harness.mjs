@@ -12,6 +12,7 @@ import { watchElectronTestProcess } from "./electron-test-watchdog.mjs";
 import { createElectronMainIdentityReader } from "./electron-main-identity.mjs";
 
 const mainIdentityReaders = new WeakMap();
+const fixtureRoots = new WeakMap();
 
 function registerMainIdentityReader(application, captured, options) {
   let reader;
@@ -573,6 +574,7 @@ export async function launchCodeShellElectron(
     throw error;
   }
   registerMainIdentityReader(application, child, { platform });
+  fixtureRoots.set(application, join(home, ".code-shell"));
   diagnostics?.phase("harness-ready");
   return application;
 }
@@ -596,6 +598,7 @@ export async function findCodeShellWindow(app, options = {}) {
             timeout: Math.max(1, deadline - Date.now()),
           })
           .catch(() => undefined);
+        if (fixtureRoots.has(app)) fixtureRoots.set(candidate, fixtureRoots.get(app));
         return candidate;
       }
     }
@@ -684,47 +687,44 @@ export async function navigateSettingsMenu(win, label, { activity = false } = {}
   await settings.waitFor({ state: "hidden" });
 }
 
-/** Seed synthetic sidebar metadata through the same durable API used by the UI.
- * Writing legacy localStorage after startup is deliberately ignored once the
- * one-time catalog migration has completed. */
-export async function seedSessionCatalog(win, indices, { replace = false } = {}) {
-  await win.evaluate(
-    async ({ seed, replace }) => {
-      const current = await window.codeshell.sessionCatalog.load();
-      const projectKeys = new Set([
-        ...Object.keys(seed),
-        ...(replace ? Object.keys(current.indices) : []),
-      ]);
-      for (const projectKey of projectKeys) {
-        const index = seed[projectKey] ?? { sessions: [], activeSessionId: null };
-        const ids = new Set(index.sessions.map((session) => session.id));
-        await window.codeshell.sessionCatalog.apply({
-          projectKey,
-          upserts: index.sessions.map((session) => ({ id: session.id, values: session })),
-          ...(replace
-            ? {
-                deletedSessionIds: (current.indices[projectKey]?.sessions ?? [])
-                  .filter((session) => !ids.has(session.id))
-                  .map((session) => session.id),
-              }
-            : {}),
-          activeSessionId: index.activeSessionId,
-          ...(replace || index.deletedProjectLabel !== undefined
-            ? { deletedProjectLabel: index.deletedProjectLabel ?? null }
-            : {}),
-        });
-      }
-    },
-    { seed: indices, replace },
-  );
+/** Register the test's synthetic rows before the workbench reloads its v3 directory. */
+export async function seedWorkbenchSessions(win, groups) {
+  const root = fixtureRoots.get(win);
+  if (!root) throw new Error("Expected an isolated workbench");
+  const { registerFixtureSessions } = await import("./workbench-directory-fixture.mjs");
+  const projects = await win.evaluate(() => window.codeshell.projectRegistry.list());
+  for (const [key, group] of Object.entries(groups)) {
+    const project = projects.find((row) => row.id === key);
+    if (!project && key !== "__no_repo__") throw new Error("Fixture project not registered");
+    await registerFixtureSessions(root, group.sessions, project);
+    const selected = group.sessions.find((row) => row.id === group.activeSessionId);
+    if (selected)
+      await win.evaluate(
+        (id) =>
+          window.localStorage.setItem(
+            "codeshell.selectedSession." + window.codeshell.workbenchSlot,
+            id,
+          ),
+        selected.engineSessionId ?? selected.id,
+      );
+  }
 }
 
-export async function waitForSessionCatalogSelection(win, projectKey, sessionId) {
+export async function waitForWorkbenchSelection(win, projectKey, sessionId) {
   await waitForAsyncFunction(
     win,
-    async ({ projectKey, sessionId }) =>
-      (await window.codeshell.sessionCatalog.load()).indices[projectKey]?.activeSessionId ===
-      sessionId,
+    async ({ projectKey, sessionId }) => {
+      const api = window.codeshell;
+      if (
+        window.localStorage.getItem("codeshell.selectedSession." + api.workbenchSlot) !== sessionId
+      )
+        return false;
+      const page = await api.sessionV3.listProject(
+        projectKey === "__no_repo__" ? api.sessionV3.unassignedProject : projectKey,
+        64,
+      );
+      return page?.sessions.some((row) => row.sessionId === sessionId);
+    },
     { projectKey, sessionId },
     { polling: 100 },
   );
