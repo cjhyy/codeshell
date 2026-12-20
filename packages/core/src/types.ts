@@ -935,6 +935,8 @@ type StreamEventPayload =
       reason: TerminalReason;
       /** Final run result, after tool/steer/Goal continuations have settled. */
       text?: string;
+      /** True only when text is a shortened copy of the streamed answer, never a correction. */
+      textTruncated?: true;
       completionKind?: TurnCompletionKind;
       backgroundWaitId?: string;
       outcome?: TurnOutcome;

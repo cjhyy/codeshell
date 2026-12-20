@@ -1187,9 +1187,12 @@ export class ExternalRuntimeSessionRecorder {
    * bounded: the answer was already streamed (and journaled) as deltas, and a
    * terminal larger than a Session's live snapshot would evict all of it.
    */
-  private completedText(reason: TerminalReason): { text?: string } {
+  private completedText(reason: TerminalReason): { text?: string; textTruncated?: true } {
     if (reason !== "completed" || this.lastError || !this.replyText.trim()) return {};
-    return { text: boundedTerminalText(this.replyText) };
+    const text = boundedTerminalText(this.replyText);
+    return this.replyText.length > EXTERNAL_TERMINAL_TEXT_MAX
+      ? { text, textTruncated: true }
+      : { text };
   }
 
   firstAnswer(runId: string) {

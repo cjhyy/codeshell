@@ -229,6 +229,7 @@ describe("external runtime durable state", () => {
     const terminal = recorder.onEvent({ type: "turn_complete", reason: "completed" }) as {
       text?: string;
     };
+    expect(terminal).toMatchObject({ textTruncated: true });
     expect(terminal.text!.length).toBeLessThanOrEqual(EXTERNAL_TERMINAL_TEXT_MAX + 1);
     expect(terminal.text!.endsWith("…")).toBe(true);
     expect(long.startsWith(terminal.text!.slice(0, -1))).toBe(true);
@@ -1207,16 +1208,24 @@ test("reserved mobile external image ownership is recorded with the canonical us
   const sha256 = "a".repeat(64);
   const historyAttachments = {
     text: "description",
-    files: [{
-      attachmentId: "att_aaaaaaaaaaaaaaaa_11111111-1111-1111-1111-111111111111",
-      leaf: "aaaaaaaaaaaaaaaa-image.png",
-      name: "same.png",
-      mime: "image/png",
-      size: 11,
-      sha256,
-    }],
+    files: [
+      {
+        attachmentId: "att_aaaaaaaaaaaaaaaa_11111111-1111-1111-1111-111111111111",
+        leaf: "aaaaaaaaaaaaaaaa-image.png",
+        name: "same.png",
+        mime: "image/png",
+        size: 11,
+        sha256,
+      },
+    ],
   };
-  const privatePath = join(testHome, ".code-shell", "attachments", sessionId, historyAttachments.files[0]!.leaf);
+  const privatePath = join(
+    testHome,
+    ".code-shell",
+    "attachments",
+    sessionId,
+    historyAttachments.files[0]!.leaf,
+  );
   const user = recorder.beginTurn({
     text: "description",
     clientMessageId: "owned-image-operation",
@@ -1227,9 +1236,15 @@ test("reserved mobile external image ownership is recorded with the canonical us
   });
   recorder.onEvent({ type: "turn_complete", reason: "completed" });
   const manager = new SessionManager();
-  const rows = manager.resume(sessionId).transcript.getEvents().filter((event) => event.type === "message" && event.data.role === "user");
+  const rows = manager
+    .resume(sessionId)
+    .transcript.getEvents()
+    .filter((event) => event.type === "message" && event.data.role === "user");
   expect(rows).toHaveLength(1);
-  expect(rows[0]!.data).toMatchObject({ clientMessageId: "owned-image-operation", historyAttachments });
+  expect(rows[0]!.data).toMatchObject({
+    clientMessageId: "owned-image-operation",
+    historyAttachments,
+  });
   expect(user).toMatchObject({ text: "description", historyAttachments });
   const page = readOutputJournal(manager.getStorageDir(), sessionId);
   const durable = page.frames.find((frame) => frame.event?.type === "session_user_message");

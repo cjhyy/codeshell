@@ -1045,3 +1045,4 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 
 - 依 §5.3，子代理历史按父条目通过 `items/list { parentItemId }` 分页读取，停止和引导的凭据随 `session/status` 实时下发，不写入历史。保留控制命令，删除 `session.subagentTranscript` 和独立的历史与权限查询。
 - 依 §7 删除清单移除 `session.stream`。账户设备执行是主进程内部消费者，不属于渲染层，为缩小改动范围改用已有的 `agent/streamEvent` 通知。手机工作会话只消费 v3，移除旧流双信封隔离逻辑。
+- 依 §13.1、§13.2，外部运行时截短结束事件的回复副本时显式设置 `turn_complete.textTruncated`。折叠保留已有增量正文及其全文地址，无增量时展示仅有的副本。无标记仍按结束文本纠正，不猜测正文，也不特殊处理旧日志。
