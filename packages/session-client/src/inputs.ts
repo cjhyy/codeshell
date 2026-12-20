@@ -124,6 +124,10 @@ export class Inputs {
     }
     return e.result!;
   }
+  known(params: Lookup) {
+    const id = identity(params);
+    return this.entries.get(id)?.result?.receipt ?? this.confirmed.get(id);
+  }
   async lookup(params: Lookup) {
     const c = this.transport(),
       token = Symbol();

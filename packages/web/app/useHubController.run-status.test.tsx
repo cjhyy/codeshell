@@ -2,10 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
+import { HubV3Fixture } from "./hub-v3.fixture.js";
 import { useHubController } from "./useHubController.js";
 
-const hubHost = "fixture-hub-host";
-const hubProject = "fixture-hub-project";
 const projectA = "12345678-1234-1234-1234-1234567890ab";
 type Request = { id: string; method: string; params: Record<string, unknown> };
 
@@ -81,65 +80,14 @@ function environment() {
   }
 }
 
-const cursor = (sequence: number) =>
-  Buffer.from(
-    JSON.stringify({ identity: "fixture-output", sequence, offset: sequence * 100 }),
-  ).toString("base64url");
-
-/** Durable frames of the first turn after `after`, optionally completed. */
-function page(request: Request, sessionId: string, completed: boolean, earlier = false) {
-  const all = [
-    {
-      event: {
-        type: "session_user_message",
-        clientMessageId: `${sessionId}-input`,
-        text: "question",
-      },
-    },
-    { event: { type: "text_delta", text: "answer" } },
-    ...(completed ? [{ event: { type: "turn_complete", reason: "completed" } }] : []),
-  ].map((frame, i) => ({
-    ...frame,
-    sequence: i + 2,
-    cursor: cursor(i + 2),
-    runId: "native-run",
-    producer: { kind: "protocol", id: "native-fixture" },
-  }));
-  const after =
-    typeof request.params.after === "string"
-      ? (
-          JSON.parse(Buffer.from(request.params.after, "base64url").toString()) as {
-            sequence: number;
-          }
-        ).sequence
-      : 1;
-  const frames = all.filter((frame) => frame.sequence > after);
-  const through = all.length + 1;
-  const boundary = {
-    from: cursor(after),
-    next: cursor(through),
-    through: cursor(through),
-    complete: true,
-    // History reads state whether earlier pages exist; forward reads omit it.
-    ...(request.params.history ? { earlier: earlier && after === 1 } : {}),
-  };
-  return {
-    id: request.id,
-    result: {
-      projection: {
-        hostId: hubHost,
-        projectId: hubProject,
-        sessionId,
-        state: completed
-          ? { stateVersion: 20, status: { kind: "terminal", reason: "completed" } }
-          : { stateVersion: 10, status: { kind: "active" } },
-        journal: { status: "ok", historicalGap: false, ...boundary },
-        items: [],
-        turns: [],
-      },
-      page: { version: 1, status: "ok", ...boundary, coverageStart: cursor(0), frames },
-    },
-  };
+/** The shown Session's published v3 items of one type. */
+function feedItems(
+  f: { app(): ReturnType<typeof useHubController> },
+  type: "userMessage" | "agentMessage",
+) {
+  return (f.app().sessionFeed?.items ?? []).flatMap((item) =>
+    item.type === type ? [item as Extract<typeof item, { type: typeof type }>] : [],
+  );
 }
 
 /** A Hub whose durable record and run state are configured per connection. */
@@ -162,74 +110,47 @@ async function hubFixture() {
     failResolve: new Set<string>(),
     failPage: new Map<string, number>(),
   };
+  const hub = new HubV3Fixture();
+  /** The Hub registers a Session (one turn, or twelve with `earlier`) when first read. */
+  const register = (sessionId: string) => {
+    if (hub.rows.has(sessionId) || state.legacy.has(sessionId)) return;
+    const turns = state.earlier ? 12 : 1;
+    hub.session(
+      sessionId,
+      Array.from({ length: turns }, (_, i) => ({
+        clientMessageId: i === turns - 1 ? `${sessionId}-input` : `${sessionId}-earlier-${i}`,
+        user: "question",
+        answer: "answer",
+      })),
+    );
+  };
   Socket.respond = (request) => {
     const { id, method, params } = request;
     if (method === "initialize" && state.oldHub)
       return { id, error: { code: -32601, message: "Method not found" } };
-    if (method === "initialize")
-      return {
-        id,
-        result: {
-          sessionVersion: 2,
-          hostId: hubHost,
-          capabilities: {
-            methods: [
-              "session-v2/projects/list",
-              "session-v2/sessions/readOutput",
-              "session-v2/sessions/readItem",
-            ],
-            maxPageFrames: 64,
-            inputReceipts: true,
-            ordinaryInput: true,
-          },
-        },
-      };
     if (method === "session-v2/sessions/submitInput" || method === "agent/run")
       state.writes.push(method);
-    if (method === "session-v2/sessions/submitInput" && state.submit !== "none")
-      return state.submit === "hold"
-        ? undefined
-        : { id, result: { receipt: {
-          ...params, input: undefined, channel: undefined, status: "accepted", turnId: `turn-${String(params.inputId)}`,
-        } } };
+    if (method === "session-v2/sessions/submitInput")
+      return state.submit === "accept" ? hub.respond(request) : undefined;
     if (method === "agent/query" && params.type === "compact") {
       state.writes.push("compact");
       return { id, result: { data: { before: 2, after: 1 } } };
     }
-    if (method === "session-v2/resolve" && state.failResolve.has(String(params.sessionId)))
-      return { id, error: { code: -32603, message: "temporary read failure" } };
-    if (method === "serve/sessionOutputPage" && state.failPage.has(String(params.sessionId)))
-      return { id, error: { code: state.failPage.get(String(params.sessionId)), message: "fixture page failure" } };
-    if (method === "session-v2/resolve")
-      return state.legacy.has(String(params.sessionId))
-        ? { id, result: { kind: "legacy" } }
-        : { id, result: { kind: "v2", projectId: hubProject } };
-    if (method === "agent/query" && params.type === "session_detail")
-      return {
-        id,
-        result: {
-          type: "session_detail",
-          data: {
-            state: { sessionId: params.sessionId, cwd: "/workspace", status: "idle", turnCount: 1 },
-            transcript: [
-              {
-                id: "u",
-                type: "message",
-                data: { role: "user", content: "from desktop", clientMessageId: "d-1" },
-              },
-              { id: "a", type: "message", data: { role: "assistant", content: "desktop answer" } },
-            ],
-            running: false,
-          },
-        },
-      };
-    if (method === "agent/query" && params.type === "output_journal")
-      return { id, error: { code: -32602, message: "Unknown query type: output_journal" } };
-    if (method === "serve/sessionOutputPage") {
-      const sessionId = String(params.sessionId);
-      if (params.history && typeof params.history === "object" && "before" in params.history)
-        return { id, error: { code: -32010, message: "no earlier fixture page" } };
-      return page(request, sessionId, state.completed.has(sessionId), state.earlier);
+    if (method === "agent/query") throw new Error(`No legacy history read: ${String(params.type)}`);
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
+    const reading =
+      method === "session-v2/sessions/open" || method === "session-v2/sessions/changes";
+    if (sessionId && reading) {
+      if (state.failResolve.has(sessionId))
+        return { id, error: { code: -32603, message: "temporary read failure" } };
+      if (state.failPage.has(sessionId))
+        return {
+          id,
+          error: { code: state.failPage.get(sessionId), message: "fixture read failure" },
+        };
+      register(sessionId);
+      if (!hub.submitted.some((input) => input.sessionId === sessionId))
+        hub.runState(sessionId, state.completed.has(sessionId));
     }
     if (method === "serve/sessionRunStatus") {
       if (state.holdStatus) return undefined;
@@ -245,7 +166,7 @@ async function hubFixture() {
       };
     }
     if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
-    return { id, result: { type: "sessions", data: [] } };
+    return hub.respond(request) ?? { id, result: { type: "sessions", data: [] } };
   };
   const hook = await renderHook(() => useHubController({ hub: true }));
   cleanups.push(() => hook.unmount());
@@ -295,7 +216,18 @@ async function hubFixture() {
   };
   await open(Socket.instances[0]!);
   const socket = () => Socket.instances.at(-1)!;
-  return { state, app, settle, reconnect, status, select, canSend, socket, first: Socket.instances[0]! };
+  return {
+    state,
+    hub,
+    app,
+    settle,
+    reconnect,
+    status,
+    select,
+    canSend,
+    socket,
+    first: Socket.instances[0]!,
+  };
 }
 
 test("a run that ended while disconnected is idle after reconnect without another status", async () => {
@@ -316,7 +248,11 @@ test("a run that ended while disconnected is idle after reconnect without anothe
         (r.params.sessionIds as string[]).includes("ended-offline"),
     ),
   ).toBe(true);
-  expect(next.requests.some((r) => r.method === "serve/sessionOutputPage")).toBe(true);
+  expect(
+    next.requests.some((r) =>
+      ["session-v2/sessions/open", "session-v2/sessions/changes"].includes(r.method),
+    ),
+  ).toBe(true);
   expect(await f.canSend()).toBe(true);
 });
 
@@ -385,33 +321,37 @@ test("a view holding only an earlier-page boundary is corrected by the reconnect
   f.state.earlier = true;
   await f.select("paged-ended");
   await f.status(f.first, "paged-ended", true, 1);
-  expect(f.app().historyHasEarlier).toBe(true);
+  expect(f.app().sessionFeed?.hasOlder).toBe(true);
   f.state.completed.add("paged-ended");
   await f.reconnect();
   expect(f.app().chat.run).not.toBe("running");
   expect(await f.canSend()).toBe(true);
 });
 
-test("a Desktop-created Session is marked read-only on selection and keeps the draft", async () => {
+test("a Session the Hub does not register is refused on selection and keeps the draft", async () => {
   const f = await hubFixture();
   f.state.legacy.add("desktop-chat");
   await f.select("desktop-chat");
-  expect(f.app().replayNote).toContain("桌面端对应的云项目中继续");
-  expect(f.app().chat.items.some((item) => item.kind === "user")).toBe(true);
+  // An explicit refusal: no history from anywhere else, no retry offered.
+  expect(f.app().sessionFeed).toMatchObject({ phase: "failed", items: [] });
+  expect(f.app().sessionFeed?.retry).toBeUndefined();
   expect(await f.canSend()).toBe(false);
   expect(f.app().draft).toBe("follow-up");
-  expect(f.app().error).toContain("仅供查看");
+  expect(f.app().error).toContain("草稿已保留");
   expect(f.state.writes).toEqual([]);
   // A Web-owned Session in the same Hub keeps the ordinary input flow.
   f.state.completed.add("web-chat");
   await f.select("web-chat");
-  expect(f.app().replayNote ?? "").not.toContain("仅供查看");
+  expect(f.app().sessionFeed?.phase).toBe("ready");
+  expect(feedItems(f, "userMessage").length > 0).toBe(true);
 });
 
 // A Hub that stopped mid-reply leaves a durable text_delta without a terminal
 // frame; after restart it answers running=false and no run will finish it.
 const assistantText = (f: Awaited<ReturnType<typeof hubFixture>>) =>
-  f.app().chat.items.flatMap((item) => (item.kind === "assistant" ? [item.text] : [])).join("");
+  feedItems(f, "agentMessage")
+    .map((item) => item.text.text)
+    .join("");
 
 test("an interrupted reply opened on a new page is idle once the Host confirms idle, sending once", async () => {
   const f = await hubFixture();
@@ -436,7 +376,9 @@ test("an interrupted reply seen live is idle after reconnect, whichever answer a
   // The restarted Hub answers status only after the history page was shown.
   f.state.holdStatus = true;
   const next = await f.reconnect();
-  expect(f.app().chat.run).toBe("running");
+  // v3 replays no live run: until the restarted Hub answers status, input stays blocked.
+  expect(await f.canSend()).toBe(false);
+  expect(f.state.writes).toEqual([]);
   const held = next.requests.filter((r) => r.method === "serve/sessionRunStatus");
   await act(async () => {
     for (const request of held)
@@ -444,18 +386,18 @@ test("an interrupted reply seen live is idle after reconnect, whichever answer a
         id: request.id,
         result: {
           revision: 0,
-          sessions: (request.params.sessionIds as string[]).map((sessionId) => ({ sessionId, running: false })),
+          sessions: (request.params.sessionIds as string[]).map((sessionId) => ({
+            sessionId,
+            running: false,
+          })),
         },
       });
     await f.settle();
   });
   expect(f.app().chat.run).toBe("idle");
-  // A later empty forward page and a reselect do not restore the replayed run.
+  // Leaving and reselecting does not restore the run seen before the drop.
   f.state.holdStatus = false;
-  await act(async () => {
-    next.deliver({ method: "serve/sessionOutputChanged", params: { sessionId: "cut-off" } });
-    await f.settle();
-  });
+  await f.select("other");
   await f.select("cut-off");
   expect(f.app().chat.run).toBe("idle");
   expect(assistantText(f)).toBe("answer");
@@ -477,7 +419,10 @@ test("an idle answer requested before this page sent input does not unlock the n
   const stale = socket.requests.filter((r) => r.method === "serve/sessionRunStatus").at(-1)!;
   expect(await f.canSend()).toBe(true);
   await act(async () => {
-    socket.deliver({ id: stale.id, result: { revision: 0, sessions: [{ sessionId: "fresh-turn", running: false }] } });
+    socket.deliver({
+      id: stale.id,
+      result: { revision: 0, sessions: [{ sessionId: "fresh-turn", running: false }] },
+    });
     await f.settle();
   });
   expect(f.app().chat.run).toBe("running");
@@ -491,6 +436,7 @@ test("an older numbered status on the same connection does not override a newer 
   await f.select("ordered");
   await f.status(f.first, "ordered", false, 6);
   await f.status(f.first, "ordered", true, 5);
+  // A stale running notification must not change a completed turn.
   expect(f.app().chat.run).toBe("completed");
   expect(f.app().running).toBe(false);
   // A restarted Hub numbers from zero again on the next connection.
@@ -499,11 +445,17 @@ test("an older numbered status on the same connection does not override a newer 
   expect(f.app().chat.run).toBe("running");
   // Older Hubs send no revision; each of their notifications applies in order.
   await act(async () => {
-    next.deliver({ method: "serve/sessionStatus", params: { sessionId: "ordered", running: false } });
+    next.deliver({
+      method: "serve/sessionStatus",
+      params: { sessionId: "ordered", running: false },
+    });
     await f.settle();
   });
   await act(async () => {
-    next.deliver({ method: "serve/sessionStatus", params: { sessionId: "ordered", running: true } });
+    next.deliver({
+      method: "serve/sessionStatus",
+      params: { sessionId: "ordered", running: true },
+    });
     await f.settle();
   });
   expect(f.app().chat.run).toBe("running");
@@ -572,7 +524,7 @@ for (const failing of ["ownership", "history page"] as const)
     else f.state.failPage.set(own, -32603);
     await f.select(own);
     // Not a new conversation: nothing is sent and the draft stays.
-    expect(f.app().chat.items).toEqual([]);
+    expect(f.app().sessionFeed?.items ?? []).toEqual([]);
     expect(f.app().title).not.toBe("新对话");
     expect(f.app().compaction?.available).toBe(false);
     await act(async () => {
@@ -588,7 +540,7 @@ for (const failing of ["ownership", "history page"] as const)
     expect(f.app().draft).toBe("second turn");
     expect(f.state.writes).toEqual([submitted]);
     // The refused send read once more; still failing, nothing changes.
-    expect(f.app().chat.items).toEqual([]);
+    expect(f.app().sessionFeed?.items ?? []).toEqual([]);
     f.state.failResolve.clear();
     f.state.failPage.clear();
     await act(async () => {
@@ -598,7 +550,7 @@ for (const failing of ["ownership", "history page"] as const)
     expect(sent).toBe(false);
     expect(f.app().error).toContain("尚未读取成功");
     // That read succeeded: the history is back, and only the next send goes out.
-    expect(f.app().chat.items.some((item) => item.kind === "user")).toBe(true);
+    expect(feedItems(f, "userMessage").length > 0).toBe(true);
     expect(f.state.writes).toEqual([submitted]);
     await act(async () => {
       sent = f.app().send();
@@ -615,7 +567,7 @@ test("this page's accepted conversation read again normally takes the next turn 
   expect(await f.canSend()).toBe(true);
   await act(async () => f.app().newSession());
   await f.select(own);
-  expect(f.app().chat.items.some((item) => item.kind === "user")).toBe(true);
+  expect(feedItems(f, "userMessage").length > 0).toBe(true);
   expect(await f.canSend()).toBe(true);
   expect(f.state.writes).toEqual([submitted, submitted]);
 });
@@ -629,30 +581,36 @@ test("a draft never sent from this page is left and resumed without reading the 
   f.state.completed.add("elsewhere");
   await f.select("elsewhere");
   await f.select(draftId);
-  expect(f.socket().requests.some((request) => request.params.sessionId === draftId &&
-    request.method !== "serve/sessionRunStatus")).toBe(false);
+  expect(
+    f
+      .socket()
+      .requests.some(
+        (request) =>
+          request.params.sessionId === draftId && request.method !== "serve/sessionRunStatus",
+      ),
+  ).toBe(false);
   expect(f.app().title).toBe("新对话");
   expect(await f.canSend()).toBe(true);
   expect(f.state.writes).toEqual([submitted]);
 });
 
-test("an invalidated record clears what was shown and input waits for a new read", async () => {
+test("a record the Hub stops granting clears what was shown and is never sent to", async () => {
   const f = await hubFixture();
   f.state.completed.add("shown");
   await f.select("shown");
-  expect(f.app().chat.items.length).toBeGreaterThan(0);
+  expect((f.app().sessionFeed?.items ?? []).length).toBeGreaterThan(0);
   f.state.submit = "accept";
+  // The next read of it is refused (-32010).
   f.state.failPage.set("shown", -32010);
-  await act(async () => {
-    f.socket().deliver({ method: "serve/sessionOutputChanged", params: { sessionId: "shown" } });
-    await f.settle();
-  });
-  expect(f.app().chat.items).toEqual([]);
+  await f.select("shown");
+  expect(f.app().sessionFeed).toMatchObject({ phase: "failed", items: [] });
+  expect(await f.canSend()).toBe(false);
+  expect(f.app().error).toContain("草稿已保留");
+  expect(f.state.writes).toEqual([]);
+  // A refusal holds for this sign-in: the record does not come back by itself.
+  f.state.failPage.clear();
+  await f.select("shown");
+  expect(f.app().sessionFeed?.items ?? []).toEqual([]);
   expect(await f.canSend()).toBe(false);
   expect(f.state.writes).toEqual([]);
-  f.state.failPage.clear();
-  expect(await f.canSend()).toBe(false);
-  expect(f.app().chat.items.length).toBeGreaterThan(0);
-  expect(await f.canSend()).toBe(true);
-  expect(f.state.writes).toEqual([submitted]);
 });

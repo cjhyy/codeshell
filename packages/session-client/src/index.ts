@@ -529,6 +529,19 @@ export class SessionClient {
     );
     return this.inputs.submit(p, delivered);
   }
+  /** Consult the verified receipt already reconciled on this binding, without another RPC. */
+  knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {
+    if (
+      !this.link ||
+      this.link.hello.hostId !== p.hostId ||
+      this.blocked.has(p.sessionId) ||
+      this.deniedProjects.has(p.projectId) ||
+      this.hidden.has(p.sessionId)
+    )
+      return;
+    this.inScope(p.projectId);
+    return this.inputs.known(p);
+  }
   async getInputReceipt(
     p: SessionV3Params<"session-v2/sessions/getInputReceipt">,
   ): Promise<SessionV3Result<"session-v2/sessions/getInputReceipt">> {

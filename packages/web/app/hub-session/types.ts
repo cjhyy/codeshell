@@ -53,5 +53,9 @@ export interface HubSessionFeed {
     itemId: string,
     range: HubItemRange,
   ) => Promise<{ part: HubItemRangePart; next?: HubItemRange }>;
+  listChildren?: (
+    parentItemId: string,
+    cursor?: string,
+  ) => Promise<SessionV3Result<"session-v2/items/list">>;
   openSubAgent?: (item: SessionItemOf<"subAgent">) => void;
 }

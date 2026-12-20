@@ -376,6 +376,49 @@ function SubAgent({ item, context }: { item: SessionItemOf<"subAgent">; context:
       {preview ? <span className="subagent-row-preview">{preview}</span> : null}
     </>
   );
+  const [children, setChildren] = React.useState<SessionItem[]>();
+  const [next, setNext] = React.useState<string>();
+  const [busy, setBusy] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const list = context.feed.listChildren;
+  async function load(cursor?: string) {
+    if (busy || !list) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const page = await list(item.itemId, cursor);
+      setChildren((prev) => (cursor ? [...(prev ?? []), ...page.data] : page.data));
+      setNext(page.nextCursor);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!context.feed.openSubAgent && list)
+    return (
+      <div>
+        <button
+          className="subagent-row"
+          type="button"
+          aria-expanded={!!children}
+          disabled={busy}
+          onClick={() => (children ? setChildren(undefined) : void load())}
+        >
+          {body}
+        </button>
+        {children?.map((child) => (
+          <HubItemView key={child.itemId} item={child} context={context} />
+        ))}
+        {busy && <p>{context.t("loadingFull")}</p>}
+        {failed && <p role="alert">{context.t("failedUnknown")}</p>}
+        {children && next && (
+          <button type="button" disabled={busy} onClick={() => void load(next)}>
+            {context.t("loadMore")}
+          </button>
+        )}
+      </div>
+    );
   const open = context.feed.openSubAgent;
   return open ? (
     <button
