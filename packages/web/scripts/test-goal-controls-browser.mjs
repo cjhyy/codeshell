@@ -1,6 +1,6 @@
 /** Actual browser + production hooks/controller, against an owned protocol fixture. */
 /* global window, localStorage */
-import { HubV3Fixture } from "../app/hub-v3.fixture.ts";
+import { HubV3Fixture } from "./hub-v3-fixture.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";

@@ -123,9 +123,13 @@ export function Workbench({
     refreshConfiguration,
     session,
   } = controller;
+  const feed = controller.sessionFeed;
+  const feedRows = React.useMemo(() => feed && hubSessionRows(feed), [feed]);
   const composerHistory = useComposerHistory(
     JSON.stringify([controller.workspaceKey, activeId]),
-    !controller.loading && (!chat.sessionId || chat.sessionId === activeId) ? chat.items : [],
+    controller.loading
+      ? []
+      : (feedRows ?? (!chat.sessionId || chat.sessionId === activeId ? chat.items : [])),
     draft,
     controller.setDraft,
   );
@@ -247,15 +251,13 @@ export function Workbench({
   const messageListId = React.useId();
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const latest = useLatestMessages({
-    items: chat.items,
+    items: feedRows ?? chat.items,
     scope: JSON.stringify([controller.workspaceKey, activeId]),
     connection,
     loading: Boolean(controller.loading),
     active: chatVisible,
     approvalCount: controller.approvals.length,
   });
-  const feed = controller.sessionFeed;
-  const feedRows = React.useMemo(() => feed && hubSessionRows(feed), [feed]);
   const transcript = useTranscriptWindow<ChatItem | HubSessionRow>({
     items: feedRows ?? chat.items,
     scope: JSON.stringify([controller.workspaceKey, activeId]),
@@ -812,7 +814,9 @@ export function Workbench({
     !panelDock.docked &&
     !controller.subagentView &&
     !controller.loading &&
-    transcript.items.some((item) => item.kind === "user");
+    transcript.items.some(
+      (row) => row.kind === "user" || (row.kind === "item" && row.item.type === "userMessage"),
+    );
   const Home = web ? WebSessionBrowser : DesktopHome;
   const sidebarTools = controller.renderSidebar?.({
     guard: guardWorkspaceNavigation,
@@ -1772,7 +1776,7 @@ export function Workbench({
         </section>
         {canOutline && outlineOpen && (
           <ConversationOutline
-            items={feedRows ? [] : (transcript.items as ChatItem[])}
+            items={transcript.items}
             onJump={(id) => {
               const list = latest.listRef.current;
               const target = Array.from(

@@ -50,7 +50,7 @@ function Fixture(){
   const room={id:'owned-room',sessionId:'owned-cli',kind:state.kind,name:long,cwd:'/owned/repo',
     modelKey:state.modelKey??undefined,permissionMode:state.permissionMode,observing:state.observing,
     open:true,createdAt:1,lastActiveAt:1};
-  const app={status:state.status,projects:[{id:'owned-project',name:'Owned project',path:'/owned/repo'}],
+  const app={workSessionRead:{},status:state.status,projects:[{id:'owned-project',name:'Owned project',path:'/owned/repo'}],
     activeCwd:'/owned/repo',activeProjectId:'owned-project',activeProjectCwd:'/owned/repo',
     activeSessionId:undefined,activeRoomId:room.id,activeRoom:room,sessions:[],conversationRevision:1,
     chat:{...initialChatState(),items:[{kind:'assistant',id:'owned-message',text:'Owned CLI transcript',done:true}],run:state.running?'running':'idle'},
