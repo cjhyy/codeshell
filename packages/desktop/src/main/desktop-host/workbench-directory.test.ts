@@ -4,7 +4,48 @@ import {
   sessionAccessRevoked,
 } from "@cjhyy/code-shell-core/session-v2";
 import { DirectoryError } from "@cjhyy/code-shell-host/session-v2";
-import { readWorkbenchSnapshot, workbenchContext } from "./workbench-directory.js";
+import {
+  readWorkbenchSnapshot,
+  workbenchContext,
+  workbenchDirectoryOperation,
+} from "./workbench-directory.js";
+
+test("a scoped workbench request never replays a revoked read when visibility changes", async () => {
+  const revoked = new DirectoryError(sessionAccessRevoked, "revoked");
+  let reads = 0;
+  const operation = workbenchDirectoryOperation(
+    {
+      async directorySnapshot(authority, project) {
+        expect(authority.key).toBe("desktop");
+        expect(authority.principal).toBe("desktop");
+        expect(project).toBe("p");
+        reads++;
+        throw revoked;
+      },
+    },
+    (key, assertCurrent) => ({
+      key,
+      principal: key,
+      assertCurrent,
+      projects: async () => [],
+      visible: () => true,
+    }),
+    () => reads,
+    async () => {
+      throw Error("No session can be captured after revocation");
+    },
+  );
+  const grant = {
+    requestId: "read",
+    permit: new Int32Array(1),
+    signal: new AbortController().signal,
+    assertCurrent() {},
+  };
+  await expect(operation["session/workbenchDirectory"]({ projectId: "p" }, grant)).rejects.toBe(
+    revoked,
+  );
+  expect(reads).toBe(1);
+});
 
 test("Main reauthorizes a snapshot once if the visibility revision changed during the read", async () => {
   let revision = 0;
