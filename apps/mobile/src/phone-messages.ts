@@ -409,6 +409,7 @@ const messages = {
   loadingPermissions: ["读取权限中", "Loading permissions"],
   cliDefaultModel: ["CLI 默认模型", "CLI default model"],
   sessionModel: ["会话模型", "Session model"],
+  modelInEffect: ["生效 {model}", "in effect {model}"],
   modelAndPermission: ["模型和权限", "Model and permissions"],
   connectionEffort: [
     "推理强度来自电脑上的连接配置。切换连接会使用该连接的全部设置。",

@@ -1,0 +1,96 @@
+import { describe, expect, test } from "bun:test";
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { commandTerminal, fileDiffLines, workItemKind } from "../src/work-turns";
+
+type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
+const base = {
+  itemId: "i1",
+  turnId: "t1",
+  ordinal: 1,
+  ordinalInFrame: 0,
+  updatedOrdinal: 1,
+  status: "completed",
+  source: { kind: "native" },
+} as const;
+const text = (value: string) => ({ text: value });
+const item = <T extends SessionItem["type"]>(type: T, fields: object = {}) =>
+  ({ ...base, type, ...fields }) as unknown as Of<T>;
+
+describe("work item drawing by type", () => {
+  test("each of the six styled kinds and the generic fallback come from the type alone", () => {
+    expect(workItemKind(item("userMessage", { text: text("你好") }))).toBe("message");
+    expect(workItemKind(item("agentMessage", { text: text("好的") }))).toBe("message");
+    expect(workItemKind(item("commandExecution"))).toBe("command");
+    expect(workItemKind(item("fileChange", { scope: "tool" }))).toBe("fileChange");
+    expect(workItemKind(item("subAgent", { agentKind: "native", description: "d" }))).toBe(
+      "subAgent",
+    );
+    // Questions and approvals keep the request card inside the generic row.
+    for (const type of [
+      "question",
+      "approval",
+      "fileRead",
+      "search",
+      "webSearch",
+      "mcpToolCall",
+      "toolCall",
+      "todoList",
+      "reasoning",
+      "notice",
+    ] as const)
+      expect(workItemKind(item(type))).toBe("generic");
+  });
+
+  test("messages inside an opened turn fold to one line; tools keep their drawing", () => {
+    expect(workItemKind(item("agentMessage", { text: text("中间") }), true)).toBe("generic");
+    expect(workItemKind(item("commandExecution"), true)).toBe("command");
+    expect(workItemKind(item("fileChange", { scope: "turn" }), true)).toBe("fileChange");
+  });
+
+  test("a command reads as a terminal: prompt, output or error, then exit code or signal", () => {
+    expect(
+      commandTerminal(
+        item("commandExecution", {
+          command: text("bun test"),
+          result: text("3 pass"),
+          exitCode: 0,
+        }),
+      ),
+    ).toEqual({ command: "bun test", output: "3 pass", footer: "exit 0" });
+    expect(
+      commandTerminal(
+        item("commandExecution", {
+          command: text("sleep 9"),
+          error: text("killed"),
+          signal: "SIGTERM",
+        }),
+      ),
+    ).toEqual({ command: "sleep 9", output: "killed", footer: "SIGTERM" });
+    // A summary row without its body draws nothing invented.
+    expect(commandTerminal(item("commandExecution"))).toEqual({
+      command: undefined,
+      output: undefined,
+      footer: undefined,
+    });
+  });
+
+  test("a file diff is classified per line; a deferred diff has nothing to draw yet", () => {
+    expect(
+      fileDiffLines({
+        path: "a.ts",
+        status: "modified",
+        diff: text("--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n same\n"),
+      }),
+    ).toEqual([
+      { kind: "meta", text: "--- a/a.ts" },
+      { kind: "meta", text: "+++ b/a.ts" },
+      { kind: "hunk", text: "@@ -1 +1 @@" },
+      { kind: "del", text: "-old" },
+      { kind: "add", text: "+new" },
+      { kind: "ctx", text: " same" },
+    ]);
+    expect(
+      fileDiffLines({ path: "b.ts", diffDeferred: true, added: 3, removed: 1 }),
+    ).toBeUndefined();
+  });
+});
