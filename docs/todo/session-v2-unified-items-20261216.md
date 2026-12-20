@@ -1306,7 +1306,7 @@ D5：`forgetEphemeralSession` 只在显式关闭时删除，空闲卸载不再�
 | 观察转接管去重 | 折叠的条目以「轮 + id」为键，id 相同但落在不同轮仍是两条。改为写日志时去重：代理已写的 CLI 条目、代理发出的提示在文件里的回显、同一进程内重读的记录不再写入；代理跑轮期间文件跟踪不写日志。跨进程重启后重读待提交检查点的那一段仍可能重复 | §13.6 |
 | 核实：Codex rollout 的标识与 app-server 条目 id | 命令和工具用 `call_id`。助手消息 rollout 带的是 Responses 的 `id`，app-server 的 `agentMessage` id 不是它，两边不能靠 id 对上，接管后的重复仍靠「代理跑轮时不写」兜住。未联网核对 Codex 源码 | §13.6 |
 | 文件跟踪只在有人订阅时运行 | 现状：跟踪由界面或手机的订阅启动。改成「只写日志、不面向界面」要等界面不再订阅，随下一行一起做 | §13.6 |
-| 桌面 `CCConversationView` 切 v3（第 6 步确认由第 8 步做） | **未做**。渲染层的 v3 传输和按条目画的组件只在未合入的 `codex/session-v2/step6-*` 分支上，本分支的渲染层只有 v2 读口，桌面每个窗口只发一个 Host 端口。等第 6 步合进集成分支后再切，届时删桌面的 `room.history` / `room.itemDetail` 读路径并加「只读观察 / 接管」状态条 | §7、§13.6 |
+| 桌面 `CCConversationView` 切 v3（第 6 步确认由第 8 步做） | **第 6 步已做（`4e17f57a7`）**。房间视图用共享客户端 watch `room-<roomId>`，由 `SessionMessages` 渲染；已绑定房间仍在可见时调用 `subscribeTranscript`，只用来启动记录跟踪和补回漏掉的审批。原文：渲染层的 v3 传输和按条目画的组件只在未合入的 `codex/session-v2/step6-*` 分支上，等第 6 步合进集成分支后再切，届时删桌面的 `room.history` / `room.itemDetail` 读路径并加「只读观察 / 接管」状态条 | §7、§13.6 |
 | 删 `room.history`、`room.itemDetail` | **未删**。除桌面外，网页 `useRoomBrowser`、手机房间视图、服务端校验和 `turn-queue-host` 仍在用，属第 7 步迁移范围 | §13.6 |
 | 观察 / 接管 / 被占用状态 | 写在目录条目的 `link` 上，`sessions/open` 和 `session/status` 读同一处，房间变化时重算 | §13.6 |
 | `sessions/openLinked` | 协议有 schema，Host 未实现，随界面切换一起做 | §5.2 |
@@ -1319,3 +1319,11 @@ D5：`forgetEphemeralSession` 只在显式关闭时删除，空闲卸载不再�
 §6.1 的执行顺序调整为先验证再登记。逐个核对项目绑定、续发所需的 transcript 和已发布日志，用 Host 的 SessionHistoryIndex 在临时库从头校验并投影。再用 SessionV2Directory 的登记事务复核发布头，写入目录、来源、元数据、设置、活动摘要及该会话的索引。任一步写入失败就回滚，首次登记只推进一次项目版本。预览和 --rebuild 使用目录库副本，--rebuild 配合 --apply 只替换已登记会话的索引。保留原有 hostId、草稿及输入回执，不恢复未完成的归档操作，不新增协议或启动时迁移。
 
 缺少可核实的创建来源时保留 unknown。无项目会话只接受 Host 的 no-repo 根，自动化须有项目绑定。缺少登记或续发所需字段、只有 transcript、日志校验失败、子会话和临时会话均列明原因后跳过。日志绑定包含目录和文件的物理身份，复制到其他位置后身份变化也会被拒绝。脚本不修改旧文件，不重绑日志或补造事件。
+
+**第 6 步，合入第 8 步与 CLI 房间视图（12-20）**
+
+合入集成分支（`b4eda6e65`，含第 8 步 #871）时，`item-fold/fold.ts` 保留本分支 `turn-files.ts` 的 turnDiff 和集成分支工具结果的逐文件写入；`detail.ts` 的工具结果逐文件 diff 改按唯一路径查找并核对同一工具调用，补了回归测试。
+
+CLI 房间视图（`4e17f57a7`）改读 v3 房间会话 `room-<roomId>`，删掉房间历史和实时消息的渲染层折叠、序号缺口处理和自绘的工具卡与子代理详情页。快聊和房间共用 `app/useWatchedSession.ts`。与旧视图的差异（对照表 `cc-room.test.md` 的 DIFFERS 5 条）：房间状态行和错误行、被拒输入的 CLI 诊断不写日志，因而不再显示；记录跟踪失败时界面不再提示；外部子代理改为原地展开；打开时滚到底部改由 `SessionMessages` 处理。
+
+待用户定：记录跟踪何时运行。现在仍由桌面或手机订阅启动，房间视图只为此保留 `subscribeTranscript`。跟踪停止时，只读观察的房间会显示停在某处的历史而没有提示。
