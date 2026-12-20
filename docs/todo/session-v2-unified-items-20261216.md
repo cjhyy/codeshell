@@ -416,7 +416,7 @@ fold(state, StreamEvent) → 条目操作[]   // upsertItem / patchItem / remove
 | 3 | **目录补齐**：外部运行时、无项目、自动化会话登记；`session_settings`、`session_meta`、`updateSettings`、`updateMeta`、目录订阅；发送路径由主进程填权限和模型；外部运行时生成标题 | `host-worker.ts`、外部运行时启动路径、`agent-run-metadata.ts` | 12-15 方案的第 1–3 步原样并入 · 完成 · [#851](https://github.com/cjhyy/codeshell/pull/851)、[#852](https://github.com/cjhyy/codeshell/pull/852)、[#853](https://github.com/cjhyy/codeshell/pull/853)、[#856](https://github.com/cjhyy/codeshell/pull/856)、[#857](https://github.com/cjhyy/codeshell/pull/857) |
 | 4 | **实时**：`subscribe`、条目通知、`sessions/changes` 对账、中继限频 | `desktop-host/`、`mobile-remote/` | 断线、积压触发 resync、Host 重启换 `epoch` 三种情况下，客户端最终状态和直接读历史一致 · 完成 · [#858](https://github.com/cjhyy/codeshell/pull/858) |
 | 5 | **客户端包** | 新包 `packages/session-client` | 同一份夹具在浏览器和 RN 环境各跑一遍 · 完成 · [#859](https://github.com/cjhyy/codeshell/pull/859) |
-| 6 | **桌面迁移** | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
+| 6 | **桌面迁移**（完成） | `packages/desktop/src/renderer` | 现有 11 个 reducer 测试文件里的场景逐个搬成「夹具 → 界面」测试，搬完才删旧代码；`bench:host-stream` 不退步 |
 | 7 | **手机和 Hub 迁移**；手机按轮折叠的界面（§13.11） | `packages/web`、`apps/mobile` | 模拟器和桌面用同一份夹具断网重连，得到相同条目；手机首页不下发任何工具明细（抓包核对） · [#872](https://github.com/cjhyy/codeshell/pull/872) |
 | 8 | **外部运行时出类型化条目；CLI 房间的流事件写进会话日志；只读观察的 CLI 文件跟踪写进会话日志**；Codex 转换器补命令输出增量；后台工作的事件和点开入口（§13.12） | `coding/src/external-runtimes/`、`desktop/src/host/rooms/`、`host/src/services/external-rooms/` | 用真实 Codex 和 CC 各跑一轮（隔离 HOME）。**回归项**：Codex 房间的逐文件 diff、完整工具结果、被隐藏的敏感结果，迁移后一样都不能少 · [#871](https://github.com/cjhyy/codeshell/pull/871) |
 | 8.5 | **迁移脚本**（§6.1） | `scripts/`、`packages/host` 导出的登记和投影函数 | 拿本机真实旧会话目录的副本跑：dry-run 清单正确；apply 后能打开、能继续发消息；重跑不重复；迁不了的有明确原因 |
@@ -1370,3 +1370,18 @@ D5：`forgetEphemeralSession` 只在显式关闭时删除，空闲卸载不再�
 CLI 房间视图（`4e17f57a7`）改读 v3 房间会话 `room-<roomId>`，删掉房间历史和实时消息的渲染层折叠、序号缺口处理和自绘的工具卡与子代理详情页。快聊和房间共用 `app/useWatchedSession.ts`。与旧视图的差异（对照表 `cc-room.test.md` 的 DIFFERS 5 条）：房间状态行和错误行、被拒输入的 CLI 诊断不写日志，因而不再显示；记录跟踪失败时界面不再提示；外部子代理改为原地展开；打开时滚到底部改由 `SessionMessages` 处理。
 
 待用户定：记录跟踪何时运行。现在仍由桌面或手机订阅启动，房间视图只为此保留 `subscribeTranscript`。跟踪停止时，只读观察的房间会显示停在某处的历史而没有提示。
+
+**12-20 第 6 步合并收尾（6A 至 6E）**
+
+以下决定补齐前面的分支记录。有关订阅启动文件跟踪、房间降级、快聊合并器、审批快照及旧渲染层折叠的阶段性安排到此结束。测试映射见[桌面迁移对照](session-v2-step6-test-migration/README.md)、[收尾对照](session-v2-step6-test-migration/step6-closeout.md)及[房间核对](session-v2-step6e-rooms-20261220.md)。
+
+- §6、§7、§13.7，6A。窗口使用 Host 授权目录，草稿在发送前留在窗口内。项目移除选 A，依次归档已登记且未归档的会话，成功后才移除项目并隐藏目录。失败保留项目，已经成功的归档继续生效。团队元数据选 A，目录行保存团队 id 与角色，创建及后续元数据更新都由 Host 核验。模型来源和工作区配置选择随目录行返回。窗口选择选 B（体验优先），按工作台槽位仅保存选中的会话 id，重开时先核对授权目录。窗口不共享当前选择，存储不可用时仍可在窗口内切换。
+- §6、§7，快聊沿用前述 D1–D5。D1 仅快聊这类临时会话写入隐藏的 v3 会话。D2 分叉和首次发送都登记创建证明。D3 显式关闭和启动清扫删除快聊的目录、历史及会话数据。D4 操作账本留在内存，核对临时标记和创建时间，快聊不入用量账本。D5 空闲卸载保留历史，关闭后重用标签必须取得新会话标识。
+- §7，6B。自动化记录以首个用户输入的任务身份核对归属，缺少身份时不按标题、时间或提示词猜测。上下文选区使用当前客户端视图的轮和条目，分叉后等待已登记的目录快照。外部交接从已核实的轮读取摘要。
+- §5.3，6C 和第 7 步。子代理控制选 B，历史只按父会话、发起轮和父条目分页，独立入口须核实关联。停止和引导从当前 `session/status` 的 `pending.subagents` 取凭据，提交时再次核对，Host 仍执行最终授权。凭据不落历史。旧流 `session.stream` 选 A，删除该信封，账户设备内部执行改用已有的 `agent/streamEvent`。截断标记选 A，只有显式 `turn_complete.textTruncated` 才保留已有增量全文和地址，未标记的结束文本仍可纠正正文。
+- §13.2、§13.6，6D。外部运行时首条用户输入绑定准入的 `runId`。CLI 房间终答归入该轮，文件观察和代理共用同一份日志。隔离引擎曾在没有模型连接列表时按密钥前缀自动填充模型池，多个服务商的密钥前缀相同，可能覆盖调用方指定的服务商、模型和端点。隔离作用域跳过这一步，保留显式协议和请求目的地。三种合成配置以离线传输核对地址、模型及鉴权归属。真实试跑脚本需单独授权使用实际模型。
+- §13.6，6E。文件跟踪启停选 A，授权打开后等待登记并复核房间版本，只读观察和空闲房间均可启动。关闭房间、接管、启动代理或 Host 退出时停止。关闭单个窗口不停止，重启后等待下一次授权打开。首次回填选 A，从 transcript 或 rollout 开头读取完整行，使用独立检查点。恢复时复验文件和已提交前缀，恢复块序号与未结束轮，半行留待下次读取。
+- 依据原始条目标识、块号和事件类型去重。Codex rollout 与 app-server 对同一助手消息可能给出不同 id，缺少共同身份时仍可能重复展示。不得按自然语言内容猜测或合并。
+- 房间根目录的 `room-inputs.sqlite` 用 `room_inputs` 保留设备、消息及意图回执，按房间事务导入并登记完成，失败回滚后可重试。旧消息文件仅用于回执导入。附件按会话、轮、条目及附件 id 读取。手机独立观察房间，保留前台输入目标。
+- 桌面房间通过 `sessions/open.pending` 和 `session/status` 恢复或撤销可操作审批。Host 在实际轮写入请求和终态，只按仍在等待的房间、轮及请求读取控制表单并提交。原始参数和多题表单仅由实时控制端保存。权限模式变更继续归请求方确认。
+- §13.10，性能基准以工作台主聊天实际滚动容器为目标。列表用同一连接的 `session-v2/sessions/list`，核对项目及当前会话，不再次协商。冷启动、空闲、流中样本数仍为 10、200、200，写锁仍持有 1200 毫秒。对比旧基线时须注明其列表使用 `sessions/listDisk`。
