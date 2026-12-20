@@ -18,7 +18,7 @@ import {
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
-  seedSessionCatalog,
+  seedWorkbenchSessions,
   seedViewOnlyWorkbench,
 } from "./electron-harness.mjs";
 
@@ -177,7 +177,6 @@ async function checkLayouts(id, heading) {
 async function seedMetadata() {
   await app.evaluate(async ({ ipcMain }) => {
     const history = globalThis.__operationsTraceHistory;
-    const now = Date.now();
     const fixture = {
       titles: {
         "ui-history-daily": "工作进度与计划",
@@ -202,17 +201,31 @@ async function seedMetadata() {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, fn);
     };
-    globalThis.__workbenchFixtureReads.set("sessions/history", () => {
-      if (fixture.sessionsFail) throw new Error("synthetic session list failure");
-      return Object.keys(fixture.titles).map((id, index) => ({
-        id,
-        file: `/fixture/${id}.jsonl`,
-        size: 3200 + index * 1840,
-        createdAt: now - 86_400_000,
-        updatedAt: now - index * 3_600_000,
-      }));
+    const reads = globalThis.__workbenchFixtureReads;
+    reads.set("session-v2/sessions/list", ({ projectId, includeArchived }, forward) => {
+      // Only the post-delete storage check asks for a single, non-archived page.
+      if (
+        fixture.sessionsFail ||
+        projectId !== "session-v2:unassigned" ||
+        (!includeArchived && !fixture.deletionAllowedId)
+      )
+        throw Error("synthetic session list failure");
+      forward();
     });
-    globalThis.__workbenchFixtureReads.set("activity/titles", () => ({ ...fixture.titles }));
+    reads.set(
+      "session-v2/sessions/updateMeta",
+      ({ sessionId, customTitle, operationId }, forward) => {
+        fixture.renameCalls++;
+        if (!Object.hasOwn(fixture.titles, sessionId)) throw Error("Unexpected rename");
+        if (fixture.renameCalls === 1) {
+          fixture.operationId = operationId;
+          throw Error("synthetic rename failure");
+        }
+        if (fixture.operationId !== operationId) throw Error("Retry changed operation");
+        fixture.titles[sessionId] = customTitle;
+        forward();
+      },
+    );
     globalThis.__workbenchFixtureReads.set("activity/logTail", ({ bucket, lines: limit }) => {
       if (limit !== 500) throw new Error("Unexpected log preview limit");
       if (fixture.logsFail) throw new Error("synthetic log read failure");
@@ -227,18 +240,13 @@ async function seedMetadata() {
       if (bucket === "ui-ink") return [];
       throw new Error("Unknown fixture log source");
     });
-    replace("sessions:rename", (_event, id, title) => {
-      fixture.renameCalls += 1;
-      if (!Object.hasOwn(fixture.titles, id)) throw new Error("Unexpected non-fixture rename");
-      if (fixture.renameCalls === 1) throw new Error("synthetic rename failure");
-      fixture.titles[id] = title;
-    });
-    replace("sessions:delete", (_event, id) => {
+    const removeSession = ipcMain._invokeHandlers.get("sessions:delete");
+    replace("sessions:delete", (event, id) => {
       fixture.deleteCalls += 1;
       if (!Object.hasOwn(fixture.titles, id)) throw new Error("Unexpected non-fixture delete");
       if (fixture.deletionAllowedId === id) {
         delete fixture.titles[id];
-        return;
+        return removeSession(event, id);
       }
       throw new Error("synthetic delete failure");
     });
@@ -305,7 +313,10 @@ async function checkSessions() {
     "Composing Enter does not rename a session",
   );
   await input.press("Enter");
-  await row.getByRole("alert").filter({ hasText: "synthetic rename failure" }).waitFor();
+  await row
+    .getByRole("alert")
+    .filter({ hasText: "标题未保存，草稿已保留：Desktop Session request failed" })
+    .waitFor();
   assert((await input.inputValue()) === "已整理的工作进度", "Failed rename preserves the draft");
   assert(
     await input.evaluate((node) => node === document.activeElement),
@@ -325,13 +336,21 @@ async function checkSessions() {
     .getByRole("region", { name: "导航", exact: true })
     .getByRole("button", { name: "已整理的工作进度", exact: true })
     .waitFor();
-  const localTitle = await win.evaluate(
-    async () =>
-      (await window.codeshell.sessionCatalog.load()).indices.__no_repo__.sessions.find(
-        (session) => session.id === "ui-local-daily",
-      )?.title,
+  const localTitle = JSON.parse(
+    await readFile(
+      join(isolated.codeShellHome, "sessions", "ui-history-daily", "state.json"),
+      "utf8",
+    ),
+  ).title;
+  assert(
+    localTitle === "工作进度与计划",
+    "The loaded sidebar changes without writing a second title registry",
   );
-  assert(localTitle === "已整理的工作进度", "History rename updates the sidebar's mapped local ID");
+  assert(
+    (await app.evaluate(() => globalThis.__operationsFixture.titles["ui-history-daily"])) ===
+      "已整理的工作进度",
+    "The Host has the renamed title",
+  );
   await row.getByRole("button", { name: "删除会话：已整理的工作进度", exact: true }).click();
   await row.getByRole("button", { name: "取消", exact: true }).click();
   assert(
@@ -366,11 +385,14 @@ async function checkSessions() {
     .getByRole("region", { name: "导航", exact: true })
     .getByRole("button", { name: "可移除的临时记录", exact: true })
     .waitFor({ state: "hidden" });
-  const deleted = await win.evaluate(async () =>
-    (await window.codeshell.sessionCatalog.load()).indices.__no_repo__.sessions.every(
-      (session) => session.id !== "ui-local-delete",
-    ),
-  );
+  const deleted = await win.evaluate(async () => {
+    const api = window.codeshell.sessionV3;
+    const rows = (await api.listProject(api.unassignedProject, 64)).sessions;
+    return (
+      rows.every((row) => row.sessionId !== "ui-history-delete") &&
+      rows.some((row) => row.sessionId === "ui-history-daily" && row.title === "已整理的工作进度")
+    );
+  });
   assert(deleted, "History deletion removes its mapped sidebar record from storage");
   assert(
     (await app.evaluate(() => globalThis.__operationsFixture.deleteCalls)) === 2,
@@ -389,7 +411,10 @@ async function checkSessions() {
     globalThis.__operationsFixture.sessionsFail = true;
   });
   await page.getByRole("button", { name: "刷新", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "synthetic session list failure" }).waitFor();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "无法读取会话: Desktop Session request failed" })
+    .waitFor();
   assert(
     (await list.getByRole("listitem").count()) === 3,
     "Failed refresh retains readable sessions",
@@ -400,7 +425,7 @@ async function checkSessions() {
   await page.getByRole("button", { name: "重试", exact: true }).first().click();
   await page
     .getByRole("alert")
-    .filter({ hasText: "synthetic session list failure" })
+    .filter({ hasText: "无法读取会话: Desktop Session request failed" })
     .waitFor({ state: "hidden" });
   // Clear the synthetic delete warning by navigating away and reloading this view.
   await navigate("执行观测", "执行观测");
@@ -558,7 +583,7 @@ async function checkApprovals() {
   const allowed = await records.filter({ hasText: legacyCommand }).innerText();
   const denied = await records.filter({ hasText: legacyReason }).innerText();
   for (const [text, expected] of [
-    // checkSessions renamed this session; the page names it as the catalog does now.
+    // checkSessions renamed this session; the page uses the updated in-memory sidebar projection.
     [allowed, ["已批准", "本机", "旧记录", "Bash", "已整理的工作进度", "打开会话"]],
     [denied, ["已拒绝", "本机", "旧记录", "Write", legacyPath, "会话已删除或不在本机"]],
   ])
@@ -798,28 +823,19 @@ try {
   win = await findCodeShellWindow(app);
   const errors = captureRendererErrors(win);
   await win.setViewportSize({ width: 1280, height: 820 });
+  await win.locator('[data-sidebar-action="toggle"]').waitFor();
   await app.evaluate(installWorkbenchReadFixture);
   await seedMetadata();
   const fixtureNow = Date.now();
-  await seedSessionCatalog(win, {
+  const titles = await app.evaluate(() => globalThis.__operationsFixture.titles);
+  await seedWorkbenchSessions(win, {
     __no_repo__: {
+      sessions: Object.entries(titles).map(([id, title], index) => ({
+        id,
+        title,
+        createdAt: fixtureNow - index * 3_600_000,
+      })),
       activeSessionId: null,
-      sessions: [
-        {
-          id: "ui-local-daily",
-          engineSessionId: "ui-history-daily",
-          title: "工作进度与计划",
-          createdAt: fixtureNow,
-          updatedAt: fixtureNow,
-        },
-        {
-          id: "ui-local-delete",
-          engineSessionId: "ui-history-delete",
-          title: "可移除的临时记录",
-          createdAt: fixtureNow,
-          updatedAt: fixtureNow,
-        },
-      ],
     },
   });
   await win.reload();

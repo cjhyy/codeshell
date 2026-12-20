@@ -67,6 +67,9 @@ export function openExternalRuntimeSession(
           },
         },
       );
+  if (!exists && intent?.origin === "desktop" && intent.sessionBrief) {
+    manager.updateSessionState(sessionId, { sessionBrief: intent.sessionBrief });
+  }
   // The provider can still reject setup after Desktop reserves session storage.
   if (!exists && provider === "acp") manager.updateSessionState(sessionId, { status: "paused" });
   if (canonicalCwd(bundle.state.cwd) !== canonicalCwd(cwd)) {

@@ -271,6 +271,7 @@ export function createDesktopHost(
       }
     },
     confirmRecoveryHold: supervisor.confirmRecoveryHold.bind(supervisor),
+    outputRecoveryRegistration: supervisor.outputRecoveryRegistration.bind(supervisor),
     generationSignal: supervisor.generationSignal.bind(supervisor),
     async workbenchTerminal(
       event: Pick<IpcMainEvent, "sender" | "senderFrame">,
@@ -291,6 +292,9 @@ export function createDesktopHost(
       return result;
     },
     documentSignal,
+    workbenchIdentity(event: Pick<IpcMainEvent, "sender" | "senderFrame">) {
+      return workbenches.identity(event);
+    },
     workbenchDocumentSignal(identity: DesktopHostIdentity) {
       return documentSignal(workbenches.assertIdentity(identity));
     },
@@ -368,7 +372,6 @@ export function createDesktopHost(
       return () => { if (supervisor.taskRefreshDue === listener) supervisor.taskRefreshDue = undefined; };
     },
     automation,
-    catalogListeners: supervisor.catalogListeners,
     externalRuntimeCatalogListeners: supervisor.externalRuntimeCatalogListeners,
     knownGitRoots: supervisor.knownGitRoots,
     projectRegistryListeners: supervisor.projectRegistryListeners,

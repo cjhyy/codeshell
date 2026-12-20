@@ -26,9 +26,7 @@ async function mount() {
       ...useTaskInboxFeature({
         settingsRevision,
         setView,
-        sessionIndices: {},
-        selectSession: () => undefined,
-        openDiskSession: async () => undefined,
+        openHistorySession: async () => "unavailable",
         openPetTarget: async (request) => {
           petRequests.push(request);
           return true;

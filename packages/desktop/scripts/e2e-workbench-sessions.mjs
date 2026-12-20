@@ -1,0 +1,456 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
+import { seedHistory } from "./history-page-acceptance.mjs";
+import { startMockProviderServer } from "./mock-provider-server.mjs";
+import {
+  chooseViewOnlyIfPrompted,
+  findCodeShellWindow,
+  launchCodeShellElectron,
+  makeIsolatedElectronHome,
+  seedOfflinePluginBootstrap,
+  seedViewOnlyWorkbench,
+  waitForAsyncFunction,
+} from "./electron-harness.mjs";
+
+assert.equal(process.env.NODE_ENV, "test", "Use run-isolated-node-smoke.mjs");
+const appDir = join(import.meta.dirname, "..");
+assert.ok(process.argv[2], "Supply a new evidence directory");
+const evidence = resolve(process.argv[2]);
+await mkdir(evidence);
+const submit = "session-v2/sessions/submitInput",
+  lookup = "session-v2/sessions/getInputReceipt";
+const open = "session-v2/sessions/open";
+
+// Install before the first document. Forward both directions verbatim. Retain
+// only public addressing and receipt fields, never message or credential data.
+function observePorts({ app, MessageChannelMain, ipcMain }) {
+  const gate = (globalThis.catalogGate = { armed: false, hit: false });
+  const hold = new Promise((resolve) => {
+    gate.release = resolve;
+  });
+  const handle = ipcMain.handle;
+  ipcMain.handle = function (name, handler) {
+    if (name !== "sessionCatalog:apply") return handle.apply(this, arguments);
+    return handle.call(this, name, async function (...args) {
+      if (gate.armed) {
+        gate.hit = true;
+        await hold;
+        if (gate.fail) throw Error("Fixture directory failure");
+      }
+      return handler.apply(this, args);
+    });
+  };
+  const ports = (globalThis.workbenchPorts = []);
+  app.once("browser-window-created", (_, win) => {
+    const proto = Object.getPrototypeOf(win.webContents.mainFrame);
+    const post = proto.postMessage;
+    proto.postMessage = function (channel, generation, transfer) {
+      if (channel !== "desktop-host:port" || this !== win.webContents.mainFrame)
+        return post.apply(this, arguments);
+      const [host] = transfer;
+      const { port1: client, port2: page } = new MessageChannelMain();
+      const calls = [];
+      ports.push({ generation, calls });
+      const pending = new Map();
+      client.on("message", ({ data, ports }) => {
+        const { method, id, params: p } = data;
+        if (
+          id != null &&
+          (method === "initialize" || method === "agent/run" || method?.startsWith("session-v2/"))
+        ) {
+          const call = {
+            method,
+            versions: p.sessionVersions,
+            hostId: p.hostId,
+            projectId: p.projectId,
+            sessionId: p.sessionId,
+            inputId: p.inputId ?? p.clientMessageId,
+            operationId: p.operationId,
+            model: p.model ?? p.input?.model,
+          };
+          calls.push(call);
+          pending.set(id, call);
+        }
+        host.postMessage(data, ports);
+      });
+      host.on("message", ({ data, ports }) => {
+        if (data.method === "host/workSessionRegistered")
+          calls.push({ method: data.method, sessionId: data.params.sessionId });
+        const call = pending.get(data.id);
+        if (call) {
+          const r = data.result;
+          call.settled = true;
+          call.error = data.error?.code;
+          call.host = r?.hostId ?? r?.session?.hostId;
+          call.version = r?.sessionVersion;
+          call.selected = r?.session?.settings.model;
+          call.effective = r?.session?.effective.model;
+          call.status = r?.receipt?.status ?? r?.status;
+          call.receipt = r?.receipt?.inputId;
+          call.turnId = r?.receipt?.turnId;
+          call.session = r?.session?.sessionId ?? r?.sessionId;
+          pending.delete(data.id);
+        }
+        client.postMessage(data, ports);
+      });
+      host.once("close", () => client.close());
+      client.once("close", () => host.close());
+      host.start();
+      client.start();
+      return post.call(this, channel, generation, [page]);
+    };
+  });
+}
+
+async function exercise(order) {
+  const isolated = await makeIsolatedElectronHome("workbench-sessions-");
+  const title = "归档记录",
+    reply = "Archived fixture answer";
+  const inputs = ["First workbench turn", "Second workbench turn"];
+  const answers = ["First local answer", "Second local answer"];
+  const delivered = [];
+  const report = { order, delivered, bindings: [] };
+  const output = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let model, app, win;
+  const shot = (name) => win.screenshot({ path: join(evidence, order + "-" + name + ".png") });
+  try {
+    model = await startMockProviderServer({
+      scriptResponse: async (body) => {
+        if (!body.stream) return { text: "Local conversation" };
+        const messages = JSON.stringify(body.messages);
+        const i = inputs.findLastIndex((text) => messages.includes(text));
+        delivered.push({ turn: i, model: body.model });
+        if (!i)
+          return {
+            textChunks: ["First", " local", " answer"],
+            afterChunk: (index) =>
+              index === 0 ? output.promise : index === 1 ? finish.promise : undefined,
+          };
+        return { text: answers[i] ?? "Unexpected request" };
+      },
+    });
+    const fixture = await prepareConfinedElectronFixture({
+      appDir,
+      isolated,
+      origin: model.origin,
+    });
+    const mainBootstrap = join(isolated.home, "watch.cjs");
+    await writeFile(mainBootstrap, `(${observePorts.toString()})(require("electron"));`);
+    await seedOfflinePluginBootstrap(isolated.codeShellHome);
+    await seedViewOnlyWorkbench(isolated);
+    await seedHistory(isolated, "history-proof", title, "Archived fixture input", reply);
+    const conn = { id: "local-mock", catalogId: "deepseek" };
+    const switchModel = order === "history-first";
+    const expected = [conn.id, switchModel ? "control" : conn.id];
+    await writeFile(
+      join(isolated.codeShellHome, "settings.json"),
+      JSON.stringify({
+        autoUpdates: false,
+        credentials: [{ ...conn, apiKey: randomUUID(), baseUrl: model.baseUrl }],
+        modelConnections: [
+          { ...conn, tag: "text", model: "deepseek-v4-flash", credentialId: conn.id },
+          { ...conn, id: "control", tag: "text", model: "deepseek-v4-pro", credentialId: conn.id },
+        ],
+        defaults: { text: "control" },
+      }),
+      { mode: 0o600 },
+    );
+    app = await launchCodeShellElectron({
+      appDir,
+      ...isolated,
+      env: fixture.env,
+      mainEntry: fixture.mainEntry,
+      mainBootstrap,
+    });
+    win = await findCodeShellWindow(app);
+    win.setDefaultTimeout(10000);
+    await win.setViewportSize({ width: 1280, height: 820 });
+    await chooseViewOnlyIfPrompted(win);
+    await win.bringToFront();
+    const chat = win.locator('[data-chat-variant="main"]');
+    const box = chat.locator("textarea:visible").last();
+    const history = win.locator("[data-sessions-page]");
+    const ports = () => app.evaluate(() => globalThis.workbenchPorts);
+    const button = (root, name) => root.getByRole("button", { name, exact: true });
+    await box.waitFor();
+    const feed = chat.locator("[data-session-feed]");
+    const turns = feed.locator("[data-turn-id]");
+    const subscribe = "session-v2/sessions/subscribe";
+    const turnIds = [];
+    async function visit(created) {
+      await win.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+      const palette = win.getByRole("dialog", { name: "命令面板", exact: true });
+      await palette.getByRole("combobox").fill("会话管理");
+      await palette.getByRole("option", { name: "会话管理", exact: true }).click();
+      const row = history
+        .getByRole("listitem")
+        .filter({ has: win.getByRole("heading", { name: title, exact: true }) });
+      await row.waitFor();
+      if (created) await history.getByText(report.sessionId, { exact: true }).waitFor();
+      await shot(created ? "list" : "seed");
+      await button(row, "查看记录").click();
+      await win.getByText(reply, { exact: true }).waitFor();
+      assert.equal(await box.count(), 0);
+      await shot(created ? "detail" : "seed-detail");
+      await button(win, "返回会话历史").click();
+      await row.waitFor();
+    }
+    async function send(i) {
+      if (i) {
+        await chat.getByText(answers[0], { exact: true }).first().waitFor();
+        await chat.getByText(inputs[0], { exact: true }).first().waitFor();
+      }
+      if (!i || switchModel) {
+        await chat.locator("button[data-active-model]:visible").first().click();
+        await win.locator(`[data-model-key="${expected[i]}"]`).first().click();
+      }
+      await box.fill(inputs[i]);
+      if (!i)
+        await app.evaluate((_, fail) => {
+          Object.assign(globalThis.catalogGate, { armed: true, fail });
+        }, switchModel);
+      await button(chat, "发送").click();
+      if (!i) {
+        await waitForAsyncFunction(app, () => globalThis.catalogGate.hit, null, { timeout: 10000 });
+        assert.equal(await box.inputValue(), "");
+        assert.equal(await chat.getAttribute("data-mode"), "active");
+        const own = chat.getByText(inputs[i], { exact: true });
+        await own.waitFor();
+        assert.equal(
+          (await ports())[0].calls.some((c) => c.method === "agent/run"),
+          false,
+        );
+        await shot("gate");
+        await app.evaluate(() => globalThis.catalogGate.release());
+        if (switchModel) {
+          const resend = button(chat, "重新发送");
+          await resend.waitFor();
+          assert.equal(await own.count(), 1);
+          assert.equal(await box.inputValue(), "");
+          const id = await chat.locator('[data-optimistic="unsent"]').getAttribute("data-input-id");
+          assert.ok(id);
+          report.retry = id;
+          await shot("unsent");
+          await app.evaluate(() => {
+            globalThis.catalogGate.armed = false;
+          });
+          await resend.focus();
+          await win.keyboard.press("Enter");
+        }
+        report.guarded = (await fixture.assertWorker(app)).workerCreated;
+        const running = feed.locator('[data-turn-status="inProgress"]');
+        const prose = running.locator('[data-item-type="agentMessage"]');
+        await prose.getByText("First", { exact: true }).first().waitFor({ timeout: 23000 });
+        const first = await running.getAttribute("data-turn-id");
+        const item = await prose.getAttribute("data-item-id");
+        assert.ok(first && item);
+        report.streaming = { first, item };
+        assert.equal(await own.count(), 1);
+        assert.ok(
+          (await ports())[0].calls.some((c) => c.method === subscribe && c.settled && !c.error),
+        );
+        await shot("stream-start");
+        output.resolve();
+        await prose.getByText("First local", { exact: true }).first().waitFor({ timeout: 23000 });
+        assert.equal(await running.getAttribute("data-turn-id"), first);
+        assert.equal(await prose.getAttribute("data-item-id"), item);
+        await shot("stream-next");
+        finish.resolve();
+      }
+      const completed = feed.locator('[data-turn-status="completed"]').nth(i);
+      await completed
+        .locator('[data-item-type="agentMessage"]')
+        .getByText(answers[i], { exact: true })
+        .first()
+        .waitFor({ timeout: 23000 });
+      await completed
+        .locator('[data-item-type="userMessage"]')
+        .getByText(inputs[i], { exact: true })
+        .waitFor();
+      assert.equal(await turns.count(), i + 1);
+      assert.equal(await feed.locator("[data-optimistic]").count(), 0);
+      const turnId = await completed.getAttribute("data-turn-id");
+      assert.ok(turnId && !turnIds.includes(turnId));
+      turnIds.push(turnId);
+      await waitForAsyncFunction(
+        app,
+        (_, method) =>
+          globalThis.workbenchPorts.some((p) =>
+            p.calls.some((c) => c.method === method && c.settled),
+          ),
+        i ? submit : "agent/run",
+        { timeout: 10000 },
+      );
+      const launch = (await ports())[0].calls.find((c) => c.method === (i ? submit : "agent/run"));
+      assert.ok(launch.sessionId && !launch.error);
+      report.sessionId ??= launch.sessionId;
+      assert.equal(launch.sessionId, report.sessionId);
+      assert.equal(turnId, i ? launch.turnId : report.streaming.first);
+      if (!i && report.retry) assert.equal(report.retry, launch.inputId);
+      const state = JSON.parse(
+        await readFile(
+          join(isolated.codeShellHome, "sessions", report.sessionId, "state.json"),
+          "utf8",
+        ),
+      );
+      report.bindings.push(state.modelConnectionId ?? null);
+      if (state.modelConnectionId !== undefined) assert.equal(state.modelConnectionId, expected[i]);
+      assert.equal(state.turnSeq, i + 1);
+      await shot("turn-" + i);
+    }
+    if (order === "history-first") {
+      await visit(false);
+      await button(history, "新会话").click();
+      await history.waitFor({ state: "hidden" });
+    }
+    await send(0);
+    if (order === "chat-first") {
+      await visit(true);
+      await button(history, "新会话").click();
+      await history.waitFor({ state: "hidden" });
+      await box.waitFor();
+      await chat.getByText(answers[0], { exact: true }).waitFor({ state: "hidden" });
+      await win
+        .getByText("Local conversation", { exact: true })
+        .filter({ visible: true })
+        .last()
+        .click();
+    }
+    await send(1);
+    for (const text of [...inputs, ...answers])
+      assert.equal(await chat.getByText(text, { exact: true }).count(), 1);
+    if (order === "history-first") await visit(true);
+    assert.deepEqual(
+      delivered,
+      expected.map((id, turn) => ({
+        turn,
+        model: id === conn.id ? "deepseek-v4-flash" : "deepseek-v4-pro",
+      })),
+    );
+    // The last stream event can precede the RPC response. Wait for that
+    // response, including an error, without issuing another request.
+    await waitForAsyncFunction(
+      app,
+      (_, method) =>
+        globalThis.workbenchPorts.some((port) =>
+          port.calls.some(
+            (call) =>
+              call.method === method && (call.status !== undefined || call.error !== undefined),
+          ),
+        ),
+      submit,
+      { timeout: 10000 },
+    );
+    const wires = await ports();
+    assert.equal(wires.length, 1);
+    const { calls, generation } = wires[0];
+    assert.ok(Number.isSafeInteger(generation) && generation > 0);
+    const all = (m) => calls.filter((c) => c.method === m);
+    const only = (m) => {
+      const rows = all(m);
+      assert.equal(rows.length, 1, m);
+      return rows[0];
+    };
+    const hello = all("initialize").filter((c) => c.versions);
+    assert.deepEqual(
+      hello.map((c) => c.versions),
+      [[3]],
+    );
+    assert.ok(report.guarded);
+    assert.equal(hello[0].version, 3);
+    assert.ok(all("session-v2/sessions/list").some((c) => c.host === hello[0].host));
+    assert.ok(all(open).some((c) => c.session === "history-proof" && c.host === hello[0].host));
+    assert.ok(hello[0].host);
+    assert.equal(all("session-v2/resolve").length, 0);
+    const create = only("agent/run"),
+      next = only(submit),
+      check = only(lookup);
+    assert.ok(create.inputId && next.inputId && next.inputId !== create.inputId);
+    assert.ok(
+      calls
+        .slice(0, calls.indexOf(check))
+        .some((c) => c.method === open && c.session === report.sessionId),
+    );
+    for (const [turn, c] of [create, next].entries()) {
+      assert.equal(c.sessionId, report.sessionId);
+      assert.equal(c.model, expected[turn]);
+    }
+    const edits = all("session-v2/sessions/updateSettings");
+    assert.deepEqual(
+      edits.map((c) => c.model),
+      switchModel ? ["control"] : [],
+    );
+    if (switchModel) assert.ok(calls.indexOf(edits[0]) < calls.indexOf(check));
+    for (const c of [check, next]) {
+      assert.equal(c.hostId, hello[0].host);
+      assert.equal(c.projectId, "session-v2:unassigned");
+      assert.equal(c.inputId, next.inputId);
+      assert.equal(c.operationId, next.inputId);
+    }
+    assert.equal(check.status, "missing");
+    assert.equal(next.status, "accepted");
+    assert.equal(next.receipt, next.inputId);
+    assert.ok(next.turnId);
+    assert.ok(all(subscribe).length);
+    assert.ok(
+      all(subscribe).every(
+        (c) => c.sessionId === report.sessionId && c.hostId === hello[0].host && !c.error,
+      ),
+    );
+    const registered = only("host/workSessionRegistered");
+    assert.equal(registered.sessionId, report.sessionId);
+    assert.ok(
+      all(open)
+        .filter((c) => c.sessionId === report.sessionId)
+        .every(
+          (c) => calls.indexOf(c) > calls.indexOf(registered) && (!c.error || c.error === -32012),
+        ),
+    );
+    assert.equal(
+      calls.findIndex((c) => c.method === open && c.sessionId === report.sessionId) >
+        calls.indexOf(create),
+      true,
+    );
+    // v3 records the explicit connection and the Host's effective choice
+    // in its directory. state.json is the legacy model projection.
+    const rows = all(open).filter((c) => c.session === report.sessionId);
+    assert.ok(rows.length > 0);
+    for (const row of rows) {
+      const index = switchModel && calls.indexOf(row) > calls.indexOf(edits[0]) ? 1 : 0;
+      assert.equal(row.selected, expected[index]);
+      assert.equal(row.effective, expected[index]);
+      assert.equal(row.host, hello[0].host);
+    }
+    assert.ok(calls.every((c) => !c.hostId || c.hostId === hello[0].host));
+    console.log("PASS", order);
+  } catch (e) {
+    if (win) await shot("failure").catch(() => {});
+    throw e;
+  } finally {
+    output.resolve();
+    finish.resolve();
+    if (app)
+      await app
+        .evaluate(() => {
+          globalThis.catalogGate.armed = false;
+          globalThis.catalogGate.release();
+        })
+        .catch(() => {});
+    if (app) report.ports = await app.evaluate(() => globalThis.workbenchPorts).catch(() => []);
+    await writeFile(join(evidence, order + ".json"), JSON.stringify(report, null, 2));
+    await app?.close();
+    await model?.close();
+    await isolated.cleanup();
+  }
+}
+const failures = [];
+for (const order of ["chat-first", "history-first"])
+  await exercise(order).catch((e) => {
+    console.error(order, e);
+    failures.push(e);
+  });
+assert.equal(failures.length, 0);

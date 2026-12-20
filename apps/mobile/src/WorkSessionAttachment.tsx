@@ -8,7 +8,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import type {
   MobileActivity,
-  MobileRoomAttachmentParams,
   SessionAttachmentParams,
   SessionAttachmentParamsV3,
   SessionItem,
@@ -19,7 +18,7 @@ import { colors, ui } from "./theme";
 
 type Attachment = NonNullable<Extract<SessionItem, { type: "userMessage" }>["attachments"]>[number];
 
-type Ref = SessionAttachmentParams | SessionAttachmentParamsV3 | MobileRoomAttachmentParams;
+type Ref = SessionAttachmentParams | SessionAttachmentParamsV3;
 type Media = NonNullable<MobileActivity["media"]>[number];
 
 export function WorkSessionAttachment({
@@ -45,7 +44,7 @@ export function WorkSessionAttachment({
   );
 }
 
-export function HistoryAttachment({
+function HistoryAttachment({
   reference,
   ...props
 }: {

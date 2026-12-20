@@ -526,6 +526,45 @@ test("a directory read failure marks the reader and the next success clears it",
   }
 });
 
+test("a busy live subscription after input recovers on the same phone without another send", async () => {
+  const { reads, host, select, binds } = await fixture(true);
+  try {
+    await select();
+    const scope = await reads.inputScope(sessionId);
+    await reads.submitInput(scope, "mobile-1", { text: "one", permissionMode: "default" });
+    const subscribe = host.answers[dir + "subscribe"]!;
+    let attempts = 0;
+    host.answers[dir + "subscribe"] = (p) =>
+      ++attempts <= 2 ? fail(-32012, "busy") : subscribe(p);
+    await reads.refresh();
+    expect(attempts).toBe(3);
+    expect(reads.getSnapshot().selection?.session?.error).toBeUndefined();
+    expect(host.count(dir + "submitInput")).toBe(1);
+    expect(binds).toEqual([sessionId]);
+  } finally {
+    reads.disconnect();
+  }
+});
+
+test("a busy refresh cannot follow the phone to a different selection", async () => {
+  const { reads, host, select } = await fixture(true);
+  try {
+    await select();
+    const subscribe = host.answers[dir + "subscribe"]!;
+    let attempts = 0;
+    host.answers[dir + "subscribe"] = (p) =>
+      p.sessionId === sessionId ? fail(-32012, String(++attempts)) : subscribe(p);
+    const pending = reads.refresh();
+    await settle();
+    await select("other");
+    await pending;
+    expect(attempts).toBe(1);
+    expect(reads.isBound("other")).toBe(true);
+  } finally {
+    reads.disconnect();
+  }
+});
+
 test("a draft belongs to one Host and device; another device drops it and the selection", async () => {
   const { reads, host, select } = await fixture(true);
   try {
@@ -676,4 +715,34 @@ test("project removal retires an open input scope and held changes, including on
   } finally {
     reads.disconnect(true);
   }
+});
+
+test("CLI room browser watches v3 independently, expands and reads details without changing selection", async () => {
+  const { reads, host, select, binds } = await fixture(true);
+  try {
+    await select();
+    const room = "room-room_abc_123";
+    host.answers[dir + "open"] = (p) => ({result: {
+      ...opened(p.sessionId), session: row(p.sessionId, {
+        source: {runtime: "codex", origin: "cli-room"}, link: "observing",
+      }),
+    }});
+    const watch = reads.watchRoom(room);
+    const view = await watch.ready;
+    expect(view.state.session?.link).toBe("observing");
+    expect(view.state.turns[0]?.turnId).toBe("turn");
+    await view.expand("turn");
+    expect((await view.readItems({turnId:"turn",itemIds:["c"]})).data[0])
+      .toMatchObject({result:{text:"file\n"}});
+    expect(host.methods()).toContain("session-v2/items/list");
+    expect(host.sent.some((event) => event.type === "session.v2.read" && event.method === dir + "subscribe" &&
+      (event.params as {sessionId: string}).sessionId === room)).toBe(true);
+    const beforeClose = host.count(dir + "unsubscribe");
+    expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
+    expect(binds).toEqual([sessionId]);
+    watch.close();
+    await settle();
+    expect(host.count(dir + "unsubscribe")).toBe(beforeClose + 1);
+    expect(reads.isBound(sessionId)).toBe(true);
+  } finally { reads.disconnect(); }
 });

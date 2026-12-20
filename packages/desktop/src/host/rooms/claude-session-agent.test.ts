@@ -1,4 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { roomLogs } from "./journal.fixture.js";
+import { afterAll, describe, expect, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
 import type {
   ExternalRuntimeSession,
@@ -15,6 +19,13 @@ import {
 } from "@cjhyy/code-shell-host/external-rooms";
 import { ClaudeSessionRoomAgent, type ClaudeRoomProcess } from "./claude-session-agent.js";
 import { ToolRegistry } from "@cjhyy/code-shell-core";
+
+const tempRoots: string[] = [];
+const flushLogs: Array<() => void> = [];
+afterAll(() => {
+  for (const flush of flushLogs) flush();
+  for (const root of tempRoots) rmSync(root, { recursive: true, force: true });
+});
 
 // Everything is synthetic and in memory: the session factory, the provider
 // session, the "spawned" child (a plain object with a pid) and the turn context.
@@ -82,6 +93,10 @@ function harness(
     spawn: (options.spawn ?? (() => ({ pid: 4242 }) as ChildProcess)) as ClaudeRoomProcess["spawn"],
     confirm: options.confirm ?? (() => {}),
   };
+  const root = mkdtempSync(join(tmpdir(), "claude-log-"));
+  const logs = roomLogs(root);
+  tempRoots.push(root);
+  flushLogs.push(() => logs.journal(room.id).flush());
   const agent = new ClaudeSessionRoomAgent(
     room,
     async () => {
@@ -111,6 +126,7 @@ function harness(
       started.push(sessionOptions);
       return session;
     },
+    logs.journal(room.id),
   );
   agent.start();
   const emitted: RoomAgentEvent[] = [];
@@ -136,6 +152,7 @@ function harness(
     started,
     sends,
     emitted,
+    stream: () => logs.read(room.id),
     handoffs,
     agentEvents,
     bound,
@@ -214,16 +231,14 @@ describe("Claude Code room on the unified external session", () => {
     h.provider({ type: "turn_complete", reason: "completed" });
     h.finish();
     await tick();
-    expect(h.emitted.map((event) => event.type)).toEqual([
-      "text",
-      "tool",
-      "tool_result",
-      "turn_end",
-    ]);
-    const result = h.emitted[2] as Extract<RoomAgentEvent, { type: "tool_result" }>;
-    // The preview is short, the full public body travels as the item detail.
-    expect(result.summary.length).toBeLessThanOrEqual(400);
-    expect(result.detail).toEqual({ text: long });
+    expect(h.emitted.map((e) => e.type)).toEqual(["turn_end"]);
+    expect(
+      h
+        .stream()
+        .slice(-4)
+        .map((e) => e.type),
+    ).toEqual(["text_delta", "tool_use_start", "tool_result", "turn_complete"]);
+    expect(h.stream().find((e) => e.type === "tool_result")?.result.result).toBe(long);
     expect(h.agent.isBusy()).toBe(false);
     expect(h.agentEvents).toEqual([]);
   });
@@ -245,16 +260,8 @@ describe("Claude Code room on the unified external session", () => {
     h.provider({ type: "turn_complete", reason: "completed" });
     h.finish();
     await tick();
-    const results = h.emitted.filter((event) => event.type === "tool_result");
-    expect(results).toEqual([
-      {
-        type: "tool_result",
-        id: "s",
-        summary: "结果已隐藏",
-        isError: false,
-        detail: { withheld: true },
-      },
-    ]);
+    expect(h.emitted.map((e) => e.type)).toEqual(["turn_end"]);
+    expect(JSON.stringify(h.stream())).not.toContain("password=1");
   });
 
   test("a completed result without a model request (a local command) is accepted", async () => {

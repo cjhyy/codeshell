@@ -1,3 +1,4 @@
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 /**
  * Running one turn on an external Agent Runtime (Codex / Claude Code).
  *
@@ -13,7 +14,6 @@
  */
 import type { InputAttachmentMeta } from "../preload/types";
 import { requiresExternalRuntimeTurnStart } from "../shared/external-runtime-models.js";
-import type { Message } from "./types";
 
 type ProfileChoice = import("@cjhyy/code-shell-core").SessionState["profileChoice"];
 
@@ -119,40 +119,25 @@ export const MAX_HANDOFF_CHARS = 48_000;
 /** A session that starts from a summary has nothing else; never trim it away. */
 const SUMMARY_PREFIX = "BACKGROUND SUMMARY OF THE PREVIOUS SESSION: ";
 
-/** Bounded renderer projection used only when no durable runtime thread resumes. */
-export function buildExternalRuntimeHandoff(
-  messages: readonly Message[],
-  currentClientMessageId?: string,
-): string | undefined {
-  const lines = messages.flatMap((message): string[] => {
-    switch (message.kind) {
-      case "user":
-        // Optimistic, echoed and recovered rows can share this submission's
-        // identity. The current input travels separately from the prior turns.
-        return currentClientMessageId && message.clientMessageId === currentClientMessageId
-          ? []
-          : [`USER: ${message.text}`];
-      case "assistant":
-        return message.text ? [`ASSISTANT: ${message.text}`] : [];
-      case "system":
-        return message.text ? [`SYSTEM NOTE: ${message.text}`] : [];
-      case "tool": {
-        const result = message.error ?? message.result;
-        return result
-          ? [`TOOL ${message.toolName}: ${result}`]
-          : [`TOOL ${message.toolName} called with ${message.args}`];
-      }
-      default:
-        return [];
-    }
-  });
-  // The summary a forwarded session starts from is its whole background: it is
-  // the oldest line, so newest-first trimming alone would drop it first.
-  const summaries = messages.flatMap((message) =>
-    message.kind === "context_boundary" && message.contextTransfer?.summary.trim()
-      ? [`${SUMMARY_PREFIX}${message.contextTransfer.summary}`.slice(0, MAX_HANDOFF_CHARS / 2)]
-      : [],
-  );
+/** Bounded projection of the Session items when no durable runtime thread resumes. */
+export function buildItemHandoff(items: readonly SessionItem[], inputId: string) {
+  const lines: string[] = [],
+    summaries: string[] = [];
+  for (const item of items) {
+    if (item.parentItemId) continue;
+    if (item.type === "contextCompaction" && item.transferSummary?.text)
+      summaries.push((SUMMARY_PREFIX + item.transferSummary.text).slice(0, MAX_HANDOFF_CHARS / 2));
+    if (item.type === "userMessage" && item.clientMessageId !== inputId)
+      lines.push("USER: " + item.text.text);
+    if (item.type === "agentMessage") lines.push("ASSISTANT: " + item.text.text);
+    if (item.type === "notice") lines.push("SYSTEM NOTE: " + item.text.text);
+    if ("toolName" in item && item.toolName && "result" in item && item.result?.text)
+      lines.push("TOOL " + item.toolName + ": " + item.result.text);
+  }
+  return formatHandoff(lines, summaries);
+}
+
+function formatHandoff(lines: string[], summaries: string[]) {
   if (lines.length === 0 && summaries.length === 0) return undefined;
   const selected: string[] = [];
   let used = summaries.reduce((total, summary) => total + summary.length, 0);
@@ -284,7 +269,10 @@ async function runExternalRuntimeTurnExclusive(
       profileChoice,
     });
     let started = startedSessions.get(sessionId);
-    if (started?.configurationKey !== configurationKey || requiresExternalRuntimeTurnStart(modelKey)) {
+    if (
+      started?.configurationKey !== configurationKey ||
+      requiresExternalRuntimeTurnStart(modelKey)
+    ) {
       starting = true;
       const result = await runtime.start({
         sessionId,

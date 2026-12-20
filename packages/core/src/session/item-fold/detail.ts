@@ -1,8 +1,10 @@
 /** Display selections shared by the live fold and verified history range reads. */
+import type { SessionItem } from "../../protocol/session-v3-items.js";
 import type { ToolResult } from "../../types.js";
 import { itemHistoryAttachments } from "../history-attachments.js";
 import { boundedText, serializeArguments } from "./apply.js";
 import type { FoldEvent } from "./events.js";
+import { repeatsImage, selectToolImage } from "./tool-images.js";
 import type { LargeText } from "./types.js";
 
 type Of<T extends FoldEvent["type"]> = Extract<FoldEvent, { type: T }>;
@@ -55,20 +57,92 @@ export function displayedResult(result: ToolResult) {
   const shown =
     result.displayResult ?? result.transcriptResult ?? (withheld ? undefined : result.result);
   const error = withheld ? undefined : result.error;
-  return { withheld, shown, error };
+  function display(text: string | undefined) {
+    if (
+      text &&
+      Array.isArray(result.contentBlocks) &&
+      result.contentBlocks.some((block) => repeatsImage(text, block))
+    )
+      return;
+    return text;
+  }
+  return { withheld, shown: display(shown), error: display(error) };
 }
 
 /** Ownership has already been decided by the applied operation. Select only
  * the requested display field of its event, never a model payload or file. */
 export function historyDetailField(
   event: FoldEvent,
-  field: "text" | "args" | "command" | "result" | "error" | "action" | "diff",
+  item: SessionItem,
+  field:
+    | "text"
+    | "args"
+    | "command"
+    | "image"
+    | "imagePage"
+    | "result"
+    | "error"
+    | "action"
+    | "diff"
+    | "objective"
+    | "gaps"
+    | "openQuestion"
+    | "waitingForUser"
+    | "transferSummary"
+    | "answer",
   block?: number,
-  file?: { index: number; path: string },
-): string | undefined {
+  path?: string,
+) {
   switch (event.type) {
+    case "goal_set":
+    case "goal_updated":
+    case "goal_progress": {
+      if (
+        item.type !== "goal" ||
+        item.goalId !== event.goalId ||
+        item.source.agentId !== ("agentId" in event ? event.agentId : undefined) ||
+        (item.revision !== undefined && item.revision !== event.revision)
+      )
+        return;
+      if (event.type === "goal_progress") {
+        if (
+          item.event !== "progress" ||
+          item.round !== event.round ||
+          item.progress !== event.status
+        )
+          return;
+        if (field === "gaps" || field === "openQuestion" || field === "waitingForUser")
+          return event[field];
+        return;
+      }
+      if (field === "objective" && item.event === (event.type === "goal_set" ? "set" : "updated"))
+        return event.objective;
+      return;
+    }
+    case "context_transfer":
+      if (
+        field === "transferSummary" &&
+        item.type === "contextCompaction" &&
+        item.boundary === "transfer" &&
+        item.sourceSessionId === event.sourceSessionId &&
+        item.sourceEventCount === event.sourceEventCount
+      )
+        return event.summary;
+      return;
     case "session_user_message":
     case "steer_injected":
+      // One frame can write the user text and answer a question from a different turn.
+      if (
+        field === "answer" &&
+        item.type === "question" &&
+        item.asynchronous &&
+        item.outcome === "answered" &&
+        event.asyncAnswer &&
+        item.requestId === event.asyncAnswer.requestId &&
+        item.answeredBy &&
+        (!event.clientMessageId || item.answeredBy === event.clientMessageId)
+      )
+        return event.asyncAnswer.answer;
       return field === "text" ? userMessageText(event) : undefined;
     case "assistant_message": {
       if (field !== "text") return;
@@ -96,9 +170,52 @@ export function historyDetailField(
       if (event.result.uiVisibility === "hidden") return;
       const { withheld, shown, error } = displayedResult(event.result);
       if (withheld) return;
-      if (field === "diff" && file) {
-        const selected = event.result.fileChanges?.[file.index];
-        return selected?.path === file.path ? selected.diff : undefined;
+      if (field === "image" || field === "imagePage") {
+        if (
+          !("images" in item) ||
+          item.withheld ||
+          block === undefined ||
+          item.toolCallId !== event.result.id ||
+          item.source.agentId !== event.agentId ||
+          (!event.agentId && event.runId !== undefined && event.runId !== item.turnId)
+        )
+          return;
+        if (!item.images || !item.imageCount) return;
+        return selectToolImage(
+          event.result,
+          item.images,
+          item.imageCount,
+          block,
+          field === "imagePage",
+        );
+      }
+      if (
+        field === "answer" &&
+        item.type === "question" &&
+        !item.asynchronous &&
+        item.outcome === "answered" &&
+        item.toolCallId === event.result.id &&
+        item.source.agentId === event.agentId &&
+        event.result.question?.status === "answered"
+      )
+        return event.result.question.answer;
+      if (field === "diff") {
+        if (
+          !path ||
+          item.type !== "fileChange" ||
+          item.scope !== "tool" ||
+          item.toolCallId !== event.result.id ||
+          item.source.agentId !== event.agentId
+        )
+          return;
+        // The unique original record by path, as for a turn's capture below.
+        let selected: NonNullable<typeof event.result.fileChanges>[number] | undefined;
+        for (const entry of event.result.fileChanges ?? []) {
+          if (entry?.path !== path) continue;
+          if (selected) return;
+          selected = entry;
+        }
+        return selected?.diff;
       }
       return field === "result" ? shown : field === "error" ? error : undefined;
     }
@@ -108,9 +225,23 @@ export function historyDetailField(
       if (field === "command") return event.command;
       return field === "result" ? event.finalText : field === "error" ? event.error : undefined;
     case "turn_diff": {
-      if (field !== "diff" || !file) return;
-      const selected = event.files[file.index];
-      return selected?.path === file.path ? selected.diff : undefined;
+      if (
+        field !== "diff" ||
+        !path ||
+        item.type !== "fileChange" ||
+        event.turnId !== item.turnId ||
+        event.agentId !== undefined
+      )
+        return;
+      // Look up the unique original record, not a position in the filtered
+      // display array. Equal previews do not establish file identity.
+      let selected: (typeof event.files)[number] | undefined;
+      for (const entry of event.files) {
+        if (entry?.path !== path) continue;
+        if (selected) return;
+        selected = entry;
+      }
+      return selected?.diff;
     }
   }
 }

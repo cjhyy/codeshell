@@ -72,8 +72,8 @@ const {
 } = await import("@cjhyy/code-shell-core/internal");
 const { MainOutputPublisher } = await import("../main-output-publisher.ts");
 const { SessionSnapshotStore } = await import("../SessionSnapshotStore.ts");
-const { registerSessionTranscriptIpc } = await import("../session-transcript-ipc.ts");
-const { recoverDesktopOutputJournal } = await import("../../renderer/app/outputJournalRecovery.ts");
+const { hostItems, cleanupHistoryFixtures } =
+  await import("../../../../host/src/services/session-history-pages.fixture.ts");
 const { WorkerRunOwnership } = await import("../worker-run-ownership.ts");
 const { PanelHostWindowRoutes } = await import("../panel-host-routing.ts");
 const { bucketForSession } = await import("../browser-driver/active-guest.ts");
@@ -240,25 +240,17 @@ assert.equal(journal.frames[0].producer.kind, "host");
 assert.equal(journal.frames[0].runId, undefined);
 assert.equal(journal.frames[0].event.type, "background_agent_completed");
 
-// A new Main with no in-memory suffix must still recover that completion.
-const handlers = new Map();
-registerSessionTranscriptIpc({ handle: (channel, listener) => handlers.set(channel, listener) });
+// A new Main with no in-memory suffix must still recover that completion:
+// the Desktop reads it through the Host v3 reader.
 const restarted = new SessionSnapshotStore({
   coverage: new SessionOutputCoverageStore(() => root),
 });
-const recovered = await recoverDesktopOutputJournal({
-  read: (options) => handlers.get("sessions:outputJournal")({}, sessionId, options),
-  snapshot: async () => restarted.get(sessionId),
-  canContinue: () => true,
-  latestObservedCursor: () => undefined,
-});
-assert.ok(recovered);
-assert.equal(recovered.outputCursor, envelopes[1].event.outputCursor);
-assert.ok(JSON.stringify(recovered.state.messages).includes("late-provider-call"));
+assert.deepEqual(restarted.get(sessionId).events, []);
+const recovered = hostItems(root, sessionId);
+cleanupHistoryFixtures();
+assert.ok(recovered.some((item) => item.itemId === "late-provider-call"));
 assert.ok(
-  recovered.state.messages.some(
-    (message) => message.kind === "system" && message.text.includes("review passed"),
-  ),
+  recovered.some((item) => item.type === "subAgent" && item.result?.text === "review passed"),
 );
 envelopes.length = 0;
 

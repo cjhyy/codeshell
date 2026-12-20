@@ -6,7 +6,11 @@ import type {
   SessionOrigin,
   SessionProjectBinding,
 } from "../types.js";
-import { normalizedSessionKind } from "./session-state-shape.js";
+import {
+  isProcessLocalSessionState,
+  isQuickChatSessionId,
+  normalizedSessionKind,
+} from "./session-state-shape.js";
 import { outputCoverageIncarnation } from "./output-coverage-state.js";
 
 export type SessionCreationProof = {
@@ -96,14 +100,16 @@ export function initialSessionState(
     // (key absent) and from a sub-agent (key present, non-empty string).
     parentSessionId: parentSessionId ?? null,
     ...(continuation ? { subAgentContinuation: continuation } : {}),
-    ...(ephemeral || sessionId.startsWith("qchat-") ? { ephemeral: true } : {}),
+    ...(ephemeral || isQuickChatSessionId(sessionId) ? { ephemeral: true } : {}),
     ...(origin ? { origin } : {}),
   };
 }
 
+/** A Quick Chat is ephemeral but persisted, so it is registered like any first run (hidden). */
 export function bindSessionCreation(root: string, state: SessionState, creation: SessionCreation) {
   if (creation.project) state.project = { ...creation.project };
-  if (state.parentSessionId !== null || state.kind !== "work" || state.ephemeral) return;
+  if (state.parentSessionId !== null || state.kind !== "work" || isProcessLocalSessionState(state))
+    return;
   if (creation.capture) state.sessionV2CreatedAt = state.startedAt;
   if (creation.proof) state.sessionV2Creation = captureSessionCreation(root, state, creation.proof);
 }

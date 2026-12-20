@@ -1,7 +1,8 @@
 import { bindMobileLive } from "./mobile-session-live.js";
-import { releaseDirectoryWorkspace } from "./session-directory.js";
+import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
+import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionTitles } from "./session-title.js";
 import { SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
@@ -14,7 +15,7 @@ import { HostRevokedError } from "./authority.js";
 import type { PetDispatchOptions } from "../pet/pet-dispatch-service.js";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
-import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange } from "@cjhyy/code-shell-core/internal";
+import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange, isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
 import { serveExternalRuntimeControl } from "../../host/composition/external-runtime-control-port.js";
 import { createHostedExternalRuntime } from "../../host/composition/external-runtime-lifecycle.js";
@@ -85,7 +86,6 @@ import { createSeatbeltAcpExecution } from "../../host/composition/acp-seatbelt-
 import { externalRuntimeSettingsOperation } from "../../host/composition/external-runtime-settings.js";
 import { externalRuntimeEnabled, externalRuntimeCatalogOperations } from "../../host/composition/external-runtime-catalog.js";
 import { MessageChannel, Worker } from "node:worker_threads";
-import { SessionTranscriptCache } from "../session-transcript-cache.js";
 import type { BusinessMethods } from "../../host/composition/business-calls.js";
 import { RunKeyClient } from "./run-key-client.js";
 import { HostRunOperations } from "../../host/composition/run-operations.js";
@@ -94,7 +94,6 @@ import { HostBusinessCalls } from "../../host/composition/business-calls.js";
 import { catalogEdits } from "../../host/composition/catalog-edits.js";
 import { projectRegistryOperations } from "../../host/composition/project-registry.js";
 import { projectTrustOperations } from "../../host/composition/project-trust.js";
-import { catalogOperations } from "../../host/composition/session-catalog.js";
 import { businessRead, noBusinessArguments } from "./business-read.js";
 import { externalRuntimeModelRead } from "./external-runtime-model-read.js";
 import { workspaceRuntimeVersionMethod } from "./workspace-runtime-version.js";
@@ -111,6 +110,7 @@ import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
 import { HostApprovalState } from "./approval-state.js";
 import { hostLiveDecisions } from "./live-decisions.js";
@@ -126,6 +126,8 @@ import { ExternalProjectTrust } from "../../host/composition/external-project-tr
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { HostOutput } from "./host-output.js";
 import { sessionHistoryAttachmentOperation } from "./session-history-attachment-operation.js";
+import { desktopSessionAttachment } from "./session-history-desktop-attachment.js";
+import { desktopAttachmentSaves } from "./session-history-desktop-attachment-save.js";
 import { notifySessionHistory } from "./session-history-notifications.js";
 import { startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
@@ -174,23 +176,14 @@ const storage = openStateStorage(sessionsRoot(), {
   workerPorts: [schedulerPorts.port2, taskRefreshPorts.port2],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
+  readerConfig: { historyDirectory, unassignedRoot: join(codeShellHome(), "no-repo") },
 });
-const catalogChanged = (snapshot: import("../../shared/session-catalog.js").SessionCatalogSnapshot) =>
-  parent.postMessage({ type: "session-catalog-changed", snapshot });
 async function archiveState(id: string) {
   const state = await (await storage).request<ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["archiveState"]>>("session-v2/archiveState", id);
   if (!state) throw Error("Session archive unavailable");
   return state;
 }
 setSessionArchiveAuthority(archiveState);
-const catalogFiles = catalogOperations(storage, catalogChanged);
-const transcripts = new SessionTranscriptCache(
-  {},
-  (options) =>
-    new Worker(new URL("./session-transcript-cache-worker.mjs", import.meta.url), {
-      workerData: options,
-    }),
-);
 const runKeys = new RunKeyClient((frame) => parent.postMessage(frame));
 const runOperations = new HostRunOperations(
   storage,
@@ -205,9 +198,25 @@ const operations = nativeOperations(storage, () => server);
 const titles = new SessionTitles(async (input) =>
   (await storage).request<boolean>("session-v2/generatedTitle", input),
 );
-const creation = new SessionCreation(async (input) =>
-  (await storage).request("session-v2/commitCreation", input),
-);
+const creation = new SessionCreation(async (input) => {
+  const result = await (
+    await storage
+  ).request<
+    ReturnType<import("@cjhyy/code-shell-host/session-v2").SessionV2Directory["commitCreation"]>
+  >("session-v2/commitCreation", input);
+  // session_started precedes the directory transaction. Only its commit
+  // can wake an authorized workbench waiting to open a native draft.
+  if (
+    result &&
+    result !== "conflict" &&
+    input.source.origin === "desktop" &&
+    input.source.runtime === "native"
+  )
+    server?.notifySession(input.sessionId, "host/workSessionRegistered", {
+      sessionId: input.sessionId,
+    });
+  return result;
+});
 const confirmRuntime = async (event: RuntimeConfirmation) =>
   (await storage).request("session-v2/confirmRuntime", event);
 const automation = new HostAutomationRuns(
@@ -246,7 +255,6 @@ const historyWorker = new ActivityHistoryWorker(
   {
     petDir: join(dirname(process.argv[2]), "pet"),
     sessionsDir: sessionsRoot(),
-    roomsDir: join(process.argv[2], "..", "mobile-remote", "rooms"),
   },
   (options) =>
     new Worker(new URL("./activity-history-worker.mjs", import.meta.url), { workerData: options }),
@@ -438,13 +446,15 @@ async function sessionReadHostId() {
   return id;
 }
 
-// Keep v2 desktop discovery unchanged. An explicit unassigned Session address
-// and the phone's existing discovery path can resolve the controlled root.
-const readSessionProjects = (projectId?: string, mobile = false) =>
+// Desktop v3 and mobile discover the controlled root. Desktop v2
+// continues to resolve it only for an explicit unassigned address.
+const readSessionProjects = (projectId?: string, includeUnassigned = false) =>
   sessionV2Projects(
     projectId,
     (path) => externalTrust.isChanging(path),
-    mobile || projectId === unassignedSessionProject ? join(codeShellHome(), "no-repo") : undefined,
+    includeUnassigned || projectId === unassignedSessionProject
+      ? join(codeShellHome(), "no-repo")
+      : undefined,
   );
 const watchSessionTrust = (path: string) => {
   const watcher = externalTrust.watch(path);
@@ -459,9 +469,10 @@ const watchSessionTrust = (path: string) => {
 async function captureSessionWorkspace(
   { projectId, sessionId }: { projectId: string; sessionId: string },
   requireUnarchived = false,
+  directoryRead = false,
 ) {
   try {
-    const session = await mobileSessionCommandAuthority(sessionId, requireUnarchived);
+    const session = await mobileSessionCommandAuthority(sessionId, requireUnarchived, directoryRead);
     if ((session.projectId ?? unassignedSessionProject) !== projectId) throw new HostRevokedError();
     return {
       cwd: session.cwd,
@@ -511,7 +522,8 @@ const runAdmissions = sessionRunAdmissions({
   },
   async authority(sessionId) {
     const state = new SessionManager().readSessionState(sessionId);
-    if (state && (state.ephemeral || state.parentSessionId || state.kind !== "work"))
+    // A Quick Chat is the one ephemeral Session the directory holds.
+    if (state && ((state.ephemeral && !isQuickChatSessionId(sessionId)) || state.parentSessionId || state.kind !== "work"))
       return "outside";
     // The directory's own archive mark decides; the disk flag is not an access boundary.
     return mobileSessionCommandAuthority(sessionId);
@@ -544,17 +556,41 @@ async function releaseLiveWorkspace(id: string) {
   await worker?.releaseWorkspace(id);
 }
 const directoryService = new SessionDirectoryService({
-  hostId: sessionReadHostId,
-  async project(id) {
-    const answer = await (await storage).request<{ projectId: string | null }>("session-v2/registeredProject", id);
-    return answer?.projectId ?? null;
-  },
-  async request(command) {
-    return (await storage).request("session-v2/directory", command);
-  },
+  ...directoryStorage(storage, sessionReadHostId),
   async repair(ids) { await index.projectDirectory?.(ids); },
   changed(id) { void index.changed(id).catch(() => {}); },
 });
+/**
+ * Private Main pipe only. Prepare and settle require the output-history write
+ * fence Main holds for this exact recovery; no client supplies these fields.
+ */
+async function outputRecoveryRegistration(params: unknown) {
+  const { action, sessionId, token, projectId, planId } = (params ?? {}) as Record<string, unknown>;
+  if (typeof sessionId !== "string") throw new Error("Invalid output recovery registration");
+  const db = await storage;
+  if (action === "pending")
+    return (await db.request<boolean>("session-v2/recoveryRebindPending", sessionId)) === true;
+  if (
+    typeof token !== "string" ||
+    !historyFence.owns(sessionId, token) ||
+    (projectId !== null && typeof projectId !== "string")
+  )
+    throw new Error("Output recovery fence is not held");
+  const project = projectId ?? unassignedSessionProject;
+  if (action === "prepare") {
+    if (typeof planId !== "string") throw new Error("Invalid output recovery registration");
+    return db.request("session-v2/prepareRecoveryRebind", [sessionId, project, planId]);
+  }
+  if (action !== "settle") throw new Error("Invalid output recovery registration");
+  const result = await db.request<string>("session-v2/settleRecoveryRebind", [sessionId, project]);
+  if (!historyFence.owns(sessionId, token)) throw new Error("Output recovery fence is not held");
+  if (result === "rebound") {
+    // Old views, cursors and live state all belong to the replaced identity.
+    sessionReads.liveSource?.invalidate(sessionId);
+    directoryService.announce(await sessionReadHostId(), project, sessionId);
+  }
+  return result;
+}
 const sessionReads = sessionV2Methods(
   {
     hostId: sessionReadHostId,
@@ -600,7 +636,7 @@ const sessionReads = sessionV2Methods(
       return (await storage).request("session-v2/item", [input, roots]);
     },
   },
-  (_ctx, projectId) => readSessionProjects(projectId),
+  (ctx, projectId) => readSessionProjects(projectId, ctx.sessionProtocol === 3),
   (ctx, id) => server!.allowsSessionV2Read(id, ctx.identity.webContentsId),
   historyFence,
   () => server!.sessionV2VisibilityRevision(),
@@ -644,6 +680,12 @@ const business = new HostBusinessCalls({
     runAdmissions.assertCurrent(request, admission),
   "session/archiveState": archiveState,
   "mobile/sessionV2Host": sessionReadHostId,
+  ...workbenchDirectoryOperation(
+    sessionReads,
+    mobileSessionAuthority,
+    () => server!.sessionV2VisibilityRevision(),
+    captureSessionWorkspace,
+  ),
   "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
     sessionReads.directorySnapshot(
       {
@@ -684,7 +726,8 @@ const business = new HostBusinessCalls({
   ...sessionHistoryAttachmentOperation(sessionReads, mobileSessionAuthority, (command) =>
     index.readHistory(command),
   ),
-  ...startupOperations,
+  ...startupOperations(storage),
+  "sessions/quickChatCreated": async ({ sessionId }) => void (await creation.quickChatFork(sessionId)),
   ...cookieFileOperations(storage),
   "sources/addLinkedFiles": linkedFileSourceOperation(storage),
   "panels/taskModels": readPanelTaskModels,
@@ -750,8 +793,6 @@ const business = new HostBusinessCalls({
   ...mimiChat.methods(),
   ...followUps.methods,
   ...projection.methods,
-  "rooms/messages": (p) => historyWorker.roomHistory("rooms/messages", p),
-  "rooms/historyPage": (p) => historyWorker.roomHistory("rooms/historyPage", p),
   ...gitOperations(),
   "files/turnHistory": (input, grant) => historyWorker.turnHistory(input, grant.permit),
   ...labFiles,
@@ -773,6 +814,7 @@ const business = new HostBusinessCalls({
   ...mediaProtocol.methods,
   ...activities.operations,
   ...attachmentOperations,
+  ...desktopAttachmentSaves(() => server),
   "automation/command": (cmd, grant) => scheduler.command(cmd, grant.permit, grant.signal),
   ...runtimeCatalog,
   "external-runtime/settings": externalRuntimeSettingsOperation(
@@ -781,10 +823,6 @@ const business = new HostBusinessCalls({
   "external-runtime/session": (input, grant) => callExternalRuntime("external-runtime/session", input, grant.signal),
   "external-runtime/goal": (input, grant) => callExternalRuntime("external-runtime/goal", input, grant.signal),
   ...roomReads.native,
-  ...catalogFiles,
-  "transcripts/read": (input) => transcripts.read(input),
-  "transcripts/write": (input, grant) => transcripts.commitWrite(input, grant.permit),
-  "transcripts/delete": (input, grant) => transcripts.commitDelete(input, grant.permit),
   ...operations.methods,
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
@@ -803,9 +841,11 @@ const business = new HostBusinessCalls({
   "focus/digests": focusDigestOperation((options) => catalog.list(options), historyWorker),
   ...sessionFileOperations(
     storage,
-    (id) => index.changed(id),
+    (id) => {
+      void directoryService.refresh([id]).catch(() => {});
+      return index.changed(id);
+    },
     () => output.drain(),
-    catalogChanged,
     id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
   ),
   ...projectRegistryOperations(
@@ -822,6 +862,11 @@ const index = createSessionIndex(sessionsRoot(), {
   historyDirectory,
   maintenanceUrl: new URL("./session-index-maintenance.mjs", import.meta.url),
 });
+// One startup pass proves every registered Session's directory facts and
+// projects publications a notification missed. Lists never open those files.
+void directoryService.reconcile().catch((error) =>
+  console.warn("[Desktop Host] session directory reconcile", error),
+);
 const catalog = new DesktopSessionListVisibility(index);
 const terminals = hostedTerminals(
   () => server!,
@@ -884,6 +929,16 @@ parent.on("message", ({ data, ports }) => {
     const { sessionId, token } = data.params ?? {};
     parent.postMessage({ jsonrpc: "2.0", id: data.id, result: typeof sessionId === "string" &&
       typeof token === "string" && historyFence.owns(sessionId, token) });
+    return;
+  }
+  if (!ports.length && isRpcRequest(data) && data.method === "host/outputRecoveryRegistration") {
+    void outputRecoveryRegistration(data.params).then(
+      (result) => parent.postMessage({ jsonrpc: "2.0", id: data.id, result }),
+      (error) => parent.postMessage({ jsonrpc: "2.0", id: data.id, error: {
+        code: -32603,
+        message: error instanceof Error ? error.message : "Output recovery registration failed",
+      } }),
+    );
     return;
   }
   if (!ports.length && isDesktopHostControl(data) && data.type === "runtime-path") {
@@ -974,10 +1029,10 @@ parent.on("message", ({ data, ports }) => {
     !remote
   ) {
     remote = bindRemoteServices(electronPrivatePort(ports[0]), join(process.argv[2], ".."), {
-      history: historyWorker,
       creation,
       titles,
       read: roomReads.read,
+      decisions: liveDecisions.decisions,
       models: () =>
         runtimeCatalog["external-runtime/models"]({ searchPath: process.env.PATH ?? "" }),
       async beforeTurn(sessionId) {
@@ -1069,7 +1124,6 @@ parent.on("message", ({ data, ports }) => {
         mimiTasks.close(),
         projection.close(),
         worker?.close(),
-        transcripts.close(),
         automation.close(),
         remote?.close(),
         im?.close(),
@@ -1106,6 +1160,7 @@ parent.on("message", ({ data, ports }) => {
         ...workbenchMemoryPromotion(business),
         ...workbenchCatalogEdits(storage, (options) => catalog.list(options), reserveWorkbenchCommit),
         ...pluginEdits.methods,
+        desktopSessionAttachment(sessionReads, (command) => index.readHistory(command)),
         ...approvalLogWorkbench(storage, reserveWorkbenchCommit),
         ...externalRuntimeWorkbench(
           (request, current) => {
@@ -1182,7 +1237,6 @@ parent.on("message", ({ data, ports }) => {
         ...marketplace.reads,
         ...scopedConfigurationReads((options) => catalog.list(options), historyWorker),
         ...workspaceReads((options) => catalog.list(options), reportGitRoot),
-        businessRead("catalog/load", noBusinessArguments, catalogFiles["catalog/load"]),
         ...ingressMethods(
           async (req, current, beforeDispatch, sent) => {
             const connection = runtimeControl;
@@ -1216,6 +1270,7 @@ parent.on("message", ({ data, ports }) => {
             }
           },
           historyFence,
+          contextForks(sessionReads, creation, sessionReadHostId),
         ),
         ["agent/pendingApprovals", approvals.method] as const,
         ...outputMethods(
@@ -1229,6 +1284,10 @@ parent.on("message", ({ data, ports }) => {
       },
       sessionReads,
     );
+    // The Host-owned no-repo root is the unassigned project's only grant. Make
+    // it before reporting ready, so a first read waits for it instead of
+    // seeing a missing mount as revoked access.
+    resolveNoRepoCwd();
     parent.postMessage({ type: "ready" });
     startupMemory.schedule();
     return;
@@ -1413,6 +1472,8 @@ parent.on("message", ({ data, ports }) => {
         sessionReads.liveSource?.invalidate(id);
         void index.changed(id).catch(() => {});
       }
+      // Lists trust the directory; the commit is where its facts are proved.
+      void directoryService.refresh(data.ids).catch(() => {});
       break;
     case "stream-view":
       server.setStreamView(data.sessionId, data.enabled);

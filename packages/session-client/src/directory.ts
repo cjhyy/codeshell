@@ -11,6 +11,8 @@ type Authority = {
   version: number;
   // Only present while settings/effective are ahead of the last full row.
   settingsVersion?: number;
+  // An unversioned global event cannot supersede a confirmed metadata write.
+  titleWritten?: boolean;
   global: boolean;
   row?: Row;
 };
@@ -37,7 +39,12 @@ type Update = Extract<
 type Write = SessionV3Result<
   "session-v2/sessions/updateSettings" | "session-v2/sessions/updateMeta"
 >;
-export type DirectoryOptions = { includeArchived?: boolean; limit?: number; global?: boolean };
+export type DirectoryOptions = {
+  includeArchived?: boolean;
+  limit?: number;
+  global?: boolean;
+  complete?: boolean;
+};
 export type DirectoryView = Pick<
   Directory,
   "rows" | "version" | "more" | "next" | "refresh" | "close" | "error" | "loading"
@@ -183,6 +190,7 @@ export class Directory {
     const gen = this.generation,
       c = this.owner.connection();
     this.error = undefined;
+    this.sequence = 0;
     for (const p of this.projects.values()) {
       p.loading = true;
       p.invalidated.clear();
@@ -190,24 +198,26 @@ export class Directory {
     this.owner.changed();
     try {
       if (c.push(true)) {
-        const offer = c.offer(
-          true,
-          () =>
-            c.rpc("session-v2/sessions/subscribeDirectory", {
-              hostId: c.hostId,
-              ...(!this.global && { projectId: this.scope }),
-            }),
+        const offer = c.directory(
+          this.scope,
           (n) => this.notice(c, n),
           () => this.restart(),
         );
         this.stop = offer.close;
         const reply = await offer.ready;
         check(gen === this.generation);
-        this.sequence = reply.directoryVersion;
+        this.sequence = Math.max(this.sequence, reply.directoryVersion);
         offer.flush();
       }
       check(gen === this.generation);
-      await Promise.all([...this.projects.keys()].map((id) => this.load(id, false)));
+      const ids = this.projects.keys();
+      const worker = async () => {
+        for (const id of ids) {
+          check(gen === this.generation);
+          await this.load(id, false);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, this.projects.size) }, worker));
       check(gen === this.generation);
       this.resets = 0;
     } catch (e) {
@@ -246,6 +256,32 @@ export class Directory {
     );
     return reply;
   }
+  // Complete readers publish one consistent project at a time. Keep the
+  // prior page visible until the last sealed cursor has been verified.
+  private async list(c: Connection, id: string, valid: () => boolean, cursor?: string) {
+    if (!this.options.complete) return this.read(c, id, cursor);
+    for (let attempt = 0; ; attempt++) {
+      const first = await this.read(c, id);
+      const sessions = [...first.sessions],
+        seen = new Set<string>();
+      let next = first.nextCursor;
+      try {
+        while (next) {
+          check(valid() && !seen.has(next), "Invalid directory cursor");
+          seen.add(next);
+          const page = await this.read(c, id, next);
+          if (page.directoryVersion !== first.directoryVersion)
+            throw Object.assign(Error("Directory changed"), { code: -32021 });
+          sessions.push(...page.sessions);
+          next = page.nextCursor;
+        }
+        return { ...first, sessions, nextCursor: undefined };
+      } catch (error) {
+        if (!valid() || attempt >= 1 || (code(error) !== -32602 && code(error) !== -32021))
+          throw error;
+      }
+    }
+  }
   private async load(id: string, append: boolean): Promise<void> {
     const c = this.owner.connection(),
       gen = this.generation,
@@ -257,7 +293,7 @@ export class Directory {
     const cursor = append ? p.cursor : undefined;
     try {
       const concurrent = (p.concurrent = new Map<string, number | undefined>());
-      let reply = await this.read(c, id, cursor);
+      let reply = await this.list(c, id, valid, cursor);
       check(valid());
       // A global event and a project page have incomparable versions.
       // If both supply the same address, fence the ambiguity with ONE
@@ -286,7 +322,7 @@ export class Directory {
         });
         if (conflict) {
           concurrent.clear();
-          const confirmed = await this.read(c, id, cursor);
+          const confirmed = await this.list(c, id, valid, cursor);
           check(valid());
           if (confirmed.directoryVersion >= reply.directoryVersion) reply = confirmed;
         }
@@ -359,7 +395,8 @@ export class Directory {
     } else this.publish(p, r, { version, global }, fromList);
   }
   private publish(p: Project, r: Row, authority: Authority, fromList = false) {
-    p.records.set(r.sessionId, { ...authority, row: r });
+    const titleWritten = p.records.get(r.sessionId)?.titleWritten;
+    p.records.set(r.sessionId, { titleWritten, ...authority, row: r });
     for (const peer of this.owner.peers()) {
       const other = peer.projects.get(p.id);
       if (authority.global && other?.concurrent && !other.concurrent.has(r.sessionId))
@@ -443,6 +480,10 @@ export class Directory {
     const key = u.session.sessionId,
       known = p.records.get(key);
     const floor = known?.version ?? p.version;
+    if (this.global && known?.row && known.titleWritten && known.row.title !== u.session.title) {
+      void this.confirm(p, key, known, known.version).then(() => this.owner.changed());
+      return;
+    }
     if (
       !this.global &&
       (u.directoryVersion < floor || (u.directoryVersion === floor && known && !known.row))
@@ -511,6 +552,7 @@ export class Directory {
       if (handled.has(id) || ("session" in result && result.session.projectId !== id)) continue;
       handled.add(id);
       const floor = "session" in result ? prior.version : (prior.settingsVersion ?? prior.version);
+      if ("session" in result) prior.titleWritten = true;
       if (v <= floor) continue;
       if (prior.global) {
         // Replays may predate an unversioned open or global update.

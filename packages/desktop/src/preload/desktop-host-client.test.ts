@@ -613,70 +613,27 @@ test("linked Room takeover requires a workbench Host and distinguishes lost deli
   await expect(ccRoom.takeOverLinkedSession(...args)).rejects.toThrow("was not sent");
 });
 
-test("a Room subscription restores only a confirmed observation on the same document", async () => {
-  const { client } = clientWithStatus();
-  const routes = {
-    ...capabilities,
-    methods: [
-      ...capabilities.methods,
-      "rooms/openLinkedSession",
-      "rooms/subscribeTranscript",
-      "rooms/unsubscribeTranscript",
-    ],
-  };
-  const rooms = createWorkbenchRooms(client);
-  const failures: unknown[] = [];
-  const resumed: string[] = [];
-  rooms.onTranscriptRecovery((event) => failures.push(event));
-  rooms.onTranscriptResumed((id) => resumed.push(id));
-  rooms.setDocumentGeneration(1);
-  const original = await attach(client, routes);
-  const roomId = "room_fixture";
-  const cwd = "/registered";
-  const source = { jobId: "delegation", sourceSessionId: "owner-session" };
-  const open = rooms.ccRoom.openLinkedSession("thread", cwd, "codex", source);
-  const openRequest = await nextRequest(original);
-  expect(openRequest.method).toBe("rooms/openLinkedSession");
-  original.postMessage({
-    jsonrpc: "2.0", id: openRequest.id,
-    result: { roomId, status: "observing", mode: "default", cwd },
-  });
+test("room controls are never replayed on a replacement port", async () => {
+  const {client}=clientWithStatus();
+  const routes={...capabilities,methods:[...capabilities.methods,"rooms/openLinkedSession","rooms/approval"]};
+  const {ccRoom}=createWorkbenchRooms(client);
+  const original=await attach(client,routes);
+  const source={jobId:"delegation",sourceSessionId:"owner-session"};
+  const open=ccRoom.openLinkedSession("thread","/registered","codex",source);
+  const request=await nextRequest(original);
+  expect(request).toMatchObject({method:"rooms/openLinkedSession",params:{source}});
+  original.postMessage({jsonrpc:"2.0",id:request.id,result:{roomId:"room_fixture",status:"observing",mode:"default",cwd:"/registered"}});
   await open;
-  const follow = rooms.ccRoom.subscribeTranscript(roomId, cwd, "thread", "codex", 50);
-  const followRequest = await nextRequest(original);
-  expect(followRequest.method).toBe("rooms/subscribeTranscript");
-  const snapshot = { active: true, messages: [], hasMore: false, totalCount: 0, roomCursor: 0 };
-  original.postMessage({ jsonrpc: "2.0", id: followRequest.id, result: snapshot });
-  expect(await follow).toEqual(snapshot);
-
-  const pending = rooms.ccRoom.subscribeTranscript("room_pending", cwd, "other", "codex", 50)
-    .catch((error: unknown) => error);
+  const pending=ccRoom.openLinkedSession("other","/registered","codex").catch(error=>error);
   await nextRequest(original);
   client.disconnect("reconnecting");
-  expect(await pending).toMatchObject({ message: expect.stringContaining("delivery is unknown") });
-
-  const replacement = await attach(client, routes);
-  const restored = await nextRequest(replacement);
-  expect(restored).toMatchObject({
-    method: "rooms/subscribeTranscript",
-    params: { roomId, cwd, sessionId: "thread", kind: "codex", limit: 50, recoverySource: source },
-  });
-  replacement.postMessage({ jsonrpc: "2.0", id: restored.id, result: snapshot });
-  const providers = client.listLocalProviders();
-  const next = await nextRequest(replacement);
-  expect(next.method).toBe("links/listLocalProviders");
-  replacement.postMessage({ jsonrpc: "2.0", id: next.id, result: [] });
-  await providers;
-
-  rooms.setDocumentGeneration(2);
-  const newDocument = await attach(client, routes);
-  const list = client.listLocalProviders();
-  const request = await nextRequest(newDocument);
-  expect(request.method).toBe("links/listLocalProviders");
-  newDocument.postMessage({ jsonrpc: "2.0", id: request.id, result: [] });
-  await list;
-  expect(resumed).toEqual([roomId]);
-  expect(failures).toEqual([]);
+  expect(await pending).toMatchObject({message:expect.stringContaining("delivery is unknown")});
+  const replacement=await attach(client,routes);
+  const form=ccRoom.approval("room_fixture","turn","ask");
+  const lookup=await nextRequest(replacement);
+  expect(lookup).toMatchObject({method:"rooms/approval",params:{roomId:"room_fixture",turnId:"turn",requestId:"ask"}});
+  replacement.postMessage({jsonrpc:"2.0",id:lookup.id,result:null});
+  expect(await form).toBeNull();
 });
 
 test("a new binding supersedes in-flight replies from the previous port", async () => {

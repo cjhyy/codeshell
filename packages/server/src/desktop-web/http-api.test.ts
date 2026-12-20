@@ -1343,26 +1343,17 @@ test("thumbnail derives only from an authorized history Item and shares its refe
   expect(conversions).toBe(1);
 });
 
-test("room originals and thumbnails never use the work-session or generic file reader", async () => {
+test("old room coordinates cannot read originals or thumbnails", async () => {
   let calls = 0;
   const f = await fixture({
     sessionAttachment: async () => {
+      calls++;
       throw Error("wrong reader");
     },
-    roomAttachment: async (deviceId, input) => {
+    sessionAttachmentThumbnail: () => {
       calls++;
-      expect(deviceId).toBe(f.device.id);
-      expect(input).toMatchObject({
-        seq: 7,
-        offset: 240,
-        thread: "thread",
-        roomId: "room_test_abc",
-      });
-      return input.workspace === f.cwd
-        ? { status: "ok", name: "same.png", mime: "image/png", bytes: Buffer.from("original") }
-        : { status: "denied" };
+      return { bytes: Buffer.from("thumb"), mime: "image/png" };
     },
-    sessionAttachmentThumbnail: () => ({ bytes: Buffer.from("thumb"), mime: "image/png" }),
   });
   const query = new URLSearchParams({
     hostId: "fixture",
@@ -1378,11 +1369,9 @@ test("room originals and thumbnails never use the work-session or generic file r
   expect((await f.request(path())).status).toBe(401);
   expect((await f.request(path() + "&seq=7", cookie)).status).toBe(400);
   expect((await f.request(path() + "&path=x", cookie)).status).toBe(400);
-  expect(await (await f.request(path() + "&variant=thumbnail", cookie)).text()).toBe("thumb");
-  expect(await (await f.request(path(), cookie)).text()).toBe("original");
-  query.set("workspace", f.other);
-  expect((await f.request(path(), cookie)).status).toBe(403);
-  expect(calls).toBe(3);
+  expect((await f.request(path(), cookie)).status).toBe(400);
+  expect((await f.request(path() + "&variant=thumbnail", cookie)).status).toBe(400);
+  expect(calls).toBe(0);
 });
 
 test("桌面 HTTP 用已配对设备和完整 v3 地址读取原图与缩略图", async () => {
@@ -1405,7 +1394,6 @@ test("桌面 HTTP 用已配对设备和完整 v3 地址读取原图与缩略图"
   const f = await fixture({
     resolveWorkspace: wrongReader,
     sessionAttachment: wrongReader,
-    roomAttachment: wrongReader,
     async sessionAttachmentV3(deviceId, input, signal) {
       reads.push([deviceId, input]);
       expect(signal.aborted).toBe(false);

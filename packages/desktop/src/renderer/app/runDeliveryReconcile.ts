@@ -2,8 +2,6 @@ import { readRunDelivery } from "../../shared/agent-delivery";
 import { DesktopHostErrors, type DesktopHostDelivery } from "../../shared/desktop-host-protocol";
 import { reduceTopLevelRunLifecycle } from "../../shared/top-level-run-lifecycle";
 import type { SessionSnapshot } from "../../preload/session-stream-types";
-import type { MessagesReducerState } from "../messageTypes";
-import type { TranscriptsAction } from "../transcriptsReducer";
 import type { ToastOptions } from "../ui/toastState";
 
 /**
@@ -18,14 +16,13 @@ export type RunDeliveryEvidence = "running" | "finished" | "unknown";
 
 /**
  * What the session's retained output proves about the turn opened by
- * `clientMessageId`. Only events carrying that identity count, and never under
- * a run id that existed before the send. `running` also requires that the
- * session's current top-level run is this one, not a later turn.
+ * `clientMessageId`. Only events carrying that identity count. `running` also
+ * requires that the session's current top-level run is this one, not a later
+ * turn.
  */
 export function runDeliveryEvidence(
   snapshot: SessionSnapshot,
   clientMessageId: string,
-  previousRunIds: ReadonlySet<string | undefined>,
 ): RunDeliveryEvidence {
   let lifecycle: ReturnType<typeof reduceTopLevelRunLifecycle> = { running: false };
   let seen = false;
@@ -42,7 +39,6 @@ export function runDeliveryEvidence(
       clientMessageId?: string;
     };
     if (!event || event.agentId || event.clientMessageId !== clientMessageId) continue;
-    if (event.runId && previousRunIds.has(event.runId)) return "unknown";
     seen = true;
     if (event.type === "turn_complete" || event.type === "error") ended = true;
   }
@@ -100,16 +96,10 @@ export interface RunDeliveryScope {
   /** The session the command was addressed to; the only one that is read. */
   sessionId: string;
   clientMessageId: string;
-  /** Run ids this conversation already showed before the send. */
-  previousRunIds: ReadonlySet<string | undefined>;
   /** False once this launch was stopped, replaced or fenced by a recovery. */
   current(): boolean;
-  /** This launch's own terminal already arrived on the stream. */
-  streamedTerminal(): boolean;
-  transcript(): MessagesReducerState | undefined;
   setBusyForKey(bucket: string, busy: boolean): void;
   runningBucketRef: { current: string | null };
-  dispatch(action: TranscriptsAction): void;
   toast(options: ToastOptions): void;
   t(key: string): string;
 }
@@ -126,30 +116,15 @@ export async function reconcileRunDelivery(scope: RunDeliveryScope): Promise<boo
     scope.setBusyForKey(bucket, false);
     if (scope.runningBucketRef.current === bucket) scope.runningBucketRef.current = null;
   };
-  const visible = () =>
-    !!scope
-      .transcript()
-      ?.messages.some((m) => m.kind === "user" && m.clientMessageId === clientMessageId);
+  // The outcome is reported once; the conversation itself shows the Host's turn.
   const report = (state: "notSent" | "running" | "finished" | "unknown") => {
-    if (!visible()) return;
-    const text = scope.t(`misc.runDelivery.${state}`);
-    scope.dispatch({
-      type: "system_notice",
-      bucket,
-      id: `run-delivery:${clientMessageId}`,
-      text,
-    });
     if (state === "notSent" || state === "unknown")
-      scope.toast({ message: text, variant: "error" });
+      scope.toast({ message: scope.t(`misc.runDelivery.${state}`), variant: "error" });
   };
   if (scope.delivery === "not_sent") {
     release();
     report("notSent");
     return true;
-  }
-  if (scope.streamedTerminal()) {
-    release();
-    return false;
   }
   scope.toast({ message: scope.t("misc.runDelivery.checking") });
   const read = window.codeshell.subscribeSession;
@@ -157,13 +132,7 @@ export async function reconcileRunDelivery(scope: RunDeliveryScope): Promise<boo
     ? await readSnapshot(() => read(scope.sessionId, 0), scope.current)
     : undefined;
   if (!scope.current()) return false;
-  if (scope.streamedTerminal()) {
-    release();
-    return false;
-  }
-  const evidence = snapshot
-    ? runDeliveryEvidence(snapshot, clientMessageId, scope.previousRunIds)
-    : "unknown";
+  const evidence = snapshot ? runDeliveryEvidence(snapshot, clientMessageId) : "unknown";
   if (evidence !== "running") release();
   report(evidence);
   return evidence === "unknown";

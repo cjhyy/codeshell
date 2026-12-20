@@ -58,7 +58,7 @@ async function readEntries(path: string): Promise<Entry[]> {
   }
 }
 
-export async function readBrowserActivity(sessionId: string, toolCallIds: readonly string[]) {
+async function selection(sessionId: string, toolCallIds: readonly string[]) {
   const binding = await directory(sessionId).catch(() => undefined);
   if (!binding) return null;
   const wanted = new Set(toolCallIds.filter(validToolId));
@@ -68,6 +68,18 @@ export async function readBrowserActivity(sessionId: string, toolCallIds: readon
   if (!page) return null;
   const latest = await directory(sessionId).catch(() => undefined);
   if (latest?.dev !== binding.dev || latest.ino !== binding.ino) return null;
+  return { page, ordered, wanted };
+}
+
+export async function readBrowserActivityTitle(sessionId: string, toolCallIds: readonly string[]) {
+  const selected = await selection(sessionId, toolCallIds);
+  return selected?.page.title.trim() || null;
+}
+
+export async function readBrowserActivity(sessionId: string, toolCallIds: readonly string[]) {
+  const selected = await selection(sessionId, toolCallIds);
+  if (!selected) return null;
+  const { page, ordered, wanted } = selected;
   const thumbnail = ordered.find(
     (entry) => wanted.has(entry.toolCallId) && entry.url === page.url && entry.thumbnail,
   )?.thumbnail;

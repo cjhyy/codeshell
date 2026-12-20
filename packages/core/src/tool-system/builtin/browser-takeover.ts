@@ -1,3 +1,4 @@
+import { observeBrowserReply } from "./browser-activity.js";
 import { randomUUID } from "node:crypto";
 import {
   renderElementList,
@@ -35,18 +36,19 @@ export async function followTakeover(
   const receipt = first.takeover;
   if (!receipt || receipt.id !== id) return;
   const existing = backgroundJobRegistry.get(key);
-  if (existing && existing.sessionId === sessionId) return; // Already followed here.
+  if (existing) return; // Never replace a follower belonging to another session.
   backgroundJobRegistry.start(key, sessionId, "Waiting for browser handoff", {
     kind: "job",
     hostHeld: true,
     abort: async () => {
       const result = await status(id, 0, true);
-      if (result.takeover?.state === "cancelled")
+      if (result.takeover?.id === id && result.takeover.state === "cancelled")
         return { status: "cancelled", finalText: "Browser handoff cancelled." };
     },
   });
   const live = () => backgroundJobRegistry.get(key)?.status === "running";
-  const waiting = (reply: BrowserResult) => reply.takeover?.state === "waiting";
+  const waiting = (reply: BrowserResult) =>
+    reply.takeover?.id === id && reply.takeover.state === "waiting";
   const end: BrowserFollowEnd = waiting(first)
     ? await followHostState({
         read: () => status(id, 8_000),
@@ -69,10 +71,13 @@ export async function followTakeover(
       "Lost contact with the host while waiting for the browser handoff (" +
       end.detail.slice(0, 300) +
       "). Its card may still be open; check with the user before continuing.";
-  } else if (end.reply.takeover?.state === "returned") {
+  } else if (end.reply.takeover?.id === id && end.reply.takeover.state === "returned") {
     outcome = "completed";
     finalText = returnedText(end.reply);
-  } else if (end.reply.takeover?.state === "cancelled" || end.reply.code === "TARGET_CLOSED") {
+  } else if (
+    (end.reply.takeover?.id === id && end.reply.takeover.state === "cancelled") ||
+    end.reply.code === "TARGET_CLOSED"
+  ) {
     outcome = "cancelled";
     finalText = "The browser handoff was cancelled. Stop waiting and do not reopen the tab.";
   }
@@ -81,6 +86,7 @@ export async function followTakeover(
   notificationQueue.enqueue(
     {
       agentId: key,
+      browserWork: { kind: "handoff", id },
       name: "browser handoff",
       description: finalText,
       status: outcome,
@@ -95,11 +101,13 @@ export async function requestBrowserTakeover(
   bridge: BrowserBridge,
   sessionId: string | undefined,
   reason: BrowserTakeoverReason,
+  ctx?: object,
 ): Promise<string> {
   if (!bridge.requestHumanTakeover)
     return "Error: this Browser Runtime cannot reveal its page for user takeover";
   if (!sessionId || !bridge.takeoverStatus) {
     const result = await bridge.requestHumanTakeover(undefined, reason);
+    observeBrowserReply(ctx, result);
     if (result.ok && result.takeover) return "Browser handoff: " + JSON.stringify(result.takeover);
     return result.ok
       ? "Browser control handed to the user" + (result.detail ? " — " + result.detail : "")
@@ -117,6 +125,7 @@ export async function requestBrowserTakeover(
     const recovered = await bridge.takeoverStatus(id, 0).catch(() => undefined);
     if (recovered?.ok && recovered.takeover?.id === id) result = recovered;
   }
+  observeBrowserReply(ctx, result, id);
   if (!result.ok || !result.takeover)
     return result.ok
       ? "Browser control handed to the user" + (result.detail ? " — " + result.detail : "")
@@ -156,6 +165,7 @@ export async function reattachBrowserWork(bridge: BrowserBridge, sessionId: stri
     notificationQueue.enqueue(
       {
         agentId: jobId,
+        browserWork: { kind: takeover ? "handoff" : "download", id },
         name: takeover ? "browser handoff" : "browser download",
         description: finalText,
         status: "failed",

@@ -36,17 +36,37 @@ let app,
   streamAt,
   emitted = 0;
 
-async function sampleReads(page, count) {
-  return page.evaluate(async (count) => {
-    const samples = [];
-    for (let i = 0; i < count; i++) {
-      const start = performance.now();
-      const page = await window.codeshell.listDiskSessions({ limit: 20 });
-      if (!Array.isArray(page.sessions)) throw Error("Expected indexed session page");
-      samples.push(performance.now() - start);
-    }
-    return samples;
-  }, count);
+const mainFeed = '[data-chat-variant="main"] [data-session-feed]';
+async function sampleReads(page, count, sessionId) {
+  return page.evaluate(
+    async ({ count, sessionId }) => {
+      const samples = [];
+      const bridge = window.codeshell.sessionV3;
+      const projectId = bridge.unassignedProject;
+      const deadline = performance.now() + 15000;
+      for (let i = 0; i < count; i++) {
+        const start = performance.now();
+        let page = await bridge.listProject(projectId, 20);
+        // Include the workbench's initial handshake in the first cold sample.
+        while (!page && !i && count === 10 && performance.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          page = await bridge.listProject(projectId, 20);
+        }
+        if (
+          page?.projectId !== projectId ||
+          !Array.isArray(page.sessions) ||
+          (sessionId &&
+            !page.sessions.some(
+              (row) => row.sessionId === sessionId && row.projectId === projectId,
+            ))
+        )
+          throw Error("Expected the workbench project's v3 session page");
+        samples.push(performance.now() - start);
+      }
+      return samples;
+    },
+    { count, sessionId },
+  );
 }
 const percentile = (values, p) =>
   [...values].sort((a, b) => a - b)[Math.ceil(values.length * p) - 1];
@@ -182,30 +202,28 @@ try {
   // publishing its cancellable state are lifecycle writes. Record those too,
   // then measure the following 20 s while text is actually arriving.
   console.log("Provider received the workbench turn; holding the first output frame");
-  await page.waitForFunction(() => document.body.innerText.includes("word0"), undefined, {
-    timeout: 15000,
-  });
+  const feed = page.locator(mainFeed).filter({ hasText: "word0" });
+  await feed.waitFor({ timeout: 15000 });
+  const sessionId = await feed.getAttribute("data-session-id");
+  assert(sessionId, "No active Session in the main feed");
   await delay(1500);
-  const pointer = await page
-    .locator('[data-chat-variant="main"] .cs-chat-transcript')
-    .evaluate((transcript) => {
-      const scroller = transcript.parentElement;
-      const rect = scroller.getBoundingClientRect();
-      const x = Math.floor((Math.max(rect.left, 0) + Math.min(rect.right, window.innerWidth)) / 2);
-      const y = Math.floor((Math.max(rect.top, 0) + Math.min(rect.bottom, window.innerHeight)) / 2);
-      if (!scroller.contains(document.elementFromPoint(x, y))) {
-        throw Error("The workbench transcript must be visible at the wheel target");
-      }
-      window.benchmarkInput = [];
-      scroller.addEventListener(
-        "wheel",
-        (event) => {
-          if (event.isTrusted) window.benchmarkInput.push(performance.now());
-        },
-        { passive: true, capture: true },
-      );
-      return { x, y };
-    });
+  const pointer = await feed.evaluate((scroller) => {
+    const rect = scroller.getBoundingClientRect();
+    const x = Math.floor((Math.max(rect.left, 0) + Math.min(rect.right, window.innerWidth)) / 2);
+    const y = Math.floor((Math.max(rect.top, 0) + Math.min(rect.bottom, window.innerHeight)) / 2);
+    if (!scroller.contains(document.elementFromPoint(x, y))) {
+      throw Error("The workbench transcript must be visible at the wheel target");
+    }
+    window.benchmarkInput = [];
+    scroller.addEventListener(
+      "wheel",
+      (event) => {
+        if (event.isTrusted) window.benchmarkInput.push(performance.now());
+      },
+      { passive: true, capture: true },
+    );
+    return { x, y };
+  });
   const trace = Promise.withResolvers();
   client.once("Tracing.tracingComplete", trace.resolve);
   await client.send("Tracing.start", {
@@ -233,7 +251,7 @@ try {
     const lockStarted = performance.now();
     const release = delay(1200).then(() => writer.exec("ROLLBACK"));
     try {
-      const samples = await sampleReads(page, 200);
+      const samples = await sampleReads(page, 200, sessionId);
       return { samples, elapsed: performance.now() - lockStarted };
     } finally {
       await release;
@@ -292,7 +310,7 @@ try {
     await client.send("IO.close", { handle: stream });
   }
   tracing = false;
-  await page
+  await feed
     .getByText(/word519/)
     .first()
     .waitFor({ timeout: 20000 });
@@ -356,6 +374,7 @@ try {
         ),
       ].slice(0, 16),
     })),
+    directoryMethod: "session-v2/sessions/list",
     startingIndexedList: { count: initialReads.length, p99Ms: percentile(initialReads, 0.99) },
     idleIndexedList: { count: idle.length, p99Ms: percentile(idle, 0.99) },
     streamingIndexedList: {

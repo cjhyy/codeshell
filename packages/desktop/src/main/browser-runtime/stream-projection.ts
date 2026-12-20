@@ -6,6 +6,7 @@ const BROWSER_TOOL_NAMES = new Set([
   "browser_observe",
   "browser_act",
   "browser_navigate",
+  "browser_inspect",
 ]);
 
 export function isBrowserRuntimeToolName(name: unknown): name is string {
@@ -22,13 +23,21 @@ export function annotateBrowserRuntimeStreamEvent(
   visibility: BrowserRuntimeVisibility,
 ): unknown {
   const stream = event as StreamEvent;
-  if (stream?.type === "tool_use_start" && isBrowserRuntimeToolName(stream.toolCall?.toolName)) {
+  if (
+    stream?.type === "tool_use_start" &&
+    !stream.toolCall?.uiVisibility &&
+    isBrowserRuntimeToolName(stream.toolCall?.toolName)
+  ) {
     return {
       ...stream,
       toolCall: { ...stream.toolCall, uiVisibility: visibility },
     } satisfies StreamEvent;
   }
-  if (stream?.type === "tool_result" && isBrowserRuntimeToolName(stream.result?.toolName)) {
+  if (
+    stream?.type === "tool_result" &&
+    !stream.result?.uiVisibility &&
+    isBrowserRuntimeToolName(stream.result?.toolName)
+  ) {
     return {
       ...stream,
       result: { ...stream.result, uiVisibility: visibility },

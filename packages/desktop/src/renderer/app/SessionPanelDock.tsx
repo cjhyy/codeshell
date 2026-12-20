@@ -20,8 +20,8 @@ import { quickChatTabKey, type QuickChatSessionRef } from "../quickChatSession";
 import { panelBindingModelKey } from "./useSessionModelReconcile";
 import type { TrackedProject } from "../projects";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
-import type { TranscriptsMap } from "../transcriptsReducer";
-import { INITIAL_STATE, type AskUserAnswerHandler } from "../types";
+import type { MainChatLocalMap } from "./mainChatLocal";
+import type { AskUserAnswerHandler } from "../types";
 import type { ApproveChoice, ApprovePathScope } from "../approvals/approvalDecision";
 import {
   emptyPanelBucketState,
@@ -54,7 +54,9 @@ interface SessionPanelDockProps {
   updateAnchorComment: (id: string, comment: string) => void;
   resolveEngineSessionIdForBucket: (bucket: string) => string | undefined;
   quickChatSessions: Record<string, QuickChatSessionRef>;
-  transcripts: TranscriptsMap;
+  setBusyForKey: (bucket: string, busy: boolean) => void;
+  /** Main-chat Goal control state, by conversation. */
+  mainChat: MainChatLocalMap;
   busyKeys: Set<string>;
   approvalForBucket: (bucket: string) => ApprovalRequestEnvelope | null;
   noRepoCwd: string | null;
@@ -200,9 +202,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
             const { tabId, cwd } = context;
             const key = quickChatTabKey(ownerBucket, tabId);
             const session = props.quickChatSessions[key];
-            const state = session
-              ? (props.transcripts[session.bucket] ?? INITIAL_STATE)
-              : INITIAL_STATE;
+            const questions = session ? (props.mainChat[session.bucket]?.messages ?? []) : [];
             const busy = session ? props.busyKeys.has(session.bucket) : false;
             const approval = session ? props.approvalForBucket(session.bucket) : null;
             const quickCwd = cwd ?? props.noRepoCwd;
@@ -219,7 +219,8 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
               <QuickChatPanelHost
                 cwd={quickCwd}
                 session={session}
-                state={state}
+                questions={questions}
+                setBusyForKey={props.setBusyForKey}
                 busy={busy}
                 draft={session ? (props.quickChatDrafts[session.bucket] ?? "") : ""}
                 attachments={
@@ -285,7 +286,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     // runtime reuse on these values, so a Panel submission that computed them
     // differently would restart the live Codex/Claude thread.
     const panelPermission = toExternalRuntimePermission(toCorePermissionMode(uiPermissionMode));
-    const panelHasGoal = Boolean(props.transcripts[panelBucket]?.activeGoal);
+    const panelHasGoal = Boolean(props.mainChat[panelBucket]?.activeGoal);
     const callbacks = callbacksFor(panelBucket);
 
     return (

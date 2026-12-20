@@ -92,6 +92,7 @@ export function directorySummary(
   root: string,
   sessionId: string,
   coverage: string,
+  readOnly = false,
 ): DirectoryActivity | "damaged" | "busy" | "dirty" {
   const head = publishedHead(root, sessionId);
   if ("status" in head) return head.status === "damaged" ? "damaged" : "busy";
@@ -120,6 +121,7 @@ export function directorySummary(
   if (head.incarnation) return "dirty";
   // Only Core's explicit absent result proves that there has never been output.
   if (prior?.coverage === coverage && prior.incarnation) return "damaged";
+  if (readOnly) return "dirty";
   db.run("INSERT OR REPLACE INTO directory_activity VALUES(?,?,?,0,'',NULL,NULL)", [
     sessionId,
     coverage,
@@ -183,11 +185,13 @@ export function applyDirectoryActivity(
   return db.transaction(() => recordDirectoryActivity(db, root, value));
 }
 
-/** Inside the caller's directory transaction. */
+/** Inside the caller's directory transaction. `advance` is false when the
+ * same transaction registers the Session and moves the version itself. */
 export function recordDirectoryActivity(
   db: StorageDatabase,
   root: string,
   value: DirectoryActivity,
+  advance = true,
 ) {
   const { sessionId, coverage, incarnation, watermark, head, firstMessage, activity } = value;
   const registration = db.get<{ projectId: string; createdAt: number }>(
@@ -218,10 +222,14 @@ export function recordDirectoryActivity(
     activity,
     firstMessage,
   ]);
-  // A first materialization belongs to registration. With an existing row,
-  // the query compares the final title (including custom/generated overrides).
-  if (prior && (prior.activity ?? registration.createdAt) !== (activity ?? registration.createdAt))
-    advanceProjectVersion(db, registration.projectId, sessionId);
+  // Lists read this row as committed; any listed change moves the version.
+  if (
+    advance &&
+    ((prior?.activity ?? registration.createdAt) !== (activity ?? registration.createdAt) ||
+      (prior?.firstMessage ?? null) !== firstMessage ||
+      prior?.head.startsWith("damaged:"))
+  )
+    advanceProjectVersion(db, registration.projectId);
   return true;
 }
 
@@ -235,6 +243,8 @@ export function directoryActivitySink(directory: string, root: string) {
     return (db ??= sqliteDriver()?.(path));
   }
   return {
+    /** This worker's directory connection for Host-internal lookups, if a directory exists. */
+    database,
     // Reproduce open's public identity without reloading directory summaries.
     registration(sessionId: string, coverage: string) {
       return database()?.get<{ projectId: string; createdAt: number }>(
@@ -246,27 +256,54 @@ export function directoryActivitySink(directory: string, root: string) {
       const connection = database();
       if (connection) applyDirectoryActivity(connection, root, value);
     },
+    /**
+     * Before a history projection. When it then fails, record the rejection
+     * so lists, which read only this row, hide the Session until a later
+     * publication, open or startup reconcile proves a changed journal.
+     */
     guard(sessionId: string) {
       const head = publishedHead(root, sessionId);
-      if ("status" in head || !head.incarnation) return;
-      const token = rejectedHead(root, sessionId, head);
+      const proved = !("status" in head) && !!head.incarnation;
+      // An unreadable journal is damage; a busy or moving one is not.
+      const status = "status" in head ? head.status : "absent";
+      if (!proved && status !== "damaged" && status !== "absent") return;
+      const stamp = () => {
+        const now = publishedHead(root, sessionId);
+        if (proved)
+          return matchesHead(head, now) ? rejectedHead(root, sessionId, head as Head) : "";
+        const current = "status" in now ? now.status : now.incarnation ? "" : "absent";
+        if (current !== status) return "";
+        try {
+          return rejectedHead(root, sessionId, { head: "unreadable:" + status } as Head);
+        } catch {
+          return "damaged:unreadable:" + status;
+        }
+      };
+      const token = stamp();
       return () => {
         const connection = database();
         connection?.transaction(() => {
-          if (
-            !matchesHead(head, publishedHead(root, sessionId)) ||
-            token !== rejectedHead(root, sessionId, head)
-          )
-            return;
-          const prior = readDirectoryActivity(connection, sessionId);
-          if (prior && prior.incarnation === head.incarnation && prior.watermark > head.watermark)
-            return;
-          connection.run(
-            `INSERT OR REPLACE INTO directory_activity
-            SELECT sessionId,incarnation,?,?,?,NULL,NULL FROM registered_sessions
-            WHERE sessionId=? AND incarnation=?`,
-            [head.incarnation, head.watermark, token, sessionId, head.coverage],
+          if (!token || token !== stamp()) return;
+          const row = connection.get<{ projectId: string; incarnation: string }>(
+            "SELECT projectId,incarnation FROM registered_sessions WHERE sessionId=?",
+            [sessionId],
           );
+          if (!row || (proved && row.incarnation !== (head as Head).coverage)) return;
+          const prior = readDirectoryActivity(connection, sessionId);
+          const kept = prior?.coverage === row.incarnation ? prior : undefined;
+          if (proved) {
+            const { incarnation, watermark } = head as Head;
+            if (kept && kept.incarnation === incarnation && kept.watermark > watermark) return;
+          } else if (!kept?.incarnation) return; // Nothing published was lost.
+          const { incarnation, watermark } = proved ? (head as Head) : kept!;
+          connection.run("INSERT OR REPLACE INTO directory_activity VALUES(?,?,?,?,?,NULL,NULL)", [
+            sessionId,
+            row.incarnation,
+            incarnation,
+            watermark,
+            token,
+          ]);
+          if (prior?.head !== token) advanceProjectVersion(connection, row.projectId);
         });
       };
     },

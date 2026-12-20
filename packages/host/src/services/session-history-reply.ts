@@ -101,9 +101,16 @@ function unpublished(command: ReadCommand): { result: unknown } | Failure {
     };
   }
   if (command.read === "items/read") {
-    const { itemIds, range } = sessionV3["session-v2/items/read"].params.parse(command.params);
+    const { itemIds, range, imagePage } = sessionV3["session-v2/items/read"].params.parse(
+      command.params,
+    );
     return {
-      result: { data: [], missing: itemIds, ...(range && { range: { status: "missing" } }) },
+      result: {
+        data: [],
+        missing: itemIds,
+        ...(range && { range: { status: "missing" } }),
+        ...(imagePage && { imagePage: { status: "missing" } }),
+      },
     };
   }
   const { cursor } = sessionV3[`session-v2/${command.read}`].params.parse(command.params);
@@ -167,6 +174,54 @@ function answer(command: ReadCommand, reply: unknown): { result: unknown } | Fai
       !matchesPending(session, pending, command.context.waiters, parsed.data.turns) ||
       (command.context.pending && !isDeepStrictEqual(pending, command.context.pending))
     )
+      return INTERNAL;
+    return { result };
+  }
+  if (command.read === "items/read") {
+    const schema = sessionV3["session-v2/items/read"];
+    const request = schema.params.safeParse(command.params);
+    const parsed = schema.result.safeParse(result);
+    if (!request.success || !parsed.success) return INTERNAL;
+    const { range, turnId, itemIds, imagePage } = request.data;
+    const { data, missing } = parsed.data;
+    if (!!imagePage !== !!parsed.data.imagePage) return INTERNAL;
+    if (imagePage || range?.field === "image") {
+      const part = parsed.data.imagePage ?? parsed.data.range;
+      if (
+        !part ||
+        typeof prepareSessionHistoryRead(command) !== "function" ||
+        historyJsonBytes(result) !== bytes
+      )
+        return INTERNAL;
+      if (!data.length)
+        return part.status === "missing" && missing.length === 1 && missing[0] === itemIds[0]
+          ? { result }
+          : INTERNAL;
+      const item = data[0]!;
+      if (
+        data.length !== 1 ||
+        missing.length ||
+        item.turnId !== turnId ||
+        item.itemId !== itemIds[0] ||
+        item.updatedOrdinal !== (imagePage ?? range)?.updatedOrdinal
+      )
+        return INTERNAL;
+      if (imagePage) {
+        if ("imageCount" in item && item.imageCount && imagePage.offset >= item.imageCount)
+          return INTERNAL;
+        if (part.status === "ok" && (!("images" in part) || part.offset !== imagePage.offset))
+          return INTERNAL;
+      } else if (
+        part.status === "ok" &&
+        (!("field" in part) ||
+          part.field !== "image" ||
+          !range ||
+          part.imageIndex !== range.imageIndex ||
+          part.offset !== range.offset ||
+          part.text.length > range.length)
+      )
+        return INTERNAL;
+    } else if (parsed.data.range?.status === "ok" && parsed.data.range.field === "image")
       return INTERNAL;
     return { result };
   }

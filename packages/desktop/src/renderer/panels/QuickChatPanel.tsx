@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import type { AskUserAnswerHandler, Message } from "../types";
+import type { AskUserAnswerHandler, AskUserMessage } from "../types";
 import type { ApprovalRequestEnvelope, InputAttachmentMeta } from "../../preload/types";
 import type { ApproveChoice, ApprovePathScope } from "../approvals/approvalDecision";
 import { useT } from "../i18n/I18nProvider";
@@ -19,9 +19,9 @@ interface Props {
   chatComponent?: React.ComponentType<React.ComponentProps<typeof ChatView>>;
   sessionId: string;
   creationNonce: string;
-  messages: Message[];
-  turnEpoch?: number;
-  liveTurnActive?: boolean;
+  /** Live question cards only; the history is `sessionFeed`. */
+  messages: AskUserMessage[];
+  sessionFeed?: React.ComponentProps<typeof ChatView>["sessionFeed"];
   cwd?: string | null;
   busy: boolean;
   creationStatus: QuickChatCreationStatus;
@@ -62,8 +62,7 @@ export function QuickChatPanel({
   sessionId,
   creationNonce,
   messages,
-  turnEpoch,
-  liveTurnActive,
+  sessionFeed,
   cwd,
   busy,
   creationStatus,
@@ -195,9 +194,8 @@ export function QuickChatPanel({
           <ChatComponent
             variant="quickChat"
             messages={messages}
-            turnEpoch={turnEpoch}
+            sessionFeed={sessionFeed}
             engineSessionId={sessionId}
-            liveTurnActive={liveTurnActive}
             onSend={onSend}
             onStop={onStop}
             busy={busy}

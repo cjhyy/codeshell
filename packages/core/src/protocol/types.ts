@@ -342,8 +342,9 @@ export interface SelectionForkSessionParams {
   sourceSessionId: string;
   targetSessionId?: string;
   mode: "selection";
-  /** Inclusive stable source event ranges, in source order and non-overlapping. */
-  ranges: Array<{ fromEventId: string; toEventId: string }>;
+  turnIds: string[];
+  incarnation: string;
+  watermark: number;
   /** Keep tool calls and results unless explicitly disabled. */
   includeToolHistory?: boolean;
 }

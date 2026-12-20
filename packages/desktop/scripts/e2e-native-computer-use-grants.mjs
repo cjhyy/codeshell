@@ -1,4 +1,5 @@
 /** Workbench → native worker → host-owned MCP → app check (no prompt) → recording fixture driver. */
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,7 +20,6 @@ process.env[ACCEPTANCE_MOCK_KEYCHAIN_ENV] = "1";
 const appDir = fileURLToPath(new URL("../", import.meta.url));
 const isolated = await makeIsolatedElectronHome("cs-native-cua-");
 const cwd = join(isolated.codeShellHome, "no-repo");
-const sid = "native-control-fixture";
 const toolName = "mcp_host_cua-driver_click";
 let app, provider, win, probeError;
 try {
@@ -96,6 +96,7 @@ try {
     async () => (await standIn.helperLaunches()).some((c) => c.helper === "launch serve"),
     "stand-in daemon startup",
   );
+  const sid = await createWorkbenchDraft(win);
   const run = async (text) => {
     await win.evaluate(
       async ({ text, sid, cwd }) => {

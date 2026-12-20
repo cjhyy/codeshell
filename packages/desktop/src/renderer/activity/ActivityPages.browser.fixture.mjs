@@ -26,6 +26,7 @@ import { AppMainView } from "./app/AppShell";
 import { LogsView } from "./logs/LogsView";
 import { ApprovalsView } from "./approvals/ApprovalsView";
 import { SessionsView } from "./sessions/SessionsView";
+import {historyBridge} from "../../scripts/history-page-fixture";
 import { TaskInboxPage } from "./task-inbox/TaskInboxPage";
 import { I18nProvider } from "./i18n/I18nProvider";
 const root = createRoot(document.getElementById("root"));
@@ -40,7 +41,7 @@ const listApprovalLog = async (query = {}) => {
   const last = page.at(-1);
   return { records: page, ...(last && matching.length > page.length ? { next: { at: last.at, id: last.id } } : {}), unreadable: 0 };
 };
-const sessions = Array.from({ length: 120 }, (_, i) => ({ id: "session-" + i, title: "Session " + i, file: "/fixture/" + i, size: 1024, createdAt: 1800000000000, updatedAt: 1800000000000 + i }));
+const sessions = Array.from({ length: 120 }, (_, i) => ({ id: "session-" + i, title: "Session " + i, updatedAt: 1800000000000 + i }));
 const run = { runId: "run-original", objective: "Original run", status: "completed", cwd: "/original/project", createdAt: 1800000000000, updatedAt: 1800000000010, startedAt: 1800000000000, finishedAt: 1800000000010, sessionId: "original-session", error: null, summary: "Run completed", model: null, provider: null, durationMs: 10, usage: null, attemptCount: 1, latestCheckpointId: null, latestApprovalId: null, tags: [], metadata: {} };
 window.codeshell = {
   getUsageSummary: async () => ({version:1,scope:"store",includesChildren:false,partial:false,persistenceErrors:0,invalidReceipts:0,scannedReceipts:0,requests:0,promptTokens:0,completionTokens:0,totalTokens:0,cacheReadTokens:0,cacheCreationTokens:0,knownEstimatedCostUsd:0,unknownCostRequests:0,unknownUsageRequests:0,byModel:[],bySession:[],byPurpose:[]}),
@@ -51,12 +52,11 @@ window.codeshell = {
     if (window.fixture.logMode === "error") throw new Error("Owned log failure");
     return Array.from({ length: limit }, (_, i) => bucket + " log " + i + (i % 50 === 0 ? " ERROR" : ""));
   },
-  listSessions: async () => sessions, listSessionTitles: async () => ({}),
-  renameSession: async () => {}, deleteSession: async () => {},
-  getSessionTranscriptPage: async (id, options) => {
-    window.fixture.calls.push(["history", id, options.maxBytes]);
-    return { items: [{ kind: "user", text: "Historical transcript from original storage" }], loadedBytes: options.maxBytes, hasMore: options.maxBytes < 1048576 };
-  },
+  sessionV3:historyBridge({
+    rows:()=>sessions,
+    read:(method,p)=>{window.fixture.calls.push([method,p.sessionId,p.cursor])}
+  }).bridge,
+  deleteSession:async()=>{},
   listRuns: async () => [run], getRun: async () => ({ ...run, checkpoints: [], artifacts: [], events: [] }),
   approvalLog: { list: listApprovalLog, importLegacy: async () => ({ imported: 0, duplicates: 0, expired: 0, invalid: 0 }) },
   taskInbox: {
@@ -237,13 +237,16 @@ try {
             .waitFor();
           await page
             .getByRole("button", {
-              name: lang === "zh" ? "加载更早记录" : "Load earlier history",
+              name: lang === "zh" ? "更早的消息" : "Earlier messages",
               exact: true,
             })
             .click();
           await page.waitForFunction(() =>
-            window.fixture.calls.some((call) => call[0] === "history" && call[2] === 1048576),
+            window.fixture.calls.some(
+              (call) => call[0] === "session-v2/turns/list" && call[2] === "older",
+            ),
           );
+          await page.getByText("Earlier answer", { exact: true }).waitFor();
           await page
             .getByRole("button", {
               name: lang === "zh" ? "返回会话历史" : "Back to session history",

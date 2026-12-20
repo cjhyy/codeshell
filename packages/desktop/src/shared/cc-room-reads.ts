@@ -1,7 +1,6 @@
 import type {
   listRelatedClaudeSessions,
   probeClaudeCli,
-  readRecentHistory,
 } from "@cjhyy/code-shell-capability-coding/orchestration";
 
 export type CliKind = "claude-code" | "codex";
@@ -9,14 +8,8 @@ export type CliList = {
   kind: CliKind;
   cwd: string;
   all?: boolean;
-}
-export type CliHistory = {
-  kind: CliKind;
-  cwd: string;
-  sessionId: string;
-  limit: number;
-  before?: number;
-}
+};
+export type HostCcRoomRead = keyof CcRoomReads;
 export interface CcRoomReads {
   "ccRoom/probe": {
     params: { kind: CliKind; force?: boolean };
@@ -26,12 +19,11 @@ export interface CcRoomReads {
     params: CliList;
     result: Awaited<ReturnType<typeof listRelatedClaudeSessions>>;
   };
-  "ccRoom/history": { params: CliHistory; result: ReturnType<typeof readRecentHistory> };
 }
-export type ReadCcRoom = <K extends keyof CcRoomReads>(
+export type ReadCcRoom = <K extends HostCcRoomRead>(
   method: K,
   input: CcRoomReads[K]["params"],
 ) => Promise<CcRoomReads[K]["result"]>;
 export type NativeCcRoomReads = {
-  [K in keyof CcRoomReads]: { input: CcRoomReads[K]["params"]; result: CcRoomReads[K]["result"] };
+  [K in HostCcRoomRead]: { input: CcRoomReads[K]["params"]; result: CcRoomReads[K]["result"] };
 };

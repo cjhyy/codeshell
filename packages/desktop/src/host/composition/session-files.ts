@@ -1,7 +1,10 @@
-import { reconcileCatalogArchives } from "./session-catalog.js";
-import type { SessionCatalogSnapshot } from "../../shared/session-catalog.js";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
-import { archiveDiskSession, deleteSessionDir } from "@cjhyy/code-shell-server/storage";
+import {
+  archiveDiskSession,
+  deleteSessionDir,
+  purgeQuickChatsCommand,
+} from "@cjhyy/code-shell-server/storage";
+import { isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
 import { assertDesktopSessionId } from "../../main/session-validation.js";
 import type { BusinessGrant } from "./business-calls.js";
 import { claimBusinessCommit } from "./business-calls.js";
@@ -14,7 +17,6 @@ export function sessionFileOperations(
   changed: (id: string) => Promise<void>,
   /** Output runs on its own lane; let in-flight appends land before files move. */
   drainOutput: () => Promise<void> = async () => {},
-  catalogChanged?: (snapshot: SessionCatalogSnapshot) => void,
   release?: (sessionId: string) => Promise<void>,
 ) {
   const route = (command: Command) => async (input: Change, grant: BusinessGrant) => {
@@ -48,9 +50,14 @@ export function sessionFileOperations(
     } finally {
       if (fence) await db.request("session-v2/directory", { kind: "cancel", token: fence });
     }
+    // A closed Quick Chat leaves nothing behind: its Host rows go with its files.
+    // An ordinary Session keeps its rows for now (TODO B-41).
+    if (command === "sessions/deleteFiles" && isQuickChatSessionId(input.sessionId)) {
+      grant.assertCurrent();
+      if (!(await db.request<boolean>(purgeQuickChatsCommand, input.sessionId)))
+        throw Error("Session storage is unavailable");
+    }
     await changed(input.sessionId);
-    if (command === "sessions/archive" && catalogChanged)
-      await reconcileCatalogArchives(storage, [input.sessionId], catalogChanged);
   };
   return {
     "sessions/archive": route("sessions/archive"),

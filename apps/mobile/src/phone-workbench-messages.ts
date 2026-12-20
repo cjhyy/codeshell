@@ -78,10 +78,6 @@ export const workbenchMessages = {
   result: ["结果", "Result"],
   noTextOutput: ["无文本输出", "No text output"],
   waitingForTheTool: ["等待工具返回…", "Waiting for the tool…"],
-  roomAttachmentUnverified: [
-    "· 缺少可验证的房间附件或连接已断开",
-    "· Room attachment unverified or connection lost",
-  ],
   chooseGoalHint: [
     "当前会话没有目标。点输入框旁的＋，选择追求目标。写下目标与完成条件后发送。",
     "This session has no goal. Tap +, choose Pursue a goal, then send the objective and completion criteria.",

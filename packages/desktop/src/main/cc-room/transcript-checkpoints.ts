@@ -24,13 +24,9 @@ export interface TranscriptCheckpoint {
   kind: "claude-code" | "codex";
   file: string;
   identity: string;
-  sourceId: string;
   /** Last durably ingested complete newline, never the partial writer tail. */
   offset: number;
   digest: string;
-  roomCursor: number;
-  /** History messages in [0, offset), so a cold open parses only the tail. */
-  historyCount?: number;
   status: "committed" | "pending" | "failed";
   reason?: string;
 }
@@ -127,14 +123,9 @@ export class TranscriptCheckpointStore {
       (value.kind !== "codex" && value.kind !== "claude-code") ||
       typeof value.file !== "string" ||
       typeof value.identity !== "string" ||
-      !/^[0-9a-f-]{36}$/.test(value.sourceId) ||
       !/^[0-9a-f]{64}$/.test(value.digest) ||
       !Number.isSafeInteger(value.offset) ||
       value.offset < 0 ||
-      !Number.isSafeInteger(value.roomCursor) ||
-      value.roomCursor < 0 ||
-      (value.historyCount !== undefined &&
-        (!Number.isSafeInteger(value.historyCount) || value.historyCount < 0)) ||
       !["committed", "pending", "failed"].includes(value.status)
     )
       throw new Error("invalid transcript checkpoint");

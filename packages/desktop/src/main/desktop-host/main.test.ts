@@ -88,14 +88,12 @@ test("native Room confirmation verifies the current document and discards a deci
   expect(await decision).toMatchObject({ message: "Document navigated" });
 });
 
-test("a phone view open that subscribed on open is re-subscribed after a Host restart", async () => {
+test("Host restart does not reopen an external room until another authorized open", async () => {
   const calls: Array<[string, Record<string, unknown>]> = [];
   const peer = {
     async call(method: string, params: Record<string, unknown>) {
       calls.push([method, params]);
       if (method === "rooms/catalog") return [];
-      if (method === "rooms/phone" && params.type === "ccRoom.openSession")
-        return { transcriptRoomId: "room-v" };
       return true;
     },
     notify() {},
@@ -126,7 +124,6 @@ test("a phone view open that subscribed on open is re-subscribed after a Host re
     kind: "codex",
     mode: "default",
     view: true,
-    transcriptLimit: 120,
     deviceId: "device",
     viewerId: "tab",
   });
@@ -134,16 +131,6 @@ test("a phone view open that subscribed on open is re-subscribed after a Host re
   await rooms.connected();
   expect(calls.filter(([method]) => method === "rooms/phone").map(([, event]) => event)).toEqual([
     expect.objectContaining({ type: "ccRoom.openSession", view: true }),
-    {
-      type: "ccRoom.subscribeTranscript",
-      roomId: "room-v",
-      sessionId: "thread-v",
-      cwd: "/repo",
-      limit: 120,
-      kind: "codex",
-      deviceId: "device",
-      viewerId: "tab",
-    },
   ]);
 });
 
@@ -795,63 +782,4 @@ test("an acknowledged output recovery hold reaches a replacement Host before any
   expect(frames.filter((frame) => frame.type === "output-recovery-fence" && !frame.held)).toEqual([
     { ...held, held: false },
   ]);
-});
-
-test("phone room attachment reads retire bytes on device revocation and peer replacement", async () => {
-  let trusted = false;
-  let calls = 0;
-  let retire = () => {
-    trusted = false;
-  };
-  const worker = {
-    async call(method: string) {
-      expect(method).toBe("rooms/attachment");
-      calls++;
-      retire();
-      return { status: "ok", bytes: new Uint8Array([1]) };
-    },
-  };
-  let peer = worker;
-  const unused = () => {
-    throw Error("unexpected fixture call");
-  };
-  const rooms = new NativeRooms(() => peer as never, {
-    workbenchDocument: unused,
-    confirm: unused,
-    remote: {
-      isTrustedDevice: (id) => id === "phone" && trusted,
-      hasAuthenticatedViewer: unused,
-      sendToViewer: unused,
-      sendToDevice: unused,
-      broadcast: unused,
-      onlineDeviceIds: () => [],
-    },
-    uploads: { claim: unused, retain: unused, discard: unused, release: unused, finalize: unused },
-    listBackground: unused,
-    projects: unused,
-    publish: unused,
-  });
-  const signal = new AbortController().signal;
-  const ref = {
-    hostId: "fixture",
-    workspace: "/fixture",
-    roomId: "room_a_b",
-    thread: "t",
-    attachmentId: "att_0123456789abcdef_00000000-0000-4000-8000-000000000001",
-    seq: 2,
-    offset: 32,
-  };
-  const read = () => rooms.attachment("phone", ref, signal);
-  expect(await read()).toEqual({ status: "denied" });
-  expect(calls).toBe(0);
-  trusted = true;
-  expect(await read()).toEqual({ status: "denied" });
-  expect(calls).toBe(1);
-  trusted = true;
-  retire = () => {
-    peer = { ...worker };
-  };
-  expect(await read()).toEqual({ status: "denied" });
-  retire = () => {};
-  expect((await read()).status).toBe("ok");
 });

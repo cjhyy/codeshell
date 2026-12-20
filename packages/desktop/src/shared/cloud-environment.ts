@@ -1,3 +1,4 @@
+import type { SessionV3Method } from "@cjhyy/code-shell-core/session-v2";
 import type { CloudProjectBinding, ProjectRuntimeSelection } from "./project-runtime";
 
 export interface CloudEnvironmentDescriptor {
@@ -50,12 +51,14 @@ export interface CloudConfiguration {
   restartRequired: boolean;
 }
 
-export type CloudRequestMethod =
+export type CloudAgentMethod =
   | "agent/run"
   | "agent/cancel"
   | "agent/approve"
   | "agent/approvalKeepWaiting"
   | "agent/query";
+/** Agent commands plus the Hub's session protocol (`initialize` and the v3 reads). */
+export type CloudRequestMethod = CloudAgentMethod | SessionV3Method;
 export type CloudRequestErrorKind = "response" | "transport" | "timeout" | "not-sent";
 export interface CloudRequestError {
   message: string;
@@ -74,6 +77,8 @@ export interface CloudEnvironmentEvent {
   projectId: string;
   method: string;
   params: Record<string, unknown>;
+  /** The physical socket that delivered it (see CloudConnectionStatus.link). */
+  link: number;
 }
 
 export interface CloudConnectionStatus {
@@ -81,6 +86,11 @@ export interface CloudConnectionStatus {
   bindingId: string;
   status: "connecting" | "connected" | "disconnected" | "auth-required" | "closed";
   generation?: number;
+  /**
+   * With "connected": this physical socket. Every reconnect opens a new one;
+   * session-protocol state (initialize, subscriptions) never carries over.
+   */
+  link?: number;
   error?: string;
 }
 
@@ -89,6 +99,8 @@ export interface CloudConnection {
   binding: CloudProjectBinding;
   configuration: CloudConfiguration;
   generation: number;
+  /** The socket opened by this connect call. */
+  link: number;
 }
 
 export interface CloudEnvironmentApi {
@@ -116,6 +128,8 @@ export interface CloudEnvironmentApi {
     connectionId: string;
     method: CloudRequestMethod;
     params: Record<string, unknown>;
+    /** Required for session methods: refuse (not sent) once that socket is gone. */
+    link?: number;
   }): Promise<unknown>;
   listSessions(input: { connectionId: string }): Promise<unknown>;
   readConfiguration(input: { connectionId: string }): Promise<CloudConfiguration>;

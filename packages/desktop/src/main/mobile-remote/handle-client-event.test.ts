@@ -1687,6 +1687,29 @@ describe("remote subagent reads", () => {
     return { authorized, viewer, send, deps };
   }
 
+  test("guidance forwards the session/status attempt and reports a retired attempt as stale", async () => {
+    const h = subagentHarness();
+    const calls: unknown[] = [];
+    Object.assign(h.deps, {
+      async control(root: string, parent: string, child: string, action: { action: string }) {
+        calls.push([root, parent, child, action]);
+        if (calls.length === 1) return { status: "queued" };
+        throw new Error("worker exited");
+      },
+    });
+    const target = { parentSessionId: "child", sessionId: "grandchild" };
+    const guide = { action: "guide", attempt: "one-use", prompt: "check the tests" };
+    const event = { ...target, ...guide, type: "session.subagentControl" };
+    await h.send({ ...event, requestId: "cmd" });
+    await h.send({ ...event, requestId: "retired" });
+    expect(h.viewer[0]).toMatchObject({ requestId: "cmd", status: "queued" });
+    expect(h.viewer[1]).toMatchObject({ requestId: "retired", status: "stale" });
+    expect(calls).toEqual([
+      ["top", "child", "grandchild", guide],
+      ["top", "child", "grandchild", guide],
+    ]);
+  });
+
   test("commands recheck direct ancestry after asynchronous authority validation", async () => {
     const h = subagentHarness();
     let calls = 0;

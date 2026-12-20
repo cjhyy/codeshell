@@ -49,8 +49,6 @@ export const chat = {
       recoveryHeld:
         "恢复前的待发送内容已保留。它们可能已被接收；请先核对恢复后的历史，再决定是否重新发送。",
       recoveryResend: "已核对历史，重新发送保留内容",
-      recoveryCachedDraft:
-        "这条内容仅存在于旧界面缓存中，未确认已发送。请复制需要的文字、重新添加列出的附件后手动发送；系统不会重放缓存。",
       recoveryUnconfirmedInput: "发送结果待确认。请用输入 ID {id} 核对回执。",
       recoveryAttachments: "{count} 个附件",
       loadingSession: "正在加载会话…",
@@ -425,8 +423,6 @@ export const chat = {
       recoveryHeld:
         "Inputs from before recovery are held. They may already have been received; check the restored history before sending them again.",
       recoveryResend: "History checked — resend held inputs",
-      recoveryCachedDraft:
-        "This input was only found in the previous UI cache and delivery is unconfirmed. Copy the text you need and reattach the listed files before sending manually; cached records are never replayed.",
       recoveryUnconfirmedInput: "Delivery is unconfirmed. Check the receipt for input {id}.",
       recoveryAttachments: "{count} attachments",
       linkResource: {
@@ -725,8 +721,10 @@ export const chat = {
         select: "Select model",
         externalUnavailable: "External model unavailable",
         loadingHandoff: "Reading conversation history for the external model.",
-        noGoal: "This model does not support Goal. Turn off or pause Goal, or choose a model that supports it.",
-        permissionMismatch: "This model does not support the current permission mode. Choose a supported mode first.",
+        noGoal:
+          "This model does not support Goal. Turn off or pause Goal, or choose a model that supports it.",
+        permissionMismatch:
+          "This model does not support the current permission mode. Choose a supported mode first.",
         currentLabel: "Current model: {label}",
         noModels: "No models available. Check model connections in Settings.",
         visionSupported: "Supports image input",

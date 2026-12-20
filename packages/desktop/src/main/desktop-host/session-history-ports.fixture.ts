@@ -196,7 +196,12 @@ export function historyPorts() {
     };
     const decisions = new SessionLiveDecisions({ publish: () => true });
     const fence = new OutputHistoryFence();
-    function endpoints(source: SessionV2Storage = adapter, workspace = true, directory = false) {
+    function endpoints(
+      source: SessionV2Storage = adapter,
+      workspace = true,
+      directory = false,
+      dispatch?: Parameters<typeof sessionV2Methods>[7],
+    ) {
       const service = new SessionDirectoryService({
         hostId: source.hostId,
         project: source.registeredProject,
@@ -215,7 +220,7 @@ export function historyPorts() {
         (): number => server.sessionV2VisibilityRevision(),
         undefined,
         workspace ? capture : undefined,
-        undefined,
+        dispatch,
         directory
           ? {
               service,
@@ -229,7 +234,10 @@ export function historyPorts() {
       );
       const server = new DesktopHostServer(
         "fixture",
-        new Map([["links/listLocalProviders", { run: () => [] }]]),
+        new Map([
+          ["links/listLocalProviders", { run: () => [] }],
+          ["agent/subscribe", { run: forbidden }],
+        ]),
         undefined,
         methods,
       );

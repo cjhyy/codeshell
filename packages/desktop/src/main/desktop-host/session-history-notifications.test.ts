@@ -63,7 +63,7 @@ test("真实桌面任务线程隔离损坏的历史库，目录与任务继续�
   const taskInboxDirectory = join(home, "task-inbox");
   mkdirSync(historyDirectory);
   mkdirSync(taskInboxDirectory);
-  const file = join(historyDirectory, "history-1.sqlite");
+  const file = join(historyDirectory, "history-2.sqlite");
   const manager = new SessionManager(sessions);
   const id = "session-one";
   const { state } = manager.create(home, "fixture", "fixture", id);

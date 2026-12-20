@@ -11,7 +11,8 @@ export function downloadMessage(receipt: BrowserDownloadReceipt): string {
 }
 
 const downloadPending = (id: string) => (reply: BrowserResult) =>
-  reply.download?.state === "running" || (!reply.download && reply.pendingDownload === id);
+  (reply.download?.id === id && reply.download.state === "running") ||
+  (!reply.download && reply.pendingDownload === id);
 
 /**
  * Long-poll the owning Host outside the turn. The existing job lifecycle wakes
@@ -24,7 +25,7 @@ export async function followDownload(
   first?: BrowserDownloadReceipt,
 ): Promise<void> {
   const key = `browser-download-${id}`;
-  if (backgroundJobRegistry.get(key)?.sessionId === sessionId) return; // Already followed here.
+  if (backgroundJobRegistry.get(key)) return; // Already followed here.
   const pending = downloadPending(id);
   let eventCount = 0;
   let registered = false;
@@ -37,7 +38,7 @@ export async function followDownload(
       abort: async () => {
         const reply = await status(id, 3_000, true);
         const transfer = reply.download;
-        if (transfer && transfer.state !== "running")
+        if (transfer?.id === id && transfer.state !== "running")
           return { status: transfer.state, finalText: downloadMessage(transfer) };
       },
     });
@@ -51,6 +52,7 @@ export async function followDownload(
         summary: downloadMessage(receipt),
       });
   };
+  if (first && first.id !== id) return;
   if (first) track(first);
   const end: BrowserFollowEnd =
     first && first.state !== "running"
@@ -61,14 +63,14 @@ export async function followDownload(
           // Before a transfer exists there is no job to cancel; the Host ends the match window.
           live: () => !registered || backgroundJobRegistry.get(key)?.status === "running",
           lifetimeMs: browserFollowLimits.downloadLifetimeMs,
-          onPending: (reply) => reply.download && track(reply.download),
+          onPending: (reply) => reply.download?.id === id && track(reply.download),
         });
   if (end.kind === "detached") return;
   let outcome: "completed" | "failed" | "cancelled" = "failed";
   let finalText: string;
   if (end.kind === "reply") {
     const receipt = end.reply.download;
-    if (receipt) {
+    if (receipt?.id === id) {
       register(receipt);
       if (receipt.state !== "running") outcome = receipt.state;
       finalText = downloadMessage(receipt);
@@ -95,6 +97,7 @@ export async function followDownload(
   notificationQueue.enqueue(
     {
       agentId: key,
+      browserWork: { kind: "download", id },
       name: "browser download",
       description: finalText,
       status: outcome,

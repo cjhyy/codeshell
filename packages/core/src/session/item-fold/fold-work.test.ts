@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { sessionItem, sessionTurn } from "../../protocol/session-v3-items.js";
 import type { ToolFileChange } from "../../types.js";
 import type { FoldEvent } from "./events.js";
+import { historyDetailField } from "./detail.js";
 import {
   applyFoldOps,
   claudeCodeToolPresentation,
@@ -214,6 +215,26 @@ test("a file change result keeps the provider's per-file metadata across a check
     [2],
   );
   expect(item(snapshot, R1, "edit").files).toEqual([{ ...change, diff: { text: change.diff } }]);
+});
+
+test("a deferred tool-result diff is read by its unique path from the owning result only", () => {
+  const change: ToolFileChange = { path: "a.ts", status: "modified", diff: "-a\n+b" };
+  const own = result("edit", "Edit", { fileChanges: [change] });
+  const { snapshot } = project([
+    start(),
+    call("edit", "Edit", { presentation: "fileChange" }),
+    own,
+    done(),
+  ]);
+  const edit = item(snapshot, R1, "edit");
+  expect(historyDetailField(own, edit, "diff", undefined, "a.ts")).toBe(change.diff);
+  expect(historyDetailField(own, edit, "diff", undefined, "b.ts")).toBeUndefined();
+  expect(historyDetailField(own, edit, "diff")).toBeUndefined();
+  // Another call's result or an ambiguous path never answers for this item.
+  const other = result("other", "Edit", { fileChanges: [change] });
+  expect(historyDetailField(other, edit, "diff", undefined, "a.ts")).toBeUndefined();
+  const twice = result("edit", "Edit", { fileChanges: [change, { ...change, diff: "x" }] });
+  expect(historyDetailField(twice, edit, "diff", undefined, "a.ts")).toBeUndefined();
 });
 
 test("a withheld result never reaches the journal event or the item", () => {

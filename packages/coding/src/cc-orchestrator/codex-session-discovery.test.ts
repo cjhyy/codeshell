@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoverCodexSessions, listCodexSessionsForCwds } from "./codex-session-discovery.js";
 import { DISCOVERED_TITLE_MAX } from "./session-discovery.js";
-import { readCodexRecentHistory } from "./codex-session-history.js";
 
 /** Build one codex rollout JSONL file under <home>/sessions/YYYY/MM/DD/. */
 function writeRollout(
@@ -208,7 +207,6 @@ describe("Codex discovery message counts", () => {
 
     // One user bubble, one visible assistant tool card, one assistant reply.
     expect(await counts(home, cwd)).toEqual([3, 3]);
-    expect(readCodexRecentHistory(cwd, "counts", 100, home).totalCount).toBe(3);
   });
 
   it("distinguishes a genuinely empty history from an unknown count", async () => {

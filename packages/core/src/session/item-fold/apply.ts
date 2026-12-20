@@ -99,6 +99,37 @@ function defined<T extends object>(fields: T): Partial<T> {
 }
 
 /** Mutates `snapshot`. Applying the same ops again leaves it unchanged. */
+/**
+ * The ids one removal names, in its order, then those its `since` reaches in
+ * placement order. `items` must hold every item of the turn that `since` can
+ * reach; the SQLite projector loads them first. Items updated after the
+ * removal are skipped by the caller, as for named ones.
+ */
+export function removedItemIds(
+  items: Readonly<Record<string, SessionItem>> | undefined,
+  op: Extract<FoldOp, { op: "removeItems" }>,
+): string[] {
+  const { since } = op;
+  if (!since || !items) return op.itemIds;
+  const named = new Set(op.itemIds);
+  const reached = Object.values(items)
+    .filter(
+      (item) =>
+        (item.type === "agentMessage" || item.type === "reasoning") &&
+        item.parentItemId === since.parentItemId &&
+        !named.has(item.itemId) &&
+        (item.ordinal > since.ordinal ||
+          (item.ordinal === since.ordinal && item.ordinalInFrame >= since.ordinalInFrame)),
+    )
+    .sort(
+      (a, b) =>
+        a.ordinal - b.ordinal ||
+        a.ordinalInFrame - b.ordinalInFrame ||
+        compareIds(a.itemId, b.itemId),
+    );
+  return [...op.itemIds, ...reached.map((item) => item.itemId)];
+}
+
 export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): FoldSnapshot {
   for (const op of ops) {
     switch (op.op) {
@@ -186,7 +217,7 @@ export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): Fo
       }
       case "removeItems": {
         const items = snapshot.items[op.turnId];
-        for (const itemId of op.itemIds) {
+        for (const itemId of removedItemIds(items, op)) {
           if (!items?.[itemId] || items[itemId].updatedOrdinal > op.ordinal) continue;
           delete items[itemId];
           snapshot.removed.push({ turnId: op.turnId, itemId, removedOrdinal: op.ordinal });

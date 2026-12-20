@@ -104,7 +104,15 @@ const expectedWorkspaceDependencies: Record<
   tui: { dependencies: ["core", "capability-coding", "server"] },
   desktop: {
     dependencies: ["core", "capability-coding", "pet", "capability-optimization-lab"],
-    devDependencies: ["browser-devtools", "chat", "host", "link", "server", "web"],
+    devDependencies: [
+      "browser-devtools",
+      "chat",
+      "host",
+      "link",
+      "server",
+      "session-client",
+      "web",
+    ],
   },
 };
 
@@ -289,8 +297,11 @@ describe("workspace package boundaries", () => {
     const manifest = await loadManifest(join(repoRoot, "packages", "host", "package.json"));
     expect(dependencyNames(manifest)).toEqual(["@cjhyy/code-shell-core"]);
     expect(Object.keys(manifest.exports ?? {})).toEqual([
-      ".", "./session-v2", "./session-files", "./workspace-files",
-      "./external-rooms", "./external-rooms/history",
+      ".",
+      "./session-v2",
+      "./session-files",
+      "./workspace-files",
+      "./external-rooms",
     ]);
 
     const hostSourceRoot = join(repoRoot, "packages", "host", "src");
@@ -367,14 +378,6 @@ describe("workspace package boundaries", () => {
         typeImport: true,
         typesTarget: "./dist/index.external-rooms.d.ts",
       },
-      {
-        importTarget: "./dist/index.external-room-history.js",
-        runtimeImport: true,
-        specifier: `${name}/external-rooms/history`,
-        subpath: "./external-rooms/history",
-        typeImport: true,
-        typesTarget: "./dist/index.external-room-history.d.ts",
-      },
     ]);
     const order = PUBLIC_RELEASE_PACKAGES.map((definition) => definition.name);
     expect(order.indexOf(name)).toBeGreaterThan(order.indexOf("@cjhyy/code-shell-core"));
@@ -405,10 +408,7 @@ describe("workspace package boundaries", () => {
       file.includes("packages/host/"),
     );
     expect(hostInputs.sort()).toEqual([
-      "packages/host/dist/index.external-room-history.js",
       "packages/host/dist/index.session-files.js",
-      "packages/host/dist/services/external-rooms/room-history-reader.js",
-      "packages/host/dist/services/external-rooms/room-history.js",
       "packages/host/dist/services/session-files.js",
     ]);
   });

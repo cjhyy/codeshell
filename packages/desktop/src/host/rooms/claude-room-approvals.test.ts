@@ -14,9 +14,7 @@ import {
   RoomManager,
   RoomWriterOccupiedError,
   roomInputReceipt,
-  type RoomMessage,
 } from "@cjhyy/code-shell-host/external-rooms";
-import { RoomHistoryReader } from "@cjhyy/code-shell-host/external-rooms/history";
 import { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { ClaudeSessionRoomAgent, type ClaudeRoomLaunch } from "./claude-session-agent.js";
 
@@ -47,16 +45,18 @@ interface Provider {
   prompt: Prompt;
 }
 
+import { roomLogs } from "./journal.fixture.js";
 function rig(trace = false) {
   const root = mkdtempSync(join(tmpdir(), "claude-room-approvals-"));
   const storageDir = join(root, "traces");
+  const logs = roomLogs(join(root, "sessions"));
   const callbacks: Array<(event: StreamEvent) => void> = [];
   const pushes: Array<{ roomId: string; requestId: string; toolName: string }> = [];
   const resolutions: Array<{ roomId: string; requestId: string; behavior: string }> = [];
   const hooks: {
     checkWriter?: () => void;
+    beforeBridge?: () => void;
     onPush?: (roomId: string) => void;
-    onMessage?: (roomId: string, message: RoomMessage) => void;
   } = {};
   const approvals = new ApprovalBridge({
     onPush: (roomId, request) => {
@@ -122,10 +122,11 @@ function rig(trace = false) {
             async close() {},
           } as unknown as ExternalRuntimeSession;
         },
+        logs.journal(room.id),
       ),
-    onMessage: (roomId, message) => hooks.onMessage?.(roomId, message),
     // Identical to rooms/runtime.ts.
     onApprovalRequest: (roomId, event) => {
+      hooks.beforeBridge?.();
       const { toolName, displayName, input, description, askUser } = event;
       void approvals
         .request(roomId, event.requestId, { toolName, displayName, input, description, askUser })
@@ -169,6 +170,7 @@ function rig(trace = false) {
     return providers.get(id)!;
   }
   return {
+    read: logs.read,
     connected,
     root,
     storageDir,
@@ -274,15 +276,12 @@ describe("Claude room approval cards end with their ask", () => {
   });
 
   test("a cancel during registration, before or after the bridge holds it, leaves no card", async () => {
-    for (const phase of ["history-row", "push"] as const) {
+    for (const phase of ["before-bridge", "push"] as const) {
       const h = rig();
       const { id, provider } = await h.turn();
       const cancel = new AbortController();
       if (phase === "push") h.hooks.onPush = () => cancel.abort();
-      else
-        h.hooks.onMessage = (_room, message) => {
-          if (message.type === "approval") cancel.abort();
-        };
+      else h.hooks.beforeBridge = () => cancel.abort();
       const asked = provider.prompt(bash, cancel.signal);
       await tick();
       await tick();
@@ -394,69 +393,52 @@ describe("Claude room waiting for its own background work", () => {
   const shells = (waiting: boolean, tasks = [{ id: "bash-1", kind: "shell" }]) =>
     ({ type: "runtime_background_tasks", tasks, hasMore: false, waiting }) as StreamEvent;
   const rows = (h: ReturnType<typeof rig>, id: string) =>
-    h.manager
-      .getMessages(id)
-      .filter((row) => row.type !== "room_created")
-      .map((row) => [row.type, row.text ?? row.reason]);
+    h
+      .read(id)
+      .filter((e) => e.type !== "session_started" && e.type !== "stream_request_start")
+      .map((e) => [
+        e.type,
+        e.type === "error"
+          ? e.error
+          : e.type === "turn_complete"
+            ? e.reason
+            : "text" in e
+              ? e.text
+              : undefined,
+      ]);
 
-  test("after its reply the room shows the reply and one accurate waiting notice, and stays busy", async () => {
+  test("after its reply the room shows the reply and the actual task snapshots, and stays busy", async () => {
     const h = rig(true);
     const store = new ModelTraceStore({ storageDir: h.storageDir });
     store.setConfig({ captureContent: true });
     const { id, provider } = await h.turn();
-    const live: RoomMessage[] = [];
-    h.hooks.onMessage = (_, row) => live.push(row);
     provider.emit({ type: "text_delta", text: "Started the dev server." } as StreamEvent);
     // The CLI keeps its process for the background shell; its result is held.
     provider.emit(shells(false));
     provider.emit({ ...shells(true), agentId: "nested" } as StreamEvent);
-    expect(live).toEqual([]);
     provider.emit(shells(true));
     provider.emit(shells(true));
     await tick();
-    const shown = rows(h, id);
-    expect(shown[1]).toEqual(["text", "Started the dev server."]);
-    expect(shown[2]![0]).toBe("status");
-    expect(String(shown[2]![1])).toContain("1 个后台 shell");
-    expect(String(shown[2]![1])).toContain("停止房间");
-    expect(shown).toHaveLength(3);
-    const notice =
-      "本轮回复已显示。Claude Code 仍在等待 1 个后台 shell 结束，之后可能继续本轮。" +
-      "网页和手机端的新消息会排队，本轮结束后再发送。桌面端请稍后再发。" +
-      "停止房间会结束当前 Claude Code 进程并暂停队列。";
-    expect(live).toEqual([
-      {
-        seq: 3,
-        ts: expect.any(Number),
-        from: "agent",
-        type: "text",
-        text: "Started the dev server.",
-      },
-      { seq: 4, ts: expect.any(Number), from: "system", type: "status", text: notice },
-    ]);
-    const cold = new RoomHistoryReader(join(h.root, "rooms"));
-    expect(cold.getMessages(id, 2)).toEqual(live);
-    const first = cold.getHistoryPage(id, { sinceSeq: 2, limit: 1 });
-    expect(first.messages).toEqual([live[0]]);
     expect(store.list().items[0]!.status).toBe("running");
+    expect(h.read(id).find((e) => e.type === "text_delta")).toMatchObject({
+      text: "Started the dev server.",
+    });
+    expect(h.read(id).filter((e) => e.type === "runtime_background_tasks")).toHaveLength(4);
     // Never reported idle early: a new input is not handed over, nothing is faked.
     expect(h.manager.isExecutionBusy(id)).toBe(true);
     expect(await h.manager.sendTurn(id, "next")).toBe(false);
     expect(h.callbacks).toHaveLength(1);
-    expect(rows(h, id).some(([type]) => type === "turn_end")).toBe(false);
+    expect(rows(h, id).some(([type]) => type === "turn_complete")).toBe(false);
 
     // The shell ended and the CLI continued the same turn, then finished.
     provider.emit(shells(false, []));
     provider.emit({ type: "text_delta", text: "The server exited." } as StreamEvent);
     await h.endTurn(provider);
-    expect(rows(h, id).slice(3)).toEqual([
-      ["text", "The server exited."],
-      ["turn_end", "completed"],
+    expect(rows(h, id).slice(-2)).toEqual([
+      ["text_delta", "The server exited."],
+      ["turn_complete", "completed"],
     ]);
     expect(h.manager.isExecutionBusy(id)).toBe(false);
-    const last = cold.getHistoryPage(id, { cursor: first.nextCursor });
-    expect(last.messages).toEqual([live[1]]);
-    expect(last.throughSeq).toBe(4);
     expect(store.get(store.list().items[0]!.id)).toMatchObject({
       status: "completed",
       output: { text: "Started the dev server.The server exited." },
@@ -475,16 +457,15 @@ describe("Claude room waiting for its own background work", () => {
     expect(h.resolutions).toEqual([]);
     expect(h.approvals.respond(id, requestId, { behavior: "allow", answer: "B" })).toBe(true);
     expect((await asked).updatedInput).toMatchObject({ answers: { "Pick one": "B" } });
-    const text = h.manager.getMessages(id).at(-1)!.text!;
-    expect(text).toContain("后台 shell");
     expect(store.list().items[0]!.status).toBe("running");
+    const text = "fixture error";
     provider.emit({ type: "error", error: text } as StreamEvent);
     expect(rows(h, id).at(-1)).toEqual(["error", text]);
     expect(store.list().items[0]!.status).toBe("failed");
     provider.emit({ type: "turn_complete", reason: "model_error" });
     provider.finish();
     await tick();
-    expect(rows(h, id).at(-1)).toEqual(["turn_end", "model_error"]);
+    expect(rows(h, id).at(-1)).toEqual(["turn_complete", "model_error"]);
     expect(h.manager.isExecutionBusy(id)).toBe(false);
   });
 
@@ -497,10 +478,14 @@ describe("Claude room waiting for its own background work", () => {
     provider.emit(shells(false));
     provider.emit(shells(true));
     expect(h.manager.isExecutionBusy(id)).toBe(true);
-    expect(rows(h, id).map(([type]) => type)).toEqual(["text", "status"]);
+    expect(rows(h, id).map(([type]) => type)).toEqual([
+      "session_user_message",
+      "runtime_background_tasks",
+      "turn_complete",
+    ]);
     provider.finish();
     await tick();
-    expect(rows(h, id).at(-1)).toEqual(["turn_end", "aborted_streaming"]);
+    expect(rows(h, id).at(-1)).toEqual(["turn_complete", "aborted_streaming"]);
     expect(store.list().items[0]!.status).toBe("cancelled");
     expect(h.manager.isExecutionBusy(id)).toBe(false);
   });
@@ -515,16 +500,16 @@ describe("Claude room waiting for its own background work", () => {
     const next = await h.turn(id);
     old(shells(true));
     expect(rows(h, id)).toEqual([
-      ["text", "go"],
-      ["turn_end", "completed"],
-      ["text", "go"],
+      ["session_user_message", "go"],
+      ["turn_complete", "completed"],
+      ["session_user_message", "go"],
     ]);
     next.provider.emit(shells(true));
     h.manager.close(id);
     next.provider.emit(shells(false));
     next.provider.emit(shells(true));
     await until(() => !h.manager.isOpen(id));
-    expect(rows(h, id).filter(([type]) => type === "status")).toHaveLength(1);
+    expect(rows(h, id).filter(([type]) => type === "runtime_background_tasks")).toHaveLength(1);
   });
 
   test("a subagent wait is described as such; a second wait in the same turn is noticed again", async () => {
@@ -539,10 +524,9 @@ describe("Claude room waiting for its own background work", () => {
     provider.emit(shells(false));
     provider.emit(shells(true));
     await tick();
-    const notices = rows(h, id).filter(([type]) => type === "status");
-    expect(notices).toHaveLength(2);
-    expect(String(notices[0]![1])).toContain("1 个后台 shell、1 个后台子代理");
-    expect(String(notices[0]![1])).not.toContain("回复已显示");
+    const snapshots = h.read(id).filter((e) => e.type === "runtime_background_tasks");
+    expect(snapshots.map((e) => e.waiting)).toEqual([true, false, true]);
+    expect(snapshots[0]?.tasks.map((t) => t.kind)).toEqual(["subagent", "shell"]);
     await h.endTurn(provider);
     expect(h.manager.isExecutionBusy(id)).toBe(false);
   });
@@ -567,7 +551,7 @@ test("an occupied Claude resume leaves history and receipts untouched until an e
     claudeSessionId: "native",
   });
   await h.manager.prepareInputReceipts(id);
-  const before = h.manager.getMessages(id);
+  const before = h.read(id);
   const receipt = roomInputReceipt({ text: "go" }, "client-message", "phone");
   h.hooks.checkWriter = () => {
     throw new RoomWriterOccupiedError("Desktop is writing");
@@ -575,7 +559,7 @@ test("an occupied Claude resume leaves history and receipts untouched until an e
   await expect(h.manager.sendTurn(id, "go", [], receipt)).rejects.toThrow("Desktop is writing");
   await tick();
   expect(h.callbacks).toEqual([]);
-  expect(h.manager.getMessages(id)).toEqual(before);
+  expect(h.read(id)).toEqual(before);
   expect(h.manager.hasAcceptedInput(id, receipt)).toBe(false);
   h.hooks.checkWriter = undefined;
   const retry = h.manager.sendTurn(id, "go", [], receipt);
@@ -599,14 +583,16 @@ test("an immediate first result commits the accepted input before binding, and a
   expect(await first).toBe(true);
   await tick();
   expect(h.manager.getRoom(id)?.claudeSessionId).toBe("sess-" + id);
-  const before = h.manager.getMessages(id);
-  expect(before.filter((row) => row.from === "user").map((row) => row.text)).toEqual(["first"]);
+  const before = h.read(id);
+  expect(
+    before.filter((row) => row.type === "session_user_message").map((row) => row.text),
+  ).toEqual(["first"]);
   h.hooks.checkWriter = () => {
     throw new RoomWriterOccupiedError("Desktop is writing");
   };
   await expect(h.manager.sendTurn(id, "again")).rejects.toThrow("Desktop is writing");
   await tick();
-  expect(h.manager.getMessages(id)).toEqual(before);
+  expect(h.read(id)).toEqual(before);
   expect(h.callbacks).toHaveLength(1);
 });
 
@@ -623,7 +609,7 @@ describe("a Claude room closed while its accepted turn waits on background work"
     } as StreamEvent);
     await tick();
     expect(h.manager.isExecutionBusy(id)).toBe(true);
-    expect(h.manager.getMessages(id).some((row) => row.text === "reply")).toBe(true);
+    expect(h.read(id).some((row) => row.type === "text_delta" && row.text === "reply")).toBe(true);
     return { id, provider };
   }
   /** Reopen with a new input and report the native session it resumes. */
@@ -650,12 +636,11 @@ describe("a Claude room closed while its accepted turn waits on background work"
       if (!stop) await h.endTurn(provider);
       h.manager.close(id);
       expect(await reopen(h, id)).toBe("sess-" + id);
-      const rows = h.manager.getMessages(id);
-      expect(rows.filter((row) => row.from === "user").map((row) => row.text)).toEqual([
-        "go",
-        "continue",
-      ]);
-      expect(rows.some((row) => row.text === "reply")).toBe(true);
+      const rows = h.read(id);
+      expect(
+        rows.filter((row) => row.type === "session_user_message").map((row) => row.text),
+      ).toEqual(["go", "continue"]);
+      expect(rows.some((row) => row.type === "text_delta" && row.text === "reply")).toBe(true);
     });
   }
 
@@ -681,7 +666,7 @@ describe("a Claude room closed while its accepted turn waits on background work"
     await expect(first).rejects.toMatchObject({ code: "ROOM_INPUT_ACCEPTED" });
     await until(() => !h.manager.isOpen(id));
     expect(h.manager.getRoom(id)?.claudeSessionId).toBeUndefined();
-    expect(h.manager.getMessages(id).some((row) => row.from === "user")).toBe(false);
+    expect(h.read(id).some((row) => row.type === "session_user_message")).toBe(false);
     expect(h.callbacks).toHaveLength(1);
   });
 });

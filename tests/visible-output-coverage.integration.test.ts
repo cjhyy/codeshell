@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -41,20 +41,17 @@ const { SessionSnapshotStore } =
   await import("../packages/desktop/src/main/SessionSnapshotStore.js");
 const { publishOwnedExternalStream } =
   await import("../packages/desktop/src/main/owned-external-stream.js");
-const { registerSessionTranscriptIpc } =
-  await import("../packages/desktop/src/main/session-transcript-ipc.js");
-const { recoverDesktopOutputJournal } =
-  await import("../packages/desktop/src/renderer/app/outputJournalRecovery.js");
+const { hostItems, cleanupHistoryFixtures } =
+  await import("../packages/host/src/services/session-history-pages.fixture.js");
 const { HubStreamCoverage } = await import("../packages/server/src/hub/stream-coverage.js");
 const { chatFromOutputJournal } = await import("../packages/web/app/chat.js");
 const { initialChatState, reduceStream } = await import("../packages/web/src/lib/streamReducer.js");
-const { applyTranscriptStreamEvent } =
-  await import("../packages/desktop/src/renderer/transcripts.js");
 const { NotificationQueue, agentNotificationBus } =
   await import("../packages/core/src/tool-system/builtin/agent-notifications.js");
 const { outputUserInputFixture } = await import("./fixtures/output-journal-user-input.js");
 const { lockSync } = await import("../packages/core/src/utils/lockfile.js");
 const cleanups: Array<() => void> = [];
+afterEach(cleanupHistoryFixtures);
 afterAll(() => {
   const failures: unknown[] = [];
   try {
@@ -127,22 +124,15 @@ function fixture(prestate = false) {
     hub?.append(id, recorded);
     return emit(recorded);
   };
-  const handlers = new Map<string, (...args: any[]) => any>();
-  registerSessionTranscriptIpc({
-    handle: (channel, listener) => {
-      handlers.set(channel, listener);
-    },
+  // The Desktop entrance is the Host v3 reader over the same sessions root.
+  const desktop = () => hostItems(root, id);
+  // Recorded inputs carry their Session, as `outputUserMessage` writes them.
+  publish({
+    type: "session_user_message",
+    sessionId: id,
+    text: "question",
+    clientMessageId: "input",
   });
-  const read = async (options = {}) =>
-    handlers.get("sessions:outputJournal")!({}, id, { ...options, maxFrames: 2 });
-  const desktop = () =>
-    recoverDesktopOutputJournal({
-      read,
-      snapshot: async () => snapshots.get(id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    });
-  publish({ type: "session_user_message", text: "question", clientMessageId: "input" });
   publish({ type: "stream_request_start", turnNumber: 1, messageId: "reply" });
   publish({ type: "text_delta", text: "recorded answer" });
   publish({ type: "turn_complete", reason: "completed", turnNumber: 1 });
@@ -165,17 +155,15 @@ function fixture(prestate = false) {
   };
 }
 
-test("actual owned Main publication + IPC/Desktop recover a healthy cursor and fresh Host generation", async () => {
+test("Main publication survives a fresh Host generation on the v3 reader", async () => {
   const f = fixture();
-  const desktop = await f.desktop();
-  expect(
-    desktop?.state.messages.some(
-      (item) => item.kind === "assistant" && item.text === "recorded answer",
-    ),
-  ).toBe(true);
+  const desktop = f.desktop();
+  expect(desktop).toContainEqual(
+    expect.objectContaining({ type: "agentMessage", text: { text: "recorded answer" } }),
+  );
   const epoch = f.snapshots().epoch;
   f.restart();
-  expect((await f.desktop())?.outputCursor).toBe(desktop?.outputCursor);
+  expect(f.desktop()).toEqual(desktop);
   expect(f.snapshots().epoch).not.toBe(epoch);
   expect(f.sends).toHaveLength(4);
 });
@@ -183,9 +171,9 @@ test("actual owned Main publication + IPC/Desktop recover a healthy cursor and f
 test("a withheld pre-state user echo recovers its real journal on the same Main and Hub Hosts", async () => {
   const f = fixture(true);
   const epoch = f.snapshots().epoch;
-  const desktop = await f.desktop();
-  expect(desktop?.state.messages.find((item) => item.kind === "user")).toMatchObject({
-    text: "question",
+  const desktop = f.desktop();
+  expect(desktop.find((item) => item.type === "userMessage")).toMatchObject({
+    text: { text: "question" },
     clientMessageId: "input",
   });
   expect(f.snapshots().epoch).toBe(epoch);
@@ -242,14 +230,20 @@ for (const type of [
         : type === "error"
           ? { type, error: "outside run" }
           : type === "context_compact"
-            ? { type, strategy: "full", before: 100, after: 10 }
+            ? { type, strategy: "summary", before: 100, after: 10 }
             : { type, goalId: "goal", revision: 1, goal: "new objective" };
-    const beforeDisplay = type === "context_compact" ? (await f.desktop())!.state : undefined;
+    const durable = f.desktop();
     f.emit(event);
     if (type === "context_compact") {
-      const state = applyTranscriptStreamEvent(beforeDisplay!, event as any);
-      expect(state.messages).toContainEqual(
-        expect.objectContaining({ kind: "context_boundary", before: 100, after: 10 }),
+      const paired = fixture();
+      paired.publish(event);
+      expect(paired.desktop()).toContainEqual(
+        expect.objectContaining({
+          type: "contextCompaction",
+          boundary: "compact",
+          before: 100,
+          after: 10,
+        }),
       );
     }
     hub.append(f.id, event);
@@ -258,7 +252,8 @@ for (const type of [
     hub.finish(f.id, "request");
     expect(hub.snapshot(f.id, []).liveStream).toBeUndefined();
     expect(f.snapshots().get(f.id).events).toHaveLength(1);
-    await expect(f.desktop()).rejects.toThrow("unpaired");
+    // v3 has no unpaired refusal: Desktop serves exactly the durable prefix.
+    expect(f.desktop()).toEqual(durable);
     const page = readOutputJournal(f.root, f.id),
       base = readOutputJournalLegacyBase(f.root, f.id, page.legacyBaseThroughEventId);
     const hubRecover = (replay: InstanceType<typeof HubStreamCoverage>) =>
@@ -276,7 +271,7 @@ for (const type of [
       );
     await expect(hubRecover(hub)).rejects.toThrow("unpaired");
     f.restart();
-    await expect(f.desktop()).rejects.toThrow("unpaired");
+    expect(f.desktop()).toEqual(durable);
     const restartedHub = new HubStreamCoverage(new SessionOutputCoverageStore(() => f.root));
     await expect(hubRecover(restartedHub)).rejects.toThrow("unpaired");
     const state = f.manager.readSessionState(f.id)!;
@@ -286,15 +281,14 @@ for (const type of [
     expect(readOutputJournal(f.root, f.id).status).toBe("ok");
   });
 
-test("actual notification queue/bus completion displays in Desktop and shared Hub/Mobile reducer without finishing active turn", async () => {
+test("notification bus completion requires a durable v3 item and leaves the standalone live turn running", async () => {
   const f = fixture();
-  let desktop = (await f.desktop())!.state;
+  const durable = f.desktop();
   let web = reduceStream(initialChatState(), { type: "stream_request_start", turnNumber: 1 });
   web = reduceStream(web, { type: "agent_start", agentId: "background", description: "working" });
   const unsubscribe = agentNotificationBus.subscribe((sessionId, event) => {
     if (sessionId !== f.id) return;
     f.emit(event);
-    desktop = applyTranscriptStreamEvent(desktop, event);
     web = reduceStream(web, event);
   });
   try {
@@ -312,11 +306,17 @@ test("actual notification queue/bus completion displays in Desktop and shared Hu
       ),
     ).toBeDefined();
     expect(f.sends.at(-1).event.type).toBe("background_agent_completed");
-    expect(
-      desktop.messages.some(
-        (item) => item.kind === "system" && item.text.includes("actual queued result"),
-      ),
-    ).toBe(true);
+    expect(f.desktop()).toEqual(durable);
+    const paired = fixture();
+    paired.publish(f.sends.at(-1).event);
+    expect(paired.desktop()).toContainEqual(
+      expect.objectContaining({
+        type: "subAgent",
+        agentId: "background",
+        status: "completed",
+        result: expect.objectContaining({ text: "actual queued result" }),
+      }),
+    );
     expect(
       web.items.some(
         (item) => item.kind === "system" && item.text.includes("actual queued result"),
@@ -326,7 +326,6 @@ test("actual notification queue/bus completion displays in Desktop and shared Hu
       expect.objectContaining({ kind: "subagent", agentId: "background", status: "completed" }),
     );
     expect(web.run).toBe("running");
-    await expect(f.desktop()).rejects.toThrow("unpaired");
   } finally {
     unsubscribe();
   }
@@ -338,13 +337,19 @@ test("pending user inputs settle only from real durable anchors across more than
     const id = `next-${index}`;
     f.emit({ type: "session_user_message", text: "next", clientMessageId: id });
     expect(f.snapshots().get(f.id).outputInputIds).toContain(id);
-    f.publish({ type: "session_user_message", text: "next", clientMessageId: id });
+    f.publish({ type: "session_user_message", sessionId: f.id, text: "next", clientMessageId: id });
     expect(f.snapshots().get(f.id).outputInputIds).toBeUndefined();
   }
   expect(f.snapshots().get(f.id).outputUnpaired).toBeUndefined();
-  expect((await f.desktop())?.outputCursor).toBeDefined();
+  const anchors = () =>
+    f
+      .desktop()
+      .flatMap((item) => (item.type === "userMessage" ? [item.clientMessageId] : []))
+      .filter((id) => id?.startsWith("next-"));
+  const expected = Array.from({ length: 140 }, (_, index) => `next-${index}`);
+  expect(anchors()).toEqual(expected);
   f.restart();
-  expect((await f.desktop())?.outputCursor).toBeDefined();
+  expect(anchors()).toEqual(expected);
 });
 
 test("real Engine-generated journal input and output remain recoverable with current coverage contract", async () => {
@@ -390,46 +395,19 @@ test("whole-state save preserves coverage; a missing required field cannot becom
   delete state.outputCoverage;
   writeFileSync(path, JSON.stringify(state));
   f.restart();
-  await expect(f.desktop()).rejects.toThrow("unpaired");
+  // Neither the removed state field nor a restart manufactures a healthy proof.
+  expect(f.manager.readSessionState(f.id)!.outputCoverage).toBeUndefined();
+  expect(new SessionOutputCoverageStore(() => f.root).read(f.id).status).toBe("incomplete");
 });
 
-test("authority revocation and deletion/reuse during final join never publish a stale candidate or resurrect Session", async () => {
+test("coverage rejects deleted and reused Sessions without resurrecting them", async () => {
   const f = fixture();
-  const page = await (async () => {
-    const handlers = new Map<string, any>();
-    registerSessionTranscriptIpc({
-      handle: (channel, listener) => {
-        handlers.set(channel, listener);
-      },
-    });
-    return handlers.get("sessions:outputJournal")({}, f.id);
-  })();
+  const bound = new SessionOutputCoverageStore(() => f.root);
+  expect(bound.read(f.id).status).toBe("ok");
   rmSync(join(f.root, f.id), { recursive: true, force: true });
   expect(new SessionOutputCoverageStore(() => f.root).read(f.id).status).toBe("unavailable");
-  await expect(
-    recoverDesktopOutputJournal({
-      read: async () => page,
-      snapshot: async () => {
-        const replacement = f.manager.create(f.root, "fixture", "fixture", f.id);
-        f.manager.startSessionRun(replacement.state, "new-run");
-        const journal = new SessionOutputJournal(
-          f.root,
-          f.id,
-          "new-run",
-          replacement.transcript.getEvents()[0].id,
-        );
-        journal.append({
-          type: "session_user_message",
-          text: "new",
-          clientMessageId: "replacement",
-        });
-        f.restart();
-        return f.snapshots().get(f.id) as any;
-      },
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    }),
-  ).rejects.toThrow("incarnation");
+  f.manager.create(f.root, "fixture", "fixture", f.id);
+  expect(bound.read(f.id).status).toBe("incomplete");
   // No proof write manufactures a missing state/directory.
   const missing = "coverage-missing";
   expect(
@@ -460,13 +438,10 @@ test("actual Main publication survives coverage lock failure without sending the
   f.publish({ type: "turn_complete", reason: "completed", turnNumber: 2 });
   expect(f.sends).toHaveLength(sent + 3);
   expect(f.manager.readSessionState(f.id)!.outputRecoveryIncomplete).toBeUndefined();
-  await expect(f.desktop()).rejects.toThrow("unpaired");
   f.restart();
-  expect(
-    (await f.desktop())?.state.messages.some(
-      (item) => item.kind === "assistant" && item.text === "next healthy run",
-    ),
-  ).toBe(true);
+  expect(f.desktop()).toContainEqual(
+    expect.objectContaining({ type: "agentMessage", text: { text: "next healthy run" } }),
+  );
 });
 
 test("visible publication before a real Session exists is withheld and never manufactures lifecycle state", () => {
@@ -491,23 +466,6 @@ test("visible publication before a real Session exists is withheld and never man
   expect(sends).toHaveLength(0);
   expect(store.get(id).outputUnpaired).toBeUndefined();
   expect(() => readFileSync(join(root, id, "state.json"))).toThrow();
-});
-
-test("a valid page followed by plain Session deletion cannot become a legacy complete candidate", async () => {
-  const f = fixture();
-  const handlers = new Map<string, any>();
-  registerSessionTranscriptIpc({ handle: (name, handler) => handlers.set(name, handler) });
-  const page = await handlers.get("sessions:outputJournal")({}, f.id);
-  rmSync(join(f.root, f.id), { recursive: true, force: true });
-  f.restart();
-  await expect(
-    recoverDesktopOutputJournal({
-      read: async () => page,
-      snapshot: async () => f.snapshots().get(f.id) as any,
-      canContinue: () => true,
-      latestObservedCursor: () => undefined,
-    }),
-  ).rejects.toThrow();
 });
 
 test("FIFO state is rejected by a bounded guarded child without blocking Host coverage I/O", async () => {
@@ -656,15 +614,7 @@ test("journal-unavailable fallback retains legacy sessions but rejects published
     }
     const read = async () => readOutputJournal(root, id);
     expect((await read()).status).toBe("unavailable");
-    const desktop = () =>
-      recoverDesktopOutputJournal({
-        read,
-        snapshot: async () => snapshots.get(id) as any,
-        canContinue: () => true,
-        latestObservedCursor: () => undefined,
-      });
     const consumers = [
-      desktop,
       () =>
         chatFromOutputJournal(
           {

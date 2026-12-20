@@ -1,9 +1,8 @@
 import { Brand } from "./WorkspaceArt";
-import { HistoryAttachment } from "./WorkSessionAttachment";
-import { ChatImage, useChatScope } from "./ChatImage";
+import { ChatImage } from "./ChatImage";
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
-import { memo, useContext, useState } from "react";
+import { memo, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import type { ChatItem, UserAttachmentSummary } from "@codeshell/web/lib/streamReducer";
@@ -16,7 +15,6 @@ import {
 } from "@codeshell/account-ui/processActivityProjection";
 
 import { readAskQuestions, type AskQuestionView } from "./ask-question";
-import { RoomDetailContext, RoomToolDetail } from "./RoomToolDetail";
 
 export type TranscriptRow = ChatItem | ProcessActivityGroup;
 export function transcriptRows(items: ChatItem[], running = false): TranscriptRow[] {
@@ -62,7 +60,6 @@ const TOOL_OUTCOME_LABELS = {
 function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
   const { t } = usePhoneLanguage();
-  const room = useContext(RoomDetailContext);
   const outcomeLabel = item.executionOutcome && TOOL_OUTCOME_LABELS[item.executionOutcome];
   const status = !item.done
     ? t("running")
@@ -104,18 +101,7 @@ function ToolCard({ item }: { item: Extract<ChatItem, { kind: "tool" }> }) {
         </Text>
         <Feather name={open ? "chevron-up" : "chevron-right"} size={14} color={colors.muted} />
       </Pressable>
-      {open && room && (
-        <View style={{ gap: 6, paddingBottom: 8 }}>
-          {item.args && Object.keys(item.args).length > 0 && (
-            <>
-              <Text style={ui.muted}>{t("arguments")}</Text>
-              <LongText text={JSON.stringify(item.args, null, 2)} code />
-            </>
-          )}
-          <RoomToolDetail item={item} source={room} />
-        </View>
-      )}
-      {open && !room && (
+      {open && (
         <View style={{ gap: 6, paddingBottom: 8 }}>
           {item.args && Object.keys(item.args).length > 0 && (
             <>
@@ -315,22 +301,19 @@ function ProcessDetails({ group }: { group: ProcessActivityGroup }) {
   );
 }
 
-export const writerConflict = /thread-store conflict[^\n]*already has an active writer/i;
 
 export function TranscriptError({ text, detail }: { text: string; detail?: string }) {
   const { t } = usePhoneLanguage();
   const [open, setOpen] = useState(false);
-  const inUse = !detail && writerConflict.test(text);
-  const hasDetails = !!detail || inUse || text.length > 160 || text.includes("\n");
+  const hasDetails = !!detail || text.length > 160 || text.includes("\n");
   return (
     <View style={styles.error}>
       <View style={[ui.row, { gap: 8 }]}>
         <Feather name="alert-circle" size={16} color={colors.warn} />
         <Text accessibilityRole="alert" selectable style={[ui.text, { flex: 1 }]}>
-          {detail ? text : inUse ? t("sessionInUse") : hasDetails ? t("runInterrupted") : text}
+          {detail ? text : hasDetails ? t("runInterrupted") : text}
         </Text>
       </View>
-      {inUse && <Text style={ui.muted}>{t("sessionInUseHint")}</Text>}
       {hasDetails && (
         <Pressable
           accessibilityRole="button"
@@ -354,54 +337,17 @@ type AttachmentPreview = { name: string; uri?: string; fullImage?: () => Promise
 export function ChatAttachments({
   attachments,
   previews,
-  visible,
 }: {
   attachments: readonly (Partial<UserAttachmentSummary> & { name: string })[];
   previews?: AttachmentPreview[];
-  visible?: boolean;
 }) {
-  const { t } = usePhoneLanguage();
-  const scope = useChatScope();
   return (
     <View style={styles.attachments}>
       {attachments.map((attachment, index) => {
         const preview = previews?.[index];
         const local = preview?.name === attachment.name ? preview : undefined;
         const path = attachment.path ?? attachment.absPath;
-        const { roomSeq, offset, attachmentId, mime, preview: kind } = attachment;
-        if (
-          scope?.roomThread !== undefined &&
-          mime &&
-          attachmentId &&
-          roomSeq &&
-          offset !== undefined &&
-          scope.roomHost &&
-          scope.cwd
-        )
-          return (
-            <HistoryAttachment
-              key={attachmentId}
-              name={attachment.name}
-              mime={mime}
-              visible={!!visible}
-              media={kind && { preview: kind, width: attachment.width, height: attachment.height }}
-              reference={{
-                hostId: scope.roomHost,
-                roomId: scope.id,
-                workspace: scope.cwd,
-                thread: scope.roomThread,
-                seq: roomSeq,
-                offset,
-                attachmentId,
-              }}
-            />
-          );
-        if (scope?.roomThread !== undefined && /^image\//.test(mime ?? ""))
-          return (
-            <Text key={index} style={ui.muted}>
-              {attachment.name} {t("roomAttachmentUnverified")}
-            </Text>
-          );
+        const { mime } = attachment;
         return local?.uri ||
           /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
           (!mime && /\.(png|jpe?g|gif|webp)$/i.test(attachment.name)) ? (
@@ -430,9 +376,7 @@ export const ChatItemView = memo(function ChatItemView({
   observedQuestionHint,
   previews,
   hideBrand,
-  visible,
 }: {
-  visible?: boolean;
   item: TranscriptRow;
   observedQuestionHint?: ObservedQuestionHint;
   previews?: AttachmentPreview[];
@@ -451,7 +395,6 @@ export const ChatItemView = memo(function ChatItemView({
               <ChatAttachments
                 attachments={item.attachments}
                 previews={previews}
-                visible={visible}
               />
             )}
           </View>

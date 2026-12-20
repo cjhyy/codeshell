@@ -1,20 +1,18 @@
+import { workbenchDirectory as view } from "../workbenchDirectory";
+import { directoryRow } from "../test-utils/directory.fixture";
+import { directoryProject, seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, type SetStateAction } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import {
   bucketKey,
   loadPanelState,
-  loadSessionIndex,
-  loadTranscript,
   NO_REPO_KEY,
   savePanelState,
-  saveSessionIndex,
-  saveTranscript,
   type SessionIndex,
   type SessionSummary,
 } from "../transcripts";
-import { INITIAL_STATE } from "../types";
-import { transcriptsReducer, type TranscriptsMap } from "../transcriptsReducer";
+import { mainChatReducer, type MainChatLocalMap } from "./mainChatLocal";
 import { emptyPanelBucketState, type ComposerDraftsMap, type PanelBucketState } from "./appUtils";
 import type { QueuedInputState } from "../queuedInput";
 import { useSessionHistorySync } from "./useSessionHistorySync";
@@ -49,7 +47,7 @@ describe("session history successful mutation synchronization", () => {
   let queued: ReturnType<typeof stateCell<QueuedInputState>>;
   let drafts: ReturnType<typeof stateCell<ComposerDraftsMap>>;
   let unread: ReturnType<typeof stateCell<Set<string>>>;
-  let transcripts: TranscriptsMap;
+  let mainChat: MainChatLocalMap;
   let busy: Set<string>;
   let activity: string[];
   let ipcCalls: string[];
@@ -89,15 +87,15 @@ describe("session history successful mutation synchronization", () => {
       [NO_REPO_KEY]: { sessions: [session("ui-c", TARGET)], activeSessionId: "ui-c" },
     });
     for (const [key, index] of Object.entries(indices.value))
-      saveSessionIndex(key === NO_REPO_KEY ? null : key, index);
+      seedDirectory(key === NO_REPO_KEY ? null : key, index);
     panels = stateCell<Record<string, PanelBucketState>>({});
     queued = stateCell<QueuedInputState>({});
     drafts = stateCell<ComposerDraftsMap>({});
-    transcripts = {};
+    mainChat = {};
     activity = [];
     busy = new Set([A, B, C, KEEP]);
     unread = stateCell(new Set([A, B, C, KEEP]));
-    for (const [projectId, id, bucket] of [
+    for (const [, , bucket] of [
       ["project", "ui-a", A],
       ["project", "ui-b", B],
       [null, "ui-c", C],
@@ -106,20 +104,18 @@ describe("session history successful mutation synchronization", () => {
       panels.value[bucket] = { ...emptyPanelBucketState(), open: true };
       queued.value[bucket] = [{ id: bucket, text: "queued", clientMessageId: bucket }];
       drafts.value[bucket] = { text: `draft ${bucket}`, attachments: [] };
-      transcripts[bucket] = { ...INITIAL_STATE, snapshotSeq: 99 };
-      saveTranscript(projectId, id, transcripts[bucket]);
+      mainChat[bucket] = { messages: [], activeGoal: null };
       savePanelState(bucket, { open: true, tabs: [], activeId: null });
     }
     params = {
       untitledTitle: "未命名会话",
       sessionIndicesRef: { current: indices.value },
-      setSessionIndices: indices.set,
       activeBucketRef: { current: A },
       setPanelByBucket: panels.set,
-      transcriptsRef: { current: transcripts },
-      dispatch: (action) => {
+      mainChatRef: { current: mainChat },
+      dispatchMain: (action) => {
         activity.push(`${action.type}:${action.bucket}`);
-        transcripts = transcriptsReducer(transcripts, action);
+        mainChat = mainChatReducer(mainChat, action);
       },
       engineToBucketRef: {
         current: new Map([
@@ -129,16 +125,6 @@ describe("session history successful mutation synchronization", () => {
         ]),
       },
       runningBucketRef: { current: A },
-      coalescersRef: {
-        current: new Map(
-          [A, B, C, KEEP].map((bucket) => [
-            bucket,
-            { discard: () => activity.push(`discard:${bucket}`) },
-          ]),
-        ),
-      },
-      coalescerSeqRef: { current: new Map([A, B, C, KEEP].map((bucket) => [bucket, 100])) },
-      appliedSeqRef: { current: new Map([A, B, C, KEEP].map((bucket) => [bucket, 99])) },
       setBusyForKey: (bucket, value) => {
         if (value) busy.add(bucket);
         else busy.delete(bucket);
@@ -161,45 +147,34 @@ describe("session history successful mutation synchronization", () => {
     hook = await renderHook(() => useSessionHistorySync(params));
   };
 
-  test("renames every canonical engine alias while preserving a coincident UI id bound elsewhere", async () => {
+  test("directory rename and title reset apply to the exact session without an extra IPC", async () => {
     await mount();
-    await act(async () => hook!.result.current.onSessionRenamed(TARGET, "  Updated title  "));
-    expect(indices.value.project.sessions.map((row) => row.title)).toEqual([
-      "Updated title",
-      "Updated title",
-      `Old ${TARGET}`,
+    const a = directoryRow(TARGET, "project");
+    const other = directoryRow("other", "project");
+    view.disconnect();
+    view.publish([{ ...a, title: "Host name", titleSource: "custom" }, other]);
+    expect(directoryProject("project").sessions.map((s) => s.title)).toEqual([
+      "Host name",
+      "other",
     ]);
-    expect(indices.value[NO_REPO_KEY].sessions[0].title).toBe("Updated title");
-    expect(indices.value.project.sessions.slice(0, 2).every((row) => row.titleManual)).toBe(true);
-    expect(loadSessionIndex("project")).toEqual(indices.value.project);
-    expect(loadSessionIndex(null)).toEqual(indices.value[NO_REPO_KEY]);
-    expect(params.sessionIndicesRef.current).toEqual(indices.value);
-    expect(params.activeBucketRef.current).toBe(A);
+    expect(directoryProject("project").sessions[0].titleManual).toBe(true);
+    view.publish([a, other]);
+    expect(directoryProject("project").sessions[0].titleManual).toBeUndefined();
     expect(ipcCalls).toEqual([]);
   });
-
-  test("a retained success callback uses the latest localized empty-title fallback", async () => {
-    await mount();
-    const callback = hook!.result.current.onSessionRenamed;
-    params = { ...params, untitledTitle: "Untitled session" };
-    await hook!.rerender();
-    await act(async () => callback(TARGET, " "));
-    expect(indices.value.project.sessions[0].title).toBe("Untitled session");
-    expect(indices.value[NO_REPO_KEY].sessions[0].title).toBe("Untitled session");
-    expect(ipcCalls).toEqual([]);
-  });
-
   test("deleting the active engine clears all aliases and their state without touching another engine", async () => {
     await mount();
     await act(async () => hook!.result.current.onSessionDeleted(TARGET));
-    expect(indices.value.project.sessions.map((row) => row.id)).toEqual([TARGET]);
-    expect(indices.value.project.activeSessionId).toBeNull();
-    expect(indices.value[NO_REPO_KEY]).toEqual({ sessions: [], activeSessionId: null });
+    expect(params.sessionIndicesRef.current.project.sessions.map((row) => row.id)).toEqual([
+      TARGET,
+    ]);
+    expect(params.sessionIndicesRef.current.project.activeSessionId).toBeNull();
+    expect(params.sessionIndicesRef.current[NO_REPO_KEY]).toEqual({
+      sessions: [],
+      activeSessionId: null,
+    });
     expect(params.activeBucketRef.current).toBe(bucketKey("project", null));
-    expect(loadSessionIndex("project")).toEqual(indices.value.project);
-    expect(loadTranscript("project", "ui-a").snapshotSeq).toBe(0);
-    expect(loadTranscript(null, "ui-c").snapshotSeq).toBe(0);
-    expect(loadTranscript("project", TARGET).snapshotSeq).toBe(99);
+    expect(directoryProject("project")).toEqual(params.sessionIndicesRef.current.project);
     expect(loadPanelState(A).open).toBe(false);
     expect(loadPanelState(KEEP).open).toBe(true);
     expect(Object.keys(panels.value)).toEqual([KEEP]);
@@ -209,25 +184,16 @@ describe("session history successful mutation synchronization", () => {
     expect([...busy]).toEqual([KEEP]);
     expect(params.runningBucketRef.current).toBeNull();
     expect([...params.engineToBucketRef.current]).toEqual([["other-engine", KEEP]]);
-    expect(Object.keys(transcripts)).toEqual([KEEP]);
-    expect(params.transcriptsRef.current).toEqual(transcripts);
-    for (const bucket of [A, B, C]) {
-      expect(activity.indexOf(`discard:${bucket}`)).toBeLessThan(
-        activity.indexOf(`evict:${bucket}`),
-      );
-      expect(params.coalescersRef.current.has(bucket)).toBe(false);
-      expect(params.coalescerSeqRef.current.has(bucket)).toBe(false);
-      expect(params.appliedSeqRef.current.has(bucket)).toBe(false);
-    }
-    expect(params.coalescersRef.current.has(KEEP)).toBe(true);
-    expect(params.coalescerSeqRef.current.get(KEEP)).toBe(100);
-    expect(params.appliedSeqRef.current.get(KEEP)).toBe(99);
+    expect(Object.keys(mainChat)).toEqual([KEEP]);
+    expect(params.mainChatRef.current).toEqual(mainChat);
+    for (const bucket of [A, B, C]) expect(activity).toContain(`forget:${bucket}`);
+    expect(activity).not.toContain(`forget:${KEEP}`);
     expect(ipcCalls).toEqual([]);
   });
 
   test("deleting background aliases preserves the active and running unrelated conversation", async () => {
     indices.value.project.activeSessionId = TARGET;
-    saveSessionIndex("project", indices.value.project);
+    seedDirectory("project", indices.value.project);
     params.activeBucketRef.current = KEEP;
     params.runningBucketRef.current = KEEP;
     await mount();
@@ -236,20 +202,15 @@ describe("session history successful mutation synchronization", () => {
     expect(params.activeBucketRef.current).toBe(KEEP);
     expect(params.runningBucketRef.current).toBe(KEEP);
     expect(busy.has(KEEP)).toBe(true);
-    expect(loadTranscript("project", TARGET).snapshotSeq).toBe(99);
   });
 
   test("an unbound local UI id remains a valid canonical match", async () => {
     const local = session("unbound");
     indices.value.project.sessions.push(local);
-    saveSessionIndex("project", indices.value.project);
+    seedDirectory("project", indices.value.project);
     await mount();
-    await act(async () => hook!.result.current.onSessionRenamed("unbound", "Before first turn"));
-    expect(loadSessionIndex("project").sessions.find((row) => row.id === "unbound")?.title).toBe(
-      "Before first turn",
-    );
     await act(async () => hook!.result.current.onSessionDeleted("unbound"));
-    expect(loadSessionIndex("project").sessions.some((row) => row.id === "unbound")).toBe(false);
+    expect(directoryProject("project").sessions.some((row) => row.id === "unbound")).toBe(false);
     expect(indices.value.project.activeSessionId).toBe("ui-a");
     expect(params.activeBucketRef.current).toBe(A);
   });
@@ -259,7 +220,6 @@ describe("session history successful mutation synchronization", () => {
     const before = indices.value;
     const panelsBefore = panels.value;
     await act(async () => {
-      hook!.result.current.onSessionRenamed("not-loaded", "Title");
       hook!.result.current.onSessionDeleted("not-loaded");
     });
     expect(indices.value).toBe(before);

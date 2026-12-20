@@ -11,7 +11,6 @@ import type { GitOperations } from "./git-operations.js";
 import type { LabFileOperations } from "./optimization-lab-project.js";
 import type { PendingApprovalOperations } from "./pending-approvals.js";
 import type { ApprovalLogOperations } from "./approval-log.js";
-import type { RoomHistoryOperations } from "./room-history.js";
 import type { MarketplaceOperations, PluginPackageOperations } from "./plugin-library.js";
 import type { ProfileLibraryOperations } from "./profile-library.js";
 import type { ConfiguredMcpProbe } from "./configured-mcp-probe.js";
@@ -20,6 +19,7 @@ import type { WechatLoginOperations } from "./wechat-login.js";
 import type { NativeCcRoomReads } from "./cc-room-reads.js";
 import type { MediaProtocolOperations } from "./media-protocol-operations.js";
 import type { AttachmentOperations } from "./attachment-operations.js";
+import type { SessionAttachmentSaveOperations } from "./session-attachment-save.js";
 import type { ActivityOperations } from "./activity-history-contracts.js";
 import type { PrivateMemoryReads, MemoryOperations } from "./memory-contracts.js";
 import type { CronCommand } from "../host/automation/commands.js";
@@ -31,7 +31,6 @@ import type { DesktopHostIdentity } from "./desktop-host-protocol.js";
 import type { CatalogEdits } from "./catalog-edits.js";
 import type { ProjectRegistryOperations } from "./project-registry-operations.js";
 import type { RendererConfigurationTarget } from "./renderer-configuration.js";
-import type { SessionCatalogApi } from "./session-catalog.js";
 
 type Operation<F extends (...args: any[]) => Promise<unknown>> = {
   input: Parameters<F>[0];
@@ -57,10 +56,10 @@ export interface ShellBusinessOperations
     PendingApprovalOperations,
     LabFileOperations,
     ConfiguredMcpProbe,
-    RoomHistoryOperations,
     SkillOperations,
     MediaProtocolOperations,
     AttachmentOperations,
+    SessionAttachmentSaveOperations,
     WechatLoginOperations,
     ActivityOperations,
     NativeCcRoomReads,
@@ -154,6 +153,8 @@ export interface ShellBusinessOperations
   };
   "sessions/archive": { input: { sessionId: string; archivedAt?: number }; result: void };
   "sessions/deleteFiles": { input: { sessionId: string }; result: void };
+  /** Main, after a Quick Chat fork it owns succeeded: register it hidden for v3 reads. */
+  "sessions/quickChatCreated": { input: { sessionId: string }; result: void };
   "startup/workspaces": { input: Record<string, never>; result: string[] };
   "startup/settingsSchema": { input: Record<string, never>; result: void };
   "startup/quickChats": { input: Record<string, never>; result: string[] };
@@ -245,9 +246,6 @@ export interface ShellBusinessOperations
     input: { sessionId: string; kind: "handoff" | "lastUserMessage" };
     result: string | undefined;
   };
-  "transcripts/read": Operation<SessionCatalogApi["readTranscript"]>;
-  "transcripts/write": Operation<SessionCatalogApi["writeTranscript"]>;
-  "transcripts/delete": Operation<SessionCatalogApi["deleteTranscript"]>;
   "operations/ledger": {
     input: { action: string; caller: DesktopHostIdentity; payload: Record<string, unknown> };
     result: unknown;
@@ -261,9 +259,13 @@ export interface ShellBusinessOperations
     result: void;
   };
 
-  "catalog/load": Operation<SessionCatalogApi["load"]>;
-  "catalog/importLegacy": Operation<SessionCatalogApi["importLegacy"]>;
-  "catalog/apply": Operation<SessionCatalogApi["apply"]>;
+  "session/workbenchDirectory": {
+    input: { projectId?: string; sessionId?: string };
+    result: {
+      rows: import("@cjhyy/code-shell-core/session-v2").SessionDirectoryEntry[];
+      brief?: string;
+    };
+  };
 }
 
 export type CallShellBusiness = <K extends keyof ShellBusinessOperations>(

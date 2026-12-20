@@ -593,7 +593,6 @@ utilityProcess.fork = function (...args) {
     await otherWindow.dispose();
   }
   await verifyPairedHostTerminal(application, first, terminalId, started.pid, { projectId, cwd: mount });
-  await assert.rejects(first.evaluate((root) => window.codeshell.ccRoom.readHistory(root,"../other",4),mount),/Invalid CLI history request/);
   await assert.rejects(first.evaluate((root) => window.codeshell.ccRoom.listSessions(root),unregistered),/authority was revoked/);
   await first.evaluate(() => window.codeshell.renameSession("index-visible","Renamed through Host"));
   // Arm a renderer timer before blocking Main. Both timestamps come from the
@@ -608,8 +607,8 @@ utilityProcess.fork = function (...args) {
           const ids = (await window.codeshell.links.listLocalProviders()).map(({ id }) => id);
           const page = await window.codeshell.listDiskSessions({limit:1,sessionId:"index-visible"});
           const api = window.codeshell;
-          const [ccList,ccPage] = await Promise.all([api.ccRoom.listSessions(${JSON.stringify(mount)}),api.ccRoom.readHistory(${JSON.stringify(mount)},"host-cli-fixture",5)]);
-          if (!ccList.sessions.some(s=>s.sessionId==="host-cli-fixture") || ccPage.messages[0]?.text !== "Host CLI transcript") throw new Error("Host CLI history disagrees with the fixture on disk");
+          const ccList = await api.ccRoom.listSessions(${JSON.stringify(mount)});
+          if (!ccList.sessions.some(s=>s.sessionId==="host-cli-fixture")) throw new Error("Host CLI session list disagrees with the fixture on disk");
           const business = await Promise.all([
             api.projectRegistry.list(), api.recents(), api.listSourceCatalog(), api.getModelCatalog(),
             api.listPluginMcpTrust(), api.getPluginDetail("uninstalled-business-test"), api.getSettings("user"),

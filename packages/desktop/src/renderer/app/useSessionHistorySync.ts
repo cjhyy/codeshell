@@ -1,3 +1,4 @@
+import { workbenchDirectory } from "../workbenchDirectory";
 import {
   useCallback,
   useRef,
@@ -10,28 +11,23 @@ import {
   clearPanelState,
   deleteSessionLocal,
   NO_REPO_KEY,
-  renameSessionLocal,
   type SessionIndex,
 } from "../transcripts";
 import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
 import { forgetSessionTerminals } from "../panels/terminalLifecycle";
-import type { TranscriptsAction, TranscriptsMap } from "../transcriptsReducer";
+import type { MainChatAction, MainChatLocalMap } from "./mainChatLocal";
 import type { QueuedInputState } from "../queuedInput";
 import type { ComposerDraftsMap, PanelBucketState } from "./appUtils";
 
 interface Params {
-  untitledTitle: string;
   sessionIndicesRef: MutableRefObject<Record<string, SessionIndex>>;
-  setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
+
   activeBucketRef: MutableRefObject<string>;
   setPanelByBucket: Dispatch<SetStateAction<Record<string, PanelBucketState>>>;
-  transcriptsRef: MutableRefObject<TranscriptsMap>;
-  dispatch: Dispatch<TranscriptsAction>;
+  mainChatRef: MutableRefObject<MainChatLocalMap>;
+  dispatchMain: Dispatch<MainChatAction>;
   engineToBucketRef: MutableRefObject<Map<string, string>>;
   runningBucketRef: MutableRefObject<string | null>;
-  coalescersRef: MutableRefObject<Map<string, { discard(): void }>>;
-  coalescerSeqRef: MutableRefObject<Map<string, number>>;
-  appliedSeqRef: MutableRefObject<Map<string, number>>;
   setBusyForKey: (bucket: string, busy: boolean) => void;
   setUnreadBuckets: Dispatch<SetStateAction<Set<string>>>;
   setQueuedInputs: Dispatch<SetStateAction<QueuedInputState>>;
@@ -44,35 +40,14 @@ export function useSessionHistorySync(params: Params) {
   const latest = useRef(params);
   latest.current = params;
 
-  const onSessionRenamed = useCallback((engineId: string, title: string) => {
-    const current = latest.current;
-    const changed: Record<string, SessionIndex> = {};
-    for (const [key, index] of Object.entries(current.sessionIndicesRef.current)) {
-      const projectId = key === NO_REPO_KEY ? null : key;
-      for (const session of index.sessions) {
-        if ((session.engineSessionId ?? session.id) !== engineId) continue;
-        changed[key] = renameSessionLocal(
-          projectId,
-          session.id,
-          title.trim() || current.untitledTitle,
-          true,
-        );
-      }
-    }
-    if (Object.keys(changed).length === 0) return;
-    current.sessionIndicesRef.current = { ...current.sessionIndicesRef.current, ...changed };
-    current.setSessionIndices((previous) => ({ ...previous, ...changed }));
-  }, []);
-
   const onSessionDeleted = useCallback((engineId: string) => {
     const current = latest.current;
-    const changed: Record<string, SessionIndex> = {};
     const deletedBuckets = new Set<string>();
     for (const [key, index] of Object.entries(current.sessionIndicesRef.current)) {
       const projectId = key === NO_REPO_KEY ? null : key;
       for (const session of index.sessions) {
         if ((session.engineSessionId ?? session.id) !== engineId) continue;
-        changed[key] = deleteSessionLocal(projectId, session.id);
+        deleteSessionLocal(projectId, session.id);
         const bucket = bucketKey(projectId, session.id);
         deletedBuckets.add(bucket);
         void forgetSessionTerminals(bucket);
@@ -85,8 +60,7 @@ export function useSessionHistorySync(params: Params) {
     forgetExternalRuntimeSession(engineId);
     if (deletedBuckets.size === 0) return;
 
-    current.sessionIndicesRef.current = { ...current.sessionIndicesRef.current, ...changed };
-    current.setSessionIndices((previous) => ({ ...previous, ...changed }));
+    current.sessionIndicesRef.current = workbenchDirectory.snapshot();
     current.setPanelByBucket((previous) => {
       const next = { ...previous };
       for (const bucket of deletedBuckets) delete next[bucket];
@@ -110,20 +84,15 @@ export function useSessionHistorySync(params: Params) {
     for (const [id, bucket] of current.engineToBucketRef.current) {
       if (deletedBuckets.has(bucket)) current.engineToBucketRef.current.delete(id);
     }
-    const remainingTranscripts = { ...current.transcriptsRef.current };
+    const remaining = { ...current.mainChatRef.current };
     for (const bucket of deletedBuckets) {
       current.setBusyForKey(bucket, false);
       if (current.runningBucketRef.current === bucket) current.runningBucketRef.current = null;
-      // Discard buffered deltas before evicting so a delayed flush cannot restore them.
-      current.coalescersRef.current.get(bucket)?.discard();
-      current.coalescersRef.current.delete(bucket);
-      current.coalescerSeqRef.current.delete(bucket);
-      current.appliedSeqRef.current.delete(bucket);
-      delete remainingTranscripts[bucket];
-      current.dispatch({ type: "evict", bucket });
+      delete remaining[bucket];
+      current.dispatchMain({ type: "forget", bucket });
     }
-    current.transcriptsRef.current = remainingTranscripts;
+    current.mainChatRef.current = remaining;
   }, []);
 
-  return { onSessionRenamed, onSessionDeleted };
+  return { onSessionDeleted };
 }

@@ -1,6 +1,7 @@
 import type {
   SessionDirectoryEntry,
   SessionInput,
+  SessionInputKey,
   SessionV3Params,
   SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -39,6 +40,7 @@ export class SessionClient {
   private cache = new Map<string, History>();
   private directories = new Set<Directory>();
   private selected?: string;
+  private readers = new Set<Session>();
   private inputs = new Inputs(
     () => this.connection(),
     () => this.changed(),
@@ -57,6 +59,9 @@ export class SessionClient {
   private projectsSeen = new Set<string>();
   private active = true;
   constructor(private options: ClientOptions) {}
+  get selectedSessionId() {
+    return this.selected;
+  }
   get current(): SessionView | undefined {
     return this.selected ? this.sessions.get(this.selected) : undefined;
   }
@@ -157,6 +162,8 @@ export class SessionClient {
     this.changed();
   }
   private pause() {
+    for (const reader of this.readers) reader.release();
+    this.readers.clear();
     this.writes.clear();
     this.inputs.disconnect();
     for (const d of this.directories) d.disconnect();
@@ -203,6 +210,11 @@ export class SessionClient {
     for (const [token, sessionId] of this.writes) if (sessionId === id) this.writes.delete(token);
   }
   private forget(id: string) {
+    for (const reader of this.readers)
+      if (reader.id === id) {
+        this.readers.delete(reader);
+        reader.release();
+      }
     this.sessions.get(id)?.release();
     this.sessions.delete(id);
     if (this.selected === id) this.selected = undefined;
@@ -224,6 +236,7 @@ export class SessionClient {
   private denyProject(projectId: string) {
     this.deniedProjects.add(projectId);
     const ids = this.inputs.projectSessions(projectId);
+    for (const reader of this.readers) if (reader.projectId === projectId) ids.add(reader.id);
     for (const [id, s] of this.sessions) if (s.projectId === projectId) ids.add(id);
     for (const [id, h] of this.cache) if (h.session.projectId === projectId) ids.add(id);
     for (const d of this.directories) for (const id of d.deny(projectId)) ids.add(id);
@@ -255,6 +268,8 @@ export class SessionClient {
     this.scope = scope;
     const ids = new Set<string>();
     const outside = new Set([...this.projectsSeen].filter((p) => !scope.has(p)));
+    for (const r of this.readers)
+      if (r.projectId !== undefined && !scope.has(r.projectId)) ids.add(r.id);
     for (const [id, s] of this.sessions)
       if (s.projectId !== undefined && !scope.has(s.projectId)) ids.add(id);
     for (const [id, h] of this.cache) if (!scope.has(h.session.projectId)) ids.add(id);
@@ -321,6 +336,7 @@ export class SessionClient {
           for (const d of this.directories) d.observed(row);
         },
         changed: () => this.changed(),
+        retire: () => this.link?.wire.retireSession?.(id),
         revoke: (id) => this.revoke(id),
         evict: (id) => this.sessions.get(id)?.limit(),
         replaced: (id) => {
@@ -336,6 +352,45 @@ export class SessionClient {
     check(this.sessions.get(id) === session);
     return session;
   }
+  /** An explicitly refreshed, uncached view. No stream slot, selection,
+   * optimistic inputs, or mutable scroll anchor shared with a live watch. */
+  inspect(id: string, projectId: string): { view: SessionView; close(): void } {
+    this.connection();
+    this.inScope(projectId);
+    check(!this.blocked.has(id) && !this.hidden.has(id) && !this.deniedProjects.has(projectId));
+    const reader = new Session(
+      id,
+      {
+        options: this.options,
+        connection: () => this.connection(),
+        foreground: () => true,
+        authorize: (row) => {
+          check(!this.hidden.has(id));
+          this.authorize(row);
+        },
+        changed: () => this.changed(),
+        revoke: (id) => this.revoke(id),
+        retire: () => {
+          if (!this.sessions.has(id) && ![...this.readers].some((r) => r !== reader && r.id === id))
+            this.link?.wire.retireSession?.(id);
+        },
+        pendingRead: () => () => true,
+        observed: () => {},
+        replaced: () => {},
+        resumeRow: () => {},
+        evict: () => {},
+      },
+      undefined,
+      projectId,
+    );
+    this.readers.add(reader);
+    return {
+      view: reader,
+      close: () => {
+        if (this.readers.delete(reader)) reader.release();
+      },
+    };
+  }
   /** Whether this Session was revoked on the current binding. */
   isRevoked(id: string) {
     return this.blocked.has(id);
@@ -346,7 +401,8 @@ export class SessionClient {
     check(this.link === c && result.hostId === c.hostId);
     return result.projects;
   }
-  async directory(projects: string[], options: DirectoryOptions = {}): Promise<DirectoryView> {
+  /** Acquire synchronously so a caller can release even an outstanding first list. */
+  createDirectory(projects: string[], options: DirectoryOptions = {}): DirectoryView {
     this.connection();
     for (const p of projects) this.inScope(p);
     for (const p of projects) this.projectsSeen.add(p);
@@ -367,8 +423,11 @@ export class SessionClient {
       [...projects],
       options,
     );
-    for (const d of this.directories) if (d.scope === view.scope) d.close();
     this.directories.add(view);
+    return view;
+  }
+  async directory(projects: string[], options: DirectoryOptions = {}): Promise<DirectoryView> {
+    const view = this.createDirectory(projects, options);
     try {
       await view.refresh();
       return view;
@@ -512,6 +571,25 @@ export class SessionClient {
     p: SessionV3Params<"session-v2/sessions/updateSettings">,
   ): Promise<SessionV3Result<"session-v2/sessions/updateSettings">> {
     return this.write("session-v2/sessions/updateSettings", p);
+  }
+  localInputs(sessionId: string, projectId: string) {
+    return this.inputs.visible(sessionId, [], projectId);
+  }
+  retryInput(key: SessionInputKey): SessionInput | undefined {
+    if (this.hello?.hostId === key.hostId) return this.inputs.retry(key);
+  }
+  stageInput(p: SessionInput) {
+    this.inScope(p.projectId);
+    this.projectsSeen.add(p.projectId);
+    check(
+      this.connection().hostId === p.hostId &&
+        !this.blocked.has(p.sessionId) &&
+        !this.deniedProjects.has(p.projectId) &&
+        !this.hidden.has(p.sessionId),
+    );
+    const h = this.snapshot(p.sessionId);
+    check(!h || h.session.projectId === p.projectId);
+    return this.inputs.stage(p);
   }
   async submitInput(p: SessionInput): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
     this.inScope(p.projectId);

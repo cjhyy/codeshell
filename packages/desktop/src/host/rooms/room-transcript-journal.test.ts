@@ -18,7 +18,7 @@ import {
   listTurns,
 } from "@cjhyy/code-shell-core/session-v2";
 import { TranscriptStreamEvents } from "@cjhyy/code-shell-capability-coding/orchestration";
-import { TranscriptSubscriptionManager } from "../../main/cc-room/transcript-subscriptions.js";
+import { RoomTranscriptTracker } from "../../main/cc-room/transcript-tracker.js";
 import { RoomSessionJournal } from "./room-journal.js";
 
 const created: string[] = [];
@@ -65,29 +65,26 @@ function fold(sessionId: string) {
 }
 
 /** A follower on a real file, wired the way the room runtime wires it. */
-function follow(kind: "claude-code" | "codex", journal: RoomSessionJournal, driving = () => false) {
+function follow(kind: "claude-code" | "codex", journal: RoomSessionJournal) {
   const root = mkdtempSync(join(tmpdir(), "room-transcript-"));
   roots.push(root);
   const file = join(root, "transcript.jsonl");
   writeFileSync(file, "");
-  const manager = new TranscriptSubscriptionManager({
+  const manager = new RoomTranscriptTracker({
     resolveFile: () => file,
-    onStart() {},
-    onStop() {},
-    roomCursor: () => 0,
-    onMessages: (_roomId, _messages, events) => {
-      if (!driving() && events.length) journal.transcript().write(events);
+    checkpointDir: join(root, "checkpoints"),
+    write: (_roomId, events) => {
+      journal.recordTranscript(events);
     },
     pollIntervalMs: 60_000,
   });
-  const target = { roomId: "r", cwd: "/repo", sessionId: "cli-session", kind, limit: 50 };
-  manager.subscribe({ ...target, subscriberId: "first" });
-  let viewers = 0;
+  const target = { roomId: "r", cwd: "/repo", sessionId: "cli-session", kind };
+  manager.start(target);
   return {
-    /** Append records and read them now; a new viewer drains synchronously. */
+    /** Append records and read them now; a repeat open drains synchronously. */
     append(records: unknown[]) {
       appendFileSync(file, records.map(line).join(""));
-      manager.subscribe({ ...target, subscriberId: `viewer-${++viewers}` });
+      manager.start(target);
     },
     close: () => manager.closeAll(),
   };
@@ -133,6 +130,41 @@ const claudeTurn = [
 ];
 
 describe("an observed CLI's transcript lands in the room Session journal", () => {
+  test("existing records and a resumed partial turn survive a restart and driver replay", () => {
+    const { sessionId, journal } = roomJournal();
+    const root = mkdtempSync(join(tmpdir(), "room-existing-"));
+    roots.push(root);
+    const file = join(root, "transcript.jsonl");
+    const target = { roomId: "r", cwd: "/repo", sessionId: "cli", kind: "claude-code" as const };
+    const track = (log: RoomSessionJournal) =>
+      new RoomTranscriptTracker({
+        checkpointDir: join(root, "checkpoints"),
+        resolveFile: () => file,
+        write: (_, events) => log.recordTranscript(events),
+      });
+    writeFileSync(file, claudeTurn.slice(0, 2).map(line).join(""));
+    const first = track(journal);
+    first.start(target);
+    first.closeAll();
+    expect(fold(sessionId).items).toHaveLength(2);
+    appendFileSync(file, claudeTurn.slice(2).map(line).join(""));
+    const resumed = new RoomSessionJournal({ root: sessionsRoot(), sessionId, publish() {} });
+    const second = track(resumed);
+    second.start(target);
+    second.endRoom("r");
+    expect(fold(sessionId).turns).toHaveLength(1);
+    const turn = resumed.turn({ text: "continue" });
+    turn.observe({
+      type: "text_delta",
+      text: "Running it.",
+      itemSource: { channel: "externalRuntime", itemId: "msg_1", blockIndex: 1 },
+    });
+    turn.finish("completed");
+    expect(
+      fold(sessionId).events.filter((e) => e.type === "text_delta" && e.text === "Running it."),
+    ).toHaveLength(1);
+  });
+
   test("Claude Code: one turn, items under the CLI's message, block and tool ids", () => {
     const { sessionId, journal } = roomJournal();
     const follower = follow("claude-code", journal);
@@ -141,7 +173,7 @@ describe("an observed CLI's transcript lands in the room Session journal", () =>
 
     const { events, turns, items } = fold(sessionId);
     expect(turns).toHaveLength(1);
-    expect(turns[0]).toMatchObject({ status: "completed" });
+    expect(turns[0]).toMatchObject({ status: "completed", finalAgentItemId: "msg_2:block:0" });
     expect(items.map((item) => `${item.type}:${item.itemId}`)).toEqual([
       "userMessage:prompt-1",
       "reasoning:msg_1:block:0",
@@ -196,7 +228,7 @@ describe("an observed CLI's transcript lands in the room Session journal", () =>
 
     const { turns, items } = fold(sessionId);
     expect(turns).toHaveLength(1);
-    expect(turns[0]).toMatchObject({ status: "completed" });
+    expect(turns[0]).toMatchObject({ status: "completed", finalAgentItemId: "msg_c" });
     const tool = items.find((item) => item.itemId === "call_1");
     expect(tool).toMatchObject({ status: "completed", args: { value: { cmd: "rows" } } });
     expect(tool!.result).toMatchObject({ text: output });
@@ -296,13 +328,21 @@ describe("an observed CLI's transcript lands in the room Session journal", () =>
     });
   });
 
-  test("while the room's driver runs a turn, the follower journals nothing", () => {
+  test("a reopened tracker does not resume an interrupted driver run", () => {
     const { sessionId, journal } = roomJournal();
-    let driving = true;
-    const follower = follow("claude-code", journal, () => driving);
-    follower.append(claudeTurn.slice(0, 3));
-    driving = false;
-    follower.close();
-    expect(readOutputJournal(sessionsRoot(), sessionId).frames).toHaveLength(0);
+    const turn = journal.turn({ text: "driver" });
+    turn.observe({ type: "text_delta", text: "partial" });
+    journal.flush();
+    const restarted = new RoomSessionJournal({ root: sessionsRoot(), sessionId, publish() {} });
+    restarted.recordTranscript([
+      {
+        type: "text_delta",
+        text: "other",
+        itemSource: { channel: "externalRuntime", itemId: "other-id" },
+      },
+    ]);
+    const deltas = fold(sessionId).events.filter((event) => event.type === "text_delta");
+    expect(deltas).toHaveLength(2);
+    expect(deltas[1]!.runId).not.toBe(turn.runId);
   });
 });

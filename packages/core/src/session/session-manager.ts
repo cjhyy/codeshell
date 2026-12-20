@@ -1,4 +1,11 @@
 import {
+  publishContextFork,
+  verifySummarySource,
+  resolveTurnSelection,
+  type SelectionForkOptions,
+  type SummaryForkOptions,
+} from "./context-fork.js";
+import {
   armedGoalLifecycle,
   captureGoalWrite,
   matchesGoalWrite,
@@ -101,7 +108,8 @@ import { shellHistory, shellSummary } from "./shell-deliveries.js";
 import type { ShellDeliveryRef } from "../runtime/background-shell-delivery.js";
 import { assertSafeSessionId, sessionsRoot } from "./session-paths.js";
 import {
-  isEphemeralSessionState,
+  isProcessLocalSessionState,
+  isQuickChatSessionId,
   isSessionWorkspace,
   normalizedSessionKind,
   sessionMainRoot,
@@ -127,13 +135,16 @@ import {
   buildSummaryTransferEvent,
   cleanupStaleForkStaging,
   freezeForkSnapshot,
-  selectForkRanges,
   type FrozenForkSnapshot,
 } from "./session-fork.js";
 import { listSessionEntries, type SessionListEntry } from "./session-list.js";
 
 export { assertSafeSessionId, codeShellHome, sessionsRoot } from "./session-paths.js";
-export { isEphemeralSessionState, sessionMainRoot } from "./session-state-shape.js";
+export {
+  isEphemeralSessionState,
+  isQuickChatSessionId,
+  sessionMainRoot,
+} from "./session-state-shape.js";
 export { buildForkState, buildForkTranscript } from "./session-fork.js";
 export { listSessionEntries, type SessionListEntry } from "./session-list.js";
 
@@ -195,11 +206,12 @@ export interface SessionBundle {
   transcript: Transcript;
 }
 
-// Quick Chat sessions are intentionally process-local. SessionManager
-// instances are created per Engine, so this registry lives at module scope to
-// let a fork created by one Engine be resumed by another without touching
-// disk. The storage root remains part of the key to preserve identity/data-root
-// isolation.
+// Process-local ephemeral runs (Panel agent tasks, isolated validation,
+// optimization runs) never touch disk. Quick Chats are persisted like ordinary
+// Sessions and are not kept here. SessionManager instances are created per
+// Engine, so this registry lives at module scope to let a fork created by one
+// Engine be resumed by another. The storage root remains part of the key to
+// preserve identity/data-root isolation.
 const processLocalSessionBundles = new Map<string, SessionBundle>();
 
 export interface ForkSessionOptions {
@@ -208,8 +220,10 @@ export interface ForkSessionOptions {
   throughEventId?: string;
   /** `completed` is the interrupted snapshot used by ephemeral side chats. */
   snapshotMode?: "tail" | "completed";
-  /** Keep this temporary fork in process memory only. */
+  /** Mark the fork ephemeral. Only a non-Quick Chat target stays in process memory. */
   ephemeral?: boolean;
+  /** Creation proof id for a Quick Chat target; the Host commits it hidden. */
+  creationProofId?: string;
 }
 
 export interface ForkSessionResult {
@@ -218,22 +232,7 @@ export interface ForkSessionResult {
   copiedEventCount: number;
 }
 
-export interface SummaryForkOptions {
-  targetSessionId?: string;
-  fromEventId: string;
-  toEventId: string;
-  summary: string;
-  sourceEventCount: number;
-  estimatedTokens: number;
-}
-
-export interface SelectionForkOptions {
-  targetSessionId?: string;
-  /** Inclusive source ranges, in source order and non-overlapping. */
-  ranges: ReadonlyArray<{ fromEventId: string; toEventId: string }>;
-  /** Keep tool calls and results unless explicitly disabled. */
-  includeToolHistory?: boolean;
-}
+export type { SelectionForkOptions, SummaryForkOptions } from "./context-fork.js";
 
 export type SessionWorkspaceResumeResolution =
   | {
@@ -288,9 +287,8 @@ export class SessionManager {
   /**
    * Tolerant state read for the cheap single-field probes below: the
    * process-local state when loaded, otherwise state.json. Undefined for an
-   * unsafe id, a Quick Chat without process-local state, or a missing or
-   * unparseable file. The process-local object is returned by reference, so
-   * callers must copy nested values they hand out.
+   * unsafe id or a missing or unparseable file. The process-local object is
+   * returned by reference, so callers must copy nested values they hand out.
    */
   private peekSessionState(sessionId: string): SessionState | undefined {
     try {
@@ -300,7 +298,6 @@ export class SessionManager {
     }
     const processLocal = this.processLocalBundle(sessionId);
     if (processLocal) return processLocal.state;
-    if (sessionId.startsWith("qchat-")) return undefined;
     try {
       const state: unknown = JSON.parse(
         readFileSync(join(this.sessionsDir, sessionId, "state.json"), "utf-8"),
@@ -318,11 +315,15 @@ export class SessionManager {
     });
   }
 
-  /** Forget a Quick Chat/side-chat bundle immediately; nothing remains on disk. */
+  /**
+   * Forget a process-local ephemeral bundle immediately; nothing remains on
+   * disk. A Quick Chat is persisted: its owner deletes its directory and Host
+   * rows when the chat is explicitly closed, so this is a no-op for it.
+   */
   forgetEphemeralSession(sessionId: string): boolean {
     assertSafeSessionId(sessionId);
     const bundle = this.processLocalBundle(sessionId);
-    if (!bundle || !isEphemeralSessionState(bundle.state)) return false;
+    if (!bundle || !isProcessLocalSessionState(bundle.state)) return false;
     return processLocalSessionBundles.delete(this.processLocalKey(sessionId));
   }
 
@@ -442,8 +443,9 @@ export class SessionManager {
   }
 
   /**
-   * Create a session. `qchat-` sessions stay process-local; ordinary sessions
-   * materialize state.json + transcript.jsonl before return.
+   * Create a session. Process-local ephemeral runs stay in memory; ordinary
+   * sessions and Quick Chats materialize state.json + transcript.jsonl before
+   * return.
    */
   create(
     cwd: string,
@@ -485,7 +487,7 @@ export class SessionManager {
       continuation,
     );
 
-    if (isEphemeralSessionState(state)) {
+    if (isProcessLocalSessionState(state)) {
       if (this.processLocalBundle(sessionId)) {
         throw new SessionError(`Session already exists: ${sessionId}`);
       }
@@ -553,9 +555,6 @@ export class SessionManager {
       return false;
     }
     if (this.processLocalBundle(sessionId)) return true;
-    // Never resurrect a legacy Quick Chat directory after the process-local
-    // record has expired.
-    if (sessionId.startsWith("qchat-")) return false;
     return existsSync(join(this.sessionsDir, sessionId));
   }
 
@@ -930,7 +929,6 @@ export class SessionManager {
       });
       return;
     }
-    if (sessionId.startsWith("qchat-")) return;
     const transcriptFile = join(this.sessionsDir, sessionId, "transcript.jsonl");
     if (!existsSync(transcriptFile)) return;
     try {
@@ -1100,7 +1098,6 @@ export class SessionManager {
         return undefined;
       }
     }
-    if (sessionId.startsWith("qchat-")) return undefined;
     const stateFile = join(this.sessionsDir, sessionId, "state.json");
     if (!existsSync(stateFile)) return undefined;
     try {
@@ -1286,9 +1283,6 @@ export class SessionManager {
       delete state.lastModelStop;
       Object.assign(state, normalizeCumulativeUsageCounters(state, state.tokenUsage));
       return { state, transcript: processLocal.transcript };
-    }
-    if (sessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session not found: ${sessionId}`);
     }
     const sessionDir = join(this.sessionsDir, sessionId);
     if (!existsSync(sessionDir)) {
@@ -2160,7 +2154,7 @@ export class SessionManager {
 
     // A closed process-local session must stay gone even if a late writer
     // races the close fence.
-    if (isEphemeralSessionState(state)) {
+    if (isProcessLocalSessionState(state)) {
       return { ok: false, reason: "revision_conflict" };
     }
 
@@ -2252,9 +2246,6 @@ export class SessionManager {
   private static readStateAt(storageDir: string, sessionId: string): SessionState {
     const processLocal = processLocalSessionBundles.get(`${storageDir}\0${sessionId}`);
     if (processLocal) return hydrateGoalLifecycle(structuredClone(processLocal.state));
-    if (sessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session state file not found: ${sessionId}`);
-    }
     const stateFile = join(storageDir, sessionId, "state.json");
     if (!existsSync(stateFile)) {
       throw new SessionError(`Session state file not found: ${sessionId}`);
@@ -2296,8 +2287,18 @@ export class SessionManager {
     };
     const state = buildForkState(snapshot.sourceState, targetSessionId, lineage, createdAt);
     if (options.ephemeral === true) state.ephemeral = true;
+    const proofId = options.creationProofId;
+    // Only a hidden Quick Chat fork carries a proof; it covers the published directory.
+    if (proofId !== undefined && (!isQuickChatSessionId(targetSessionId) || !state.ephemeral))
+      throw new SessionError("Only a Quick Chat fork carries a creation proof");
     const events = buildForkTranscript(snapshot.replayEvents ?? snapshot.copiedEvents, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
+    if (proofId !== undefined) {
+      const { project } = snapshot.sourceState;
+      const proof = { id: proofId, origin: "desktop", runtime: "native" } as const;
+      bindSessionCreation(this.sessionsDir, bundle.state, { ...(project && { project }), capture: true, proof });
+      if (!this.saveState(bundle.state)) throw new SessionError("Quick Chat creation proof was not saved");
+    }
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }
 
@@ -2305,9 +2306,6 @@ export class SessionManager {
     assertSafeSessionId(sourceSessionId);
     const processLocal = this.processLocalBundle(sourceSessionId);
     if (processLocal) return processLocal.transcript.getEvents();
-    if (sourceSessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session not found: ${sourceSessionId}`);
-    }
     const transcriptFile = join(this.sessionsDir, sourceSessionId, "transcript.jsonl");
     const stateFile = join(this.sessionsDir, sourceSessionId, "state.json");
     if (!existsSync(stateFile)) throw new SessionError(`Session not found: ${sourceSessionId}`);
@@ -2342,6 +2340,8 @@ export class SessionManager {
     }
     if (!options.summary.trim())
       throw new SessionError("Summary fork requires a non-empty summary");
+    if (options.incarnation)
+      verifySummarySource(this.sessionsDir, sourceSessionId, options.incarnation);
     const source = this.resume(sourceSessionId);
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();
@@ -2357,6 +2357,7 @@ export class SessionManager {
     const [meta] = buildForkTranscript([], state);
     const summaryEvent = buildSummaryTransferEvent(sourceSessionId, options, createdAt);
     const bundle = this.publishSessionAtomically(targetSessionId, state, [meta!, summaryEvent]);
+    if (options.incarnation) publishContextFork(this, source.state, bundle.state, [summaryEvent]);
     return { bundle, lineage, copiedEventCount: 0 };
   }
 
@@ -2364,29 +2365,29 @@ export class SessionManager {
   createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
     assertSafeSessionId(sourceSessionId);
     if (options.targetSessionId !== undefined) assertSafeSessionId(options.targetSessionId);
-    if (options.ranges.length === 0) {
-      throw new SessionError("Selection fork requires at least one source event range");
-    }
     const source = this.resume(sourceSessionId);
-    const selected = selectForkRanges(
-      this.readSourceEvents(sourceSessionId),
-      options.ranges,
+    const raw = this.readSourceEvents(sourceSessionId);
+    const { ranges, tools, selected } = resolveTurnSelection(
+      this.sessionsDir,
+      sourceSessionId,
+      raw,
+      options,
       source.state.provider,
-      options.includeToolHistory,
     );
     const targetSessionId = options.targetSessionId ?? nanoid(16);
     const createdAt = Date.now();
     const lineage: SessionForkLineage = {
       sessionId: sourceSessionId,
       mode: "selection",
-      fromEventId: options.ranges[0]!.fromEventId,
-      throughEventId: options.ranges[options.ranges.length - 1]!.toEventId,
+      fromEventId: ranges[0]!.fromEventId,
+      throughEventId: ranges[ranges.length - 1]!.toEventId,
       sourceEventCount: selected.sourceEventCount,
       createdAt,
     };
     const state = buildForkState(source.state, targetSessionId, lineage, createdAt);
     const events = buildForkTranscript(selected.events, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
+    publishContextFork(this, source.state, bundle.state, events, tools);
     return { bundle, lineage, copiedEventCount: selected.sourceEventCount };
   }
 
@@ -2404,9 +2405,6 @@ export class SessionManager {
         throughEventId,
         snapshotMode,
       );
-    }
-    if (sourceSessionId.startsWith("qchat-")) {
-      throw new SessionError(`Session not found: ${sourceSessionId}`);
     }
     const sessionDir = join(this.sessionsDir, sourceSessionId);
     const stateFile = join(sessionDir, "state.json");
@@ -2441,7 +2439,7 @@ export class SessionManager {
     events: readonly TranscriptEvent[],
   ): SessionBundle {
     const targetDir = join(this.sessionsDir, targetSessionId);
-    if (isEphemeralSessionState(state)) {
+    if (isProcessLocalSessionState(state)) {
       if (this.processLocalBundle(targetSessionId) || existsSync(targetDir)) {
         throw new SessionError(`Session already exists: ${targetSessionId}`);
       }

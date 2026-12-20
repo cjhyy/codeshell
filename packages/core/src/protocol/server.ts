@@ -1,3 +1,5 @@
+import { validTurnSelection } from "../session/context-fork.js";
+import { randomUUID } from "node:crypto";
 import { needsInputAdmission } from "../session/run-input-admission.js";
 import { builtinQueryHandlers } from "./queries/index.js";
 import { trackRunStart, cancelRunStarts, hasPendingRunStarts } from "./run-start-claims.js";
@@ -117,7 +119,11 @@ import {
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
-import { assertSafeSessionId, SessionManager } from "../session/session-manager.js";
+import {
+  assertSafeSessionId,
+  isQuickChatSessionId,
+  SessionManager,
+} from "../session/session-manager.js";
 import type {
   ExtensionQueryHandler,
   ProtocolObserver,
@@ -894,7 +900,7 @@ export class AgentServer {
       this.requestAskUserAsyncForSession(session, sid, question, opts),
     );
     const browserBridge = this.makeBrowserBridge(session, sid);
-    session.engine.setBrowserBridge(browserBridge);
+    session.engine.setBrowserBridge(browserBridge, "milestones");
     // A worker that exited left Host-held handoffs/downloads of this session behind.
     void reattachBrowserWork(browserBridge, sid);
     session.engine.setInjectCredential((credentialId, credentialScope, expectedApprovalIdentity) =>
@@ -1445,13 +1451,26 @@ export class AgentServer {
       );
       return;
     }
-    const ranges = mode === "selection" ? selectionForkRanges(params) : undefined;
-    if (mode === "selection" && !ranges) {
+    const selection =
+      mode === "selection" &&
+      validTurnSelection(params) &&
+      ![
+        "ranges",
+        "fromEventId",
+        "toEventId",
+        "throughEventId",
+        "forkKind",
+        "quickChatClaimId",
+        "summary",
+      ].some((k) => params[k] !== undefined)
+        ? { turnIds: params.turnIds, incarnation: params.incarnation, watermark: params.watermark }
+        : undefined;
+    if (mode === "selection" && !selection) {
       this.transport.send(
         createErrorResponse(
           req.id,
           ErrorCodes.InvalidParams,
-          "selection fork requires only a non-empty ranges list of fromEventId/toEventId",
+          "selection fork requires distinct turnIds and a source snapshot",
         ),
       );
       return;
@@ -1600,6 +1619,7 @@ export class AgentServer {
         const published = engine.createProvidedSummaryFork(sourceSessionId, {
           targetSessionId,
           summary,
+          ...(typeof params.incarnation === "string" && { incarnation: params.incarnation }),
         });
         const state = published.result.bundle.state;
         this.transport.send(
@@ -1615,16 +1635,23 @@ export class AgentServer {
         );
         return;
       }
-      const result = ranges
+      const result = selection
         ? engine.createSelectionFork(sourceSessionId, {
             targetSessionId,
-            ranges,
+            ...selection,
             ...(includeToolHistory !== undefined ? { includeToolHistory } : {}),
           })
         : engine.forkSession(
             sourceSessionId,
             isSideFork
-              ? { targetSessionId, snapshotMode: "completed", ephemeral: true }
+              ? {
+                  targetSessionId,
+                  snapshotMode: "completed",
+                  ephemeral: true,
+                  // The Desktop owner commits this proof, hidden, once the fork succeeds.
+                  ...(targetSessionId &&
+                    isQuickChatSessionId(targetSessionId) && { creationProofId: randomUUID() }),
+                }
               : { targetSessionId, throughEventId },
           );
       const workspace = result.bundle.state.workspace ?? {
@@ -1634,7 +1661,7 @@ export class AgentServer {
       this.transport.send(
         createResponse(req.id, {
           sessionId: result.bundle.state.sessionId,
-          mode: ranges ? "selection" : "full",
+          mode: selection ? "selection" : "full",
           forkedFrom: result.lineage,
           workspace,
           copiedEventCount: result.copiedEventCount,
@@ -4378,22 +4405,4 @@ function isValidPermissionMode(value: unknown): value is PermissionMode {
     value === "auto" ||
     value === "plan"
   );
-}
-
-/** Reject stray cursor fields from other fork modes. */
-function selectionForkRanges(
-  params: Record<string, unknown>,
-): Array<{ fromEventId: string; toEventId: string }> | undefined {
-  const stray = ["throughEventId", "fromEventId", "toEventId", "forkKind", "quickChatClaimId"];
-  if (stray.some((key) => params[key] !== undefined)) return undefined;
-  const raw = params.ranges;
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const ranges: Array<{ fromEventId: string; toEventId: string }> = [];
-  for (const item of raw) {
-    const { fromEventId, toEventId } = (item ?? {}) as Record<string, unknown>;
-    if (typeof fromEventId !== "string" || !fromEventId) return undefined;
-    if (typeof toEventId !== "string" || !toEventId) return undefined;
-    ranges.push({ fromEventId, toEventId });
-  }
-  return ranges;
 }

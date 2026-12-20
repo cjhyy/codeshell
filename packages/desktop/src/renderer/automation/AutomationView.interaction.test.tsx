@@ -73,8 +73,6 @@ describe("AutomationView interaction", () => {
       configurable: true,
       value: {
         listAutomations: async () => jobs,
-        listRuns: async () => [],
-        listDiskSessions: async () => ({ sessions: [] }),
         listProfiles: async () => [],
         pauseAutomation: async () => writes.push("pause"),
         resumeAutomation: async () => writes.push("resume"),
@@ -363,9 +361,7 @@ describe("AutomationView interaction", () => {
           deleteBusy={false}
           toggleBusy={false}
           saveBusy={false}
-          onOpenRunSession={noop}
-          onOpenDiskSession={noop}
-          onOpenSession={noop}
+          onOpenConversation={noop}
         />
       );
     }

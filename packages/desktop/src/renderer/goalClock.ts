@@ -157,7 +157,7 @@ export function closeGoalQuestions(messages: Message[], reasked?: string): Messa
 }
 
 /**
- * Adopt why a paused goal is paused from agent/goalGet. The reason arrives live
+ * Adopt why a paused goal is paused from session/status. The reason arrives live
  * on the `goal_progress` marker that follows a pause, which a reloaded app no
  * longer has; the persisted one restores it. `user` is the plain pause the UI
  * shows without a reason.
@@ -172,7 +172,7 @@ export function adoptPersistedGoalPause(
 }
 
 /**
- * Adopt the question a goal waits on from agent/goalGet. The replayed marker
+ * Adopt the question a goal waits on from session/status. The replayed marker
  * that asked normally restores it; a history that no longer holds that marker
  * (a tail-only replay) leaves the reply banner to this persisted copy. The
  * host drops its copy when the user replies, so one it still reports is open.
@@ -204,7 +204,7 @@ export function goalQuestionOf(
 }
 
 /**
- * Adopt the persisted goal snapshot from agent/goalGet on hydration. It is
+ * Adopt the persisted goal snapshot from session/status on hydration. It is
  * authoritative unless a run is in flight (the replayed clock then already
  * includes time the host settles only at run end). Fills goals whose history
  * carried no accounting, e.g. a tail-only replay.

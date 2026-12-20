@@ -25,6 +25,7 @@ const expectedRuntimeExportsByPartition = {
   pluginAuthoring: [],
   externalFileProvenance: ["sanitizeExternalChangedFilesProvenance", "sanitizeGitBlobRef"],
   configuredTextModels: [
+    "unavailableDirectoryModels",
     "configuredTextModelSnapshot",
     "readConfiguredTextModelSource",
     "resolveConfiguredTextModel",
@@ -151,6 +152,7 @@ const expectedRuntimeExportsByPartition = {
     "withMemoryClosureLease",
     "auxCachedRequest",
     "isEphemeralSessionState",
+    "isQuickChatSessionId",
     "isExecutionEventQuery",
     "sanitizeContent",
   ],

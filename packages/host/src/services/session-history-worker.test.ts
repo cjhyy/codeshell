@@ -24,7 +24,7 @@ function fixture() {
   journal.append({ type: "text_delta", runId: "run", text: "合成数据" });
   return {
     worker: host.createSessionHistoryWorker(directory, sessions),
-    file: join(directory, "history-1.sqlite"),
+    file: join(directory, "history-2.sqlite"),
   };
 }
 

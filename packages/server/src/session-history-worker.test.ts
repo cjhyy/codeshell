@@ -29,7 +29,7 @@ function setup() {
   const journal = new SessionOutputJournal(sessions, "sample", "run");
   const append = (text: string) => journal.append({ type: "text_delta", runId: "run", text });
   append("一");
-  const file = join(historyDirectory, "history-1.sqlite");
+  const file = join(historyDirectory, "history-2.sqlite");
   return { home, sessions, historyDirectory, file, append };
 }
 

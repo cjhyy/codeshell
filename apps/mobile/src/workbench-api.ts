@@ -5,7 +5,6 @@ import { imageDataUri } from "./chat-image-source";
 import type {
   SessionAttachmentParams,
   SessionAttachmentParamsV3,
-  MobileRoomAttachmentParams,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
@@ -222,7 +221,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
       return read("/api/v1/files/content?" + query, cwd, signal, "image");
     },
     async readSessionAttachment(
-      input: SessionAttachmentParams | SessionAttachmentParamsV3 | MobileRoomAttachmentParams,
+      input: SessionAttachmentParams | SessionAttachmentParamsV3,
       signal: AbortSignal,
       variant?: "thumbnail",
     ): Promise<{ bytes: ArrayBuffer; mime: string }> {

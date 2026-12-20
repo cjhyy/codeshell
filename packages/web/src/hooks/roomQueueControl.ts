@@ -70,8 +70,6 @@ export class RoomQueueControlFence {
         // Room selection and reconnect request a snapshot for the visible room.
         if (event.type === "queue.sync" && event.target.kind === "room")
           this.syncedRoomId = event.target.roomId;
-        else if (event.type === "ccRoom.unsubscribeTranscript" && event.roomId === this.syncedRoomId)
-          this.syncedRoomId = undefined;
       }
       return sent;
     }

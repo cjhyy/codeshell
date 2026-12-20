@@ -1,3 +1,4 @@
+import { hasEvidence, turnFileSummary, turnFileWindow } from "./session-history-turn-files.js";
 import {
   sessionItem,
   sessionItemLimits,
@@ -8,13 +9,18 @@ import {
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { readSessionHistoryRange, type HistoryRange } from "./session-history-detail.js";
 import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-history-index.js";
-import { fitHistoryItem, historyJsonBytes } from "./session-history-item-size.js";
+import {
+  deferHistoryItemOutput,
+  fitHistoryItem,
+  historyJsonBytes,
+} from "./session-history-item-size.js";
 import {
   historyEnvelopeBytes,
   type HistoryRead,
   type HistoryReadContext,
 } from "./session-history-pages.js";
 import { readItemById } from "./session-history-queries.js";
+import { withChildLink } from "./session-child-links.js";
 
 type ItemsRead = SessionV3Result<"session-v2/items/read">;
 type Projection = Extract<SessionHistoryProjection, { status: "ok" }>;
@@ -23,10 +29,12 @@ const RANGE_KEY_BYTES = Buffer.byteLength(',"range":');
 
 // 仅在缩减单条时预留范围头和一个完整字符。控制字符转义最多占 6 字节，
 // end:false 比 true 多一个字节。实际读取时把所有剩余空间交给范围读取器。
-function rangeReserve({ field, offset }: HistoryRange): number {
+function rangeReserve({ field, offset, imageIndex, updatedOrdinal }: HistoryRange): number {
   return historyJsonBytes({
     status: "ok",
     field,
+    imageIndex,
+    updatedOrdinal,
     offset,
     totalLength: Number.MAX_SAFE_INTEGER,
     text: "\0",
@@ -43,7 +51,7 @@ export function readSessionHistoryItems(
 ): HistoryRead<ItemsRead> {
   const parsed = sessionV3["session-v2/items/read"].params.safeParse(params);
   if (!parsed.success) return { status: "invalid", reason: "params" };
-  const { hostId, sessionId, turnId, itemIds, range } = parsed.data;
+  const { hostId, sessionId, turnId, itemIds, range, filePage, imagePage } = parsed.data;
   const envelope = historyEnvelopeBytes(context);
   if (envelope === undefined) return { status: "invalid", reason: "context" };
   if (hostId !== context.hostId) return { status: "invalid", reason: "address" };
@@ -52,14 +60,42 @@ export function readSessionHistoryItems(
 
   const query = (db: StorageDatabase, projection: Projection): HistoryRead<ItemsRead> => {
     const result: ItemsRead = { data: [], missing: [] };
-    let bytes = EMPTY_BYTES + (range ? RANGE_KEY_BYTES : 0);
+    let bytes =
+      EMPTY_BYTES + (range ? RANGE_KEY_BYTES : imagePage ? Buffer.byteLength(',"imagePage":') : 0);
     const itemBudget = resultBytes - bytes - (range ? rangeReserve(range) : 0);
     const cache = new Map<string, { item?: SessionItem; bytes: number }>();
     for (const itemId of itemIds) {
       let entry = cache.get(itemId);
       if (!entry) {
-        const item = readItemById(db, sessionId, turnId, itemId)?.item;
+        let item = readItemById(db, sessionId, turnId, itemId)?.item;
+        if (item) item = withChildLink(item, context.childLinks);
         if (item) {
+          if (filePage) {
+            if (
+              item.type !== "fileChange" ||
+              item.scope !== "turn" ||
+              item.updatedOrdinal !== filePage.updatedOrdinal ||
+              filePage.offset >=
+                (item.files?.length ?? 0) +
+                  (item.omissions?.length ?? 0) +
+                  (item.trackedPaths?.length ?? 0) +
+                  (item.toolCallIds?.length ?? 0)
+            )
+              return { status: "invalid", reason: "params" };
+            const window = turnFileWindow(
+              deferHistoryItemOutput(item) as typeof item,
+              filePage.offset,
+              itemBudget,
+            );
+            if (!window) return { status: "tooLarge", turnId, itemId };
+            item = window;
+          } else if (
+            item.type === "fileChange" &&
+            item.scope === "turn" &&
+            (range || historyJsonBytes(item) > itemBudget)
+          ) {
+            item = hasEvidence(item) ? turnFileSummary(item) : deferHistoryItemOutput(item);
+          }
           // 只有单条请求可缩减。批量按原条目计量，合计超限由客户端拆批。
           entry =
             itemIds.length === 1
@@ -85,7 +121,7 @@ export function readSessionHistoryItems(
       if (bytes > resultBytes) return { status: "tooLarge", turnId };
     }
 
-    if (range) {
+    if (range || imagePage) {
       const itemId = itemIds[0]!;
       const part = readSessionHistoryRange(
         db,
@@ -93,7 +129,7 @@ export function readSessionHistoryItems(
         projection,
         turnId,
         itemId,
-        range,
+        range ?? { field: "image", imagePage: imagePage! },
         resultBytes - bytes,
       );
       switch (part.status) {
@@ -107,7 +143,11 @@ export function readSessionHistoryItems(
         case "unavailable":
           return { status: "sourceFailed", cause: part.status };
       }
-      result.range = part;
+      if (part.status === "ok") {
+        if ("images" in part) result.imagePage = part;
+        else result.range = part;
+      } else if (imagePage) result.imagePage = part;
+      else result.range = part;
       bytes += historyJsonBytes(part);
       if (bytes > resultBytes) return { status: "tooLarge", turnId, itemId };
     }

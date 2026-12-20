@@ -23,6 +23,7 @@ const main = envelope("main-engine");
 
 let oldBridge: PropertyDescriptor | undefined;
 let oldStorage: PropertyDescriptor | undefined;
+let cleanupCalls: Array<[string, string]>;
 let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useHarness>>>> | undefined;
 
 function useHarness() {
@@ -87,7 +88,7 @@ function useHarness() {
       defaultPermissionMode: "default",
       quickChatDefaultModelKey: null,
       resolveEngineSessionIdForBucket: () => "main-engine",
-      dispatch: () => {},
+      forgetLocal: () => {},
       approvalBucketsRef,
       setApprovalQueue: setQueue,
       setApproval,
@@ -95,9 +96,6 @@ function useHarness() {
     },
     stream: {
       runningBucketRef: useRef(null),
-      coalescersRef: useRef(new Map()),
-      coalescerSeqRef: useRef(new Map()),
-      appliedSeqRef: useRef(new Map()),
     },
     shell: { toast: () => {}, t: (key) => key, setViewMode },
   });
@@ -108,6 +106,7 @@ beforeEach(() => {
   ensureMiniDom();
   oldBridge = Object.getOwnPropertyDescriptor(window, "codeshell");
   oldStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  cleanupCalls = [];
   const values = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -124,6 +123,9 @@ beforeEach(() => {
       onBrowserAnchorRemoveFromPopout: () => () => {},
       onBrowserAnchorUpdateFromPopout: () => () => {},
       syncBrowserAnchors: () => {},
+      cleanupQuickChatSession: async (sessionId: string, claimId: string) => {
+        cleanupCalls.push([sessionId, claimId]);
+      },
     },
   });
 });
@@ -143,4 +145,7 @@ test("closing a side chat drops its own approval and keeps another session's req
   expect(hook.result.current.queue).toEqual([main]);
   expect(hook.result.current.approval).toBe(main);
   expect([...hook.result.current.routes.keys()]).toEqual([approvalKey(main)]);
+  // Closing the side chat asks Main to delete its session; that request has to
+  // settle inside this test rather than retry on timers into later test files.
+  expect(cleanupCalls).toEqual([[side.sessionId!, "nonce"]]);
 });

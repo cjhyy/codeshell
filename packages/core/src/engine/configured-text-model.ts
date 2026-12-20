@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { SettingsManager } from "../settings/manager.js";
-import { getMergedCatalog } from "../model-catalog/index.js";
+import { StampedMemo } from "../utils/file-stamp-memo.js";
+import { SettingsManager, fullSettingsInputs } from "../settings/manager.js";
+import { getMergedCatalog, userCatalogPath } from "../model-catalog/index.js";
 import { resolveInstance } from "../model-catalog/resolve.js";
 import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
 import { readSessionProfileChoice, type ProfileChoice } from "../session/profile-choice.js";
@@ -128,6 +129,35 @@ export function readConfiguredTextModelSource(cwd: string, selection?: string | 
     }),
     catalog: getMergedCatalog(),
   };
+}
+// Directory display only. Never cache a connection, credential, or permission
+// to use a model. A selected profile has its own library, outside these stamps.
+const directoryAvailability = new StampedMemo<readonly string[] | null>(16);
+export function unavailableDirectoryModels(cwd: string, ids: readonly string[]) {
+  if (!ids.length) return [];
+  let source: ReturnType<typeof readConfiguredTextModelSource> | undefined;
+  function read() {
+    return (source ??= readConfiguredTextModelSource(cwd));
+  }
+  const check = () =>
+    ids.filter((id) => {
+      try {
+        configuredTextModelSnapshot(id, read());
+        return false;
+      } catch {
+        return true;
+      }
+    });
+  try {
+    const result = directoryAvailability.get(
+      JSON.stringify([cwd, ids]),
+      [...fullSettingsInputs(cwd), userCatalogPath()],
+      () => (read().profile.name ? null : check()),
+    );
+    return result ? [...result] : check();
+  } catch {
+    return [...ids];
+  }
 }
 /** Same catalog/connection conversion as Desktop's pool, with no shared-pool mutation. */
 export function configuredTextModelSnapshot(

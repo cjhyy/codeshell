@@ -12,10 +12,12 @@ type Submit = SessionV3Result<"session-v2/sessions/submitInput">;
 type Lookup = SessionV3Params<"session-v2/sessions/getInputReceipt">;
 type Entry = {
   request: SessionInput;
-  status: SessionInputReceipt["status"] | "sending";
+  status: SessionInputReceipt["status"] | "sending" | "unsent";
+  local?: "staged" | "posted" | "withoutReceipt";
   result?: Submit;
   flight?: Promise<Submit>;
   seen?: string;
+  attempt?: symbol;
 };
 const key = ({ hostId, projectId, sessionId, inputId, operationId }: SessionInputKey) => ({
   hostId,
@@ -62,7 +64,7 @@ export class Inputs {
     this.generation++;
     this.lookups.clear();
     for (const e of this.entries.values()) {
-      if (e.status === "sending") e.status = "unknown";
+      if (e.status === "sending") e.status = e.local === "staged" ? "unsent" : "unknown";
       e.flight = undefined;
     }
   }
@@ -87,22 +89,33 @@ export class Inputs {
     for (const r of this.lookups.values()) if (r.projectId === projectId) ids.add(r.sessionId);
     return ids;
   }
-  observe(id: string, items: SessionItem[]) {
+  observe(id: string, items: SessionItem[], projectId?: string) {
     for (const i of items)
       if (i.type === "userMessage" && i.clientMessageId) {
         for (const e of this.entries.values())
-          if (e.request.sessionId === id && e.request.inputId === i.clientMessageId)
+          if (
+            e.request.sessionId === id &&
+            e.request.projectId === projectId &&
+            e.request.inputId === i.clientMessageId
+          )
             e.seen = i.turnId;
       }
   }
-  visible(id: string, items: SessionItem[]): OptimisticInput[] {
+  visible(id: string, items: SessionItem[], projectId?: string): OptimisticInput[] {
     const real = new Set(
       items.flatMap((i) => (i.type === "userMessage" ? [i.clientMessageId] : [])),
     );
     const rows: OptimisticInput[] = [];
     for (const e of this.entries.values()) {
       const { inputId, input, sessionId } = e.request;
-      if (sessionId !== id || e.seen || real.has(inputId) || e.status === "rejected") continue;
+      if (
+        sessionId !== id ||
+        e.request.projectId !== projectId ||
+        e.seen ||
+        real.has(inputId) ||
+        e.status === "rejected"
+      )
+        continue;
       const receipt = e.result?.receipt;
       rows.push({
         clientMessageId: inputId,
@@ -113,12 +126,88 @@ export class Inputs {
     }
     return rows;
   }
+  private reserve(request: SessionInput) {
+    for (const e of this.entries.values())
+      if (e.request.sessionId === request.sessionId)
+        check(
+          e.request.inputId !== request.inputId && e.request.operationId !== request.operationId,
+          "Input identity conflict",
+        );
+    if (this.entries.size >= 512) {
+      for (const [key, e] of this.entries)
+        if (!e.flight && (e.seen || e.status === "rejected")) {
+          this.entries.delete(key);
+          break;
+        }
+      check(this.entries.size < 512, "Too many outstanding inputs");
+    }
+  }
+
+  retry(key: SessionInputKey): SessionInput | undefined {
+    const entry = this.entries.get(identity(key));
+    if (entry?.local && !entry.seen && entry.status === "unsent")
+      return JSON.parse(JSON.stringify(entry.request)) as SessionInput;
+  }
+
+  // Some transports own admission and the actual send (e.g. a native
+  // creation command). Keep their display and receipt state here too,
+  // without ever issuing a submit RPC on their behalf.
+  stage(request: SessionInput) {
+    const k = identity(request);
+    const prior = this.entries.get(k);
+    check(!this.confirmed.has(k), "Input already accepted");
+    if (prior) {
+      check(
+        this.retry(request) && canonical(prior.request.input) === canonical(request.input),
+        "Input identity conflict",
+      );
+    } else this.reserve(request);
+    const entry: Entry = {
+      request: JSON.parse(JSON.stringify(request)),
+      local: "staged",
+      status: "sending",
+    };
+    this.entries.set(k, entry);
+    const current = () => this.entries.get(k) === entry && !entry.seen;
+    const finish = (status: "unsent" | "unknown" | "accepted") => {
+      if (!current() || entry.status === "accepted" || entry.status === "rejected") return;
+      entry.status = status;
+      this.changed();
+    };
+    const verify = () => check(current() && entry.status === "sending" && entry.local === "staged");
+    this.changed();
+    return {
+      verify,
+      posted: (receipt = true) => {
+        verify();
+        entry.local = receipt ? "posted" : "withoutReceipt";
+      },
+      declined: () => {
+        check(current() && entry.status === "sending" && entry.local === "withoutReceipt");
+        entry.local = "staged";
+      },
+      unsent: () => finish("unsent"),
+      accepted: () => finish("accepted"),
+      unknown: () => {
+        finish("unknown");
+        if (current() && entry.local === "posted" && entry.status === "unknown")
+          void this.lookup(key(entry.request)).catch(() => {});
+      },
+      discard: () => {
+        if (current()) {
+          this.entries.delete(k);
+          this.changed();
+        }
+      },
+    };
+  }
+
   private record(e: Entry, reply: Submit) {
     const { receipt } = reply;
     check(identity(receipt) === identity(e.request), "Input receipt mismatch");
     if (e.status !== "accepted" && e.status !== "rejected") {
       this.confirm(receipt);
-      e.status = receipt.status;
+      e.status = e.local && receipt.status === "missing" ? "unknown" : receipt.status;
       e.result = reply;
       this.changed();
     }
@@ -131,16 +220,21 @@ export class Inputs {
   async lookup(params: Lookup) {
     const c = this.transport(),
       token = Symbol();
+    const original = this.entries.get(identity(params));
     this.lookups.set(token, params);
     try {
       const receipt = await c.rpc("session-v2/sessions/getInputReceipt", params);
       check(
-        this.lookups.has(token) && identity(receipt) === identity(params),
+        this.lookups.has(token) &&
+          (!original?.local || original === this.entries.get(identity(params))) &&
+          identity(receipt) === identity(params),
         "Stale input receipt",
       );
       this.confirm(receipt);
       const e = this.entries.get(identity(params));
-      return e ? this.record(e, { receipt }).receipt : receipt;
+      return e && !(e.local && e.status === "accepted")
+        ? this.record(e, { receipt }).receipt
+        : receipt;
     } catch (err) {
       if (this.lookups.has(token) && code(err) === -32010) this.revoke(params.sessionId);
       throw err;
@@ -157,7 +251,9 @@ export class Inputs {
     );
     const k = identity(request);
     let entry = this.entries.get(k);
+    const fresh = !entry;
     if (entry) {
+      check(!entry.local, "Input belongs to another sender");
       check(canonical(request) === canonical(entry.request), "Input identity conflict");
       if (entry.flight) return entry.flight;
       if (entry.result && (entry.status === "accepted" || entry.status === "rejected"))
@@ -170,24 +266,12 @@ export class Inputs {
       const confirmed = this.confirmed.get(k);
       if (confirmed) return { receipt: confirmed };
       if (delivered) return { receipt: await this.lookup(key(request)) };
-      for (const e of this.entries.values())
-        if (e.request.sessionId === request.sessionId)
-          check(
-            e.request.inputId !== request.inputId && e.request.operationId !== request.operationId,
-            "Input identity conflict",
-          );
-      if (this.entries.size >= 512) {
-        for (const [key, e] of this.entries)
-          if (!e.flight && (e.seen || e.status === "rejected")) {
-            this.entries.delete(key);
-            break;
-          }
-        check(this.entries.size < 512, "Too many outstanding inputs");
-      }
+      this.reserve(request);
       entry = { request: JSON.parse(JSON.stringify(request)), status: "sending" };
       this.entries.set(k, entry);
     }
     const e = entry;
+    const attempt = (e.attempt = Symbol());
     const valid = () => gen === this.generation && this.entries.get(k) === e;
     e.status = "sending";
     e.flight = c
@@ -197,12 +281,24 @@ export class Inputs {
         return this.record(e, result);
       })
       .catch((err) => {
-        if (valid()) {
-          if (code(err) === -32010) this.revoke(request.sessionId);
-          else if (e.status === "sending") {
-            e.status = "unknown";
-            this.changed();
-          }
+        // Delivery describes this call, not a previous uncertain send of
+        // the same operation. A disconnect can precede local post failure.
+        const unsent =
+          err && typeof err === "object" && "delivery" in err && err.delivery === "not_sent";
+        if (valid() && code(err) === -32010) this.revoke(request.sessionId);
+        else if (
+          fresh &&
+          unsent &&
+          this.entries.get(k) === e &&
+          e.attempt === attempt &&
+          !e.seen &&
+          (!e.result || e.result.receipt.status === "missing")
+        ) {
+          this.entries.delete(k);
+          this.changed();
+        } else if (valid() && e.status === "sending") {
+          e.status = "unknown";
+          this.changed();
         }
         throw err;
       })
@@ -215,7 +311,8 @@ export class Inputs {
   async reconcile() {
     const jobs: Promise<unknown>[] = [];
     for (const e of this.entries.values())
-      if (e.status === "unknown" && !e.flight) jobs.push(this.lookup(key(e.request)));
+      if (e.status === "unknown" && !e.flight && !e.seen && e.local !== "withoutReceipt")
+        jobs.push(this.lookup(key(e.request)));
     await Promise.allSettled(jobs);
   }
 }

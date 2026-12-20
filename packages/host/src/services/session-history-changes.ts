@@ -1,3 +1,4 @@
+import { turnFileSummary } from "./session-history-turn-files.js";
 import { createHash } from "node:crypto";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
@@ -9,10 +10,11 @@ import { publishedHead, type directoryActivitySink } from "./session-directory-a
 import type { ChangeCursors, Recovery } from "./session-history-change-cursor.js";
 import type { HistoryCursorScope } from "./session-history-cursor.js";
 import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-history-index.js";
-import { historyJsonBytes } from "./session-history-item-size.js";
+import { fitHistoryItem, historyJsonBytes } from "./session-history-item-size.js";
 import type { HistoryRead, HistoryReadContext } from "./session-history-pages.js";
 import { readItem, scanChanges } from "./session-history-queries.js";
 import { historyTurnOf } from "./session-history-store.js";
+import { withChildLink, type ChildLinks } from "./session-child-links.js";
 
 type Method = "session-v2/sessions/changes";
 type Params = SessionV3Params<Method>;
@@ -65,6 +67,7 @@ function page(
   start: number | Recovery,
   limit: number,
   room: number,
+  links?: ChildLinks,
 ): HistoryRead<Changes> {
   const { watermark, incarnation, sessionId } = projection;
   const prior = typeof start === "number" ? undefined : start;
@@ -97,13 +100,30 @@ function page(
     const removed = kind === "removed" ? { turnId, itemId, removedOrdinal: ordinal } : undefined;
     // HistoryBatch stores JSON.stringify(publicItem) verbatim. Measure the
     // blob in SQLite before fetching any potentially oversized body.
-    const size =
+    const stored =
       kind === "items"
-        ? db.get<{ bytes: number }>(
-            "SELECT length(CAST(json AS BLOB)) AS bytes FROM items WHERE rowid = ?",
+        ? db.get<{ bytes: number; type: string }>(
+            "SELECT type,length(CAST(json AS BLOB)) AS bytes FROM items WHERE rowid = ?",
             [rowid],
-          )!.bytes
-        : historyJsonBytes(turn ?? removed);
+          )!
+        : undefined;
+    // Count the public capture window rather than charging private indexed
+    // detail against recovery or delivering it in a push.
+    // A goal can contain three independently escaped 64 KiB previews.
+    // Fit the whole row before charging the same JSON to recovery and push.
+    // A sub-agent carries a child Session id only from a verified link, never
+    // the copy Core folded into the stored row.
+    const preview =
+      stored?.type === "fileChange"
+        ? turnFileSummary(readItem(db, rowid))
+        : stored?.type === "subAgent"
+          ? withChildLink(readItem(db, rowid), links)
+          : stored?.type === "goal" && stored.bytes + continuing > room
+            ? fitHistoryItem(readItem(db, rowid), room - continuing)?.item
+            : undefined;
+    const size = preview
+      ? historyJsonBytes(preview)
+      : (stored?.bytes ?? historyJsonBytes(turn ?? removed));
     bytes += size;
     if (bytes + (prior?.bytes ?? 0) > limits.changesBudgetBytes) return reset();
     current = keys.next();
@@ -117,7 +137,7 @@ function page(
     if (turn) result.turns.push(turn);
     else if (removed) result.removed.push(removed);
     else {
-      const item = readItem(db, rowid);
+      const item = preview ?? readItem(db, rowid);
       if (
         historyJsonBytes(item) !== size ||
         item.updatedOrdinal !== ordinal ||
@@ -173,7 +193,7 @@ export function readChanges(
       const start = resume(projection.incarnation);
       if (typeof start !== "number" && "status" in start) return start;
       if (projection.incarnation !== incarnation) return expired;
-      return page(db, projection, scope, cursors, start, limit, room);
+      return page(db, projection, scope, cursors, start, limit, room, context.childLinks);
     },
     coverage,
   );

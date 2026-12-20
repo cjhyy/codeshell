@@ -13,8 +13,12 @@ import type {
 } from "../../preload/types";
 import React from "react";
 import { writeSettings } from "../settingsBus";
-import { transcriptsReducer, type TranscriptsMap } from "../transcriptsReducer";
-import { INITIAL_STATE, type MessagesReducerState } from "../types";
+import {
+  EMPTY_PET_LIVE_TURN,
+  petLiveTurnEvent,
+  petLiveTurnExited,
+  type PetLiveTurn,
+} from "./petLiveTurn";
 import {
   initialPetState,
   petStateReducer,
@@ -62,7 +66,7 @@ export interface PetStateContextValue {
   /** What she is saying in the turn still running. */
   chatDraft: PetChatDraft | null;
   /** The stream of the running turn only (for the live activity line). */
-  chatState: MessagesReducerState;
+  chatState: PetLiveTurn;
   chatBusy: boolean;
   isCurrentChatReferenceSession: (sessionId: string) => boolean;
   submitChat: (submission: PetChatSubmission) => Promise<void>;
@@ -185,10 +189,7 @@ export function PetStateProvider({
   const [surfaceablePendingCount, setSurfaceablePendingCount] = React.useState(0);
   const [peeks, setPeeks] = React.useState<PetPeek[]>([]);
   // Only the running turn's stream: the chat itself comes from Mimi's chat.
-  const [chatTranscripts, chatDispatch] = React.useReducer(
-    transcriptsReducer,
-    {} as TranscriptsMap,
-  );
+  const [chatState, setChatState] = React.useState<PetLiveTurn>(EMPTY_PET_LIVE_TURN);
 
   const isCurrentChatReferenceSession = React.useCallback(
     (sessionId: string): boolean =>
@@ -599,8 +600,7 @@ export function PetStateProvider({
     const applyWorkerExit = (): void => {
       // An explicit process exit is conclusive, unlike an expired RPC wait.
       setChatBusy(false);
-      if (streamActive)
-        chatDispatch({ type: "turn_end", bucket: PET_CHAT_BUCKET, reason: "error" });
+      if (streamActive) setChatState((current) => petLiveTurnExited(current));
       streamActive = false;
     };
     const applyStream = (envelope: StreamEventEnvelope): void => {
@@ -626,16 +626,7 @@ export function PetStateProvider({
             clientMessageId: event.clientMessageId,
           };
           // Each run starts its own stream; earlier runs are in her chat.
-          chatDispatch({ type: "evict", bucket: PET_CHAT_BUCKET });
-          if (event.clientMessageId)
-            chatDispatch({
-              type: "user_message",
-              bucket: PET_CHAT_BUCKET,
-              text: "",
-              clientMessageId: event.clientMessageId,
-              injected: true,
-              pending: false,
-            });
+          setChatState(EMPTY_PET_LIVE_TURN);
           setChatTurnId(event.clientMessageId ?? null);
         } else if (identity.runId) {
           // An injected message belongs to the leader run, but carries the follower's input id.
@@ -651,7 +642,7 @@ export function PetStateProvider({
             return;
         }
       }
-      chatDispatch({ type: "stream", bucket: PET_CHAT_BUCKET, event: envelope.event });
+      setChatState((current) => petLiveTurnEvent(current, event));
       if (child) return;
       if (
         event.type === "stream_request_start" &&
@@ -922,7 +913,6 @@ export function PetStateProvider({
     };
   }, [api, snapshotRetryDelay]);
 
-  const chatState = chatTranscripts[PET_CHAT_BUCKET] ?? INITIAL_STATE;
   const chatDraft = React.useMemo(
     () => petChatDraft(chatTurnId ?? undefined, chatState.messages),
     [chatTurnId, chatState.messages],
@@ -1013,7 +1003,7 @@ export const INERT_PET_CONTEXT: PetStateContextValue = {
   chatView: EMPTY_MIMI_CHAT_VIEW,
   chatPending: [],
   chatDraft: null,
-  chatState: INITIAL_STATE,
+  chatState: EMPTY_PET_LIVE_TURN,
   chatBusy: false,
   isCurrentChatReferenceSession: () => false,
   submitChat: async () => {},

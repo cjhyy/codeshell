@@ -22,7 +22,6 @@ const PATH_SCOPES = new Set(["file", "dir", "tool"]);
 const MAX_ID_LENGTH = 512;
 const MAX_NAME_LENGTH = 512;
 const MAX_PATH_LENGTH = 32_768;
-const MAX_HISTORY_LIMIT = 500;
 const MAX_TERMINAL_INPUT_LENGTH = 64 * 1024;
 const MAX_TERMINAL_DIMENSION = 1000;
 
@@ -309,34 +308,6 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
         boundedString(event.entryId, MAX_ID_LENGTH) &&
         Object.keys(event).every((key) => ["type", "target", "entryId"].includes(key));
       break;
-    case "room.history":
-      valid =
-        boundedString(event.roomId, MAX_ID_LENGTH) &&
-        optionalNonNegativeInteger(event.sinceSeq) &&
-        (event.page === undefined || typeof event.page === "boolean") &&
-        optionalBoundedString(event.cursor, 2048) &&
-        optionalBoundedString(event.requestId, MAX_ID_LENGTH) &&
-        (event.limit === undefined ||
-          (Number.isSafeInteger(event.limit) &&
-            (event.limit as number) >= 1 &&
-            (event.limit as number) <= 500)) &&
-        (event.cursor === undefined || (event.page === true && event.sinceSeq === undefined));
-      break;
-    case "room.itemDetail":
-      valid =
-        boundedString(event.roomId, MAX_ID_LENGTH) &&
-        boundedString(event.detailId, MAX_ID_LENGTH) &&
-        boundedString(event.toolId, MAX_ID_LENGTH) &&
-        boundedString(event.requestId, MAX_ID_LENGTH) &&
-        (event.part === "text" ||
-          (Number.isSafeInteger(event.part) &&
-            (event.part as number) >= 0 &&
-            (event.part as number) < 200)) &&
-        optionalNonNegativeInteger(event.offset) &&
-        Object.keys(event).every((key) =>
-          ["type", "roomId", "detailId", "toolId", "part", "offset", "requestId"].includes(key),
-        );
-      break;
     case "ccRoom.inspectApproval":
       valid =
         boundedString(event.roomId, MAX_ID_LENGTH) &&
@@ -368,29 +339,20 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
               (boundedString(event.modelKey, MAX_ID_LENGTH) &&
                 /^(codex|claude-code)\/[^\r\n\0]+$/.test(event.modelKey))))) &&
         optionalBoundedString(event.requestId, MAX_ID_LENGTH) &&
-        // A view never changes the model; subscribe-on-open is bounded like a subscribe.
         (event.view === undefined || (event.view === true && event.modelKey === undefined)) &&
-        (event.transcriptLimit === undefined || isBoundedHistoryLimit(event.transcriptLimit));
-      break;
-    case "ccRoom.subscribeTranscript":
-      valid =
-        boundedString(event.roomId, MAX_ID_LENGTH) &&
-        boundedString(event.sessionId, MAX_ID_LENGTH) &&
-        boundedPath(event.cwd) &&
-        isBoundedHistoryLimit(event.limit) &&
-        optionalMember(event.kind, KINDS);
-      break;
-    case "ccRoom.unsubscribeTranscript":
-      valid = boundedString(event.roomId, MAX_ID_LENGTH);
-      break;
-    case "ccRoom.readHistory":
-      valid =
-        boundedPath(event.cwd) &&
-        boundedString(event.sessionId, MAX_ID_LENGTH) &&
-        isBoundedHistoryLimit(event.limit) &&
-        optionalMember(event.kind, KINDS) &&
-        (event.before === undefined ||
-          (Number.isSafeInteger(event.before) && (event.before as number) >= 0));
+        Object.keys(event).every((k) =>
+          [
+            "type",
+            "requestId",
+            "kind",
+            "sessionId",
+            "cwd",
+            "mode",
+            "roomId",
+            "modelKey",
+            "view",
+          ].includes(k),
+        );
       break;
     case "session.subagentControl":
       valid =
@@ -514,16 +476,8 @@ function isPositiveInteger(value: unknown): value is number {
   return isNonNegativeInteger(value) && value > 0;
 }
 
-function optionalNonNegativeInteger(value: unknown): boolean {
-  return value === undefined || isNonNegativeInteger(value);
-}
-
 function optionalPositiveInteger(value: unknown): boolean {
   return value === undefined || isPositiveInteger(value);
-}
-
-function isBoundedHistoryLimit(value: unknown): value is number {
-  return isPositiveInteger(value) && value <= MAX_HISTORY_LIMIT;
 }
 
 function optionalQueueFlag(value: unknown): boolean {

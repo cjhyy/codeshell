@@ -1,0 +1,418 @@
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowDown, ChevronDown, ChevronUp } from "lucide-react";
+import type { SessionClient, SessionState, SessionView } from "@cjhyy/code-shell-session-client";
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { useT } from "../../i18n/I18nProvider";
+import { useStickToBottom } from "../../chat/stickToBottom";
+import { TranscriptScrollContext } from "../../chat/TranscriptScrollContext";
+import {
+  SessionScope,
+  current,
+  linkClass,
+  useRead,
+  useScope,
+  type SessionMessageActions,
+} from "./scope";
+import { useContextSelection } from "./ContextSelection";
+import { Turn } from "./Turn";
+import { Optimistic } from "./Item";
+
+export type { SessionMessageActions, TurnSelection, ToolPresentationRequest } from "./scope";
+
+// SessionView.state returns a new immutable projection on every read. Sample
+// once per notification, including the subscription race at first mount.
+function observe(client: SessionClient, inspection?: SessionView) {
+  let generation = 0;
+  function sample() {
+    const view = inspection ?? client.current;
+    return { view, state: view?.state, hello: client.hello, generation };
+  }
+  let snapshot = sample();
+  return {
+    retired: false,
+    get: () => snapshot,
+    subscribe(notify: () => void) {
+      const update = () => {
+        const next = sample();
+        if (
+          next.view !== snapshot.view ||
+          next.hello !== snapshot.hello ||
+          next.state?.incarnation !== snapshot.state?.incarnation ||
+          (next.state?.syncing && !snapshot.state?.syncing)
+        )
+          next.generation = ++generation;
+        snapshot = next;
+        notify();
+      };
+      const stop = client.observe(update);
+      update();
+      return stop;
+    },
+  };
+}
+const none: SessionMessageActions = {};
+export function SessionMessages({
+  client,
+  inspection,
+  actions = none,
+  sendEpoch,
+  target,
+  trailing,
+  onRetry,
+}: {
+  target?: { sessionId: string; projectId: string };
+  trailing?: React.ReactNode;
+  onRetry?: (id: string) => void;
+  client: SessionClient;
+  inspection?: SessionView;
+  actions?: SessionMessageActions;
+  sendEpoch?: number;
+}) {
+  const { t } = useT();
+  const [owner, setOwner] = useState(() => ({
+    client,
+    inspection,
+    store: observe(client, inspection),
+    serial: 0,
+  }));
+  const { store, serial } = owner;
+  // Two clients can address the very same journal. Their in-flight reads,
+  // disclosures and command handlers must never be shared.
+  if (owner.client !== client || owner.inspection !== inspection)
+    setOwner({ client, inspection, store: observe(client, inspection), serial: serial + 1 });
+
+  useLayoutEffect(() => {
+    store.retired = false;
+    return () => {
+      store.retired = true;
+    };
+  }, [store]);
+  const { view, state, hello, generation } = useSyncExternalStore(
+    store.subscribe,
+    store.get,
+    store.get,
+  );
+  if (target && !inspection) {
+    const same =
+      state?.session?.sessionId === target.sessionId &&
+      state.session.projectId === target.projectId &&
+      state.session.kind === "work" &&
+      !state.session.parentSessionId &&
+      state.session.source.origin !== "cli-room";
+    if (!same) {
+      const entries = client.localInputs(target.sessionId, target.projectId);
+      if (entries.length)
+        return (
+          <div className="flex-1 overflow-y-auto">
+            <div className="mx-auto max-w-4xl py-4">
+              {client.selectedSessionId === target.sessionId &&
+                state?.phase === "failed" &&
+                hello &&
+                view && (
+                  <button
+                    className={linkClass}
+                    type="button"
+                    onClick={() => {
+                      if (!store.retired && client.current === view && client.hello === hello)
+                        void view.refresh().catch(() => {});
+                    }}
+                  >
+                    {t("sessionItems.retry")}
+                  </button>
+                )}
+              {entries.map((entry) => (
+                <Optimistic
+                  key={entry.clientMessageId}
+                  entry={entry}
+                  onRetry={hello ? onRetry : undefined}
+                />
+              ))}
+            </div>
+          </div>
+        );
+      if (!view || !state || state.session)
+        return (
+          <div role="status" className="flex-1 p-5 text-center">
+            {t(hello ? "sessionItems.failed" : "sessionItems.offline")}
+          </div>
+        );
+    }
+  }
+  if (!view || !state) return null;
+  const session = state.session;
+  const phase = state.phase;
+  const notice = (
+    <div
+      className="p-5 text-center text-sm text-muted-foreground"
+      data-phase={phase}
+      role={phase === "failed" ? "alert" : "status"}
+    >
+      {phase !== "ready" && t(`sessionItems.${phase}`)}
+      {phase === "failed" && hello && (
+        <button
+          type="button"
+          className={linkClass}
+          onClick={() => {
+            if (!store.retired && (inspection ?? client.current) === view)
+              void view.refresh().catch(() => {});
+          }}
+        >
+          {t("sessionItems.retry")}
+        </button>
+      )}
+    </div>
+  );
+  if (!session) return notice;
+  const { hostId, projectId, sessionId } = session;
+  const identity = { hostId, projectId, sessionId };
+  // A question and the user item that answers it can belong to different
+  // turns. Require both ends of that link before suppressing the inline answer.
+  const replies = new Set<string>();
+  for (const item of state.visibleItems) {
+    if (item.type === "userMessage" && !item.parentItemId && item.answers && item.text.text)
+      replies.add(JSON.stringify([item.answers, item.itemId]));
+  }
+  const bound = inspection
+    ? () => !!hello && client.hello === hello && inspection === view
+    : current(client, view);
+  const active = () => !store.retired && bound() && store.get().generation === generation;
+  const key = JSON.stringify([hostId, projectId, sessionId, state.incarnation, serial, generation]);
+  return (
+    <SessionScope.Provider
+      key={key}
+      value={{
+        identity,
+        view,
+        actions: inspection ? none : actions,
+        active,
+        status: state.status,
+        replies,
+        browserReady: !!hello && phase === "ready" && !state.syncing,
+      }}
+    >
+      <Feed
+        state={state}
+        sendEpoch={sendEpoch}
+        trailing={trailing}
+        onRetry={active() ? onRetry : undefined}
+      >
+        {!hello ? (
+          <p role="status" className="p-2 text-center text-muted-foreground">
+            {t("sessionItems.offline")}
+          </p>
+        ) : (
+          phase !== "ready" && notice
+        )}
+      </Feed>
+    </SessionScope.Provider>
+  );
+}
+
+function firstVisible(el: HTMLElement, reverse = false) {
+  const turns = Array.from(el.querySelectorAll<HTMLElement>("[data-turn-id]"));
+  const bounds = el.getBoundingClientRect();
+  return (reverse ? turns.reverse() : turns).find((node) => {
+    const box = node.getBoundingClientRect();
+    return box.bottom > bounds.top && box.top < bounds.bottom;
+  });
+}
+
+function Feed({
+  state,
+  children,
+  sendEpoch,
+  trailing,
+  onRetry,
+}: {
+  trailing?: React.ReactNode;
+  onRetry?: (id: string) => void;
+  state: SessionState;
+  children: React.ReactNode;
+  sendEpoch?: number;
+}) {
+  const { view, active } = useScope(),
+    { t } = useT();
+  const { read, phase } = useRead();
+  const [direction, setDirection] = useState<"older" | "newer">();
+  const exhausted = useRef(new Set<string>());
+  const { ref, holdHistoryAnchor, preserveScrollOnChange, showJump, scrollToBottom, following } =
+    useStickToBottom<HTMLDivElement>({
+      trigger: state,
+      sendEpoch,
+      historyStartKey: state.turns[0]?.turnId,
+      onReadEarlier: () => move("older"),
+    });
+  function move(dir: "older" | "newer") {
+    if (
+      !ref.current ||
+      (phase !== "idle" && phase !== "error") ||
+      !active() ||
+      !(dir === "older" ? state.hasOlder : state.hasNewer)
+    )
+      return;
+    const edge = dir === "older" ? state.turns[0] : state.turns.at(-1);
+    const key = JSON.stringify([dir, edge?.turnId, state.watermark]);
+    if (exhausted.current.has(key)) return;
+    const anchor = firstVisible(ref.current, dir === "newer");
+    if (anchor) {
+      view.setAnchor({ turnId: anchor.dataset.turnId! });
+      holdHistoryAnchor(anchor);
+    }
+    setDirection(dir);
+    void read(
+      () => view[dir](),
+      (page) => {
+        if (!page.data.length) exhausted.current.add(key);
+        else exhausted.current.clear();
+      },
+    );
+  }
+  const restored = useRef(false);
+  useLayoutEffect(() => {
+    if (restored.current || !ref.current || !state.turns.length) return;
+    restored.current = true;
+    if (!state.anchor) return;
+    const el = ref.current;
+    const target = Array.from(el.querySelectorAll<HTMLElement>("[data-turn-id]")).find(
+      (r) => r.dataset.turnId === state.anchor?.turnId,
+    );
+    if (target) {
+      el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      holdHistoryAnchor(target);
+    }
+  }, [state, ref, holdHistoryAnchor]);
+  function remember() {
+    const el = ref.current;
+    if (!el || !active()) return;
+    if (el.scrollHeight - el.clientHeight - el.scrollTop < 2 && !state.hasNewer) view.setAnchor();
+    else {
+      const row = firstVisible(el);
+      if (row) view.setAnchor({ turnId: row.dataset.turnId! });
+    }
+  }
+  function edge(dir: "older" | "newer") {
+    const here = direction === dir;
+    return (
+      <div className="flex justify-center">
+        <button
+          type="button"
+          data-page={dir}
+          disabled={phase === "loading" || !active()}
+          className={linkClass + " inline-flex items-center gap-1"}
+          onClick={() => move(dir)}
+        >
+          {dir === "older" ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          {t(
+            here && phase === "error"
+              ? "sessionItems.retry"
+              : here && phase === "loading"
+                ? "sessionItems.loading"
+                : `sessionItems.${dir}`,
+          )}
+        </button>
+      </div>
+    );
+  }
+  const picker = useContextSelection(state);
+  const { byTurn, childRows } = visibleRows(state.visibleItems);
+  return (
+    <TranscriptScrollContext.Provider value={preserveScrollOnChange}>
+      <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        {picker?.header}
+        <div
+          ref={ref}
+          role="region"
+          tabIndex={0}
+          aria-label={t("sessionItems.history")}
+          data-session-feed=""
+          data-session-id={state.session?.sessionId}
+          aria-busy={state.syncing}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+          onScroll={remember}
+          onWheel={(event) => {
+            const el = event.currentTarget;
+            if (event.deltaY > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 80)
+              move("newer");
+          }}
+        >
+          <div className="mx-auto w-full max-w-4xl space-y-4 py-4">
+            {children}
+            {state.hasOlder && edge("older")}
+            {picker?.empty}
+            {state.turns.map((turn) => {
+              const row = (
+                <Turn
+                  key={turn.turnId}
+                  turn={turn}
+                  items={byTurn.get(turn.turnId) ?? []}
+                  childRows={childRows}
+                />
+              );
+              return picker ? picker.wrap(turn.turnId, row) : row;
+            })}
+            {state.hasNewer && edge("newer")}
+            {state.optimistic.map((entry) => (
+              <Optimistic key={entry.clientMessageId} entry={entry} onRetry={onRetry} />
+            ))}
+            {trailing}
+          </div>
+        </div>
+        {picker?.footer}
+        {!picker && showJump && !state.hasNewer && !following && (
+          <button
+            className="absolute bottom-3 left-1/2 rounded-full border bg-card p-2 shadow-sm"
+            type="button"
+            aria-label={t("sessionItems.bottom")}
+            onClick={() => {
+              view.setAnchor();
+              scrollToBottom();
+            }}
+          >
+            <ArrowDown size={16} />
+          </button>
+        )}
+      </div>
+    </TranscriptScrollContext.Provider>
+  );
+}
+
+// Entries are already in journal order. A summary can contain a child
+// decision without its parent. Surface waiters outside folded subtrees,
+// retaining their original address for SessionView.action.
+function visibleRows(items: SessionState["visibleItems"]) {
+  const byTurn = new Map<string, SessionItem[]>(),
+    childRows = new Map<string, SessionItem[]>();
+  const parents = new Set<string>();
+  const expired = new Set<SessionItem>(),
+    warnings = new Map<string, SessionItem>();
+  for (const item of items) {
+    if (item.type === "subAgent") parents.add(JSON.stringify([item.turnId, item.itemId]));
+    if (item.type === "goal" && item.goalId) {
+      const key = JSON.stringify([item.parentItemId, item.goalId, item.revision]);
+      if (
+        item.progress === "approaching_limit" ||
+        item.progress === "met" ||
+        item.progress === "exhausted" ||
+        item.event === "cleared"
+      ) {
+        const old = warnings.get(key);
+        if (old) expired.add(old);
+        if (item.progress === "approaching_limit") warnings.set(key, item);
+        else warnings.delete(key);
+      }
+    }
+  }
+  for (const item of items) {
+    if (expired.has(item)) continue;
+    const decision = item.type === "approval" || item.type === "question";
+    const waiting = decision && (item.status === "waiting" || item.status === "inProgress");
+    const parent = item.parentItemId && JSON.stringify([item.turnId, item.parentItemId]);
+    const nested = parent && !waiting && (!decision || parents.has(parent));
+    const map = nested ? childRows : byTurn;
+    const id = nested ? parent : item.turnId;
+    const list = map.get(id);
+    if (list) list.push(item);
+    else map.set(id, [item]);
+  }
+  return { byTurn, childRows };
+}

@@ -1,5 +1,14 @@
 /** Session v3 item and turn shapes. One definition for every client and the index. */
+import {
+  browserOperations,
+  browserCodes,
+  receiptPattern,
+  takeoverReasons,
+  takeoverStates,
+  downloadStates,
+} from "../session/item-fold/browser.js";
 import { z } from "zod";
+import { displayName, executionPath } from "../session/item-fold/capture-source.js";
 import { utf8Length } from "../session/item-fold/utf8.js";
 import {
   sessionItemChannels,
@@ -92,6 +101,32 @@ const worktree = z.strictObject({
   disposition: z.enum(["kept", "detached", "discarded"]).optional(),
 });
 
+export const toolImagePage = z
+  .array(
+    z.strictObject({
+      mediaType: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
+      /** UTF-8 bytes in the original Base64 text. */
+      totalLength: count.positive().max(limits.toolImageBytes).multipleOf(4),
+    }),
+  )
+  .min(1)
+  .max(limits.toolImages);
+
+const receiptId = z.string().max(128).regex(receiptPattern);
+const browserActivity = z.strictObject({
+  operation: z.enum(browserOperations),
+  milestone: z.boolean(),
+  code: z.enum(browserCodes).optional(),
+  failed: flag,
+  takeover: z
+    .strictObject({ id: receiptId, state: z.enum(takeoverStates), reason: z.enum(takeoverReasons) })
+    .optional(),
+  downloads: z
+    .array(z.strictObject({ id: receiptId, state: z.enum(downloadStates) }))
+    .min(1)
+    .max(16)
+    .optional(),
+});
 const tool = {
   /** Absent only for background work whose launching call was never recorded. */
   toolCallId: v3Id.optional(),
@@ -102,6 +137,8 @@ const tool = {
   isError: z.boolean().optional(),
   /** The body was removed before it reached the journal; there is nothing more to read. */
   withheld: flag,
+  images: toolImagePage.optional(),
+  imageCount: count.positive().optional(),
   summary: line.optional(),
   sandbox: z
     .strictObject({
@@ -117,6 +154,22 @@ const tool = {
   unfinished: flag,
 };
 
+const captureLabel = z.string().min(1).max(4096).refine(displayName);
+const capturePath = z.string().min(1).max(4096).refine(executionPath);
+const turnSource = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("unavailable"),
+    reason: z.enum(["outside", "unauthorized", "unverified", "not-git", "changed"]),
+  }),
+  z.strictObject({
+    kind: z.literal("git"),
+    scope: z.literal("turn-files"),
+    worktree: capturePath,
+    repository: capturePath,
+    branch: captureLabel.nullable(),
+    commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  }),
+]);
 const changedFile = z.strictObject({
   path: z.string().min(1).max(4096),
   status: z.enum(["added", "modified", "deleted"]).optional(),
@@ -131,7 +184,7 @@ const changedFile = z.strictObject({
   removed: count.optional(),
 });
 
-const goalQuestion = z.strictObject({
+export const goalQuestion = z.strictObject({
   level: z.enum(["preference", "consent"]),
   questions: z
     .array(
@@ -149,7 +202,7 @@ const goalQuestion = z.strictObject({
     .optional(),
 });
 
-export const sessionItem = z.discriminatedUnion("type", [
+const itemShape = z.discriminatedUnion("type", [
   z.strictObject({
     ...base,
     type: z.literal("userMessage"),
@@ -181,28 +234,75 @@ export const sessionItem = z.discriminatedUnion("type", [
     exitCode: z.number().int().optional(),
     signal: z.string().max(64).optional(),
   }),
-  z.strictObject({
-    ...base,
-    ...tool,
-    type: z.literal("fileChange"),
-    /** One tool call, the whole turn's summary, or files attributed to background work. */
-    scope: z.enum(["tool", "turn", "work"]),
-    files: z
-      .array(changedFile)
-      .max(limits.filesPerChange)
-      .refine(
-        (files) =>
-          files.reduce((sum, file) => sum + (file.diff ? utf8Length(file.diff.text) : 0), 0) <=
-          limits.itemDiffBudget,
+  z
+    .strictObject({
+      ...base,
+      ...tool,
+      type: z.literal("fileChange"),
+      /** One tool call, the whole turn's summary, or files attributed to background work. */
+      scope: z.enum(["tool", "turn", "work"]),
+      files: z
+        .array(changedFile)
+        .max(limits.filesPerChange)
+        .refine(
+          (files) =>
+            files.reduce((sum, file) => sum + (file.diff ? utf8Length(file.diff.text) : 0), 0) <=
+            limits.itemDiffBudget,
+        )
+        .optional(),
+      filesTruncated: flag,
+      cwd: z.string().max(4096).optional(),
+      complete: z.boolean().optional(),
+      omitted: count.optional(),
+      capturedAt: time.optional(),
+      captureSource: turnSource.optional(),
+      trackedPaths: z.array(capturePath).max(limits.filesPerChange).optional(),
+      toolCallIds: z.array(v3Id.refine(displayName)).max(limits.turnToolCalls).optional(),
+      omissions: z
+        .array(
+          z.strictObject({
+            path: captureLabel,
+            reason: captureLabel,
+          }),
+        )
+        .max(limits.filesPerChange + 1)
+        .optional(),
+      /** Whole entries in order: files, omissions, tracked paths, tool call ids. */
+      fileWindow: z
+        .strictObject({
+          offset: count,
+          total: count.max(limits.filesPerChange * 3 + 1 + limits.turnToolCalls),
+        })
+        .optional(),
+      /** Present when the files live in an isolated worktree, never merged with the workspace. */
+      worktree: worktree.optional(),
+    })
+    .refine((row) => {
+      const page = row.fileWindow;
+      if (
+        !page &&
+        !row.omissions &&
+        !row.captureSource &&
+        !row.trackedPaths &&
+        !row.toolCallIds &&
+        row.capturedAt === undefined
       )
-      .optional(),
-    filesTruncated: flag,
-    cwd: z.string().max(4096).optional(),
-    complete: z.boolean().optional(),
-    omitted: count.optional(),
-    /** Present when the files live in an isolated worktree, never merged with the workspace. */
-    worktree: worktree.optional(),
-  }),
+        return true;
+      if (
+        row.scope !== "turn" ||
+        row.parentItemId !== undefined ||
+        row.source.agentId !== undefined
+      )
+        return false;
+      if (row.complete && (row.omitted || row.omissions?.length)) return false;
+      if (!page) return true;
+      const size =
+        (row.files?.length ?? 0) +
+        (row.omissions?.length ?? 0) +
+        (row.trackedPaths?.length ?? 0) +
+        (row.toolCallIds?.length ?? 0);
+      return size > 0 && page.offset + size <= page.total && !row.files?.some((file) => file.diff);
+    }),
   z.strictObject({ ...base, ...tool, type: z.literal("fileRead") }),
   z.strictObject({ ...base, ...tool, type: z.literal("search") }),
   z.strictObject({ ...base, ...tool, type: z.literal("webSearch") }),
@@ -212,7 +312,14 @@ export const sessionItem = z.discriminatedUnion("type", [
     type: z.literal("mcpToolCall"),
     server: z.string().max(256).optional(),
   }),
-  z.strictObject({ ...base, ...tool, type: z.literal("toolCall") }),
+  z.strictObject({
+    ...base,
+    ...tool,
+    type: z.literal("toolCall"),
+    uiVisibility: z.enum(["milestones", "full"]).optional(),
+    browser: browserActivity.optional(),
+    browserBoundary: v3Ordinal.optional(),
+  }),
   z.strictObject({
     ...base,
     type: z.literal("subAgent"),
@@ -279,6 +386,8 @@ export const sessionItem = z.discriminatedUnion("type", [
     answer: largeText.optional(),
     /** The `userMessage` that carried an asynchronous answer. */
     answeredBy: v3Id.optional(),
+    /** Exact full display text, never inferred from two equal previews. */
+    answerMatchesText: flag,
   }),
   z.strictObject({
     ...base,
@@ -354,6 +463,23 @@ export const sessionItem = z.discriminatedUnion("type", [
     text: largeText,
   }),
 ]);
+export const sessionItem = itemShape.refine((item) => {
+  if (
+    item.type === "toolCall" &&
+    item.browser &&
+    (!item.uiVisibility || !item.toolCallId || item.source.channel !== "native" || item.withheld)
+  )
+    return false;
+  if (!("images" in item && item.images))
+    return !("imageCount" in item && item.imageCount !== undefined);
+  return (
+    !!item.toolCallId &&
+    !item.withheld &&
+    (item.type !== "fileChange" || item.scope === "tool") &&
+    item.imageCount !== undefined &&
+    item.images.length === Math.min(item.imageCount, limits.toolImages)
+  );
+});
 export type SessionItem = z.infer<typeof sessionItem>;
 export type SessionItemOf<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 
@@ -408,6 +534,7 @@ export const sessionTurn = z
     status: z.enum(sessionTurnStatuses),
     /** The `TerminalReason` the run ended with. */
     reason: z.string().max(128).optional(),
+    modelStop: z.enum(["refused", "filtered"]).optional(),
     completionKind: z.enum(["background_wait", "goal_control_stop", "limit_stop"]).optional(),
     error: largeText.optional(),
     startedAt: time.optional(),
@@ -424,6 +551,7 @@ export const sessionTurn = z
     items: z.array(sessionItem).max(limits.itemsPageMax).optional(),
     itemsView: itemsView.optional(),
   })
+  .refine((turn) => !turn.modelStop || (turn.status === "completed" && turn.reason === "completed"))
   .refine(
     (turn) =>
       turn.itemsView !== "summary" ||

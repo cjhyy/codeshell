@@ -14,21 +14,24 @@ import { useAccountFeature, openAccountSettings } from "../account/useAccountFea
 import { AccountFeatureEntry } from "../account/AccountFeatureEntry";
 import { useCloudDialogFocus } from "./useCloudDialogFocus";
 import { useT } from "../i18n";
-import type { Message } from "../messageTypes";
+import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 
 const FORK_CONTEXT_LIMIT = 2_000;
 
-function recentSandboxContext(messages: readonly Message[]): string {
+function recentSandboxContext(items: readonly SessionItem[]): string {
   const lines: string[] = [];
   let remaining = FORK_CONTEXT_LIMIT;
-  for (let index = messages.length - 1; index >= 0 && remaining > 0; index--) {
-    const message = messages[index]!;
+  for (let index = items.length - 1; index >= 0 && remaining > 0; index--) {
+    const item = items[index]!;
+    if (item.parentItemId) continue;
     const line =
-      message.kind === "user" || message.kind === "assistant"
-        ? `${message.kind}: ${message.text.trim()}`
-        : message.kind === "context_boundary"
-          ? message.contextTransfer?.summary.trim()
-          : undefined;
+      item.type === "userMessage"
+        ? `user: ${item.text.text.trim()}`
+        : item.type === "agentMessage"
+          ? `assistant: ${item.text.text.trim()}`
+          : item.type === "contextCompaction"
+            ? item.transferSummary?.text.trim()
+            : undefined;
     if (!line) continue;
     const excerpt = line.slice(0, remaining);
     lines.unshift(excerpt);
@@ -39,7 +42,8 @@ function recentSandboxContext(messages: readonly Message[]): string {
 
 export interface CloudSandboxSource {
   sessionId: string;
-  messages: readonly Message[];
+  /** The selected Session's items, as the shared client holds them. */
+  items(): readonly SessionItem[];
 }
 
 export function CloudProjectManager({
@@ -456,8 +460,8 @@ export function CloudProjectManager({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={busy || !sandboxSource.messages.length}
-                  onClick={() => setForkContext(recentSandboxContext(sandboxSource.messages))}
+                  disabled={busy || !sandboxSource.items().length}
+                  onClick={() => setForkContext(recentSandboxContext(sandboxSource.items()))}
                 >
                   {t("cloudManager.useSessionContext")}
                 </Button>

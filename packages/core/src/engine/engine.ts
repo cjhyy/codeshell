@@ -1,3 +1,5 @@
+import { providedSummaryFork, type ProvidedSummary } from "./provided-summary-fork.js";
+import { browserDisplay } from "./browser-display.js";
 import { expireRunContextReminders } from "./context-reminders.js";
 import { withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
@@ -82,7 +84,6 @@ import {
   type GoalTerminationReason,
 } from "../goal/lifecycle.js";
 import { loadPluginHooks } from "../plugins/loadPluginHooks.js";
-import { pluginAgentDirs } from "../plugins/installer/loadPluginAgents.js";
 import { registerSettingsShellHooks } from "../hooks/register-configured-hooks.js";
 import { observeRunCompaction } from "./run-compaction.js";
 import { ContextManager, type CompactStrategy } from "../context/manager.js";
@@ -135,7 +136,6 @@ import { TurnLoop } from "./turn-loop.js";
 import type { AskUserFn, AskUserAsyncFn } from "../tool-system/builtin/ask-user.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
 import { SettingsManager } from "../settings/manager.js";
-import { userHome } from "../utils/paths.js";
 import { getCredentialAccess } from "../credentials/access.js";
 import type { CapabilityOverride, CapabilityOverrides } from "../settings/schema.js";
 import {
@@ -173,6 +173,9 @@ import {
 } from "./engine-tool-registry.js";
 import { ModelPool, type ModelEntry } from "../llm/model-pool.js";
 import { AgentDefinitionRegistry } from "../agent/agent-definition-registry.js";
+import { loadAgentDefinitionsForCwd } from "./agent-definitions.js";
+
+export { loadAgentDefinitionsForCwd };
 import { defaultCacheDir } from "../llm/model-cache.js";
 import { detectProviderFromApiKey, buildModelPool } from "../onboarding.js";
 import { detectPastedNoise } from "../utils/task-sanitizer.js";
@@ -273,58 +276,11 @@ export interface EnqueueSteerResult {
 // engine.ts from growing and to sit next to personalizationFrom it composes.
 export { diskDefaultsFrom, type DiskDefaultPatch } from "./disk-defaults.js";
 
-/**
- * Resolve the LLM config for a spawned child Engine.
- * - `modelKey` set + present in pool → that model's config (pure entry-derived
- *   identity; the parent's llm is NOT consulted).
- * - otherwise (no key, no pool, or key miss) → the parent's llm unchanged.
- * Key miss is a soft fallback, NOT an error: a stale agent definition must not
- * crash the spawn.
- *
- * ClientDefaults (temperature/timeout/etc.) are inherited from the parent
- * Engine directly via EngineConfig.clientDefaults — they do not flow through
- * this helper because they're not part of LLMConfig anymore.
- */
 export { resolveChildLlm, resolveChildToolScope } from "./subagent-spawner.js";
 
 // resolveRunCwd moved to run-workspace.ts; re-exported here so
 // engine.resolve-cwd.test.ts keeps resolving it from engine.js unchanged.
 export { resolveRunCwd } from "./run-workspace.js";
-
-/**
- * Load reusable sub-agent role definitions, merging:
- *   1. project-level  <cwd>/.code-shell/agents/*.md   (ships built-ins)
- *   2. user-level     ~/.code-shell/agents/*.md        (user wins on name)
- * Names in `disabledAgents` are filtered out so the LLM never sees them.
- */
-
-export function loadAgentDefinitionsForCwd(
-  cwd: string,
-  disabledAgents: string[] = [],
-  disabledPlugins: string[] = [],
-): AgentDefinitionRegistry {
-  // userHome() (not raw homedir(), which bun caches at process start and never
-  // re-reads) so the user-agents dir honors a test's process.env.HOME override
-  // and stays consistent with the rest of the codebase's home resolution.
-  const home = userHome();
-  // Increasing priority; loadFromDirs is last-dir-wins. ORDER ENCODES POLICY:
-  // user (cross-project personal default, lowest) → plugins (reusable baseline)
-  // → project (highest). A repo's in-tree agent therefore overrides a same-named
-  // user agent. This REVERSES the previous user>project behavior (spec §7.2);
-  // the descriptor's shadowedSources surfaces the override so the UI can warn.
-  return AgentDefinitionRegistry.loadFromDirs(
-    [
-      { dir: `${home}/.code-shell/agents`, source: "user" },
-      ...pluginAgentDirs(disabledPlugins),
-      // No project context (no-project bucket): cwd is "". Skip the project
-      // source rather than synthesizing "/.code-shell/agents" at the FS root,
-      // which silently resolves to nothing and drops every project-level
-      // (built-in) agent from the list.
-      ...(cwd ? [{ dir: `${cwd}/.code-shell/agents`, source: "project" as const }] : []),
-    ],
-    disabledAgents,
-  );
-}
 
 /**
  * #7: apply a project's per-turn builtin capability override to a tool list.
@@ -342,13 +298,6 @@ export function applyBuiltinOverrideVisibility<T extends { name: string }>(
   return tools.filter((t) => override[t.name] !== "off");
 }
 
-/**
- * Compute a child Engine's tool scope.
- * - `allowlist` set → child enabled = allowlist minus nested-agent tools
- *   (a per-role tool whitelist, e.g. a read-only researcher).
- * - `allowlist` undefined → inherit parent enabled/disabled, always with the
- *   nested-agent tools forced into `disabled` (no grandchildren).
- */
 export class Engine {
   // Resolved per-session preset (injected catalog tools merged). Set in the
   // ctor; re-resolved by refreshRuntimeConfig on a preset hot-reload, which
@@ -928,11 +877,10 @@ export class Engine {
             };
           }
         }
-      } else if (this.config.llm.apiKey) {
-        // Auto-populate pool from the configured API key when no
-        // modelConnections[] are configured. This lets users who only have an
-        // env/seed API key still use /model to switch between the provider's
-        // available models.
+      } else if (this.config.llm.apiKey && this.config.settingsScope !== "isolated") {
+        // Isolated hosts supply the complete model configuration. Guessing a
+        // provider from a shared key prefix can send that key to a different
+        // endpoint. Only interactive settings scopes need seed-key discovery.
         this.autoPopulatePool(this.config.llm.apiKey, this.config.llm.baseUrl);
       }
 
@@ -1135,8 +1083,10 @@ export class Engine {
    */
   setBrowserBridge(
     bridge: import("../tool-system/browser-bridge.js").BrowserBridge | undefined,
+    visibility: EngineConfig["browserVisibility"] = "milestones",
   ): void {
     this.config.browserBridge = bridge;
+    this.config.browserVisibility = visibility;
   }
 
   setChildHostBindings(factory: EngineConfig["createChildHostBindings"]): void {
@@ -1317,24 +1267,8 @@ export class Engine {
   }
 
   /** Publish a fork from a summary the source's own model wrote. No model runs. */
-  createProvidedSummaryFork(
-    sourceSessionId: string,
-    options: { targetSessionId?: string; summary: string },
-  ): {
-    result: ForkSessionResult;
-    sourceRange: { fromEventId: string; toEventId: string };
-    estimatedTokens: number;
-  } {
-    const { sourceEventCount, ...sourceRange } =
-      this.sessionManager.wholeSourceRange(sourceSessionId);
-    const estimatedTokens = estimateTokens([{ role: "user", content: options.summary }]);
-    const result = this.sessionManager.createSummaryFork(sourceSessionId, {
-      ...options,
-      ...sourceRange,
-      sourceEventCount,
-      estimatedTokens,
-    });
-    return { result, sourceRange, estimatedTokens };
+  createProvidedSummaryFork(sourceSessionId: string, options: ProvidedSummary) {
+    return providedSummaryFork(this.sessionManager, sourceSessionId, options);
   }
 
   createSelectionFork(sourceSessionId: string, options: SelectionForkOptions): ForkSessionResult {
@@ -1657,6 +1591,11 @@ export class Engine {
         : createTurnOutcomeTracker(
             (toolName) => this.toolRegistry.getTool(toolName)?.bookkeeping === true,
           );
+    const display = browserDisplay(
+      this.toolRegistry,
+      this.config.browserVisibility ?? "full",
+      this.config.origin === "automation" && !!options?.pendingHostInput,
+    );
     const wrappedOnStream = buildWrappedOnStream({
       outputJournal: createRunOutputJournalPolicy(
         this.sessionManager,
@@ -1665,7 +1604,7 @@ export class Engine {
       ),
       userOnStream,
       prepareEvent: (event) => {
-        event = runTiming.prepareEvent(event);
+        event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
         return event.type === "session_started"
@@ -1711,6 +1650,7 @@ export class Engine {
       options,
       cwd,
       workspaceContext,
+      authoritativeWorkspaceContext,
       runPermissionMode,
       runPlanMode,
       profile,
@@ -2689,6 +2629,7 @@ export class Engine {
     options: EngineRunOptions | undefined;
     cwd: string;
     workspaceContext: import("../workspace/workspace-context.js").WorkspaceContext;
+    authoritativeWorkspaceContext: boolean;
     runPermissionMode: NonNullable<EngineConfig["permissionMode"]>;
     runPlanMode: boolean;
     profile: RunBehaviorProfile | undefined;
@@ -2740,6 +2681,7 @@ export class Engine {
       presetName: this.preset.name,
       cwd,
       workspaceContext,
+      ...(args.authoritativeWorkspaceContext && { projectWorkspaceContext: workspaceContext }),
       permissionMode: runPermissionMode,
       modelPool: this.modelPool,
       subAgentWorktree: this.composition.engine.sessionWorkspaces[0]?.value.subAgentWorktree,
@@ -4277,24 +4219,7 @@ export class Engine {
     this.lastAppliedConfigVersion = version;
   }
 
-  /**
-   * Inject context into a session's transcript without triggering a LLM turn.
-   * The injected content appears as an assistant message so the LLM can see it
-   * in subsequent conversations. The transcript auto-flushes to disk.
-   *
-   * Also updates the in-memory compacted message cache so the next
-   * engine.run() call for this session picks up the injected content
-   * instead of a stale snapshot from the previous run.
-   */
-  /**
-   * Read a session's persisted active goal WITHOUT resuming it (cheap — reads
-   * only state.json via SessionManager.readActiveGoal). The desktop host calls
-   * this on session load to re-surface the goal block + its Cancel button: a
-   * persistent goal lives only in state.goalLifecycle and is never replayed from
-   * the transcript, so after a reload of an aborted goal run the UI would
-   * otherwise show nothing (the "goal 还在但页面不显示、取消不了" bug). Returns
-   * undefined when the session is unknown or has no active goal.
-   */
+  /** Read the durable goal without resuming a session. */
   getGoal(sessionId: string): GoalConfig | undefined {
     return this.sessionManager.readActiveGoal(sessionId);
   }
@@ -4320,15 +4245,7 @@ export class Engine {
    * Edit or pause/resume a persisted goal. Mid-run edits reach the live run at
    * the next step boundary (see {@link LiveGoalControl.update}).
    */
-  updateGoal(
-    sessionId: string,
-    patch: {
-      objective?: string;
-      paused?: boolean;
-      expectedGoalId?: string;
-      expectedRevision?: number;
-    },
-  ): GoalConfig | undefined {
+  updateGoal(sessionId: string, patch: Parameters<LiveGoalControl["update"]>[1]): GoalConfig | undefined {
     return this.goalControl.update(sessionId, patch);
   }
 

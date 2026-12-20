@@ -27,10 +27,6 @@ export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
       "dream-worker": resolve(root, "src/host/composition/dream-worker.ts"),
       "skill-worker": resolve(root, "src/host/composition/skill-worker.ts"),
       "activity-history-worker": resolve(root, "src/main/activity-history-worker.ts"),
-      "session-transcript-cache-worker": resolve(
-        root,
-        "src/main/session-transcript-cache-worker.ts",
-      ),
     },
     bundle: true,
     platform: "node",

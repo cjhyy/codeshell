@@ -216,6 +216,11 @@ export function everyItem(
   }
   throw new Error("the listing never ended");
 }
+/** Every top-level item the production v3 reader returns for a Session in `root`, a real
+ * sessions directory written by someone else. The index lives in a fresh home. */
+export function hostItems(root: string, sessionId: string): SessionItem[] {
+  return everyItem(reader({ ...home(), root }).pages, { sessionId });
+}
 export const ids = (items: readonly { turnId: string; itemId: string }[]) =>
   items.map((item) => `${item.turnId}/${item.itemId}`);
 

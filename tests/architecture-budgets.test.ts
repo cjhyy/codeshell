@@ -555,7 +555,6 @@ describe("architecture growth budgets", () => {
       // The previous Server room surface now has a focused authority entry and
       // a reader that does not bring in CLI lifecycles or process ownership.
       "packages/host/src/index.external-rooms.ts": 1,
-      "packages/host/src/index.external-room-history.ts": 2,
       "packages/coding/src/external-runtimes/legacy-rooms/index.ts": 4,
       // +1 for conversation-session.ts, which re-exports the four modules
       // behind entering a Work Session from a chat (route record, IM list,

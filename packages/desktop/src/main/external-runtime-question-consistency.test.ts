@@ -16,11 +16,11 @@ import {
   bindExternalRuntimeOutput,
 } from "./external-runtime-state";
 import { transcriptToFoldItems } from "./transcript-reader";
-import { foldTranscript } from "../renderer/automation/foldTranscript";
+import { project } from "../../scripts/session-items-fixture";
 import { projectAskUserToolCards } from "../renderer/messages/askUserToolProjection";
 import { readApprovalSubmission, externalDecisionPayload } from "../preload/approval-submission";
 import { submitAskUserAnswer } from "../renderer/app/submitAskUserAnswer";
-import { transcriptsReducer } from "../renderer/transcriptsReducer";
+import { mainChatReducer } from "../renderer/app/mainChatLocal";
 import { findAskUserOrigin } from "../renderer/streamRouting";
 import { questionAnswerTooLong } from "../shared/structured-question-answer";
 import type { ExternalRuntimeSessionOptions } from "@cjhyy/code-shell-capability-coding/external-runtimes";
@@ -247,18 +247,11 @@ async function start({
     expect(states).toHaveLength(1);
     expect(t.getEvents("external_run_result")).toHaveLength(1);
     expect(j.filter((e) => e.type === "turn_complete")).toHaveLength(1);
-    const items = transcriptToFoldItems(
-      t
-        .getEvents()
-        .map((e) => JSON.stringify(e))
-        .join("\n"),
-    );
-    const cold: any[] = foldTranscript(items).messages;
-    const projected: any[] = projectAskUserToolCards(cold, tr as any) as any;
+    const cold = project(j, sessionId)
+      .open.turns.flatMap((turn) => turn.items ?? [])
+      .filter((item) => item.type === "question");
     return {
-      items,
       cold,
-      projected,
       results: t.getEvents("tool_result").map((e) => e.data),
       starts: t.getEvents("tool_use").map((e) => e.data),
     };
@@ -359,8 +352,7 @@ for (const [caseName, id, name, field, indices, draft, want] of [
     if (indices.length) expect(args.optionsOnly).toBe(true);
     const bucket = "proj::" + biz;
     let state: any = {};
-    const put = (action: any) => (state = transcriptsReducer(state, { bucket, ...action }));
-    put({ type: "stream", event: f.live[0] });
+    const put = (action: any) => (state = mainChatReducer(state, { bucket, ...action }));
     const presentation = {
       type: "ask_user",
       question: q,
@@ -399,7 +391,6 @@ for (const [caseName, id, name, field, indices, draft, want] of [
     f.stop();
     const h = await f.complete();
     put({ type: "ask_user_answered", requestId: card.requestId, answer });
-    for (const event of f.live.slice(1)) put({ type: "stream", event });
     const visible = projectAskUserToolCards(state[bucket].messages, tr as any);
     expect(visible.filter((x) => x.kind === "ask_user" || x.kind === "tool")).toHaveLength(1);
     expect(f.cards).toHaveLength(1);
@@ -417,19 +408,20 @@ for (const [caseName, id, name, field, indices, draft, want] of [
       question: outcome,
     });
     expect(f.j[1].result.question).toEqual(outcome);
-    const tools = h.cold.filter((x) => x.kind === "tool");
-    expect(tools).toHaveLength(1);
-    expect(JSON.parse(tools[0].args).requestId).toBe(id);
-    expect(tools[0].question).toEqual(outcome);
-    const shown = h.projected.filter((x) => x.kind === "ask_user");
-    expect(shown).toHaveLength(1);
-    expect(shown[0].answer).toBe(answer);
+    expect(h.cold).toHaveLength(1);
+    const [question] = h.cold;
+    expect(question).toMatchObject({
+      toolCallId: args.toolCallId,
+      args: { value: { requestId: id } },
+      outcome: "answered",
+      answer: { text: answer },
+    });
     observation(caseName, {
       args,
       reply,
       record: h.results[0],
-      cold: tools[0].question,
-      rendered: shown[0].answer,
+      cold: question!.outcome,
+      rendered: question!.answer?.text,
       cards: f.cards.length,
       resolutions: f.closed.length,
       logged: f.log.length,
@@ -499,7 +491,9 @@ for (const mode of [
     const outcome = status === "answered" ? { status, answer: input } : { status };
     expect(h.results).toHaveLength(1);
     expect(h.results[0].question).toEqual(outcome);
-    expect(h.cold.find((x) => x.kind === "tool").question).toEqual(outcome);
+    expect(h.cold).toHaveLength(1);
+    expect(h.cold[0]?.outcome).toBe(status === "timed_out" ? "timedOut" : status);
+    expect(h.cold[0]?.answer?.text).toBe(status === "answered" ? input : undefined);
     expect(f.j[1].result.question).toEqual(outcome);
     if (status === "answered") expect(reply.result.content["字段 / v.2"]).toBe(input);
     else {
@@ -511,30 +505,14 @@ for (const mode of [
       expect(h.results[0].result).toBeUndefined();
     }
     if (["timeout", "withdraw", "session-cancel"].includes(mode)) expect(f.log).toHaveLength(0);
-    const msg = h.cold.find((x) => x.kind === "tool");
-    const projection = projectAskUserToolCards(
-      [
-        msg,
-        {
-          kind: "ask_user",
-          id: "live",
-          toolCallId: card.request.args.toolCallId,
-          requestId: rid,
-          question: q,
-          answer: f.closed[0].answer,
-          multiSelect: !!card.request.args.multiSelect,
-        },
-      ],
-      tr as any,
-    )[0] as any;
     observation(mode, {
       approved: f.closed[0].approved,
       mainAnswerLength: f.closed[0].answer?.length,
       manualLog: f.log[0]?.result,
       reply: reply.result.action,
       record: status,
-      liveShown: projection.answer?.length,
-      coldShown: h.projected.find((x) => x.kind === "ask_user")?.answer?.slice(0, 32),
+      liveShown: f.closed[0].answer?.length,
+      coldShown: h.cold[0]?.answer?.text.slice(0, 32),
     });
   });
 }
@@ -570,10 +548,11 @@ for (const mode of ["end_turn", "cancelled", "interrupt", "close", "revoke", "di
     expect(h.results[0].toolCallId).toBe(card.request.args.toolCallId);
     expect(h.results[0].result).toBeUndefined();
     expect((h.results[0].question as any)?.answer).toBeUndefined();
-    expect(h.cold.filter((x) => x.kind === "tool" && x.status === "running")).toHaveLength(0);
-    const tool = h.cold.find((x) => x.kind === "tool");
+    expect(h.cold).toHaveLength(1);
+    const tool = h.cold[0]!;
+    expect(tool.status).toBe("completed");
     expect(h.starts[0].args).toMatchObject({ requestId: 60 });
-    expect(tool.question).toEqual({ status: "cancelled" });
+    expect(tool.outcome).toBe("cancelled");
     expect(f.j.slice(-2)).toMatchObject([
       {
         type: "tool_result",
@@ -581,15 +560,14 @@ for (const mode of ["end_turn", "cancelled", "interrupt", "close", "revoke", "di
       },
       { type: "turn_complete" },
     ]);
-    expect(h.projected.filter((x) => x.kind === "ask_user")).toHaveLength(1);
     observation(mode, {
       wireResults: f.wire.filter((e) => e.id === 60),
       journal: f.j.map((e) => e.type),
       terminal: f.j.at(-1).reason,
       syntheticError: h.results[0].error,
-      question: tool.question ?? null,
+      question: tool.outcome,
       coldStatus: tool.status,
-      coldCards: h.projected.filter((x) => x.kind === "ask_user").length,
+      coldCards: h.cold.length,
       pending: f.a.pendingCount,
       closed: f.closed.length,
     });
@@ -793,8 +771,7 @@ test("contract no answered receipt paired with skipped cold outcome on long free
   expect(questionAnswerTooLong(answer, card.request.args.maxAnswerLength)).toBe(false);
   expect(questionAnswerTooLong(rejected, undefined)).toBe(false);
   let state: any = {};
-  const put = (action: any) => (state = transcriptsReducer(state, { bucket: biz, ...action }));
-  put({ type: "stream", event: f.live[0] });
+  const put = (action: any) => (state = mainChatReducer(state, { bucket: biz, ...action }));
   put({
     type: "ask_user",
     question: q,
@@ -821,9 +798,8 @@ test("contract no answered receipt paired with skipped cold outcome on long free
   });
   f.stop();
   const h = await f.complete();
-  const recorded = h.cold.find((x) => x.kind === "tool");
+  const recorded = h.cold[0]!;
   put({ type: "ask_user_answered", requestId: card.requestId, answer });
-  for (const event of f.live.slice(1)) put({ type: "stream", event });
   const visible = projectAskUserToolCards(state[biz].messages, tr as any).find(
     (x) => x.kind === "ask_user",
   ) as any;
@@ -832,10 +808,11 @@ test("contract no answered receipt paired with skipped cold outcome on long free
     shownLength: visible.answer.length,
     manual: f.log[0]?.result,
     wire: reply.result.action,
-    cold: recorded.question.status,
+    cold: recorded.outcome,
   });
   expect(visible.answer).toBe(answer);
-  expect(recorded.question).toEqual({ status: "answered", answer });
+  expect(recorded.outcome).toBe("answered");
+  expect(recorded.answer?.text).toBe(answer);
   expect(f.log.map((entry) => entry.result)).toEqual(["answered"]);
 });
 test("contract pending question preserves a typed cancellation across a cancelled terminal", async () => {
@@ -848,15 +825,14 @@ test("contract pending question preserves a typed cancellation across a cancelle
   expect(f.a.pendingCount).toBe(0);
   expect(f.closed[0].requestId).toBe(card.requestId);
   expect(h.results).toHaveLength(1);
-  const call = h.cold.find((x) => x.kind === "tool");
+  const call = h.cold[0]!;
   observation("cancelled-UI-crosscheck", {
     wire: r.result.action,
     live: f.live.map((x) => x.type),
     journal: f.j.map((x) => x.type),
-    error: call.error,
-    cold: call.question ?? null,
+    cold: call.outcome,
   });
-  expect(call.question).toEqual({ status: "cancelled" });
+  expect(call.outcome).toBe("cancelled");
 });
 
 test("ordinary unfinished tools retain their existing fallback on a cancelled ACP turn", async () => {
@@ -1082,7 +1058,7 @@ function cancellationRecords(
 ) {
   const { toolCallId: id, requestId } = card.request.args;
   const results = history.results.filter((row) => row.toolCallId === id);
-  const cold = history.cold.filter((row) => row.kind === "tool" && row.id === id);
+  const cold = history.cold.filter((row) => row.toolCallId === id);
   const forCall = (rows: typeof f.live) =>
     rows.filter((event) => event.type === "tool_result" && event.result.id === id);
   expect(history.starts.filter((row) => row.toolCallId === id)).toMatchObject([
@@ -1090,7 +1066,7 @@ function cancellationRecords(
   ]);
   return {
     transcript: results.map((row) => ({ question: row.question, answer: row.result })),
-    cold: cold.map((row) => row.question),
+    cold: cold.map((row) => row.outcome),
     journal: forCall(f.j).map((event) => event.result.question),
     live: forCall(f.live).map((event) => event.result.question),
   };
@@ -1098,7 +1074,7 @@ function cancellationRecords(
 
 const oneCancellation = {
   transcript: [{ question: cancelledQuestion, answer: undefined }],
-  cold: [cancelledQuestion],
+  cold: ["cancelled"],
   journal: [cancelledQuestion],
   live: [cancelledQuestion],
 };

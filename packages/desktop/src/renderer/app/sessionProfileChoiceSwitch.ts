@@ -1,4 +1,4 @@
-import type { SessionIndex, SessionSummary } from "../../shared/session-catalog";
+import type { SessionIndex, SessionSummary } from "../../shared/workbench-session";
 import type { TFunction } from "../i18n/I18nProvider";
 import {
   sessionProfileChoice,
@@ -27,7 +27,7 @@ export interface SessionProfileChoiceSwitchDeps {
     sessionId: string,
     choice: SessionProfileChoice | undefined,
   ) => SessionIndex;
-  publishIndex: (projectId: string | null, index: SessionIndex) => void;
+
   persist: (engineSessionId: string, choice: SessionProfileChoice) => Promise<unknown>;
   notify: (message: string, variant?: "error") => void;
   t: TFunction;
@@ -54,12 +54,12 @@ export async function switchSessionProfileChoice(
   }
   if (!newest()) return "superseded";
 
-  deps.publishIndex(projectId, deps.writeLocal(projectId, session.id, choice));
+  deps.writeLocal(projectId, session.id, choice);
   try {
     await deps.persist(session.engineSessionId ?? session.id, choice);
   } catch (error) {
     if (!newest()) return "superseded";
-    deps.publishIndex(projectId, deps.writeLocal(projectId, session.id, previous));
+    deps.writeLocal(projectId, session.id, previous);
     // A failed save is always visible, even after the user moved on.
     deps.notify(
       deps.t("digitalHumans.sessionBinding.failed", {

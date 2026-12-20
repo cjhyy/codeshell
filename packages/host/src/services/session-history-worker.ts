@@ -8,6 +8,7 @@ import { ChangeCursors } from "./session-history-change-cursor.js";
 import { HistoryCursorCodec } from "./session-history-cursor.js";
 import { SessionHistoryIndex } from "./session-history-index.js";
 import { SessionHistoryPages } from "./session-history-pages.js";
+import { directoryChildLinks } from "./session-child-links.js";
 
 export type { SessionHistoryReadCommand, SessionHistoryReadReply };
 
@@ -73,12 +74,21 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
     ): SessionHistoryReadReply<Command> {
       type Reply = SessionHistoryReadReply<Command>;
       if (closed) return { status: "unavailable" };
-      const prepared = prepareSessionHistoryRead(command, sink.registration);
+      const prepared = prepareSessionHistoryRead(command, sink.registration, (id, coverage) =>
+        directoryChildLinks(sink.database, sessionsRoot, id, coverage),
+      );
       if (typeof prepared !== "function") return prepared as Reply;
       return withIndex((current) => {
         pages ??= new SessionHistoryPages(current, cursors, changes);
         return prepared(pages, current, sessionsRoot);
       }) as Reply;
+    },
+    /** Rows of one Quick Chat, or of every Quick Chat when no id is given. */
+    purgeQuickChats(sessionId?: string) {
+      return withIndex((current) => ({
+        status: "ok" as const,
+        purged: current.purgeQuickChats(sessionId),
+      }));
     },
     close() {
       if (closed) return;

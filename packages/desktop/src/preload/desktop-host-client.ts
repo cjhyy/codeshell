@@ -1,10 +1,17 @@
+import {
+  desktopSessionAttachmentMethod,
+  type DesktopSessionBridge,
+  type DesktopSessionEvent,
+} from "../shared/session-transport.js";
+import type { Notice } from "@cjhyy/code-shell-session-client";
+import { DesktopSessionPort, SessionInputScopes } from "./session-port.js";
+import { deliverSessionInput, SessionInputNotSent } from "./session-input-delivery.js";
 import { isDesktopSessionId } from "../shared/disk-session-query.js";
 import {
-  encodeSessionInputIntent,
-  sessionInputConflict,
   sessionV2,
-  SessionNegotiation,
-  sessionV3,
+  unassignedSessionProject,
+  isSessionHistoryReadMethod,
+  sessionHistoryPageBytes,
   type SessionHistoryReadMethod,
   type SessionSubscriptionMethod,
   type SessionV3Params,
@@ -13,12 +20,10 @@ import {
   type SessionV3Notification,
   type SessionV3NotificationName,
   type SessionInputKey,
-  type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
 import { SessionHostConnectionError, SessionV2Reader } from "@cjhyy/code-shell-web/session-v2";
 import {
   memorySessionInputAttempts,
-  sameSessionInputKey,
   type SessionInputAttempts,
 } from "./session-input-attempts";
 import { workbenchEditLabel, type WorkbenchEdits, type WorkbenchEdit } from "../shared/workbench-edits.js";
@@ -28,9 +33,7 @@ import type { TerminalCommands, TerminalEvents } from "../shared/pty.js";
 import type { DesktopAgentMethod } from "../shared/desktop-agent-methods";
 import {
   agentDeliveryMessage,
-  SESSION_INPUT_NOT_POSTED,
   SESSION_INPUT_PORT_CHANGED,
-  sessionInputAwaitingConfirmation,
 } from "../shared/agent-delivery.js";
 import {
   DesktopHostErrors,
@@ -63,7 +66,6 @@ const concurrentReads = 32;
 // Network-backed discoveries have their own protocol or provider deadline.
 const serviceDeadlines: ReadonlySet<keyof DesktopBusinessReads> = new Set([
   "ccRoom/sessions",
-  "ccRoom/history",
   "models/provider",
   "models/meta",
   "skills/checkUpdate",
@@ -116,12 +118,6 @@ function agentDeliveryError(
   return Object.assign(rpcError(code, message), { data: { delivery } });
 }
 
-class SessionInputNotSent extends Error {
-  constructor(cause: unknown) {
-    super(SESSION_INPUT_NOT_POSTED, { cause });
-  }
-}
-
 function supportsProviderCatalog(result: unknown): boolean {
   if (typeof result !== "object" || result === null) return false;
   const capabilities = result as Record<string, unknown>;
@@ -156,6 +152,22 @@ type DirectoryListener = (notice: DirectoryNotice) => void;
 export class DesktopHostClient {
   readonly sessionV2 = new SessionV2Reader(true);
   private port?: MessagePort;
+  private frameGeneration?: number;
+  private sessionReader?: 2 | 3;
+  private deniedSessions = new Set<string>();
+  private sessionsRevoked = false;
+  private sessionPort?: DesktopSessionPort;
+  private sessionReceiver?: (event: DesktopSessionEvent) => void;
+  readonly sessionV3: DesktopSessionBridge = {
+    unassignedProject: unassignedSessionProject,
+    createDraftId: (projectId) => {
+      if (!this.sessionPort || !this.sessionReceiver || !this.methods.has("agent/run"))
+        throw new Error("Native Session creation unavailable");
+      return this.sessionPort.createDraftId(projectId);
+    },
+    listProject: async (projectId, limit) => this.sessionPort?.listProject(projectId, limit),
+    listen: (receive) => this.listenSessions(receive),
+  };
   private readonly methods = new Set<string>();
   private readonly negotiatedMethods = new Set<string>();
   private approvalRead = 0;
@@ -207,20 +219,46 @@ export class DesktopHostClient {
     };
   }
 
-  async attach(port: MessagePort): Promise<void> {
+  async attach(port: MessagePort, frameGeneration?: number): Promise<void> {
+    if (this.port === port) return;
+    if (
+      frameGeneration !== undefined &&
+      this.frameGeneration !== undefined &&
+      frameGeneration < this.frameGeneration
+    ) {
+      port.close();
+      return;
+    }
     if (this.port) this.disconnect("reconnecting", DesktopHostErrors.revoked);
     else if (this.status === "unavailable") this.publish("reconnecting");
+    this.frameGeneration = frameGeneration;
     this.port = port;
+    this.deniedSessions = new Set();
+    this.sessionsRevoked = false;
     port.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (this.port !== port) return;
       if (
         data && typeof data === "object" &&
         "jsonrpc" in data && data.jsonrpc === "2.0" && !("id" in data) &&
         "method" in data && data.method === "session-v2/accessRevoked" &&
-        "params" in data && data.params && typeof data.params === "object"
+        "params" in data && data.params && typeof data.params === "object" &&
+        !Array.isArray(data.params) && Object.keys(data.params).every((key) => key === "sessionId")
       ) {
         const { sessionId } = data.params as { sessionId?: unknown };
-        if (sessionId === undefined || isDesktopSessionId(sessionId)) this.sessionV2.revoke(sessionId);
+        if (sessionId === undefined || isDesktopSessionId(sessionId)) {
+          if (sessionId === undefined) this.sessionsRevoked = true;
+          else this.deniedSessions.add(sessionId);
+          this.sessionV2.revoke(sessionId);
+          this.sessionPort?.revoke(sessionId);
+          this.sessionReceiver?.(
+            sessionId === undefined
+              ? { type: "unbound" }
+              : {
+                  type: "notice",
+                  notice: { method: "session-v2/accessRevoked", params: { sessionId } },
+                },
+          );
+        }
         return;
       }
       if (
@@ -275,6 +313,25 @@ export class DesktopHostClient {
       }
       if (
         this.status === "ready" &&
+        this.sessionPort &&
+        data &&
+        typeof data === "object" &&
+        "jsonrpc" in data &&
+        data.jsonrpc === "2.0" &&
+        !("id" in data) &&
+        "method" in data &&
+        data.method === "host/workSessionRegistered" &&
+        "params" in data &&
+        data.params &&
+        typeof data.params === "object" &&
+        "sessionId" in data.params &&
+        isDesktopSessionId(data.params.sessionId)
+      ) {
+        this.sessionReceiver?.({ type: "registered", sessionId: data.params.sessionId });
+        return;
+      }
+      if (
+        this.status === "ready" &&
         data &&
         typeof data === "object" &&
         "jsonrpc" in data &&
@@ -291,6 +348,10 @@ export class DesktopHostClient {
           const method = data.method as SessionV3NotificationName;
           const parsed = sessionV3Notifications[method].safeParse(data.params);
           if (parsed.success) {
+            const epoch = "epoch" in data ? data.epoch : undefined;
+            if (epoch !== undefined && (typeof epoch !== "string" || !epoch || epoch.length > 256)) return;
+            const event = { method, params: parsed.data, ...(epoch && { epoch }) } as Notice;
+            if (this.sessionPort?.accepts(event)) this.sessionReceiver?.({ type: "notice", notice: event });
             if (
               method !== "session-v2/session/upserted" &&
               method !== "session-v2/session/removed"
@@ -324,6 +385,18 @@ export class DesktopHostClient {
         const ids = data.params.sessionIds.filter(
           (id: unknown): id is string => typeof id === "string" && id.length > 0,
         );
+        if (
+          "jsonrpc" in data &&
+          data.jsonrpc === "2.0" &&
+          ids.every(isDesktopSessionId) &&
+          ids.length === data.params.sessionIds.length &&
+          this.status === "ready"
+        ) {
+          this.sessionReceiver?.({
+            type: "notice",
+            notice: { method: "host/streamResync", params: { sessionIds: ids } },
+          });
+        }
         for (const listener of this.resyncs) listener(ids);
         return;
       }
@@ -353,11 +426,14 @@ export class DesktopHostClient {
         this.methods.add(method);
         this.negotiatedMethods.add(method);
       }
-      this.sessionV2.attach((method, params) =>
-        method === "session-v2/sessions/submitInput"
+      this.sessionV2.attach(async (method, params) => {
+        if (this.port !== port || this.sessionReader === 3 || this.sessionReceiver)
+          throw rpcError(DesktopHostErrors.revoked, "Desktop Session reader unavailable");
+        this.sessionReader = 2;
+        return method === "session-v2/sessions/submitInput"
           ? this.request(port, method, params, 0)
-          : this.readOnPort(port, method, params),
-      );
+          : this.readOnPort(port, method, params);
+      });
       this.publish("ready");
     } catch {
       if (this.port === port) this.disconnect("unavailable");
@@ -375,6 +451,9 @@ export class DesktopHostClient {
     this.streamAckTimer = undefined;
     this.streamReceived = 0;
     this.sessionV2.attach(undefined);
+    this.sessionPort?.close();
+    this.sessionPort = undefined;
+    this.sessionReader = undefined;
     this.methods.clear();
     if (code === DesktopHostErrors.revoked) this.approvals = undefined;
     if (port) {
@@ -436,32 +515,99 @@ export class DesktopHostClient {
     }
   }
 
-  /** Opt-in transport for the next reader. Binding does not change the
-   * existing v2 reader or send a hello on its behalf. */
+  private bindSessions(
+    port: MessagePort,
+    generation: number | undefined,
+    scopes: SessionInputScopes,
+  ) {
+    if (this.sessionsRevoked || this.sessionReader !== undefined || this.sessionPort)
+      throw rpcError(DesktopHostErrors.revoked, "Desktop Session reader already bound");
+    this.sessionReader = 3;
+    return (this.sessionPort = new DesktopSessionPort(
+      generation,
+      async (method, params, check) => {
+        if (this.port !== port) throw rpcError(DesktopHostErrors.revoked, "Session port retired");
+        check();
+        return method === "session-v2/sessions/submitInput"
+          ? this.request(port, method, params, 0)
+          : this.readOnPort(port, method, params, this.timeoutMs, check);
+      },
+      this.sessionInputs,
+      scopes,
+      this.deniedSessions,
+      this.methods.has(desktopSessionAttachmentMethod)
+        ? (params) => {
+            if (this.port !== port)
+              throw rpcError(DesktopHostErrors.revoked, "Session port retired");
+            return this.request(port, desktopSessionAttachmentMethod, params);
+          }
+        : undefined,
+    ));
+  }
+
+  private listenSessions(receive: (event: DesktopSessionEvent) => void) {
+    if (typeof receive !== "function" || this.sessionReceiver)
+      throw new Error("Invalid Session listener");
+    if (this.sessionsRevoked || this.sessionReader !== undefined || this.sessionPort) {
+      receive({ type: "unavailable" });
+      return () => {};
+    }
+    const scopes = new SessionInputScopes();
+    this.sessionReceiver = receive;
+    const listener: Listener = (status) => {
+      if (status === "connecting") return;
+      if (status !== "ready") {
+        receive({ type: status === "reconnecting" ? "disconnected" : "unavailable" });
+        return;
+      }
+      const generation = this.frameGeneration;
+      if (
+        !this.port ||
+        !generation ||
+        !Number.isSafeInteger(generation) ||
+        generation < 1 ||
+        this.sessionReader !== undefined ||
+        this.sessionPort
+      ) {
+        receive({ type: "unavailable" });
+        return;
+      }
+      const binding = this.bindSessions(this.port, generation, scopes);
+      const { request, retireSession, readAttachment } = binding;
+      receive({
+        type: "ready",
+        frameGeneration: generation,
+        request,
+        retireSession,
+        ...(this.methods.has(desktopSessionAttachmentMethod) && { readAttachment }),
+      });
+    };
+    const stop = () => {
+      if (this.sessionReceiver !== receive) return;
+      this.listeners.delete(listener);
+      this.sessionReceiver = undefined;
+      this.sessionPort?.close();
+      this.sessionPort = undefined;
+      scopes.revoke();
+    };
+    this.listeners.add(listener);
+    try {
+      listener(this.status);
+      return stop;
+    } catch (error) {
+      stop();
+      throw error;
+    }
+  }
+
+  /** Internal, physical-port-only reader. It shares the exclusive reader grant. */
   sessionReadTransport() {
     type Method = "initialize" | SessionHistoryReadMethod | SessionSubscriptionMethod;
-    const port = this.port;
-    const negotiation = new SessionNegotiation();
-    const current = () => {
-      if (!port || port !== this.port || this.status !== "ready")
-        throw rpcError(DesktopHostErrors.revoked, "Desktop Host read connection retired");
-      return port;
-    };
-    return async <M extends Method>(
-      method: M,
-      params: SessionV3Params<M>,
-    ): Promise<SessionV3Result<M>> => {
-      const physical = current();
-      const input = sessionV3[method].params.parse(params);
-      const finish = method === "initialize" ? negotiation.begin(input) : undefined;
-      const grant = negotiation.readGrant(method);
-      if (!finish && !grant) throw rpcError(-32601, "Session method unavailable");
-      const result = await this.readOnPort(physical, method, input);
-      current();
-      if (finish ? !finish(result) : !negotiation.acceptsResult(method, result, grant))
-        throw rpcError(DesktopHostErrors.revoked, "Session negotiation changed");
-      return sessionV3[method].result.parse(result) as SessionV3Result<M>;
-    };
+    if (!this.port || this.status !== "ready" || this.sessionReceiver)
+      throw rpcError(DesktopHostErrors.revoked, "Desktop Session port unavailable");
+    const binding = this.bindSessions(this.port, this.frameGeneration, new SessionInputScopes());
+    return <M extends Method>(method: M, params: SessionV3Params<M>): Promise<SessionV3Result<M>> =>
+      binding.run(method, params);
   }
 
   async initializeSessionV2() {
@@ -656,18 +802,36 @@ export class DesktopHostClient {
     legacy: () => Promise<T>,
   ): Promise<T> {
     const { sessionId, clientMessageId, ...payload } = params;
-    if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") return legacy();
-    const slot = JSON.stringify([sessionId, clientMessageId]);
-    const prior = await this.sessionInputs.get(slot);
-    const usesLegacyInput =
-      params.goal !== undefined ||
-      params.goalReplyKey !== undefined ||
-      params.goalContinuation !== undefined ||
+    const transient =
       params.injected !== undefined ||
       params.quickChatClaimId !== undefined ||
       params.behaviorMode !== undefined ||
       params.ephemeral !== undefined;
-    if (usesLegacyInput && !prior) return legacy();
+    const usesLegacyInput =
+      transient ||
+      params.goal !== undefined ||
+      params.goalReplyKey !== undefined ||
+      params.goalContinuation !== undefined;
+    if (!isDesktopSessionId(sessionId) || typeof clientMessageId !== "string") {
+      if (
+        !transient &&
+        sessionId !== undefined &&
+        (this.sessionReader === 3 || this.sessionReceiver)
+      )
+        throw rpcError(-32602, "Missing Session input identity");
+      return legacy();
+    }
+    const original = this.port;
+    const binding = this.sessionPort;
+    const slot = JSON.stringify([sessionId, clientMessageId]);
+    const prior = await this.sessionInputs.get(slot);
+    if ((original && this.port !== original) || binding !== this.sessionPort)
+      throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
+    const fresh = channel === "native" && binding?.takeDraft(sessionId, params.projectId);
+    if (!prior && (fresh || transient || (!binding && !this.sessionReceiver && usesLegacyInput)))
+      return legacy();
+    if (!binding && (this.sessionReader === 3 || this.sessionReceiver))
+      throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
 
     // A disconnected reader alone cannot tell whether this input was posted.
     // Only a fresh lookup or our own preflight can establish non-delivery.
@@ -679,88 +843,65 @@ export class DesktopHostClient {
     // A saved input keeps its Host and project. The receipt endpoint checks
     // that scope even when another window owns the live session.
     const key = prior
-      ? { ...prior.key, sessionId, operationId: clientMessageId, inputId: clientMessageId }
-      : await this.workInputKey(sessionId, clientMessageId).catch((error) => {
-          throw inputError(error, "not_sent");
-        });
+      ? {
+          ...prior.key,
+          sessionId,
+          operationId: binding ? prior.key.operationId : clientMessageId,
+          inputId: clientMessageId,
+        }
+      : binding
+        ? await binding.workKey(sessionId, clientMessageId).catch((error) => {
+            // Only Error.message crosses the context bridge. No command
+            // has left this preflight and there was no prior reservation.
+            throw new SessionInputNotSent(error);
+          })
+        : await this.workInputKey(sessionId, clientMessageId).catch((error) => {
+            throw inputError(error, "not_sent");
+          });
+    if (original && this.port !== original)
+      throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
     if (!key) return legacy();
     const port = this.port;
-    if (params.projectId !== undefined && params.projectId !== key.projectId)
+    const expectedProject =
+      params.projectId ??
+      (binding && (params.bucket !== undefined || params.projectId === null)
+        ? unassignedSessionProject
+        : undefined);
+    if (expectedProject !== undefined && expectedProject !== key.projectId)
       throw rpcError(DesktopHostErrors.revoked, "Session input project changed");
+    // Goal control still uses its own command, after the same open and
+    // project checks as an ordinary turn in a registered chat.
+    if (!prior && usesLegacyInput) return legacy();
+    if (channel === "external" && binding) delete payload.projectId;
     const input = sessionV2["session-v2/sessions/submitInput"].params.parse({
       ...key,
       channel,
       input: JSON.parse(JSON.stringify(payload)),
     });
-    const bytes = new TextEncoder().encode(encodeSessionInputIntent(input));
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-    const claim = prior ? undefined : await this.sessionInputs.claim(slot, { key, digest });
-    const attempt = claim && claim.status !== "full" ? claim.attempt : prior;
-    const ownsClaim = claim?.status === "claimed";
-    if (attempt && !sameSessionInputKey(attempt.key, key))
-      throw rpcError(DesktopHostErrors.revoked, "Session input scope changed");
-    const legacyAttempt = attempt !== undefined && attempt.claimId === undefined;
-    const digestChanged = attempt !== undefined && attempt.digest !== digest;
-    const conflict = () =>
-      rpcError(sessionInputConflict, "Input operation conflicts with a previous submission");
-    if (digestChanged && !legacyAttempt) throw conflict();
-    // A legacy digest may come from a failed preflight. Only the Host can
-    // establish a terminal receipt for the caller's exact intent and scope.
-    const lookupKey = { ...key, inputDigest: digest };
-    const retire = async () => {
-      if (attempt) await this.sessionInputs.forget(slot, attempt).catch(() => {});
-    };
-    const settle = async (receipt: SessionInputReceipt, execution?: unknown): Promise<T> => {
-      if (receipt.status === "accepted" || receipt.status === "rejected") await retire();
-      if (execution !== undefined) return execution as T;
-      if (receipt.status === "accepted")
-        return { ok: false, reason: "replay_incomplete", streamed: true, receipt } as T;
-      if (receipt.status === "rejected") {
-        if (legacyAttempt)
-          return { ok: false, reason: "input_rejected", text: receipt.message, receipt } as T;
-        throw new Error(receipt.message);
-      }
-      if (digestChanged) throw conflict();
-      throw new Error(sessionInputAwaitingConfirmation(key.inputId));
-    };
-
-    // Even a full profile can look up an operation that already has a receipt.
-    // Only the owner of a new durable claim can write after a missing receipt.
-    let receipt: SessionInputReceipt;
-    try {
-      receipt = await this.sessionV2.getInputReceipt(lookupKey);
-    } catch (error) {
-      if (ownsClaim) await retire(); // This call has only sent a read.
-      throw inputError(error, ownsClaim ? "not_sent" : "unknown");
+    const result = binding
+      ? await binding.run("session-v2/sessions/submitInput", input, prior).catch((error) => {
+          if (error?.delivery === "not_sent" && !prior) throw new SessionInputNotSent(error);
+          throw error;
+        })
+      : await deliverSessionInput(
+          this.sessionInputs,
+          prior,
+          input,
+          this.sessionV2,
+          () => {
+            if (this.port !== port)
+              throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
+          },
+          inputError,
+        );
+    const { receipt, execution } = result;
+    if (execution !== undefined) return execution as T;
+    if (receipt.status === "rejected") {
+      if (prior && prior.claimId === undefined)
+        return { ok: false, reason: "input_rejected", text: receipt.message, receipt } as T;
+      throw new Error(receipt.message);
     }
-    if (receipt.status !== "missing") return settle(receipt);
-    if (claim?.status === "full") throw new Error("Too many Session inputs await confirmation");
-    if (!ownsClaim) return settle(receipt);
-    if (this.port !== port) {
-      await retire();
-      throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
-    }
-
-    let result: Awaited<ReturnType<SessionV2Reader["submitInput"]>>;
-    try {
-      result = await this.sessionV2.submitInput(input);
-    } catch (error) {
-      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-      if (error instanceof SessionInputNotSent || code === sessionInputConflict) {
-        await retire();
-        throw error;
-      }
-      const recovered = await this.sessionV2.getInputReceipt(lookupKey).catch(() => undefined);
-      if (recovered?.status === "accepted" || recovered?.status === "rejected")
-        return settle(recovered);
-      // Invalid params can also come from downstream of the reservation.
-      // Release the claim only if the digest-scoped read proves no reservation.
-      if (code === -32602 && recovered?.status === "missing") await retire();
-      throw inputError(error, "unknown");
-    }
-    return settle(result.receipt, result.execution);
+    return { ok: false, reason: "replay_incomplete", streamed: true, receipt } as T;
   }
 
   private async workInputKey(sessionId: string, inputId: string): Promise<SessionInputKey | undefined> {
@@ -786,7 +927,15 @@ export class DesktopHostClient {
     params: Record<string, unknown>,
     legacy: () => Promise<T>,
   ): Promise<T> {
+    const binding = this.sessionPort;
     const port = await this.workbenchPort(method);
+    if (method === "external/start" && (binding || this.sessionReceiver)) {
+      if (!port || this.port !== port || !binding || binding !== this.sessionPort)
+        throw rpcError(DesktopHostErrors.revoked, SESSION_INPUT_PORT_CHANGED);
+      // The runtime now owns creation. A lost reply must not leave a native
+      // creation capability behind for the same id.
+      binding.startExternal(params.sessionId);
+    }
     return port ? (await this.request(port, method, params, 0)) as T : legacy();
   }
 
@@ -938,6 +1087,7 @@ export class DesktopHostClient {
     method: string,
     params?: Record<string, unknown>,
     timeoutMs = this.timeoutMs,
+    check?: () => void,
   ): Promise<unknown> {
     if (this.activeReads >= concurrentReads) {
       const slot = new Promise<void>((resolve, reject) => {
@@ -969,6 +1119,7 @@ export class DesktopHostClient {
       this.activeReads++;
     }
     try {
+      check?.();
       return await this.request(port, method, params, timeoutMs);
     } finally {
       if (this.port === port) {
@@ -990,6 +1141,12 @@ export class DesktopHostClient {
       throw Object.assign(rpcError(response.error.code, response.error.message), {
         data: response.error.data,
       });
+    if (
+      isSessionHistoryReadMethod(method) &&
+      new TextEncoder().encode(JSON.stringify(response)).length >
+        sessionHistoryPageBytes(method, params)
+    )
+      throw rpcError(-32603, "Invalid Session response size");
     return response.result;
   }
 
@@ -1000,6 +1157,8 @@ export class DesktopHostClient {
     timeoutMs: number,
     posted?: { value: boolean },
   ): Promise<RpcResponse> {
+    if (this.port !== port)
+      return Promise.reject(rpcError(DesktopHostErrors.revoked, "Desktop Host port retired"));
     const id = ++this.nextId;
     const request: RpcRequest = { jsonrpc: "2.0", id, method, ...(params && { params }) };
     return new Promise((resolve, reject) => {

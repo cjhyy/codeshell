@@ -165,6 +165,7 @@ export function sessionV2Methods(
   workspace?: (
     scope: SessionInputKey | Pick<SessionInputKey, "projectId" | "sessionId">,
     requireUnarchived: boolean,
+    directoryRead?: boolean,
   ) => Promise<ReadWorkspace>,
   dispatchDesktop?: (
     channel: "native" | "external",
@@ -188,9 +189,12 @@ export function sessionV2Methods(
     visible: (id) => canReadOutput(ctx, id),
     ...(input && workspace && { capture: (scope) => workspace(scope, true) }),
   });
-  const desktopHistoryAuthority = (ctx: HostRequestContext): SessionReadAuthority => ({
+  const desktopHistoryAuthority = (
+    ctx: HostRequestContext,
+    directoryRead = true,
+  ): SessionReadAuthority => ({
     ...desktop(ctx),
-    capture: workspace && ((scope) => workspace(scope, false)),
+    capture: workspace && ((scope) => workspace(scope, false, directoryRead)),
   });
 
   function parse<M extends SessionV2Method>(method: M, params: unknown): SessionV2Params<M> {
@@ -524,7 +528,7 @@ export function sessionV2Methods(
           const lease = write ? directory.reserve(ctx) : undefined;
           try {
             const authority = desktopDirectoryAuthority(directory, {
-              ...desktopHistoryAuthority(ctx),
+              ...desktopHistoryAuthority(ctx, !write),
               permit: lease?.permit,
             });
             return await directory.service.read(method, params, authority);

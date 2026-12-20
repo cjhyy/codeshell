@@ -24,7 +24,6 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "output-lane-worker",
       "session-index-maintenance",
       "session-index-worker",
-      "session-transcript-cache-worker",
       "skill-worker",
       "startup-memory-worker",
       "storage-reader",
@@ -124,15 +123,6 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
     const proxy = [...outputs.keys()].find((path) => path.endsWith("cua-activity-proxy.mjs"));
     expect(proxy).toBeDefined();
     expect([...externalsOf(proxy!)].filter((specifier) => !isBuiltin(specifier))).toEqual([]);
-    const cache = [...outputs.keys()].find((path) =>
-      path.endsWith("session-transcript-cache-worker.mjs"),
-    );
-    expect(cache).toBeDefined();
-    expect(
-      [...externalsOf(cache!)].filter(
-        (specifier) => !isBuiltin(specifier) && !/^@cjhyy\/code-shell-core(?:\/|$)/.test(specifier),
-      ),
-    ).toEqual([]);
     const memory = [...outputs.keys()].find((path) => path.endsWith("startup-memory-worker.mjs"));
     expect(memory).toBeDefined();
     expect(

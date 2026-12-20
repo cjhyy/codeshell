@@ -1,113 +1,121 @@
 import { describe, expect, test } from "bun:test";
-import type { AutomationSummary } from "../../preload/types";
-import type { SessionIndex } from "../transcripts";
-import { automationSessionLinks } from "./AutomationView";
-import { placeLiveAutomationSession } from "./liveSession";
-import type { DiskSessionMeta } from "./rebuildFromDisk";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { delta, done, project, user, type Frame } from "../../../scripts/session-items-fixture";
+import { cleanup, exchange, host, turnOf } from "../test-utils/v3Host.fixture";
+import { readAutomationRuns } from "./automationHistory";
+import { AutomationDetail } from "./AutomationView";
 
-const lastRun = 1_800_000_000_000;
 const job = {
   id: "7",
   name: "夜间复查",
+  prompt: "same",
   schedule: "1h",
-  prompt: "summarize the nightly build failures",
-  enabled: true,
-  cwd: "/fixture",
-  permissionLevel: "read-only",
-  lastRun,
-  nextRun: lastRun + 3_600_000,
-  runCount: 3,
-  createdAt: 0,
-  lastRunId: null,
-  once: false,
+  createdAt: 42,
   resumeSessionId: null,
-} as unknown as AutomationSummary;
-
-const project = {
-  id: "p",
-  path: "/fixture",
-  name: "fixture",
-  createdAt: 1,
-  primaryRootId: "r",
-  roots: [{ id: "r", path: "/fixture", name: "main" }],
 };
-
-function disk(over: Partial<DiskSessionMeta> & { id: string }): DiskSessionMeta {
-  return {
-    engineSessionId: over.id,
-    cwd: "/fixture",
-    title: "untitled",
-    updatedAt: lastRun + 60_000,
-    origin: "automation",
-    ...over,
-  };
+const tagged = (id = "automation:7:abc123") =>
+  turnOf([user("same", id), delta("own answer"), done("own answer")], "a");
+async function setup(frames: Frame[], page?: number, bound = false) {
+  const h = await host({ s: frames, other: [] }, page);
+  cleanup.push(() => h.client.dispose());
+  await h.client.open("other");
+  const row = project(frames).open.session;
+  if (!bound) row.source.origin = "automation";
+  row.title = job.name;
+  const open = h.handlers["session-v2/sessions/open"]!;
+  h.handlers["session-v2/sessions/open"] = (p) => ({ ...(open(p) as object), session: row });
+  const read = () =>
+    readAutomationRuns(
+      h.client,
+      row,
+      { ...job, resumeSessionId: bound ? "s" : null },
+      new AbortController().signal,
+    );
+  return { ...h, read, row };
 }
 
 describe("automation execution history", () => {
-  test("a live session announced with this job's cronJobId is listed", () => {
-    const placed = placeLiveAutomationSession(
-      {
-        sessionId: "live-1",
-        cwd: "/fixture",
-        title: `${job.name} 2026/10/20`,
-        cronJobId: job.id,
-      },
-      [project] as never,
-      { caseInsensitive: false, createProjectForCwd: () => null },
-    );
-    expect(placed).not.toBeNull();
-    const indices: Record<string, SessionIndex> = {
-      [placed!.projectId ?? "__no_repo__"]: { sessions: [placed!.summary] } as SessionIndex,
-    };
-    const links = automationSessionLinks(job, indices, [], []);
-    expect(links.map((link) => link.session.id)).toEqual([placed!.summary.id]);
+  test("a live headless run is attributed by the first admitted input, never by the title", async () => {
+    const f = await setup([user("same", "automation:7:hash"), delta("draft")]);
+    expect(await f.read()).toMatchObject([{ status: "running", sessionId: "s" }]);
+    expect(f.client.selectedSessionId).toBe("other");
+    expect(f.subscription("s")).toBeUndefined();
   });
-
-  test("a local session of another job is not claimed by a matching title", () => {
-    const indices: Record<string, SessionIndex> = {
-      p: {
-        sessions: [
+  test("same name, prompt, project and timestamp do not claim another job or an untagged row", async () => {
+    for (const id of [
+      "automation:78:hash",
+      "automation:8:hash",
+      "automation:7:",
+      "manual",
+      "automation:7:41:1",
+    ]) {
+      expect(await (await setup(tagged(id))).read()).toEqual([]);
+    }
+  });
+  test("a later human reply never replaces a paged run's result, and the detail displays it once", async () => {
+    const f = await setup([...tagged(), ...exchange("b", "same", "unrelated answer")], 1);
+    const sessions = await f.read();
+    expect(sessions).toMatchObject([
+      { sessionId: "s", turnId: "a", status: "completed", result: "own answer" },
+    ]);
+    expect(f.count("session-v2/turns/list")).toBeGreaterThan(0);
+    const html = renderToStaticMarkup(
+      <AutomationDetail {...({ job, projects: [], sessions } as never)} />,
+    );
+    expect(html.split("own answer")).toHaveLength(2);
+    expect(html).not.toContain("unrelated answer");
+  });
+  test("a bound ordinary conversation includes only this task's distinct occurrences", async () => {
+    const f = await setup(
+      [
+        ...tagged("automation:7:42:1"),
+        ...exchange("other-task", "same", "other"),
+        ...turnOf(
+          [user("same", "automation:7:42:2"), done("", { reason: "aborted_streaming" })],
+          "b",
+        ),
+      ],
+      1,
+      true,
+    );
+    expect((await f.read()).map((r) => r.turnId)).toEqual(["b", "a"]);
+  });
+  test("an unloaded turn reads its own item pages, ignoring a steer and nested output", async () => {
+    const frames = tagged();
+    const f = await setup(frames);
+    const { open } = project(frames);
+    const { items, ...turn } = open.turns[0]!;
+    f.handlers["session-v2/sessions/open"] = () => ({
+      ...open,
+      session: f.row,
+      turns: [{ ...turn, itemsView: "notLoaded" }],
+    });
+    f.handlers["session-v2/items/list"] = ({ cursor }) =>
+      cursor ? { data: items!.slice(1) } : { data: items!.slice(0, 1), nextCursor: "next" };
+    expect(await f.read()).toMatchObject([{ result: "own answer" }]);
+    expect(f.count("session-v2/items/list")).toBe(2);
+    expect(
+      await (
+        await setup([
+          user("same", "manual"),
           {
-            id: "other",
-            title: job.name,
-            createdAt: 1,
-            updatedAt: 2,
-            source: "automation",
-            cronJobId: "8",
+            type: "steer_injected",
+            id: "steer",
+            clientMessageId: "automation:7:hash",
+            text: "same",
           },
-        ],
-      } as SessionIndex,
-    };
-    expect(automationSessionLinks(job, indices, [], [])).toEqual([]);
+          done("no"),
+        ])
+      ).read(),
+    ).toEqual([]);
   });
-
-  test("a same-project disk session of another job is not claimed by time proximity", () => {
-    const links = automationSessionLinks(
-      job,
-      {},
-      [],
-      [
-        disk({ id: "job-b", title: "draft the release notes" }),
-        disk({
-          id: "job-b-tagged",
-          title: job.prompt,
-          clientMessageId: "automation:8:abc123",
-        }),
-      ],
-    );
-    expect(links).toEqual([]);
-  });
-
-  test("disk sessions carrying this job's run identity or prompt are listed", () => {
-    const links = automationSessionLinks(
-      job,
-      {},
-      [],
-      [
-        disk({ id: "tagged", title: "LLM title", clientMessageId: `automation:${job.id}:abc123` }),
-        disk({ id: "legacy", title: job.prompt, updatedAt: lastRun - 10 * 86_400_000 }),
-      ],
-    );
-    expect(links.map((link) => link.session.id).sort()).toEqual(["legacy", "tagged"]);
+  test("archive and revocation cannot leak a cached result", async () => {
+    const f = await setup(tagged());
+    f.row.archivedAt = 1;
+    expect(await f.read()).toEqual([]);
+    delete f.row.archivedAt;
+    f.client.revoke("s");
+    await expect(f.read()).rejects.toThrow();
   });
 });

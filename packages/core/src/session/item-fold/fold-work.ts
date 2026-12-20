@@ -1,5 +1,6 @@
 /** Sub-agents, background work, approvals and question closure. */
 import { updateChanges } from "./changes.js";
+import { holdSegments } from "./segments.js";
 import { boundedText } from "./apply.js";
 import { admit, remember, FoldContext, newScope, statNames, type FoldTarget } from "./context.js";
 import type { BackgroundWorktree, FoldEvent } from "./events.js";
@@ -82,6 +83,7 @@ export function foldWorkEvent(c: FoldContext, event: FoldEvent): boolean {
       return true;
     case "approval_requested": {
       const target = targetFor(c, event);
+      if (event.toolCallId && target.scope.tools[event.toolCallId]?.suppressed) return true;
       const seen = (target.scope.approvalsSeen ??= []);
       if (c.state.approvals[event.requestId] || seen.includes(event.requestId)) return true;
       remember(seen, event.requestId, foldStateLimits.waitingRequests);
@@ -231,10 +233,15 @@ export function closeScope(
   turnId: string,
   scope: FoldScope,
   completedAt?: number,
+  /** A top-level turn without terminal text keeps its segments for late delivery. */
+  hold?: true,
 ): void {
-  c.closeSegments(turnId, scope);
-  delete scope.request;
-  delete scope.lastReply;
+  if (hold) holdSegments(c, turnId, scope);
+  else {
+    c.closeSegments(turnId, scope);
+    delete scope.request;
+    delete scope.lastReply;
+  }
   for (const tool of Object.values(scope.tools)) {
     if (tool.workId) {
       const work = c.state.works[tool.workId];
@@ -328,6 +335,10 @@ function workStarted(c: FoldContext, event: Of<"background_work_started">): void
     } else admitWork(c, workId, entry);
   };
   if (tool) {
+    if (state.browserOwners)
+      state.browserOwners = state.browserOwners.filter(
+        (o) => o.turnId !== turnId || o.itemId !== tool.itemId,
+      );
     tool.workId = workId;
     tool.bound = true;
   }
@@ -390,7 +401,19 @@ function workStarted(c: FoldContext, event: Of<"background_work_started">): void
         turnId,
         itemId,
         updatedOrdinal: c.ordinal,
-        clear: ["result", "error", "isError", "completedAt", "unfinished", "withheld"],
+        clear: [
+          "images",
+          "imageCount",
+          "browser",
+          "browserBoundary",
+          "uiVisibility",
+          "result",
+          "error",
+          "isError",
+          "completedAt",
+          "unfinished",
+          "withheld",
+        ],
         ...(receiptFrom ? { receiptFrom } : {}),
         fields: {
           workId,

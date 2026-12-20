@@ -260,11 +260,7 @@ export function buildDesktopAutomationRunner(
     signal?: AbortSignal,
   ) => Promise<{ input: string } | { cancelled: true }> | undefined,
   creationId?: string,
-  admitCreation?: (input: {
-    cwd: string;
-    model?: string;
-    effort?: string;
-  }) => Promise<{
+  admitCreation?: (input: { cwd: string; model?: string; effort?: string }) => Promise<{
     sessionId: string;
     permissionMode: import("@cjhyy/code-shell-core").PermissionMode;
   }>,
@@ -349,6 +345,7 @@ export function buildDesktopAutomationRunner(
         // discovery gates; others never see browser tools.
         ...(req.job.browser === true && { enabledBuiltinTools: [...AUTOMATION_BROWSER_TOOLS] }),
         browserBridge: browserLease.bridge,
+        browserVisibility: browserLease.visibility,
         injectCredentialToBrowser: credentialForWorkspace?.(jobCwd),
         ...(operations && {
           operationLedger: async (request) => {

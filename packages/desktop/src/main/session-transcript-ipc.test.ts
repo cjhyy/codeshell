@@ -4,7 +4,6 @@ import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
 function setup() {
   const handlers = new Map<string, (...args: any[]) => any>();
   const diskReads: unknown[] = [];
-  const rawReads: unknown[] = [];
   registerSessionTranscriptIpc(
     {
       handle: (channel, listener) => {
@@ -16,15 +15,11 @@ function setup() {
         diskReads.push(options);
         return { sessions: [], nextCursor: null };
       },
-      getSessionEvents: async (...args) => {
-        rawReads.push(args);
-        return [];
-      },
     },
   );
   return {
     diskReads,
-    rawReads,
+    handlers,
     call: (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args),
   };
 }
@@ -66,22 +61,7 @@ describe("session transcript IPC validation", () => {
     expect(diskReads).toEqual([]);
   });
 
-  test("raw event readers receive the exact exclusive cursor only after id and cursor validation", async () => {
-    const { call, rawReads } = setup();
-    for (const sessionId of ["../outside", "", "a".repeat(129)])
-      await expect(call("sessions:rawEvents", sessionId)).rejects.toThrow(
-        "invalid desktop sessionId",
-      );
-    for (const cursor of [123, "a\0b", "a".repeat(513)])
-      await expect(call("sessions:rawEvents", "session-a", cursor)).rejects.toThrow(
-        "invalid transcript cursor",
-      );
-    expect(rawReads).toEqual([]);
-    await call("sessions:rawEvents", "session-a", "event-123");
-    await call("sessions:rawEvents", "session-a");
-    expect(rawReads).toEqual([
-      ["session-a", "event-123"],
-      ["session-a", undefined],
-    ]);
+  test("raw event fallback is no longer exposed to the renderer", () => {
+    expect(setup().handlers.has("sessions:rawEvents")).toBe(false);
   });
 });

@@ -881,3 +881,15 @@ test("global removals cover rows disclosed by other list handles on the same con
   expect(global.rows("p")).toHaveLength(2);
   expect((await client.open("z")).state.session?.sessionId).toBe("z");
 });
+
+test("a verified history reset reopens without presenting retired watermarks", async () => {
+  const { client, handlers, count } = await fixture({ profile: "mobile" });
+  const view = await client.open("a");
+  handlers["sessions/changes"] = () => {
+    throw fault(-32010);
+  };
+  await view.refresh({ reopen: true });
+  expect(count("sessions/open")).toBe(2);
+  expect(count("sessions/changes")).toBe(0);
+  expect(client.current).toBe(view);
+});

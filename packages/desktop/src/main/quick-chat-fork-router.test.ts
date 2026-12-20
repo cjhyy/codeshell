@@ -174,4 +174,44 @@ describe("QuickChatForkRouter", () => {
     expect(succeeded).toEqual([{ sourceSessionId: "source-session", sessionId: "qchat-indexed" }]);
     expect(settled).toEqual(["qchat-indexed"]);
   });
+
+  test("registers a successful fork before its window sees the reply", async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const router = new QuickChatForkRouter({
+      begin: () => true,
+      settle: ({ succeeded }) => void order.push("settle:" + succeeded),
+      created: ({ sessionId }) =>
+        new Promise<void>((resolve) => {
+          order.push("created:" + sessionId);
+          release = () => {
+            resolve();
+          };
+        }),
+    });
+    const target = responseTarget(7);
+    const reply = (sessionId: string, failed = false) => {
+      const wire = router.start(
+        request(7, sessionId, "claim"),
+        target,
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "agent/forkSession", params: {} }),
+      );
+      const id = JSON.parse(wire!.line).id as string;
+      const body = failed ? { error: { code: 1, message: "no" } } : { result: { sessionId } };
+      return router.routeWorkerResponse(JSON.stringify({ jsonrpc: "2.0", id, ...body }))!;
+    };
+    const settled = reply("qchat-ok");
+    await Promise.resolve();
+    expect(order).toEqual(["created:qchat-ok"]);
+    expect(target.messages).toHaveLength(0);
+    release();
+    await settled;
+    expect(target.messages).toHaveLength(1);
+    expect(order).toEqual(["created:qchat-ok", "settle:true"]);
+    // A failed fork is never registered and replies at once.
+    const failed = reply("qchat-failed", true);
+    expect(target.messages).toHaveLength(2);
+    await failed;
+    expect(order).toEqual(["created:qchat-ok", "settle:true", "settle:false"]);
+  });
 });

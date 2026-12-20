@@ -8,6 +8,12 @@ import {
   type PersistentFileIdentity,
 } from "./persistent-file-identity.js";
 
+// Coverage, location and durable binding must resolve the same path. The
+// native implementation avoids a separate stat for each ancestor on macOS.
+export function canonicalOutputRoot(root: string) {
+  return process.platform === "darwin" ? realpathSync.native(root) : realpathSync(root);
+}
+
 export interface OutputJournalBinding {
   version: 1;
   root: string;
@@ -53,7 +59,7 @@ export function validateOutputJournalBinding(
 ): void {
   if (
     !isValidOutputJournalBinding(binding) ||
-    binding.root !== realpathSync(root) ||
+    binding.root !== canonicalOutputRoot(root) ||
     !matchesPersistentFileIdentity(directory, binding.directory) ||
     (anchorFd !== undefined &&
       !matchesPersistentFileIdentity(
@@ -75,7 +81,7 @@ export function createOutputJournalBinding(
 ): OutputJournalBinding {
   return {
     version: 1,
-    root: realpathSync(root),
+    root: canonicalOutputRoot(root),
     directory: capturePersistentFileIdentity(directory),
     anchor: capturePersistentFileIdentity(
       join(directory, outputJournalAnchorName({ anchorName })),

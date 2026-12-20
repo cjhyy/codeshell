@@ -1,7 +1,7 @@
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import type { WorkSelection } from "./work-session-state";
-import { roomDiffLines } from "@codeshell/web/lib/roomItemDetail";
+import { roomDiffLines } from "@codeshell/web/lib/itemDiff";
 
 type State = NonNullable<WorkSelection["session"]>;
 export type WorkTurnView = {
@@ -194,6 +194,11 @@ export function fileDiffLines(file: ChangedFile) {
   if (!file.diff) return undefined;
   return roomDiffLines(file.diff.text, {
     kind: file.status === "added" ? "add" : file.status === "deleted" ? "delete" : "update",
-    diffFormat: "unified",
+    diffFormat: file.diffFormat ?? "unified",
   });
+}
+
+export function changedFileTitle(file: ChangedFile, t: PhoneTranslate) {
+  const label = file.status === "added" ? "roomAdded" : file.status === "deleted" ? "roomRemoved" : "roomUpdated";
+  return t(label) + " " + (file.movePath ? file.path + " → " + file.movePath : file.path);
 }

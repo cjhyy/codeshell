@@ -4,7 +4,7 @@ import { StatusDot } from "../ui/StatusDot";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { useT } from "../i18n/I18nProvider";
 import { useSubagentNavigation } from "../subagents/SubagentNavigation";
-import { Bot, ChevronDown, ChevronRight, ArrowUpRight } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight } from "lucide-react";
 import { TaskDeliveryReview } from "./TaskDeliveryReview";
 
 function AgentMessageViewImpl({ message }: { message: AgentMessage }) {
@@ -76,24 +76,6 @@ function AgentMessageViewImpl({ message }: { message: AgentMessage }) {
               </span>
             )}
           </button>
-          {navigation && (
-            <button
-              type="button"
-              className="cs-agent-transcript"
-              onClick={() =>
-                navigation.onView({
-                  agentId: message.id,
-                  parentSessionId: navigation.sessionId,
-                  label: message.description || message.name,
-                  running: !message.done,
-                  agents: navigation.agents,
-                })
-              }
-            >
-              {t("msg.agent.transcript")}
-              <ArrowUpRight size={13} aria-hidden="true" />
-            </button>
-          )}
           {navigation?.sessionId && message.delivery && (
             <TaskDeliveryReview
               key={message.delivery.id}

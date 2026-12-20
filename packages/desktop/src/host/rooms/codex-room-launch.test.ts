@@ -133,8 +133,7 @@ describe("production Claude Code room launch", () => {
     const runtime = source("./runtime.ts");
     const unified = runtime.indexOf('if (room.kind === "claude-code" && options.claudeRoomLaunch)');
     expect(unified).toBeGreaterThan(0);
-    // The unified agent returns before the legacy resident process is reachable.
-    expect(unified).toBeLessThan(runtime.indexOf("new ResidentAgentProcess("));
+    expect(runtime).not.toContain("legacy-rooms");
     expect(runtime.slice(unified, runtime.indexOf("new ResidentAgentProcess("))).toContain(
       "return new ClaudeSessionRoomAgent(",
     );

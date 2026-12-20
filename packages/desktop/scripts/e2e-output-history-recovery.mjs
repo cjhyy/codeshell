@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBunTestEnvironment } from "../../../scripts/bun-test-completion.mjs";
+import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = await mkdtemp(join(tmpdir(), "codeshell-output-recovery-ui-"));
@@ -36,6 +37,7 @@ const isolated = {
 };
 const {
   launchCodeShellElectron,
+  seedViewOnlyWorkbench,
   findCodeShellWindow,
   captureRendererErrors,
   verifyElectronMainIdentity,
@@ -76,6 +78,11 @@ const step = async (name, body) => {
   await body();
   observations.push(name);
 };
+// An earlier process already confirmed and published the checkpoint, then
+// ended with only its registration change prepared. A fresh App must show it.
+const confirmedBeforeLaunch = process.argv.includes("--confirmed-before-launch");
+const reviewStep = (name, body) => (confirmedBeforeLaunch ? undefined : step(name, body));
+const coldStep = (name, body) => (confirmedBeforeLaunch ? step(name, body) : undefined);
 async function verifyProcesses() {
   mainIdentity = await verifyElectronMainIdentity(app, {
     executable: createRequire(import.meta.url)("electron"),
@@ -139,39 +146,55 @@ async function verifyRecoveredAnswer(seed) {
   assert.equal(expected.length, seed.answer.chars);
   assert.equal(hash(expected), seed.answer.sha256, "IPC retains every original answer byte");
 
-  // Completed large messages deliberately show one bounded source page. Read
-  // every page through the actual controls instead of expecting hidden tail DOM.
-  const pager = win.locator('[data-message-kind="assistant"] [data-paged-text]').first();
-  await pager
-    .getByRole("status")
-    .filter({ hasText: /^Page 1$/ })
-    .waitFor();
-  assert.equal(
-    await pager.getByRole("button", { name: "Previous page", exact: true }).isDisabled(),
-    true,
-  );
-  const next = pager.getByRole("button", { name: "Next page", exact: true });
+  // The v3 reader pages byte ranges. Each range is also paged into
+  // bounded Markdown source views. Exercise both sets of controls.
+  const item = win.locator('[data-session-feed] [data-item-type="agentMessage"]').first();
+  const range = item.locator('[data-range="text"]');
+  const pager = item.locator("[data-paged-text]").first();
   const pages = [];
-  for (;;) {
-    const text = await pager.locator("pre").textContent();
-    assert.ok(text && text.length <= 32 * 1024, "each visible page has bounded complete text");
-    pages.push(text);
-    if (await next.isDisabled()) break;
-    assert.ok(pages.length < 64, "pagination reaches the end of the owned answer");
-    await next.click();
-    await pager
-      .getByRole("status")
-      .filter({ hasText: new RegExp(`^Page ${pages.length + 1}$`) })
-      .waitFor();
+  let offset = 0;
+  while (offset < expected.length) {
+    const position = expected.slice(offset, offset + 1200);
+    await range.click();
+    // The first projection can have the same prefix as the full range.
+    await item.locator('[aria-busy="false"]').first().waitFor();
+    await pager.locator("pre").filter({ hasText: position }).waitFor();
+    const previous = pager.getByRole("button", { name: "Previous page", exact: true });
+    const next = pager.getByRole("button", { name: "Next page", exact: true });
+    await pager.getByRole("status").filter({ hasText: "Page 1" }).waitFor();
+    assert.equal(await previous.isDisabled(), true);
+    let index = 1;
+    for (;;) {
+      const text = await pager.locator("pre").textContent();
+      assert.ok(text && text.length <= 32 * 1024, "each visible page has bounded complete text");
+      assert.equal(hash(text), hash(expected.slice(offset, offset + text.length)));
+      pages.push(text);
+      offset += text.length;
+      if (await next.isDisabled()) break;
+      assert.ok(pages.length < 64, "pagination reaches the end of the owned answer");
+      await next.click();
+      await pager
+        .getByRole("status")
+        .filter({ hasText: "Page " + ++index })
+        .waitFor();
+    }
   }
+  assert.equal(await range.count(), 0);
   assert.ok(pages.length > 1, "the fixture exercises real large-message pagination");
   assert.equal(pages.join(""), expected, "all UI pages retain the complete IPC answer in order");
   await pager.getByText(/OWNED ANSWER 1199/).waitFor();
   answerViews.push({ pages: pages.length, chars: expected.length, sha256: hash(expected) });
 }
 try {
-  await seedRecords();
+  await seedRecords(...(confirmedBeforeLaunch ? ["--confirmed-before-launch"] : []));
+  // A late no-project prompt must not cover the recovery review after hydration.
+  await seedViewOnlyWorkbench(isolated);
   const seed = await json(join(isolated.home, "recovery-seed.json"));
+  const cachePath = join(isolated.codeShellHome, "desktop", "transcript-cache", seed.cacheName);
+  const cacheHash = hash(await readFile(cachePath));
+  const cached = (await json(cachePath)).state.messages[0];
+  assert.equal(cached.text, "OWNED UNCERTAIN INPUT DO NOT AUTO SEND");
+  assert.equal(cached.attachments[0].path, "held-attachment.txt");
   await step("launch real guarded Main/preload/renderer", async () => {
     app = await launchCodeShellElectron({
       appDir,
@@ -179,6 +202,11 @@ try {
       mainEntry: fixture.mainEntry,
       env: fixture.env,
       runtimeTimeoutMs: 120_000,
+      ...(confirmedBeforeLaunch && {
+        mainBootstrap: fileURLToPath(
+          new URL("./output-history-recovery-observer.cjs", import.meta.url),
+        ),
+      }),
     });
     mainPid = app.process().pid;
     win = await findCodeShellWindow(app);
@@ -197,10 +225,19 @@ try {
       localStorage.setItem("codeshell.uiLanguage", "en");
       window.dispatchEvent(new window.Event("codeshell:language-changed"));
     });
+    if (confirmedBeforeLaunch) {
+      const status = await win.evaluate(
+        (id) => window.codeshell.getSessionOutputRecoveryStatus(id),
+        seed.id,
+      );
+      assert.equal(status.incomplete, false);
+      await win.reload();
+    }
+    await win.getByText("Owned history recovery", { exact: true }).first().click();
   });
   const rendererErrors = captureRendererErrors(win);
   const recovery = win.locator("[data-native-output-recovery]");
-  await step(
+  await reviewStep(
     "incomplete history blocks sending and exposes an actual recovery review",
     async () => {
       await recovery.getByRole("button", { name: "Review recovery", exact: true }).waitFor();
@@ -229,7 +266,7 @@ try {
       await win.screenshot({ path: join(evidence, "review.png"), animations: "disabled" });
     },
   );
-  await step(
+  await reviewStep(
     "explicit confirmation checkpoints the same session and fully reloads all journal pages",
     async () => {
       await recovery
@@ -239,10 +276,12 @@ try {
         .getByText("This conversation has a known history gap", { exact: true })
         .waitFor();
       await verifyRecoveredAnswer(seed);
-      await recovery
-        .locator("li")
-        .filter({ hasText: "OWNED UNCERTAIN INPUT DO NOT AUTO SEND" })
-        .waitFor();
+      // Only inputs held in this window are eligible for review. An abandoned
+      // renderer cache cannot supply a resendable input or an attachment.
+      assert.equal(
+        await win.getByText("OWNED UNCERTAIN INPUT DO NOT AUTO SEND", { exact: true }).count(),
+        0,
+      );
       assert.equal(
         await win.locator("textarea:visible").first().inputValue(),
         "OWNED DRAFT PRESERVED WITHOUT SEND",
@@ -254,10 +293,11 @@ try {
       assert.equal(
         await recovery
           .getByRole("button", { name: "History checked — resend held inputs", exact: true })
-          .isDisabled(),
-        true,
+          .count(),
+        0,
       );
-      await recovery.getByText(/held-attachment.txt/).waitFor();
+      assert.equal(await recovery.getByText("held-attachment.txt").count(), 0);
+      assert.equal(hash(await readFile(cachePath)), cacheHash);
       const state = await json(join(seed.directory, "state.json"));
       assert.equal(state.sessionId, seed.id);
       assert.equal(state.outputCoverage.unpaired, false);
@@ -274,6 +314,7 @@ try {
       const receipt = await json(join(archive, "receipt.json"));
       assert.equal(receipt.historicalGap, true);
       assert.equal(receipt.sessionId, seed.id);
+      assert.ok(receipt.source.every((item) => item.sha256 !== cacheHash));
       for (const [name, expected] of Object.entries(seed.hashes))
         assert.ok(
           receipt.source.some(
@@ -289,18 +330,29 @@ try {
           source.sha256,
           "backup bytes match the accepted receipt",
         );
-      const operations = await rows(join(isolated.home, "recovery-operations.jsonl"));
-      const afterApply = operations.slice(
-        operations.findIndex((item) => item.operation === "sessions:outputRecoveryApply") + 1,
-      );
-      const recoveredPages = afterApply.filter(
-        (item) => item.operation === "sessions:outputJournal",
-      ).length;
+      // Recovery also promises a valid legacy checkpoint. Audit it
+      // independently after comparing the actual v3 UI to every source byte.
+      // The Desktop reads it through the Host v3 reader; audit the journal directly.
+      const sessions = dirname(seed.directory);
+      const recoveredPages = (() => {
+        let after, through;
+        for (let pages = 1; pages <= 64; pages++) {
+          const page = readOutputJournal(sessions, seed.id, { after, through });
+          if (
+            page.status !== "ok" ||
+            !page.historicalGap ||
+            page.next === after ||
+            (through && through !== page.through)
+          )
+            throw Error("Invalid recovery page");
+          if (page.complete) return pages;
+          after = page.next;
+          through = page.through;
+        }
+        throw Error("Unbounded recovery checkpoint");
+      })();
       assert.ok(recoveredPages >= 2, "fresh checkpoint must complete multiple real journal pages");
-      const oldRead = await win.evaluate(
-        ({ id, cursor }) => window.codeshell.getSessionOutputJournal(id, { after: cursor }),
-        { id: seed.id, cursor: seed.oldCursor },
-      );
+      const oldRead = readOutputJournal(sessions, seed.id, { after: seed.oldCursor });
       assert.equal(oldRead.status, "cursor_invalid");
       const fresh = await win.evaluate((id) => window.codeshell.subscribeSession(id, 0), seed.id);
       assert.equal(fresh.historicalGap, true);
@@ -314,9 +366,6 @@ try {
             oldCursorRejected: true,
             recoveredPages,
             receiptSourceNames: receipt.source.map((item) => item.name),
-            journalReads: (await rows(join(isolated.home, "recovery-operations.jsonl"))).filter(
-              (item) => item.operation === "sessions:outputJournal",
-            ).length,
           },
           null,
           2,
@@ -326,7 +375,7 @@ try {
       await win.screenshot({ path: join(evidence, "recovered.png"), animations: "disabled" });
     },
   );
-  await step(
+  await reviewStep(
     "new production-writer output and renderer reload retain the gap without replaying old work",
     async () => {
       await seedRecords("--append-after-checkpoint");
@@ -359,6 +408,59 @@ try {
         [],
       );
       assert.equal(await readFile(seed.attachment, "utf8"), "OWNED ATTACHMENT PRESERVED");
+    },
+  );
+  await coldStep(
+    "a fresh App shows the already confirmed checkpoint on first open without another acceptance",
+    async () => {
+      const prepared = await json(join(isolated.home, "prepared.json"));
+      assert.notEqual(prepared.pid, mainPid);
+      assert.notEqual(prepared.before, prepared.after);
+      // Read on the first open: no reload, review, confirmation or input.
+      await verifyRecoveredAnswer(seed);
+      await recovery
+        .getByText("This conversation has a known history gap", { exact: true })
+        .waitFor();
+      const order = await app.evaluate(() => globalThis.outputRecoveryOrder);
+      const opens = order.filter((event) => event.startsWith("reply session-v2/sessions/open"));
+      assert.ok(opens.length >= 1);
+      assert.deepEqual(
+        opens.filter((event) => event !== "reply session-v2/sessions/open ok"),
+        [],
+        "the replaced registration is never opened",
+      );
+      const firstOpen = order.indexOf("request session-v2/sessions/open");
+      assert.ok(order.indexOf("history reset") >= 0 && order.indexOf("history reset") < firstOpen);
+      assert.ok(order.indexOf("end status") >= 0 && order.indexOf("end status") < firstOpen);
+      assert.equal(order.includes("begin plan"), false);
+      assert.equal(order.includes("request agent/run"), false);
+      assert.equal(order.includes("request session-v2/sessions/submitInput"), false);
+      await win.screenshot({ path: join(evidence, "cold-open.png"), animations: "disabled" });
+      await win.reload();
+      await verifyRecoveredAnswer(seed);
+      assert.equal(answerViews.length, 2);
+      assert.deepEqual(answerViews[0], answerViews[1]);
+      await verifyProcesses();
+      assert.deepEqual(rendererErrors, []);
+      const operations = await rows(join(isolated.home, "recovery-operations.jsonl"));
+      assert.deepEqual(
+        operations.filter(
+          (item) => item.operation === "sessions:outputRecoveryApply" || item.kind === "forbidden",
+        ),
+        [],
+      );
+      // The same single checkpoint, accepted once in the earlier process.
+      const state = await json(join(seed.directory, "state.json"));
+      assert.equal(state.outputHistoryRecovery.planId, prepared.planId);
+      assert.equal(state.outputHistoryRecovery.recoveryId, prepared.recoveryId);
+      assert.equal(state.outputJournalBinding.coverageIdentity, prepared.after);
+      assert.equal(state.outputCoverage.unpaired, false);
+      assert.deepEqual(await readdir(join(seed.directory, ".output-history-recovery")), [
+        prepared.recoveryId,
+      ]);
+      await writeFile(join(evidence, "cold-order.json"), JSON.stringify(order, null, 2), {
+        mode: 0o600,
+      });
     },
   );
   passed = true;

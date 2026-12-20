@@ -1,10 +1,10 @@
+import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { INITIAL_STATE } from "../types";
-import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
-import { transcriptsReducer } from "../transcriptsReducer";
+import { mainChatReducer } from "./mainChatLocal";
 import { runDeliveryCheck } from "./runDeliveryReconcile";
 import type { SessionSnapshot } from "../../preload/session-stream-types";
 
@@ -71,7 +71,7 @@ async function mount(read: Read) {
     sessions: [{ id: "session", title: "Session", createdAt: 1, updatedAt: 1 }],
     activeSessionId: "session",
   };
-  saveSessionIndex(null, index);
+  seedDirectory(null, index);
   const params: Parameters<typeof useRunController>[0] = {
     shell: {
       t: ((key: string) => key) as any,
@@ -124,15 +124,15 @@ async function mount(read: Read) {
       setCompactingBuckets: noop,
     },
     transcript: {
-      transcriptsRef: { current: {} },
-      dispatch: (action) => {
+      mainChat: {},
+      mainChatRef: { current: {} },
+      dispatchMain: (action) => {
         actions.push(action);
-        params.transcript.transcriptsRef.current = transcriptsReducer(
-          params.transcript.transcriptsRef.current,
+        params.transcript.mainChatRef.current = mainChatReducer(
+          params.transcript.mainChatRef.current,
           action,
         );
       },
-      state: INITIAL_STATE,
     },
     approvals: {
       approval: null,
@@ -160,13 +160,7 @@ async function mount(read: Read) {
       await flushMicrotasks();
     });
   };
-  const notices = () =>
-    actions.filter((action) => action.type === "system_notice").map((action) => action.text);
-  const turnEnds = () => actions.filter((action) => action.type === "turn_end");
-  const userBubbles = () =>
-    (params.transcript.transcriptsRef.current[bucket]?.messages ?? []).filter(
-      (message) => message.kind === "user",
-    );
+  const errors = () => toasts.filter((toast) => toast.variant === "error").map((t) => t.message);
   return {
     hook,
     params,
@@ -177,9 +171,7 @@ async function mount(read: Read) {
     toasts,
     send,
     settle,
-    notices,
-    turnEnds,
-    userBubbles,
+    errors,
   };
 }
 
@@ -212,11 +204,9 @@ test("a command that was never sent is reported as unsent, without a check or a 
   await view.settle(sent, () => view.runs[0]!.reject(new Error(NOT_SENT)));
 
   expect(view.state.busy).toBe(false);
-  expect(view.notices()).toEqual(["misc.runDelivery.notSent"]);
+  // Reported once, as a toast; the conversation itself is the Host's.
   expect(view.toasts).toEqual([{ message: "misc.runDelivery.notSent", variant: "error" }]);
-  // Not an execution failure: no error terminal, and the text stays in the conversation.
-  expect(view.turnEnds()).toEqual([]);
-  expect(view.userBubbles()).toMatchObject([{ text: "hello" }]);
+  expect(view.actions).toEqual([]);
   expect(view.reads).toEqual([]);
   expect(view.runs).toHaveLength(1);
 });
@@ -234,13 +224,14 @@ test("an unknown outcome keeps the run when the session shows this very turn run
   // The read is in flight: nothing is cleared and nothing is called a failure.
   expect(view.state.busy).toBe(true);
   expect(view.toasts).toEqual([{ message: "misc.runDelivery.checking" }]);
-  expect(view.notices()).toEqual([]);
+  expect(view.errors()).toEqual([]);
   expect(view.reads).toEqual([["session", 0]]);
 
   await view.settle(sent, () => pending.resolve(snapshot([started(id, "run-1")], true)));
   expect(view.state.busy).toBe(true);
-  expect(view.notices()).toEqual(["misc.runDelivery.running"]);
-  expect(view.turnEnds()).toEqual([]);
+  // A turn the session shows running is the conversation's to show, not a toast's.
+  expect(view.errors()).toEqual([]);
+  expect(view.actions).toEqual([]);
   expect(view.reads).toHaveLength(1);
   expect(view.runs).toHaveLength(1);
 });
@@ -258,8 +249,8 @@ test("an unknown outcome is released when the session shows this turn already en
   const [sent] = await view.send("hello");
   await view.settle(sent, () => view.runs[0]!.reject(new Error(UNKNOWN)));
   expect(view.state.busy).toBe(false);
-  expect(view.notices()).toEqual(["misc.runDelivery.finished"]);
-  expect(view.turnEnds()).toEqual([]);
+  expect(view.errors()).toEqual([]);
+  expect(view.actions).toEqual([]);
   expect(view.runs).toHaveLength(1);
 });
 
@@ -271,32 +262,17 @@ test.each([
     (id: string) => [started(id, "run-1"), started("later", "run-2")],
   ],
   ["this turn started but the session is idle", (id: string) => [started(id, "run-1")], false],
-  [
-    "a run id from before this send",
-    (id: string) => [started(id, "old-run"), completed(id, "old-run")],
-  ],
 ] as const)(
   "without proof for this turn the outcome stays unknown (%s)",
   async (_name, events, running = true) => {
     const view = await mount(async () =>
       snapshot(events(view.runs.at(-1)!.clientMessageId), running as boolean),
     );
-    // A turn that finished before this send must never be counted for it.
-    view.params.transcript.dispatch({
-      type: "user_message",
-      bucket,
-      text: "previous",
-      clientMessageId: "previous",
-    });
-    for (const event of [started("previous", "old-run"), completed("previous", "old-run")])
-      view.params.transcript.dispatch({ type: "stream", bucket, event: event as any });
     const [sent] = await view.send("hello");
     await view.settle(sent, () => view.runs[0]!.reject(new Error(UNKNOWN)));
     expect(view.state.busy).toBe(false);
-    expect(view.notices()).toEqual(["misc.runDelivery.unknown"]);
-    expect(view.toasts.at(-1)).toEqual({ message: "misc.runDelivery.unknown", variant: "error" });
-    expect(view.turnEnds()).toEqual([]);
-    expect(view.userBubbles().at(-1)).toMatchObject({ text: "hello" });
+    expect(view.errors()).toEqual(["misc.runDelivery.unknown"]);
+    expect(view.actions).toEqual([]);
     expect(view.runs).toHaveLength(1);
   },
 );
@@ -309,8 +285,8 @@ test("a check that cannot read stops after its bounded attempts and says unknown
   await view.settle(sent, () => view.runs[0]!.reject(new Error(UNKNOWN)));
   expect(view.reads).toHaveLength(3);
   expect(view.state.busy).toBe(false);
-  expect(view.notices()).toEqual(["misc.runDelivery.unknown"]);
-  expect(view.turnEnds()).toEqual([]);
+  expect(view.errors()).toEqual(["misc.runDelivery.unknown"]);
+  expect(view.actions).toEqual([]);
   expect(view.runs).toHaveLength(1);
 });
 
@@ -324,7 +300,7 @@ test("a read that never answers is abandoned at the deadline", async () => {
   });
   expect(view.reads).toHaveLength(1);
   expect(view.state.busy).toBe(false);
-  expect(view.notices()).toEqual(["misc.runDelivery.unknown"]);
+  expect(view.errors()).toEqual(["misc.runDelivery.unknown"]);
 });
 
 test("a check answered after the next turn began changes nothing", async () => {
@@ -351,26 +327,10 @@ test("a check answered after the next turn began changes nothing", async () => {
   expect(view.actions.length).toBe(before);
   await view.settle(second, () => view.runs[1]!.resolve({ reason: "completed" }));
   expect(view.state.busy).toBe(false);
-  expect(view.notices()).toEqual([]);
+  expect(view.errors()).toEqual([]);
 });
 
-test("the terminal already streamed for this turn settles an unknown outcome without a read", async () => {
-  const view = await mount(async () => {
-    throw new Error("the stream already answered");
-  });
-  const [sent] = await view.send("hello");
-  const id = view.runs[0]!.clientMessageId;
-  for (const event of [started(id, "run-1"), completed(id, "run-1")])
-    view.params.transcript.dispatch({ type: "stream", bucket, event: event as any });
-  await view.settle(sent, () => view.runs[0]!.reject(new Error(UNKNOWN)));
-  expect(view.state.busy).toBe(false);
-  expect(view.reads).toEqual([]);
-  expect(view.notices()).toEqual([]);
-  expect(view.toasts).toEqual([]);
-  expect(view.turnEnds()).toEqual([]);
-});
-
-test("ordinary command errors keep their error terminal", async () => {
+test("ordinary command errors are reported without a delivery check", async () => {
   const view = await mount(async () => {
     throw new Error("no read for an ordinary error");
   });
@@ -378,8 +338,8 @@ test("ordinary command errors keep their error terminal", async () => {
   const text = "Model said: agent/run was not sent: retry";
   await view.settle(sent, () => view.runs[0]!.reject(new Error(text)));
   expect(view.state.busy).toBe(false);
-  expect(view.turnEnds()).toMatchObject([{ reason: "error", detail: text }]);
+  // An ordinary error is the run's own; no delivery check, no local terminal.
   expect(view.toasts).toEqual([{ message: text, variant: "error" }]);
-  expect(view.notices()).toEqual([]);
+  expect(view.actions).toEqual([]);
   expect(view.reads).toEqual([]);
 });

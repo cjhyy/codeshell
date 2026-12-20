@@ -5,8 +5,9 @@ import type { FoldTurn } from "./types.js";
 /** Background paths can be relative to their launch cwd while turn_diff uses
  * absolute paths. Keep the producer's spelling for display, prefer turn_diff. */
 function key(path: string, cwd?: string): string {
-  const name = path.replaceAll("\\", "/");
-  const root = cwd?.replaceAll("\\", "/");
+  const posix = (cwd ?? path).startsWith("/") && !(cwd ?? path).startsWith("//");
+  const name = posix ? path : path.replaceAll("\\", "/");
+  const root = posix ? cwd : cwd?.replaceAll("\\", "/");
   if (!root || name.startsWith("/") || name[1] === ":") return name;
   const relative = name.startsWith("./") ? name.slice(2) : name;
   return root + (root.endsWith("/") ? "" : "/") + relative;

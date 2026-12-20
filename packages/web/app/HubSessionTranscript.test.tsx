@@ -480,6 +480,21 @@ test("an optimistic input shows once and disappears when its item is confirmed",
   expect(users.filter((value) => value.includes("第二条"))).toHaveLength(1);
 });
 
+test("unsent and unconfirmed inputs have distinct labels", async () => {
+  await render(
+    controller(
+      feed({
+        optimistic: [
+          { clientMessageId: "local", text: "草稿", status: "unsent" },
+          { clientMessageId: "posted", text: "在途", status: "unknown" },
+        ],
+      }),
+    ),
+  );
+  const pending = byClass("msg", "pending").map(text);
+  expect(pending).toEqual(["草稿未发送", "在途未确认送达"]);
+});
+
 test("earlier turns load through the feed", async () => {
   let loads = 0;
   await render(

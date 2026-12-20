@@ -12,6 +12,12 @@ import { reconcileSessionIndex } from "./session-index-reconcile.js";
 import { projectHistoryCommand } from "./session-history-notifications.js";
 import { readHistoryCommand } from "./session-history-read.js";
 
+/**
+ * Delete the Host rows (directory and history) of one Quick Chat, or of every
+ * Quick Chat when the payload is null. Sent after the Session's files are gone.
+ */
+export const purgeQuickChatsCommand = "session-v2/purgeQuickChats";
+
 /** Business-commit lane for this data root, shared by every registered domain.
  * Index reconciliation runs on its own lane (`serveSessionIndexMaintenance`). */
 export function serveSessionIndexWorker(
@@ -34,6 +40,15 @@ export function serveSessionIndexWorker(
         if (!ctx.db || !history || typeof payload !== "string") return { status: "unavailable" };
         assertSessionFileId(payload);
         return history.project(payload);
+      }
+      if (command === purgeQuickChatsCommand) {
+        if (payload !== null) assertSessionFileId(payload as string);
+        if (history) {
+          const target = (payload as string | null) ?? undefined;
+          const purged = ctx.db ? history.purgeQuickChats(target) : undefined;
+          if (purged?.status !== "ok") throw new Error("Session history is unavailable");
+        }
+        return extra.handle ? extra.handle(ctx, command, payload) : true;
       }
       if (command === readHistoryCommand) {
         // 与续投共用同一个历史实例。命令在其中整体核对，应答只有状态和普通数据。

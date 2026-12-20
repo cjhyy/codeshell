@@ -62,52 +62,6 @@ export function removeResolvedApproval<T extends { requestId: string }>(
   return approvals.filter((approval) => approval.requestId !== requestId);
 }
 
-export function roomMessageSeq(msg: unknown): number | undefined {
-  const seq = (msg as { seq?: unknown } | null)?.seq;
-  return typeof seq === "number" && Number.isFinite(seq) ? seq : undefined;
-}
-
-export function markRoomSeqApplied(
-  appliedSeqs: Map<string, Set<number>>,
-  roomId: string,
-  seq: number,
-): void {
-  let set = appliedSeqs.get(roomId);
-  if (!set) {
-    set = new Set<number>();
-    appliedSeqs.set(roomId, set);
-  }
-  set.add(seq);
-  if (set.size > 1000) {
-    const sorted = [...set].sort((a, b) => a - b);
-    for (const old of sorted.slice(0, set.size - 1000)) set.delete(old);
-  }
-}
-
-export function filterNewRoomMessages(
-  roomId: string,
-  messages: unknown[],
-  appliedSeqs: Map<string, Set<number>>,
-): unknown[] {
-  const seen = appliedSeqs.get(roomId);
-  const next: unknown[] = [];
-  for (const msg of messages) {
-    const seq = roomMessageSeq(msg);
-    if (seq !== undefined && seen?.has(seq)) continue;
-    next.push(msg);
-  }
-  return next;
-}
-
-export function maxRoomSeq(current: number, messages: unknown[], latestSeq?: number): number {
-  let next = typeof latestSeq === "number" && Number.isFinite(latestSeq) ? latestSeq : current;
-  for (const msg of messages) {
-    const seq = roomMessageSeq(msg);
-    if (seq !== undefined && seq > next) next = seq;
-  }
-  return next;
-}
-
 export function markSessionUnread(
   unreadSessionIds: Set<string>,
   sessionId: string,

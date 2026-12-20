@@ -119,4 +119,28 @@ describe("native cloud authority", () => {
       validateCloudRequest("agent/approvalKeepWaiting", { sessionId: "session-1" }),
     ).toThrow();
   });
+
+  test("session protocol requests use the core v3 schemas and only version 3", () => {
+    const hello = { sessionVersions: [3], inputReceipts: true, ordinaryInput: true } as const;
+    expect(validateCloudRequest("initialize", hello)).toEqual({
+      method: "initialize",
+      params: hello,
+    });
+    const open = { hostId: "host-1", sessionId: "session-1" };
+    expect(validateCloudRequest("session-v2/sessions/open", open).params).toEqual(open);
+    expect(
+      validateCloudRequest("session-v2/items/list", { ...open, turnId: "turn-1", limit: 10 })
+        .method,
+    ).toBe("session-v2/items/list");
+    for (const [method, params] of [
+      ["initialize", { sessionVersions: [2, 3] }],
+      ["initialize", { sessionVersions: [3], cwd: "/local" }],
+      ["session-v2/sessions/open", { ...open, projectRoot: "/local" }],
+      ["session-v2/sessions/open", { hostId: "host-1" }],
+      ["session-v2/items/list", { ...open, limit: 99_999 }],
+      ["session-v2/resolve", { hostId: "host-1", sessionId: "session-1" }],
+      ["session-v2/sessions/readOutput", { ...open, projectId: "p" }],
+    ] as const)
+      expect(() => validateCloudRequest(method, params)).toThrow();
+  });
 });

@@ -1,4 +1,5 @@
 /* global window, performance */
+import { createWorkbenchDraft } from "./workbench-session-fixture.mjs";
 import assert from "node:assert/strict";
 import { desktopBenchmarkBuild } from "./desktop-benchmark-build.mjs";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
@@ -31,7 +32,6 @@ const build = await desktopBenchmarkBuild(appDir);
 const isolated = await makeIsolatedElectronHome("codeshell-host-index-");
 const rows = 5000;
 const pageSize = 20;
-const streamSession = "benchmark-live-session";
 const streamPrompt = "Stream the local index benchmark fixture.";
 const cwd = join(isolated.codeShellHome, "no-repo");
 let app, model, writer;
@@ -104,7 +104,7 @@ async function ready(page) {
       return samples;
     };
     window.codeshell.onStreamEvent(({ sessionId, event }) => {
-      if (sessionId !== "benchmark-live-session") return;
+      if (sessionId !== window.hostIndexStream.sessionId) return;
       if (event.type === "text_delta") window.hostIndexStream.frames++;
       if (event.type === "turn_complete") {
         window.hostIndexStream.terminal = Date.now();
@@ -213,8 +213,10 @@ try {
     rows,
   );
   raw.idle = await Promise.all(pages.map((page) => readPage(page, 200)));
+  const streamSession = await createWorkbenchDraft(first);
   await first.evaluate(
     ({ cwd, streamSession, streamPrompt }) => {
+      window.hostIndexStream.sessionId = streamSession;
       void window.codeshell
         .run(streamPrompt, {
           sessionId: streamSession,

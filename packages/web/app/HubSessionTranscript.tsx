@@ -72,7 +72,11 @@ export function HubSessionTranscript({
                 ))}
                 {row.input.status !== "accepted" && (
                   <small className="hub-item-note">
-                    {row.input.status === "sending" ? t("sending") : t("unsent")}
+                    {row.input.status === "sending"
+                      ? t("sending")
+                      : row.input.status === "unsent"
+                        ? t("unsent")
+                        : t("unconfirmed")}
                   </small>
                 )}
               </div>

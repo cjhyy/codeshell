@@ -1,4 +1,5 @@
-import type { CloudRequestMethod } from "../shared/cloud-environment";
+import { sessionV3, type SessionV3Method } from "@cjhyy/code-shell-core/session-v2";
+import type { CloudAgentMethod, CloudRequestMethod } from "../shared/cloud-environment";
 
 export const CLOUD_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 /** Match the Hub session/history contract, including older dotted IDs, without traversal. */
@@ -45,6 +46,11 @@ function only(value: Record<string, unknown>, keys: string[]): void {
     throw new Error("云端不支持这个操作参数。");
 }
 
+/** The Hub's session protocol: `initialize` and every v3 request, by the core schema. */
+export function isCloudSessionMethod(method: unknown): method is SessionV3Method {
+  return typeof method === "string" && Object.hasOwn(sessionV3, method);
+}
+
 /** Project roots and execution policy remain host-owned; never relay Desktop RunOptions. */
 export function validateCloudRequest(
   method: unknown,
@@ -56,6 +62,16 @@ export function validateCloudRequest(
   const params = record(value);
   if (Buffer.byteLength(JSON.stringify(params)) > CLOUD_MAX_REQUEST_BYTES)
     throw new Error("请求过大。");
+  if (isCloudSessionMethod(method)) {
+    // Strict schemas: unknown fields (local paths, run options) never reach the Hub.
+    const parsed = sessionV3[method].params.safeParse(params);
+    if (!parsed.success) throw new Error("云端会话请求参数无效。");
+    // Only v3 reads exist on this route; a v2 hello would change every method's meaning.
+    const versions = method === "initialize" ? sessionV3.initialize.params.parse(params) : null;
+    if (versions && versions.sessionVersions.some((version) => version !== 3))
+      throw new Error("云端会话协议版本无效。");
+    return { method, params: parsed.data as Record<string, unknown> };
+  }
   if (
     ![
       "agent/run",
@@ -143,5 +159,5 @@ export function validateCloudRequest(
         throw new Error("云端历史查询参数无效。");
     }
   }
-  return { method: method as CloudRequestMethod, params };
+  return { method: method as CloudAgentMethod, params };
 }

@@ -15,6 +15,7 @@ import {
   readSessionLive,
   type SessionLiveSource,
   type DirectoryAuthority,
+  type DirectoryCandidate,
   type DirectoryView,
   type SessionV2Directory,
   type SessionSettingDefaults,
@@ -73,7 +74,13 @@ export function hubDirectory(options: Options) {
         .catch(() => {});
     },
   });
-  return (connection: HubSessionConnection, socket: Socket) => {
+  // The single startup pass that replaces list-time file proofs for this Hub.
+  void service.reconcile().catch(() => {});
+  return Object.assign(connect, {
+    /** After state.json commits: prove those Sessions so lists follow. */
+    refresh: (ids: string[]) => service.refresh(ids),
+  });
+  function connect(connection: HubSessionConnection, socket: Socket) {
     const current = () =>
       connection.version === 3 && options.current() && socket.login.isAuthorized();
     const principal = "hub:" + socket.login.username;
@@ -85,6 +92,33 @@ export function hubDirectory(options: Options) {
         if (!grant || !current() || connection.negotiation?.readGrant(method) !== grant)
           throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
       };
+      const canonicalPaths = new Map<string, string | undefined>();
+      const canonical = (path: string) => {
+        if (!canonicalPaths.has(path)) {
+          let actual: string | undefined;
+          try {
+            actual = realpathSync(path);
+          } catch {
+            actual = undefined;
+          }
+          canonicalPaths.set(path, actual);
+        }
+        return canonicalPaths.get(path);
+      };
+      const present = (row: DirectoryCandidate, model?: string): DirectoryView => {
+        defaults ??= options.defaults();
+        const cacheKey = JSON.stringify([model, row.model]);
+        const unavailableModels =
+          unavailable.get(cacheKey) ??
+          directoryModels(workspaceCwd, [
+            model,
+            row.model,
+            defaults.user?.model,
+            defaults.project?.model,
+          ]);
+        unavailable.set(cacheKey, unavailableModels);
+        return { ...row, ...socket.live(row.sessionId), defaults, unavailableModels };
+      };
       return {
         principal,
         assertCurrent,
@@ -92,6 +126,7 @@ export function hubDirectory(options: Options) {
           assertCurrent();
           defaults = undefined;
           unavailable.clear();
+          canonicalPaths.clear();
           if (id !== undefined && id !== projectId)
             throw new DirectoryError(sessionAccessRevoked, "会话访问已失效");
           return { ids: [projectId], scope: JSON.stringify([principal, projectId, rootId]) };
@@ -104,21 +139,20 @@ export function hubDirectory(options: Options) {
           } catch {
             return;
           }
-          defaults ??= options.defaults();
-          const cacheKey = JSON.stringify([model, row.model]);
-          const unavailableModels =
-            unavailable.get(cacheKey) ??
-            directoryModels(workspaceCwd, [
-              model,
-              row.model,
-              defaults.user?.model,
-              defaults.project?.model,
-            ]);
-          unavailable.set(cacheKey, unavailableModels);
-          return {
-            view: { ...row, ...socket.live(row.sessionId), defaults, unavailableModels },
-            assertCurrent,
-          };
+          return { view: present(row, model), assertCurrent };
+        },
+        async present(row) {
+          // Committed facts only; the fixed workspace is this Hub's grant.
+          const root = canonical(workspaceCwd);
+          if (
+            row.projectId !== projectId ||
+            row.rootId !== rootId ||
+            root === undefined ||
+            canonical(row.cwd) !== root ||
+            canonical(row.mainRoot) !== root
+          )
+            return;
+          return present(row);
         },
         async release(row) {
           // Independent Hub accepts only its fixed main workspace.
@@ -254,5 +288,5 @@ export function hubDirectory(options: Options) {
         }
       },
     };
-  };
+  }
 }

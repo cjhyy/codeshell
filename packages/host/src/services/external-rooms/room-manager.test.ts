@@ -1,5 +1,4 @@
 import {
-  appendFileSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -20,7 +19,6 @@ import {
   roomTurnText,
   type LinkedSessionTarget,
   type RoomAgent,
-  type RoomMessage,
 } from "./room-manager.js";
 import type { RoomAgentEvent } from "./room-agent-event.js";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-core/internal";
@@ -115,7 +113,6 @@ function makeManager(options?: {
   assertExternalSessionAvailable?: (externalSessionId: string, kind: string) => void;
 }) {
   dir = mkdtempSync(join(tmpdir(), "rooms-"));
-  const pushed: { roomId: string; msg: RoomMessage }[] = [];
   const agents: FakeAgent[] = [];
   let clock = 1000;
   const linkedSessions = options?.linkedSessions ?? [];
@@ -138,9 +135,8 @@ function makeManager(options?: {
             candidate.kind === target.kind,
         )),
     assertExternalSessionAvailable: options?.assertExternalSessionAvailable,
-    onMessage: (roomId, msg) => pushed.push({ roomId, msg }),
   });
-  return { mgr, pushed, agents };
+  return { mgr, agents };
 }
 
 describe("RoomManager", () => {
@@ -192,7 +188,6 @@ describe("RoomManager", () => {
     if (process.platform !== "win32") {
       expect(statSync(join(dir!, room.id)).mode & 0o777).toBe(0o700);
       expect(statSync(join(dir!, room.id, "room.json")).mode & 0o777).toBe(0o600);
-      expect(statSync(join(dir!, room.id, "messages.jsonl")).mode & 0o777).toBe(0o600);
     }
     expect(readdirSync(join(dir!, room.id)).some((name) => name.endsWith(".tmp"))).toBe(false);
   });
@@ -239,44 +234,7 @@ describe("RoomManager", () => {
     expect(mgr.createRoom({ cwd: String.raw`/work/a\b` }).name).toBe(String.raw`a\b`);
   });
 
-  test("a torn JSONL tail blocks an active writer instead of concealing corruption", () => {
-    const { mgr } = makeManager();
-    const room = mgr.createRoom({ cwd: "/repo" });
-    appendFileSync(join(dir!, room.id, "messages.jsonl"), '{"seq":999');
-
-    mgr.ingestTranscriptMessages(room.id, []); // no-op keeps public path untouched
-    const append = (
-      mgr as unknown as {
-        append: (id: string, message: Omit<RoomMessage, "seq" | "ts">) => RoomMessage;
-      }
-    ).append.bind(mgr);
-    expect(() => append(room.id, { from: "system", type: "recovered", text: "survives" })).toThrow(
-      "changed outside",
-    );
-    expect(() => mgr.getHistoryPage(room.id)).toThrow();
-  });
-
-  test("send persists user msg + agent reply with monotonic seq", () => {
-    const { mgr, pushed } = makeManager();
-    const room = mgr.createRoom({ cwd: "/repo" });
-    mgr.send(room.id, "hello");
-
-    const msgs = mgr.getMessages(room.id, 0);
-    // createRoom writes a system:room_created audit anchor first.
-    expect(msgs.map((m) => `${m.from}:${m.type}`)).toEqual([
-      "system:room_created",
-      "user:text",
-      "agent:text",
-      "agent:turn_end",
-    ]);
-    // seq strictly increasing from 1
-    expect(msgs.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
-    expect(msgs[2]!.text).toBe("reply to: hello");
-    // every persisted message was pushed to the phone (incl. the audit anchor)
-    expect(pushed.filter((p) => p.roomId === room.id)).toHaveLength(4);
-  });
-
-  test("image-only send stores a safe summary and gives the agent relative paths", () => {
+  test("image-only send gives the agent relative paths", () => {
     const { mgr, agents } = makeManager();
     const room = mgr.createRoom({ cwd: "/repo" });
     const attachment: InputAttachmentMeta = {
@@ -297,26 +255,6 @@ describe("RoomManager", () => {
     };
 
     expect(mgr.send(room.id, "", [attachment])).toBe(true);
-    const user = mgr.getMessages(room.id).find((message) => message.from === "user");
-    expect(user).toMatchObject({
-      text: "",
-      attachments: [
-        {
-          name: "phone.png",
-          mime: "image/png",
-          size: 4,
-          path: ".code-shell/attachments/room/image.png",
-        },
-      ],
-    });
-    expect(user?.attachments).toStrictEqual([
-      {
-        name: "phone.png",
-        mime: "image/png",
-        size: 4,
-        path: ".code-shell/attachments/room/image.png",
-      },
-    ]);
     expect(agents[0]?.sent[0]).toContain(".code-shell/attachments/room/image.png");
     expect(agents[0]?.sent[0]).not.toContain(attachment.absPath);
     expect(agents[0]?.sent[0]).not.toContain("/private/");
@@ -342,108 +280,9 @@ describe("RoomManager", () => {
       directory: { treePath: "/private/derived-directory-tree", truncated: true, entryCount: 7 },
     };
     expect(mgr.send(room.id, "read", [attachment])).toBe(true);
-    const user = mgr.getMessages(room.id).find((message) => message.from === "user");
-    expect(user?.attachments).toStrictEqual([
-      { name: "documents", size: 20, path: "attachments/documents" },
-    ]);
     expect(agents[0]?.sent).toEqual([
       "read\n<codeshell-image-attachments>\nThe following images are available as workspace-relative files:\n- attachments/documents (image)\n</codeshell-image-attachments>",
     ]);
-  });
-
-  test("transcript-followed rooms echo input immediately and dedupe the later transcript line", () => {
-    const { mgr, agents } = makeManager();
-    const room = mgr.createRoom({ cwd: "/repo" });
-    mgr.beginTranscriptFollow(room.id);
-
-    // Input is visible immediately even if the external CLI is slow to append
-    // its transcript. Resident stdout remains suppressed while the follower
-    // owns agent/tool output.
-    expect(mgr.send(room.id, "hello")).toBe(true);
-    expect(agents[0]?.sent).toEqual(["hello"]);
-    expect(mgr.getMessages(room.id).map((message) => message.type)).toEqual([
-      "room_created",
-      "text",
-    ]);
-
-    mgr.ingestTranscriptMessages(room.id, [
-      { from: "user", type: "text", text: "hello" },
-      { from: "agent", type: "text", text: "reply to: hello" },
-      { from: "agent", type: "turn_end", reason: "success" },
-    ]);
-    expect(mgr.getMessages(room.id).map((message) => `${message.from}:${message.type}`)).toEqual([
-      "system:room_created",
-      "user:text",
-      "agent:text",
-      "agent:turn_end",
-    ]);
-    expect(mgr.latestSeq(room.id)).toBe(4);
-
-    mgr.endTranscriptFollow(room.id);
-    mgr.send(room.id, "after unsubscribe");
-    expect(mgr.getMessages(room.id).filter((message) => message.type === "text")).toHaveLength(4);
-  });
-
-  test("getMessages(sinceSeq) returns only newer", () => {
-    const { mgr } = makeManager();
-    const room = mgr.createRoom({ cwd: "/repo" });
-    mgr.send(room.id, "a");
-    const all = mgr.getMessages(room.id, 0);
-    const after = mgr.getMessages(room.id, all[0]!.seq);
-    expect(after.every((m) => m.seq > all[0]!.seq)).toBe(true);
-    expect(after).toHaveLength(all.length - 1);
-  });
-
-  test("bounds returned history and ignores malformed message records", () => {
-    const { mgr } = makeManager();
-    const room = mgr.createRoom({ cwd: "/repo" });
-    const records = Array.from({ length: 10_050 }, (_, index) =>
-      JSON.stringify({
-        seq: index + 1,
-        ts: index,
-        from: "agent",
-        type: "text",
-        text: `m${index + 1}`,
-      }),
-    );
-    records.splice(25, 0, JSON.stringify({ seq: "forged", from: "agent", type: "text" }));
-    writeFileSync(join(dir!, room.id, "messages.jsonl"), `${records.join("\n")}\n`);
-
-    const messages = mgr.getMessages(room.id, 0);
-    expect(messages).toHaveLength(10_000);
-    expect(messages[0]?.seq).toBe(51);
-    expect(messages.at(-1)?.seq).toBe(10_050);
-  });
-
-  test("restores the cached sequence after an oversized append fails", () => {
-    const { mgr } = makeManager();
-    const room = mgr.createRoom({ cwd: "/repo" });
-    const append = (
-      mgr as unknown as {
-        append: (id: string, message: Omit<RoomMessage, "seq" | "ts">) => RoomMessage;
-      }
-    ).append.bind(mgr);
-
-    expect(() =>
-      append(room.id, { from: "agent", type: "text", text: "x".repeat(4 * 1024 * 1024 + 1) }),
-    ).toThrow(/size limit/);
-    expect(append(room.id, { from: "agent", type: "text", text: "after" }).seq).toBe(2);
-    expect(mgr.getMessages(room.id).map((message) => message.seq)).toEqual([1, 2]);
-  });
-
-  test("a throwing live-push callback does not report a persisted message as failed", () => {
-    dir = mkdtempSync(join(tmpdir(), "rooms-push-failure-"));
-    const mgr = new RoomManager({
-      rootDir: dir,
-      createAgent: (_room, onEvent) => new FakeAgent(onEvent),
-      onMessage: () => {
-        throw new Error("socket closed");
-      },
-    });
-
-    const room = mgr.createRoom({ cwd: "/repo" });
-    expect(mgr.send(room.id, "hello")).toBe(true);
-    expect(mgr.getMessages(room.id).some((message) => message.text === "hello")).toBe(true);
   });
 
   test("open starts agent once; isOpen reflects state; close stops", () => {
@@ -477,7 +316,6 @@ describe("RoomManager", () => {
             respondControl: (requestId) => controls.push(requestId),
           };
         },
-        onMessage: () => {},
         onApprovalRequest: (_room, request) => approvals.push(request.requestId),
         onRoomEnded: () => endings++,
       });
@@ -493,7 +331,6 @@ describe("RoomManager", () => {
           input: { command: "pwd" },
         });
       }
-      const before = mgr.getMessages(room.id);
 
       // A process receives SIGTERM synchronously but may drain stdout and emit
       // exit only after a new process has taken over the same room.
@@ -506,7 +343,6 @@ describe("RoomManager", () => {
       });
       emitters[0]!({ type: "exit", code: 0, signal: "SIGTERM" });
 
-      expect(mgr.getMessages(room.id)).toEqual(before);
       expect(mgr.isOpen(room.id)).toBe(reopened);
       expect(endings).toBe(1);
       expect(approvals).toEqual(reopened ? ["active"] : []);
@@ -535,7 +371,6 @@ describe("RoomManager", () => {
           stop() {},
         };
       },
-      onMessage: () => undefined,
     });
     const room = mgr.createRoom({ cwd: "/repo" });
 
@@ -562,12 +397,10 @@ describe("RoomManager", () => {
           stop() {},
         };
       },
-      onMessage: () => undefined,
     });
     const room = mgr.createRoom({ cwd: "/repo" });
 
     expect(() => mgr.send(room.id, "hello")).toThrow("send failed");
-    expect(mgr.getMessages(room.id).map((message) => message.type)).toEqual(["room_created"]);
     expect((mgr as unknown as { deferredEmits: Map<string, unknown> }).deferredEmits.size).toBe(0);
   });
 
@@ -583,7 +416,6 @@ describe("RoomManager", () => {
       rootDir: dir,
       now: () => clock,
       createAgent: (_r, onEvent) => new FakeAgent(onEvent),
-      onMessage: () => {},
     });
     clock = 1000;
     const old = mgr.createRoom({ cwd: "/repo/old" }); // lastActiveAt = 1000
@@ -606,7 +438,6 @@ describe("RoomManager", () => {
       rootDir: dir,
       now: () => clock,
       createAgent: (_r, onEvent) => new FakeAgent(onEvent),
-      onMessage: () => {},
     });
     clock = 1000;
     const room = mgr.createRoom({ cwd: "/repo" }); // lastActiveAt = 1000
@@ -708,12 +539,10 @@ describe("RoomManager", () => {
     };
     const { mgr, agents } = makeManager({ linkedSessions: [target] });
     const linked = mgr.openLinkedSession(target.externalSessionId, target.cwd, target.kind);
-    const messagesBeforeSend = mgr.getMessages(linked.roomId).length;
 
     expect(mgr.open(linked.roomId)).toEqual({ status: "observing" });
     expect(mgr.send(linked.roomId, "must not start")).toBe(false);
     expect(agents).toHaveLength(0);
-    expect(mgr.getMessages(linked.roomId)).toHaveLength(messagesBeforeSend);
     expect(mgr.getRoom(linked.roomId)?.linkedSessionMode).toBe("observe-only");
   });
 
@@ -942,7 +771,7 @@ describe("RoomManager", () => {
     expect(agents).toHaveLength(0);
   });
 
-  test("approval_request event persists an approval message and forwards to onApprovalRequest", () => {
+  test("approval_request event forwards to onApprovalRequest", () => {
     dir = mkdtempSync(join(tmpdir(), "rooms-"));
     let emit!: (e: RoomAgentEvent) => void;
     const forwarded: { roomId: string; requestId: string }[] = [];
@@ -956,7 +785,6 @@ describe("RoomManager", () => {
         emit = onEvent;
         return { start() {}, send: () => true, isRunning: () => true, stop() {} };
       },
-      onMessage: () => {},
       onApprovalRequest: (roomId, req) => forwarded.push({ roomId, requestId: req.requestId }),
     });
     const room = mgr.createRoom({ cwd: "/repo" });
@@ -967,14 +795,6 @@ describe("RoomManager", () => {
       toolName: "Bash",
       input: { command: "ls" },
       description: "run ls",
-    });
-    const msgs = mgr.getMessages(room.id, 0).filter((m) => m.type === "approval");
-    expect(msgs).toHaveLength(1);
-    expect(msgs[0]).toMatchObject({
-      from: "agent",
-      type: "approval",
-      tool: "Bash",
-      summary: "run ls",
     });
     expect(forwarded).toEqual([{ roomId: room.id, requestId: "req-1" }]);
   });
@@ -1000,7 +820,6 @@ describe("RoomManager", () => {
           respondControl: (requestId, decision) => controls.push({ requestId, decision }),
         };
       },
-      onMessage: () => {},
       onApprovalRequest: (_roomId, req) => forwarded.push(req.requestId),
     });
     const room = mgr.createRoom({ cwd: "/repo" });
@@ -1042,7 +861,6 @@ describe("RoomManager", () => {
           respondControl: (requestId, decision) => controls.push({ requestId, decision }),
         };
       },
-      onMessage: () => {},
       onApprovalRequest: (_roomId, req) =>
         forwarded.push({ requestId: req.requestId, askUser: req.askUser }),
     });
@@ -1102,7 +920,6 @@ describe("RoomManager", () => {
           respondControl: (requestId, decision) => controls.push({ requestId, decision }),
         };
       },
-      onMessage: () => {},
       onApprovalRequest: (_roomId, req) =>
         forwarded.push({ requestId: req.requestId, askUser: req.askUser }),
     });
@@ -1169,7 +986,6 @@ describe("RoomManager", () => {
           respondControl: (requestId, decision) => controls.push({ requestId, decision }),
         };
       },
-      onMessage: () => {},
       onApprovalRequest: (_roomId, req) => forwarded.push(req.requestId),
     });
     const room = mgr.createRoom({ cwd: "/repo" });
@@ -1207,7 +1023,6 @@ describe("RoomManager", () => {
           respondControl: (requestId, decision) => calls.push({ requestId, decision }),
         };
       },
-      onMessage: () => {},
     });
     const room = mgr.createRoom({ cwd: "/repo" });
     mgr.open(room.id);
@@ -1247,7 +1062,6 @@ describe("RoomManager", () => {
           respondControl: (requestId, decision) => calls.push({ requestId, decision }),
         };
       },
-      onMessage: () => {},
       onApprovalRequest: () => {},
     });
     const room = mgr.createRoom({ cwd: "/repo" });
@@ -1274,68 +1088,6 @@ describe("RoomManager", () => {
     ]);
   });
 
-  test("agent text/tool events persist with correct shape", () => {
-    dir = mkdtempSync(join(tmpdir(), "rooms-"));
-    let emit!: (e: RoomAgentEvent) => void;
-    const mgr = new RoomManager({
-      rootDir: dir,
-      now: (() => {
-        let c = 1;
-        return () => c++;
-      })(),
-      createAgent: (_r, onEvent) => {
-        emit = onEvent;
-        return { start() {}, send: () => true, isRunning: () => true, stop() {} };
-      },
-      onMessage: () => {},
-    });
-    const room = mgr.createRoom({ cwd: "/repo" });
-    mgr.open(room.id);
-    emit({ type: "tool", tool: "Bash", summary: "ls" });
-    emit({ type: "tool_result", summary: "out", isError: false });
-    // index 0 is the room_created audit anchor; agent events follow.
-    const msgs = mgr.getMessages(room.id, 0).filter((m) => m.type !== "room_created");
-    expect(msgs[0]).toMatchObject({ from: "agent", type: "tool", tool: "Bash", summary: "ls" });
-    expect(msgs[1]).toMatchObject({
-      from: "agent",
-      type: "tool_result",
-      summary: "out",
-      isError: false,
-    });
-  });
-
-  test("tool 事件持久化完整 args(prompt 等不再只剩 summary)", () => {
-    dir = mkdtempSync(join(tmpdir(), "rooms-"));
-    let emit!: (e: RoomAgentEvent) => void;
-    const mgr = new RoomManager({
-      rootDir: dir,
-      now: (() => {
-        let c = 1;
-        return () => c++;
-      })(),
-      createAgent: (_r, onEvent) => {
-        emit = onEvent;
-        return { start() {}, send: () => true, isRunning: () => true, stop() {} };
-      },
-      onMessage: () => {},
-    });
-    const room = mgr.createRoom({ cwd: "/repo" });
-    mgr.open(room.id);
-    const input = {
-      description: "build X",
-      prompt: "一大段子任务 prompt……",
-      subagent_type: "general-purpose",
-    };
-    emit({ type: "tool", tool: "Agent", summary: "", input, id: "t1" });
-    const msgs = mgr.getMessages(room.id, 0).filter((m) => m.type !== "room_created");
-    expect(msgs[0]).toMatchObject({
-      from: "agent",
-      type: "tool",
-      tool: "Agent",
-      toolId: "t1",
-      args: input,
-    });
-  });
 });
 
 describe("isValidRoomId", () => {
@@ -1364,10 +1116,9 @@ describe("isValidRoomId", () => {
 });
 
 describe("RoomManager roomId path-traversal guard", () => {
-  test("getRoom/getMessages return safe defaults for a traversal id (no throw)", () => {
+  test("getRoom return safe defaults for a traversal id (no throw)", () => {
     const { mgr } = makeManager();
     expect(mgr.getRoom("../../etc")).toBeUndefined();
-    expect(mgr.getMessages("../../etc", 0)).toEqual([]);
   });
 
   test("open/send/close on a traversal id are no-ops and never write outside rootDir", () => {
@@ -1411,7 +1162,6 @@ describe("RoomManager roomId path-traversal guard", () => {
           new RoomManager({
             rootDir: linked,
             createAgent: () => new FakeAgent(() => undefined),
-            onMessage: () => undefined,
           }),
       ).toThrow(/storage root/i);
     } finally {

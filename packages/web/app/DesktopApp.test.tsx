@@ -3,8 +3,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
-import { initialChatState, reduceStream } from "../src/lib/streamReducer.js";
-import { roomHistoryToEvents } from "../src/lib/messageMappers.js";
+import { initialChatState } from "../src/lib/streamReducer.js";
 import type { RemoteApp } from "../src/hooks/useRemoteApp.js";
 import { useDesktopController } from "./DesktopApp.js";
 import { getApiWorkspace } from "./api-context.js";
@@ -48,7 +47,7 @@ function remoteApp(patch: Partial<RemoteApp> = {}): RemoteApp {
       sessionHistory: false,
       rooms: false,
       projects: false,
-      roomHistory: false,
+      roomOpening: false,
       ccSessions: false,
     },
     logout: noop,
@@ -1534,7 +1533,7 @@ function textOf(node: any): string {
   return node.childNodes?.length ? node.childNodes.map(textOf).join("") : (node.textContent ?? "");
 }
 
-test("CLI room status is a standalone info line between the reply and a real error", async () => {
+test("CLI room renders the v3 reply, background status and error in order", async () => {
   ensureMiniDom();
   const previous = Object.getOwnPropertyDescriptor(window, "matchMedia");
   Object.defineProperty(window, "matchMedia", {
@@ -1546,11 +1545,31 @@ test("CLI room status is a standalone info line between the reply and a real err
       ? Object.defineProperty(window, "matchMedia", previous)
       : Reflect.deleteProperty(window, "matchMedia"),
   );
-  const chat = roomHistoryToEvents([
-    { seq: 1, from: "agent", type: "text", text: "已有回复" },
-    { seq: 2, from: "system", type: "status", text: "等待后台任务" },
-    { seq: 3, from: "system", type: "error", text: "真实错误" },
-  ]).reduce(reduceStream, initialChatState());
+  const workSessionRead = {
+    ...noWorkRead,
+    selection: {
+      sessionId: "room-cli",
+      phase: "ready",
+      session: {
+        phase: "ready",
+        visibleItems: [
+          { type: "agentMessage", text: { text: "已有回复" } },
+          { type: "notice", notice: "status", level: "info", text: { text: "等待后台任务" } },
+          { type: "notice", notice: "error", level: "error", text: { text: "真实错误" } },
+        ].map((item, ordinal) => ({
+          ...item,
+          itemId: String(ordinal),
+          ordinal,
+          ordinalInFrame: 0,
+          updatedOrdinal: ordinal,
+          turnId: "t",
+          source: { channel: "claude-code" },
+        })),
+        optimistic: [],
+        turns: [{ turnId: "t", status: "completed", stats: {} }],
+      },
+    },
+  } as unknown as RemoteApp["workSessionRead"];
   const room = {
     id: "cli",
     cwd: "/repo",
@@ -1561,13 +1580,13 @@ test("CLI room status is a standalone info line between the reply and a real err
     createdAt: 1,
     lastActiveAt: 1,
   };
-  const app = remoteApp({ activeRoomId: room.id, activeRoom: room, chat });
+  const app = remoteApp({ activeRoomId: room.id, activeRoom: room, workSessionRead });
   const hook = await renderHook(() => useDesktopController(app, undefined, noop));
   try {
     const markup = renderToStaticMarkup(<Workbench controller={hook.result.current} />);
-    expect(markup).toMatch(
-      /已有回复.*class="msg info">等待后台任务<.*class="msg error">真实错误</s,
-    );
+    expect(markup).toContain("已有回复");
+    expect(markup.indexOf("等待后台任务")).toBeGreaterThan(markup.indexOf("已有回复"));
+    expect(markup.indexOf("真实错误")).toBeGreaterThan(markup.indexOf("等待后台任务"));
   } finally {
     await hook.unmount();
   }
@@ -2645,7 +2664,7 @@ test("CLI composer blocks both settings during pending work and uses confirmed v
     { activeRoom: undefined },
     { activeRoom: { ...room, observing: true } },
     { chat: { ...app.chat, run: "running" } },
-    { loading: { ...app.loading, roomHistory: true } },
+    { loading: { ...app.loading, roomOpening: true } },
     { ccModeRequest: { switching: true, mode: "default", modelKey: "codex/next" } },
     {
       approvals: [
@@ -3059,7 +3078,7 @@ function newChatApp(patch: Partial<RemoteApp> = {}): RemoteApp {
     sessions: [],
     projects: newChatProjects,
     permissionMode: "default",
-    loading: { sessions: false, sessionHistory: false, roomHistory: false, ccSessions: false },
+    loading: { sessions: false, sessionHistory: false, roomOpening: false, ccSessions: false },
     ...patch,
   } as unknown as RemoteApp;
 }

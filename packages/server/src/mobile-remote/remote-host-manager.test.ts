@@ -218,9 +218,9 @@ describe("RemoteHostManager", () => {
         });
       try {
         await exchange({ type: "auth.device", deviceId: first.id, secretHash: "first-secret" });
-        const oldIdentity = await exchange({ type: "room.history", roomId: "old" });
+        const oldIdentity = await exchange({ type: "room.open", roomId: "old" });
         await exchange({ type: "auth.device", deviceId: first.id, secretHash: "first-secret" });
-        const unchanged = await exchange({ type: "room.history", roomId: "same" });
+        const unchanged = await exchange({ type: "room.open", roomId: "same" });
         expect(unchanged.viewerId).toBe(oldIdentity.viewerId);
         expect(offline).toHaveLength(0);
         const reply =
@@ -236,7 +236,7 @@ describe("RemoteHostManager", () => {
                 name: "New",
                 secretHash: "new-secret",
               });
-        const current = await exchange({ type: "room.history", roomId: "new" });
+        const current = await exchange({ type: "room.open", roomId: "new" });
         expect(reply.type).toBe(method === "auth" ? "auth.ok" : "pair.ok");
         expect(current.deviceId).toBe(reply.device.id);
         expect(current.viewerId).not.toBe(oldIdentity.viewerId);
@@ -837,8 +837,8 @@ describe("RemoteHostManager", () => {
     const first = await connect();
     const second = await connect();
     try {
-      first.send(JSON.stringify({ type: "room.history", roomId: "first" }));
-      second.send(JSON.stringify({ type: "room.history", roomId: "second" }));
+      first.send(JSON.stringify({ type: "room.open", roomId: "first" }));
+      second.send(JSON.stringify({ type: "room.open", roomId: "second" }));
       await bothClientEvents;
 
       expect(clientEvents.map((event) => event.deviceId)).toEqual([device.id, device.id]);

@@ -1,18 +1,12 @@
 import { join } from "node:path";
 import { CC_COST_GUARD_PROMPT } from "@cjhyy/code-shell-capability-coding/orchestration";
 import {
-  CodexRoomAgent,
-  ResidentAgentProcess,
-} from "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms";
-import {
   assertRoomProcessAvailable,
   roomProcessLauncher,
-  roomProcessTransport,
   RoomManager,
   RoomStateChangedError,
   type CodexThreadWriter,
   type RoomMeta,
-  type RoomProcessLauncher,
 } from "@cjhyy/code-shell-host/external-rooms";
 import type { MobileServerEvent, RoomPublic } from "@cjhyy/code-shell-core";
 import { claudeProcessOwner } from "../composition/claude-session-writer.js";
@@ -20,13 +14,11 @@ import { publishRoomEnded } from "./lifecycle.js";
 import { CodexSessionRoomAgent, type CodexRoomLaunch } from "./codex-session-agent.js";
 import { ClaudeSessionRoomAgent, type ClaudeRoomLaunch } from "./claude-session-agent.js";
 import type { RoomSessionJournal } from "./room-journal.js";
-import { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
+import { roomApprovalBridge } from "./room-approvals.js";
 import { assertExternalSessionIdle } from "../../main/cc-room/background-work-ipc.js";
 import { resolveLinkedSessionFromDisk } from "../../main/cc-room/linked-session-resolver.js";
-import { createRoomTranscriptSubscriptions } from "../../main/cc-room/transcript-subscriptions.js";
-import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
+import { RoomTranscriptTracker } from "../../main/cc-room/transcript-tracker.js";
 import { createRoomModeAuthority } from "./mode.js";
-import { canonicalRoomDirectory } from "../../main/cc-room/room-mode-authority.js";
 
 type AgentFactory = ConstructorParameters<typeof RoomManager>[0]["createAgent"];
 type ModeSources = Pick<
@@ -37,44 +29,36 @@ export type RoomRuntimeEvent =
   | Extract<
       MobileServerEvent,
       {
-        type:
-          | "room.message"
-          | "room.list.ok"
-          | "room.closed"
-          | "room.recovery"
-          | "ccRoom.approvalRequest"
-          | "ccRoom.approvalResolved";
+        type: "room.list.ok" | "room.closed" | "ccRoom.approvalRequest" | "ccRoom.approvalResolved";
       }
     >
   | { type: "room.changed"; room: RoomPublic };
 
 export function createOwnedRooms(
   options: ModeSources & {
+    ready?(): Promise<void>;
     directory: string;
     sessions: string;
     emit(event: RoomRuntimeEvent): void;
-    createAgent?: AgentFactory;
+    createAgent?: (
+      room: RoomMeta,
+      emit: Parameters<AgentFactory>[1],
+      confirmThread: (id: string) => void,
+      journal: RoomSessionJournal | undefined,
+    ) => ReturnType<AgentFactory>;
     beforeTurn?: ConstructorParameters<typeof RoomManager>[0]["beforeTurn"];
     onRoomCreated?: ConstructorParameters<typeof RoomManager>[0]["onRoomCreated"];
     onTurnAccepted?: ConstructorParameters<typeof RoomManager>[0]["onTurnAccepted"];
     codexRoomLaunch?: CodexRoomLaunch;
-    /**
-     * The production Claude Code room driver. Without it (tests and fixtures
-     * only) a room keeps the previous resident stdio process.
-     */
     claudeRoomLaunch?: ClaudeRoomLaunch;
     codexThreadWriter?: (room?: { directory: string; identities: string[] }) => CodexThreadWriter;
-    launchRoomProcess?: (directory: string, owners: string[]) => RoomProcessLauncher;
-    /** The room Session's output journal; without it only room messages are kept. */
+    decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
+    /** The room Session writer. */
     journal?: (roomId: string) => RoomSessionJournal;
   },
 ) {
   const { emit } = options;
-  const approvals = new ApprovalBridge({
-    onPush: (roomId, req) => emit({ type: "ccRoom.approvalRequest", roomId, req }),
-    onResolve: (roomId, requestId, decision) =>
-      emit({ type: "ccRoom.approvalResolved", roomId, requestId, decision }),
-  });
+  const { approvals, pendingApproval } = roomApprovalBridge(options);
   const processDirectory = join(options.directory, "room-processes");
   const ownerKeys = (room: Readonly<RoomMeta>) => [
     "room:" + room.id,
@@ -100,9 +84,12 @@ export function createOwnedRooms(
         options.codexRoomLaunch,
         approvals,
         onEvent,
-        createWriter && (() => createWriter({
-          directory: processDirectory, identities: [sharedRoomClaim],
-        })),
+        createWriter &&
+          (() =>
+            createWriter({
+              directory: processDirectory,
+              identities: [sharedRoomClaim],
+            })),
         undefined,
         options.journal?.(room.id),
       );
@@ -110,12 +97,15 @@ export function createOwnedRooms(
     const currentRoom = (thread?: string) => {
       const target = manager.getRoom(room.id);
       if (
-        !target || target.kind !== room.kind || target.cwd !== room.cwd ||
+        !target ||
+        target.kind !== room.kind ||
+        target.cwd !== room.cwd ||
         (target.kind === "codex" && target.claudeSessionId !== thread)
-      ) throw new RoomStateChangedError();
+      )
+        throw new RoomStateChangedError();
       return target;
     };
-    const launch = options.launchRoomProcess ?? roomProcessLauncher;
+    const launch = roomProcessLauncher;
     if (room.kind === "claude-code" && options.claudeRoomLaunch)
       return new ClaudeSessionRoomAgent(
         room,
@@ -134,43 +124,7 @@ export function createOwnedRooms(
         undefined,
         options.journal?.(room.id),
       );
-    const process = roomProcessTransport((command, args, spawnOptions) => {
-      const thread = args.at(-3) === "resume" ? args.at(-2) : undefined;
-      return launch(processDirectory, ownerKeys(currentRoom(thread)))(command, args, spawnOptions);
-    });
-    const agentOptions = {
-      process,
-      cwd: room.cwd,
-      permissionMode: room.permissionMode,
-      model: parseExternalRuntimeModelKey(room.modelKey)?.model,
-      onEvent,
-    };
-    return room.kind === "codex"
-      ? new CodexRoomAgent({
-          ...agentOptions,
-          command: "codex",
-          resumeThreadId: room.claudeSessionId,
-          codexThreadWriter: createWriter && !options.launchRoomProcess ? () => {
-            const writer = createWriter({
-              directory: processDirectory,
-              identities: ["room:" + room.id, sharedRoomClaim],
-            });
-            return {
-              ...writer,
-              launch(command, args, spawnOptions, thread) {
-                assertRoomProcessAvailable(processDirectory, ownerKeys(currentRoom(thread)));
-                return writer.launch(command, args, spawnOptions, thread);
-              },
-            };
-          } : undefined,
-          onThreadId: (id) => manager.setRoomSessionId(room.id, id),
-        })
-      : new ResidentAgentProcess({
-          ...agentOptions,
-          command: "claude",
-          resumeSessionId: room.claudeSessionId,
-          appendSystemPrompt: CC_COST_GUARD_PROMPT,
-        });
+    throw Error("Room runtime unavailable");
   };
   const manager: RoomManager = new RoomManager({
     rootDir: join(options.directory, "rooms"),
@@ -186,11 +140,24 @@ export function createOwnedRooms(
     assertExternalSessionAvailable: assertExternalSessionIdle,
     assertRoomWriterAvailable: (room) =>
       assertRoomProcessAvailable(processDirectory, ownerKeys(room)),
-    authorizeStart: (room) => modes.authorizeStart(room),
-    onRoomClosed: (roomId) => modes.revoke(roomId),
+    authorizeStart: (room) => {
+      modes.authorizeStart(room);
+      transcripts.endRoom(room.id);
+    },
+    onRoomClosed: (roomId) => {
+      transcripts.endRoom(roomId);
+      modes.revoke(roomId);
+    },
     onRoomStateChanged: (roomId) => changed(roomId),
-    createAgent: options.createAgent ?? createAgent,
-    onMessage: (roomId, msg) => emit({ type: "room.message", roomId, msg }),
+    createAgent: options.createAgent
+      ? (room, emit) =>
+          options.createAgent!(
+            room,
+            emit,
+            (id) => manager.setRoomSessionId(room.id, id),
+            options.journal?.(room.id),
+          )
+      : createAgent,
     onApprovalRequest: (roomId, event) => {
       const { toolName, displayName, input, description, askUser } = event;
       void approvals
@@ -205,12 +172,24 @@ export function createOwnedRooms(
     roomManager: manager,
     approvalBridge: approvals,
   });
-  const transcripts = createRoomTranscriptSubscriptions({
-    roomManager: manager,
-    checkpointDir: join(options.directory, "transcript-checkpoints"),
-    broadcast: emit,
-    ...(options.journal && { journal: (roomId) => options.journal!(roomId).transcript() }),
+  const transcripts = new RoomTranscriptTracker({
+    checkpointDir: join(options.directory, "session-transcript-checkpoints"),
+    write: (id, events) => options.journal!(id).recordTranscript(events),
+    onFailure: (id, reason) => console.warn("[Rooms] transcript stopped", id, reason),
   });
+  async function opened(roomId: string, status: string) {
+    const revision = manager.roomRevision(roomId);
+    await options.ready?.();
+    if (!options.journal || (status !== "idle" && status !== "observing")) return;
+    const room = manager.getRoom(roomId);
+    if (
+      !room?.claudeSessionId ||
+      manager.isOpen(roomId) ||
+      revision !== manager.roomRevision(roomId)
+    )
+      return;
+    transcripts.start({ roomId, cwd: room.cwd, kind: room.kind, sessionId: room.claudeSessionId });
+  }
   function publicRoom(room: RoomMeta): RoomPublic {
     return {
       ...room,
@@ -225,14 +204,15 @@ export function createOwnedRooms(
     const room = manager.getRoom(id);
     if (room) emit({ type: "room.changed", room: publicRoom(room) });
   }
-  function matches(roomId: string, cwd: string, sessionId: string, kind: RoomMeta["kind"]) {
-    const room = manager.getRoom(roomId);
-    return (
-      !!room &&
-      canonicalRoomDirectory(room.cwd) === canonicalRoomDirectory(cwd) &&
-      room.claudeSessionId === sessionId &&
-      room.kind === kind
-    );
-  }
-  return { manager, modes, approvals, transcripts, publicRoom, changed, matches, checkWriter };
+  return {
+    manager,
+    modes,
+    approvals,
+    pendingApproval,
+    transcripts,
+    publicRoom,
+    changed,
+    opened,
+    checkWriter,
+  };
 }

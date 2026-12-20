@@ -448,6 +448,71 @@ test("lost replies stay uncertain and reconnect never resends a run", async () =
   expect(closed.error).toBe("local project not found");
 });
 
+test("session protocol requests are schema-checked, pinned to one socket and notices carry it", async () => {
+  const f = await fixture();
+  const binding = await f.bind();
+  await f.service.start({ bindingId: binding.id });
+  const connection = await f.service.connect(1, { bindingId: binding.id });
+  expect(connection.link).toBe(1);
+  const ask = (method: string, params: Record<string, unknown>, link = connection.link) =>
+    f.service.request(1, { connectionId: connection.connectionId, method, params, link });
+  // A v2 hello, unknown fields and an unpinned request never reach the Hub.
+  await expect(ask("initialize", { sessionVersions: [2] })).rejects.toMatchObject({
+    kind: "not-sent",
+    reason: "invalid-input",
+  });
+  await expect(
+    ask("initialize", { sessionVersions: [3], cwd: "/local/project" }),
+  ).rejects.toMatchObject({ kind: "not-sent", reason: "invalid-input" });
+  await expect(
+    f.service.request(1, {
+      connectionId: connection.connectionId,
+      method: "initialize",
+      params: { sessionVersions: [3] },
+    }),
+  ).rejects.toMatchObject({ kind: "not-sent" });
+  const hello = (await ask("initialize", {
+    sessionVersions: [3],
+    inputReceipts: true,
+    ordinaryInput: true,
+  })) as any;
+  expect(hello.sessionVersion).toBe(3);
+  expect(hello.capabilities.methods.includes("session-v2/sessions/open")).toBe(true);
+  const project = ((await ask("session-v2/projects/list", { hostId: hello.hostId })) as any)
+    .projects[0].projectId;
+  const watch = (await ask("session-v2/sessions/subscribeDirectory", {
+    hostId: hello.hostId,
+    projectId: project,
+  })) as any;
+  expect(watch.subscriptionId).toBeString();
+  // A Session created by agent/run is not registered in the Hub's v3 directory.
+  const run = f.service.request(1, {
+    connectionId: connection.connectionId,
+    method: "agent/run",
+    params: { sessionId: "legacy-run", task: "hello", clientMessageId: "legacy-1" },
+  });
+  await until(() => f.events.some((event) => event.method === "agent/approvalRequest"));
+  await expect(
+    ask("session-v2/sessions/open", { hostId: hello.hostId, sessionId: "legacy-run" }),
+  ).rejects.toMatchObject({ kind: "response", code: -32010 });
+  await f.service.request(1, {
+    connectionId: connection.connectionId,
+    method: "agent/cancel",
+    params: { sessionId: "legacy-run" },
+  });
+  await run;
+  expect(f.events.every((event) => event.link === 1)).toBe(true);
+  // Reconnect: a new socket, a new link; requests pinned to the old one stay unsent.
+  (f.service as any).connections.get(connection.connectionId).socket.terminate();
+  await until(() =>
+    f.statuses.some((status) => status.status === "connected" && status.link === 2),
+  );
+  await expect(ask("session-v2/projects/list", { hostId: hello.hostId })).rejects.toMatchObject({
+    kind: "not-sent",
+  });
+  expect(((await ask("initialize", { sessionVersions: [3] }, 2)) as any).hostId).toBe(hello.hostId);
+});
+
 for (const entry of cases) {
   try {
     await entry.run();

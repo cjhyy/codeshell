@@ -27,7 +27,7 @@ if (process.versions.electron && process.type === "browser") {
         return [...pending.values()];
       });
     return handle(channel, (event, ...args) => {
-      if (["agent:subscribe", "sessions:outputJournal"].includes(channel)) record(channel, args[0]);
+      if (channel === "agent:subscribe") record(channel, args[0]);
       return listener(event, ...args);
     });
   };

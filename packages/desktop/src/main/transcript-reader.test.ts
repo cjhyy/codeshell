@@ -7,8 +7,7 @@ import {
   getSessionTranscript,
   getSessionTranscriptPage,
 } from "./transcript-reader";
-import { foldTranscript } from "../renderer/automation/foldTranscript";
-import { buildSessionHistory } from "@cjhyy/code-shell-server/mobile-remote";
+import { project, user, type Frame } from "../../scripts/session-items-fixture";
 import {
   CONTEXT_CANARY,
   PUBLIC_PROMPT,
@@ -16,6 +15,21 @@ import {
   contextPrivacySession,
 } from "../../../../tests/helpers/context-privacy.js";
 import { listDiskSessions, listSessions } from "@cjhyy/code-shell-server/storage";
+
+// Exercise the Core projection for stream records emitted by the disk reader.
+// User rows are verified at the reader boundary, including private attachment paths.
+function projected(items: ReturnType<typeof transcriptToFoldItems>, sessionId = "s") {
+  const frames = items.flatMap((item): Frame[] =>
+    item.kind === "stream" ? [{ ...item.event, timestamp: item.timestamp }] : [],
+  );
+  const view = project([user("parent request"), ...frames], sessionId);
+  const rows = view.open.turns.flatMap((turn) => turn.items ?? []);
+  const child = rows.find((item) => item.type === "subAgent");
+  const tools = child
+    ? view.children(child.turnId, child.itemId).filter((item) => item.type === "toolCall")
+    : [];
+  return { rows, child, tools };
+}
 
 function line(type: string, data: Record<string, unknown>, id = "x"): string {
   return JSON.stringify({ id, type, timestamp: 1, turnNumber: 0, data });
@@ -281,9 +295,6 @@ describe("transcriptToFoldItems", () => {
         { kind: "image", path: image, absPath: image, sessionId: "", originalName: "abc-shot.png" },
       ],
     });
-    const folded = foldTranscript(items);
-    const bubble = folded.messages.find((message) => message.kind === "user");
-    expect(bubble).toMatchObject({ text: "修复一下", attachments: [{ absPath: image }] });
   });
 
   it("replays a panel displayText instead of its model-facing context envelope", () => {
@@ -362,13 +373,6 @@ describe("transcriptToFoldItems", () => {
     ]);
     expect(JSON.stringify(items)).not.toContain("Private completion payload");
     expect(JSON.stringify(items)).not.toContain("Must also stay hidden");
-    expect(
-      foldTranscript(items).messages.filter((message) => message.kind === "user")[1],
-    ).toMatchObject({
-      text: "",
-      injected: true,
-      clientMessageId: "internal-completion",
-    });
   });
 
   it("replays persisted external changed files into the renderer stream", () => {
@@ -542,15 +546,14 @@ describe("transcriptToFoldItems", () => {
     ].join("\n");
 
     const items = transcriptToFoldItems(jsonl);
-    const state = foldTranscript(items);
-    expect(state.sessionId).toBe("notes-session");
-    expect(state.messages.filter((message) => message.kind === "context_boundary")).toEqual([
-      expect.objectContaining({ kind: "context_boundary", strategy: "notes", before: 0, after: 0 }),
+    const { rows } = projected(items, "notes-session");
+    expect(rows.filter((row) => row.type === "contextCompaction")).toMatchObject([
+      { strategy: "notes", before: 0, after: 0 },
     ]);
-    expect(state.messages.filter((message) => message.kind === "user")).toEqual([
-      expect.objectContaining({ text: "继续原会话" }),
-    ]);
-    expect(JSON.stringify(state)).toContain("已记下当前进度");
+    expect(items.filter((item) => item.kind === "user")).toMatchObject([{ text: "继续原会话" }]);
+    expect(rows.find((row) => row.type === "agentMessage")).toMatchObject({
+      text: { text: "已记下当前进度" },
+    });
     expect(JSON.stringify(items)).not.toContain("internal working note");
     expect(JSON.stringify(items)).not.toContain("internal replay snapshot");
   });
@@ -578,13 +581,10 @@ describe("transcriptToFoldItems", () => {
       event("cp-working", "context_checkpoint", checkpoint("working")),
     ].join("\n");
 
-    const boundaries = foldTranscript(transcriptToFoldItems(jsonl)).messages.filter(
-      (message) => message.kind === "context_boundary",
+    const boundaries = projected(transcriptToFoldItems(jsonl)).rows.filter(
+      (row) => row.type === "contextCompaction",
     );
-    expect(boundaries.map((message) => (message as { strategy?: string }).strategy)).toEqual([
-      "summary",
-      "notes",
-    ]);
+    expect(boundaries.map((row) => row.strategy)).toEqual(["summary", "notes"]);
   });
 
   it("ignores incomplete or unsupported checkpoint records", () => {
@@ -1126,7 +1126,11 @@ describe("getSessionTranscript", () => {
     writeSub("child-details", "completed", "");
     const image = {
       type: "image",
-      source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" },
+      source: {
+        type: "base64",
+        media_type: "image/png",
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      },
     };
     const timedLine = (type: string, data: Record<string, unknown>, timestamp: number) =>
       JSON.stringify({ id: `event-${timestamp}`, type, timestamp, turnNumber: 1, data });
@@ -1188,40 +1192,33 @@ describe("getSessionTranscript", () => {
     const full = await getSessionTranscript("parent-details", dir);
     const paged = await getSessionTranscriptPage("parent-details", {}, dir);
     expect(paged.items).toEqual(full);
-    const state = foldTranscript(full);
-    expect(state.sessionId).toBe("parent-details");
-    expect(state.messages.filter((m) => m.kind === "user").map((m) => m.text)).toEqual([
-      "parent request",
-    ]);
-    expect(state.messages.filter((m) => m.kind === "assistant").map((m) => m.text)).toEqual([
+    const { rows, child, tools } = projected(full, "parent-details");
+    expect(full.filter((i) => i.kind === "user")).toMatchObject([{ text: "parent request" }]);
+    expect(rows.filter((i) => i.type === "agentMessage").map((i) => i.text.text)).toEqual([
       "parent answer",
     ]);
-    expect(state.messages.some((m) => m.kind === "tool" || m.kind === "task_list")).toBe(false);
-    const agent = state.messages.find((m) => m.kind === "agent");
-    expect(agent?.kind).toBe("agent");
-    if (agent?.kind !== "agent") throw new Error("missing child card");
-    expect(agent.text).toBe("Reading the configuration.\n\nInspection complete.");
-    expect(agent.textBuffer).toBe("");
-    expect(agent.done).toBe(true);
-    expect(agent.error).toBeUndefined();
-    expect(agent.endedAt).toBe(180);
-    expect(agent.toolCalls.map((tool) => tool.id)).toEqual(["read", "check", "todo"]);
-    expect(agent.toolCalls[0]).toMatchObject({
-      args: JSON.stringify({ file_path: "/repo/config.json" }),
-      result: "configuration contents",
-      status: "succeeded",
+    expect(rows.some((i) => i.type === "toolCall" || i.type === "todoList")).toBe(false);
+    expect(child).toMatchObject({
+      status: "completed",
+      result: { text: "Reading the configuration.\n\nInspection complete." },
+      completedAt: 180,
+    });
+    expect(child?.error).toBeUndefined();
+    expect(tools.map((t) => t.toolCallId)).toEqual(["read", "check", "todo"]);
+    expect(tools[0]).toMatchObject({
+      args: { value: { file_path: "/repo/config.json" } },
+      result: { text: "configuration contents" },
+      status: "completed",
       startedAt: 30,
-      endedAt: 80,
-      durationMs: 50,
-      images: [{ mediaType: "image/png", data: "aW1hZ2U=" }],
+      completedAt: 80,
+      images: [{ mediaType: "image/png", totalLength: image.source.data.length }],
     });
-    expect(agent.toolCalls[1]).toMatchObject({
-      result: "test output",
-      error: "one check failed",
+    expect(tools[1]).toMatchObject({
+      result: { text: "test output" },
+      error: { text: "one check failed" },
       status: "failed",
-      durationMs: 40,
     });
-    expect(agent.toolCalls[2]?.status).not.toBe("running");
+    expect(tools[2]?.status).not.toBe("inProgress");
   });
 
   it("keeps failed child errors on the child card and preserves the parent answer", async () => {
@@ -1240,15 +1237,15 @@ describe("getSessionTranscript", () => {
       line("error", { error: "provider unavailable" }) + "\n",
     );
 
-    const state = foldTranscript(await getSessionTranscript("parent-failed-child", dir));
-    expect(state.messages.find((m) => m.kind === "agent")).toMatchObject({
-      done: true,
-      text: "partial progress",
-      error: "provider unavailable",
+    const { rows, child } = projected(await getSessionTranscript("parent-failed-child", dir));
+    expect(child).toMatchObject({
+      status: "failed",
+      result: { text: "partial progress" },
+      error: { text: "provider unavailable" },
     });
-    expect(state.messages.some((m) => m.kind === "system")).toBe(false);
-    expect(state.messages.find((m) => m.kind === "assistant")).toMatchObject({
-      text: "parent can continue",
+    expect(rows.some((i) => i.type === "error")).toBe(false);
+    expect(rows.find((i) => i.type === "agentMessage")).toMatchObject({
+      text: { text: "parent can continue" },
     });
   });
 
@@ -1275,11 +1272,9 @@ describe("getSessionTranscript", () => {
       ].join("\n"),
     );
 
-    const state = foldTranscript(await getSessionTranscript("parent-tools-only", dir));
-    const agent = state.messages.find((m) => m.kind === "agent");
-    expect(agent).toMatchObject({ done: true, error: "子代理已取消", toolCount: 1 });
-    if (agent?.kind !== "agent") throw new Error("missing child card");
-    expect(agent.toolCalls[0]).toMatchObject({ result: "interrupted", status: "failed" });
+    const { child, tools } = projected(await getSessionTranscript("parent-tools-only", dir));
+    expect(child).toMatchObject({ status: "failed", error: { text: "子代理已取消" } });
+    expect(tools).toMatchObject([{ result: { text: "interrupted" }, status: "failed" }]);
   });
 
   it("rebuilds an INTERRUPTED (stuck active) sub-agent into an interrupted card", async () => {
@@ -1312,15 +1307,14 @@ describe("getSessionTranscript", () => {
   });
 });
 
-it("native mobile history keeps public conversation and a notes boundary without local context", async () => {
+it("transcript projection keeps public conversation and a notes boundary without local context", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-mobile-privacy-"));
   try {
     const { bundle } = contextPrivacySession(root, root);
     const raw = fs.readFileSync(bundle.transcript.getFilePath(), "utf8");
-    const events = await buildSessionHistory(bundle.state.sessionId, async () =>
-      transcriptToFoldItems(raw),
-    );
-    const wire = JSON.stringify(events);
+    const items = transcriptToFoldItems(raw);
+    const events = items.flatMap((item) => (item.kind === "stream" ? [item.event] : []));
+    const wire = JSON.stringify(items);
     expect(wire).not.toContain(CONTEXT_CANARY);
     expect(wire).toContain(PUBLIC_PROMPT);
     expect(wire).toContain(PUBLIC_ANSWER);
@@ -1347,14 +1341,20 @@ it("cold Goal history and both previews require an admission for the exact attem
     const { transcript } = manager.create(root, "fixture", "fixture", sid);
     const ordinary = transcript.appendMessage("user", "same");
     const admitted = transcript.appendMessage("user", "same", {
-      clientMessageId: "accepted", pendingRunInput: true, displayText: "visible",
+      clientMessageId: "accepted",
+      pendingRunInput: true,
+      displayText: "visible",
     });
     transcript.admitRunInput(admitted.id);
     transcript.appendMessage("user", "same", {
-      injected: true, pendingRunInput: true, clientMessageId: "held",
+      injected: true,
+      pendingRunInput: true,
+      clientMessageId: "held",
     });
     const pending = transcript.appendMessage("user", "same", {
-      pendingRunInput: true, clientMessageId: "conflict", displayText: "refused",
+      pendingRunInput: true,
+      clientMessageId: "conflict",
+      displayText: "refused",
     });
     transcript.sync();
     const file = transcript.getFilePath();
@@ -1363,25 +1363,33 @@ it("cold Goal history and both previews require an admission for the exact attem
       const disk = new SessionManager(root);
       const events = disk.resume(sid).transcript.getEvents();
       const page = await getSessionTranscriptPage(sid, {}, root);
-      const mobile = await buildSessionHistory(sid, async () => page.items);
       return {
-        detail: withoutContextEvents(events).filter((e) => e.type === "message").map((e) => e.id),
+        detail: withoutContextEvents(events)
+          .filter((e) => e.type === "message")
+          .map((e) => e.id),
         desktop: page.items.filter((i) => i.kind === "user").map((i) => i.sourceEventId),
-        mobile: mobile.filter((e: any) => e.type === "user_message").map((e: any) => e.text),
+        display: page.items.filter((item) => item.kind === "user").map((item) => item.text),
         preview: disk.list()[0]?.preview,
         last: (await readTranscriptLastMessage(file))?.text,
       };
     };
     const visible = [ordinary.id, admitted.id];
     expect(await check()).toEqual({
-      detail: visible, desktop: visible, mobile: ["same", "visible"], preview: "visible", last: "visible",
+      detail: visible,
+      desktop: visible,
+      display: ["same", "visible"],
+      preview: "visible",
+      last: "visible",
     });
     expect(fs.readFileSync(file).equals(bytes)).toBe(true);
     transcript.admitRunInput(pending.id);
     transcript.sync();
     expect(await check()).toEqual({
-      detail: [...visible, pending.id], desktop: [...visible, pending.id],
-      mobile: ["same", "visible", "refused"], preview: "refused", last: "refused",
+      detail: [...visible, pending.id],
+      desktop: [...visible, pending.id],
+      display: ["same", "visible", "refused"],
+      preview: "refused",
+      last: "refused",
     });
     expect(fs.readFileSync(file).subarray(0, bytes.length).equals(bytes)).toBe(true);
   } finally {

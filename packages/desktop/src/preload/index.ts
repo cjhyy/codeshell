@@ -75,7 +75,6 @@ import { createPetApi } from "./pet-api";
 import { createProjectAuthorityApi } from "./project-authority-api";
 import { createProjectPanelVersionApi } from "./project-panel-version-api";
 import { createPanelMutationApi } from "./panel-mutation-api";
-import { createSessionCatalogApi } from "./session-catalog-api";
 import { createApprovalLogApi } from "./approval-log-api";
 import { createPreloadRpcIdFactory, takePreloadRpcResponse } from "./rpc-identity";
 import {
@@ -93,12 +92,12 @@ import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
 import type { ExternalRuntimeModelEntry } from "../shared/external-runtime-models";
 import type { PanelAppWindowTarget } from "../shared/panel-apps";
-import type { GoalConfig, MobileServerEvent, RunResult } from "@cjhyy/code-shell-core";
+import type { GoalConfig, RunResult } from "@cjhyy/code-shell-core";
 import type {
   CodeshellApi,
-  DesktopHostStatus,
   RpcResponse,
   ForkSessionResult,
+  ForkSessionParams,
   StreamEventEnvelope,
   ApprovalRequestEnvelope,
   ApprovalResolvedEnvelope,
@@ -111,7 +110,8 @@ import type {
 } from "./types";
 import { createNativePluginsApi } from "./native-plugins-api";
 import { forwardAgentSideEffectEvent } from "./agent-side-effect-events";
-type CcAskUser = Extract<MobileServerEvent, { type: "ccRoom.approvalRequest" }>["req"]["askUser"];
+import { createSessionBridgeApi } from "./session-bridge-api";
+import { sessionAttachmentSaveBridge } from "./session-attachment-save";
 
 /** One background shell as surfaced to the dock panel (TODO 3.2). Mirrors core
  *  BgShell's public shape; renderer-local since the renderer can't import core. */
@@ -451,7 +451,10 @@ function rpc(
   timeoutMs: number = RPC_TIMEOUT_MS,
 ): Promise<RpcResponse> {
   const id = nextRpcId();
-  const sendIpc = () => rpcIpc(id, method, params, timeoutMs);
+  const sendIpc = () =>
+    method === "agent/forkSession" && (params?.mode === "summary" || params?.mode === "selection")
+      ? Promise.reject(new Error("Context packages require the workbench Host"))
+      : rpcIpc(id, method, params, timeoutMs);
   return agentCommandsHost && isDesktopAgentMethod(method)
     ? agentCommandsHost.agentCommand(method, params, timeoutMs, id, sendIpc)
     : sendIpc();
@@ -594,6 +597,12 @@ function externalRequest<T>(
   return desktopHost ? desktopHost.externalRuntime<T>(method, params, legacy) : legacy();
 }
 
+function submitExternal<T>(payload: Record<string, unknown>): Promise<T> {
+  const { projectId: _project, ...input } = payload;
+  const send = () => externalRequest<T>("external/send", input, input);
+  return desktopHost ? desktopHost.submitWorkInput("external", payload, send) : send();
+}
+
 function externalModels(
   refresh?: boolean,
   modelKey?: string,
@@ -617,9 +626,6 @@ function externalModels(
 
 const configurationHost = desktopHostRoutes.configuration === "host" ? desktopHost : undefined;
 const workbenchRooms = createWorkbenchRooms(desktopHost);
-ipcRenderer.on("ccRoom:transcriptEnded", (_event, roomId: unknown) => {
-  if (typeof roomId === "string") workbenchRooms.forgetTranscript(roomId);
-});
 function writeWorkbench<K extends WorkbenchEdit>(
   method: K,
   input: WorkbenchEdits[K]["input"],
@@ -647,33 +653,44 @@ const agentHost = desktopHostRoutes.agentStream === "host" ? desktopHost : undef
 agentHost?.onStreamEvent((env) => streamListeners.forEach((listener) => listener(env)));
 
 if (desktopHost) {
+  let documentGeneration = 0;
+  let retired = false;
   ipcRenderer.on(DesktopHostIpc.port, (event, frameGeneration: unknown) => {
     const port = event.ports[0];
     if (!port) return;
-    if (typeof frameGeneration === "number") workbenchRooms.setDocumentGeneration(frameGeneration);
-    void desktopHost.attach(port);
+    if (
+      retired ||
+      typeof frameGeneration !== "number" ||
+      !Number.isSafeInteger(frameGeneration) ||
+      frameGeneration < 1 ||
+      frameGeneration < documentGeneration
+    ) {
+      port.close();
+      return;
+    }
+    documentGeneration = frameGeneration;
+    void desktopHost.attach(port, frameGeneration);
   });
   ipcRenderer.on(DesktopHostIpc.status, (_event, status: unknown) => {
     if (status === "reconnecting" || status === "unavailable") desktopHost.disconnect(status);
   });
+  window.addEventListener(
+    "pagehide",
+    () => {
+      retired = true;
+      desktopHost.disconnect("unavailable");
+    },
+    { once: true },
+  );
   ipcRenderer.send(DesktopHostIpc.connect);
 }
 
+function browserActivity(sessionId: string, ids: string[], view: "title" | "page") {
+  return ipcRenderer.invoke("browser-runtime:activity", sessionId, ids, view);
+}
+
 contextBridge.exposeInMainWorld("codeshell", {
-  ...(desktopHost && {
-    sessionV2: {
-      initialize: () => desktopHost.initializeSessionV2(),
-      listProjects: desktopHost.sessionV2.listProjects.bind(desktopHost.sessionV2),
-      listSessions: desktopHost.sessionV2.listSessions.bind(desktopHost.sessionV2),
-      readOutput: desktopHost.sessionV2.readOutput.bind(desktopHost.sessionV2),
-      readItem: desktopHost.sessionV2.readItem.bind(desktopHost.sessionV2),
-      output: desktopHost.sessionV2.output.bind(desktopHost.sessionV2),
-      resolveSession: desktopHost.sessionV2.resolveSession.bind(desktopHost.sessionV2),
-      submitInput: desktopHost.sessionV2.submitInput.bind(desktopHost.sessionV2),
-      getInputReceipt: desktopHost.sessionV2.getInputReceipt.bind(desktopHost.sessionV2),
-    },
-    onDesktopHostStatus: (cb: (status: DesktopHostStatus) => void) => desktopHost.subscribe(cb),
-  }),
+  ...(desktopHost && createSessionBridgeApi(desktopHost)),
   ...createNotificationNavigationApi(ipcRenderer),
   onNotificationFallback: (receive: (notice: NotificationFallback) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, notice: NotificationFallback) =>
@@ -686,11 +703,10 @@ contextBridge.exposeInMainWorld("codeshell", {
   },
   ...createProfilePluginExportApi(ipcRenderer),
   ...createProfileMemoryPromotionApi(ipcRenderer, configurationHost),
-  /** Main-process platform, exposed explicitly so renderer layout doesn't infer it from UA strings. */
   platform: process.platform,
   hasWindowTitleBarOverlay:
     process.platform === "win32" && process.argv.includes("--codeshell-titlebar-overlay"),
-  sessionCatalog: createSessionCatalogApi(ipcRenderer, configurationHost),
+  workbenchSlot: process.argv.find((arg) => arg.startsWith("--codeshell-workbench-slot="))?.split("=")[1],
   approvalLog: createApprovalLogApi(desktopHost),
   /**
    * Resolve a browser File created by an explicit picker/drop to its local
@@ -838,17 +854,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   keepWaitingForQuestion: (sessionId: string, requestId: string) =>
     rpc("agent/approvalKeepWaiting", { sessionId, requestId }),
   closeSession: (sessionId: string) => rpc("agent/closeSession", { sessionId }),
-  forkSession: (params: {
-    sourceSessionId: string;
-    targetSessionId?: string;
-    mode: "full" | "summary" | "selection";
-    forkKind?: "side";
-    throughEventId?: string;
-    ranges?: Array<{ fromEventId: string; toEventId: string }>;
-    includeToolHistory?: boolean;
-    summary?: string;
-    quickChatClaimId?: string;
-  }) => rpc("agent/forkSession", params).then(rpcResult<ForkSessionResult>),
+  forkSession: (params: ForkSessionParams) =>
+    rpc("agent/forkSession", { ...params }).then(rpcResult<ForkSessionResult>),
   compactSession: (sessionId: string) =>
     rpc("agent/query", { type: "compact", sessionId }).then(rpcResult) as Promise<{
       type: "compact";
@@ -1025,6 +1032,7 @@ contextBridge.exposeInMainWorld("codeshell", {
    */
   saveImage: (src: string, opts?: { name?: string; mime?: string }) =>
     ipcRenderer.invoke("images:save", src, opts) as Promise<string | null>,
+  sessionAttachmentSave: sessionAttachmentSaveBridge(ipcRenderer),
   undoFiles: (cwd: string, paths: string[]) => ipcRenderer.invoke("files:undo", cwd, paths),
   turnUndoState: (sessionId: string) => ipcRenderer.invoke("files:turnUndoState", sessionId),
   undoTurn: (sessionId: string) => ipcRenderer.invoke("files:undoTurn", sessionId),
@@ -1683,6 +1691,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       hasGoal?: boolean;
       initialContext?: string;
       developerInstructions?: string;
+      sessionBrief?: string;
       workspaceProfile?: string;
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
     }): Promise<ExternalStartReceipt> =>
@@ -1696,6 +1705,7 @@ contextBridge.exposeInMainWorld("codeshell", {
       }),
     /** Send one user turn. Resolves when the turn completes. */
     send: (payload: {
+      projectId?: string | null;
       sessionId: string;
       text: string;
       submissionTarget?: string;
@@ -1704,12 +1714,13 @@ contextBridge.exposeInMainWorld("codeshell", {
       goalReplyKey?: string;
       clientMessageId?: string;
       attachments?: InputAttachmentMeta[];
-    }): Promise<{ ok: boolean; reason?: string; text?: string; streamed?: boolean; code?: string }> =>
-      desktopHost
-        ? desktopHost.submitWorkInput("external", payload, () =>
-            externalRequest("external/send", payload, payload),
-          )
-        : externalRequest("external/send", payload, payload),
+    }): Promise<{
+      ok: boolean;
+      reason?: string;
+      text?: string;
+      streamed?: boolean;
+      code?: string;
+    }> => submitExternal(payload),
     interrupt: (sessionId: string): Promise<void> =>
       externalRequest("external/interrupt", { sessionId }, sessionId),
     answerRunningGoal: (
@@ -1806,8 +1817,9 @@ contextBridge.exposeInMainWorld("codeshell", {
   }) => ipcRenderer.send("browser:guest-attached", payload),
   revokeBuiltInBrowserFromRuntime: (sessionId: string) =>
     ipcRenderer.invoke("browser-runtime:revoke-built-in", sessionId),
-  browserActivity: (sessionId: string, ids: string[]) =>
-    ipcRenderer.invoke("browser-runtime:activity", sessionId, ids),
+  browserActivity: (sessionId: string, ids: string[]) => browserActivity(sessionId, ids, "page"),
+  browserActivityTitle: (sessionId: string, ids: string[]) =>
+    browserActivity(sessionId, ids, "title"),
   browserTakeover: (
     sessionId: string,
     id: string,
@@ -1868,71 +1880,12 @@ contextBridge.exposeInMainWorld("codeshell", {
   rooms: {
     ...workbenchRooms.rooms,
     projects: () => ipcRenderer.invoke("rooms:projects"),
-    onMessage: (cb: Parameters<CodeshellApi["rooms"]["onMessage"]>[0]): (() => void) => {
-      const h = (_e: IpcRendererEvent, env: Parameters<typeof cb>[0]) => cb(env);
-      ipcRenderer.on("room:message", h);
-      return () => ipcRenderer.removeListener("room:message", h);
-    },
   },
 
   // ── CC rooms (external `claude` CLI orchestration) ──
   ccRoom: {
     ...createCcRoomReads(ipcRenderer, configurationHost),
     ...workbenchRooms.ccRoom,
-    onTranscriptResumed: workbenchRooms.onTranscriptResumed,
-    onTranscriptRecovery: (cb: (event: { roomId: string; message: string }) => void) => {
-      const listener = (
-        _event: Electron.IpcRendererEvent,
-        value: { roomId: string; message: string },
-      ) => cb(value);
-      const off = workbenchRooms.onTranscriptRecovery(cb);
-      ipcRenderer.on("ccRoom:transcriptRecovery", listener);
-      return () => {
-        off();
-        ipcRenderer.removeListener("ccRoom:transcriptRecovery", listener);
-      };
-    },
-    onRoomMessage: (cb: (env: { roomId: string; msg: unknown }) => void): (() => void) => {
-      const h = (_e: IpcRendererEvent, env: { roomId: string; msg: unknown }) => cb(env);
-      ipcRenderer.on("room:message", h);
-      return () => ipcRenderer.removeListener("room:message", h);
-    },
-    onApprovalRequest: (
-      cb: (req: {
-        roomId: string;
-        requestId: string;
-        toolName: string;
-        displayName?: string;
-        input: unknown;
-        description?: string;
-        askUser?: CcAskUser;
-      }) => void,
-    ): (() => void) => {
-      const h = (
-        _e: IpcRendererEvent,
-        req: {
-          roomId: string;
-          requestId: string;
-          toolName: string;
-          displayName?: string;
-          input: unknown;
-          description?: string;
-          askUser?: CcAskUser;
-        },
-      ) => cb(req);
-      ipcRenderer.on("ccRoom:approvalRequest", h);
-      return () => ipcRenderer.removeListener("ccRoom:approvalRequest", h);
-    },
-    onApprovalResolved: (
-      cb: (p: { roomId: string; requestId: string; decision: unknown }) => void,
-    ): (() => void) => {
-      const h = (
-        _e: IpcRendererEvent,
-        p: { roomId: string; requestId: string; decision: unknown },
-      ) => cb(p);
-      ipcRenderer.on("ccRoom:approvalResolved", h);
-      return () => ipcRenderer.removeListener("ccRoom:approvalResolved", h);
-    },
     onRoomState: (
       cb: Parameters<NonNullable<CodeshellApi["ccRoom"]["onRoomState"]>>[0],
     ): (() => void) => {

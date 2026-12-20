@@ -17,13 +17,12 @@ import type {
 } from "@cjhyy/code-shell-host/external-rooms";
 import {
   roomInputAttachments,
-  sessionRoomOutput,
+  observeRoomTurn,
   type ExternalRoomLaunch,
   type StartRoomSession,
 } from "./session-room-shared.js";
 import type { ApprovalBridge } from "../../main/cc-room/approval-bridge.js";
 import { parseExternalRuntimeModelKey } from "../../shared/external-runtime-models.js";
-import { codexRoomToolResult } from "./codex-room-items.js";
 import type { RoomSessionJournal } from "./room-journal.js";
 
 type CodexLaunchOptions = Pick<
@@ -112,7 +111,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
       this.lease?.assertCurrent();
       context.handoff(session.runtimeSessionId);
       handedOff = true;
-      const output = sessionRoomOutput(context, codexRoomToolResult, journal);
+      const output = observeRoomTurn(context, journal);
       const turn = await session.send(
         {
           text: input.text,

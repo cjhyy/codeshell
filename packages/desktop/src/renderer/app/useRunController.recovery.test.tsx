@@ -1,10 +1,10 @@
+import { seedDirectory } from "../test-utils/directory.fixture";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../test-utils/renderHook";
-import { INITIAL_STATE } from "../types";
-import { NO_REPO_KEY, saveSessionIndex } from "../transcripts";
+import { NO_REPO_KEY } from "../transcripts";
 import { useRunController } from "./useRunController";
-import { transcriptsReducer } from "../transcriptsReducer";
+import { mainChatReducer } from "./mainChatLocal";
 
 function deferred() {
   let resolve!: (value: unknown) => void;
@@ -60,7 +60,7 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
     sessions: [{ id: "session", title: "Session", createdAt: 1, updatedAt: 1 }],
     activeSessionId: "session",
   };
-  saveSessionIndex(null, index);
+  seedDirectory(null, index);
   const bucket = `${NO_REPO_KEY}::session`;
   const params: Parameters<typeof useRunController>[0] = {
     shell: {
@@ -115,15 +115,15 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
       setCompactingBuckets: noop,
     },
     transcript: {
-      transcriptsRef: { current: {} },
-      dispatch: (action) => {
+      mainChat: {},
+      mainChatRef: { current: {} },
+      dispatchMain: (action) => {
         actions.push(action);
-        params.transcript.transcriptsRef.current = transcriptsReducer(
-          params.transcript.transcriptsRef.current,
+        params.transcript.mainChatRef.current = mainChatReducer(
+          params.transcript.mainChatRef.current,
           action,
         );
       },
-      state: INITIAL_STATE,
     },
     approvals: {
       approval: null,
@@ -140,31 +140,6 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
   params.runtime.queuedInputs[bucket] = [
     { id: "old-steer", clientMessageId: "old-client", text: "queued text", attachments },
   ];
-  const confirmed = {
-    kind: "user" as const,
-    id: "confirmed",
-    text: "confirmed history",
-    clientMessageId: "confirmed-client",
-  };
-  const cachedAttachment = {
-    kind: "file" as const,
-    path: "cached.txt",
-    absPath: "/owned/cached.txt",
-    sessionId: "session",
-  };
-  params.transcript.transcriptsRef.current[bucket] = {
-    ...INITIAL_STATE,
-    messages: [
-      confirmed,
-      {
-        kind: "user",
-        id: "cached",
-        text: "cache-only text",
-        clientMessageId: "cached-client",
-        attachments: [cachedAttachment],
-      },
-    ],
-  };
   const hook = await renderHook(() => useRunController(params));
   cleanup = hook.unmount;
   expect(params.runtime.steeredIdsRef.current.has("old-steer")).toBe(true);
@@ -201,7 +176,6 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
   await act(async () => {
     params.runtime.busy = false;
     params.runtime.busyKeys = new Set();
-    params.transcript.transcriptsRef.current[bucket] = { ...INITIAL_STATE, messages: [confirmed] };
     hook.result.current.finishOutputHistoryRecovery();
     await hook.rerender();
   });
@@ -215,16 +189,8 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
   expect(runs[0]?.text).toBe("queued text");
   expect(runs[0]?.opts.attachments).toEqual(attachments);
   expect(runs[0]?.opts.clientMessageId).not.toBe("old-client");
-  expect(hook.result.current.heldRecoveryInputs).toEqual([
-    expect.objectContaining({
-      text: "cache-only text",
-      manualReviewOnly: true,
-      cachedAttachments: [cachedAttachment],
-    }),
-  ]);
-  expect(
-    hook.result.current.heldRecoveryInputs.some((item) => item.text === "confirmed history"),
-  ).toBe(false);
+  // Only inputs this window still owns are held; nothing is rebuilt from a cache.
+  expect(hook.result.current.heldRecoveryInputs).toEqual([]);
   const allPayloads = [
     ...runs.map((run) => run.text),
     ...(params.runtime.queuedInputs[bucket] ?? []).map((item) => item.text),

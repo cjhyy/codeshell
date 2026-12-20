@@ -68,7 +68,7 @@ test("三种地址拒绝重复、缺失、混用及额外字段，校验失败�
     reads++;
     return image;
   };
-  const handle = createSessionAttachmentHttp(read, undefined, read, read);
+  const handle = createSessionAttachmentHttp(read, undefined, read);
   const invalid = async (query: URLSearchParams | Record<string, string>) => {
     expect(await request(handle, query).done, new URLSearchParams(query).toString()).toBe(400);
   };
@@ -103,19 +103,15 @@ test("缺少对应读取器时返回 404，不借用其他地址的读取器", a
     reads++;
     return image;
   };
-  const withoutV3 = createSessionAttachmentHttp(read, undefined, read);
+  const withoutV3 = createSessionAttachmentHttp(read);
   expect(await request(withoutV3, v3).done).toBe(404);
   expect(await request(withoutV3, thumb).done).toBe(404);
-  expect(
-    await request(createSessionAttachmentHttp(undefined, undefined, read, read), v2).done,
-  ).toBe(404);
-  expect(
-    await request(createSessionAttachmentHttp(read, undefined, undefined, read), room).done,
-  ).toBe(404);
+  expect(await request(createSessionAttachmentHttp(undefined, undefined, read), v2).done).toBe(404);
+  expect(await request(createSessionAttachmentHttp(read, undefined, read), room).done).toBe(400);
   expect(reads).toBe(0);
 });
 
-test("三种地址各用自己的读取器，共享四个槽，取消 v3 后可立即复用", async () => {
+test("两种地址各用自己的读取器，共享四个槽，取消 v3 后可立即复用", async () => {
   const reads: [string, unknown][] = [];
   const pending: AbortSignal[] = [];
   let hold = true;
@@ -130,16 +126,16 @@ test("三种地址各用自己的读取器，共享四个槽，取消 v3 后可�
       }
       return image;
     };
-  const handle = createSessionAttachmentHttp(loader("v2"), undefined, loader("room"), loader("v3"));
-  const active = [v2, room, v3, thumb].map((query) => request(handle, query));
+  const handle = createSessionAttachmentHttp(loader("v2"), undefined, loader("v3"));
+  const active = [v2, v2, v3, thumb].map((query) => request(handle, query));
   try {
     expect(reads).toEqual([
       ["v2", v2],
-      ["room", { ...room, seq: 7, offset: 0 }],
+      ["v2", v2],
       ["v3", v3],
       ["v3", v3],
     ]);
-    for (const query of [v3, v2, room]) expect(await request(handle, query).done).toBe(429);
+    for (const query of [v3, v2, thumb]) expect(await request(handle, query).done).toBe(429);
     expect(reads).toHaveLength(4);
     active[3]!.response.destroy();
     await active[3]!.done;
@@ -158,7 +154,6 @@ test("三种地址各用自己的读取器，共享四个槽，取消 v3 后可�
 test("v3 在 20 秒时中止读取，超时后返回的原图不能发出", async () => {
   let signal: AbortSignal | undefined;
   const handle = createSessionAttachmentHttp(
-    undefined,
     undefined,
     undefined,
     async (_, _input, abort) => {
@@ -193,7 +188,6 @@ test("v3 读取前和读取后撤权都返回 401，不能转换缩略图", asyn
       conversions++;
       return image;
     },
-    undefined,
     async () => {
       reads++;
       allowed = false;
@@ -211,7 +205,7 @@ test("v3 读取前和读取后撤权都返回 401，不能转换缩略图", asyn
 test("v3 传输中撤权会中止后续分块", async () => {
   const bytes = Buffer.alloc(2 * 1024 * 1024);
   let allowed = true;
-  const handle = createSessionAttachmentHttp(undefined, undefined, undefined, async () => ({
+  const handle = createSessionAttachmentHttp(undefined, undefined, async () => ({
     ...image,
     bytes,
   }));
@@ -240,7 +234,6 @@ test("v3 缩略图仅转换授权成功且符合大小和类型限制的原图",
       conversions++;
       return thumbnail;
     },
-    undefined,
     async () => result,
   );
   expect(await request(handle, thumb).done).toBe(403);

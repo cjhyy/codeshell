@@ -17,7 +17,7 @@ import { roomSettingsState, openRoomSettings } from "../../main/cc-room/room-set
 import type { ApprovalDecision } from "../../main/cc-room/approval-bridge.js";
 import type { createOwnedRooms } from "./runtime.js";
 import type { CcRoomSettingsRequest, MobilePermissionMode } from "../../shared/mobile-remote.js";
-import type { RoomTranscriptSubscribe, WorkbenchRoomEdits } from "../../shared/workbench-rooms.js";
+import type { WorkbenchRoomEdits } from "../../shared/workbench-rooms.js";
 type Owned = ReturnType<typeof createOwnedRooms>;
 export type WorkbenchRoomCall =
   | { op: "list" }
@@ -25,9 +25,10 @@ export type WorkbenchRoomCall =
       op: "create";
       input: { name?: string; cwd: string; kind?: RoomKind; permissionMode?: MobilePermissionMode };
     }
-  | { op: "open" | "close" | "end" | "settings" | "unsubscribe"; roomId: string }
+  | { op: "open" | "close" | "end" | "settings"; roomId: string }
   | { op: "send"; roomId: string; text: string }
-  | { op: "respond"; roomId: string; requestId: string; decision: ApprovalDecision }
+  | { op: "approval"; roomId: string; requestId: string; turnId: string }
+  | { op: "respond"; turnId: string; roomId: string; requestId: string; decision: ApprovalDecision }
   | {
       op: "openSession";
       sessionId: string;
@@ -38,8 +39,7 @@ export type WorkbenchRoomCall =
       settings?: CcRoomSettingsRequest;
     }
   | { op: "linked"; sessionId: string; cwd: string; kind: RoomKind; source?: unknown }
-  | ({ op: "takeOver" } & WorkbenchRoomEdits["rooms/takeOverLinkedSession"]["input"])
-  | ({ op: "subscribe" } & RoomTranscriptSubscribe);
+  | ({ op: "takeOver" } & WorkbenchRoomEdits["rooms/takeOverLinkedSession"]["input"]);
 export interface RoomDocument {
   id: number;
   key: string;
@@ -58,12 +58,7 @@ export function workbenchRoomActions(
 ) {
   const access = new DriveAgentTranscriptAccess(list, paths.readLocal);
   return {
-    forgetRoom(roomId: string) {
-      access.forgetRoom(roomId);
-    },
     release(key: string) {
-      access.forgetSender(key);
-      rooms.transcripts.unsubscribeSubscriber(key);
       rooms.modes.cancelRequester(key);
     },
     async run(call: WorkbenchRoomCall, doc: RoomDocument) {
@@ -95,11 +90,13 @@ export function workbenchRoomActions(
           if (grant.trustedBypass) rooms.modes.grantTrusted(room.id, room.cwd, room.kind);
           return rooms.publicRoom(room);
         }
-        case "open":
-          return m.open(call.roomId);
+        case "open": {
+          const result = m.open(call.roomId);
+          await rooms.opened(call.roomId, result.status);
+          return result;
+        }
         case "end":
         case "close":
-          if (call.op === "end") rooms.transcripts.endRoom(call.roomId);
           m.close(call.roomId);
           return;
         case "send":
@@ -110,8 +107,8 @@ export function workbenchRoomActions(
           });
         case "settings":
           return roomSettingsState(m, call.roomId);
-        case "openSession":
-          return openRoomSettings(
+        case "openSession": {
+          const result = await openRoomSettings(
             { roomManager: m, roomModes: rooms.modes, broadcastRoomState: rooms.changed },
             call,
             {
@@ -121,9 +118,21 @@ export function workbenchRoomActions(
               assertCurrent: doc.assertCurrent,
             },
           );
+          await rooms.opened(result.roomId, result.status);
+          return result;
+        }
+        case "approval": {
+          if (!rooms.pendingApproval(call.roomId, call.turnId, call.requestId)) return null;
+          return (
+            rooms.approvals
+              .pendingRequests(call.roomId)
+              .find((req) => req.requestId === call.requestId && !req.purpose) ?? null
+          );
+        }
         case "respond":
           if (!isRoomApprovalDecision(call.decision)) throw Error("Invalid room approval choice");
-          return rooms.approvals.respond(call.roomId, call.requestId, call.decision);
+          if (!rooms.pendingApproval(call.roomId, call.turnId, call.requestId)) return false;
+          return rooms.approvals.respond(call.roomId, call.requestId, call.decision, "desktop");
         case "linked": {
           const open = (id: string, cwd: string, kind: RoomMeta["kind"]) => {
             doc.assertCurrent();
@@ -136,15 +145,17 @@ export function workbenchRoomActions(
             doc.assertCurrent();
             if (call.source === undefined) throw error;
             const result = await access.open(
-              doc.key,
               call.source,
               { externalSessionId: call.sessionId, cwd: call.cwd, kind: call.kind },
               (target) => open(target.externalSessionId, target.cwd, target.kind),
             );
             doc.assertCurrent();
+            await rooms.opened(result.roomId, result.status);
             return result;
           }
-          return open(call.sessionId, path, call.kind);
+          const result = open(call.sessionId, path, call.kind);
+          await rooms.opened(result.roomId, result.status);
+          return result;
         }
         case "takeOver":
           return takeOverLinkedSessionAtHost(
@@ -163,55 +174,6 @@ export function workbenchRoomActions(
             call.cwd,
             call.kind,
           );
-        case "subscribe": {
-          const target = { externalSessionId: call.sessionId, cwd: call.cwd, kind: call.kind };
-          let path: string;
-          try {
-            path = await paths.requirePath(call.cwd);
-          } catch {
-            doc.assertCurrent();
-            if (call.recoverySource) {
-              const restored = await access.open(
-                doc.key,
-                call.recoverySource,
-                target,
-                (verified) => {
-                  doc.assertCurrent();
-                  if (
-                    !rooms.matches(
-                      call.roomId,
-                      verified.cwd,
-                      verified.externalSessionId,
-                      verified.kind,
-                    )
-                  )
-                    throw Error("cc-room transcript recovery does not match the opened room");
-                  return { roomId: call.roomId, cwd: verified.cwd };
-                },
-              );
-              path = restored.cwd;
-            } else {
-              path = await access.requireSubscription(doc.key, call.roomId, target);
-            }
-          }
-          doc.assertCurrent();
-          if (!rooms.matches(call.roomId, path, call.sessionId, call.kind))
-            throw Error("cc-room transcript subscription does not match the opened room");
-          return {
-            ...rooms.transcripts.subscribe({
-              subscriberId: doc.key,
-              roomId: call.roomId,
-              cwd: path,
-              sessionId: call.sessionId,
-              kind: call.kind,
-              limit: call.limit ?? 100,
-            }),
-            approvals: rooms.approvals.pendingRequests(call.roomId),
-          };
-        }
-        case "unsubscribe":
-          rooms.transcripts.unsubscribe(doc.key, call.roomId);
-          return;
       }
     },
   };

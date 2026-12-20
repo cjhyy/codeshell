@@ -1,5 +1,12 @@
 import { importSessionHistory } from "./session-history-import.js";
 import { DirectoryArchives } from "./session-directory-archive.js";
+import {
+  recordChildLink,
+  verifiedChildLink,
+  type ChildLinkRequest,
+  type ChildLinkResult,
+} from "./session-child-links.js";
+import { recoveredEpoch } from "./session-directory-recovery.js";
 import { SessionDirectoryQuery } from "./session-directory-query.js";
 import { mobileActivityRow, mobileSteps, mobileMedia } from "./mobile-session-activity.js";
 import type { MobileActivity } from "@cjhyy/code-shell-core/session-v2";
@@ -16,6 +23,7 @@ import { join } from "node:path";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import {
   creationMount,
+  isQuickChatSessionId,
   outputCoverageIncarnation,
   parseHistoryAttachmentInput,
   readOutputJournal,
@@ -71,6 +79,24 @@ type DirectoryAccess = {
 };
 const DIRECTORY_PAGE_SIZE = 64;
 const SESSION_ID = /^(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
+/** Every directory table keyed by one Session id (`session_input_offsets` follows its inputs). */
+const purgedTables = [
+  "registered_sessions",
+  "mobile_session_drafts",
+  "session_inputs",
+  "session_settings",
+  "session_meta",
+  "session_meta_context",
+  "session_sources",
+  "session_creation_receipts",
+  "session_title_attempts",
+  "directory_activity",
+  "directory_state",
+  "directory_archives",
+  "directory_writes",
+  "directory_recovery_rebinds",
+  "session_child_links",
+] as const;
 /** Whole-record confirmation bound, kept for reservations without an offset. */
 const LEGACY_CONFIRM_BYTES = 16 * 1024 * 1024;
 /** Bytes scanned after a reservation's recorded transcript offset. */
@@ -134,15 +160,22 @@ export class SessionV2Directory {
     private readonly root: string,
     private readonly unassignedRoot?: string,
     private readonly now: () => number = Date.now,
-    private readonly offline?: { historyDirectory?: string },
+    private readonly offline?: { historyDirectory?: string; readOnly?: boolean },
   ) {
     const open = sqliteDriver();
     if (!open) throw new Error("Session v2 requires SQLite");
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const db = open(join(directory, "directory.sqlite"));
+    if (!offline?.readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const db = open(join(directory, "directory.sqlite"), offline?.readOnly);
     try {
-      db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
-      this.hostId = db.transaction(() => prepareDirectorySchema(db));
+      if (offline?.readOnly) {
+        db.exec("PRAGMA query_only=1; PRAGMA busy_timeout=0");
+        const row = db.get<{ hostId: string }>("SELECT hostId FROM directory_meta");
+        if (!row?.hostId) throw Error("Directory is not ready");
+        this.hostId = row.hostId;
+      } else {
+        db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
+        this.hostId = db.transaction(() => prepareDirectorySchema(db));
+      }
     } catch (error) {
       db.close();
       throw error;
@@ -161,7 +194,7 @@ export class SessionV2Directory {
     if (this.closed) return;
     this.closed = true;
     try {
-      this.archives.close();
+      if (!this.offline?.readOnly) this.archives.close();
     } finally {
       this.db.close();
     }
@@ -297,10 +330,12 @@ export class SessionV2Directory {
       this.insert(row, source, settings);
       finish?.(row);
       if (expected) {
+        // A Quick Chat is readable through v3 but never listed.
         const visible =
           expected.source.origin === "desktop" &&
           expected.source.runtime === "native" &&
-          projectId !== unassignedSessionProject;
+          projectId !== unassignedSessionProject &&
+          !state.ephemeral;
         this.db.run("INSERT INTO session_creation_receipts VALUES (?, ?, ?, ?)", [
           sessionId,
           incarnation,
@@ -326,7 +361,8 @@ export class SessionV2Directory {
     ]);
     if (source) recordSessionSource(this.db, sessionId, incarnation, source);
     if (settings) recordInitialSettings(this.db, sessionId, settings, this.now());
-    advanceProjectVersion(this.db, projectId, sessionId);
+    this.directory.refreshState(sessionId, false);
+    advanceProjectVersion(this.db, projectId);
   }
 
   /**
@@ -382,7 +418,8 @@ export class SessionV2Directory {
         "UPDATE session_sources SET runtime=?, runtimeName=NULL WHERE sessionId=? AND incarnation=?",
         [runtime, sessionId, row.incarnation],
       );
-      advanceProjectVersion(this.db, projectId, sessionId);
+      this.directory.refreshState(sessionId, false);
+      advanceProjectVersion(this.db, projectId);
       return true;
     });
   }
@@ -443,7 +480,8 @@ export class SessionV2Directory {
       manager.saveGeneratedTitle(sessionId, title, (latest) => {
         if (!eligible(latest)) throw Error("Session changed while generating title");
       });
-      advanceProjectVersion(this.db, projectId, sessionId);
+      this.directory.refreshState(sessionId, false);
+      advanceProjectVersion(this.db, projectId);
       return true;
     });
   }
@@ -561,6 +599,155 @@ export class SessionV2Directory {
     )
       return false;
     return this.register({ sessionId, projectId, createdAt: current.state.startedAt });
+  }
+
+  /**
+   * Trusted output-history recovery only, while its write fence is held and
+   * before Core publishes the accepted checkpoint. Records that this exact
+   * registration, still matching the Session on disk, expects that plan.
+   */
+  prepareRecoveryRebind(
+    sessionId: string,
+    projectId: string,
+    planId: string,
+  ): "prepared" | "unregistered" | "refused" {
+    if (!SESSION_ID.test(sessionId) || typeof planId !== "string" || !planId) return "refused";
+    return this.db.transaction(() => {
+      const row = this.db.get<Registration>(
+        "SELECT * FROM registered_sessions WHERE sessionId=?",
+        [sessionId],
+      );
+      if (!row) return this.draft(sessionId) ? "refused" : "unregistered";
+      if (row.projectId !== projectId || !this.current(row) || this.archives.pending(sessionId))
+        return "refused";
+      this.db.run("INSERT OR REPLACE INTO directory_recovery_rebinds VALUES (?, ?, ?)", [
+        sessionId,
+        row.incarnation,
+        planId,
+      ]);
+      return "prepared";
+    });
+  }
+
+  /** Whether a prepared recovery still awaits its registration change. */
+  recoveryRebindPending(sessionId: string): boolean {
+    if (!SESSION_ID.test(sessionId)) return false;
+    return !!this.db.get("SELECT 1 FROM directory_recovery_rebinds WHERE sessionId=?", [
+      sessionId,
+    ]);
+  }
+
+  /**
+   * Same fence as prepare. Moves the registration and everything bound to its
+   * identity to the checkpoint Core published for the prepared plan, proven by
+   * the checkpoint's own receipt chain back to the identity recorded at
+   * prepare. Without a published checkpoint for that plan, discards the
+   * preparation and keeps the registration. Never registers a Session.
+   */
+  settleRecoveryRebind(
+    sessionId: string,
+    projectId: string,
+  ): "rebound" | "unchanged" | "unregistered" | "refused" {
+    if (!SESSION_ID.test(sessionId)) return "refused";
+    return this.db.transaction(() => {
+      const row = this.db.get<Registration>(
+        "SELECT * FROM registered_sessions WHERE sessionId=?",
+        [sessionId],
+      );
+      const pending = this.db.get<{ incarnation: string; planId: string }>(
+        "SELECT incarnation, planId FROM directory_recovery_rebinds WHERE sessionId=?",
+        [sessionId],
+      );
+      if (!row) return pending || this.draft(sessionId) ? "refused" : "unregistered";
+      if (row.projectId !== projectId || this.archives.pending(sessionId)) return "refused";
+      const discard = () =>
+        this.db.run("DELETE FROM directory_recovery_rebinds WHERE sessionId=?", [sessionId]);
+      const current = this.readSession(sessionId);
+      if (!current) return "refused";
+      if (row.incarnation === current.incarnation) {
+        if (!this.current(row) || (pending && pending.incarnation !== row.incarnation))
+          return "refused";
+        // The prepared plan was never published: the registration stays.
+        if (pending) {
+          discard();
+          return "unchanged";
+        }
+        // A repeated settle after this registration already moved.
+        return recoveredEpoch(this.root, sessionId, current.state, row.incarnation)
+          ? "rebound"
+          : "unchanged";
+      }
+      if (!pending || pending.incarnation !== row.incarnation) return "refused";
+      const epoch = recoveredEpoch(this.root, sessionId, current.state, current.incarnation);
+      if (
+        !epoch ||
+        epoch.planId !== pending.planId ||
+        epoch.before !== row.incarnation ||
+        this.project(epoch.previous) !== row.projectId ||
+        this.rootId(epoch.previous) !== this.rootId(current.state) ||
+        this.project(current.state) !== row.projectId ||
+        current.state.startedAt !== row.createdAt
+      )
+        return "refused";
+      const next = current.incarnation;
+      for (const table of [
+        "registered_sessions",
+        "session_sources",
+        "session_creation_receipts",
+        "session_title_attempts",
+        "session_inputs",
+        "directory_writes",
+      ])
+        this.db.run(`UPDATE ${table} SET incarnation=? WHERE sessionId=? AND incarnation=?`, [
+          next,
+          sessionId,
+          row.incarnation,
+        ]);
+      // Activity was materialized from the old journal; rebuild it.
+      this.db.run("DELETE FROM directory_activity WHERE sessionId=?", [sessionId]);
+      discard();
+      if (!this.current({ ...row, incarnation: next })) throw Error("Recovered Session changed");
+      this.directory.refreshState(sessionId, false);
+      advanceProjectVersion(this.db, row.projectId);
+      return "rebound";
+    });
+  }
+
+  /**
+   * Remove every directory row of one Quick Chat, or of every Quick Chat when
+   * no id is given (startup sweep). Only Quick Chats are purged here: an
+   * ordinary deleted Session keeps its rows (TODO B-41).
+   */
+  purgeQuickChats(sessionId?: string): string[] {
+    if (
+      sessionId !== undefined &&
+      (!SESSION_ID.test(sessionId) || !isQuickChatSessionId(sessionId))
+    )
+      throw new Error("Only a Quick Chat can be purged");
+    return this.db.transaction(() => {
+      const ids =
+        sessionId !== undefined
+          ? [sessionId]
+          : this.db
+              .all<{ sessionId: string }>(
+                purgedTables
+                  .map((table) => `SELECT sessionId FROM ${table} WHERE sessionId LIKE 'qchat-%'`)
+                  .join(" UNION "),
+              )
+              .map((row) => row.sessionId)
+              .filter(isQuickChatSessionId);
+      for (const id of ids) {
+        const projectId = this.registeredProject(id);
+        this.db.run(
+          "DELETE FROM session_input_offsets WHERE token IN (SELECT token FROM session_inputs WHERE sessionId=?)",
+          [id],
+        );
+        for (const table of purgedTables)
+          this.db.run(`DELETE FROM ${table} WHERE sessionId=?`, [id]);
+        if (projectId) advanceProjectVersion(this.db, projectId);
+      }
+      return ids;
+    });
   }
 
   registeredProject(sessionId: string): string | undefined {
@@ -1114,6 +1301,54 @@ export class SessionV2Directory {
     return row && this.current(row, rootIds, cwd) ? row.incarnation : null;
   }
 
+  /**
+   * Trusted run lifecycle only, never a read or a client parameter: links a
+   * native child Session with its own published journal to one subAgent item
+   * of its admitted parent (`session-child-links.ts`). The child stays
+   * unregistered, so it is never listed, drafted, written or sent input.
+   */
+  linkChildSession(
+    link: ChildLinkRequest & { hostId: string; projectId: string },
+    access: { rootIds: readonly string[]; cwd?: string },
+  ): ChildLinkResult {
+    return this.db.transaction(() => {
+      const row = this.admitted(link.hostId, link.sessionId, access.rootIds, access.cwd);
+      const state =
+        row?.projectId === link.projectId &&
+        !this.archives.pending(link.sessionId) &&
+        this.current(row, access.rootIds, access.cwd);
+      if (!row || !state) return "refused";
+      const parent = { incarnation: row.incarnation, projectId: row.projectId, state };
+      return recordChildLink(this.db, this.root, link, parent);
+    });
+  }
+
+  /**
+   * Re-check right before a child is opened from its parent's subAgent item,
+   * under the caller's current grant. The child's coverage identity for a
+   * read-only history context, or null. Host-internal: not a response field.
+   */
+  childHistoryIdentity(
+    scope: ChildLinkRequest & { hostId: string; projectId: string },
+    rootIds: readonly string[],
+    cwd?: string,
+  ): string | null {
+    const row = scope && this.admitted(scope.hostId, scope.sessionId, rootIds, cwd);
+    if (!row || row.projectId !== scope.projectId) return null;
+    const { turnId, itemId, childSessionId } = scope;
+    const link = verifiedChildLink(
+      this.db,
+      this.root,
+      row.sessionId,
+      row.incarnation,
+      turnId,
+      itemId,
+    );
+    return link?.childSessionId === childSessionId && rootIds.includes(link.rootId)
+      ? link.incarnation
+      : null;
+  }
+
   item(
     params: SessionV2Params<"session-v2/sessions/readItem">,
     rootIds?: readonly string[],
@@ -1201,7 +1436,9 @@ export class SessionV2Directory {
     if (state.project?.projectId) return state.project.projectId;
     if (state.project || !this.unassignedRoot) return;
     try {
-      if (realpathSync(state.cwd) === realpathSync(this.unassignedRoot)) return unassignedSessionProject;
+      const actual = realpathSync.native(state.cwd);
+      if (state.cwd === this.unassignedRoot || actual === realpathSync.native(this.unassignedRoot))
+        return unassignedSessionProject;
     } catch {
       return;
     }
@@ -1222,7 +1459,8 @@ export class SessionV2Directory {
         typeof state.cwd !== "string" ||
         state.kind !== "work" ||
         state.parentSessionId !== null ||
-        state.ephemeral ||
+        // A Quick Chat is the one ephemeral Session the directory holds.
+        (state.ephemeral && !isQuickChatSessionId(sessionId)) ||
         (state.project && typeof state.project.mainRootId !== "string") ||
         !this.project(state) ||
         !Number.isSafeInteger(state.startedAt) ||

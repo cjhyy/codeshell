@@ -580,15 +580,33 @@ export class MobileSessionReads {
   }
 
   /** Read the selected Session again: retry a failed open, or refresh an open one. */
-  refresh() {
+  async refresh() {
     const selected = this.selected;
-    if (!selected || selected.registered?.current() === false) return Promise.resolve();
-    if (selected.phase === "fresh" || selected.phase === "denied") return Promise.resolve();
-    if (selected.phase === "ready" && selected.bound === this.link.connection) {
-      const view = this.link.client.current;
-      return view ? view.refresh().catch(() => this.publish()) : Promise.resolve();
+    if (!selected || selected.registered?.current() === false) return;
+    if (selected.phase === "fresh" || selected.phase === "denied") return;
+    const port = selected.bound;
+    if (selected.phase !== "ready" || !port || port !== this.link.connection)
+      return this.load(selected);
+    const view = this.link.client.current;
+    if (!view) return;
+    // A live producer can advance the journal between changes and subscribe.
+    // Recover from the last watermark, never by submitting the input again.
+    for (const delay of [50, 100, 200, 0]) {
+      try {
+        await view.refresh();
+        return;
+      } catch (error) {
+        if (!delay || errorCode(error) !== -32012) return this.publish();
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (
+          !this.current(selected, port) ||
+          selected.bound !== port ||
+          this.link.client.current !== view ||
+          view.state.error !== error
+        )
+          return;
+      }
     }
-    return this.load(selected);
   }
 
   /** The retry the transcript offers after a failed open. */
@@ -761,6 +779,24 @@ export class MobileSessionReads {
     } catch {
       // The live connection still retains these keys for read-only recovery.
     }
+  }
+
+  /** A catalog detail can coexist with the foreground conversation. */
+  watchRoom(sessionId: string) {
+    const client = this.link.client;
+    const port = this.link.connection;
+    const ready = client.watch(sessionId);
+    return {
+      ready,
+      valid: () => !!port && this.link.connection === port && !client.isRevoked(sessionId),
+      close: () => {
+        if (client.selectedSessionId !== sessionId) client.close(sessionId);
+      },
+    };
+  }
+
+  get connected() {
+    return !!this.link.connection;
   }
 
   private view(turnId?: string) {

@@ -1,7 +1,7 @@
 /**
  * The Session history index: turns and typed items of every Session, projected
  * from its published output journal (and, for a retired prefix, its history
- * archive) into `history-1.sqlite`. Owned by one storage worker.
+ * archive) into `history-2.sqlite`. Owned by one storage worker.
  *
  *   const index = new SessionHistoryIndex(join(home, "session-v2"), sessionsRoot);
  *   const projection = index.project(sessionId);      // before every read
@@ -19,6 +19,7 @@
 import { projectedActivity, type DirectoryActivity } from "./session-directory-activity.js";
 import {
   foldHistoryEvent,
+  isQuickChatSessionId,
   readPublishedOutputStream,
   restoreOutputHistoryArchive,
   type HistoryArchiveBatch,
@@ -141,7 +142,7 @@ export class SessionHistoryIndex {
   private readonly batchEvents: number;
   private readonly batchBytes: number;
 
-  /** `directory` holds `history-1.sqlite`; `sessionsRoot` the Session directories. */
+  /** `directory` holds `history-2.sqlite`; `sessionsRoot` the Session directories. */
   constructor(
     directory: string,
     private readonly sessionsRoot: string,
@@ -158,6 +159,31 @@ export class SessionHistoryIndex {
 
   close(): void {
     this.db.close();
+  }
+
+  /**
+   * Drop the rows of one Quick Chat, or of every Quick Chat when no id is
+   * given (startup sweep). Called after the Session's files are gone, so a
+   * later projection finds nothing to rebuild from.
+   */
+  purgeQuickChats(sessionId?: string): string[] {
+    if (sessionId !== undefined && !isQuickChatSessionId(sessionId))
+      throw new Error("Only a Quick Chat can be purged");
+    return this.db.transaction(() => {
+      const ids =
+        sessionId !== undefined
+          ? [sessionId]
+          : this.db
+              .all<{ sessionId: string }>(
+                ["items", "removed_items", "turns", "projection_state"]
+                  .map((table) => `SELECT sessionId FROM ${table} WHERE sessionId LIKE 'qchat-%'`)
+                  .join(" UNION "),
+              )
+              .map((row) => row.sessionId)
+              .filter(isQuickChatSessionId);
+      for (const id of ids) deleteSessionHistory(this.db, id);
+      return ids;
+    });
   }
 
   /**

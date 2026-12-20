@@ -51,8 +51,10 @@ import {
   legacySingleRootWorkspace,
 } from "@cjhyy/code-shell-core/internal";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
-import { registerSessionTranscriptIpc } from "./session-transcript-ipc.js";
-import { recoverDesktopOutputJournal } from "../renderer/app/outputJournalRecovery.js";
+import {
+  cleanupHistoryFixtures,
+  hostItems,
+} from "../../../host/src/services/session-history-pages.fixture.js";
 import { acquireOutputHistoryRecovery } from "./session-output-history-lease.js";
 import {
   createSessionToolHost,
@@ -265,7 +267,6 @@ function service(
 const { createExternalRuntimeSessionContext } =
   await import("./external-runtime-session-context.js");
 const { startExternalRendererSession } = await import("./external-runtime-renderer-start.js");
-const { SessionCatalogStore } = await import("./session-catalog-store.js");
 
 type Service = InstanceType<typeof ExternalRuntimeService>;
 
@@ -1433,7 +1434,7 @@ describe("ExternalRuntimeService", () => {
   );
 
   for (const kind of ["codex", "claude-code"] as const) {
-    test(`${kind} journals background completion after a failed turn for cold Desktop recovery`, async () => {
+    test(`${kind} journals background completion after a failed turn for the Host v3 read`, async () => {
       const background = backgroundDelivery();
       const coverage = new SessionOutputCoverageStore(() => sessionsRoot());
       const snapshots = new SessionSnapshotStore({ coverage, maxPerSession: 1 });
@@ -1441,8 +1442,6 @@ describe("ExternalRuntimeService", () => {
         backgroundWork: background.delivery,
         emit: (sessionId: string, event: StreamEvent) => snapshots.append(sessionId, event),
       });
-      const handlers = new Map<string, (...args: any[]) => any>();
-      registerSessionTranscriptIpc({ handle: (name, listener) => handlers.set(name, listener) });
       try {
         await svc.start({ ...request, kind });
         failNextSend = true;
@@ -1455,20 +1454,16 @@ describe("ExternalRuntimeService", () => {
         background.pending.clear();
         expect(new SessionManager().readSessionState(request.sessionId)!.runId).toBe(runId);
         expect(snapshots.get(request.sessionId).outputUnpaired).not.toBe(true);
-        const cold = new SessionSnapshotStore({ coverage });
-        const recovered = await recoverDesktopOutputJournal({
-          read: (options) =>
-            handlers.get("sessions:outputJournal")!({}, request.sessionId, options),
-          snapshot: async () => cold.get(request.sessionId) as any,
-          canContinue: () => true,
-          latestObservedCursor: () => undefined,
-        });
-        expect(
-          recovered?.state.messages.filter((message) => message.kind === "system"),
-        ).toContainEqual(
-          expect.objectContaining({ text: expect.stringContaining("delegated task") }),
+        expect(new SessionSnapshotStore({ coverage }).get(request.sessionId).events).toEqual([]);
+        expect(hostItems(sessionsRoot(), request.sessionId)).toContainEqual(
+          expect.objectContaining({
+            type: "subAgent",
+            background: true,
+            description: expect.stringContaining("delegated task"),
+          }),
         );
       } finally {
+        cleanupHistoryFixtures();
         await svc.stopAll();
       }
     });
@@ -6635,7 +6630,7 @@ describe("ExternalRuntimeService", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "external-catalog-")));
     const projectDir = join(root, "project");
     mkdirSync(projectDir);
-    const catalog = new SessionCatalogStore({ file: join(root, "catalog.json") });
+
     const projects = new ProjectStore({
       file: join(root, "projects.json"),
       recentsFile: join(root, "recents.json"),
@@ -6644,7 +6639,28 @@ describe("ExternalRuntimeService", () => {
       resolveProjectRoot: (path) => path,
     });
     const project = await projects.createFromPath(projectDir);
-    const readContext = createExternalRuntimeSessionContext(projects, () => catalog.load());
+    let brief = "Stay within the brief.";
+    let title = "Draft";
+    const readContext = createExternalRuntimeSessionContext(
+      projects,
+      async (projectId, sessionId) => {
+        expect(projectId).toBe(project.id);
+        expect(sessionId).toBe(request.sessionId);
+        return {
+          brief,
+          rows: [
+            { projectId, sessionId, title },
+            { projectId, sessionId: "teammate", title: "Teammate" },
+            { projectId, sessionId: "archived", title: "Archived Session", archivedAt: 1 },
+            {
+              projectId: "other-project",
+              sessionId: "private-target",
+              title: "Other project target",
+            },
+          ],
+        };
+      },
+    );
     const runtimeWorkspace = { cwd: projectDir, mainRoot: projectDir, assertStartAuthority() {} };
     const modelKey = "codex/gpt-5.6-sol";
     const payload = { sessionId: request.sessionId, cwd: projectDir, modelKey };
@@ -6658,31 +6674,7 @@ describe("ExternalRuntimeService", () => {
         async () => runtimeWorkspace,
       );
 
-    const timestamps = { createdAt: 1, updatedAt: 1 };
     try {
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [
-          {
-            id: "workbench-row",
-            values: {
-              ...timestamps,
-              engineSessionId: request.sessionId,
-              title: "Draft",
-              sessionBrief: "Stay within the brief.",
-            },
-          },
-          { id: "teammate", values: { ...timestamps, title: "Teammate" } },
-          { id: "archived", values: { ...timestamps, title: "Archived Session", archived: true } },
-        ],
-      });
-      await catalog.apply({
-        projectKey: "other-project",
-        upserts: [
-          { id: "private-target", values: { ...timestamps, title: "Other project target" } },
-        ],
-      });
-
       await control.ensure({
         ...request,
         ...runtimeWorkspace,
@@ -6695,21 +6687,13 @@ describe("ExternalRuntimeService", () => {
       expect(starts[0]!.developerInstructions).toContain("Teammate: teammate");
       expect(starts[0]!.developerInstructions).not.toMatch(/Archived Session|Other project target/);
 
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [
-          { id: "workbench-row", values: { title: "First user prompt", updatedAt: Date.now() } },
-        ],
-      });
+      title = "First user prompt";
       await launchWorkbench();
       await control.send(request.sessionId, { text: "next prompt from workbench" });
       expect(starts).toHaveLength(1);
       expect(closed).toEqual([]);
 
-      await catalog.apply({
-        projectKey: project.id,
-        upserts: [{ id: "workbench-row", values: { sessionBrief: "Updated instructions." } }],
-      });
+      brief = "Updated instructions.";
       await launchWorkbench();
       expect(starts).toHaveLength(2);
       expect(starts[1]!.developerInstructions).toContain("Updated instructions.");

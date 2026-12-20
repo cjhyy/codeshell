@@ -10,8 +10,19 @@
 import type { SessionItemOf } from "../../protocol/session-v3-items.js";
 import type { ToolFileChange, ToolResult } from "../../types.js";
 import { displayHistoryFile, itemHistoryAttachments } from "../history-attachments.js";
-import { trackReply, terminalSegment, segmentId } from "./segments.js";
-import { updateChanges } from "./changes.js";
+import {
+  ownAnswers,
+  placeText,
+  revokeRequest,
+  segmentId,
+  startRequest,
+  terminalSegment,
+  trackReply,
+} from "./segments.js";
+import { activity, journalActivity } from "./browser.js";
+import { trackBrowser, settleBrowser } from "./browser-work.js";
+import { imageMetadata } from "./tool-images.js";
+import { turnDiff } from "./turn-files.js";
 import { utf8Length, utf8Prefix } from "./utf8.js";
 import { boundedArguments, boundedText } from "./apply.js";
 import { assistantBody, assistantText, displayedResult, userMessageText } from "./detail.js";
@@ -19,7 +30,7 @@ import { snapshotStats, FoldContext, remember, statNames, type FoldTarget } from
 import type { FoldEvent, FoldInput, TurnUsage } from "./events.js";
 import { foldStateLimits, sessionItemLimits, type SessionItemType } from "./limits.js";
 import { fallbackPresentation, redactEventForJournal } from "./presentation.js";
-import type { FoldOp, FoldState, FoldTurn, ItemPatch, OpenTool, TurnPatch } from "./types.js";
+import type { FoldOp, FoldState, ItemPatch, OpenTool, TurnPatch } from "./types.js";
 import { closeScope, foldWorkEvent, settleAgent, targetFor } from "./fold-work.js";
 
 type Of<T extends FoldEvent["type"]> = Extract<FoldEvent, { type: T }>;
@@ -104,6 +115,11 @@ export function foldEvent(state: FoldState, input: FoldInput): FoldOp[] {
   const event = redactEventForJournal(input.event);
   if (IGNORED.has(event.type)) return [];
   const c = new FoldContext(state, event, input.ordinal);
+  if (event.type === "background_agent_completed" && event.browserWork) {
+    settleBrowser(c, event.browserWork, event.agentId, event.status);
+    return c.finish();
+  }
+  if ("agentId" in event && event.agentId) state.childBoundary = input.ordinal;
   const agent = "agentId" in event && event.agentId ? state.agents[event.agentId] : undefined;
   if (agent?.suppressed) {
     if (event.type === "agent_end" || event.type === "background_agent_completed")
@@ -135,11 +151,7 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
         remember(seen, event.messageId, foldStateLimits.replayedIds);
       }
       c.closeSegments(target.turnId, target.scope);
-      target.scope.request = {
-        ...(event.messageId !== undefined ? { messageId: event.messageId } : {}),
-        items: [],
-      };
-      return;
+      return startRequest(c, target.scope, event.messageId);
     }
     case "text_delta":
       return textDelta(c, targetFor(c, event), "agentMessage", event.text);
@@ -152,7 +164,7 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
     case "tool_use_args_delta": {
       const target = targetFor(c, event);
       const tool = target.scope.tools[event.toolCallId];
-      if (tool && !tool.hidden && !tool.settled && !tool.workId)
+      if (tool && !tool.hidden && !tool.settled && !tool.workId && !tool.browser)
         c.ops.push({
           op: "patchItem",
           turnId: target.turnId,
@@ -170,7 +182,12 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
       const tools = (event.toolCallIds ?? []).map((id) => target.scope.tools[id]);
       if (
         tools.some(
-          (tool) => !tool?.settled || tool.hidden || tool.withheld || tool.type === "question",
+          (tool) =>
+            !tool?.settled ||
+            tool.hidden ||
+            tool.withheld ||
+            tool.handoff ||
+            tool.type === "question",
         )
       )
         return;
@@ -319,7 +336,12 @@ function userMessage(
   const requestId = clientMessageId?.startsWith(ASYNC_ANSWER_PREFIX)
     ? clientMessageId.slice(ASYNC_ANSWER_PREFIX.length)
     : event.asyncAnswer?.requestId;
-  const question = requestId === undefined ? undefined : c.state.questions[requestId];
+  const question =
+    requestId !== undefined &&
+    Object.hasOwn(c.state.questions, requestId) &&
+    (!event.asyncAnswer || event.asyncAnswer.requestId === requestId)
+      ? c.state.questions[requestId]
+      : undefined;
   c.add(turn.turnId, undefined, itemId, "completed", {
     type: "userMessage",
     text: boundedText(text),
@@ -338,7 +360,10 @@ function userMessage(
       outcome: "answered",
       answeredBy: itemId,
       ...(event.asyncAnswer && event.asyncAnswer.requestId === requestId
-        ? { answer: boundedText(event.asyncAnswer.answer) }
+        ? {
+            answer: boundedText(event.asyncAnswer.answer),
+            ...(text === event.asyncAnswer.answer ? { answerMatchesText: true as const } : {}),
+          }
         : {}),
       ...(c.at !== undefined ? { completedAt: c.at } : {}),
     });
@@ -377,7 +402,7 @@ function textDelta(
       type,
       text: { text: "" },
     });
-    scope.request?.items.push({ itemId, type });
+    placeText(scope, itemId, type, external === undefined);
   } else if (open.channel !== c.channel) {
     // A takeover replays from offset zero. Preserve any already published
     // suffix until the new stream catches up, even across arbitrary chunks.
@@ -428,14 +453,21 @@ function settleMessage(
   const { scope, turnId } = target;
   const id = segmentId(c, target, stable, "agentMessage");
   if (id !== undefined && c.replayed(turnId, id)) return;
-  const request = scope.request;
-  const own =
-    request && (event.messageId === undefined || request.messageId === event.messageId)
-      ? request.items.filter((item) => item.type === "agentMessage")
-      : [];
+  // Late output of another request never corrects what an ended turn holds.
+  if (
+    target.turn?.closed &&
+    !target.parent &&
+    event.messageId !== undefined &&
+    scope.request?.messageId !== undefined &&
+    scope.request.messageId !== event.messageId
+  ) {
+    c.closeSegments(turnId, scope);
+    delete scope.request;
+  }
+  const own = ownAnswers(scope, event.messageId);
   // A full provider message can span tools. It cannot replace any single
   // streamed segment in that case, or reopen a pre-tool segment as final.
-  if (id === undefined && (own.length > 1 || (own.length && !scope.replyId))) {
+  if (id === undefined && (own.count > 1 || (own.count && !scope.replyId))) {
     c.closeText(turnId, scope, "text");
     return;
   }
@@ -452,17 +484,18 @@ function settleMessage(
   }
   c.closeText(turnId, scope, "text");
   if (final === undefined) return;
-  if (own.length === 1 && id === undefined && scope.replyId === own[0]!.itemId) {
-    trackReply(scope, scope.replyId, final);
-    return c.patch(turnId, scope.replyId, { text: assistantText(final, block) });
+  const reply = scope.replyId;
+  if (own.count === 1 && id === undefined && reply !== undefined && reply === own.first) {
+    trackReply(scope, reply, final);
+    return c.patch(turnId, reply, { text: assistantText(final, block) });
   }
   const itemId = id ?? c.derivedId(target, "agentMessage");
   c.add(turnId, target.parent, itemId, "completed", {
     type: "agentMessage",
     text: assistantText(final, block),
   });
+  placeText(scope, itemId, "agentMessage", id === undefined);
   trackReply(scope, itemId, final);
-  request?.items.push({ itemId, type: "agentMessage" });
   if (id !== undefined) c.seen(turnId, id);
 }
 
@@ -494,6 +527,8 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
     delete scope.tools[toolCall.id];
     work.itemId = itemId;
   } else if (known) return;
+  if (scope.revokedTools)
+    scope.revokedTools = scope.revokedTools.filter((id) => id !== toolCall.id);
   if (toolCall.uiVisibility === "hidden") {
     scope.tools[toolCall.id] = { itemId, type: "toolCall", hidden: true, suppressed: true };
     return;
@@ -507,12 +542,19 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
     scope.tools[toolCall.id] = { itemId, type: presentation, hidden: true };
     return;
   }
+  const uiVisibility =
+    !c.external && presentation === "toolCall" && !toolCall.serverName
+      ? visible(toolCall.uiVisibility)
+      : undefined;
+  const start = uiVisibility && journalActivity(toolCall.toolName, toolCall.browser);
+  const browser = start && activity(start.operation);
   scope.tools[toolCall.id] = {
+    ...(uiVisibility && { uiVisibility, browserName: toolCall.toolName }),
+    ...(browser && { browser }),
     itemId,
     type: presentation,
     ...(known?.workId ? { workId: known.workId } : {}),
   };
-  scope.request?.items.push({ itemId, type: presentation });
   const tool = { toolCallId: toolCall.id, toolName: toolCall.toolName.slice(0, 256) };
   if (presentation === "question")
     return c.add(turnId, target.parent, itemId, "inProgress", {
@@ -523,7 +565,10 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
   c.add(turnId, target.parent, itemId, "inProgress", {
     type: presentation,
     ...tool,
-    ...argumentFields(presentation, toolCall.args),
+    ...(uiVisibility && { uiVisibility }),
+    ...(browser
+      ? { browser, browserBoundary: c.state.childBoundary ?? 0 }
+      : argumentFields(presentation, toolCall.args)),
     ...(known?.workId ? { workId: known.workId, background: true } : {}),
     ...(presentation === "fileChange" ? { scope: "tool" as const } : {}),
     ...(presentation === "mcpToolCall" && toolCall.serverName !== undefined
@@ -535,15 +580,23 @@ function toolStart(c: FoldContext, event: Of<"tool_use_start">): void {
 /** Never reads the body of a withheld or sensitive result, whatever the event still holds. */
 function resultFields(
   result: ToolResult,
-): Pick<SessionItemOf<"toolCall">, "result" | "error" | "isError" | "withheld" | "sandbox"> {
+): Pick<
+  SessionItemOf<"toolCall">,
+  "result" | "error" | "isError" | "withheld" | "sandbox" | "images" | "imageCount"
+> {
   const { withheld, shown, error } = displayedResult(result);
   return {
+    ...imageMetadata(result),
     ...(shown !== undefined ? { result: boundedText(shown) } : {}),
     ...(error !== undefined ? { error: boundedText(error) } : {}),
     ...(result.isError || error !== undefined ? { isError: true } : {}),
     ...(withheld ? { withheld: true as const } : {}),
     ...(result.sandbox ? { sandbox: result.sandbox } : {}),
   };
+}
+
+function visible(value: unknown) {
+  return value === "milestones" || value === "full" ? value : undefined;
 }
 
 function toolResult(c: FoldContext, event: Of<"tool_result">): void {
@@ -553,7 +606,11 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   const itemId = c.childId(target, result.id);
   if (c.replayed(turnId, itemId)) return;
   let tool: OpenTool | undefined = scope.tools[result.id];
-  if (tool?.settled || tool?.workId || tool?.suppressed) return;
+  if (tool?.settled || tool?.workId || tool?.suppressed || scope.revokedTools?.includes(result.id))
+    return;
+  // A forgotten run cannot complete a same-id tool in the fallback turn.
+  const fallback = !target.parent && event.runId !== undefined && event.runId !== turnId;
+  if (fallback && tool) return;
   if (result.uiVisibility === "hidden") {
     if (tool && !tool.hidden) c.remove(turnId, target.parent, [tool]);
     scope.tools[result.id] = {
@@ -565,9 +622,29 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
     };
     return;
   }
+  if (tool?.browserName && (c.external || tool.browserName !== result.toolName)) return;
   if (tool) tool.settled = true;
   const fields = resultFields(result);
-  const failed = fields.isError === true;
+  // Keep the existing standalone late receipt, without a cross-turn image address.
+  if (fallback) {
+    delete fields.images;
+    delete fields.imageCount;
+  }
+  const uiVisibility =
+    !c.external && !fallback && (tool?.type ?? result.presentation ?? "toolCall") === "toolCall"
+      ? (tool?.uiVisibility ?? visible(result.uiVisibility))
+      : undefined;
+  const metadata =
+    uiVisibility && !fields.withheld && !tool?.declined && (!tool || tool.browser)
+      ? journalActivity(result.toolName, result.browser, fields.isError)
+      : undefined;
+  const browser =
+    metadata ||
+    (!fields.withheld && tool?.browser
+      ? activity(tool.browser.operation, undefined, fields.isError)
+      : undefined);
+  const failed = fields.isError === true || !!browser?.failed;
+  if (browser && (fields.images || failed)) browser.milestone = true;
   const ended = c.at !== undefined ? { completedAt: c.at } : {};
   if (tool?.hidden || (!tool && isHidden(result))) {
     // A spawn that failed before any agent or work existed still has to show.
@@ -583,6 +660,9 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
     return;
   }
   if (!tool) {
+    // A browser receipt without a start is also a step boundary. Otherwise
+    // later reply deltas would be appended to the pre-handoff narration.
+    if (browser) c.closeSegments(turnId, scope);
     // A result whose start was never seen: one finished item.
     const type = result.presentation ?? fallbackPresentation(result.toolName);
     tool = scope.tools[result.id] = { itemId, type, settled: true };
@@ -598,7 +678,12 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   if (tool.type === "question") {
     const outcome = result.question;
     if (outcome?.status === "asked") {
-      c.state.questions[outcome.requestId] = { turnId, itemId };
+      Object.defineProperty(c.state.questions, outcome.requestId, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: { turnId, itemId },
+      });
       return c.patch(turnId, itemId, {
         status: "waiting",
         requestId: outcome.requestId,
@@ -612,6 +697,27 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
       ...ended,
     });
   }
+  // The model-facing handoff receipt includes the page address and title.
+  // History retains only its structured identity and outcome. Presentation
+  // must ask the current Host for any title, even after settlement.
+  if (browser?.takeover) {
+    tool.handoff = true;
+    delete fields.result;
+    delete fields.error;
+    delete fields.images;
+    delete fields.imageCount;
+  }
+  if (browser) trackBrowser(c, { turnId, itemId, browser });
+  if (fields.withheld && (tool.browser || uiVisibility)) {
+    c.ops.push({
+      op: "patchItem",
+      turnId,
+      itemId,
+      updatedOrdinal: c.ordinal,
+      clear: ["browser", "browserBoundary", "args", "summary"],
+      fields: {},
+    });
+  }
   // A withheld or sensitive result never reaches the journal with its files.
   const changes =
     tool.type === "fileChange" && !fields.withheld && result.fileChanges?.length
@@ -620,6 +726,11 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
   c.patch(turnId, itemId, {
     ...fields,
     ...changes,
+    ...(uiVisibility && { uiVisibility }),
+    ...(browser && {
+      browser,
+      ...(!tool.browser && { browserBoundary: c.state.childBoundary ?? 0 }),
+    }),
     status: tool.declined ? "declined" : failed ? "failed" : "completed",
     ...ended,
   });
@@ -631,22 +742,11 @@ const isHidden = (result: ToolResult) =>
 function tombstone(c: FoldContext, event: Of<"tombstone">): void {
   const target = targetFor(c, event);
   const { scope, turnId } = target;
-  if (scope.request?.messageId === event.messageId) {
-    const revoked = scope.request.items.filter(
-      (item) => item.type === "agentMessage" || item.type === "reasoning",
-    );
-    scope.request.items = scope.request.items.filter((item) => !revoked.includes(item));
-    for (const key of ["text", "reasoning"] as const)
-      if (revoked.some((item) => item.itemId === scope[key]?.itemId)) delete scope[key];
-    if (revoked.some((item) => item.itemId === scope.lastReply?.itemId)) delete scope.lastReply;
-    if (revoked.some((item) => item.itemId === scope.replyId)) delete scope.replyId;
-    return c.remove(turnId, target.parent, revoked);
-  }
+  if (scope.request && scope.request.messageId === event.messageId) return revokeRequest(c, target);
   const tool = scope.tools[event.messageId];
   if (!tool || tool.settled || tool.workId) return;
   delete scope.tools[event.messageId];
-  if (scope.request)
-    scope.request.items = scope.request.items.filter((item) => item.itemId !== tool.itemId);
+  remember((scope.revokedTools ??= []), event.messageId, foldStateLimits.replayedIds);
   if (!tool.hidden) c.remove(turnId, target.parent, [tool]);
 }
 
@@ -674,6 +774,15 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   const turn = target.turn;
   if (!turn || turn.closed) return;
   const { turnId } = turn;
+  const stop = event.outcome?.modelStop;
+  // Only the producer's own top-level completion can report a provider stop.
+  if (
+    event.agentId !== undefined ||
+    (event.runId !== undefined && event.runId !== turnId && stop !== undefined)
+  )
+    return;
+  const modelStop =
+    event.reason === "completed" && (stop === "refused" || stop === "filtered") ? stop : undefined;
   const status = INTERRUPTED.has(event.reason)
     ? "interrupted"
     : FAILED.has(event.reason)
@@ -682,7 +791,14 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   const ended = count(event.completedAt) ?? c.at;
   const endedAt = ended !== undefined ? { completedAt: ended } : {};
   const replyId = terminalSegment(turn.scope, event.text);
-  closeScope(c, turnId, turn.scope, ended);
+  // A stop can overtake the output of the request it interrupts. Unless the
+  // terminal settled the reply, that request's late output still reaches its
+  // own segments. Without a request identity there is nothing to match.
+  const hold =
+    status === "interrupted" && !event.text && turn.scope.request !== undefined
+      ? (true as const)
+      : undefined;
+  closeScope(c, turnId, turn.scope, ended, hold);
   // Foreground sub-agents end with their turn; backgrounded ones keep running.
   for (const agent of Object.values(c.state.agents)) {
     if (agent.turnId !== turnId || agent.done || agent.background) continue;
@@ -697,6 +813,11 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
     });
   }
   let finalAgentItemId: string | undefined;
+  if (modelStop && !event.text && replyId) {
+    // A stopped provider can end with no new text after streaming a partial reply.
+    finalAgentItemId = replyId;
+    c.patch(turnId, replyId, { final: true });
+  }
   if (event.text) {
     finalAgentItemId = replyId;
     if (finalAgentItemId !== undefined)
@@ -719,6 +840,7 @@ function turnComplete(c: FoldContext, event: Of<"turn_complete">): void {
   const fields: TurnPatch = {
     status,
     reason: event.reason,
+    ...(modelStop ? { modelStop } : {}),
     endOrdinal: c.ordinal,
     ...(event.completionKind ? { completionKind: event.completionKind } : {}),
     ...(status === "failed" && turn.lastError !== undefined ? { error: turn.lastError } : {}),
@@ -752,44 +874,6 @@ function boundedFiles(list: readonly ToolFileChange[]) {
     };
   });
   return { files, ...(list.length > files.length ? { filesTruncated: true as const } : {}) };
-}
-
-function turnDiff(c: FoldContext, event: Of<"turn_diff">): void {
-  const { state } = c;
-  // The snapshot names the turn that owns the changes; trust it when it is known.
-  const owner: FoldTurn | undefined = event.agentId ? undefined : state.turns[event.turnId];
-  const target: FoldTarget = owner
-    ? { turnId: owner.turnId, turn: owner, scope: owner.scope }
-    : targetFor(c, event);
-  const { files } = boundedFiles(event.files);
-  const itemId = `${target.parent?.agentId ?? target.turnId}:fileChange:turn`;
-  c.add(
-    target.turnId,
-    target.parent,
-    itemId,
-    "completed",
-    {
-      type: "fileChange",
-      scope: "turn",
-      files,
-      ...(event.files.length > files.length ? { filesTruncated: true as const } : {}),
-      cwd: event.cwd.slice(0, 4096),
-      complete: event.complete,
-      ...(event.omissions.length ? { omitted: event.omissions.length } : {}),
-    },
-    // The turn's summary is not one of its operations.
-    false,
-  );
-  if (target.parent || !target.turn) return;
-  const unique = new Map(event.files.map((file) => [file.path, file]));
-  const changed = Array.from(unique.values());
-  target.turn.diffFiles = {
-    cwd: event.cwd,
-    paths: changed.map((file) => file.path.slice(0, 4096)),
-    added: changed.reduce((sum, file) => sum + (count(file.added) ?? 0), 0),
-    removed: changed.reduce((sum, file) => sum + (count(file.removed) ?? 0), 0),
-  };
-  updateChanges(c, target.turn);
 }
 
 function goal(

@@ -1,22 +1,23 @@
-import {
-  configuredTextModelSnapshot,
-  readConfiguredTextModelSource,
-} from "@cjhyy/code-shell-core/internal";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { unavailableDirectoryModels } from "@cjhyy/code-shell-core/internal";
 import {
   sessionV3,
   sessionAccessRevoked,
   sessionDirectoryChanged,
   sessionInputConflict,
+  type SessionDirectoryEntry,
   type SessionV3Params,
 } from "@cjhyy/code-shell-core/session-v2";
 import type {
   DirectoryCandidate,
   DirectoryAnswer,
+  DirectoryChanged,
   DirectoryCommand,
   DirectoryChange,
   DirectorySnapshot,
   DirectoryView,
 } from "./session-directory-query.js";
+import { directoryRowEntry } from "./session-directory-state.js";
 
 export class DirectoryError extends Error {
   constructor(
@@ -46,6 +47,11 @@ export interface DirectoryAuthority {
       }
     | undefined
   >;
+  /**
+   * A committed row for a list. Project grant, visibility and presentation
+   * only: never a Session file. Revocation hides the row on the next call.
+   */
+  present(candidate: DirectoryCandidate): Promise<DirectoryView | undefined>;
   release(view: DirectoryView): Promise<void>;
 }
 
@@ -54,19 +60,10 @@ export function directoryModels(
   models: (string | null | undefined)[],
   external?: (key: string) => boolean,
 ) {
-  const unavailable: string[] = [];
-  let source: ReturnType<typeof readConfiguredTextModelSource> | undefined;
-  for (const model of new Set(models)) {
-    if (!model) continue;
-    try {
-      if (external?.(model)) continue;
-      source ??= readConfiguredTextModelSource(mainRoot);
-      configuredTextModelSnapshot(model, source);
-    } catch {
-      unavailable.push(model);
-    }
-  }
-  return unavailable;
+  const keys = [...new Set(models)].filter(
+    (model): model is string => !!model && !external?.(model),
+  );
+  return unavailableDirectoryModels(mainRoot, keys);
 }
 
 export const directoryMethods = {
@@ -96,8 +93,24 @@ export function observeDirectory(hostId: string, listener: (projectId: string) =
   };
 }
 
-/** Shared admission and completion checks for direct and worker-backed Hosts. */
+const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+const pinnedFirst = (a: SessionDirectoryEntry, b: SessionDirectoryEntry) =>
+  Number(b.pinnedAt !== undefined) - Number(a.pinnedAt !== undefined) ||
+  b.lastActivityAt - a.lastActivityAt ||
+  (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0);
+
+/**
+ * Shared admission and completion checks for direct and worker-backed Hosts.
+ * A list or snapshot reads only the committed directory and the caller's
+ * project grants. Open and write prove the Session's files and repair the
+ * directory; a repair is announced so lists follow.
+ */
 export class SessionDirectoryService {
+  // Signed cursors and the snapshot epoch belong to this Host process, not
+  // to whichever storage thread served the rows.
+  private readonly secret = randomBytes(32);
+  private readonly epoch = randomUUID();
+
   constructor(
     private readonly deps: {
       hostId(): Promise<string>;
@@ -108,15 +121,58 @@ export class SessionDirectoryService {
     },
   ) {}
 
+  /** A trusted Host change outside `run`, such as a recovered registration. */
+  announce(hostId: string, projectId: string, sessionId: string, notifyIndex = true) {
+    for (const notify of listeners.get(hostId) ?? []) notify(projectId);
+    if (notifyIndex) this.deps.changed?.(sessionId);
+  }
+
+  private announceAll(hostId: string, changed: DirectoryChanged[]) {
+    const projects = new Set(changed.map((c) => c.projectId));
+    for (const projectId of projects)
+      for (const notify of listeners.get(hostId) ?? []) notify(projectId);
+  }
+
+  /** After state.json commits: prove those Sessions and move their rows. */
+  async refresh(ids: string[]) {
+    for (let i = 0; i < ids.length; i += 64) {
+      const answer = await this.deps.request({ kind: "refresh", ids: ids.slice(i, i + 64) });
+      if (answer?.kind === "refreshed" && answer.changed.length)
+        this.announceAll(await this.deps.hostId(), answer.changed);
+    }
+  }
+
+  /**
+   * Once at Host startup: prove every registered Session's facts and project
+   * any publication a notification missed, then announce what moved.
+   */
+  async reconcile() {
+    let after: string | undefined;
+    for (;;) {
+      const answer = await this.deps.request({ kind: "reconcile", after });
+      if (answer?.kind !== "reconciled") return;
+      for (let i = 0; i < answer.dirty.length; i += 8)
+        await this.deps.repair(answer.dirty.slice(i, i + 8));
+      const hostId = await this.deps.hostId();
+      this.announceAll(hostId, answer.changed);
+      for (const sessionId of answer.dirty) {
+        const projectId = await this.deps.project(sessionId);
+        if (projectId) this.announce(hostId, projectId, sessionId, false);
+      }
+      if (!answer.next) return;
+      after = answer.next;
+    }
+  }
+
   async snapshot(authority: DirectoryAuthority, projectId?: string): Promise<DirectorySnapshot> {
-    return (await this.run(authority, projectId)) as DirectorySnapshot;
+    return (await this.listing(authority, projectId)) as DirectorySnapshot;
   }
 
   /** Open never enumerates a project or touches another session's activity. */
   async single(authority: DirectoryAuthority, sessionId: string, coverage: string) {
     const projectId = await this.deps.project(sessionId);
     if (!projectId) throw denied();
-    const result = (await this.run(authority, projectId, undefined, undefined, {
+    const result = (await this.run(authority, projectId, undefined, {
       sessionId,
       coverage,
     })) as Extract<DirectoryAnswer, { kind: "single" }>;
@@ -136,7 +192,7 @@ export class SessionDirectoryService {
     const input = parsed.data;
     if (input.hostId !== (await this.deps.hostId())) throw denied();
     authority.assertCurrent();
-    if ("projectId" in input) return this.run(authority, input.projectId, input);
+    if ("projectId" in input) return this.listing(authority, input.projectId, input);
     const projectId = await this.deps.project(input.sessionId);
     if (!projectId) throw denied();
     const change: DirectoryChange =
@@ -146,13 +202,72 @@ export class SessionDirectoryService {
             input: sessionV3[directoryMethods.settings].params.parse(input),
           }
         : { method: "updateMeta", input: sessionV3[directoryMethods.meta].params.parse(input) };
-    return this.run(authority, projectId, undefined, change);
+    return this.run(authority, projectId, change);
   }
 
+  /** Committed rows plus the caller's current grants. No Session file is opened. */
+  private async listing(authority: DirectoryAuthority, projectId?: string, list?: List) {
+    authority.assertCurrent();
+    const { ids: projects, scope } = await authority.projects(projectId);
+    if (projectId !== undefined && !projects.includes(projectId)) throw denied();
+    const answer = await this.deps.request({ kind: "rows", projects });
+    if (answer?.kind !== "rows") throw busy();
+    const { hostId, versions, sequence } = answer;
+    const byProject = new Map<string, SessionDirectoryEntry[]>(projects.map((id) => [id, []]));
+    for (const row of answer.rows) {
+      authority.assertCurrent();
+      const view = await authority.present(row.candidate);
+      if (view) byProject.get(row.candidate.projectId)?.push(directoryRowEntry(hostId, view, row));
+    }
+    // Grants are rechecked after the rows: a revocation in between denies.
+    if ((await authority.projects(projectId)).scope !== scope) throw denied();
+    authority.assertCurrent();
+    const sessions = [...byProject.values()].flatMap((rows) => rows.sort(pinnedFirst));
+    if (!list) return { hostId, epoch: this.epoch, scope, sequence, versions, sessions };
+    const { projectId: id, limit = 64, includeArchived = false, cursor } = list;
+    if (list.hostId !== hostId || projects.length !== 1 || projects[0] !== id) throw denied();
+    const directoryVersion = versions[id]!;
+    const domain = hash([
+      hostId,
+      id,
+      directoryVersion,
+      scope,
+      includeArchived,
+      sessions.map((s) => s.sessionId),
+    ]);
+    const sign = (offset: number) =>
+      offset +
+      "." +
+      createHmac("sha256", this.secret)
+        .update(domain + "." + offset)
+        .digest("base64url");
+    const start = cursor === undefined ? 0 : Number(cursor.split(".")[0]);
+    if (
+      cursor !== undefined &&
+      (!Number.isSafeInteger(start) || start < 1 || cursor !== sign(start))
+    )
+      throw new DirectoryError(sessionDirectoryChanged, "目录已变化，请重新读取");
+    const filtered = includeArchived
+      ? sessions
+      : sessions.filter((s) => s.archivedAt === undefined);
+    const page = filtered.slice(start, start + limit);
+    const result = () => ({
+      hostId,
+      projectId: id,
+      directoryVersion,
+      sessions: page,
+      ...(start + page.length < filtered.length && { nextCursor: sign(start + page.length) }),
+    });
+    while (page.length && Buffer.byteLength(JSON.stringify(result())) > 1024 * 1024 - 1024)
+      page.pop();
+    if (!page.length && start < filtered.length) throw busy();
+    return result();
+  }
+
+  /** Open and write: one Session, proved against its files on the writer. */
   private async run(
     authority: DirectoryAuthority,
-    projectId?: string,
-    list?: List,
+    projectId: string,
     change?: DirectoryChange,
     focus?: { sessionId: string; coverage: string },
   ): Promise<unknown> {
@@ -160,82 +275,73 @@ export class SessionDirectoryService {
     let repaired = false;
     let retried = false;
     let registration: string | undefined;
+    const sessionId = (focus?.sessionId ?? change?.input.sessionId)!;
     try {
       for (;;) {
         authority.assertCurrent();
         const { ids: projects, scope } = await authority.projects(projectId);
-        if (projectId !== undefined && !projects.includes(projectId)) throw denied();
-        const selected = focus ? [projectId!] : projects;
+        if (!projects.includes(projectId)) throw denied();
         const inventory = await this.deps.request({
           kind: "inventory",
-          projects: selected,
-          sessionId: focus?.sessionId ?? change?.input.sessionId,
+          projects: [projectId],
+          sessionId,
         });
         if (inventory?.kind !== "inventory") throw busy();
-        const views: DirectoryView[] = [];
-        const guards: (() => void)[] = [];
+        if (inventory.changed.length) this.announceAll(await this.deps.hostId(), inventory.changed);
+        const row = inventory.rows[0];
+        if (
+          !row ||
+          inventory.rows.length !== 1 ||
+          row.sessionId !== sessionId ||
+          row.projectId !== projectId ||
+          (focus && row.incarnation !== focus.coverage)
+        )
+          throw denied();
+        authority.assertCurrent();
         const model =
           change?.method === "updateSettings" ? (change.input.model ?? undefined) : undefined;
-        for (const row of inventory.rows) {
-          authority.assertCurrent();
-          if (
-            focus &&
-            (row.sessionId !== focus.sessionId ||
-              row.projectId !== projectId ||
-              row.incarnation !== focus.coverage)
-          )
-            throw denied();
-          const grant = await authority.authorize(row, !!change, model);
-          if (!grant) continue;
-          if (change) {
-            registration ??= row.incarnation;
-            if (registration !== row.incarnation) throw denied();
-          }
-          views.push(grant.view);
-          guards.push(grant.assertCurrent);
+        const grant = await authority.authorize(row, !!change, model);
+        if (!grant) throw denied();
+        if (change) {
+          registration ??= row.incarnation;
+          if (registration !== row.incarnation) throw denied();
         }
+        const view = grant.view;
         const check = async () => {
           if ((await authority.projects(projectId)).scope !== scope) throw denied();
           authority.assertCurrent();
-          for (const guard of guards) guard();
+          grant.assertCurrent();
         };
         await check();
-        const view = views[0];
-        if ((change || focus) && (!view || views.length !== 1)) throw denied();
         const result = await this.deps.request(
           change
             ? {
                 kind: "write",
-                view: view!,
+                view,
                 change,
                 principal: authority.principal,
                 token,
                 permit: authority.permit,
               }
-            : {
-                kind: "snapshot",
-                projects: selected,
-                views,
-                scope,
-                list,
-                single: focus?.sessionId,
-                versions: inventory.versions,
-              },
+            : { kind: "open", view, scope },
         );
         if (result?.kind === "release") token = result.token;
         await check();
         switch (result?.kind) {
           case "release":
-            if (!view || change?.method !== "updateMeta") throw denied();
+            if (change?.method !== "updateMeta") throw denied();
             if (change.input.archived) await authority.release(view);
             continue; // Reacquire the workspace after release.
           case "dirty":
+            // Open found a publication the notification missed. Repair it
+            // here and tell lists, which trust the directory.
             if (repaired) throw busy();
             repaired = true;
             await this.deps.repair(result.ids);
+            this.announce(await this.deps.hostId(), projectId, sessionId, false);
             continue;
           case "changed":
-            if (!list?.cursor && !retried) {
+            if (!retried) {
               retried = true;
               continue;
             }
@@ -248,11 +354,9 @@ export class SessionDirectoryService {
             throw denied();
           case "single":
             return result;
-          case "snapshot":
-            return result.snapshot;
           case "result":
             token = undefined;
-            if (change && projectId !== undefined) {
+            if (change) {
               for (const notify of listeners.get(change.input.hostId) ?? []) notify(projectId);
               this.deps.changed?.(change.input.sessionId);
             }

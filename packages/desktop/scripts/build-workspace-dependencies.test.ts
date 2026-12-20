@@ -64,6 +64,13 @@ describe("desktop workspace build dependencies", () => {
     );
   });
 
+  test("bundles the Session client after building its Core type dependency", () => {
+    const name = "@cjhyy/code-shell-session-client";
+    const names = DESKTOP_WORKSPACE_BUILD_ORDER.map<string>(({ packageName }) => packageName);
+    expect(names.indexOf(name)).toBeGreaterThan(names.indexOf("@cjhyy/code-shell-core"));
+    expect(readPackage("packages/desktop").devDependencies?.[name]).toBe("workspace:*");
+  });
+
   test("materializes every production workspace dependency inside the packaged app", () => {
     expect(() =>
       assertMaterializedWorkspaceDependencies(readPackage("packages/desktop"), workspaceNames),

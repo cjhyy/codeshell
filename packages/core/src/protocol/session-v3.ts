@@ -11,11 +11,13 @@ import { compareIds, utf8Length } from "../session/item-fold/utf8.js";
 import { sessionItemLimits as limits } from "../session/item-fold/limits.js";
 import {
   byteString,
+  goalQuestion,
   itemsView,
   largeText,
   sessionItem,
   sessionTurn,
   toolArguments,
+  toolImagePage,
   v3Id,
   v3Ordinal,
 } from "./session-v3-items.js";
@@ -71,7 +73,22 @@ const settingsPatch = {
   model: sessionSettings.shape.model.unwrap().nullable().optional(),
   effort: sessionSettings.shape.effort.unwrap().nullable().optional(),
 };
+const teamBinding = z.strictObject({
+  id: z.string().min(1).max(256),
+  role: z.enum(["lead", "member"]),
+});
+const modelSource = z.enum(["session", "profile", "default"]);
+const profileChoice = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("inherit") }),
+  z.strictObject({ kind: z.literal("none") }),
+  z.strictObject({
+    kind: z.literal("profile"),
+    name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  }),
+]);
 const metaPatch = {
+  team: teamBinding.nullable().optional(),
+  modelSource: modelSource.nullable().optional(),
   /** `null` clears a custom title and falls back to the generated one. */
   customTitle: z.string().min(1).max(512).nullable().optional(),
   pinned: z.boolean().optional(),
@@ -80,6 +97,8 @@ const metaPatch = {
 /** An omitted field is left alone. `null` clears it back to the defaults. */
 export type SessionSettingsPatch = { [K in keyof SessionSettingChoices]?: string | null };
 export type SessionMetaPatch = {
+  team?: z.infer<typeof teamBinding> | null;
+  modelSource?: z.infer<typeof modelSource> | null;
   customTitle?: string | null;
   pinned?: boolean;
   archived?: boolean;
@@ -117,6 +136,9 @@ export const directoryEntry = z.strictObject({
   kind: z.literal("work"),
   source: sessionSource,
   title: z.string().max(512),
+  profileChoice: profileChoice.optional(),
+  team: teamBinding.optional(),
+  modelSource: modelSource.optional(),
   titleSource: z.enum(["custom", "generated", "firstMessage", "sessionId"]),
   createdAt: time,
   /** Time of the newest indexed item, never a file modification time. */
@@ -202,7 +224,45 @@ const turnsPage = {
   limit: z.number().int().min(1).max(limits.turnsPageMax).optional(),
   itemsView: itemsView.optional(),
 };
-const rangeField = z.enum(["text", "result", "error", "command", "diff", "args", "action"]);
+const rangeField = z.enum([
+  "text",
+  "result",
+  "error",
+  "command",
+  "diff",
+  "args",
+  "action",
+  "objective",
+  "gaps",
+  "openQuestion",
+  "waitingForUser",
+  "transferSummary",
+  "answer",
+  "image",
+]);
+
+// Only whole descriptor pages can precede a continuation.
+const imagePageAddress = {
+  offset: count.positive().multipleOf(limits.toolImages),
+  updatedOrdinal: v3Ordinal.positive(),
+};
+const imageAddress = {
+  imageIndex: count.optional(),
+  updatedOrdinal: v3Ordinal.positive().optional(),
+};
+function addressed({
+  field,
+  imageIndex,
+  updatedOrdinal,
+}: {
+  field: string;
+  imageIndex?: number;
+  updatedOrdinal?: number;
+}) {
+  return field === "image"
+    ? imageIndex !== undefined && updatedOrdinal !== undefined
+    : imageIndex === undefined && updatedOrdinal === undefined;
+}
 
 export const sessionV3Methods = {
   "session-v2/sessions/list": {
@@ -272,42 +332,101 @@ export const sessionV3Methods = {
         ...address,
         turnId: v3Id,
         itemIds: z.array(v3Id).min(1).max(limits.itemsReadMax),
+        /** Continue just the descriptors. Image ranges always use absolute indices. */
+        imagePage: z.strictObject(imagePageAddress).optional(),
+        /** Continue this revision's file evidence without splicing different captures. */
+        filePage: z.strictObject({ offset: count, updatedOrdinal: v3Ordinal }).optional(),
         /** One slice of one large field, read back from the journal. */
         range: z
           .strictObject({
+            ...imageAddress,
             field: rangeField,
             /** For `diff`: which file. */
             path: z.string().min(1).max(4096).optional(),
             offset: count.describe("UTF-8 byte offset"),
             length: z.number().int().min(1).max(limits.readRangeBytes),
           })
+          .refine(addressed)
+          .refine((r) => (r.field === "diff") === (r.path !== undefined))
           .optional(),
       })
-      .refine(({ range, itemIds }) => !range || itemIds.length === 1)
-      .refine(({ range }) => !range || (range.field === "diff") === (range.path !== undefined)),
-    result: z.strictObject({
-      data: z.array(sessionItem).max(limits.itemsReadMax),
-      missing: z.array(v3Id).max(limits.itemsReadMax),
-      range: z
-        .discriminatedUnion("status", [
-          z
-            .strictObject({
-              status: z.literal("ok"),
-              field: rangeField,
-              offset: count,
-              text: byteString(limits.readRangeBytes),
-              totalLength: count,
-              end: z.boolean(),
-            })
-            .refine(({ offset, text, totalLength, end }) => {
-              const through = offset + utf8Length(text);
-              return end ? through === totalLength : through < totalLength;
-            }),
-          /** The journal segment was retired; only the indexed 64 KiB remains. */
-          z.strictObject({ status: z.enum(["archived", "withheld", "missing"]) }),
-        ])
-        .optional(),
-    }),
+      .refine(
+        ({ imagePage, filePage, range, itemIds }) =>
+          !imagePage || (!filePage && !range && itemIds.length === 1),
+      )
+      .refine(({ filePage, range, itemIds }) => !filePage || (!range && itemIds.length === 1))
+      .refine(({ range, itemIds }) => !range || itemIds.length === 1),
+    result: z
+      .strictObject({
+        data: z.array(sessionItem).max(limits.itemsReadMax),
+        missing: z.array(v3Id).max(limits.itemsReadMax),
+        imagePage: z
+          .discriminatedUnion("status", [
+            z.strictObject({ status: z.literal("ok"), ...imagePageAddress, images: toolImagePage }),
+            z.strictObject({ status: z.enum(["archived", "withheld", "missing"]) }),
+          ])
+          .optional(),
+        range: z
+          .discriminatedUnion("status", [
+            z
+              .strictObject({
+                status: z.literal("ok"),
+                ...imageAddress,
+                field: rangeField,
+                offset: count,
+                text: byteString(limits.readRangeBytes),
+                totalLength: count,
+                end: z.boolean(),
+              })
+              .refine(addressed)
+              .refine(({ field, offset, text, totalLength, end }) => {
+                if (
+                  field === "image" &&
+                  (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) ||
+                    (!text && !end) ||
+                    (text.includes("=") && offset + text.indexOf("=") < totalLength - 2))
+                )
+                  return false;
+                const through = offset + utf8Length(text);
+                return end ? through === totalLength : through < totalLength;
+              }),
+            /** The journal segment was retired; only the indexed 64 KiB remains. */
+            z.strictObject({ status: z.enum(["archived", "withheld", "missing"]) }),
+          ])
+          .optional(),
+      })
+      .refine(({ data, missing, range, imagePage }) => {
+        if (imagePage) {
+          if (range || data.length + missing.length !== 1) return false;
+          const item = data[0];
+          if (!item) return imagePage.status === "missing";
+          if ("withheld" in item && item.withheld) return imagePage.status === "withheld";
+          if (!("images" in item && item.images && item.imageCount))
+            return imagePage.status === "missing";
+          return imagePage.status === "archived"
+            ? item.imageCount > limits.toolImages
+            : imagePage.status === "ok" &&
+                item.updatedOrdinal === imagePage.updatedOrdinal &&
+                imagePage.images.length ===
+                  Math.min(limits.toolImages, item.imageCount - imagePage.offset);
+        }
+        if (range?.status !== "ok" || range.field !== "image") return true;
+        const item = data[0];
+        return (
+          data.length === 1 &&
+          !missing.length &&
+          item !== undefined &&
+          "images" in item &&
+          item.updatedOrdinal === range.updatedOrdinal &&
+          item.imageCount !== undefined &&
+          range.imageIndex! < item.imageCount &&
+          (range.imageIndex! < limits.toolImages
+            ? item.images?.[range.imageIndex!]?.totalLength === range.totalLength
+            : range.totalLength > 0 &&
+              range.totalLength <= limits.toolImageBytes &&
+              range.totalLength % 4 === 0)
+        );
+      }),
   },
   "session-v2/sessions/changes": {
     params: z.strictObject({
@@ -354,6 +473,8 @@ export const sessionV3Methods = {
       })
       .refine(
         (value) =>
+          value.team !== undefined ||
+          value.modelSource !== undefined ||
           value.customTitle !== undefined ||
           value.pinned !== undefined ||
           value.archived !== undefined,
@@ -457,7 +578,44 @@ export const sessionStatus = z.strictObject({
     )
     .max(limits.pendingRequests)
     .optional(),
-  context: z.strictObject({ promptTokens: count, cacheReadTokens: count.optional() }).optional(),
+  /** The latest live reading the Host holds in memory (never history, never on disk). */
+  context: z
+    .strictObject({
+      /** Prompt tokens of the most recent model request: the context in use. */
+      promptTokens: count.optional(),
+      cacheReadTokens: count.optional(),
+      cacheCreationTokens: count.optional(),
+      /** Totals of the current submission's requests. */
+      singleTurnPromptTokens: count.optional(),
+      singleTurnCacheReadTokens: count.optional(),
+      singleTurnCacheCreationTokens: count.optional(),
+      /** Totals across the Session's foreground requests. */
+      cumulativePromptTokens: count.optional(),
+      cumulativeCacheReadTokens: count.optional(),
+      cumulativeCacheCreationTokens: count.optional(),
+    })
+    .optional(),
+  /** Only the authorized live session gets its private Goal. Null explicitly clears it. */
+  activeGoal: z
+    .strictObject({
+      objective: byteString(limits.largeField),
+      goalId: v3Id,
+      revision: count,
+      paused: z.boolean(),
+      setAtMs: time.optional(),
+      pauseReason: z
+        .enum(["time_budget", "token_budget", "turn_limit", "no_progress", "user_stop"])
+        .optional(),
+      progress: z
+        .strictObject({ rounds: count, activeMs: time, runningSinceMs: time.optional() })
+        .optional(),
+      waitingForUser: byteString(limits.largeField).optional(),
+      waitingForUserDetail: goalQuestion.optional(),
+      openQuestion: byteString(limits.largeField).optional(),
+      openQuestionDetail: goalQuestion.optional(),
+    })
+    .nullable()
+    .optional(),
   pending: sessionPending,
   link: linkState.optional(),
 });

@@ -1,7 +1,7 @@
-import { resolveConfiguredTextModel } from "./configured-text-model.js";
+import { resolveConfiguredTextModel, unavailableDirectoryModels } from "./configured-text-model.js";
 import { ChatSession } from "../protocol/chat-session.js";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { utimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "./engine.js";
@@ -194,7 +194,12 @@ describe("shared current model configuration", () => {
       await expect(run(engine, "stale", stale)).rejects.toThrow("changed");
       expect(state()).toEqual(before);
       expect(requests).toHaveLength(count);
+      const old = new Date(Date.now() - 10000);
+      utimesSync(join(b, ".code-shell", "settings.json"), old, old);
+      utimesSync(join(home, ".code-shell", "model-catalog.user.json"), old, old);
+      expect(unavailableDirectoryModels(b, ["shared", "replacement"])).toEqual(["replacement"]);
       save(b, "http://owned-b.invalid/v1", 0.9, "replacement");
+      expect(unavailableDirectoryModels(b, ["shared", "replacement"])).toEqual(["shared"]);
       expect((await run(engine, "first", stale)).reason).toBe("completed");
       expect(requests).toHaveLength(count);
       await engine.dispose();

@@ -100,8 +100,6 @@ import { registerImGatewayIpc } from "./im-gateway-ipc.js";
 import { QuickChatOwnershipRegistry } from "./quick-chat-ownership.js";
 import { revealInFinder, openPath } from "./desktop-services.js";
 import { registerDesktopOutputHistoryHost } from "./session-output-history-host.js";
-import { registerSessionCatalogIpc } from "./session-catalog-ipc.js";
-import { hostCatalogClient } from "./desktop-host/catalog-client.js";
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
 import { registerOptimizationLabHost } from "./optimization-lab-host.js";
 import { assertDesktopSessionId } from "./session-validation.js";
@@ -284,7 +282,8 @@ const resolvePanelProjectScope = createDesktopPanelProjectScopeResolver({
 const desktopManagedRuntimes = createDesktopManagedRuntimeWiring(app, process.resourcesPath);
 const readExternalRuntimeSessionContext = createExternalRuntimeSessionContext(
   getProjectStore(),
-  () => desktopHost.callBusiness("catalog/load", undefined),
+  (projectId, sessionId) =>
+    desktopHost.callBusiness("session/workbenchDirectory", { projectId, sessionId }),
 );
 const panelAppBridge = new PanelAppBridge({
   isTrustedHost: (sender) =>
@@ -558,6 +557,12 @@ async function createWindow(): Promise<BrowserWindow> {
         },
         isClaimActive: ({ sessionId, ownerId, claimId }) =>
           quickChatOwnership.isClaimActive(sessionId, ownerId, claimId),
+        created: ({ sessionId }) =>
+          desktopHost
+            .callBusiness("sessions/quickChatCreated", { sessionId })
+            .catch((error) =>
+              dlog("bridge", "quick_chat.fork_register_failed", { error: String(error) }),
+            ),
       },
       async (input) =>
         (await cron.call("create", input as unknown as CreateAutomationInput)) as unknown as Record<
@@ -1228,10 +1233,6 @@ ipcMain.handle("agent:subscribe", async (event, sessionId: string, sinceSeq?: nu
   assertPet();
   return snapshot;
 });
-const sessionCatalogStore = hostCatalogClient(
-  desktopHost.callBusiness,
-  desktopHost.catalogListeners,
-);
 const {
   taskInboxService,
   listAllDiskSessions,
@@ -1247,7 +1248,8 @@ const {
   externalRuntime,
   worker: () => bridge,
   sessionProjection: () => mimiRuntime.projection?.getSnapshot(),
-  sessionCatalogStore,
+  sessionDirectory: async () =>
+    (await desktopHost.callBusiness("session/workbenchDirectory", {})).rows,
   taskInboxAutomationSessions,
   taskInboxDisposers,
   appRendererNavigation,
@@ -1258,6 +1260,7 @@ taskInboxDisposers.push(mobileShell.attachTaskInbox(taskInboxService));
 let closeActivityHistory: (() => Promise<void>) | undefined;
 registerDesktopOutputHistoryHost({
   confirmRecoveryHold: desktopHost.confirmRecoveryHold,
+  outputRecoveryRegistration: desktopHost.outputRecoveryRegistration,
   activityHost: desktopHost,
   ipcMain,
   windows: () => [...mainWindows],
@@ -1272,15 +1275,6 @@ registerDesktopOutputHistoryHost({
     closeActivityHistory = cleanup;
   },
 });
-const sessionCatalogIpc = registerSessionCatalogIpc(
-  ipcMain,
-  () => {
-    return [...mainWindows, ...mimiShell.windows()];
-  },
-  sessionCatalogStore,
-  sessionCatalogStore.transcripts,
-  desktopHost.documentSignal,
-);
 taskInboxDisposers.push(
   registerOptimizationLabHost({
     business: desktopHost.callBusiness,
@@ -1319,7 +1313,6 @@ registerNativeShutdown({
   ownsDesktopInstance,
   preferredMainWindow,
   restoreMainWindow,
-  flushRenderers: () => sessionCatalogIpc.flushRenderers(),
   disposeOperationBatchHost,
   disposeOperationResolutionHost,
   stopHostTimers: [() => taskInboxService.dispose(), () => nativeMimiScheduler.stop()],
@@ -1340,5 +1333,4 @@ registerNativeShutdown({
   mimiShell,
   mobileShell,
   panelAppBridge,
-  finalize: () => sessionCatalogIpc.close(),
 });

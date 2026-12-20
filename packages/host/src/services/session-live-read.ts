@@ -108,6 +108,7 @@ export async function readSessionLive(
     batch.status = {
       sessionId,
       runState: session.runState,
+      ...(opened.activeGoal !== undefined && { activeGoal: opened.activeGoal }),
       pending,
       ...(session.link && { link: session.link }),
     };

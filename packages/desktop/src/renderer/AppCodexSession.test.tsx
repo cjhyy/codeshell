@@ -1,25 +1,26 @@
+import { seedDirectory, directoryProject } from "./test-utils/directory.fixture";
+import { addFixtureRow } from "./test-utils/directory.fixture";
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ModelOption } from "./chat/ModelPill";
 import type { SessionIndex } from "./transcripts";
-import { INITIAL_STATE, type Message } from "./types";
 import { resetExternalRuntimeSessions } from "./externalRuntimeRun";
 import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
 import { externalRuntimeModelEntries } from "../main/__fixtures__/external-runtime-models";
 import { ensureMiniDom, flushMicrotasks } from "./test-utils/renderHook";
 import { stubPetSpriteAssets } from "./test-utils/stubPetSpriteAssets";
-import { initializeSessionPersistence } from "./sessionPersistence";
-import type { SessionCatalogApi, SessionCatalogSnapshot } from "../shared/session-catalog";
 
 interface ChatProps {
-  messages: Message[];
   busy: boolean;
   sendBucket?: string;
   activeModelKey: string | null;
   modelOptions: ModelOption[];
   onModelPickerOpenChange?: (open: boolean) => void;
-  onModelChange: (option: ModelOption, signal: AbortSignal) => void | boolean | Promise<void | boolean>;
+  onModelChange: (
+    option: ModelOption,
+    signal: AbortSignal,
+  ) => void | boolean | Promise<void | boolean>;
   onSend: (text: string, opts?: { bucket?: string }) => Promise<void> | void;
   onStop: () => void;
 }
@@ -120,21 +121,18 @@ function installStorage(): { storage: Storage; exhaustQuota: () => void } {
     "codeshell.view",
     JSON.stringify({ viewMode: "chat", sidebarCollapsed: false, inspectorCollapsed: true }),
   );
-  storage.setItem(
-    "codeshell.sessionIndex.repoA",
-    JSON.stringify({
-      activeSessionId: "previous-session",
-      sessions: [
-        {
-          id: "previous-session",
-          engineSessionId: "previous-session",
-          title: "Previous conversation",
-          createdAt: 1,
-          updatedAt: 1,
-        },
-      ],
-    }),
-  );
+  seedDirectory("repoA", {
+    activeSessionId: "previous-session",
+    sessions: [
+      {
+        id: "previous-session",
+        engineSessionId: "previous-session",
+        title: "Previous conversation",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+  });
   return { storage, exhaustQuota: () => (byteLimit = usedBytes()) };
 }
 
@@ -172,42 +170,12 @@ afterAll(() => mock.restore());
 // even if an older provider omits session_started. The second case covers the
 // current Codex lifecycle contract without conflating it with row creation.
 test.each([
-  ["keeps a new Codex conversation visible without session_started", false, false, false, "legacy"],
-  ["keeps a new Codex conversation visible with session_started", true, false, false, "legacy"],
-  [
-    "keeps a new Codex conversation visible when localStorage is full",
-    false,
-    true,
-    false,
-    "legacy",
-  ],
-  [
-    "backfills and opens a disk conversation when localStorage is full",
-    false,
-    true,
-    true,
-    "legacy",
-  ],
-  [
-    "waits for Main to persist the session before starting Codex with a full browser cache",
-    true,
-    true,
-    false,
-    "delayed",
-  ],
-  ["keeps a failed session save visible and never starts Codex", false, false, false, "failed"],
-  [
-    "honors Stop while the new session is waiting for its durable save",
-    false,
-    false,
-    false,
-    "cancelled",
-  ],
-] as const)("%s", async (_label, emitSessionStarted, quotaFull, fromDisk, persistenceMode) => {
+  ["keeps a new Codex conversation visible without session_started", false, false, false],
+  ["keeps a new Codex conversation visible with session_started", true, false, false],
+  ["keeps a new Codex conversation visible when localStorage is full", false, true, false],
+  ["opens a directory conversation when localStorage is full", false, true, true],
+] as const)("%s", async (_label, emitSessionStarted, quotaFull, fromDisk) => {
   ensureMiniDom();
-  // The shared MiniDOM may already exist. Restoring the global window descriptor
-  // alone would leave our sessionCatalog bridge on that same object and redirect
-  // later legacy-storage tests through this test's in-memory Main implementation.
   const testWindow = window;
   const windowProperties = ["codeshell", "localStorage", "innerWidth"].map(
     (key) => [key, Object.getOwnPropertyDescriptor(testWindow, key)] as const,
@@ -219,15 +187,8 @@ test.each([
     }
   };
   const { storage, exhaustQuota } = installStorage();
-  const fillTranscriptCache = () => {
-    storage.setItem(
-      "codeshell.transcript.repoA.previous-session",
-      JSON.stringify({
-        ...INITIAL_STATE,
-        sessionId: "previous-session",
-        messages: [{ kind: "assistant", id: "old-answer", done: true, text: "x".repeat(100_000) }],
-      }),
-    );
+  const fillLocalStorage = () => {
+    storage.setItem("codeshell.unrelated-large-entry", "x".repeat(100_000));
     exhaustQuota();
   };
   const diskSession = {
@@ -239,53 +200,10 @@ test.each([
     origin: "desktop",
     status: "completed",
   };
-  let finishDiskPage!: (page: { sessions: (typeof diskSession)[]; nextCursor: null }) => void;
-  const diskPage = new Promise<{ sessions: (typeof diskSession)[]; nextCursor: null }>(
-    (resolve) => {
-      finishDiskPage = resolve;
-    },
-  );
   let stream: ((event: { sessionId: string; event: Record<string, unknown> }) => void) | undefined;
   const starts: Array<{ sessionId: string; modelKey: string }> = [];
   const sends: Array<{ sessionId: string; text: string }> = [];
   const nativeRuns: unknown[] = [];
-  let catalog: SessionCatalogSnapshot = { revision: 0, indices: {} };
-  let blockCatalogWrites = false;
-  let releaseCatalog!: () => void;
-  const catalogGate = new Promise<void>((resolve) => {
-    releaseCatalog = resolve;
-  });
-  const catalogApi: SessionCatalogApi = {
-    load: async () => structuredClone(catalog),
-    importLegacy: async (indices) => {
-      catalog = { revision: 1, indices: structuredClone(indices) };
-      return structuredClone(catalog);
-    },
-    apply: async (patch) => {
-      if (blockCatalogWrites) {
-        if (persistenceMode === "failed") throw new Error("disk is read-only");
-        await catalogGate;
-      }
-      const index = catalog.indices[patch.projectKey] ?? { sessions: [], activeSessionId: null };
-      for (const upsert of patch.upserts ?? []) {
-        const existing = index.sessions.find((row) => row.id === upsert.id);
-        if (existing) Object.assign(existing, upsert.values);
-        else
-          index.sessions.push({
-            ...upsert.values,
-            id: upsert.id,
-          } as SessionIndex["sessions"][number]);
-      }
-      if (patch.activeSessionId !== undefined) index.activeSessionId = patch.activeSessionId;
-      catalog.indices[patch.projectKey] = index;
-      catalog.revision += 1;
-      return structuredClone(catalog);
-    },
-    onChanged: () => () => undefined,
-    writeTranscript: async () => undefined,
-    readTranscript: async () => ({ value: null, hasEarlier: false }),
-    deleteTranscript: async () => undefined,
-  };
   let finishTurn!: (result: { ok: boolean; reason: string; streamed: boolean }) => void;
   const completion = new Promise<{ ok: boolean; reason: string; streamed: boolean }>((resolve) => {
     finishTurn = resolve;
@@ -309,7 +227,6 @@ test.each([
       getSelection: async (localProjectId: string) => ({ localProjectId, bindingId: null }),
       select: async () => undefined,
     },
-    ...(persistenceMode !== "legacy" ? { sessionCatalog: catalogApi } : {}),
     log: () => undefined,
     isWindowFullscreen: async () => false,
     onWindowFullscreenChange: () => unsubscribe,
@@ -333,11 +250,11 @@ test.each([
       available: async () => ["codex"],
       models: async () => externalRuntimeModelEntries(["codex"]),
       start: async (payload: { sessionId: string; modelKey: string }) => {
-        if (persistenceMode === "delayed") {
-          const row = catalog.indices.repoA?.sessions.find(({ id }) => id === payload.sessionId);
-          expect(row?.pendingFirstRun).toBe(true);
-          expect(row?.engineSessionId).toBeUndefined();
-        }
+        expect(
+          directoryProject("repoA").sessions.some(
+            (row) => row.id === payload.sessionId && row.pendingFirstRun,
+          ),
+        ).toBe(true);
         starts.push(payload);
         if (emitSessionStarted) {
           stream?.({
@@ -368,26 +285,9 @@ test.each([
       rootStatus: "ok",
     }),
     getSessionWorkspace: async () => ({ root: "/tmp/repo-a", kind: "main" }),
-    getSessionTranscript: async (sessionId: string) =>
-      sessionId === diskSession.id
-        ? [
-            { kind: "stream", event: { type: "session_started", sessionId } },
-            { kind: "user", text: "Codex question recovered from disk" },
-            { kind: "stream", event: { type: "stream_request_start", turnNumber: 1 } },
-            {
-              kind: "stream",
-              event: {
-                type: "assistant_message",
-                message: { role: "assistant", content: "Codex recovered answer" },
-              },
-            },
-            { kind: "stream", event: { type: "turn_complete", reason: "completed" } },
-          ]
-        : [],
     subscribeSession: async () => ({ events: [], nextSeq: 1 }),
     goalGet: async () => ({ ok: true, goal: null }),
     listRuns: async () => [],
-    listDiskSessions: async () => (fromDisk ? diskPage : { sessions: [], nextCursor: null }),
     run: async (...args: unknown[]) => {
       nativeRuns.push(args);
     },
@@ -417,7 +317,6 @@ test.each([
     setBadgeCount: async () => undefined,
     notify: async () => undefined,
   };
-  await initializeSessionPersistence();
   root = createRoot(document.createElement("div"));
   await act(async () => {
     root?.render(<App />);
@@ -426,9 +325,9 @@ test.each([
   await flushApp();
   expect(sidebarProps?.activeSessionId).toBe("previous-session");
   if (fromDisk) {
-    fillTranscriptCache();
+    fillLocalStorage();
     await act(async () => {
-      finishDiskPage({ sessions: [diskSession], nextCursor: null });
+      addFixtureRow("repoA", { ...diskSession, createdAt: 1 });
       await flushMicrotasks();
     });
     await flushApp();
@@ -440,13 +339,9 @@ test.each([
     await flushApp();
     expect(sidebarProps?.activeSessionId).toBe(diskSession.id);
     expect(chatProps?.sendBucket).toBe(`repoA::${diskSession.id}`);
-    expect(chatProps?.messages).toContainEqual(
-      expect.objectContaining({ kind: "assistant", text: "Codex recovered answer" }),
-    );
     expect(visibleSessionIds).toContain(diskSession.id);
     return;
   }
-  blockCatalogWrites = persistenceMode !== "legacy";
   await act(async () => {
     sidebarProps?.onNewConversation();
     await flushMicrotasks();
@@ -464,7 +359,7 @@ test.each([
     await flushMicrotasks();
   });
   expect(chatProps?.activeModelKey).toBe(codex.key);
-  if (quotaFull) fillTranscriptCache();
+  if (quotaFull) fillLocalStorage();
   let pendingSend: Promise<void> | void;
   await act(async () => {
     pendingSend = chatProps?.onSend("Codex first message", { bucket: chatProps?.sendBucket });
@@ -474,43 +369,12 @@ test.each([
   const sessionId = sidebarProps?.activeSessionId;
   if (!sessionId) throw new Error("New conversation did not acquire an identity");
   expect(sessionId).not.toBe("previous-session");
-  if (persistenceMode !== "legacy") {
-    expect(visibleSessionIds).toContain(sessionId);
-    expect(starts).toHaveLength(0);
-    expect(sends).toHaveLength(0);
-    if (persistenceMode === "failed") {
-      await pendingSend;
-      await flushApp();
-      expect(chatProps?.busy).toBe(false);
-      expect(chatProps?.messages).toContainEqual(
-        expect.objectContaining({ kind: "user", text: "Codex first message" }),
-      );
-      expect(catalog.indices.repoA?.sessions.some((row) => row.id === sessionId)).toBe(false);
-      return;
-    }
-    await act(async () => {
-      if (persistenceMode === "cancelled") chatProps?.onStop();
-      releaseCatalog();
-      await flushMicrotasks();
-    });
-    await flushApp();
-    if (persistenceMode === "cancelled") {
-      await pendingSend;
-      expect(starts).toHaveLength(0);
-      expect(sends).toHaveLength(0);
-      expect(chatProps?.busy).toBe(false);
-      return;
-    }
-  }
   expect(starts).toHaveLength(1);
   expect(starts[0]).toMatchObject({ sessionId, modelKey: codex.key });
   expect(sends).toEqual([expect.objectContaining({ sessionId, text: "Codex first message" })]);
   expect(nativeRuns).toEqual([]);
   expect(visibleSessionIds).toContain(sessionId);
   expect(chatProps?.busy).toBe(true);
-  expect(chatProps?.messages).toContainEqual(
-    expect.objectContaining({ kind: "user", text: "Codex first message" }),
-  );
   await act(async () => {
     stream?.({ sessionId, event: { type: "text_delta", text: "Codex completed reply" } });
     stream?.({ sessionId, event: { type: "turn_complete", reason: "completed" } });
@@ -521,10 +385,7 @@ test.each([
   await flushApp();
   expect(chatProps?.busy).toBe(false);
   expect(visibleSessionIds).toContain(sessionId);
-  const persisted =
-    persistenceMode === "legacy"
-      ? JSON.parse(storage.getItem("codeshell.sessionIndex.repoA") ?? "{}")
-      : catalog.indices.repoA;
+  const persisted = directoryProject("repoA");
   expect(persisted.sessions).toContainEqual(
     expect.objectContaining({
       id: sessionId,

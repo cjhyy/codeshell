@@ -1,5 +1,5 @@
 /**
- * `history-1.sqlite`: the tables of the Session history index and the one way
+ * `history-2.sqlite`: the tables of the Session history index and the one way
  * fold operations are written to them.
  *
  * A `HistoryBatch` lives inside one transaction. Each operation loads only the
@@ -28,6 +28,7 @@ import {
 } from "@cjhyy/code-shell-core/internal/storage";
 import {
   createFoldSnapshot,
+  removedItemIds,
   type FoldSnapshot,
   type SessionItem,
   type TurnRow,
@@ -39,7 +40,7 @@ import {
 } from "./session-history-detail-sources.js";
 
 /** The version is part of the name: a new projection format is a new file. */
-export const SESSION_HISTORY_FILE = "history-1.sqlite";
+export const SESSION_HISTORY_FILE = "history-2.sqlite";
 
 export type HistoryPosition = OutputStreamPosition;
 export type HistoryAttachmentFile = HistoryAttachmentRef["file"];
@@ -154,13 +155,35 @@ export function historyTurnOf(row: Row): TurnRow {
   const turn: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(row)) {
     if (name === "sessionId" || value === null) continue;
-    turn[name] = TURN_JSON.includes(name) ? JSON.parse(value as string) : value;
+    if (name === "reason") {
+      const { reason, modelStop } = JSON.parse(value as string);
+      if (
+        typeof reason !== "string" ||
+        (modelStop !== undefined &&
+          (reason !== "completed" || (modelStop !== "refused" && modelStop !== "filtered")))
+      )
+        throw new Error("Damaged Session completion");
+      turn.reason = reason;
+      if (modelStop !== undefined) turn.modelStop = modelStop;
+    } else turn[name] = TURN_JSON.includes(name) ? JSON.parse(value as string) : value;
   }
   return turn as unknown as TurnRow;
 }
 
-/** The public item. Its private columns (`detail*`, `attachmentRefs`) are not part of it. */
+/**
+ * The public item. Its private columns (`detail*`, `attachmentRefs`) are not
+ * part of it, nor is Core's delivery copy of a child Session id: a reader adds
+ * only a verified link (`session-child-links.ts`).
+ */
 export function historyItemOf(row: Row): SessionItem {
+  const { childSessionId: _, ...item } = storedHistoryItemOf(row) as SessionItem & {
+    childSessionId?: string;
+  };
+  return item as SessionItem;
+}
+
+/** The item exactly as folded, for the projection's own scratch state. */
+function storedHistoryItemOf(row: Row): SessionItem {
   const { parentItemId: _, ...rest } = JSON.parse(row.json as string) as SessionItem;
   if (rest.turnId !== row.turnId || rest.itemId !== row.itemId)
     throw new Error("Damaged Session history item address");
@@ -290,11 +313,34 @@ export class HistoryBatch {
     )
       throw new Error("Damaged Session history field selector");
     this.items.set(id, meta);
-    if (row) (this.scratch.items[turnId] ??= {})[itemId] = historyItemOf(row);
+    if (row) (this.scratch.items[turnId] ??= {})[itemId] = storedHistoryItemOf(row);
     const gone = this.db.get<Row>(`SELECT removedOrdinal FROM removed_items ${AT}`, at);
     if (gone)
       this.scratch.removed.push({ turnId, itemId, removedOrdinal: gone.removedOrdinal as number });
     return meta;
+  }
+
+  /** Loads what a removal reaches, so the shared rule picks the same items here. */
+  private removalTargets(op: Extract<ArchivedFoldOp, { op: "removeItems" }>): string[] {
+    const { turnId, since } = op;
+    for (const itemId of op.itemIds) this.loadItem(turnId, itemId);
+    if (since) {
+      const rows = this.db.all<Row>(
+        `SELECT itemId FROM items WHERE sessionId = ? AND turnId = ? AND parentItemId IS ?
+           AND type IN ('agentMessage', 'reasoning')
+           AND (ordinal > ? OR (ordinal = ? AND ordinalInFrame >= ?))`,
+        [
+          this.sessionId,
+          turnId,
+          since.parentItemId ?? null,
+          since.ordinal,
+          since.ordinal,
+          since.ordinalInFrame,
+        ],
+      );
+      for (const row of rows) this.loadItem(turnId, row.itemId as string);
+    }
+    return removedItemIds(this.scratch.items[turnId], op);
   }
 
   /**
@@ -325,7 +371,7 @@ export class HistoryBatch {
         op.op === "upsertItem"
           ? [op.item.itemId]
           : op.op === "removeItems"
-            ? op.itemIds
+            ? this.removalTargets(op)
             : [op.itemId];
       const targets = itemIds.map((itemId) => this.loadItem(turnId, itemId));
       const receipt =
@@ -349,7 +395,7 @@ export class HistoryBatch {
           if (!span) continue;
           const sources = updateDetailSources(
             op,
-            span.from.sequence,
+            span.from,
             before[index],
             now,
             meta.detailFrom?.sources,
@@ -391,7 +437,11 @@ export class HistoryBatch {
           turn.endOrdinal ?? null,
           turn.updatedOrdinal,
           turn.status,
-          turn.reason ?? null,
+          // One completion has two independent facts. Keep the provider's
+          // optional stop reason together with the run reason in this index.
+          turn.reason === undefined
+            ? null
+            : text({ reason: turn.reason, modelStop: turn.modelStop }),
           turn.completionKind ?? null,
           text(turn.error),
           turn.startedAt ?? null,

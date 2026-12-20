@@ -108,6 +108,7 @@ export async function openSessionHistory(options: {
     }
     return {
       answer,
+      activeGoal: after.activeGoal,
       assertCurrent() {
         authority.assertCurrent();
         if (!current() || !controlsCurrent()) throw changed();

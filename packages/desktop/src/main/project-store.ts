@@ -801,7 +801,7 @@ export class ProjectStore {
   }
 
   isNoRepoCwd(cwd: string): boolean {
-    return canonicalKey(cwd) === canonicalKey(this.noRepoPath);
+    return cwd === this.noRepoPath || canonicalKey(cwd) === canonicalKey(this.noRepoPath);
   }
 
   private resolvePickedRoot(pickedPath: string): {

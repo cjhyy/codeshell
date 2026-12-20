@@ -27,7 +27,12 @@ function mainSendErrorBranch(): string {
   const start = controllerSource.indexOf("return startRun");
   expect(start).toBeGreaterThan(-1);
   const end = controllerSource.indexOf("const sendQuickChat", start);
-  return controllerSource.slice(start, end > start ? end : undefined);
+  const branch = controllerSource.slice(start, end > start ? end : undefined);
+  expect(branch).toContain("reportRunResult(r, sendOpts.continueGoal, t, toast)");
+  const helper = readFileSync(new URL("./app/workbenchResult.ts", import.meta.url), "utf8");
+  const handler = helper.indexOf("export function reportRunResult(");
+  expect(handler).toBeGreaterThan(-1);
+  return helper.slice(handler);
 }
 
 describe("external runtime failures surface to the user", () => {
@@ -60,9 +65,8 @@ describe("external runtime failures surface to the user", () => {
     // substring form did exactly that.
     const branch = mainSendErrorBranch();
     expect(branch).toMatch(/reason === ["']external_runtime_error["']/);
-    // It must reach BOTH surfaces — the transcript line and the toast. A toast
-    // alone disappears; a transcript line alone is easy to miss mid-scroll.
-    expect(branch).toContain('dispatch({ type: "turn_end"');
+    // The main chat keeps no local transcript: the toast is the renderer's
+    // surface, and the unsent input stays in the Session client's local inputs.
     expect(branch).toContain("toast(");
   });
 

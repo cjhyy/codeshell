@@ -68,8 +68,6 @@ export const messagesNs = {
         openFromChat: "从聊天消息中打开对应的子代理对话。",
         loadingTranscript: "正在加载子任务对话…",
         emptyTranscript: "暂未找到子任务对话记录。",
-        externalTraceUnavailable:
-          "这里只能查看已记录的委派请求和返回结果。外部子代理的内部对话尚未收录。",
         transcriptError: "读取子任务对话失败：{error}",
       },
       // agent fan-out group card
@@ -296,8 +294,6 @@ export const messagesNs = {
         openFromChat: "Open a subagent conversation from a chat message.",
         loadingTranscript: "Loading subtask conversation…",
         emptyTranscript: "No subtask conversation has been saved yet.",
-        externalTraceUnavailable:
-          "This view shows the recorded delegation request and returned result. The external subagent’s internal conversation was not captured.",
         transcriptError: "Could not read subtask conversation: {error}",
       },
       agentGroup: {

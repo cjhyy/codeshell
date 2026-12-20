@@ -49,8 +49,9 @@ describe("SessionManager side snapshot", () => {
     expect(forked.bundle.state.ephemeral).toBe(true);
     const blankQuickChat = manager.create("/project", "model", "provider", "qchat-blank");
     expect(blankQuickChat.state.ephemeral).toBe(true);
+    // Other ephemeral runs stay process-local; a Quick Chat is persisted for Host v3 reads.
     expect(existsSync(join(dir, "side-child"))).toBe(false);
-    expect(existsSync(join(dir, "qchat-blank"))).toBe(false);
+    expect(existsSync(join(dir, "qchat-blank", "state.json"))).toBe(true);
 
     const sibling = new SessionManager(dir);
     expect(sibling.exists("side-child")).toBe(true);
@@ -71,11 +72,55 @@ describe("SessionManager side snapshot", () => {
     expect(sibling.forgetEphemeralSession("side-child")).toBe(true);
     expect(manager.exists("side-child")).toBe(false);
     expect(() => manager.resume("side-child")).toThrow(SessionError);
-    expect(manager.forgetEphemeralSession("qchat-blank")).toBe(true);
+    // The Quick Chat's owner deletes its files; forgetting has nothing in memory to drop.
+    expect(manager.forgetEphemeralSession("qchat-blank")).toBe(false);
+    blankQuickChat.state.title = "persisted quick chat";
+    expect(manager.saveState(blankQuickChat.state)).toBe(true);
+    expect(sibling.resume("qchat-blank").state).toMatchObject({
+      ephemeral: true,
+      title: "persisted quick chat",
+    });
+  });
 
-    blankQuickChat.state.title = "late write after close";
-    expect(manager.saveState(blankQuickChat.state)).toBe(false);
-    expect(existsSync(join(dir, "qchat-blank"))).toBe(false);
+  test("a Quick Chat side fork is persisted with a creation proof for its hidden registration", () => {
+    const manager = new SessionManager(dir);
+    const source = manager.create("/project", "model", "provider", "proof-parent");
+    source.state.project = { projectId: "project-1", mainRootId: "root-1" };
+    source.transcript.appendMessage("user", "question");
+    source.transcript.appendMessage("assistant", "answer");
+    const boundary = source.transcript.appendTurnBoundary();
+    Object.assign(source.state, { completedThroughEventId: boundary.id });
+    manager.saveState(source.state);
+    const proofDir = mkdtempSync(join(tmpdir(), "session-side-fork-root-"));
+    try {
+      Object.assign(source.state, { cwd: proofDir, workspace: { root: proofDir, kind: "main" } });
+      manager.saveState(source.state);
+      const forked = manager.fork("proof-parent", {
+        targetSessionId: "qchat-proof",
+        snapshotMode: "completed",
+        ephemeral: true,
+        creationProofId: "proof-1",
+      });
+      const state = new SessionManager(dir).readSessionState("qchat-proof")!;
+      expect(existsSync(join(dir, "qchat-proof", "transcript.jsonl"))).toBe(true);
+      expect(state).toMatchObject({
+        ephemeral: true,
+        project: { projectId: "project-1", mainRootId: "root-1" },
+        sessionV2CreatedAt: forked.bundle.state.startedAt,
+        sessionV2Creation: { id: "proof-1", origin: "desktop", runtime: "native" },
+      });
+      expect(() =>
+        manager.fork("proof-parent", {
+          targetSessionId: "side-proof",
+          snapshotMode: "completed",
+          ephemeral: true,
+          creationProofId: "proof-2",
+        }),
+      ).toThrow(/Only a Quick Chat fork/);
+      expect(existsSync(join(dir, "side-proof"))).toBe(false);
+    } finally {
+      rmSync(proofDir, { recursive: true, force: true });
+    }
   });
 
   test("cuts all paired assistant and tool tail events after the completed cursor", () => {

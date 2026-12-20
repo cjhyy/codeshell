@@ -1,6 +1,5 @@
 import { isRoomApprovalDecision, isValidRoomId } from "@cjhyy/code-shell-host/external-rooms";
 import type { ApprovalDecision } from "../../main/cc-room/approval-bridge.js";
-import { parseHistoryRequest } from "../../main/cc-room/linked-session-ipc.js";
 import { businessArguments, textArgument } from "../../main/desktop-host/business-read.js";
 import type { HostRequestContext } from "../../main/desktop-host/authority.js";
 import {
@@ -17,7 +16,7 @@ import {
 } from "../../shared/workbench-rooms.js";
 import type { hostedRooms } from "./service.js";
 
-type Owner = Pick<ReturnType<typeof hostedRooms>, "workbench" | "history">;
+type Owner = Pick<ReturnType<typeof hostedRooms>, "workbench">;
 type Params = Record<string, unknown>;
 function roomId(params: Params): string {
   if (!isValidRoomId(params.roomId)) throw new InvalidParams("Invalid room id");
@@ -82,21 +81,6 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
     route("rooms/settings", ["roomId"], (rooms, params, context) =>
       action(rooms, context, { op: "settings", roomId: roomId(params) }),
     ),
-    route("rooms/messages", ["roomId", "sinceSeq"], (rooms, params) => {
-      if (params.sinceSeq !== undefined && typeof params.sinceSeq !== "number")
-        throw new InvalidParams("Invalid room sequence");
-      return rooms.history.getMessages(roomId(params), params.sinceSeq);
-    }),
-    route("rooms/historyPage", ["roomId", "request"], (rooms, params) => {
-      const id = roomId(params);
-      let request;
-      try {
-        request = parseHistoryRequest(params.request);
-      } catch {
-        throw new InvalidParams("Invalid room history request");
-      }
-      return rooms.history.getHistoryPage(id, request);
-    }),
     route("rooms/create", ["cwd", "name", "kind", "permissionMode"], (rooms, params, context) =>
       action(rooms, context, {
         op: "create",
@@ -117,16 +101,29 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
         throw new InvalidParams("Invalid room message");
       return action(rooms, context, { op: "send", roomId: roomId(params), text: params.text });
     }),
-    route("rooms/respond", ["roomId", "requestId", "decision"], (rooms, params, context) => {
-      if (!isRoomApprovalDecision(params.decision))
-        throw new InvalidParams("Invalid room approval choice");
-      return action(rooms, context, {
-        op: "respond",
+    route("rooms/approval", ["roomId", "requestId", "turnId"], (rooms, params, context) =>
+      action(rooms, context, {
+        op: "approval",
         roomId: roomId(params),
         requestId: textArgument(params.requestId),
-        decision: params.decision as ApprovalDecision,
-      });
-    }),
+        turnId: textArgument(params.turnId),
+      }),
+    ),
+    route(
+      "rooms/respond",
+      ["roomId", "turnId", "requestId", "decision"],
+      (rooms, params, context) => {
+        if (!isRoomApprovalDecision(params.decision))
+          throw new InvalidParams("Invalid room approval choice");
+        return action(rooms, context, {
+          op: "respond",
+          turnId: textArgument(params.turnId),
+          roomId: roomId(params),
+          requestId: textArgument(params.requestId),
+          decision: params.decision as ApprovalDecision,
+        });
+      },
+    ),
     route(
       "rooms/openSession",
       ["sessionId", "cwd", "mode", "kind", "settings"],
@@ -160,28 +157,6 @@ export function workbenchRoomMethods(owner: () => Owner): [string, DesktopHostMe
           ...transcriptTarget(params),
           source: transcriptSource(params.source),
         }),
-    ),
-    route(
-      "rooms/subscribeTranscript",
-      ["roomId", "sessionId", "cwd", "kind", "limit", "recoverySource"],
-      (rooms, params, context) => {
-        const limit = params.limit;
-        if (
-          limit !== undefined &&
-          (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)
-        )
-          throw new InvalidParams("Invalid transcript history limit");
-        return action(rooms, context, {
-          op: "subscribe",
-          roomId: roomId(params),
-          ...transcriptTarget(params),
-          limit,
-          recoverySource: transcriptSource(params.recoverySource),
-        });
-      },
-    ),
-    route("rooms/unsubscribeTranscript", ["roomId"], (rooms, params, context) =>
-      action(rooms, context, { op: "unsubscribe", roomId: roomId(params) }),
     ),
     route(
       "rooms/takeOverLinkedSession",

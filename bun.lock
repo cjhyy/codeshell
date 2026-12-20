@@ -113,6 +113,7 @@
         "@cjhyy/code-shell-host": "workspace:*",
         "@cjhyy/code-shell-link": "workspace:*",
         "@cjhyy/code-shell-server": "workspace:*",
+        "@cjhyy/code-shell-session-client": "workspace:*",
         "@cjhyy/code-shell-web": "workspace:*",
         "@electron/rebuild": "4.2.1",
         "@modelcontextprotocol/sdk": "^1.31.0",

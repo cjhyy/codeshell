@@ -1229,6 +1229,544 @@ test("a same-stream reset refills visible expanded summaries with deferred tool 
   expect(w.requests("items/list").map((p) => p.deferOutput)).toEqual([true, true]);
   expect(w.requests("items/read")).toHaveLength(0);
 });
+
+const notPosted = () => Object.assign(Error("transport"), { delivery: "not_sent" });
+
+test("concurrent callers share one unsent attempt and a new explicit send can reuse its identity", async () => {
+  const w = new Wire(),
+    c = await setup(w),
+    s = await c.open("s");
+  const late = deferred<void>();
+  w.handlers["sessions/submitInput"] = async () => {
+    await late.promise;
+    throw notPosted();
+  };
+  const attempts = [c.submitInput(input), c.submitInput(input)].map((p) => p.catch((e) => e));
+  expect(s.state.optimistic.map((i) => i.status)).toEqual(["sending"]);
+  late.resolve();
+  for (const result of await Promise.all(attempts))
+    expect(result).toMatchObject({ delivery: "not_sent" });
+  expect(s.state.optimistic).toEqual([]);
+  w.receiver.disconnected();
+  const next = new Wire();
+  await c.connect(next, "device");
+  expect(next.requests("sessions/getInputReceipt")).toHaveLength(0);
+  expect(next.requests("sessions/submitInput")).toHaveLength(0);
+  next.handlers["sessions/submitInput"] = () => ({ receipt: accepted });
+  expect((await c.submitInput({ ...input, input: { text: "edited" } })).receipt).toEqual(accepted);
+  expect(next.requests("sessions/submitInput")).toHaveLength(1);
+  expect(w.requests("sessions/submitInput")).toHaveLength(1);
+});
+
+test("a failed retry cannot erase a prior uncertain delivery; reconnect only asks for the receipt", async () => {
+  const w = new Wire(),
+    c = await setup(w),
+    s = await c.open("s");
+  w.handlers["sessions/submitInput"] = () => {
+    throw Object.assign(Error("transport"), { delivery: "unknown" });
+  };
+  await expect(c.submitInput(input)).rejects.toThrow();
+  w.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+  w.handlers["sessions/submitInput"] = () => {
+    throw notPosted();
+  };
+  await expect(c.submitInput(input)).rejects.toThrow();
+  expect(s.state.optimistic.map((i) => i.status)).toEqual(["unknown"]);
+  await expect(c.submitInput({ ...input, input: { text: "other" } })).rejects.toThrow();
+  expect(w.requests("sessions/submitInput")).toHaveLength(2);
+  w.receiver.disconnected();
+  const next = new Wire();
+  next.handlers["sessions/getInputReceipt"] = () => accepted;
+  await c.connect(next, "device");
+  expect(next.requests("sessions/getInputReceipt")).toEqual([key]);
+  expect(next.requests("sessions/submitInput")).toHaveLength(0);
+  expect(s.state.optimistic.map((i) => i.status)).toEqual(["accepted"]);
+});
+
+test.each(["receipt", "history"])(
+  "a late not_sent cannot remove earlier %s evidence",
+  async (evidence) => {
+    const w = new Wire(),
+      c = await setup(w),
+      s = await c.open("s");
+    const late = deferred<void>();
+    w.handlers["sessions/submitInput"] = async () => {
+      await late.promise;
+      throw notPosted();
+    };
+    w.handlers["sessions/getInputReceipt"] = () => accepted;
+    const pending = c.submitInput(input).catch((e) => e);
+    if (evidence === "receipt") expect(await c.getInputReceipt(key)).toEqual(accepted);
+    else {
+      w.send(
+        "item/completed",
+        {
+          item: {
+            ...item,
+            type: "userMessage",
+            clientMessageId: key.inputId,
+            updatedOrdinal: 2,
+            status: "completed",
+          },
+        },
+        1,
+      );
+      w.send("synchronized", { watermark: 2 }, 2);
+    }
+    late.resolve();
+    expect(await pending).toMatchObject({ delivery: "not_sent" });
+    expect(s.state.optimistic.map((i) => i.status)).toEqual(
+      evidence === "history" ? [] : ["accepted"],
+    );
+    expect((await c.submitInput(input)).receipt).toEqual(accepted);
+    expect(w.requests("sessions/submitInput")).toHaveLength(1);
+  },
+);
+
+test.each([false, true])(
+  "a disconnected local failure retires only its own attempt (explicit retry %s)",
+  async (retry) => {
+    const w = new Wire(),
+      c = await setup(w),
+      s = await c.open("s");
+    const late = deferred<void>();
+    w.handlers["sessions/submitInput"] = async () => {
+      await late.promise;
+      throw notPosted();
+    };
+    const pending = c.submitInput(input).catch((e) => e);
+    w.receiver.disconnected();
+    const next = new Wire();
+    next.handlers["sessions/getInputReceipt"] = () => ({ ...key, status: "missing" });
+    const second = deferred<void>();
+    next.handlers["sessions/submitInput"] = async () => {
+      await second.promise;
+      return { receipt: accepted };
+    };
+    await c.connect(next, "device");
+    expect(next.requests("sessions/submitInput")).toHaveLength(0);
+    const explicit = retry ? c.submitInput(input) : undefined;
+    if (retry) await tick();
+    late.resolve();
+    expect(await pending).toMatchObject({ delivery: "not_sent" });
+    expect(s.state.optimistic.map((i) => i.status)).toEqual(retry ? ["sending"] : []);
+    second.resolve();
+    if (explicit) expect((await explicit).receipt).toEqual(accepted);
+    expect(next.requests("sessions/submitInput")).toHaveLength(retry ? 1 : 0);
+  },
+);
+
+test("image ranges require the current item and never join fragments across revisions", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  const tool = {
+    ...item,
+    type: "toolCall",
+    toolCallId: "a",
+    imageCount: 1,
+    images: [{ mediaType: "image/png", totalLength: 96 }],
+  };
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [tool] }] });
+  const view = await c.open("s");
+  const range = { field: "image" as const, imageIndex: 0, updatedOrdinal: 1, offset: 0, length: 4 };
+  const part = {
+    status: "ok",
+    field: "image",
+    imageIndex: 0,
+    updatedOrdinal: 1,
+    offset: 0,
+    text: "iVBO",
+    end: false,
+    totalLength: 96,
+  };
+  const answer = { data: [tool], missing: [], range: part };
+  for (const extra of [{ imageIndex: 1 }, { updatedOrdinal: 2 }, { path: "file" }, { offset: 97 }])
+    await expect(view.readRange("t", "a", { ...range, ...extra })).rejects.toThrow();
+  expect(w.requests("items/read")).toHaveLength(0);
+  w.handlers["items/read"] = () => answer;
+  expect((await view.readRange("t", "a", range)).next).toEqual({ ...range, offset: 4 });
+  for (const bad of [
+    { text: "" },
+    { field: "text" },
+    { imageIndex: 1 },
+    { updatedOrdinal: 3 },
+    { offset: 1 },
+    { end: true },
+    { totalLength: 4 },
+    { text: "iVBORw" },
+    { text: "<svg" },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, range: { ...part, ...bad } });
+    await expect(view.readRange("t", "a", range)).rejects.toThrow();
+  }
+  for (const bad of [
+    { toolCallId: "b" },
+    { parentItemId: "other" },
+    { images: [{ mediaType: "image/jpeg", totalLength: 96 }] },
+    { withheld: true },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, data: [{ ...tool, ...bad }] });
+    await expect(view.readRange("t", "a", range)).rejects.toThrow();
+  }
+  w.handlers["items/read"] = () => answer;
+  await expect(view.readItems({ turnId: "t", itemIds: ["a"] })).rejects.toThrow();
+  const wait = deferred<typeof answer>();
+  w.handlers["items/read"] = () => wait.promise;
+  const read = view.readRange("t", "a", range);
+  w.send("item/updated", { item: { ...tool, updatedOrdinal: 2 } }, 1);
+  wait.resolve(answer);
+  await expect(read).rejects.toThrow();
+  expect(JSON.stringify(view.state)).not.toContain(part.text);
+  c.dispose();
+});
+
+test("image continuation keeps the prefix, checks each page and drops retired responses", async () => {
+  const w = new Wire(),
+    c = await setup(w);
+  const png = { mediaType: "image/png", totalLength: 96 };
+  const images = Array(12).fill(png);
+  const tool = { ...item, type: "toolCall", toolCallId: "a", images, imageCount: 25 };
+  w.handlers["sessions/open"] = () => ({ ...opened, turns: [{ ...turn, items: [tool] }] });
+  const view = await c.open("s");
+  const page = { offset: 24, updatedOrdinal: 1 };
+  const read = (imagePage = page) => view.readItems({ turnId: "t", itemIds: ["a"], imagePage });
+  for (const extra of [{ offset: 0 }, { offset: 23 }, { offset: 36 }, { updatedOrdinal: 2 }])
+    await expect(read({ ...page, ...extra })).rejects.toThrow();
+  expect(w.requests("items/read")).toHaveLength(0);
+  const last = { mediaType: "image/jpeg", totalLength: 120 } as const;
+  const imagePage = { status: "ok" as const, ...page, images: [last] };
+  const answer = { data: [tool], missing: [], imagePage };
+  w.handlers["items/read"] = () => answer;
+  expect((await read()).imagePage).toEqual(imagePage);
+  expect(view.state.items[0]).toMatchObject({ imageCount: 25, images });
+  await expect(view.readItems({ turnId: "t", itemIds: ["a"] })).rejects.toThrow();
+  for (const bad of [
+    { offset: 12 },
+    { updatedOrdinal: 2 },
+    { images: [] },
+    { images: [last, last] },
+    { images: [{ ...last, data: "raw" }] },
+    { images: [{ ...last, mediaType: "image/svg+xml" }] },
+    { images: [{ ...last, totalLength: 3 }] },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, imagePage: { ...imagePage, ...bad } });
+    await expect(read()).rejects.toThrow();
+  }
+  for (const bad of [
+    { images: Array(12).fill(last) },
+    { imageCount: 26 },
+    { source: { channel: "native", agentId: "child" } },
+    { updatedOrdinal: 2 },
+    { itemId: "other" },
+  ]) {
+    w.handlers["items/read"] = () => ({ ...answer, data: [{ ...tool, ...bad }] });
+    await expect(read()).rejects.toThrow();
+  }
+  const target = { field: "image" as const, imageIndex: 24, updatedOrdinal: 1, offset: 0 };
+  const range = { ...target, length: 4 };
+  w.handlers["items/read"] = () => ({
+    data: [tool],
+    missing: [],
+    range: { ...target, status: "ok", text: "/9j/", totalLength: 120, end: false },
+  });
+  expect((await view.readRange("t", "a", range)).next).toEqual({ ...range, offset: 4 });
+  await expect(view.readRange("t", "a", { ...range, imageIndex: 25 })).rejects.toThrow();
+  const wait = deferred<typeof answer>();
+  w.handlers["items/read"] = () => wait.promise;
+  const late = read();
+  w.send("item/updated", { item: { ...tool, updatedOrdinal: 2 } }, 1);
+  wait.resolve(answer);
+  await expect(late).rejects.toThrow();
+  expect(view.state.items[0]).toMatchObject({ updatedOrdinal: 2, images });
+  const revoked = deferred<unknown>();
+  w.handlers["items/read"] = () => revoked.promise;
+  const pending = read({ ...page, updatedOrdinal: 2 });
+  w.receiver.notice({ method: "session-v2/accessRevoked", params: { sessionId: "s" } });
+  revoked.resolve({
+    data: [{ ...tool, updatedOrdinal: 2 }],
+    missing: [],
+    imagePage: { ...imagePage, updatedOrdinal: 2 },
+  });
+  await expect(pending).rejects.toThrow();
+  expect(c.current).toBeUndefined();
+  c.dispose();
+});
+
+test("a manual history reader neither selects nor retires a workbench watch, even for the same id", async () => {
+  const wire = new Wire(),
+    client = await setup(wire);
+  const main = await client.open("s"),
+    peer = await client.watch("peer");
+  const inspector = client.inspect("s", "p");
+  await inspector.view.refresh();
+  expect(inspector.view).not.toBe(main);
+  expect(inspector.view.state.turns).toHaveLength(1);
+  wire.handlers["sessions/changes"] = () => {
+    throw error(-32012);
+  };
+  await expect(inspector.view.refresh()).rejects.toThrow("rpc");
+  expect(inspector.view.state.turns).toHaveLength(1);
+  inspector.close();
+  expect(inspector.view.state.turns).toEqual([]);
+  expect(client.current).toBe(main);
+  expect(peer.state.session?.sessionId).toBe("peer");
+  expect(wire.sub).toBe(2);
+  expect(wire.requests("sessions/unsubscribe")).toHaveLength(0);
+  expect(wire.timers.size).toBe(0);
+  const again = client.inspect("s", "p");
+  await again.view.refresh();
+  client.revoke("s");
+  expect(again.view.state.turns).toEqual([]);
+  client.dispose();
+});
+
+test("two global readers share a single Host subscription, independently page and release", async () => {
+  const wire = new Wire(),
+    client = await setup(wire);
+  const first = await client.directory(["p"], { global: true });
+  let active = 0,
+    peak = 0;
+  wire.handlers["sessions/list"] = async ({ projectId, cursor, limit, includeArchived }) => {
+    expect(limit).toBe(64);
+    expect(includeArchived).toBe(true);
+    peak = Math.max(peak, ++active);
+    await tick();
+    active--;
+    return {
+      hostId: "h",
+      projectId,
+      directoryVersion: 1,
+      sessions: [{ ...row, projectId, sessionId: projectId + (cursor ?? "") }],
+      nextCursor: cursor ? undefined : "next",
+    };
+  };
+  const ids = Array.from({ length: 12 }, (_, i) => "p" + i);
+  const second = await client.directory(ids, {
+    global: true,
+    complete: true,
+    includeArchived: true,
+    limit: 64,
+  });
+  expect(peak).toBeLessThanOrEqual(4);
+  expect(second.rows("p11")).toHaveLength(2);
+  expect(wire.directory).toBe(1);
+  second.close();
+  wire.send(
+    "session/upserted",
+    { directoryVersion: 2, session: { ...row, title: "updated" } },
+    1,
+    "dir1",
+    "d",
+  );
+  expect(first.rows("p")[0].title).toBe("updated");
+  expect(wire.requests("sessions/unsubscribeDirectory")).toHaveLength(0);
+  first.close();
+  expect(wire.requests("sessions/unsubscribeDirectory")).toHaveLength(1);
+});
+
+test("a manual reader fences old pages across an incarnation reset, a failed reopen and a disconnect", async () => {
+  const w = new Wire(),
+    client = await setup(w);
+  w.handlers["sessions/open"] = () => ({ ...opened, backwardsCursor: "more" });
+  const { view } = client.inspect("s", "p");
+  await view.refresh();
+  const delayed = deferred<{ data: SessionTurn[] }>();
+  w.handlers["turns/list"] = () => delayed.promise;
+  const late = view.older().then(
+    () => false,
+    () => true,
+  );
+  w.handlers["sessions/changes"] = () => {
+    throw error(-32021);
+  };
+  w.handlers["sessions/open"] = () => {
+    throw error(-32012);
+  };
+  await expect(view.refresh()).rejects.toThrow();
+  expect(view.state.turns).toEqual([]);
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    incarnation: "new",
+    turns: [{ ...turn, turnId: "new" }],
+  });
+  await view.refresh();
+  delayed.resolve({ data: [turn] });
+  expect(await late).toBe(true);
+  expect(view.state.turns.map((t) => t.turnId)).toEqual(["new"]);
+  w.receiver.disconnected();
+  expect(view.state.turns).toEqual([]);
+  await expect(view.refresh()).rejects.toThrow();
+  client.dispose();
+});
+
+test("complete directories bound expired and cyclic cursors without replacing readable rows", async () => {
+  const w = new Wire(),
+    client = await setup(w);
+  const d = await client.directory(["p"], { complete: true });
+  let expires = true;
+  w.handlers["sessions/list"] = ({ cursor }) => {
+    if (cursor && expires) {
+      expires = false;
+      throw error(-32021);
+    }
+    return {
+      hostId: "h",
+      projectId: "p",
+      directoryVersion: 2,
+      sessions: [{ ...row, title: "incomplete" }],
+      nextCursor: "again",
+    };
+  };
+  await expect(d.refresh()).rejects.toThrow("Invalid directory cursor");
+  expect(w.requests("sessions/list").length).toBe(5);
+  expect(d.rows("p")).toEqual([row]);
+  client.dispose();
+});
+
+test("same-scope consumers recover together from a stream gap and cancel the last pending offer", async () => {
+  const w = new Wire(),
+    client = await setup(w);
+  const left = await client.directory(["p"]);
+  const right = await client.directory(["p"], { includeArchived: true });
+  w.send("session/removed", { hostId: "h", sessionId: "s", directoryVersion: 3 }, 2, "dir1", "d");
+  await tick();
+  expect(w.directory).toBe(2);
+  w.send(
+    "session/upserted",
+    { session: { ...row, title: "current" }, directoryVersion: 4 },
+    1,
+    "dir2",
+    "d",
+  );
+  for (const d of [left, right]) {
+    expect(d.rows("p")[0].title).toBe("current");
+    d.close();
+  }
+  const pending = deferred<object>();
+  w.handlers["sessions/subscribeDirectory"] = () => pending.promise;
+  const next = client.createDirectory(["p"]);
+  const refreshing = next.refresh();
+  await tick();
+  next.close();
+  pending.resolve({ subscriptionId: "late", epoch: "d", directoryVersion: 4 });
+  await expect(refreshing).rejects.toThrow();
+  expect(w.requests("sessions/unsubscribeDirectory").map((p) => p.subscriptionId)).toEqual([
+    "dir1",
+    "dir2",
+    "late",
+  ]);
+  client.dispose();
+});
+
+test("manual refresh without changes retains the last page only for temporary failures", async () => {
+  const w = new Wire();
+  w.methods = w.methods.filter((m) => m !== "sessions/changes");
+  const client = await setup(w);
+  const { view } = client.inspect("s", "p");
+  await view.refresh();
+  const previous = view.state.turns;
+  expect(previous.map((t) => t.turnId)).toEqual(["t"]);
+  w.handlers["sessions/open"] = () => {
+    throw error(-32012);
+  };
+  await expect(view.refresh()).rejects.toThrow();
+  expect(view.state.turns).toEqual(previous);
+  w.handlers["sessions/open"] = () => {
+    throw error(-32010);
+  };
+  await expect(view.refresh()).rejects.toThrow();
+  expect(view.state.turns).toEqual([]);
+  client.dispose();
+});
+
+test("a minimal refresh cannot carry inspected turns into a different project or child session", async () => {
+  for (const change of [{ projectId: "another" }, { parentSessionId: "parent" }]) {
+    const w = new Wire(),
+      client = await setup(w);
+    const current = await client.open("other");
+    const reader = client.inspect("s", "p");
+    await reader.view.refresh();
+    expect(reader.view.state.turns).toHaveLength(1);
+    w.handlers["sessions/open"] = () => ({ ...opened, session: { ...row, ...change } });
+    await expect(reader.view.refresh()).rejects.toThrow();
+    expect(reader.view.state.turns).toEqual([]);
+    expect(client.current).toBe(current);
+    reader.close();
+    client.dispose();
+  }
+});
+
+test("a staged desktop input survives navigation, can only be retried explicitly and merges by identity", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  const request = { ...input, input: { task: "original", attachments: [{ name: "file" }] } };
+  const first = c.stageInput(request);
+  expect(c.localInputs("s", "p")[0]?.status).toBe("sending");
+  expect(c.localInputs("s", "other")).toEqual([]);
+  expect(c.localInputs("other", "p")).toEqual([]);
+  expect(w.requests("sessions/open")).toHaveLength(0);
+  const reader = c.inspect("s", "p");
+  await reader.view.refresh();
+  expect(reader.view.state.optimistic).toEqual([]);
+  reader.close();
+  first.unsent();
+  await c.open("other");
+  const view = await c.open("s");
+  expect(view.state.optimistic).toEqual([
+    { clientMessageId: "in", input: request.input, status: "unsent" },
+  ]);
+  expect(c.retryInput(key)).toEqual(request);
+  const retry = c.stageInput(request);
+  first.unsent();
+  expect(c.retryInput(key)).toBeUndefined();
+  expect(() => c.stageInput(request)).toThrow();
+  expect(view.state.optimistic[0]?.status).toBe("sending");
+  retry.posted();
+  w.send(
+    "item/completed",
+    {
+      item: {
+        ...item,
+        type: "userMessage",
+        status: "completed",
+        updatedOrdinal: 2,
+        clientMessageId: "in",
+        text: { text: "original" },
+      },
+    },
+    1,
+  );
+  w.send("synchronized", { watermark: 2 }, 2);
+  expect(view.state.optimistic).toEqual([]);
+  retry.unsent();
+  expect(c.retryInput(key)).toBeUndefined();
+  expect(w.requests("sessions/submitInput")).toEqual([]);
+});
+
+test("only a posted operation with unknown delivery is checked on reconnect", async () => {
+  const w = new Wire();
+  const c = await setup(w);
+  const first = c.stageInput(input);
+  first.posted();
+  const other = { ...input, sessionId: "other" };
+  const cancelled = c.stageInput(other);
+  cancelled.unsent();
+  c.disconnect();
+  const next = new Wire();
+  next.handlers["sessions/getInputReceipt"] = () => accepted;
+  await c.connect(next, "device");
+  expect(next.requests("sessions/getInputReceipt")).toEqual([key]);
+  expect(next.requests("sessions/submitInput")).toEqual([]);
+  expect(c.localInputs("s", "p")[0]?.status).toBe("accepted");
+  expect(c.retryInput(key)).toBeUndefined();
+  expect(c.retryInput(other)).toEqual(other);
+  c.revoke("other");
+  expect(c.localInputs("other", "p")).toEqual([]);
+  expect(() => c.stageInput(other)).toThrow();
+  await c.connect(new Wire(), "new-access");
+  expect(c.localInputs("s", "p")).toEqual([]);
+});
+
 test("a narrower project scope drops open, cached and pending work without blocking a later grant", async () => {
   const w = new Wire(),
     c = await setup(w, true);
@@ -1306,4 +1844,20 @@ test("a reconnect settles every restore before reporting its first failure", asy
     expect(c.isRevoked("s")).toBe(false);
     expect(c.current?.state.session?.sessionId).toBe("s");
   }
+});
+
+test("narrowing the project scope releases manual readers and unposted drafts", async () => {
+  const c = await setup(new Wire());
+  const reader = c.inspect("s", "p");
+  await reader.view.refresh();
+  expect(reader.view.state.turns).toHaveLength(1);
+  const draft = { ...input, sessionId: "draft", projectId: "other" };
+  c.stageInput(draft);
+  expect(c.localInputs("draft", "other")).toHaveLength(1);
+  c.retainProjects(["q"]);
+  expect(reader.view.state.turns).toEqual([]);
+  expect(c.localInputs("draft", "other")).toEqual([]);
+  expect(() => c.inspect("s", "p")).toThrow();
+  expect(() => c.stageInput(draft)).toThrow();
+  c.dispose();
 });

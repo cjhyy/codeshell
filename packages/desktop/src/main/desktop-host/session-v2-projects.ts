@@ -1,5 +1,5 @@
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { validateMountedProjectRoot } from "../mounted-project-root.js";
 import { getProjectStore, type LocalProjectRoot } from "../project-store.js";
 import { readProjectTrustSnapshot } from "../trust-store.js";
@@ -24,6 +24,29 @@ export async function sessionV2Projects(
   trustChanging: (path: string) => boolean,
   unassignedPath?: string,
 ) {
+  // The Host-owned root has no registry entry or project trust grant. Resolve
+  // its mount afresh on each check, without reading unrelated projects.
+  const own = () => {
+    if (!unassignedPath) return [];
+    try {
+      const stat = lstatSync(unassignedPath, { bigint: true });
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
+      const path = realpathSync.native(unassignedPath);
+      const { dev, ino, birthtimeNs } = stat;
+      const id = unassignedSessionProject;
+      return [
+        {
+          id,
+          name: "Unassigned",
+          revision: 0,
+          roots: [{ id, path, identity: `${dev}:${ino}:${birthtimeNs}` }],
+        },
+      ];
+    } catch {
+      return [];
+    }
+  };
+  if (projectId === unassignedSessionProject) return own();
   const trust = await readProjectTrustSnapshot();
   const projects = await getProjectStore().list();
   const authorized = projects.flatMap(({ id, name, revision, roots }) => {
@@ -38,11 +61,6 @@ export async function sessionV2Projects(
     }
     return granted.length ? [{ id, name, revision, roots: granted }] : [];
   });
-  if (unassignedPath && (projectId === undefined || projectId === unassignedSessionProject)) {
-    const root = mountedRoot({ id: unassignedSessionProject, path: unassignedPath, canonicalIdentity: unassignedPath, name: "Unassigned", addedAt: 0 });
-    if (root) authorized.push({
-      id: unassignedSessionProject, name: "Unassigned", revision: 0, roots: [root],
-    });
-  }
+  if (projectId === undefined) authorized.push(...own());
   return authorized;
 }

@@ -9,6 +9,7 @@
 import type { ContentBlock, ToolResult } from "../../types.js";
 import { SENSITIVE_TOOL_RESULT_PLACEHOLDER } from "../../utils/sensitive-result.js";
 import type { FoldEvent, SessionItemEventMetadata } from "./events.js";
+import { repeatsImage } from "./tool-images.js";
 import type { ToolPresentation } from "./limits.js";
 
 const CLAUDE_CODE_TOOLS: ReadonlyMap<string, ToolPresentation> = new Map([
@@ -96,6 +97,7 @@ function mirrorsContent(value: string, blocks: ContentBlock[] | undefined): bool
         value === block.text ||
         value === block.content ||
         value === block.source?.data ||
+        repeatsImage(value, block) ||
         value === block.reasoningContent
       )
         return true;
@@ -109,6 +111,7 @@ function mirrorsContent(value: string, blocks: ContentBlock[] | undefined): bool
 function displayFields(result: ToolResult): ToolResult {
   const { id, toolName, presentation, uiVisibility, sensitive, isError, sandbox } = result;
   const approved = (value: unknown): value is string =>
+    !result.browser &&
     uiVisibility !== "hidden" &&
     typeof value === "string" &&
     value !== result.result &&
@@ -164,7 +167,21 @@ export function projectSensitiveToolDisplay(result: ToolResult): ToolResult {
 /** Shared by the journal and live fold. No body or question answer crosses
  * this boundary on a hidden, withheld or sensitive result. */
 export function redactEventForJournal<E extends FoldEvent>(event: E): E {
-  if (event.type === "tool_use_start" && event.toolCall.uiVisibility === "hidden")
+  if (event.type === "background_agent_completed" && event.browserWork) {
+    const {
+      description: _description,
+      finalText: _text,
+      error: _error,
+      name: _name,
+      ...fields
+    } = event;
+    return { ...fields, description: "" } as E;
+  }
+  if (event.type === "tool_use_start" && event.toolCall.uiVisibility === "hidden") {
+    const { browser: _browser, ...call } = event.toolCall;
+    return { ...event, toolCall: { ...call, args: {} } };
+  }
+  if (event.type === "tool_use_start" && event.toolCall.browser)
     return { ...event, toolCall: { ...event.toolCall, args: {} } };
   if (event.type !== "tool_result") return event;
   const { result } = event;

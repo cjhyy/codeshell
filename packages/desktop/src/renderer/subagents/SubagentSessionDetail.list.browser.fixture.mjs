@@ -1,4 +1,4 @@
-/* Real detail → grouped siblings → exact transcript, using production CSS. */
+/* Real detail → grouped siblings → exact steps, using production CSS. */
 /* global document, window, requestAnimationFrame, Event, getComputedStyle */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -22,7 +22,7 @@ const source = `
   import {SubagentSessionDetail} from './subagents/SubagentSessionDetail';
   import {I18nProvider,useT} from './i18n/I18nProvider';
   import {saveUILanguage} from './uiLanguage';
-  const ids=['active','completed','failed','paused','cancelled'];
+  const ids=['active','completed','failed','long','cancelled'];
   const now=Date.now();
   const names={
     zh:['Link 调研：追踪 Figma 读取链','实现会话导航并整理验证结果','检查权限边界与异常恢复','等待设计确认：'+('LongUnbrokenTaskTitle').repeat(10),'已取消的资料收集任务'],
@@ -30,72 +30,35 @@ const source = `
   };
   let options={};
   function title(index){return index===3&&options.presentation?(options.lang==='zh'?'等待设计确认':'Waiting for design review'):names[options.lang][index]}
-  function processTranscript(id){
-    const stream=event=>({kind:'stream',event});
-    const summary='Summary for '+id+': '+window.snapshotRevision;
-    return [
-      {kind:'user',text:'Read project files for '+id},
-      stream({type:'stream_request_start',turnNumber:0}),
-      stream({type:'text_delta',text:'Inspect files before summarizing.'}),
-      stream({type:'assistant_message',message:{role:'assistant',content:'Inspect files before summarizing.'}}),
-      stream({type:'tool_use_start',toolCall:{id:'read-1',toolName:'Read',args:{file_path:'/fixture/project.ts'}}}),
-      stream({type:'tool_result',result:{id:'read-1',toolName:'Read',result:'File contents'}}),
-      stream({type:'stream_request_start',turnNumber:1}),
-      stream({type:'text_delta',text:summary}),
-      stream({type:'assistant_message',message:{role:'assistant',content:summary}}),
-      stream({type:'turn_complete',reason:'completed'}),
-    ];
-  }
-  function raw(id){return [
-    {kind:'user',text:'Exact transcript '+id},
-    ...(id==='child-nested'?[
-      {kind:'stream',event:{type:'agent_start',agentId:'grandchild-one',name:'Nested explorer',description:'Investigate nested source'}},
-      {kind:'stream',event:{type:'agent_end',agentId:'grandchild-one',description:'Investigate nested source'}},
-    ]:[
-      {kind:'stream',event:{type:'stream_request_start',turnNumber:0}},
-      {kind:'stream',event:{type:'text_delta',text:options.lang==='zh'?'已梳理页面导航与数据读取链，验证结果保留在当前对话。':'Mapped the navigation and data reading flow. Validation results are retained in this conversation.'}},
-      {kind:'stream',event:{type:'assistant_message',message:{role:'assistant',content:options.lang==='zh'?'已梳理页面导航与数据读取链，验证结果保留在当前对话。':'Mapped the navigation and data reading flow. Validation results are retained in this conversation.'}}},
-      {kind:'stream',event:{type:'turn_complete',reason:'completed'}},
-    ]),
-  ];}
-  function catalog(parent,cursor){
-    if(parent==='child-nested')return {sessions:['grandchild-one','grandchild-two'].map(id=>({id,engineSessionId:id,title:'Nested '+id,parentSessionId:parent,status:'completed',updatedAt:now-60000})),nextCursor:null};
-    if(parent==='new-parent')return {sessions:[{id:'new-child',engineSessionId:'new-child',title:'Current child',parentSessionId:parent,status:'completed',updatedAt:now-60000}],nextCursor:null};
-    const rows=ids.map((id,index)=>({id,engineSessionId:id,title:title(index),parentSessionId:parent,status:id,updatedAt:now-(index+1)*60000}));
-    return cursor?{sessions:rows.slice(3),nextCursor:null}:{sessions:[...rows.slice(0,3),{id:'foreign',engineSessionId:'foreign',title:'FOREIGN PARENT',parentSessionId:'foreign-parent',status:'active',updatedAt:now}],nextCursor:'page-two'};
-  }
-  window.codeshell={
-    listDiskSessions:async(query)=>{
-      window.actions.push(['catalog',query]);
-      if(options.catalogError)throw new Error('Catalog unavailable: '+('long-error-without-spaces').repeat(30));
-      if(options.delay&&query.parentSessionId==='old-parent')return new Promise(resolve=>window.resolveOldCatalog=()=>resolve({sessions:[{id:'old-child',engineSessionId:'old-child',title:'STALE CATALOG',parentSessionId:'old-parent',status:'active'}],nextCursor:null}));
-      return catalog(query.parentSessionId,query.cursor);
-    },
-    getSessionTranscript:async(id)=>{
-      window.actions.push(['transcript',id]);
-      if(options.processTranscript)return processTranscript(id);
-      if(options.delay&&id==='old-child')return new Promise(resolve=>window.resolveOldTranscript=()=>resolve([{kind:'user',text:'STALE TRANSCRIPT'}]));
-      return raw(id);
-    },
-  };
+  import {setupAgents} from '../../scripts/subagent-browser-fixture.mjs';
+  const ready=setupAgents(parent=>{
+    const row=(itemId,index)=>({
+      itemId,name:title(index),status:itemId==='active'?'inProgress':itemId==='failed'?'failed':'completed',
+      cancelled:itemId==='cancelled'||undefined,startedAt:now-(index+1)*100000,
+      completedAt:itemId==='active'?undefined:now-(index+1)*50000,
+    });
+    const agents=parent==='new-parent'?[row('new-child',1)]:parent==='old-parent'?[row('old-child',1)]:
+      options.agentId==='child-nested'?[row('child-nested',0),...['grandchild-one','grandchild-two'].map((itemId,i)=>({...row(itemId,i+1),parentItemId:'child-nested'}))]:
+      [...ids.map(row),{...row('unverified',1),verified:false}];
+    return {agents,process:options.process,delay:options.delay&&parent==='old-parent',catalogError:options.catalogError,pageSize:4};
+  });
   function Fixture({initial}){
     const {t}=useT();
     const [props,setProps]=React.useState(initial);
     options=props;
     window.updateFixture=next=>setProps(current=>({...current,...next}));
     window.fixtureLabels={hint:t('msg.agent.openFromChat')};
-    const agents=React.useMemo(()=>ids.map((id,index)=>({id,name:title(index),description:'Task '+id,done:id!=='active',error:id==='failed'?'Permission denied':undefined,startedAt:now-(index+1)*100000,endedAt:id==='active'?undefined:now-(index+1)*50000})),[props.lang,props.presentation]);
     return <main className="fixed inset-0 flex min-h-0 min-w-0 items-stretch justify-center bg-muted/30 text-foreground">
       <div id="detail-pane" style={{width:props.paneWidth}} className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-x border-border bg-background">
         <SubagentSessionDetail agentId={props.agentId} parentSessionId={props.parentSessionId} label={props.agentId==='child-nested'?'Parent explorer':undefined}
-          agents={props.agentId==='completed'||props.agentId==='active'?agents:[]} running={props.agentId==='active'} active={props.active!==false} onBack={()=>window.actions.push(['external-back'])}/>
+          turnId="run" childSessionId={props.agentId?'linked-'+props.agentId:undefined} active={props.active!==false} onBack={()=>window.actions.push(['external-back'])}/>
       </div>
     </main>;
   }
   const root=createRoot(document.getElementById('root'));let generation=0;
-  window.renderFixture=props=>{
+  window.renderFixture=async props=>{await ready;
     localStorage.clear();saveUILanguage(props.lang);document.documentElement.classList.toggle('dark',props.mode==='dark');window.actions=[];options=props;
-    window.resolveOldCatalog=undefined;window.resolveOldTranscript=undefined;
+    window.resolveOldCatalog=undefined;window.resolveOldSteps=undefined;
     root.render(<I18nProvider key={++generation}><Fixture initial={props}/></I18nProvider>);
   };
 `;
@@ -222,8 +185,8 @@ try {
     await page.evaluate(() => {
       window.snapshotRevision = 1;
     });
-    await render({ agentId: "active", processTranscript: true });
-    const heading = pane.locator(".cs-process-heading");
+    await render({ agentId: "active", process: true });
+    const heading = pane.locator('[data-disclosure="toolCall"]');
     const expanded = () => heading.getAttribute("aria-expanded");
     await pane.getByText("Summary for active: 1", { exact: true }).waitFor();
     assert.equal(await expanded(), "false");
@@ -232,14 +195,16 @@ try {
     await page.evaluate(() => {
       window.snapshotRevision = 2;
     });
+    await pane.locator('[data-subagent-action="refresh"]').click();
     await pane.getByText("Summary for active: 2", { exact: true }).waitFor();
-    assert.equal(await expanded(), "true", "polling preserves a manually opened process");
+    assert.equal(await expanded(), "true", "refresh preserves a manually opened process");
     await pane.getByText("Inspect files before summarizing.", { exact: true }).waitFor();
     await heading.click();
     await page.evaluate(() => {
       window.snapshotRevision = 3;
       window.dispatchEvent(new Event("codeshell:files-changed"));
     });
+    await pane.locator('[data-subagent-action="refresh"]').click();
     await pane.getByText("Summary for active: 3", { exact: true }).waitFor();
     assert.equal(await expanded(), "false", "refresh preserves a manually closed process");
     await heading.click();
@@ -256,7 +221,7 @@ try {
         await run(label, async () => {
           await page.setViewportSize({ width: 800, height: paneWidth === 320 ? 360 : 620 });
           await render({ lang, mode, paneWidth });
-          await pane.getByText("Exact transcript completed", { exact: true }).waitFor();
+          await pane.getByText("Exact process completed", { exact: true }).waitFor();
           assert.equal(
             await pane.locator("[data-subagent-list]").count(),
             0,
@@ -267,6 +232,7 @@ try {
           await reachable(back, label);
           await back.focus();
           await back.press("Enter");
+          await pane.locator('[data-load-items="siblings"]').click();
           await pane.locator('[data-subagent-list-id="cancelled"]').waitFor();
           await settle();
           assert.deepEqual(
@@ -275,12 +241,12 @@ try {
               .evaluateAll((elements) =>
                 elements.map((element) => element.getAttribute("data-subagent-list-status")),
               ),
-            ["active", "completed", "failed", "paused", "cancelled"],
+            ["active", "completed", "failed", "cancelled"],
           );
           assert.equal(
-            await pane.locator('[data-subagent-list-id="foreign"]').count(),
+            await pane.locator('[data-subagent-list-id="unverified"]').count(),
             0,
-            `${label}: foreign parent excluded`,
+            `${label}: unverified agent excluded`,
           );
           assert.equal(await pane.getByRole("combobox").count(), 0, `${label}: no legacy picker`);
           assert.equal(
@@ -289,13 +255,11 @@ try {
             `${label}: list contains no tool logs`,
           );
           assert.deepEqual(
-            await actions("transcript"),
-            [["transcript", "completed"]],
-            `${label}: list never reads a transcript`,
+            await actions("steps"),
+            [["steps", "completed"]],
+            `${label}: list never reads process items`,
           );
-          assert.ok(
-            (await actions("catalog")).every((item) => item[1].parentSessionId === "parent"),
-          );
+          assert.ok((await actions("catalog")).every((item) => item[1].sessionId === "parent"));
           assert.equal(
             await pane
               .locator('[data-subagent-list-id="active"] [data-subagent-time-kind="elapsed"]')
@@ -310,7 +274,7 @@ try {
           );
           await geometry(label);
           const titleHeight = await pane
-            .locator('[data-subagent-list-id="paused"] > span:nth-child(2) > span')
+            .locator('[data-subagent-list-id="long"] > span:nth-child(2) > span')
             .evaluate((element) => ({
               height: element.getBoundingClientRect().height,
               lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
@@ -331,10 +295,10 @@ try {
             animations: "disabled",
           });
           await last.press("Enter");
-          await pane.getByText("Exact transcript cancelled", { exact: true }).waitFor();
+          await pane.getByText("Exact process cancelled", { exact: true }).waitFor();
           assert.equal(await pane.locator("[data-subagent-list]").count(), 0);
           assert.deepEqual(
-            (await actions("transcript")).map((item) => item[1]),
+            (await actions("steps")).map((item) => item[1]),
             ["completed", "cancelled"],
           );
           await geometry(`${label} sibling`);
@@ -343,14 +307,14 @@ try {
   await run("hidden-list", async () => {
     await page.setViewportSize({ width: 800, height: 520 });
     await render();
-    await pane.getByText("Exact transcript completed", { exact: true }).waitFor();
+    await pane.getByText("Exact process completed", { exact: true }).waitFor();
     await pane.locator('[data-subagent-action="back-to-list"]').click();
     await pane.locator('[data-subagent-list-id="active"]').waitFor();
     await settle();
     await page.evaluate(() => window.updateFixture({ active: false }));
     await settle();
-    assert.equal(await pane.locator("[data-subagent-list]").getAttribute("inert"), "");
-    assert.equal(await pane.locator('[data-subagent-list-id="active"]').isDisabled(), true);
+    assert.equal(await pane.locator(":scope > section").getAttribute("inert"), "");
+    assert.equal(await pane.locator('[data-subagent-list-id="active"]').count(), 0);
     const before = await page.evaluate(() => JSON.stringify(window.actions));
     await page.evaluate(() => window.dispatchEvent(new Event("codeshell:files-changed")));
     await page.waitForTimeout(3100);
@@ -363,9 +327,9 @@ try {
     await pane.locator('[data-subagent-list-id="active"]:enabled').waitFor();
     await settle();
     assert.equal(
-      (await actions("transcript")).length,
+      (await actions("steps")).length,
       1,
-      "reopening list still avoids transcript reads",
+      "reopening list still avoids reading process items",
     );
     assert.ok(
       (await actions("catalog")).length >
@@ -374,13 +338,14 @@ try {
   });
   await run("late-response", async () => {
     await render({ agentId: "old-child", parentSessionId: "old-parent", delay: true });
-    await page.waitForFunction(() => window.resolveOldTranscript && window.resolveOldCatalog);
+    await page.waitForFunction(() => !!window.resolveOldSteps);
     await pane.locator('[data-subagent-action="back-to-list"]').click();
+    await page.waitForFunction(() => !!window.resolveOldCatalog);
     await pane.locator('[data-subagent-list][aria-busy="true"]').waitFor();
     assert.deepEqual(
-      await actions("transcript"),
-      [["transcript", "old-child"]],
-      "pending list never starts another transcript read",
+      await actions("steps"),
+      [["steps", "old-child"]],
+      "pending list never starts another process read",
     );
     const animation = await pane
       .locator("[data-subagent-list] .animate-spin")
@@ -389,14 +354,14 @@ try {
     await page.evaluate(() =>
       window.updateFixture({ agentId: "new-child", parentSessionId: "new-parent", delay: false }),
     );
-    await pane.getByText("Exact transcript new-child", { exact: true }).waitFor();
+    await pane.getByText("Exact process new-child", { exact: true }).waitFor();
     await page.evaluate(() => {
-      window.resolveOldTranscript();
+      window.resolveOldSteps();
       window.resolveOldCatalog();
     });
     await settle();
     assert.equal(
-      await pane.getByText(/STALE/).count(),
+      await pane.getByText("Exact process old-child", { exact: true }).count(),
       0,
       "late old parent responses cannot replace selected child",
     );
@@ -413,20 +378,23 @@ try {
   });
   await run("nested-back", async () => {
     await render({ agentId: "child-nested" });
-    await pane.getByText("Exact transcript child-nested", { exact: true }).waitFor();
-    await pane.locator(".cs-agent-transcript").click();
-    await pane.getByText("Exact transcript grandchild-one", { exact: true }).waitFor();
+    await pane.getByText("Exact process child-nested", { exact: true }).waitFor();
+    await pane.locator('[data-disclosure="subAgent"]').first().click();
+    await pane.locator('[data-open-child="grandchild-one"]').click();
+    await pane.getByText("Exact process grandchild-one", { exact: true }).waitFor();
     await pane.locator('[data-subagent-action="back-to-list"]').last().click();
     await pane.locator('[data-subagent-list-id="grandchild-two"]').waitFor();
     assert.ok(
-      (await actions("catalog")).some((item) => item[1].parentSessionId === "child-nested"),
+      (await actions("catalog")).some(
+        (item) => item[1].sessionId === "parent" && item[1].parentItemId === "child-nested",
+      ),
     );
     assert.deepEqual(await actions("external-back"), []);
     await pane.locator('[data-subagent-list-id="grandchild-two"]').click();
-    await pane.getByText("Exact transcript grandchild-two", { exact: true }).waitFor();
+    await pane.getByText("Exact process grandchild-two", { exact: true }).waitFor();
     await pane.locator('[data-subagent-action="back-to-list"]').last().click();
     await pane.locator('[data-subagent-action="back-to-parent"]').last().click();
-    await pane.getByText("Exact transcript child-nested", { exact: true }).waitFor();
+    await pane.getByText("Exact process child-nested", { exact: true }).waitFor();
     assert.deepEqual(
       await actions("external-back"),
       [],
@@ -457,24 +425,29 @@ try {
   await run("catalog-error", async () => {
     await page.setViewportSize({ width: 800, height: 360 });
     await render({ paneWidth: 320, catalogError: true });
-    await pane.getByText("Exact transcript completed", { exact: true }).waitFor();
+    await pane.getByText("Exact process completed", { exact: true }).waitFor();
     await pane.locator('[data-subagent-action="back-to-list"]').click();
     await pane.getByRole("alert").waitFor();
     await geometry("long catalog error");
     await capture("catalog-error-zh-light-320");
+    assert.equal(await pane.locator("[data-subagent-list-id]").count(), 0);
+    await page.evaluate(() => window.updateFixture({ catalogError: false }));
+    await pane.locator('[data-subagent-action="refresh"]').click();
+    await pane.locator('[data-load-items="siblings"]').click();
     await reachable(
       pane.locator('[data-subagent-list-id="cancelled"]'),
-      "error retains final sibling",
+      "retry reaches final sibling",
     );
-    assert.deepEqual(await actions("transcript"), [["transcript", "completed"]]);
+    assert.deepEqual(await actions("steps"), [["steps", "completed"]]);
   });
   for (const mode of ["light", "dark"])
     await run(`presentation-${mode}`, async () => {
       await page.setViewportSize({ width: 800, height: 560 });
       await render({ mode, paneWidth: 620, presentation: true });
-      await pane.getByText("Exact transcript completed", { exact: true }).waitFor();
+      await pane.getByText("Exact process completed", { exact: true }).waitFor();
       await capture(`preview-conversation-${mode}`);
       await pane.locator('[data-subagent-action="back-to-list"]').click();
+      await pane.locator('[data-load-items="siblings"]').click();
       await pane.locator('[data-subagent-list-id="cancelled"]').waitFor();
       await capture(`preview-list-${mode}`);
     });

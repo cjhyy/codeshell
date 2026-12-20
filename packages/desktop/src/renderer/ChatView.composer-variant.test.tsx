@@ -12,7 +12,7 @@ function renderComposer(
   variant: "main" | "quickChat" | "pet",
   permissionMode = "plan",
   messages: unknown[] = [],
-  historyProps: Record<string, unknown> = {},
+  feedProps: Record<string, unknown> = {},
 ) {
   return renderToStaticMarkup(
     <ChatView
@@ -50,7 +50,7 @@ function renderComposer(
       onDraftChange={() => undefined}
       attachments={[]}
       onAttachmentsChange={() => undefined}
-      {...historyProps}
+      {...feedProps}
     />,
   );
 }
@@ -101,45 +101,35 @@ describe("ChatView composer variants", () => {
   });
 });
 
-describe("ChatView history paging", () => {
-  test("keeps the earlier-history action inside the conversation stream", () => {
-    const html = renderComposer(
-      "main",
-      "default",
-      [{ kind: "user", id: "recent", text: "Recent turn" }],
-      {
-        historyHasMore: true,
-        onLoadEarlierHistory: async () => undefined,
-      },
-    );
-    expect(html).toContain("加载更早记录");
-    expect(html.indexOf("data-chat-history-control")).toBeLessThan(html.indexOf("Recent turn"));
-  });
-
-  test("shows retry after an initial history failure instead of a fresh-chat welcome", () => {
+describe("ChatView 的共享会话视图", () => {
+  test("分页内容只在客户端视图中渲染一次", () => {
     const html = renderComposer("main", "default", [], {
-      historyFailed: true,
-      onLoadEarlierHistory: async () => undefined,
+      sessionFeed: () => <section data-page="older">Recent turn</section>,
     });
+    expect(html.split("Recent turn")).toHaveLength(2);
     expect(html).toContain('data-mode="active"');
-    expect(html).toContain("重试加载记录");
-    expect(html).toContain("聊天记录暂时未能加载");
-    expect(html).not.toContain("选择一个开始的方向");
   });
-
-  test("disables an in-progress page request", () => {
+  test("加载及失败视图保留会话位置，不闪现欢迎页", () => {
+    for (const phase of ["loading", "failed"]) {
+      const html = renderComposer("main", "default", [], {
+        sessionFeed: () => <section data-phase={phase} />,
+        welcomeNode: <p>Welcome</p>,
+      });
+      expect(html).toContain('data-mode="active"');
+      expect(html).toContain('data-phase="' + phase + '"');
+      expect(html).not.toContain("Welcome");
+    }
+  });
+  test("缺少会话视图时只显示草稿，不回放旧消息", () => {
     const html = renderComposer(
       "main",
       "default",
-      [{ kind: "user", id: "recent", text: "Recent turn" }],
-      {
-        historyHasMore: true,
-        historyLoading: true,
-        onLoadEarlierHistory: async () => undefined,
-      },
+      [{ kind: "user", id: "old", text: "obsolete history" }],
+      { welcomeNode: <p>Welcome</p> },
     );
-    expect(html).toContain("正在加载更早记录");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?正在加载更早记录/);
+    expect(html).toContain('data-mode="new"');
+    expect(html).not.toContain("obsolete history");
+    expect(html).toContain("Welcome");
   });
 });
 
@@ -193,7 +183,8 @@ describe("ChatView embedded question region", () => {
 describe("ChatView queued follow-ups", () => {
   test("keeps the real composer editable while a compaction status and queue action are visible", () => {
     const html = renderComposer("main", "default", [{ kind: "user", id: "u1", text: "hello" }], {
-      compacting: true, onQueueInput: () => undefined,
+      compacting: true,
+      onQueueInput: () => undefined,
     });
     expect(html.match(/<textarea\b[^>]*>/)?.[0]).toBeDefined();
     expect(html.match(/<textarea\b[^>]*>/)![0]).not.toMatch(/\sdisabled(?:=|\s|>)/);

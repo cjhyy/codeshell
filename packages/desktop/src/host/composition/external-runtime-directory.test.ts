@@ -1172,10 +1172,10 @@ test("transcript IPC preserves turn outcomes across both provider switches and a
     },
   });
   const reasons = async () => {
-    const page = (await handlers.get("sessions:transcriptPage")!(undefined, id, {})) as Awaited<
-      ReturnType<typeof import("../../main/transcript-reader.js").getSessionTranscriptPage>
+    const items = (await handlers.get("sessions:transcript")!(undefined, id)) as Awaited<
+      ReturnType<typeof import("../../main/transcript-reader.js").getSessionTranscript>
     >;
-    return page.items.flatMap((item) =>
+    return items.flatMap((item) =>
       item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
     );
   };
@@ -1291,11 +1291,11 @@ test("Host commands retain one writer across resume and distinguish failure, unk
       handlers.set(name, fn);
     },
   });
-  const page = (await handlers.get("sessions:transcriptPage")!(undefined, id, {})) as Awaited<
-    ReturnType<typeof import("../../main/transcript-reader.js").getSessionTranscriptPage>
+  const items = (await handlers.get("sessions:transcript")!(undefined, id)) as Awaited<
+    ReturnType<typeof import("../../main/transcript-reader.js").getSessionTranscript>
   >;
   expect(
-    page.items.flatMap((item) =>
+    items.flatMap((item) =>
       item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
     ),
   ).toEqual(terminal.map(({ reason }) => reason));
@@ -1315,13 +1315,9 @@ test("Host commands retain one writer across resume and distinguish failure, unk
   writeFileSync(transcript, legacy + "\n");
   // A later native model selection leaves the previous external thread's evidence intact.
   new SessionManager().updateSessionState(id, { provider: "openai", model: "fixture-native" });
-  const oldPage = (await handlers.get("sessions:transcriptPage")!(
-    undefined,
-    id,
-    {},
-  )) as typeof page;
+  const oldItems = (await handlers.get("sessions:transcript")!(undefined, id)) as typeof items;
   expect(
-    oldPage.items.flatMap((item) =>
+    oldItems.flatMap((item) =>
       item.kind === "stream" && item.event.type === "turn_complete" ? [item.event.reason] : [],
     ),
   ).toEqual(terminal.map(({ reason }) => reason));

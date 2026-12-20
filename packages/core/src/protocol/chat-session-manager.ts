@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { ChatSession } from "./chat-session.js";
-import { SessionManager } from "../session/session-manager.js";
+import { isQuickChatSessionId, SessionManager } from "../session/session-manager.js";
 import { codeShellHome } from "../utils/paths.js";
 import type { SessionKind } from "../types.js";
 import type { SessionProjectBinding, SessionWorkspace } from "../types.js";
@@ -659,17 +659,6 @@ export class ChatSessionManager {
     }
     const s = this.sessions.get(sessionId);
     if (!s) {
-      if (sessionId.startsWith("qchat-")) {
-        let temporary: Engine | undefined;
-        try {
-          temporary = this.factory({} as EngineConfigSlice);
-          this.engineSessionManager(temporary)?.forgetEphemeralSession?.(sessionId);
-        } catch {
-          // Closing an already-expired process-local chat is idempotent.
-        }
-        if (markClosed) this.rememberClosedSession(sessionId);
-        return temporary ? this.disposeEngine(temporary, sessionId) : Promise.resolve();
-      }
       if (markClosed) this.rememberClosedSession(sessionId);
       return Promise.resolve();
     }
@@ -695,6 +684,8 @@ export class ChatSessionManager {
     clearInjectCredentialSessionAllow(sessionId);
     const finishClose = () => {
       finalizeClosedRun?.();
+      // Drops a process-local run. A Quick Chat is persisted, so an idle unload keeps
+      // its history; its owner deletes it when the chat is explicitly closed.
       sessionManager?.forgetEphemeralSession?.(sessionId);
       if (this.sessions.get(sessionId) === s) this.sessions.delete(sessionId);
       if (markClosed) this.rememberClosedSession(sessionId);
@@ -781,11 +772,11 @@ export class ChatSessionManager {
     return this.sessions.size;
   }
 
-  /** Running work and process-local sessions still own their Engine across a generation change. */
+  /** Running work and Quick Chats still own their Engine across a generation change. */
   private canEvict(session: ChatSession): boolean {
     const id = session.id;
     return (
-      !id.startsWith("qchat-") &&
+      !isQuickChatSessionId(id) &&
       !this.residentMigrations.has(id) &&
       !this.closingSessions.has(id) &&
       !session.isBusy() &&

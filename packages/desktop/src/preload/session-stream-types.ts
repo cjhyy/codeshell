@@ -36,15 +36,3 @@ export interface SessionSnapshot {
   liveTail?: StreamEvent[];
   liveTailIncomplete?: true;
 }
-
-/**
- * A raw on-disk transcript event (getSessionRawEvents). Preserves the stable
- * `id` (dedup key) and `turnNumber`/`timestamp` that the folded reader drops.
- */
-export interface RawTranscriptEvent {
-  id: string;
-  type: string;
-  timestamp: number;
-  turnNumber: number;
-  data: Record<string, unknown>;
-}

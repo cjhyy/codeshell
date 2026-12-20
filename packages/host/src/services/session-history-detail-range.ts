@@ -56,6 +56,14 @@ export class HistoryRangeWindow {
 
   append(part: string): void {
     if (!part) return;
+    // The verified image block is ASCII. Copy just this window instead of
+    // allocating another full image buffer on every continuation.
+    if (this.range.field === "image") {
+      const { offset } = this.range;
+      this.bytes.write(part.slice(offset, offset + this.bytes.length), "ascii");
+      this.total = part.length;
+      return;
+    }
     const text = this.high + part;
     const last = text.charCodeAt(text.length - 1);
     this.high = last >= 0xd800 && last <= 0xdbff ? text.slice(-1) : "";
@@ -80,6 +88,9 @@ export class HistoryRangeWindow {
     const result = {
       status: "ok" as const,
       field,
+      ...(field === "image"
+        ? { imageIndex: this.range.imageIndex, updatedOrdinal: this.range.updatedOrdinal }
+        : {}),
       offset,
       totalLength: this.total,
       text: this.bytes.toString("utf8", 0, count),

@@ -17,6 +17,7 @@ import {
 } from "@cjhyy/code-shell-host/session-v2";
 import { rendererDiskSessionQuery, type ListSessions } from "../../shared/disk-session-query.js";
 import { isTerminalCommand } from "../../shared/pty.js";
+import { desktopSessionAttachmentMethod } from "../../shared/session-transport.js";
 import { CONTRACTS } from "@cjhyy/code-shell-core/contracts";
 import {
   isSessionHistoryReadMethod,
@@ -64,6 +65,7 @@ export interface DesktopHostMethod {
 }
 
 const MAX_PENDING_REQUESTS = 128;
+const itemRead = "session-v2/items/read";
 /**
  * Output frames a window may leave unacknowledged. A window past this stops
  * receiving output (control messages still flow) until it catches up, then
@@ -377,6 +379,66 @@ export class DesktopHostServer {
     )
       throw new HostRevokedError();
     return connection.authority.captureHistoryRead(sessionId, mode);
+  }
+
+  /**
+   * Main's save of a registered original runs this window's own port read:
+   * its latest v3 Item grant, window lease and the port handler. `use` runs
+   * while the lease is held and calls `assertCurrent` right before writing.
+   * `port` pins the connection an earlier step of the same save saw.
+   */
+  async withWorkbenchAttachment<T>(
+    identity: DesktopHostIdentity,
+    params: unknown,
+    signal: AbortSignal,
+    use: (reply: unknown, assertCurrent: () => void, port: object) => T | Promise<T>,
+    port?: object,
+  ): Promise<T> {
+    signal.throwIfAborted();
+    const connection = this.windows.get(identity.webContentsId);
+    const bound = connection?.authority.identity;
+    const handler = this.methods.get(desktopSessionAttachmentMethod);
+    const session = connection?.session;
+    const grant = session?.version === 3 ? session.readGrant(itemRead) : undefined;
+    if (
+      !connection ||
+      !session ||
+      bound?.frameToken !== identity.frameToken ||
+      bound.frameGeneration !== identity.frameGeneration ||
+      handler?.historyRead !== "session-v2" ||
+      !grant ||
+      (port && port !== connection.authority)
+    )
+      throw new HostRevokedError();
+    const sessionId = handler.sessionId?.(params as RpcRequest["params"]);
+    if (!sessionId) throw new InvalidParams();
+    if (atRequestLimit(connection, desktopSessionAttachmentMethod, "workbench"))
+      throw new Error(DESKTOP_HOST_REQUEST_LIMIT_MESSAGE);
+    const guard = connection.authority.captureHistoryRead(sessionId, "session-v2");
+    const request = { method: desktopSessionAttachmentMethod, startedAt: performance.now() };
+    connection.compatibilityReads.add(request);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      guard.assertCurrent();
+      if (
+        this.windows.get(identity.webContentsId) !== connection ||
+        session.readGrant(itemRead) !== grant
+      )
+        throw new HostRevokedError();
+    };
+    try {
+      const context: HostRequestContext = Object.create(guard, {
+        assertCurrent: { value: assertCurrent },
+        sessionProtocol: { value: 3, enumerable: true },
+      });
+      assertCurrent();
+      const reply = await handler.run(context, params as RpcRequest["params"]);
+      assertCurrent();
+      return await use(reply, assertCurrent, connection.authority);
+    } finally {
+      guard.release?.();
+      connection.compatibilityReads.delete(request);
+    }
   }
 
   sessionV2VisibilityRevision() {
@@ -725,9 +787,20 @@ export class DesktopHostServer {
     }
     let handler: DesktopHostMethod | undefined;
     let liveReply: Extract<LiveAnswer, { result: unknown }> | undefined;
+    // A Desktop-only history read rides this port's latest v3 Item grant.
+    let itemGrant: symbol | undefined;
     if (sessionInitialize) handler = this.sessionV2?.initialize;
-    else if (!sessionRequest) handler = this.methods.get(method);
-    else if (session.methodAvailable(method)) {
+    else if (!sessionRequest) {
+      handler = this.methods.get(method);
+      if (
+        handler?.historyRead === "session-v2" ||
+        (method === "agent/forkSession" &&
+          (params?.mode === "selection" || params?.mode === "summary"))
+      ) {
+        itemGrant = session.version === 3 ? session.readGrant(itemRead) : undefined;
+        if (!itemGrant) handler = undefined;
+      }
+    } else if (session.methodAvailable(method)) {
       if (isSessionSubscriptionMethod(method) && connection.live) {
         handler = {
           run: async () => {
@@ -795,7 +868,7 @@ export class DesktopHostServer {
         : guard;
       if (history)
         Object.defineProperty(context, "historyEnvelopeBytes", { value: history.envelopeBytes });
-      if (sessionRequest && session.version)
+      if ((sessionRequest || itemGrant) && session.version)
         Object.defineProperty(context, "sessionProtocol", {
           value: session.version,
           enumerable: true,
@@ -803,12 +876,18 @@ export class DesktopHostServer {
       const finish = sessionInitialize ? session.begin(params) : undefined;
       const grant = sessionRequest ? session.readGrant(method) : undefined;
       const version = session.version;
-      const requestContext = grant && this.sessionV2?.directoryReads?.has(method)
+      const watched = itemGrant
+        ? { method: itemRead, grant: itemGrant }
+        : grant && this.sessionV2?.directoryReads?.has(method)
+          ? { method, grant }
+          : undefined;
+      const requestContext = watched
         ? Object.create(context, {
             assertCurrent: {
               value: () => {
                 context.assertCurrent();
-                if (session.readGrant(method) !== grant) throw new HostRevokedError();
+                if (session.readGrant(watched.method) !== watched.grant)
+                  throw new HostRevokedError();
               },
             },
           })
@@ -818,6 +897,7 @@ export class DesktopHostServer {
         : undefined;
       const result = await handler.run(requestContext, params);
       guard.assertCurrent();
+      if (itemGrant) requestContext.assertCurrent();
       if (finish) {
         if (!finish(result)) {
           sendError(port, id, -32600, "Session initialization superseded");
