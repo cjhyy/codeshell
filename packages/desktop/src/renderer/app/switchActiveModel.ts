@@ -1,10 +1,8 @@
 import type { Dispatch, SetStateAction } from "react";
-import type { StreamEvent } from "@cjhyy/code-shell-core";
 
 import { isExternalRuntimeModelKey } from "../../shared/external-runtime-models";
 import { forgetExternalRuntimeSession } from "../externalRuntimeRun";
 import { bindEngineSession, type SessionIndex } from "../transcripts";
-import type { TranscriptsAction } from "../transcriptsReducer";
 import { noteDesktopModelChoice } from "./useSessionModelReconcile";
 
 interface Params {
@@ -15,10 +13,8 @@ interface Params {
   activeProjectBucketSegment: string;
   activeSessionId: string | null;
   engineSessionId: string | null;
-  promptTokens: number;
   setModelOverrides: Dispatch<SetStateAction<Record<string, string>>>;
   setSessionIndices: Dispatch<SetStateAction<Record<string, SessionIndex>>>;
-  dispatch: Dispatch<TranscriptsAction>;
 }
 
 /** Keep native and external runtime lifecycles mutually exclusive for one Session. */
@@ -30,26 +26,13 @@ export function switchActiveModel({
   activeProjectBucketSegment,
   activeSessionId,
   engineSessionId,
-  promptTokens,
   setModelOverrides,
   setSessionIndices,
-  dispatch,
 }: Params): void {
   const wasExternal = isExternalRuntimeModelKey(currentModelKey);
   const nextExternal = isExternalRuntimeModelKey(nextModelKey);
   noteDesktopModelChoice(activeBucket, nextModelKey);
   setModelOverrides((previous) => ({ ...previous, [activeBucket]: nextModelKey }));
-  dispatch({
-    type: "stream",
-    bucket: activeBucket,
-    event: {
-      type: "usage_update",
-      promptTokens,
-      singleTurnPromptTokens: 0,
-      singleTurnCacheReadTokens: 0,
-      singleTurnCacheCreationTokens: 0,
-    } as StreamEvent,
-  });
 
   if (wasExternal && !nextExternal && activeSessionId) {
     forgetExternalRuntimeSession(activeSessionId);

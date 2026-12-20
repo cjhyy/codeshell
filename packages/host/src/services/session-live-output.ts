@@ -167,11 +167,22 @@ export class SessionLiveSource {
         }));
         break;
       case "usage_update":
+        tail.runtime.context = liveContext(tail.runtime.context, event);
+        break;
+      case "context_compact": {
+        // `before`/`after` estimate the messages only. Keep the fixed part of
+        // the last reading (system prompt, tool schemas, framing) on top.
+        const previous = tail.runtime.context?.promptTokens;
+        if (event.agentId || previous === undefined) break;
+        const before = reading(event.before) ?? 0,
+          after = reading(event.after) ?? 0;
+        if (after >= before) break;
         tail.runtime.context = {
-          promptTokens: event.promptTokens,
-          cacheReadTokens: event.cacheReadTokens,
+          ...tail.runtime.context,
+          promptTokens: after + Math.max(0, previous - before),
         };
         break;
+      }
       case "turn_complete":
         delete tail.runtime.thread;
         break;
@@ -182,6 +193,49 @@ export class SessionLiveSource {
     }
     this.invalidate(id);
   }
+}
+
+type Context = NonNullable<Runtime["context"]>;
+const reading = (value: unknown) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+/** The latest usage reading kept in memory for `session/status`. A boundary
+ * heartbeat carries only cumulative totals and an estimate, and a zero or
+ * missing prompt count is not a reading: neither replaces the context in use. */
+export function liveContext(
+  previous: Context | undefined,
+  event: Extract<FoldEvent, { type: "usage_update" }>,
+): Context {
+  const e = event as Record<string, unknown>;
+  const cumulative =
+    reading(e.cumulativePromptTokens) !== undefined || reading(e.sessionPromptTokens) !== undefined;
+  const single =
+    reading(e.singleTurnPromptTokens) !== undefined ||
+    reading(e.cacheReadTokens) !== undefined ||
+    reading(e.cacheCreationTokens) !== undefined;
+  const prompt = reading(e.promptTokens);
+  const next: Context = { ...previous };
+  if (prompt && !(cumulative && !single)) next.promptTokens = prompt;
+  if (single) {
+    next.cacheReadTokens = reading(e.cacheReadTokens) ?? next.cacheReadTokens;
+    next.cacheCreationTokens = reading(e.cacheCreationTokens) ?? next.cacheCreationTokens;
+    next.singleTurnPromptTokens = reading(e.singleTurnPromptTokens) ?? prompt;
+    next.singleTurnCacheReadTokens =
+      reading(e.singleTurnCacheReadTokens) ?? reading(e.cacheReadTokens) ?? 0;
+    next.singleTurnCacheCreationTokens =
+      reading(e.singleTurnCacheCreationTokens) ?? reading(e.cacheCreationTokens) ?? 0;
+  }
+  if (cumulative) {
+    next.cumulativePromptTokens =
+      reading(e.cumulativePromptTokens) ?? reading(e.sessionPromptTokens);
+    next.cumulativeCacheReadTokens =
+      reading(e.cumulativeCacheReadTokens) ?? reading(e.sessionCacheReadTokens);
+    next.cumulativeCacheCreationTokens =
+      reading(e.cumulativeCacheCreationTokens) ?? reading(e.sessionCacheCreationTokens);
+  }
+  for (const key of Object.keys(next) as (keyof Context)[])
+    if (next[key] === undefined) delete next[key];
+  return next;
 }
 
 /** Bound each emitted chunk in bytes while advancing the logical offset in

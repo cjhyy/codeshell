@@ -1,9 +1,11 @@
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
 import { loadSessionIndex, renameSessionLocal } from "../transcripts";
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/I18nProvider";
 import { openAfterRecoveryStatus } from "./workbenchRecoveryStatus";
 import type { SessionState } from "@cjhyy/code-shell-session-client";
+
+export type WorkbenchContext = NonNullable<NonNullable<SessionState["status"]>["context"]>;
 import { workbenchClient } from "../session-connection";
 import { SessionMessages, type SessionMessageActions } from "../messages/session/SessionMessages";
 import { desktopBrowserActions } from "../messages/session/browserActions";
@@ -125,6 +127,18 @@ export function useWorkbenchFeed(controls: Controls) {
     if (!state?.session) return state?.phase === "failed" ? "failed" : "loading";
     return state.session.projectId === projectId ? state.phase : "failed";
   });
+  // The Host's latest in-memory usage reading for this Session (never history).
+  // Absent after reopening until the next request reports one.
+  const contextJson = useSyncExternalStore(observe, () => {
+    if (!client || !sessionId || pending || client.selectedSessionId !== sessionId) return "";
+    const state = client.current?.state;
+    if (state?.session?.sessionId !== sessionId || state.session.projectId !== projectId) return "";
+    return state.status?.context ? JSON.stringify(state.status.context) : "";
+  });
+  const context = useMemo(
+    () => (contextJson ? (JSON.parse(contextJson) as WorkbenchContext) : undefined),
+    [contextJson],
+  );
   // Bind interactive controls to the same live waiters as the item cards.
   // The separate approval channel owns the command payload, never history.
   const actions = useSyncExternalStore(observe, () => {
@@ -349,5 +363,12 @@ export function useWorkbenchFeed(controls: Controls) {
               />
             )
       : undefined;
-  return { render, overview, phase, actionable, offline: !!window.codeshell.sessionV3 && !hello };
+  return {
+    render,
+    overview,
+    phase,
+    actionable,
+    context,
+    offline: !!window.codeshell.sessionV3 && !hello,
+  };
 }

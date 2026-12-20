@@ -540,7 +540,23 @@ export const sessionStatus = z.strictObject({
     )
     .max(limits.pendingRequests)
     .optional(),
-  context: z.strictObject({ promptTokens: count, cacheReadTokens: count.optional() }).optional(),
+  /** The latest live reading the Host holds in memory (never history, never on disk). */
+  context: z
+    .strictObject({
+      /** Prompt tokens of the most recent model request: the context in use. */
+      promptTokens: count.optional(),
+      cacheReadTokens: count.optional(),
+      cacheCreationTokens: count.optional(),
+      /** Totals of the current submission's requests. */
+      singleTurnPromptTokens: count.optional(),
+      singleTurnCacheReadTokens: count.optional(),
+      singleTurnCacheCreationTokens: count.optional(),
+      /** Totals across the Session's foreground requests. */
+      cumulativePromptTokens: count.optional(),
+      cumulativeCacheReadTokens: count.optional(),
+      cumulativeCacheCreationTokens: count.optional(),
+    })
+    .optional(),
   pending: sessionPending,
   link: linkState.optional(),
 });

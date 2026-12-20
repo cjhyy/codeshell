@@ -180,7 +180,10 @@ import { useActiveSessionUiAuthority } from "./sessionUiAuthority";
 import { readReviewAvailability, useReviewAvailability } from "./panels/useReviewAvailability";
 import { useTrackedProjects } from "./app/useTrackedProjects";
 import { useProjectRegistrySync } from "./app/useProjectRegistrySync";
-import { useExternalRuntimeModelCatalog, useSelectedExternalRuntimeModel } from "./app/useExternalRuntimeModels";
+import {
+  useExternalRuntimeModelCatalog,
+  useSelectedExternalRuntimeModel,
+} from "./app/useExternalRuntimeModels";
 import {
   noteDesktopModelChoice,
   useSessionModelReconcile,
@@ -425,13 +428,14 @@ function App() {
     });
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [starterBasesRevision, setStarterBasesRevision] = useState(0);
-  const { models: externalRuntimeModels, removeModel: removeExternalModel } = useExternalRuntimeModelCatalog(
-    sessionUiAuthority.configurationAvailable,
-    settingsRevision,
-    modelPickerOpen,
-    starterBasesRevision,
-    sessionUiAuthority.configurationTarget,
-  );
+  const { models: externalRuntimeModels, removeModel: removeExternalModel } =
+    useExternalRuntimeModelCatalog(
+      sessionUiAuthority.configurationAvailable,
+      settingsRevision,
+      modelPickerOpen,
+      starterBasesRevision,
+      sessionUiAuthority.configurationTarget,
+    );
   // A sidebar click changes the transcript immediately. Give secondary toolbar
   // and repository reads a chance to disappear if the user keeps navigating.
   const [settledSession, setSettledSession] = useState(activeEngineSessionId);
@@ -576,13 +580,14 @@ function App() {
   );
   const modelRoute = currentWorkbenchModelRoute(activeBucket);
   const activeModelKey = sessionUiAuthority.configurationAvailable
-    ? ("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null
+    ? (("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null)
     : null;
   const pendingModelReconcile = "reason" in modelRoute && modelRoute.reason === "loading";
-  const sessionModelError = "reason" in modelRoute
-    ? ("message" in modelRoute && modelRoute.message) ||
-      t(pendingModelReconcile ? "misc.app.readingSessionModel" : "misc.app.reselectSessionModel")
-    : undefined;
+  const sessionModelError =
+    "reason" in modelRoute
+      ? ("message" in modelRoute && modelRoute.message) ||
+        t(pendingModelReconcile ? "misc.app.readingSessionModel" : "misc.app.reselectSessionModel")
+      : undefined;
   const selectedExternalModel = useSelectedExternalRuntimeModel(
     activeModelKey,
     externalRuntimeModels,
@@ -623,9 +628,13 @@ function App() {
     text: "",
     attachments: EMPTY_ATTACHMENTS,
   };
-  const mainComposerBucket = (opts?: { bucket?: string; continueGoal?: boolean; goalReplyKey?: string }) =>
+  const mainComposerBucket = (opts?: {
+    bucket?: string;
+    continueGoal?: boolean;
+    goalReplyKey?: string;
+  }) =>
     activeSessionId && parsePanelBucket(activeBucketRef.current).sessionId
-      ? opts?.bucket ?? activeBucket
+      ? (opts?.bucket ?? activeBucket)
       : resolveMainComposerBucket(opts, activeBucket, activeBucketRef.current);
   const setComposerDraftText: React.Dispatch<React.SetStateAction<string>> = (next) => {
     setComposerDrafts((prev) => {
@@ -635,7 +644,11 @@ function App() {
       if (text === current.text && (text || !current.retryClientMessageId)) return prev;
       return {
         ...prev,
-        [targetBucket]: { ...current, text, retryClientMessageId: text ? current.retryClientMessageId : undefined },
+        [targetBucket]: {
+          ...current,
+          text,
+          retryClientMessageId: text ? current.retryClientMessageId : undefined,
+        },
       };
     });
   };
@@ -1512,9 +1525,10 @@ function App() {
 
   const [handleAddProject, newProjectDialog] = useNewProjectDialog(handleAddLocalProject, {
     cloudBindings: projectRuntime.bindings,
-    sandboxSource: !cloudSelected && activeEngineSessionId
-      ? { sessionId: activeEngineSessionId, messages: state.messages }
-      : undefined,
+    sandboxSource:
+      !cloudSelected && activeEngineSessionId
+        ? { sessionId: activeEngineSessionId, messages: state.messages }
+        : undefined,
     onOpenCloudProject: async (binding) => {
       await projectRuntime.select(binding.id);
       setViewMode("chat");
@@ -1942,7 +1956,10 @@ function App() {
   };
 
   const commitModelChange = (opt: ModelOption): boolean => {
-    if (opt.supportsGoal === false && (goalEnabled || (state.activeGoal && !state.activeGoal.paused))) {
+    if (
+      opt.supportsGoal === false &&
+      (goalEnabled || (state.activeGoal && !state.activeGoal.paused))
+    ) {
       toast({ message: t("chat.model.noGoal"), variant: "error" });
       return false;
     }
@@ -1958,10 +1975,8 @@ function App() {
       activeProjectBucketSegment,
       activeSessionId,
       engineSessionId: engineSessionIdForActive(),
-      promptTokens: state.promptTokens,
       setModelOverrides,
       setSessionIndices,
-      dispatch,
     });
     runController.releaseModelBlockedQueue(activeBucket, opt.key);
     return true;
@@ -2936,7 +2951,8 @@ function App() {
                             setModelOverrides((previous) => ({ ...previous, [bucket]: key })),
                           setSessionIndex: (segment, index) =>
                             setSessionIndices((previous) => ({ ...previous, [segment]: index })),
-                          notify: (name) => toast({ message: t("digitalHumans.starter.started", { name }) }),
+                          notify: (name) =>
+                            toast({ message: t("digitalHumans.starter.started", { name }) }),
                           showChat: () => setViewMode("chat"),
                         },
                         choice,
@@ -3142,15 +3158,27 @@ function App() {
                       const bucket = mainComposerBucket(opts);
                       const answering = opts?.continueGoal || opts?.goalReplyKey;
                       if (!answering && bucket !== activeBucketRef.current) return false;
-                      if ("reason" in workbenchModelRoute(bucket) || (bucket === activeBucket && externalHandoffPending))
+                      if (
+                        "reason" in workbenchModelRoute(bucket) ||
+                        (bucket === activeBucket && externalHandoffPending)
+                      )
                         return false;
-                      const restoreDraft = (owner: string, retryClientMessageId?: string, hasQueuedFollowUps?: boolean) => {
+                      const restoreDraft = (
+                        owner: string,
+                        retryClientMessageId?: string,
+                        hasQueuedFollowUps?: boolean,
+                      ) => {
                         const current = composerDraftsRef.current[owner];
                         // If the user has already started a new draft, keep the
                         // entire unsent submission in this Session's queue.
-                        if (hasQueuedFollowUps || current?.text || current?.attachments.length ||
-                            current?.metadata?.localFilePaths.length ||
-                            current?.metadata?.inputReferences.length) return false;
+                        if (
+                          hasQueuedFollowUps ||
+                          current?.text ||
+                          current?.attachments.length ||
+                          current?.metadata?.localFilePaths.length ||
+                          current?.metadata?.inputReferences.length
+                        )
+                          return false;
                         setComposerDrafts((previous) => ({
                           ...previous,
                           [owner]: { ...composerDraft, retryClientMessageId },
@@ -3160,14 +3188,19 @@ function App() {
                       return send(text, {
                         ...opts,
                         bucket,
-                        ...(bucket === activeBucket && !answering && composerDraft.retryClientMessageId
+                        ...(bucket === activeBucket &&
+                        !answering &&
+                        composerDraft.retryClientMessageId
                           ? { clientMessageId: composerDraft.retryClientMessageId }
                           : {}),
                         // Anchors are cleared independently of per-Session draft
                         // state. Keep their complete wire payload in the queue.
-                        ...(bucket === activeBucket && !answering && !anchors.length &&
-                            (composerDraft.text || composerDraft.attachments.length ||
-                              composerDraft.metadata?.localFilePaths.length)
+                        ...(bucket === activeBucket &&
+                        !answering &&
+                        !anchors.length &&
+                        (composerDraft.text ||
+                          composerDraft.attachments.length ||
+                          composerDraft.metadata?.localFilePaths.length)
                           ? { onUnsent: restoreDraft }
                           : {}),
                       });
@@ -3180,7 +3213,8 @@ function App() {
                         ? undefined
                         : (text, opts) => {
                             const bucket = mainComposerBucket(opts);
-                            const deliver = bucket === activeBucketRef.current ? forceSend : queueInput;
+                            const deliver =
+                              bucket === activeBucketRef.current ? forceSend : queueInput;
                             deliver(text, { ...opts, bucket });
                           }
                     }
@@ -3260,16 +3294,17 @@ function App() {
                     sessionModelError={sessionModelError}
                     selectedExternalModel={selectedExternalModel}
                     onModelChange={onModelChange}
-                    contextTokens={state.promptTokens}
+                    contextTokens={feed.context?.promptTokens}
                     contextMax={
-                      (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey))?.maxContextTokens
+                      (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey))
+                        ?.maxContextTokens
                     }
-                    singleTurnPromptTokens={state.singleTurnPromptTokens}
-                    singleTurnCacheReadTokens={state.singleTurnCacheReadTokens}
-                    singleTurnCacheCreationTokens={state.singleTurnCacheCreationTokens}
-                    cumulativePromptTokens={state.cumulativePromptTokens}
-                    cumulativeCacheReadTokens={state.cumulativeCacheReadTokens}
-                    cumulativeCacheCreationTokens={state.cumulativeCacheCreationTokens}
+                    singleTurnPromptTokens={feed.context?.singleTurnPromptTokens}
+                    singleTurnCacheReadTokens={feed.context?.singleTurnCacheReadTokens}
+                    singleTurnCacheCreationTokens={feed.context?.singleTurnCacheCreationTokens}
+                    cumulativePromptTokens={feed.context?.cumulativePromptTokens}
+                    cumulativeCacheReadTokens={feed.context?.cumulativeCacheReadTokens}
+                    cumulativeCacheCreationTokens={feed.context?.cumulativeCacheCreationTokens}
                     projects={projects}
                     // Picking a project (or 不使用项目) from the composer's
                     // ProjectPicker enters a fresh draft for that project rather than a

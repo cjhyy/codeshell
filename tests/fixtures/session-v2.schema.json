@@ -1772,11 +1772,29 @@
                     },
                     "cacheReadTokens": {
                       "$ref": "#/$defs/__schema39"
+                    },
+                    "cacheCreationTokens": {
+                      "$ref": "#/$defs/__schema39"
+                    },
+                    "singleTurnPromptTokens": {
+                      "$ref": "#/$defs/__schema39"
+                    },
+                    "singleTurnCacheReadTokens": {
+                      "$ref": "#/$defs/__schema39"
+                    },
+                    "singleTurnCacheCreationTokens": {
+                      "$ref": "#/$defs/__schema39"
+                    },
+                    "cumulativePromptTokens": {
+                      "$ref": "#/$defs/__schema39"
+                    },
+                    "cumulativeCacheReadTokens": {
+                      "$ref": "#/$defs/__schema39"
+                    },
+                    "cumulativeCacheCreationTokens": {
+                      "$ref": "#/$defs/__schema39"
                     }
                   },
-                  "required": [
-                    "promptTokens"
-                  ],
                   "additionalProperties": false
                 },
                 "pending": {

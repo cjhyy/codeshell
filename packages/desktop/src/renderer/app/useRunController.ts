@@ -13,11 +13,7 @@ import { playThemeSound } from "../theme-audio";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 
-import {
-  compactOutcomeMessage,
-  compactPromptTokensWithBaseline,
-  compactWasNoop,
-} from "../chat/compactFeedback";
+import { compactOutcomeMessage, compactWasNoop } from "../chat/compactFeedback";
 import { externalRuntimeSessionInstructions } from "../../shared/external-runtime-session-instructions.js";
 import {
   holdsWorkbenchRoute,
@@ -238,7 +234,9 @@ export function useRunController({
     >(),
   );
   const launchVersionsRef = useRef(new Map<string, symbol>());
-  const stopping = useRef(new Map<string, { launch?: symbol; startedAt?: number; relay: boolean }>());
+  const stopping = useRef(
+    new Map<string, { launch?: symbol; startedAt?: number; relay: boolean }>(),
+  );
   // A refused interrupt leaves the draft queued for the next turn. It must
   // not immediately become a steer into the very run the user tried to stop.
   const failedRelay = useRef(new Set<string>());
@@ -433,24 +431,28 @@ export function useRunController({
       const restored = new Set(entries.map(({ clientMessageId }) => clientMessageId));
       return {
         ...previous,
-        [bucket]: [...entries, ...(previous[bucket] ?? []).filter(
-          ({ clientMessageId }) => !restored.has(clientMessageId),
-        )],
+        [bucket]: [
+          ...entries,
+          ...(previous[bucket] ?? []).filter(
+            ({ clientMessageId }) => !restored.has(clientMessageId),
+          ),
+        ],
       };
     });
   };
   const modelErrorFor = (bucket: string, route = workbenchModelRoute(bucket)) =>
     "reason" in route
       ? route.message ||
-        t(route.reason === "loading" ? "misc.app.readingSessionModel" : "misc.app.reselectSessionModel")
+        t(
+          route.reason === "loading"
+            ? "misc.app.readingSessionModel"
+            : "misc.app.reselectSessionModel",
+        )
       : bucket === handoffRef.current.activeBucket && handoffRef.current.externalHandoffPending
         ? t("chat.model.loadingHandoff")
         : undefined;
 
-  const send = (
-    text: string,
-    options: Parameters<typeof sendTurn>[1] = {},
-  ): Promise<void> => {
+  const send = (text: string, options: Parameters<typeof sendTurn>[1] = {}): Promise<void> => {
     const bucket = options.bucket ?? activeBucket;
     if (
       modelQueueRecovery.current.has(bucket) &&
@@ -483,10 +485,12 @@ export function useRunController({
     if (!("key" in route)) return;
     const stillConfirmed = (target = bucket) => {
       const current = workbenchModelRoute(target);
-      return "key" in current &&
+      return (
+        "key" in current &&
         current.key === route.key &&
         (!route.confirmation || current.confirmation === route.confirmation) &&
-        !modelErrorFor(target, current);
+        !modelErrorFor(target, current)
+      );
     };
     // A choice can answer a running Goal without starting a new turn.
     const key = options.goalReplyKey;
@@ -830,7 +834,9 @@ export function useRunController({
       const owner = loadSessionIndex(targetProjectId).sessions.find((entry) => entry.id === sid);
       if (!owner || owner.archived) return;
       const restored = sendOpts.onUnsent?.(
-        bucket, clientMessageId, startupFailed && pendingLaunch.followUps.size > 0,
+        bucket,
+        clientMessageId,
+        startupFailed && pendingLaunch.followUps.size > 0,
       );
       if ((!sendOpts.onUnsent || restored === false) && !sendOpts.continueGoal)
         returnToQueue(bucket, [inFlightItem]);
@@ -972,13 +978,23 @@ export function useRunController({
         // Put the confirmed unsent head back before the queue can observe idle.
         if (routeRevoked || startupFailed || (port && directorySaved && !inputSubmitted))
           restoreUnsentInput();
-        const delivery = inputSubmitted && !externalRuntime && readRunDelivery(err, clientMessageId);
+        const delivery =
+          inputSubmitted && !externalRuntime && readRunDelivery(err, clientMessageId);
         if (delivery) {
           const scope = {
-            delivery, bucket, sessionId: engineSessionId, clientMessageId, previousRunIds,
+            delivery,
+            bucket,
+            sessionId: engineSessionId,
+            clientMessageId,
+            previousRunIds,
             current: () => !pendingLaunch.cancelled && ownsCurrentLaunch(),
-            streamedTerminal: hasStreamedTerminal, transcript: () => transcriptsRef.current[bucket],
-            setBusyForKey, runningBucketRef, dispatch, toast, t,
+            streamedTerminal: hasStreamedTerminal,
+            transcript: () => transcriptsRef.current[bucket],
+            setBusyForKey,
+            runningBucketRef,
+            dispatch,
+            toast,
+            t,
           };
           if ((await reconcileRunDelivery(scope)) && restoreUnsentGoalReply()) throw err;
           return;
@@ -1194,7 +1210,8 @@ export function useRunController({
       modelErrorFor(bucket) ||
       compactingBucketsRef.current.has(bucket) ||
       recoveryBlocksRef.current.has(bucket)
-    ) return;
+    )
+      return;
     const isRelay = relayingBuckets.has(bucket) && !modelQueueRecovery.current.has(bucket);
     const entries = queuedInputs[bucket] ?? [];
     const item = entries[0];
@@ -1247,10 +1264,13 @@ export function useRunController({
       dispatch({ type: "remove_pending_steers", bucket, steerIds: ids });
       const sentIds = new Set(ids);
       setQueuedInputs((prev) => removeQueuedInputById(prev, bucket, sentIds));
-      if (text !== null) void submitInput(text, {
-        bucket, attachments, displayText,
-        onUnsent: () => returnToQueue(bucket, entries),
-      });
+      if (text !== null)
+        void submitInput(text, {
+          bucket,
+          attachments,
+          displayText,
+          onUnsent: () => returnToQueue(bucket, entries),
+        });
       return;
     }
     if (!item || injectedSteerIdsRef.current.has(item.id)) return;
@@ -1410,16 +1430,27 @@ export function useRunController({
       return; // one bucket per pass: its queue update re-runs this effect
     }
   }, [
-    activeBucket, busyKeys, queuedInputs, relayingBuckets, compactingBuckets,
-    modelOverrides, workbenchModelRoute, modelQueueRelease,
+    activeBucket,
+    busyKeys,
+    queuedInputs,
+    relayingBuckets,
+    compactingBuckets,
+    modelOverrides,
+    workbenchModelRoute,
+    modelQueueRelease,
   ]);
 
   useEffect(() => {
     for (const bucket of failedRelay.current) {
-      if (!busyKeys.has(bucket) || !queuedInputs[bucket]?.length) failedRelay.current.delete(bucket);
+      if (!busyKeys.has(bucket) || !queuedInputs[bucket]?.length)
+        failedRelay.current.delete(bucket);
     }
     for (const bucket of modelQueueRecovery.current.keys()) {
-      if (!queuedInputs[bucket]?.length && !busyKeys.has(bucket) && !pendingLaunchesRef.current.has(bucket))
+      if (
+        !queuedInputs[bucket]?.length &&
+        !busyKeys.has(bucket) &&
+        !pendingLaunchesRef.current.has(bucket)
+      )
         modelQueueRecovery.current.delete(bucket);
     }
   }, [busyKeys, queuedInputs]);
@@ -1508,8 +1539,12 @@ export function useRunController({
     } = {},
   ): void => {
     const bucket = forceOpts.bucket ?? activeBucket;
-    if (modelQueueRecovery.current.has(bucket) || modelErrorFor(bucket) ||
-        compactingBucketsRef.current.has(bucket) || recoveryBlocksRef.current.has(bucket)) {
+    if (
+      modelQueueRecovery.current.has(bucket) ||
+      modelErrorFor(bucket) ||
+      compactingBucketsRef.current.has(bucket) ||
+      recoveryBlocksRef.current.has(bucket)
+    ) {
       queueInput(text, forceOpts);
       return;
     }
@@ -1648,7 +1683,9 @@ export function useRunController({
       const current = transcriptsRef.current[bucket];
       if (!runKey || !run || run.completed || run.stopped) return true;
       const latest = current?.streamRuns?.[runKey];
-      return current?.activeStreamRunKey === runKey && !!latest && !latest.completed && !latest.stopped;
+      return (
+        current?.activeStreamRunKey === runKey && !!latest && !latest.completed && !latest.stopped
+      );
     };
     const cancel = async () => {
       try {
@@ -1719,7 +1756,8 @@ export function useRunController({
       // also self-heals legacy indices that persisted a Codex/Claude id in the
       // old engineSessionId slot: Stop, Panel Apps and host routing all stay on
       // the stable UI session identity while an external model is selected.
-      if (uiSessionId && "key" in route && parseExternalRuntimeModelKey(route.key)) return uiSessionId;
+      if (uiSessionId && "key" in route && parseExternalRuntimeModelKey(route.key))
+        return uiSessionId;
       const summary = uiSessionId
         ? (sessionIndices[projectBucketSegment]?.sessions.find((s) => s.id === uiSessionId) ??
           loadSessionIndex(projectId).sessions.find((s) => s.id === uiSessionId))
@@ -1805,7 +1843,6 @@ export function useRunController({
       toast({ message: t("chat.compact.noSession"), variant: "error" });
       return;
     }
-    const promptTokensBefore = state.promptTokens;
     setCompactingForKey(bucket, true);
     void window.codeshell
       .compactSession(engineSessionId)
@@ -1818,14 +1855,7 @@ export function useRunController({
           });
           return;
         }
-        dispatch({
-          type: "stream",
-          bucket,
-          event: {
-            type: "usage_update",
-            promptTokens: compactPromptTokensWithBaseline(data, promptTokensBefore),
-          } as StreamEvent,
-        });
+        // Host lowers the live context reading from the compaction's own event.
       })
       .catch((e) => {
         toast({

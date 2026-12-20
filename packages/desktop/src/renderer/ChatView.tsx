@@ -268,8 +268,12 @@ interface Props {
   sessionModelError?: string;
   selectedExternalModel?: ModelOption;
   activeModelKey: string | null;
-  onModelChange: (opt: ModelOption, signal: AbortSignal) => void | boolean | Promise<void | boolean>;
-  contextTokens: number;
+  onModelChange: (
+    opt: ModelOption,
+    signal: AbortSignal,
+  ) => void | boolean | Promise<void | boolean>;
+  /** The Host's latest live reading; absent until a request reports one. */
+  contextTokens?: number;
   contextMax?: number;
   singleTurnPromptTokens?: number;
   singleTurnCacheReadTokens?: number;
@@ -985,10 +989,11 @@ export function ChatView({
 
   const externalSelection = isExternalRuntimeModelKey(activeModelKey);
   const activeModel = externalSelection
-    ? selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey && o.provider)
+    ? (selectedExternalModel ?? modelOptions.find((o) => o.key === activeModelKey && o.provider))
     : modelOptions.find((o) => o.key === activeModelKey);
   const activePermissionModes =
-    activeModel?.permissionModes ?? (externalSelection && !activeModel ? (["default"] as const) : undefined);
+    activeModel?.permissionModes ??
+    (externalSelection && !activeModel ? (["default"] as const) : undefined);
   const activeSupportsGoal = activeModel ? activeModel.supportsGoal !== false : !externalSelection;
   const externalPolicyError =
     externalSelection && !activeSupportsGoal && (goalEnabled || (activeGoal && !activeGoal.paused))
@@ -1389,7 +1394,11 @@ export function ChatView({
     const answering = goalQuestionOpen && !loopInvocation && (!busy || !goalQuestion?.parked);
     const answerKey = answering ? questionKey : undefined;
     const retryId = answering ? undefined : draftClientMessageId;
-    const linkSubmission = rememberLinkSubmission(text, answering ? sendBucket : undefined, retryId);
+    const linkSubmission = rememberLinkSubmission(
+      text,
+      answering ? sendBucket : undefined,
+      retryId,
+    );
     const routeOpts = {
       ...(sendBucket ? { bucket: sendBucket } : {}),
       ...(retryId ? { clientMessageId: retryId } : {}),
@@ -2760,7 +2769,7 @@ export function ChatView({
                     variant === "quickChat" && "ml-auto",
                   )}
                 >
-                  {variant === "main" && (
+                  {variant === "main" && contextTokens !== undefined && (
                     <div data-composer-control="context-usage">
                       <ContextRing
                         used={contextTokens}
@@ -2777,14 +2786,25 @@ export function ChatView({
                   )}
                   <ModelPill
                     activeKey={activeModelKey}
-                    activeLabel={externalSelection ? activeModel?.label ?? t("chat.model.externalUnavailable") : undefined}
+                    activeLabel={
+                      externalSelection
+                        ? (activeModel?.label ?? t("chat.model.externalUnavailable"))
+                        : undefined
+                    }
                     options={modelOptions}
                     onOpenChange={onModelPickerOpenChange}
                     onSelect={onModelChange}
-                    menuActions={variant === "main" && localRuntime && configurationAvailable &&
+                    menuActions={
+                      variant === "main" &&
+                      localRuntime &&
+                      configurationAvailable &&
                       !("noRepo" in pluginCommandTarget) && (
-                        <WorkspaceRuntimeVersionControls key={draftOwner} target={pluginCommandTarget} />
-                      )}
+                        <WorkspaceRuntimeVersionControls
+                          key={draftOwner}
+                          target={pluginCommandTarget}
+                        />
+                      )
+                    }
                     disabled={controlsDisabled}
                     compact={variant === "quickChat"}
                   />
@@ -2864,8 +2884,14 @@ export function ChatView({
                           ];
                           onForceSend(withAnchors, {
                             ...(sendBucket ? { bucket: sendBucket } : {}),
-                            ...(draftClientMessageId ? { clientMessageId: draftClientMessageId } : {}),
-                            ...rememberLinkSubmission(draft.trim(), undefined, draftClientMessageId),
+                            ...(draftClientMessageId
+                              ? { clientMessageId: draftClientMessageId }
+                              : {}),
+                            ...rememberLinkSubmission(
+                              draft.trim(),
+                              undefined,
+                              draftClientMessageId,
+                            ),
                             attachments: runAttachments,
                             displayText: displayPayload,
                           });
