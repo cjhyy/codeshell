@@ -1,9 +1,11 @@
 import { notifyFailure, notifyLocal, useRemoteNotice } from "./useRemoteNotice.js";
-import { sendMobileInput, MessageRejectedError, MessageRetiredError, type PreparedMessage } from "./mobileInput.js";
+import { sendMobileInput, MessageRejectedError, type PreparedMessage } from "./mobileInput.js";
 import {
   EMPTY_WORK_DIRECTORY,
   LocalInputError,
+  MobileInputNotSent,
   MobileSessionReads,
+  workSelectionRunning,
   type WorkSessionSnapshot,
 } from "./mobileSessionReads.js";
 import { RoomRecovery, type WriterCheck } from "./roomRecovery.js";
@@ -44,8 +46,6 @@ import type {
   ApprovalScope,
   ApprovalPathScope,
   MobileAttachmentSummary,
-  OutputHistoryRecoveryAcceptance,
-  OutputHistoryRecoveryResult,
   CcApprovalDecision,
   CcTranscriptSnapshot,
 } from "@cjhyy/code-shell-core";
@@ -69,11 +69,8 @@ import {
   recommendedAskLabels,
 } from "../lib/messageMappers.js";
 import { projectForCwd } from "../lib/format.js";
-import { MobileOutputClient } from "./mobileOutputClient.js";
-import { HistoryReadBusyError } from "./mobileHistoryReadQueue.js";
-import type { MobileRecoveryProgress } from "../lib/mobileOutputRecovery.js";
-import { MobileHistoryRecoveryRequests } from "./mobileHistoryRecoveryRequests.js";
-import { useRemoteSocket, type ResyncReason } from "./useRemoteSocket.js";
+import { useRemoteSocket } from "./useRemoteSocket.js";
+import { workActivityUnread, type WorkActivity } from "./workUnread.js";
 import { roomsThatStopped, SentRoomApprovals, useRoomAttention } from "./roomAttention.js";
 import { RoomBrowserModel, useRoomBrowser, useRoomListRequest } from "./useRoomBrowser.js";
 import {
@@ -92,16 +89,11 @@ import {
   markSessionUnread,
   markRoomSeqApplied,
   maxRoomSeq,
-  alignSessionEpoch,
-  pruneUnreadSessions,
   mergeSessionListPage,
   rawApprovalResolvedRoute,
   approvalMatchesRoute,
   approvalRouteKey,
   roomMessageSeq,
-  selectSessionReplayEntries,
-  type SessionReplayEntry,
-  type SessionStreamCursor,
   type ApprovalRoute,
 } from "./remoteAppSync.js";
 import { remotePlatform } from "../lib/platform.js";
@@ -117,7 +109,6 @@ import type { PendingApproval } from "./pendingApproval.js";
 import type { CcCliKind, RemoteApp, RemoteAppOptions, MobileSessionCreateTarget } from "./remoteAppTypes.js";
 
 const emptyWorkRead = (): WorkSessionSnapshot => EMPTY_WORK_DIRECTORY;
-const noWorkSubscription = () => () => {};
 
 /** How long a 一直等 waits for Core's deadline-free republish before it reports failure. */
 const KEEP_WAITING_ACK_MS = 15_000;
@@ -131,25 +122,22 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const optionsRef = useRef(options);
   optionsRef.current = options;
   // Token deltas are batched per frame; flush before any other inbound message.
-  const [sessionReads] = useState(() =>
-    options.workSessionV2 ? new MobileSessionReads(() => remotePlatform().storage()) : undefined,
-  );
+  const [sessionReads] = useState(() => new MobileSessionReads(() => remotePlatform().storage()));
   const workRead = useSyncExternalStore(
-    sessionReads?.subscribe ?? noWorkSubscription,
-    sessionReads?.getSnapshot ?? emptyWorkRead,
+    sessionReads.subscribe,
+    sessionReads.getSnapshot,
     emptyWorkRead,
   );
   const [chat, dispatchChat, streamBatcher] = useBatchedChatReducer(initialChatState);
-  const [legacySessions, setSessions] = useState<MobileSessionMeta[]>([]);
+  const [, setSessions] = useState<MobileSessionMeta[]>([]);
   const [sessionsHasMore, setSessionsHasMore] = useState(false);
   const sessionListCursorRef = useRef<string | null>(null);
   const sessionListScopeRef = useRef<string[] | undefined>(undefined);
   const sessionListSequenceRef = useRef(0);
-  const sessionListPagedRef = useRef(false);
   const sessionListRequestRef = useRef<
     { requestId: string; append: boolean; mark: number } | undefined
   >(undefined);
-  const [approvalBadges, approvalBadgeVersion] = useSessionApprovalBadges(Boolean(sessionReads));
+  const [approvalBadges, approvalBadgeVersion] = useSessionApprovalBadges(true);
   const sessionCatalogIdentityRef = useRef<string | undefined>(undefined);
   const clearSessionCatalog = useCallback(() => {
     setSessions([]);
@@ -187,11 +175,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   roomsRef.current = rooms;
   const [projects, setProjects] = useState<MobileProjectMeta[]>([]);
   const sessions = useMemo(
-    () =>
-      sessionReads
-        ? approvalBadges.project(listedWorkSessions(workRead, legacySessions, projects))
-        : legacySessions,
-    [legacySessions, projects, sessionReads, workRead, approvalBadges, approvalBadgeVersion],
+    () => approvalBadges.project(listedWorkSessions(workRead, projects)),
+    [projects, workRead, approvalBadges, approvalBadgeVersion],
   );
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
@@ -253,6 +238,19 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       ) => boolean)
     | null
   >(null);
+  // One send function per socket generation: a repeated auth.ok on the same
+  // socket keeps its Session handshake, a new socket gets a new one.
+  const workSenderRef = useRef<{ generation: number; send(event: import("@cjhyy/code-shell-core").MobileClientEvent): boolean }>(
+    undefined,
+  );
+  const workSender = (generation: number) => {
+    if (workSenderRef.current?.generation !== generation)
+      workSenderRef.current = {
+        generation,
+        send: (request) => sendRef.current?.(request, generation) ?? false,
+      };
+    return workSenderRef.current.send;
+  };
   const { settings: mobilePush, observe: observePush, cancel: cancelPush } = useRemotePush(sendRef);
   const [roomBrowserModel] = useState(() => new RoomBrowserModel((event, generation) => sendRef.current?.(event, generation) ?? false));
   const {
@@ -276,37 +274,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
   const conversationRevisionRef = useRef(0);
   const socketOnlineRef = useRef(false);
-  const historyWindowRef = useRef<
-    | { sessionId: string; id: string; hasEarlier: boolean; loading?: boolean; error?: string }
-    | undefined
-  >(undefined);
-  const [historyWindow, setHistoryWindow] = useState<typeof historyWindowRef.current>();
-  const [historyProgress, setHistoryProgress] = useState<{
-    sessionId: string;
-    progress: MobileRecoveryProgress;
-  }>();
-  const [outputHistory, setOutputHistory] = useState<{
-    sessionId: string;
-    failed: boolean;
-    historicalGap?: boolean;
-  }>();
-  const recoveryFencesRef = useRef(new Set<string>());
-  const outputWriteGenerationRef = useRef(0);
-  const applyingHistoryRef = useRef<string | undefined>(undefined);
-  const [historyRecovery] = useState(
-    () =>
-      new MobileHistoryRecoveryRequests({
-        send: (event) => sendRef.current?.(event) ?? false,
-        current: () => ({
-          sessionId: boundSessionRef.current,
-          roomId: activeRoomIdRef.current,
-          revision: conversationRevisionRef.current,
-          generation: connectionGenerationRef.current,
-          online: socketOnlineRef.current,
-        }),
-      }),
-  );
-  useEffect(() => () => historyRecovery.cancel(), [historyRecovery]);
   // A first send can use the Host's implicit session. Once an uncertain reply
   // identifies it, pin retries to that session even if the Host's selection moves.
   const uncertainMessageSessionsRef = useRef(new Map<string, string>());
@@ -358,7 +325,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     const pending = pendingCreateRef.current;
     if (!pending || (clientRequestId && pending.clientRequestId !== clientRequestId)) return false;
     clearTimeout(pending.timer);
-    sessionReads?.finishCreation(pending.clientRequestId);
+    sessionReads.finishCreation(pending.clientRequestId);
     pendingCreateRef.current = null;
     if (
       pending.replacesSessionId &&
@@ -478,18 +445,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
   /** Which session id the chat view is bound to (for filtering live stream). */
   const boundSessionRef = useRef<string | undefined>(undefined);
-  /** Observed/applied cursors always belong to the same Main process epoch. */
-  const sessionCursorsRef = useRef<Map<string, SessionStreamCursor>>(new Map());
-  /** A newly selected epoch must load its durable history before live recovery. */
-  const epochHistorySessionRef = useRef<string | undefined>(undefined);
-  const sessionCursor = useCallback((sessionId: string): SessionStreamCursor => {
-    let cursor = sessionCursorsRef.current.get(sessionId);
-    if (!cursor) {
-      cursor = { appliedSeq: 0, observedSeq: 0, awaitingSnapshot: false };
-      sessionCursorsRef.current.set(sessionId, cursor);
-    }
-    return cursor;
-  }, []);
   /** Highest room message seq seen per active room. Used as room.history cursor. */
   const lastRoomSeqRef = useRef<Map<string, number>>(new Map());
   /** Recent room seqs already folded into the reducer, for idempotent history/live merge. */
@@ -569,7 +524,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       if (
         !sendRef.current?.({
           type: "session.list",
-          ...(sessionReads && { legacyOnly: true }),
+          legacyOnly: true,
           requestId,
           ...(cursor ? { cursor } : {}),
           ...(sessionListScopeRef.current ? { cwds: sessionListScopeRef.current } : {}),
@@ -654,15 +609,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     [setLoadingKey],
   );
 
-  const wrapSessionEvents = useCallback(
-    (sessionId: string, events: unknown[]) =>
-      events.map((event) => ({
-        method: "agent/streamEvent",
-        params: { sessionId, event },
-      })),
-    [],
-  );
-
   const clearApprovalsIfTerminal = useCallback((events: unknown[]) => {
     if (
       events.some((event) => {
@@ -680,18 +626,28 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     }
   }, []);
 
-  const appendSessionEvents = useCallback(
-    (sessionId: string, events: unknown[]) => {
-      if (events.length === 0) return;
-      dispatchChat({ kind: "append", events: wrapSessionEvents(sessionId, events) });
-      clearApprovalsIfTerminal(events);
-    },
-    [clearApprovalsIfTerminal, wrapSessionEvents],
-  );
-
   const clearSessionUnread = useCallback((sessionId?: string) => {
     setUnreadSessionIds((prev) => clearUnreadSession(prev, sessionId));
   }, []);
+
+  // Another Session's newer activity marks its row, from the directory alone.
+  const workActivityRef = useRef<WorkActivity | undefined>(undefined);
+  useEffect(() => {
+    const open = activeRoomIdRef.current ? undefined : boundSessionRef.current;
+    const { activity, unread } = workActivityUnread(
+      workActivityRef.current,
+      workRead.status ? undefined : sessionReads.authorityKey(),
+      workRead.sessions,
+      open,
+    );
+    workActivityRef.current = activity;
+    if (unread.length)
+      setUnreadSessionIds((prev) => {
+        let next = prev;
+        for (const id of unread) next = markSessionUnread(next, id, open);
+        return next;
+      });
+  }, [workRead.sessions, workRead.status, sessionReads]);
 
   const sessionCwdById = useMemo(() => {
     const out = new Map<string, string | null>();
@@ -706,13 +662,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (settledApprovalRoutesRef.current.has(approvalRouteKey(a))) return;
     approvalBadges.request(a); // any session's request badges its row; cards stay bound
     if (a.expiresAt !== undefined && a.expiresAt <= Date.now()) return;
-    if (
-      applyingHistoryRef.current &&
-      (a.sessionId ?? boundSessionRef.current) === applyingHistoryRef.current
-    ) {
-      retiredApprovalsRef.current.add(a.requestId);
-      return;
-    }
     // Isolate to the bound session: an approval for some OTHER desktop session
     // must not pop on this phone's feed. If nothing is bound yet, auto-bind to
     // the approval's session (same first-coherent-conversation rule as streams)
@@ -739,192 +688,45 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     });
   }, []); // approvalBadges is stable
 
-  const legacySelectedSessionRef = useRef<string | undefined>(undefined);
-  const requestSessionHistory = useCallback(
-    (sessionId: string, select = false) => {
-      if (
-        (select && !sendRef.current?.({ type: "session.select", sessionId })) ||
-        !sendRef.current?.({ type: "session.history", sessionId })
-      ) {
-        setLoadingKey("sessionHistory", false);
-        notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
-        return false;
-      }
-      if (select) legacySelectedSessionRef.current = sessionId;
-      return true;
-    },
-    [setLoadingKey, setNotice],
-  );
-
-  const outputClientRef = useRef<MobileOutputClient | null>(null);
-  const outputClient = (outputClientRef.current ??= new MobileOutputClient({
-    send: (event) => sendRef.current?.(event) ?? false,
-    current: () => ({
-      sessionId: boundSessionRef.current,
-      roomId: activeRoomIdRef.current,
-      revision: conversationRevisionRef.current,
-    }),
-    historyWindow: (sessionId, window) => {
-      const previous = historyWindowRef.current;
-      const value = window
-        ? { sessionId, ...window }
-        : previous?.sessionId === sessionId
-          ? undefined
-          : previous;
-      historyWindowRef.current = value;
-      setHistoryWindow(value);
-    },
-    prependHistory: (sessionId, items) =>
-      dispatchChat({ kind: "prependHistory", sessionId, items }),
-    progress: (sessionId, progress) =>
-      setHistoryProgress((previous) =>
-        progress
-          ? { sessionId, progress }
-          : previous?.sessionId === sessionId
-            ? undefined
-            : previous,
-      ),
-    commit: (sessionId, result) => {
-      const cursor = sessionCursor(sessionId);
-      cursor.epoch = result.snapshot.epoch;
-      cursor.appliedSeq = result.snapshot.nextSeq - 1;
-      cursor.observedSeq = cursor.appliedSeq;
-      cursor.awaitingSnapshot = false;
-      cursor.historyUnpaired = undefined;
-      epochHistorySessionRef.current = undefined;
-      recoveryFencesRef.current.delete(sessionId);
-      setOutputHistory((previous) => ({
-        sessionId,
-        failed: false,
-        historicalGap:
-          (result.snapshot as { historicalGap?: true }).historicalGap ||
-          (previous?.sessionId === sessionId && previous.historicalGap) ||
-          undefined,
-      }));
-      dispatchChat({
-        kind: "hydrate",
-        chat: result.chat,
-        verifiedInputIds: result.verifiedInputIds ?? result.view?.verifiedInputIds,
-      });
-      setLoadingKey("sessionHistory", false);
-      clearLocalNotice("mobile.notice.sessionRecoveryHistoryOnly");
-    },
-    legacy: (sessionId, events?: Record<string, unknown>[]) => {
-      if (boundSessionRef.current !== sessionId || activeRoomIdRef.current) return;
-      // An explicit repair must prove its new journal before writes resume.
-      if (recoveryFencesRef.current.has(sessionId)) {
-        setLoadingKey("sessionHistory", false);
-        return;
-      }
-      if (events) {
-        // The output client has joined every bounded, selected legacy page.
-        // This proves saved display history, never a live output cursor.
-        epochHistorySessionRef.current = undefined;
-        const cursor = sessionCursor(sessionId);
-        cursor.historyUnpaired = true;
-        cursor.awaitingSnapshot = true;
-        dispatchChat({ kind: "replay", events });
-        dispatchChat({ kind: "stream_epoch_changed" });
-        notifyLocal(setNotice, "mobile.notice.sessionRecoveryHistoryOnly");
-        setLoadingKey("sessionHistory", false);
-        return;
-      }
-      epochHistorySessionRef.current = sessionId;
-      sessionCursor(sessionId).historyUnpaired = true;
-      requestSessionHistory(sessionId);
-    },
-    awaitingJournal: () => {
-      // A selected live producer has no prior output. No read/request remains
-      // pending while the user composes its first input.
-      setLoadingKey("sessionHistory", false);
-    },
-    failed: (sessionId) => {
-      recoveryFencesRef.current.add(sessionId);
-      setOutputHistory((previous) => ({
-        sessionId,
-        failed: true,
-        historicalGap: previous?.sessionId === sessionId ? previous.historicalGap : undefined,
-      }));
-      sessionCursor(sessionId).awaitingSnapshot = true;
-      dispatchChat({ kind: "stream_epoch_changed" });
-      setLoadingKey("sessionHistory", false);
-    },
-  }));
-  useEffect(() => () => outputClient.cancel(false), [outputClient]);
-
   const loadEarlierHistory = useCallback(async () => {
     if (activeRoomIdRef.current)
       return roomPager.load(activeRoomIdRef.current, (event) => sendRef.current?.(event) ?? false);
-    const window = historyWindowRef.current;
-    if (!window || window.loading || !window.hasEarlier)
-      throw new Error(t("mobile.historyRecovery.detailUnavailable"));
-    const current = () =>
-      historyWindowRef.current?.sessionId === window.sessionId &&
-      historyWindowRef.current?.id === window.id;
-    historyWindowRef.current = { ...window, loading: true, error: undefined };
-    setHistoryWindow(historyWindowRef.current);
-    try {
-      await outputClient.loadEarlier();
-    } catch (error) {
-      const message = t(
-        error instanceof HistoryReadBusyError
-          ? "mobile.historyRecovery.detailBusy"
-          : "mobile.historyRecovery.detailUnavailable",
-      );
-      if (current()) {
-        historyWindowRef.current = { ...historyWindowRef.current!, loading: false, error: message };
-        setHistoryWindow(historyWindowRef.current);
-      }
-      throw new Error(message, { cause: error });
-    } finally {
-      if (current() && historyWindowRef.current?.loading) {
-        historyWindowRef.current = { ...historyWindowRef.current, loading: false };
-        setHistoryWindow(historyWindowRef.current);
-      }
-    }
-  }, [outputClient, roomPager]);
-  const loadBrowserActivity = useCallback(
-    (ids: string[]) => outputClient.loadBrowserActivity(ids),
-    [outputClient],
-  );
-  const loadHistoryDetail = useCallback(
-    async (ref: string) => {
-      try {
-        return await outputClient.loadDetail(ref);
-      } catch (error) {
-        throw new Error(
-          t(
-            error instanceof HistoryReadBusyError
-              ? "mobile.historyRecovery.detailBusy"
-              : "mobile.historyRecovery.detailUnavailable",
-          ),
-          { cause: error },
-        );
-      }
-    },
-    [outputClient],
-  );
+    throw new Error(t("mobile.historyRecovery.detailUnavailable"));
+  }, [roomPager]);
   const beginSessionRead = useWorkSessionSelection({
-    sessionReads, outputClient, requestSessionHistory, pendingCreateRef, boundSessionRef,
-    unsentCreatedSessionRef, sendRef,
+    sessionReads, pendingCreateRef, boundSessionRef, unsentCreatedSessionRef, sendRef,
   });
+  /** The Host registered this created Session: read it under the root it was created in. */
   const observeOriginalRegistration = useCallback((id: string) => {
-    const source = replacementSourceRef.current;
+    const replacement = replacementSourceRef.current;
+    const unsent = unsentCreatedSessionRef.current;
+    const draft = sessionReads.getSnapshot().draftTarget;
+    const source = replacement?.sessionId === id ? replacement
+      : unsent?.sessionId === id ? unsent
+        : draft?.sessionId === id
+          ? { target: { projectId: draft.projectId }, cwd: draft.cwd, authority: sessionReads.authorityKey() }
+          : undefined;
     retireUnusedSession(id);
-    if (!sessionReads || source?.sessionId !== id || !source.authority) return;
-    const generation = connectionGenerationRef.current;
+    if (!source?.authority) return;
+    // A reconnect to the same Host and device resumes this read; navigation ends it.
     const revision = conversationRevisionRef.current;
     const current = () => socketOnlineRef.current && !activeRoomIdRef.current &&
       boundSessionRef.current === id && !pendingCreateRef.current &&
-      connectionGenerationRef.current === generation && conversationRevisionRef.current === revision &&
-      sessionReads.authorityKey() === source.authority;
+      conversationRevisionRef.current === revision && sessionReads.authorityKey() === source.authority;
     const root = workDraftRoot(source);
     if (root && current()) beginSessionRead(id, true, { ...root, current });
-  }, [beginSessionRead, retireUnusedSession, sessionReads, replacementSourceRef]);
+  }, [beginSessionRead, retireUnusedSession, sessionReads, replacementSourceRef, unsentCreatedSessionRef]);
+  // A fresh Session the authorized directory now lists was registered meanwhile.
+  const freshListed = workRead.selection?.phase === "fresh" &&
+    workRead.sessions.some((row) => row.sessionId === workRead.selection?.sessionId)
+    ? workRead.selection.sessionId
+    : undefined;
+  useEffect(() => {
+    if (freshListed) observeOriginalRegistration(freshListed);
+  }, [freshListed, observeOriginalRegistration]);
   const workReadPhase = workRead.selection?.phase;
   useEffect(() => {
-    if (workReadPhase && workReadPhase !== "loading" && workReadPhase !== "legacy")
-      setLoadingKey("sessionHistory", false);
+    if (workReadPhase && workReadPhase !== "loading") setLoadingKey("sessionHistory", false);
   }, [workReadPhase, setLoadingKey]);
 
   const reloadHistory = useCallback(() => {
@@ -946,10 +748,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   /** Leave the current conversation for a CLI room this tab opens or created. */
   const beginCcConversation = useCallback(() => {
-    outputClient.cancel();
-    sessionReads?.deselect();
+    sessionReads.deselect();
     clearTimeout(pendingCreateRef.current?.timer);
-    sessionReads?.finishCreation();
+    sessionReads.finishCreation();
     pendingCreateRef.current = null;
     retireUnusedSession();
     creationPermissionEchoRef.current = null;
@@ -957,12 +758,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setLoadingKey("sessionHistory", false);
     setLoadingKey("roomHistory", false);
     roomCatchupRef.current = undefined;
-  }, [outputClient, sessionReads, retireUnusedSession, setLoadingKey]);
+  }, [sessionReads, retireUnusedSession, setLoadingKey]);
 
   const {
     handle: handleGoalConsent,
     select: selectGoalConsent,
-    supported: goalConsentSupported,
+
     consent: goalConsent,
     reply: replyGoalConsent,
   } = useRemoteGoalConsent({
@@ -973,16 +774,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       socketOnlineRef.current &&
       workRead.selection?.phase !== "denied" &&
       !loading.sessionHistory &&
-      !!boundSessionRef.current &&
-      !recoveryFencesRef.current.has(boundSessionRef.current),
+      !!boundSessionRef.current,
   });
 
   const goalControls = useRemoteGoalControls({
     sessionId: activeRoomId ? undefined : activeSessionId,
     outputRevision:
-      !activeRoomId && workRead.selection?.phase === "v2" &&
+      !activeRoomId && workRead.selection?.phase === "ready" &&
       workRead.selection.sessionId === activeSessionId
-        ? workRead.selection.output?.state.stateVersion
+        ? workRead.selection.session?.watermark
         : undefined,
     epoch: conversationRevisionRef.current,
     selection: () => ({
@@ -990,8 +790,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       epoch: conversationRevisionRef.current,
     }),
     loading: loading.sessionHistory,
-    blocked: !!activeSessionId && recoveryFencesRef.current.has(activeSessionId),
+    blocked: false,
     chat,
+    running: workSelectionRunning(workRead.selection, activeRoomId ? undefined : activeSessionId),
     send: (event) => sendRef.current?.(event) ?? false,
     publish: (event, expected) => dispatchChat({ kind: "goalProjection", raw: event, expected }),
     notice: setNotice,
@@ -1032,12 +833,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         }
         setWriter(undefined);
         const pending = pendingCreateRef.current;
-        if (sessionReads && pending && pending.connectionGeneration !== generation &&
+        if (pending && pending.connectionGeneration !== generation &&
             failSessionCreation(pending.clientRequestId))
           notifyLocal(setNotice, "mobile.notice.createInterrupted");
-        sessionReads?.connect(event, (request) => sendRef.current?.(request, generation) ?? false);
+        sessionReads.connect(event, workSender(generation));
         const unused = unsentCreatedSessionRef.current ?? replacementSourceRef.current;
-        if (sessionReads && unused && unused.authority !== sessionReads.authorityKey())
+        if (unused && unused.authority !== sessionReads.authorityKey())
           retireUnusedSession();
       }
       const patchOpenedRoom = (roomId: string, opened: OpenedRoom) =>
@@ -1074,7 +875,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         cc?: { sessionId: string; cwd: string },
         transcript?: CcTranscriptSnapshot,
       ) => {
-        outputClient.cancel();
         if (activeRoomIdRef.current && activeRoomIdRef.current !== roomId)
           sendRef.current?.({
             type: "ccRoom.unsubscribeTranscript",
@@ -1090,7 +890,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         ccHistoryCwdRef.current = cc?.cwd;
         ccBacklogLoadedRef.current = !cc?.cwd;
         boundSessionRef.current = undefined;
-        legacySelectedSessionRef.current = undefined;
         roomCatchupRef.current = undefined;
         setApprovals([]);
         setLoadingKey("sessionHistory", false);
@@ -1119,20 +918,17 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         return;
       }
       streamBatcher.flush();
-      if (sessionReads?.observe(event)) return;
+      if (sessionReads.observe(event)) return;
       if (observePush(event)) return;
       if (terminal.accept(event) || roomItemDetails.accept(event, generation)) return;
       const unsent = unsentCreatedSessionRef.current;
       const source = unsent ?? replacementSourceRef.current;
       if (
         source &&
-        ((event.type === "session.stream" && event.sessionId === source.sessionId) ||
-          (event.type === "session.list.ok" &&
-            event.sessions.some((session) => session.id === source.sessionId)))
-      ) {
+        event.type === "session.list.ok" &&
+        event.sessions.some((session) => session.id === source.sessionId)
+      )
         observeOriginalRegistration(source.sessionId);
-        if (!sessionReads && event.type === "session.list.ok") queueMicrotask(() => requestActiveResyncRef.current());
-      }
       if (
         event.type === "auth.ok" &&
         unsent &&
@@ -1144,7 +940,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         replacementSourceRef.current = unsent;
         setEmptySessionReplacement({ fromSessionId: unsent.sessionId, status: "pending" });
         setLoadingKey("sessionHistory", false);
-        setOutputHistory(undefined);
       }
       if (handleGoalConsent(event) || goalControls.handle(event)) return;
       const created = ccRoomCreate.handle(event);
@@ -1162,7 +957,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           sessionCatalogIdentityRef.current = identity;
         }
         approvalBadges.connect(() => sessionListRequestRef.current || requestSessionList());
-        if (sessionReads) requestSessionList();
+        requestSessionList();
         unsentCreatedSessionRef.current = null;
         setComposerGeneration(event.capabilities?.composer === 1 ? generation : undefined);
         fileAttachmentsRef.current = event.capabilities?.fileAttachments === 1;
@@ -1173,24 +968,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         turnQueueSupportedRef.current = event.capabilities?.turnQueue === 1;
         setTurnQueueSupported(turnQueueSupportedRef.current);
       }
-      if (sessionReads &&
-          "sessionId" in event &&
-          sessionReads.blocksLegacy(event.sessionId) &&
-          (event.type === "session.snapshot" || event.type === "session.history.ok" || event.type === "session.stream")
-      ) {
-        if (event.type === "session.stream") void sessionReads.refresh();
-        return;
-      }
-      if (historyRecovery.observe(event)) return;
-      if (
-        "sessionId" in event &&
-        event.sessionId === applyingHistoryRef.current &&
-        (event.type === "session.snapshot" ||
-          event.type === "session.history.ok" ||
-          event.type === "session.stream")
-      )
-        return;
-      if (outputClient.observe(event)) return;
       observeRoomAttention(event, activeRoomIdRef.current);
       observeRoomReview(event);
       observeSubagents(event);
@@ -1210,7 +987,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             creation.connectionGeneration === connectionGenerationRef.current;
           const mayBind = event.clientRequestId
             ? currentCreation && creation.clientRequestId === event.clientRequestId
-            : (!sessionReads || !creation) && (!emptySessionReplacementRef.current ||
+            : !creation && (!emptySessionReplacementRef.current ||
                 emptySessionReplacementRef.current.status === "complete") &&
               (event.clientMessageId
                 ? Boolean(
@@ -1218,22 +995,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
                   waiter.conversationRevision === conversationRevisionRef.current &&
                   waiter.connectionGeneration === connectionGenerationRef.current,
                 )
-                : !sessionReads);
+                : false);
           const created = currentCreation && mayBind &&
             (event.clientRequestId || !event.clientMessageId) && event.sessionId;
           if (created) {
-            const authority = sessionReads?.authorityKey();
-            if (
-              sessionReads &&
-              !confirmsWorkCreation(event, creation, replacementSourceRef.current, authority)
-            ) {
+            const authority = sessionReads.authorityKey();
+            if (!confirmsWorkCreation(event, creation, replacementSourceRef.current, authority)) {
               failSessionCreation(creation.clientRequestId);
               notifyLocal(setNotice, "mobile.notice.workspaceUnconfirmed");
               break;
             }
             clearTimeout(creation.timer);
             pendingCreateRef.current = null;
-            legacySelectedSessionRef.current = created;
             if (event.clientRequestId) {
               const target = acceptedSessionTarget(event, creation.target);
               unsentCreatedSessionRef.current = {
@@ -1244,7 +1017,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
                 cwd: event.cwd,
               };
               const root = workDraftRoot({ target, cwd: event.cwd });
-              if (root) sessionReads?.pinDraftTarget(created, root);
+              if (root) sessionReads.pinDraftTarget(created, root);
               if (creation.replacesSessionId) {
                 replacementSourceRef.current = null;
                 setEmptySessionReplacement({
@@ -1303,17 +1076,11 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             setActiveSessionId(event.sessionId);
             boundSessionRef.current = event.sessionId;
             clearSessionUnread(event.sessionId);
-            if (sessionReads && sessionReads.getSnapshot().selection?.sessionId !== event.sessionId)
+            if (sessionReads.getSnapshot().selection?.sessionId !== event.sessionId)
               beginSessionRead(event.sessionId);
-            if (created) sessionReads?.finishCreation(creation.clientRequestId, event.sessionId);
+            if (created) sessionReads.finishCreation(creation.clientRequestId, event.sessionId);
           }
           if (mayBind && "cwd" in event) setActiveSessionCwd(event.cwd ?? null);
-          if (!sessionReads && mayBind && event.sessionId && event.modelKey) {
-            // A newly started external producer has no old subscription. Recover
-            // its first journal entries and subscribe before live output continues.
-            if (outputClient.begin(event.sessionId))
-              setLoadingKey("sessionHistory", outputClient.pending(event.sessionId));
-          }
           // A freshly minted session won't be on disk until its first turn, so
           // pull the list now so the new conversation shows up as a row.
           requestSessionList();
@@ -1430,16 +1197,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           break;
         case "session.list.ok": {
           // Socket liveness probes still use the original catalog envelope.
-          if (sessionReads && !event.requestId) break;
+          if (!event.requestId) break;
           const pending = sessionListRequestRef.current;
-          if (event.requestId) {
-            if (event.requestId !== pending?.requestId) break;
-            sessionListPagedRef.current = true;
-          } else if (sessionListPagedRef.current || (pending && event.nextCursor !== undefined)) {
-            // Socket health probes have no request id and must not replace a
-            // selected project's list or discard already loaded pages.
-            break;
-          }
+          if (event.requestId !== pending?.requestId) break;
           sessionListRequestRef.current = undefined;
           sessionListCursorRef.current = event.nextCursor ?? null;
           setSessionsHasMore(Boolean(event.nextCursor));
@@ -1455,17 +1215,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           const staleBadges = approvalBadges.snapshot(ids, pending?.mark ?? 0);
           // A page, project or legacy-only list is only part of the catalog, so its missing
           // ids do not prove that another conversation or its unread marker was deleted.
-          setUnreadSessionIds((prev) =>
-            clearUnreadSession(
-              event.nextCursor === undefined && !sessionReads
-                ? pruneUnreadSessions(
-                    prev,
-                    event.sessions.map((session) => session.id),
-                  )
-                : prev,
-              event.activeSessionId,
-            ),
-          );
+          setUnreadSessionIds((prev) => clearUnreadSession(prev, event.activeSessionId));
           setLoadingKey("sessions", false);
           if (
             event.activeSessionId &&
@@ -1492,186 +1242,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               setActiveSessionCwd(undefined);
           }
           if (staleBadges) requestSessionList(); // a resolution followed this request
-          break;
-        }
-        case "session.history.ok":
-          if (outputClient.owns(event.sessionId)) break;
-          // Only apply if it's the session we're currently viewing.
-          if (event.sessionId === boundSessionRef.current && !activeRoomIdRef.current) {
-            const cursor = sessionCursor(event.sessionId);
-            // An earlier retry may finish after a fresh live turn starts.
-            // Only an explicitly requested history can replace that projection.
-            if (
-              cursor.historyUnpaired !== undefined &&
-              epochHistorySessionRef.current !== event.sessionId
-            )
-              break;
-            dispatchChat({ kind: "replay", events: event.events });
-            if (epochHistorySessionRef.current === event.sessionId) {
-              epochHistorySessionRef.current = undefined;
-              dispatchChat({ kind: "stream_epoch_changed" });
-              // History carries no live cursor. A full snapshot could repeat
-              // a reply already saved here, so keep the durable projection
-              // until a subsequent top-level start proves a fresh boundary.
-              cursor.historyUnpaired = true;
-              cursor.awaitingSnapshot = true;
-              notifyLocal(setNotice, "mobile.notice.sessionRecoveryHistoryOnly");
-            }
-            setLoadingKey("sessionHistory", false);
-          }
-          break;
-        case "session.snapshot": {
-          if (outputClient.owns(event.sessionId)) {
-            outputClient.advanceSnapshot(event.sessionId, event.outputCursor);
-            break;
-          }
-          if (event.sessionId !== boundSessionRef.current || activeRoomIdRef.current) break;
-          if (epochHistorySessionRef.current === event.sessionId) break;
-          const session = sessionCursor(event.sessionId);
-          if (event.outputCursor && outputClient.begin(event.sessionId)) {
-            session.awaitingSnapshot = true;
-            break;
-          }
-          const changed = alignSessionEpoch(session, event.epoch);
-          if (session.historyUnpaired) break;
-          if (changed) {
-            dispatchChat({ kind: "stream_epoch_changed" });
-            setApprovals([]);
-            session.awaitingSnapshot = true;
-          }
-          // After a restart only a full new-domain prefix can release the
-          // barrier. An older filtered reply (or an evicted prefix) cannot.
-          if (
-            session.awaitingSnapshot &&
-            event.nextSeq > 1 &&
-            !event.entries.some((entry) => entry.seq === 1)
-          ) {
-            if (changed) {
-              sendRef.current?.({
-                type: "session.sync",
-                sessionId: event.sessionId,
-                sinceSeq: 0,
-                epoch: session.epoch,
-              });
-            } else {
-              notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
-            }
-            setLoadingKey("sessionHistory", false);
-            break;
-          }
-          if (
-            event.entries.some(
-              (entry, index) =>
-                entry.seq > session.appliedSeq &&
-                entry.seq !==
-                  (index > 0 ? event.entries[index - 1]!.seq + 1 : session.appliedSeq + 1),
-            )
-          ) {
-            session.awaitingSnapshot = true;
-            if (!outputClient.begin(event.sessionId))
-              notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
-            setLoadingKey("sessionHistory", false);
-            break;
-          }
-          const appliedSeq = session.appliedSeq;
-          const { events, cursor } = selectSessionReplayEntries(
-            event.entries as SessionReplayEntry[],
-            appliedSeq,
-          );
-          session.appliedSeq = cursor;
-          session.observedSeq = Math.max(session.observedSeq, cursor);
-          session.awaitingSnapshot = false;
-          appendSessionEvents(event.sessionId, events);
-          setLoadingKey("sessionHistory", false);
-          break;
-        }
-        case "session.stream": {
-          if (!Number.isSafeInteger(event.seq) || event.seq < 1) break;
-          const session = sessionCursor(event.sessionId);
-          const hadCursor =
-            session.epoch !== undefined || session.appliedSeq > 0 || session.observedSeq > 0;
-          const changed = alignSessionEpoch(session, event.epoch);
-          if (changed) session.awaitingSnapshot = hadCursor || event.seq > 1;
-          if (event.seq <= session.observedSeq) break;
-          session.observedSeq = event.seq;
-          if (activeRoomIdRef.current) {
-            setUnreadSessionIds((prev) => markSessionUnread(prev, event.sessionId));
-            break;
-          }
-          if (boundSessionRef.current) {
-            if (event.sessionId !== boundSessionRef.current) {
-              setUnreadSessionIds((prev) =>
-                markSessionUnread(prev, event.sessionId, boundSessionRef.current),
-              );
-              break;
-            }
-          } else if (pendingCreateRef.current) {
-            // Another task's output while a new session awaits its acceptance:
-            // binding it would move the new conversation (and its draft) there.
-            setUnreadSessionIds((prev) => markSessionUnread(prev, event.sessionId));
-            break;
-          } else {
-            boundSessionRef.current = event.sessionId;
-            setActiveSessionId(event.sessionId);
-            setActiveSessionCwd(sessionCwdById.get(event.sessionId));
-          }
-          clearSessionUnread(event.sessionId);
-          const rawOutput = event.event as { outputCursor?: string } | null;
-          if (changed && outputClient.owns(event.sessionId)) outputClient.begin(event.sessionId);
-          if (
-            !outputClient.owns(event.sessionId) &&
-            rawOutput?.outputCursor &&
-            outputClient.begin(event.sessionId)
-          ) {
-            session.awaitingSnapshot = true;
-          }
-          const held = outputClient.hold(event.sessionId, event.event);
-          if (held === "pending") break;
-          if (held === "covered") {
-            if (event.seq === session.appliedSeq + 1) session.appliedSeq = event.seq;
-            else if (event.seq > session.appliedSeq + 1) {
-              session.awaitingSnapshot = true;
-              if (!outputClient.catchUp(event.sessionId)) outputClient.begin(event.sessionId);
-            }
-            break;
-          }
-          if (!changed && !session.awaitingSnapshot && event.seq > session.appliedSeq + 1) {
-            session.awaitingSnapshot = true;
-            if (!outputClient.catchUp(event.sessionId) && !outputClient.begin(event.sessionId))
-              notifyLocal(setNotice, "mobile.notice.sessionRecoveryIncomplete");
-            break;
-          }
-          if (changed) {
-            dispatchChat({ kind: "stream_epoch_changed" });
-            setApprovals([]);
-            session.awaitingSnapshot = hadCursor || event.seq > 1;
-            if (session.awaitingSnapshot && epochHistorySessionRef.current !== event.sessionId) {
-              // Main captures/replies synchronously on this ordered socket.
-              // Its full snapshot covers every live frame preceding the reply,
-              // so waiting needs no unbounded client-side event journal.
-              sendRef.current?.({
-                type: "session.sync",
-                sessionId: event.sessionId,
-                sinceSeq: 0,
-                epoch: session.epoch,
-              });
-            }
-          }
-          if (session.historyUnpaired && epochHistorySessionRef.current !== event.sessionId) {
-            const raw = event.event as Record<string, unknown> | null;
-            if (raw?.type === "stream_request_start" && !raw.agentId) {
-              session.historyUnpaired = false;
-              session.awaitingSnapshot = false;
-              // Every older snapshot entry is either already in history or
-              // unprovable. None may be replayed into this new live turn.
-              session.appliedSeq = event.seq - 1;
-              clearLocalNotice("mobile.notice.sessionRecoveryHistoryOnly");
-            }
-          }
-          if (session.awaitingSnapshot || event.seq <= session.appliedSeq) break;
-          session.appliedSeq = event.seq;
-          appendSessionEvents(event.sessionId, [event.event]);
-          outputClient.applied(event.sessionId, event.event);
           break;
         }
         case "permission.mode":
@@ -2092,7 +1662,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       retireUnusedSession,
       beginSessionRead,
       sessionReads,
-      appendSessionEvents,
       clearApproval,
       clearLocalNotice,
       clearSessionUnread,
@@ -2106,12 +1675,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       rememberRoomMessages,
       requestRoomCatchup,
       requestSessionList,
-      requestSessionHistory,
       sessionCwdById,
       setLoadingKey,
       settleMessageAck,
       setNotice,
-      sessionCursor,
       streamBatcher,
       terminal,
     ],
@@ -2197,8 +1764,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       //   - event with no sessionId while unbound → drop (can't attribute it)
       if (obj.method === "agent/streamEvent" && obj.params) {
         if (activeRoomIdRef.current) return; // room view owns the feed
-        if (applyingHistoryRef.current === boundSessionRef.current && applyingHistoryRef.current)
-          return;
         const params = obj.params as Record<string, unknown>;
         const sid = typeof params.sessionId === "string" ? params.sessionId : undefined;
         if (sid && (sid === unsentCreatedSessionRef.current?.sessionId ||
@@ -2216,11 +1781,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         } else {
           return;
         }
-        if (sessionReads?.blocksLegacy(boundSessionRef.current)) {
-          void sessionReads.refresh();
-          return;
-        }
-        if (outputClient.rejectUnsequenced(boundSessionRef.current!)) return;
+        if (sessionReads.blocksLegacy(boundSessionRef.current)) return;
         streamBatcher.push(raw);
         clearApprovalsIfTerminal([params.event]);
       }
@@ -2238,8 +1799,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
 
   const requestActiveResync = useCallback(
-    (reason?: ResyncReason) => {
-      if (applyingHistoryRef.current) return;
+    () => {
       const roomId = activeRoomIdRef.current;
       if (roomId) {
         const ccSessionId = ccHistorySessionRef.current;
@@ -2273,45 +1833,19 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         unsentCreatedSessionRef.current.generation === connectionGenerationRef.current
       )
         return;
-      if (sessionReads) {
-        const selection = sessionReads.getSnapshot().selection;
-        if (selection?.sessionId !== sessionId || selection.phase !== "legacy" ||
-            reason === "online" || reason === "handoff") {
-          beginSessionRead(sessionId);
-          return;
-        }
-      }
-      const cursor = sessionCursor(sessionId);
-      const recovery = outputClient.resync(sessionId);
-      if (recovery) {
-        if (recovery === "started") {
-          cursor.awaitingSnapshot = outputClient.pending(sessionId);
-          setLoadingKey("sessionHistory", cursor.awaitingSnapshot);
-        }
+      // The shared client restores an open Session itself after a reconnect.
+      const selection = sessionReads.getSnapshot().selection;
+      if (selection?.sessionId !== sessionId) {
+        beginSessionRead(sessionId);
         return;
       }
-      // Journal recovery already reselects. Legacy replay needs a new viewer grant
-      // after reconnect, but passively observed output never selects a session.
-      if (
-        (reason === "online" || reason === "handoff") &&
-        (turnQueueSupportedRef.current || goalConsentSupported.current) &&
-        legacySelectedSessionRef.current === sessionId
-      )
-        sendRef.current?.({ type: "session.select", sessionId });
-      if (epochHistorySessionRef.current === sessionId || cursor.historyUnpaired) {
-        epochHistorySessionRef.current = sessionId;
-        setLoadingKey("sessionHistory", true);
-        requestSessionHistory(sessionId);
-        return;
-      }
-      sendRef.current?.({
-        type: "session.sync",
-        sessionId,
-        sinceSeq: cursor.awaitingSnapshot ? 0 : cursor.appliedSeq,
-        ...(cursor.epoch ? { epoch: cursor.epoch } : {}),
-      });
+      // Only a Session open in its authorized scope may be bound; its open binds it.
+      if (selection.phase !== "ready") return;
+      // Rebinding the viewer makes the Host replay the Session's pending
+      // approvals, so a request whose decision never arrived regains its card.
+      sendRef.current?.({ type: "session.select", sessionId });
     },
-    [beginSessionRead, sessionReads, goalConsentSupported, setLoadingKey, sessionCursor, requestRoomCatchup, requestSessionHistory],
+    [beginSessionRead, sessionReads, setLoadingKey, requestRoomCatchup],
   );
   requestActiveResyncRef.current = requestActiveResync;
 
@@ -2322,25 +1856,27 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   });
   useEffect(() => cancelPush, [socket.connectionGeneration, cancelPush]);
   useEffect(() => {
-    if (!sessionReads || socket.connectionGeneration !== connectionGenerationRef.current) return;
+    if (socket.connectionGeneration !== connectionGenerationRef.current) return;
     if (socket.status !== "online") {
       const revoked = socket.status === "unpaired" || socket.accountAccessRequired === true;
       if (revoked) retireUnusedSession();
       sessionReads.disconnect(revoked);
-      return;
     }
-    const output = setInterval(() => {
-      if (!remotePlatform().isHidden() && !activeRoomIdRef.current) void sessionReads.refresh();
-    }, 1_500);
-    const directory = setInterval(() => {
-      if (!remotePlatform().isHidden()) void sessionReads.refreshCatalog();
-    }, 10_000);
-    return () => {
-      clearInterval(output);
-      clearInterval(directory);
-    };
   }, [sessionReads, socket.status, socket.connectionGeneration, socket.accountAccessRequired, retireUnusedSession]);
-  useEffect(() => () => sessionReads?.disconnect(), [sessionReads]);
+  useEffect(() => {
+    // Without push the shared client polls the open Session, in the foreground only.
+    const platform = remotePlatform();
+    sessionReads.setForeground(!platform.isHidden());
+    const ignore = () => {};
+    return platform.subscribeLifecycle({
+      online: ignore,
+      focus: ignore,
+      pageshow: ignore,
+      visible: () => sessionReads.setForeground(true),
+      hidden: () => sessionReads.setForeground(false),
+    });
+  }, [sessionReads]);
+  useEffect(() => () => sessionReads.disconnect(), [sessionReads]);
   sendRef.current = (event, generation) =>
     socket.send(event.type === "session.select" ? selectGoalConsent(event) : event, generation);
   useEffect(() => {
@@ -2374,17 +1910,19 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       return;
     const generation = connectionGenerationRef.current;
     const revision = conversationRevisionRef.current;
-    if (sessionReads) {
-      const needsNew = await sessionReads.needsNewSelection(source.sessionId, source.authority)
-        .catch(() => undefined);
-      if (replacementSourceRef.current !== source || generation !== connectionGenerationRef.current ||
-          revision !== conversationRevisionRef.current || pendingCreateRef.current || !socketOnlineRef.current)
-        return;
-      if (!needsNew) {
-        if (needsNew === undefined) setEmptySessionReplacement({ fromSessionId: source.sessionId, status: "failed" });
-        else observeOriginalRegistration(source.sessionId);
-        return;
-      }
+    // null: the reader's socket has not finished its handshake; its directory read retries.
+    const needsNew = await sessionReads.needsNewSelection(source.sessionId, source.authority)
+      .catch((error: unknown) => (error instanceof MobileInputNotSent ? null : undefined));
+    if (replacementSourceRef.current !== source || generation !== connectionGenerationRef.current ||
+        revision !== conversationRevisionRef.current || pendingCreateRef.current || !socketOnlineRef.current ||
+        needsNew === null)
+      return;
+    if (!needsNew) {
+      if (needsNew === undefined) {
+        setEmptySessionReplacement({ fromSessionId: source.sessionId, status: "failed" });
+        notifyLocal(setNotice, "mobile.notice.replaceConnectionChanged");
+      } else observeOriginalRegistration(source.sessionId);
+      return;
     }
     const clientRequestId =
       globalThis.crypto?.randomUUID?.() ??
@@ -2405,42 +1943,21 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }, 30_000),
     };
     setEmptySessionReplacement({ fromSessionId: source.sessionId, status: "pending" });
-    outputClient.cancel(false);
     setLoadingKey("sessionHistory", false);
     if (!sendRef.current?.(request, generation)) {
       failSessionCreation(clientRequestId);
       notifyLocal(setNotice, "mobile.notice.replaceConnectionChanged");
-    } else sessionReads?.suspendSelection();
-  }, [failSessionCreation, outputClient, setEmptySessionReplacement, setLoadingKey, setNotice, sessionReads, observeOriginalRegistration]);
+    } else sessionReads.suspendSelection();
+  }, [failSessionCreation, setEmptySessionReplacement, setLoadingKey, setNotice, sessionReads, observeOriginalRegistration]);
 
   useEffect(() => {
-    // A renewed relay socket replaced the one a create went out on, and dropped its
-    // reply. Ask again under the same id on the socket that can hear the answer.
-    const creation = pendingCreateRef.current;
-    if (
-      socket.status === "online" &&
-      !sessionReads && creation &&
-      creation.connectionGeneration !== socket.connectionGeneration &&
-      sendRef.current?.(creation.request, socket.connectionGeneration)
-    )
-      creation.connectionGeneration = socket.connectionGeneration;
     if (
       socket.status === "online" &&
       emptySessionReplacementRef.current?.status === "pending" &&
       !pendingCreateRef.current
     )
       retryEmptySessionReplacement();
-  }, [socket.status, socket.connectionGeneration, retryEmptySessionReplacement, sessionReads]);
-
-  useEffect(() => {
-    historyRecovery.cancel();
-  }, [
-    historyRecovery,
-    activeSessionId,
-    activeRoomId,
-    activeProjectId,
-    socket.connectionGeneration,
-  ]);
+  }, [socket.status, socket.connectionGeneration, workRead.sessions, retryEmptySessionReplacement]);
 
   useEffect(() => {
     if (socket.connectionGeneration !== connectionGenerationRef.current) return;
@@ -2461,8 +1978,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     sessionListRequestRef.current = undefined;
     setLoadingKey("sessions", false);
     approvalBadges.disconnect(); // offline, nothing proves what still waits
-    outputClient.cancel(false);
-    historyRecovery.cancel();
     roomCatchupRef.current = undefined;
     setLoadingKey("sessionHistory", false);
     setLoadingKey("roomHistory", false);
@@ -2488,103 +2003,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   }, [socket.status, socket.connectionGeneration, failSessionCreation, setNotice, approvalBadges]);
 
   // ── actions ────────────────────────────────────────────────────────────
-  const getSessionOutputRecoveryPlan = useCallback(
-    async (sessionId: string) => {
-      const revision = conversationRevisionRef.current;
-      const generation = connectionGenerationRef.current;
-      const plan = await historyRecovery.plan(sessionId);
-      if (
-        plan.status === "blocked" &&
-        plan.reason === "not_needed" &&
-        plan.sessionId === sessionId &&
-        socketOnlineRef.current &&
-        !activeRoomIdRef.current &&
-        boundSessionRef.current === sessionId &&
-        conversationRevisionRef.current === revision &&
-        connectionGenerationRef.current === generation &&
-        recoveryFencesRef.current.has(sessionId)
-      ) {
-        // A transient browser read failure need not imply damaged Host history.
-        // Retry one normal read after the Host says repair is unnecessary. Only
-        // outputClient.commit's fresh journal/snapshot proof may unlock writes.
-        reloadHistory();
-      }
-      return plan;
-    },
-    [historyRecovery, reloadHistory],
-  );
-  const applySessionOutputRecovery = useCallback(
-    async (
-      sessionId: string,
-      acceptance: OutputHistoryRecoveryAcceptance,
-    ): Promise<OutputHistoryRecoveryResult> => {
-      if (
-        !socketOnlineRef.current ||
-        activeRoomIdRef.current ||
-        boundSessionRef.current !== sessionId ||
-        applyingHistoryRef.current
-      )
-        throw new Error(t("mobile.notice.recoverySelectionChanged"));
-      recoveryFencesRef.current.add(sessionId);
-      applyingHistoryRef.current = sessionId;
-      outputWriteGenerationRef.current++;
-      for (const [id, intent] of preparedMessagesRef.current)
-        if (!intent.roomId) preparedMessagesRef.current.delete(id);
-      setOutputHistory((previous) => ({
-        sessionId,
-        failed: true,
-        historicalGap: previous?.sessionId === sessionId ? previous.historicalGap : undefined,
-      }));
-      const error = new MessageRetiredError(t("mobile.historyRecovery.noReplay"));
-      for (const upload of uploadAbortsRef.current) upload.abort(error);
-      for (const waiter of uploadWaitersRef.current.values()) {
-        clearTimeout(waiter.timer);
-        waiter.reject(error);
-      }
-      uploadWaitersRef.current.clear();
-      for (const [id, waiter] of messageAckWaitersRef.current) {
-        clearTimeout(waiter.timer);
-        waiter.reject(error);
-        messageAckWaitersRef.current.delete(id);
-      }
-      approvalsRef.current = approvalsRef.current.filter((approval) => {
-        if (approval.roomId || (approval.sessionId && approval.sessionId !== sessionId))
-          return true;
-        retiredApprovalsRef.current.add(approval.requestId);
-        return false;
-      });
-      for (const id of submittedApprovalsRef.current) retiredApprovalsRef.current.add(id);
-      for (const id of submittingAsyncApprovalsRef.current) retiredApprovalsRef.current.add(id);
-      setApprovals(approvalsRef.current);
-      submittedApprovalsRef.current.clear();
-      submittingAsyncApprovalsRef.current.clear();
-      // Preserve the Host's selected-session authority while retiring local old reads.
-      outputClient.cancel(false);
-      const revision = conversationRevisionRef.current;
-      try {
-        const result = await historyRecovery.apply(sessionId, acceptance);
-        if (revision !== conversationRevisionRef.current || boundSessionRef.current !== sessionId)
-          throw new Error(t("mobile.notice.recoverySelectionChanged"));
-        if (result.status === "applied") {
-          for (const [id, target] of uncertainMessageSessionsRef.current)
-            if (target === sessionId) uncertainMessageSessionsRef.current.delete(id);
-          sessionCursorsRef.current.delete(sessionId);
-          epochHistorySessionRef.current = undefined;
-          setOutputHistory({ sessionId, failed: true, historicalGap: true });
-          dispatchChat({ kind: "stream_epoch_changed" });
-          // An acknowledgement only starts a fresh proof; commit() alone unlocks writes.
-          applyingHistoryRef.current = undefined;
-          outputClient.begin(sessionId);
-          setLoadingKey("sessionHistory", outputClient.pending(sessionId));
-        }
-        return result;
-      } finally {
-        if (applyingHistoryRef.current === sessionId) applyingHistoryRef.current = undefined;
-      }
-    },
-    [historyRecovery, outputClient, setLoadingKey],
-  );
-
   const probeRoom = useCallback(
     async (roomId: string, inputId?: string) => {
       const original = inputId ? preparedMessagesRef.current.get(inputId) : undefined;
@@ -2646,7 +2064,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           if (result === "accepted") clearUncertain(inputId);
           return result;
         }
-        if (!sessionReads || activeRoomIdRef.current || boundSessionRef.current !== id)
+        if (activeRoomIdRef.current || boundSessionRef.current !== id)
           return "unknown";
         const generation = connectionGenerationRef.current;
         const revision = conversationRevisionRef.current;
@@ -2688,7 +2106,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             sessionId: boundSessionRef.current,
             generation: connectionGenerationRef.current,
             revision: conversationRevisionRef.current,
-            outputGeneration: outputWriteGenerationRef.current,
             rooms: roomsRef.current,
             replacement: emptySessionReplacementRef.current,
             roomChange: pendingCcOpenRef.current,
@@ -2704,7 +2121,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             replacementSourceRef.current = null;
           },
           sessionPins: uncertainMessageSessionsRef.current,
-          fences: recoveryFencesRef.current,
           preparing: preparingRoomInputsRef.current,
           messages: preparedMessagesRef.current,
           queuedMessages: queuedLocalMessagesRef.current,
@@ -2715,7 +2131,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           sessionReads,
           socket,
           setNotice,
-          dispatchChat,
           beginMobileUpload,
           waitForMessageAck,
           settleMessageAck,
@@ -2760,7 +2175,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const refreshSessions = useCallback(
     (cwds?: string[]) => {
-      void sessionReads?.refreshCatalog();
+      void sessionReads.refreshCatalog();
       requestSessionList(false, cwds);
     },
     [requestSessionList, sessionReads],
@@ -2774,8 +2189,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       conversationRevisionRef.current += 1;
       clearTimeout(pendingCreateRef.current?.timer);
-      sessionReads?.finishCreation();
-      sessionReads?.deselect();
+      sessionReads.finishCreation();
+      sessionReads.deselect();
       pendingCreateRef.current = null;
       retireUnusedSession();
       creationPermissionEchoRef.current = null;
@@ -2794,9 +2209,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setActiveProjectId(null);
       }
       boundSessionRef.current = id;
-      const cursor = sessionCursor(id);
-      epochHistorySessionRef.current =
-        cursor.awaitingSnapshot || cursor.historyUnpaired !== undefined ? id : undefined;
       ccHistorySessionRef.current = undefined;
       ccHistoryCwdRef.current = undefined;
       ccBacklogLoadedRef.current = false;
@@ -2816,10 +2228,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       socket,
       sessionCwdById,
       setLoadingKey,
-      sessionCursor,
-      requestSessionHistory,
       retireUnusedSession,
       setNotice,
+      sessionReads,
     ],
   );
 
@@ -2827,9 +2238,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
    *  pull that project's chat sessions + external cc sessions. */
   const selectProject = useCallback(
     (projectIdOrCwd: string) => {
-      outputClient.cancel();
       conversationRevisionRef.current += 1;
-      if (sessionReads) { sessionReads.suspendSelection(); failSessionCreation(); retireUnusedSession(); }
+      sessionReads.suspendSelection();
+      failSessionCreation();
+      retireUnusedSession();
       setLoadingKey("sessionHistory", false);
       setLoadingKey("roomHistory", false);
       roomCatchupRef.current = undefined;
@@ -2974,13 +2386,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       const clientRequestId =
         globalThis.crypto?.randomUUID?.() ??
         `mobile-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const stableTarget = sessionReads ? (target === null ? { projectId: null } : target) :
-        target === undefined && activeProjectIdRef.current ? { projectId: activeProjectIdRef.current } : target;
-      if (sessionReads && (!stableTarget || typeof stableTarget === "string")) {
+      const stableTarget = target === null ? { projectId: null } : target;
+      if (!stableTarget || typeof stableTarget === "string") {
         notifyLocal(setNotice, "mobile.notice.chooseWorkspace");
         return false;
       }
-      if (sessionReads && pendingCreateRef.current &&
+      if (pendingCreateRef.current &&
           JSON.stringify(pendingCreateRef.current.target) === JSON.stringify(stableTarget)) return false;
       const permissionMode =
         defaultMode === "desktop" ? "default" : (defaultMode ?? permissionModeRef.current);
@@ -2992,7 +2403,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         name,
       );
       if (!socket.send(request)) {
-        if ((!sessionReads && !failSessionCreation()) || (sessionReads && !pendingCreateRef.current))
+        if (!pendingCreateRef.current)
           setSessionCreationFailures((value) => value + 1);
         notifyLocal(setNotice, "mobile.notice.createOffline");
         return false;
@@ -3002,9 +2413,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       setCcModeRequest(undefined);
       permissionModeRef.current = permissionMode;
       setPermissionModeState(permissionMode);
-      // session.create already retires the Host read. A later cancel can revoke
-      // the command grant for the newly created chat.
-      outputClient.cancel(false);
       conversationRevisionRef.current += 1;
       unsentCreatedSessionRef.current = null;
       replacementSourceRef.current = null;
@@ -3023,7 +2431,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             notifyLocal(setNotice, "mobile.notice.createTimeout");
         }, 30_000),
       };
-      sessionReads?.creating(clientRequestId);
+      sessionReads.creating(clientRequestId);
       if (activeRoomIdRef.current) {
         socket.send({
           type: "ccRoom.unsubscribeTranscript",
@@ -3042,7 +2450,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         );
       }
       boundSessionRef.current = undefined;
-      legacySelectedSessionRef.current = undefined;
       ccHistorySessionRef.current = undefined;
       ccHistoryCwdRef.current = undefined;
       ccBacklogLoadedRef.current = false;
@@ -3075,12 +2482,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // Dedup at the source: if this approval is already gone from the ref it was
       // already responded to (rapid double-tap before setApprovals flushes / the
       // card unmounts). Sending again would violate the approve-once invariant.
-      if (
-        !a ||
-        retiredApprovalsRef.current.has(requestId) ||
-        recoveryFencesRef.current.has(a.sessionId ?? boundSessionRef.current ?? "")
-      )
-        return;
+      if (!a || retiredApprovalsRef.current.has(requestId)) return;
       if (a.expiresAt !== undefined && a.expiresAt <= Date.now()) {
         clearApproval(requestId, a);
         return;
@@ -3150,7 +2552,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       // A CLI room's mode is a spawn-time argument of its process; the native
       // session mode does not govern it. Never pretend to change it here.
       if (activeRoomIdRef.current) return;
-      if (boundSessionRef.current && recoveryFencesRef.current.has(boundSessionRef.current)) return;
       permissionModeRef.current = mode;
       setPermissionModeState(mode);
       if (
@@ -3172,7 +2573,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   // is no user-facing room create/open/close — CC sessions are opened via
   // openCcSession; the room is internal transport.)
   const leaveRoom = useCallback(() => {
-    outputClient.cancel();
     conversationRevisionRef.current += 1;
     if (activeRoomIdRef.current) {
       socket.send({
@@ -3258,12 +2658,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     (action: "queue.cancel" | "queue.retry" | "queue.resume" | "queue.clear", entryId?: string) => {
       const target = turnQueueTargetRef.current;
       if (!target || !turnQueueSupportedRef.current) return;
-      if (
-        target.kind === "session" &&
-        recoveryFencesRef.current.has(target.sessionId) &&
-        (action === "queue.retry" || action === "queue.resume")
-      )
-        return;
       const sent =
         action === "queue.cancel" || action === "queue.retry"
           ? !!entryId && socket.send({ type: action, target, entryId })
@@ -3290,16 +2684,13 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       composerGeneration === socket.connectionGeneration
         ? composerGeneration
         : undefined,
-    target: !sessionReads
-      ? undefined
-      : activeRoomId
+    target: activeRoomId
         ? activeRoom?.sessionId && !activeRoom.observing
           ? { kind: activeRoom.kind, id: activeRoomId, sessionId: activeRoom.sessionId }
           : undefined
         : activeSessionId &&
             selectedWork?.sessionId === activeSessionId &&
-            selectedWork.phase === "v2" &&
-            !selectedWork.coverage
+            selectedWork.phase === "ready"
           ? { kind: "work", id: activeSessionId }
           : undefined,
     selection: JSON.stringify([
@@ -3310,14 +2701,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       composerSync,
       chat.goalId,
       chat.goalRevision,
-      selectedWork?.output?.turns.at(-1)?.turnId,
+      selectedWork?.session?.turns.at(-1)?.turnId,
       activeRoom?.permissionMode ?? permissionMode,
       activeRoom?.modelKey,
       activeRoom?.open,
       !!turnQueue?.entries.length,
       approvals.length,
       chat.run,
-      selectedWork?.output?.state.status.kind,
+      selectedWork?.session?.status?.runState,
     ]),
     send: socket.send,
     receive: receiveComposer,
@@ -3363,17 +2754,16 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     logoutError: socket.logoutError,
     deviceName: socket.deviceName,
     hostIdentity: socket.hostIdentity,
-    ...(sessionReads && {
-      workSessionRead: {
-        ...workRead,
-        hostId: sessionReads.hostId,
-        readItem: sessionReads.readItem,
-        readFile: sessionReads.readFile,
-        restart: sessionReads.restart,
-        loadEarlier: sessionReads.loadEarlier,
-        showLatest: sessionReads.showLatest,
-      },
-    }),
+    workSessionRead: {
+      ...workRead,
+      hostId: sessionReads.hostId,
+      readItem: sessionReads.readItem,
+      readFile: sessionReads.readFile,
+      retry: sessionReads.retry,
+      expand: sessionReads.expand,
+      collapse: sessionReads.collapse,
+      loadEarlier: sessionReads.loadEarlier,
+    },
     chat,
     sessions,
     sessionsHasMore,
@@ -3382,7 +2772,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     activeSessionId,
     conversationRevision: conversationRevisionRef.current,
     sessionCreationFailures,
-    cancelPendingCreation: sessionReads && (() => { conversationRevisionRef.current++; sessionReads.suspendSelection(); failSessionCreation(); retireUnusedSession(); }),
+    cancelPendingCreation: () => {
+      conversationRevisionRef.current++;
+      sessionReads.suspendSelection();
+      failSessionCreation();
+      retireUnusedSession();
+    },
     activeCwd,
     projects,
     activeRoom,
@@ -3400,37 +2795,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     nativeModelCatalog,
     loading,
     notice,
-    ...(activeRoomId
-      ? {
-          historyHasEarlier: roomHistoryHasEarlier(roomHistory, activeRoomId),
-          historyLoadingEarlier: roomHistory?.roomId === activeRoomId && roomHistory.loading,
-          historyEarlierError: roomHistory?.roomId === activeRoomId ? roomHistory.error : undefined,
-        }
-      : {
-          historyHasEarlier:
-            historyWindow?.sessionId === activeSessionId && historyWindow?.hasEarlier,
-          historyLoadingEarlier:
-            historyWindow?.sessionId === activeSessionId && historyWindow?.loading,
-          historyEarlierError:
-            historyWindow?.sessionId === activeSessionId ? historyWindow?.error : undefined,
-        }),
+    historyHasEarlier: !!activeRoomId && roomHistoryHasEarlier(roomHistory, activeRoomId),
+    historyLoadingEarlier:
+      !!activeRoomId && roomHistory?.roomId === activeRoomId && roomHistory.loading,
+    historyEarlierError: activeRoomId && roomHistory?.roomId === activeRoomId ? roomHistory.error : undefined,
     loadEarlierHistory,
-    loadBrowserActivity,
-    loadHistoryDetail,
     reloadHistory,
-    sessionHistoryProgress:
-      !activeRoomId && loading.sessionHistory && historyProgress?.sessionId === activeSessionId
-        ? historyProgress?.progress
-        : undefined,
-    outputHistoryFailed:
-      !activeRoomId && !!activeSessionId && recoveryFencesRef.current.has(activeSessionId),
-    outputHistoricalGap:
-      !activeRoomId && outputHistory?.sessionId === activeSessionId
-        ? outputHistory?.historicalGap
-        : undefined,
-    outputRecoveryIdentity: `${socket.connectionGeneration}:${conversationRevisionRef.current}:${activeProjectId ?? ""}:${activeSessionId ?? ""}`,
-    getSessionOutputRecoveryPlan,
-    applySessionOutputRecovery,
     logout: socket.logout,
     reconnectNow: socket.reconnectNow,
     sendChat,

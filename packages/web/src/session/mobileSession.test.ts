@@ -1006,3 +1006,69 @@ describe("reads wait for the Session reader to be ready", () => {
     });
   }
 });
+
+describe("a reconnect reuses the directory it already restored", () => {
+  for (const push of [true, false]) {
+    test(`the same project scope reads the project list, not the pages again push=${push}`, async () => {
+      const { link } = await opened2(push);
+      const next = await reconnect(link, push, []);
+      expect(link.getSnapshot().phase).toBe("ready");
+      expect(next.reads(dir + "list")).toHaveLength(1);
+      await link.refreshCatalog({ reconnected: true });
+      expect(next.reads("session-v2/projects/list")).toHaveLength(1);
+      expect(next.reads(dir + "list")).toHaveLength(1);
+      expect(view(link).sessions).toEqual([sessionId]);
+      // An explicit refresh still reads every page again.
+      await link.refreshCatalog();
+      expect(next.reads(dir + "list")).toHaveLength(2);
+      link.dispose();
+    });
+
+    test(`a scope that grew while offline reads the new directory push=${push}`, async () => {
+      const { link } = await opened2(push);
+      link.disconnect();
+      const next = new Host(push);
+      scoped(next, [projectId, "added"]);
+      next.port = link.connect(auth(), next.send);
+      await settle();
+      expect(next.reads(dir + "list").map((e) => e.params.projectId)).toEqual([projectId]);
+      await link.refreshCatalog({ reconnected: true });
+      expect(next.reads(dir + "list").filter((e) => e.params.projectId === "added")).toHaveLength(
+        1,
+      );
+      expect(view(link).sessions.sort()).toEqual(["s-added", sessionId].sort());
+      link.dispose();
+    });
+
+    test(`a scope that shrank while offline drops the removed project at once push=${push}`, async () => {
+      const host = new Host(push);
+      scoped(host, [projectId, "gone"]);
+      const { link } = await connected(push, new Clock(), host);
+      await link.refreshCatalog();
+      expect(view(link).sessions.sort()).toEqual(["s-gone", sessionId].sort());
+      link.disconnect();
+      const next = new Host(push);
+      const { scope } = scoped(next, [projectId, "gone"]);
+      next.port = link.connect(auth(), next.send);
+      await settle();
+      scope.ids = [projectId];
+      await link.refreshCatalog({ reconnected: true });
+      expect(view(link).sessions).toEqual([sessionId]);
+      link.dispose();
+    });
+
+    test(`a restored directory that failed is read again push=${push}`, async () => {
+      const { link } = await opened2(push);
+      const next = await reconnect(link, push, [dir + "list"]);
+      for (const event of next.held.splice(0))
+        next.reply(event, { error: { code: -32012, message: "busy" } });
+      next.park.clear();
+      await settle();
+      expect(link.getSnapshot()).toMatchObject({ phase: "ready", error: { code: -32012 } });
+      await link.refreshCatalog({ reconnected: true });
+      expect(next.reads(dir + "list")).toHaveLength(2);
+      expect(view(link).sessions).toEqual([sessionId]);
+      link.dispose();
+    });
+  }
+});

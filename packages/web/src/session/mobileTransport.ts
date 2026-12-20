@@ -1,8 +1,11 @@
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import {
   mobileActivity,
+  mobileInputAttachmentBatch,
+  mobilePrepareInputAttachments,
   sessionV3,
   sessionV3Notifications,
+  type MobileInputAttachmentBatch,
   type SessionV3Method,
   type SessionV3Params,
   type SessionV3Result,
@@ -21,6 +24,16 @@ const required: readonly SessionV3Method[] = [
   "session-v2/items/list",
   "session-v2/items/read",
 ];
+/** Phone-only Host methods that share the socket's request budget. */
+const phoneMethods = { [mobilePrepareInputAttachments]: mobileInputAttachmentBatch } as const;
+type PhoneMethod = keyof typeof phoneMethods;
+type Method = SessionV3Method | PhoneMethod;
+/** The upload slots the Host reserved, one per accepted file. */
+export type MobilePreparedUploads = ReturnType<typeof mobileInputAttachmentBatch.result.parse>;
+const schema = (method: Method) =>
+  Object.hasOwn(sessionV3, method)
+    ? sessionV3[method as SessionV3Method]
+    : phoneMethods[method as PhoneMethod];
 const prefix = "session-v3-";
 let sequence = 0;
 
@@ -50,7 +63,7 @@ export class MobileSessionRefusal extends Error {
 }
 
 type Job = {
-  method: SessionV3Method;
+  method: Method;
   params: unknown;
   resolve(value: unknown): void;
   reject(error: unknown): void;
@@ -88,19 +101,32 @@ export class MobileSessionPort implements SessionTransport {
     method: M,
     params: SessionV3Params<M>,
   ): Promise<SessionV3Result<M>> {
-    return new Promise<SessionV3Result<M>>((resolve, reject) => {
+    if (!Object.hasOwn(sessionV3, method))
+      return Promise.reject(
+        new MobileSessionTransportError("Unknown session method", "notSent", -32601),
+      );
+    return this.enqueue(method, params) as Promise<SessionV3Result<M>>;
+  }
+
+  /** Upload slots for one work input, under the same request limit as reads. */
+  prepareAttachments(
+    params: MobileInputAttachmentBatch,
+  ): Promise<MobilePreparedUploads> {
+    return this.enqueue(mobilePrepareInputAttachments, params) as Promise<MobilePreparedUploads>;
+  }
+
+  private enqueue(method: Method, params: unknown): Promise<unknown> {
+    return new Promise<unknown>((resolve, reject) => {
       if (this.closed)
         return reject(new MobileSessionTransportError("Session connection closed", "notSent"));
-      if (!Object.hasOwn(sessionV3, method))
-        return reject(new MobileSessionTransportError("Unknown session method", "notSent", -32601));
       if (method !== "initialize" && !this.accepted)
         return reject(new MobileSessionTransportError("Session reader not initialized", "notSent"));
-      const input = sessionV3[method].params.safeParse(params);
+      const input = schema(method).params.safeParse(params);
       if (!input.success)
         return reject(
           new MobileSessionTransportError("Invalid session request", "notSent", -32602),
         );
-      this.queue.push({ method, params: input.data, resolve: resolve as Job["resolve"], reject });
+      this.queue.push({ method, params: input.data, resolve, reject });
       this.pump();
     });
   }
@@ -168,7 +194,7 @@ export class MobileSessionPort implements SessionTransport {
     }
   }
 
-  private accept(method: SessionV3Method, event: Reply): unknown {
+  private accept(method: Method, event: Reply): unknown {
     const keys = Object.keys(event).filter((key) => key !== "type" && key !== "requestId");
     if ("error" in event) {
       const { error } = event;
@@ -189,7 +215,7 @@ export class MobileSessionPort implements SessionTransport {
       ("activity" in event && !mobileActivity.safeParse(event.activity).success)
     )
       throw malformed();
-    const parsed = sessionV3[method].result.safeParse(event.result);
+    const parsed = schema(method).result.safeParse(event.result);
     if (!parsed.success) throw malformed();
     if (method === "initialize") {
       const hello = parsed.data as Hello;

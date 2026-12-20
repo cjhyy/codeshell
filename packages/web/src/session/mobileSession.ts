@@ -1,6 +1,7 @@
 import type { MobileServerEvent } from "@cjhyy/code-shell-core";
 import {
   unassignedSessionProject,
+  type MobileInputAttachmentBatch,
   type SessionDirectoryEntry,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -15,6 +16,7 @@ import {
   MobileSessionPort,
   MobileSessionRefusal,
   MobileSessionTransportError,
+  type MobilePreparedUploads,
   type MobileSessionSend,
 } from "./mobileTransport.js";
 
@@ -23,6 +25,7 @@ export {
   MobileSessionPort,
   MobileSessionRefusal,
   MobileSessionTransportError,
+  type MobilePreparedUploads,
   type MobileSessionDelivery,
   type MobileSessionSend,
 } from "./mobileTransport.js";
@@ -230,6 +233,29 @@ export class MobileSessionLink {
       throw new MobileSessionTransportError("Session reader not ready", "notSent");
   }
 
+  /** The socket reads go to while ready. A different value later means a reconnect. */
+  get connection(): MobileSessionPort | undefined {
+    return this.snapshot.phase === "ready" && this.port?.open ? this.port : undefined;
+  }
+
+  /**
+   * Reserve upload slots for one work input on `connection`. Rejects as
+   * `notSent` when that socket is no longer the ready one.
+   */
+  prepareAttachments(
+    connection: MobileSessionPort,
+    params: MobileInputAttachmentBatch,
+  ): Promise<MobilePreparedUploads> {
+    try {
+      this.ready();
+      if (this.port !== connection)
+        throw new MobileSessionTransportError("Session connection changed", "notSent");
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return connection.prepareAttachments(params);
+  }
+
   setForeground(active: boolean) {
     this.client.setForeground(active);
   }
@@ -263,8 +289,13 @@ export class MobileSessionLink {
    * any page is read. Rows of projects still authorized stay visible while
    * the pages load or fail. A list issued earlier than the applied one is
    * ignored. Sessions without a project keep their own Host authorization.
+   *
+   * `reconnected`: the first refresh after a reconnect. The client already
+   * restored the directory on this socket before `ready`; when the project
+   * list is unchanged and that restore succeeded, it is kept instead of
+   * reading every page again.
    */
-  async refreshCatalog(): Promise<void> {
+  async refreshCatalog(options: { reconnected?: boolean } = {}): Promise<void> {
     this.ready();
     const port = this.port;
     const ticket = ++this.issued;
@@ -273,6 +304,7 @@ export class MobileSessionLink {
     if (ticket < this.applied) return;
     this.applied = ticket;
     const ids = projects.map((p) => p.projectId);
+    const before = this.catalog?.projects.map((p) => p.projectId);
     const previous = this.catalog?.directory;
     const kept = previous && ids.length ? previous : undefined;
     // The client notifies while it drops Sessions; publish once, complete.
@@ -287,6 +319,15 @@ export class MobileSessionLink {
     }
     this.publish({});
     if (!ids.length) return;
+    if (
+      options.reconnected &&
+      kept &&
+      !kept.error &&
+      !kept.loading &&
+      before?.length === ids.length &&
+      ids.every((id) => before.includes(id))
+    )
+      return;
     let directory: DirectoryView;
     try {
       directory = await this.client.directory(ids);
