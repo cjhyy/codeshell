@@ -163,3 +163,4 @@
 | renderer/ChatView.attachment-quantity-fallback.test.tsx 的 MessageStream 桩 | 只移除无调用方的模块桩，原数量限制与附件回退测试保留。 |
 | renderer/chat/linkResourceIntents.test.ts 的子代理工具结果及伪造文本 | 同文件改为独立工具条目，增加 v3 提交身份、父子位置、截断和状态的验证。 |
 | renderer/AppQuickChat.test.tsx 的主会话问答 | 同文件保留主会话与两份快聊的路由及回执测试。useWorkbenchFeed.goal.test.tsx 用真实客户端验证停靠区必须同时匹配请求、工具、会话和未完成条目。 |
+| main/session-output-history-recovery.test.ts · backs up recovery evidence only for the canonical project and Session | 同文件改为 recovery ignores old renderer caches，验证即使项目和会话 ID 匹配，恢复也不读取、复制、删除或改写旧缓存。恢复本身仍保留 Host 确认、写入围栏和登记校验。 |

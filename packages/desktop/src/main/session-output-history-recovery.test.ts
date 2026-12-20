@@ -261,7 +261,7 @@ test("a fresh plan finishes failed snapshot retirement without another epoch", a
   );
 });
 
-test("backs up recovery evidence only for the canonical project and Session", async () => {
+test("recovery ignores old renderer caches even under the canonical Session id", async () => {
   const f = fixture();
   const hash = createHash("sha256")
     .update(JSON.stringify(["__no_repo__", f.id]))
@@ -280,10 +280,12 @@ test("backs up recovery evidence only for the canonical project and Session", as
   const record = new SessionManager().readSessionState(f.id)!.outputHistoryRecovery!;
   const archive = join(sessionsRoot(), f.id, ".output-history-recovery", record.recoveryId);
   const aliases = readdirSync(archive).filter((name) => /^(current|legacy)-/.test(name));
-  expect(aliases.length).toBe(2);
-  expect(
-    aliases.map((name) => JSON.parse(readFileSync(join(archive, name), "utf8")).synthetic).sort(),
-  ).toEqual(["legacy-transcript-cache", "transcript-cache"]);
+  expect(aliases).toEqual([]);
+  for (const kind of ["transcript-cache", "legacy-transcript-cache"]) {
+    expect(readFileSync(join(directory, "desktop", kind, hash + ".json"), "utf8")).toEqual(
+      JSON.stringify({ synthetic: kind }),
+    );
+  }
 });
 
 test.each(["throw", "blocked"])(
