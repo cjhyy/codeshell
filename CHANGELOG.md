@@ -8,7 +8,7 @@ breaking.
 
 ## [Unreleased]
 
-## [0.14.0-rc.3] - 2026-12-21
+## [0.14.0-rc.4] - 2026-12-21
 
 **Sessions from earlier versions do not appear after this update.** Desktop, phone and web now read every conversation through one turn-by-turn, item-by-item session store. Older sessions stay untouched on disk under `sessions/`. To bring selected ones back, quit CodeShell and run `bun scripts/migrate-sessions-to-v2.ts` from a source checkout: it only lists what it would migrate until you add `--apply`, never changes the original files, and reports sessions it cannot migrate with a reason. Back up the CodeShell data directory before updating.
 
@@ -33,6 +33,10 @@ breaking.
 ### Preview scope
 
 - This preview includes desktop installers and npm packages. Phone features require the matching mobile build; update both ends before testing a paired session.
+
+## [0.14.0-rc.3] - 2026-12-21
+
+Tagged but not published: the package release smoke could not build the web package from a clean checkout. Superseded by 0.14.0-rc.4.
 
 ## [0.14.0-rc.2] - 2026-12-21
 
