@@ -1198,3 +1198,27 @@ test("项目授权撤销后，下一次列表和快照立即不再返回该项�
   };
   await expect(f.list()).rejects.toMatchObject({ code: -32010 });
 });
+
+test("输出恢复未完成的会话仍留在列表里并标为失败，不会从侧栏消失", async () => {
+  const f = fixture();
+  f.register("broken");
+  const append = f.start("broken", "hello");
+  append({ type: "turn_complete", reason: "completed" });
+  f.project("broken");
+  expect((await f.list()).sessions[0]).toMatchObject({ sessionId: "broken" });
+  // The external recorder's failure fence (failOutput) on a completed run.
+  const runId = f.manager.readSessionState("broken")!.runId;
+  f.manager.updateSessionState(
+    "broken",
+    { status: "model_error", outputRecoveryIncomplete: true },
+    runId,
+  );
+  await f.refresh("broken");
+  const listed = await f.list();
+  expect(listed.sessions).toHaveLength(1);
+  expect(listed.sessions[0]).toMatchObject({ sessionId: "broken", runState: "failed" });
+  // A Host restart reconciles the same fact rather than dropping the row.
+  f.reopen();
+  await f.service.reconcile();
+  expect((await f.list()).sessions).toMatchObject([{ sessionId: "broken", runState: "failed" }]);
+});

@@ -1568,6 +1568,14 @@ const SessionRowView = React.memo(
                 aria-label={t("sidebar.sessionUnread")}
                 role="img"
               />
+            ) : s.runStatus === "failed" ? (
+              <span
+                data-session-failed
+                className="h-2 w-2 shrink-0 rounded-full bg-status-err"
+                aria-label={t("sidebar.sessionFailed")}
+                title={t("sidebar.sessionFailed")}
+                role="img"
+              />
             ) : null}
           </Button>
           {rootStatus && rootStatus !== "ok" && onRepair && (
@@ -1680,6 +1688,7 @@ const SessionRowView = React.memo(
     prev.s.teamId === next.s.teamId &&
     prev.s.teamRole === next.s.teamRole &&
     prev.s.workspaceProfile === next.s.workspaceProfile &&
+    prev.s.runStatus === next.s.runStatus &&
     prev.isActive === next.isActive &&
     prev.status === next.status &&
     prev.worktreeBranch === next.worktreeBranch &&

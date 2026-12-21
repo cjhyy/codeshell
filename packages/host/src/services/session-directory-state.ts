@@ -26,6 +26,8 @@ export type DirectoryFacts = {
   workspaceKind: "main" | "worktree";
   branch?: string;
   profileChoice?: SessionDirectoryEntry["profileChoice"];
+  /** Output recording failed; the Session stays listed and marked failed. */
+  outputRecoveryIncomplete?: true;
 };
 
 type StateRow = {
@@ -54,6 +56,7 @@ function stateRow(row: Registration, state: SessionState): StateRow {
     workspaceKind: state.workspace?.kind === "worktree" ? "worktree" : "main",
     ...(branch && { branch }),
     ...(profileChoice && { profileChoice }),
+    ...(state.outputRecoveryIncomplete && { outputRecoveryIncomplete: true as const }),
   };
   return {
     sessionId: row.sessionId,
@@ -80,7 +83,9 @@ export function readDirectoryState(db: StorageDatabase, sessionId: string) {
  * listed facts. Inside the caller's transaction. A change moves the project
  * version once, unless the caller moves it itself (`advance` false).
  * `state` is the file-verified state, or undefined when it no longer proves
- * the registration (missing, replaced, recovery incomplete).
+ * the registration (missing, replaced). A Session whose output recovery is
+ * incomplete is still the registered Session: it stays listed, marked failed,
+ * like a thread that shows its error instead of disappearing.
  */
 export function recordDirectoryState(
   db: StorageDatabase,
@@ -93,7 +98,7 @@ export function recordDirectoryState(
     sessionId,
   ]);
   const state = row && !sessionId.startsWith("pet-work-") ? current(row) : undefined;
-  const next = row && state && !state.outputRecoveryIncomplete ? stateRow(row, state) : undefined;
+  const next = row && state ? stateRow(row, state) : undefined;
   if (same(prior, next)) return;
   db.run("DELETE FROM directory_state WHERE sessionId=?", [sessionId]);
   if (next) db.run("INSERT INTO directory_state VALUES(?,?,?,?,?,?,?,?)", Object.values(next));
@@ -206,8 +211,11 @@ export function directoryRowEntry(
     effective: effectiveSettings(settings, view),
     pendingQuestions,
     pendingApprovals,
-    runState:
-      pendingQuestions + pendingApprovals
+    // A fenced output failure is reported as a failed run on the existing wire
+    // enum, so older strict clients keep parsing the row.
+    runState: facts.outputRecoveryIncomplete
+      ? "failed"
+      : pendingQuestions + pendingApprovals
         ? "waiting"
         : (view.running ?? facts.running)
           ? "running"
