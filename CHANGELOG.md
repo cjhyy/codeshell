@@ -8,6 +8,31 @@ breaking.
 
 ## [Unreleased]
 
+## [0.14.0-rc.2] - 2026-12-21
+
+**Sessions from earlier versions do not appear after this update.** Desktop, phone and web now read every conversation through one turn-by-turn, item-by-item session store. Older sessions stay untouched on disk under `sessions/`. To bring selected ones back, quit CodeShell and run `bun scripts/migrate-sessions-to-v2.ts` from a source checkout: it only lists what it would migrate until you add `--apply`, never changes the original files, and reports sessions it cannot migrate with a reason. Back up the CodeShell data directory before updating.
+
+### Changed
+
+- Desktop, phone and web share one session reader. History loads by turn, long replies and tool output open on demand, and reconnecting resumes from the last change instead of reloading the conversation.
+- External Codex and Claude Code sessions, CLI rooms and background work record typed items in the same session history, so the phone and desktop show the same steps.
+- The session list reads the committed directory only. Session files are checked when you write, open a session or start CodeShell, which keeps the list responsive while a reply streams.
+
+### Fixed
+
+- The built-in browser keeps one Chromium identity, limits mixed forms to the fields that need you, and lets the original external session continue after you hand the browser back.
+- OpenAI direct connections pick the right protocol for tool calls and stop retrying invalid requests. A verified native model connection stays selected across turns.
+- Built-in Claude vision models receive tool images again. File links only open a path that matches exactly one file in the session.
+- Desktop recovers stalled Host services, bounds timed-out calls and resumes stuck WeChat polling. Telegram backs off per rejected message.
+- Long Codex threads resume without fetching their whole history. New worktrees resolve workspace dependencies on their own.
+- Cron rejects numbers with invalid suffixes. Static file routes apply the same GET and HEAD limits. Attachments are reused only after their content matches.
+- A rejected direct web request restores the draft and attachments. Window state no longer leaves temporary files or loses the last write on quit. Title files keep their content when a read fails.
+- Investigation reminders count every non-read-only tool, and an in-progress todo is reminded about staleness only once. Esc-undone TUI input no longer comes back after a reload.
+
+### Preview scope
+
+- This preview includes desktop installers and npm packages. Phone features require the matching mobile build; update both ends before testing a paired session.
+
 ## [0.14.0-rc.1] - 2026-12-15
 
 **Before updating, save your drafts, quit CodeShell and back up the entire CodeShell data directory.** After you save a model or digital human choice, 0.12.0-rc.9 may be unable to open your session lists. Restore a separate copy of your pre-upgrade backup before returning to that version. See the installation notes below.
