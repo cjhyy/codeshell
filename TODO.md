@@ -34,6 +34,8 @@
 
 ### 小项（各自独立，S）
 
+- **B-42**　外部运行时一轮正常完成后约 0.8 秒，会话被标成 `outputRecoveryIncomplete` 并从列表消失（2026-12-22，0.14.0-rc.4，会话 `s-mxxhkke2-90080bf6-…`：输出日志停在 seq 262 `turn_complete`，哈希链完整，`state.json` 却是 `model_error`）。当次哪一次追加失败无法证明，原有 `catch { outputFailure() }` 全部吞掉了异常。12-22 已改：每处失败记 `output.failed`（含 `site`、`error`、`stack`）；终态已提交且日志完整时，迟到失败只记 `output.late_failure_dropped`；恢复未完成的会话留在列表、标失败。剩余：复现后按日志定位实际失败的写入，最可能是轮次结束后经 `emitSafely` 写入的首轮标题、后台任务或 Goal 事件。
+
 - **B-33**　电脑操控只带 `element_token` 不带 `pid` 的点击，被报成 `computer_input_refused (app-permission)`。12-18 复查会话 `s-mxr66oi8-f6dba592`：14 次被拒全部没带 pid，其中 `click`/`set_value` 只带 token 10 次，`clipboard_read` 2 次，无参 `get_desktop_state` 2 次；同会话带 `pid` 的操作全部成功。另有 4 个会话也出现，各 2–5 次。`input-gate-policy.ts` 的 `applicationTarget()` 没有 pid 就返回 `undefined`，`cua-activity-proxy.ts:785-806` 里 `undefined !== null` 照样进授权分支，`stillAllowed` 为空，就按 app-permission 拒绝。
   - **为什么频繁**：驱动给 `click` 的 schema 写着 `pid: "Optional with element_token (it carries the pid)"`，还推荐先用 element_token。模型照说明省掉 pid，正好撞上代理的要求，两边规则互相矛盾。带不带 pid 全看模型当次怎么写，所以看起来时好时坏。拒绝文案又写着 "could not authorize ... Stop and report this result"，模型以为权限被关，停下来让用户去查设置，每次都要人介入。剪贴板和桌面截图不属于任何应用，开了应用授权后必拒。
   - **根因来历**：`9f272cc1d`（12-02）上线"逐个应用授权"，当时判断不出应用的操作（含剪贴板、桌面截图，见 `input-gate-policy.ts:317`）一律拒绝，在逐个批准的设计下合理。同天 `e2eb7cf1a` 改成"打开电脑操控即全部同意"（`app-grants.ts` 类注释），删了逐个批准，却没删"判断不出应用就拒绝"。现在 `authorize()` 实际只做 4 项检查：① 本轮还在跑；② 黑名单（终端、钥匙串、密码管理器、系统登录框）；③ 不操控 CodeShell 自己；④ 同一应用一次只一个操作。只有 ②③④ 需要知道目标应用，代理却把 4 项绑在一起，拿不到应用就连 ① 都不查直接拒。`e2eb7cf1a` 也修过一次同类 app-permission 误报，这是第二次。
