@@ -53,7 +53,7 @@
     "test:composer-parity-browser": "node ../../scripts/run-isolated-node-smoke.mjs scripts/test-composer-parity-browser.mjs",
     "test:workbench-polish-browser": "node ../../scripts/run-isolated-node-smoke.mjs scripts/test-workbench-polish-browser.mjs",
     "test:service-worker-browser": "node ../../scripts/run-isolated-node-smoke.mjs scripts/test-service-worker-browser.mjs",
-    "build": "bun run clean && tsc -p tsconfig.json && node scripts/bundle-session-client.mjs && vite build",
+    "build": "bun run clean && bun run --cwd ../session-client build && tsc -p tsconfig.json && node scripts/bundle-session-client.mjs && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.app.json --noEmit",
     "build:app": "vite build",
     "test:sidebar-browser": "node scripts/test-sidebar-navigation.mjs",
