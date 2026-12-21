@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
@@ -150,6 +158,11 @@ import {
   resumePendingAttachmentRoot,
   type PendingAttachmentRoot,
 } from "./app/composerDraftTargets";
+import {
+  createAuthoritySignal,
+  prepareAttachmentWhenReady,
+  type AuthoritySignal,
+} from "./app/attachmentAuthorityWait";
 import { useQuickChatImages } from "./chat/useQuickChatImages";
 import { AppMainView, AppShell } from "./app/AppShell";
 import { WindowTitleBar } from "./app/WindowTitleBar";
@@ -405,6 +418,13 @@ function App() {
       noRepoCwd,
       locallyCreatedSessionIds: locallyCreatedSessionIdsRef,
     });
+  const attachmentAuthoritySignalRef = useRef<AuthoritySignal | null>(null);
+  attachmentAuthoritySignalRef.current ??= createAuthoritySignal(sessionUiAuthority);
+  const attachmentAuthoritySignal = attachmentAuthoritySignalRef.current;
+  // Committed (not merely rendered) authority wakes attachments waiting for it.
+  useLayoutEffect(() => {
+    attachmentAuthoritySignal.publish(sessionUiAuthority);
+  }, [attachmentAuthoritySignal, sessionUiAuthority]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [starterBasesRevision, setStarterBasesRevision] = useState(0);
   const { models: externalRuntimeModels, removeModel: removeExternalModel } =
@@ -643,7 +663,7 @@ function App() {
   // chip shows it and the wire payload carries it. Reads bytes via IPC.
   const attachImageByPath = async (absPath: string): Promise<void> => {
     const selection = beginAttachmentSelection();
-    const context = selection?.prepare();
+    const context = await selection?.prepareWhenReady?.();
     if (!selection || !context) return;
     const dataUrl = await window.codeshell.readImageDataUrl(absPath, {
       cwd: context.cwd,
@@ -753,6 +773,17 @@ function App() {
     locale: lang,
   });
 
+  function liveAttachmentEngineSessionId(): string | null {
+    const liveBucket = parsePanelBucket(activeBucketRef.current);
+    if (!liveBucket.sessionId) return null;
+    const sessionId = resolveAttachmentSessionId(
+      liveBucket.sessionId,
+      sessionIndices[projectBucketSegmentFor(liveBucket.projectId)]?.sessions ??
+        workbenchDirectory.project(liveBucket.projectId).sessions,
+    );
+    return sessionId ?? liveBucket.sessionId;
+  }
+
   function prepareAttachmentSession(): { cwd: string; sessionId: string } | null {
     // The ref is updated synchronously by navigation actions, while the
     // render-time activeProjectId/activeSessionId can lag until React commits.
@@ -760,13 +791,11 @@ function App() {
     // to the session the user just left.
     const liveBucket = parsePanelBucket(activeBucketRef.current);
     const projectId = liveBucket.projectId;
+    // A selection can outlive the render that began it; always judge it by
+    // the latest committed authority, never the one captured at pick time.
+    const sessionUiAuthority = attachmentAuthoritySignal.current();
     if (liveBucket.sessionId) {
-      const sessionId = resolveAttachmentSessionId(
-        liveBucket.sessionId,
-        sessionIndices[projectBucketSegmentFor(projectId)]?.sessions ??
-          workbenchDirectory.project(projectId).sessions,
-      );
-      const engineSessionId = sessionId ?? liveBucket.sessionId;
+      const engineSessionId = liveAttachmentEngineSessionId() ?? liveBucket.sessionId;
       if (
         !sessionUiAuthority.configurationAvailable ||
         !("sessionId" in sessionUiAuthority.configurationTarget) ||
@@ -812,8 +841,28 @@ function App() {
     return { cwd, sessionId };
   }
 
+  // Late async steps of a selection use the newest render's view of sessions.
+  const attachmentPrepareRef = useRef({
+    prepare: prepareAttachmentSession,
+    liveEngineSessionId: liveAttachmentEngineSessionId,
+  });
+  attachmentPrepareRef.current = {
+    prepare: prepareAttachmentSession,
+    liveEngineSessionId: liveAttachmentEngineSessionId,
+  };
+
   const beginAttachmentSelection = (): AttachmentSelection | null =>
-    composerTargets.beginSelection(activeBucket, prepareAttachmentSession);
+    composerTargets.beginSelection(
+      activeBucket,
+      () => attachmentPrepareRef.current.prepare(),
+      (isCurrent) =>
+        prepareAttachmentWhenReady({
+          prepare: () => attachmentPrepareRef.current.prepare(),
+          isCurrent,
+          liveEngineSessionId: () => attachmentPrepareRef.current.liveEngineSessionId(),
+          signal: attachmentAuthoritySignal,
+        }),
+    );
 
   const materializeActiveSessionForPanel = (): string | null => {
     const current = parsePanelBucket(activeBucketRef.current);

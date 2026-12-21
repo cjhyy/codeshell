@@ -1105,3 +1105,128 @@ test("a resolved corrupt Session authority cannot reuse an App-created pending s
   });
   expect(staged).toHaveLength(0);
 });
+
+function holdAuthorityFor(engineSessionId: string) {
+  const original = window.codeshell.getSessionWorkspaceAuthority;
+  const held: Array<ReturnType<typeof deferred<SessionWorkspaceAuthority>>> = [];
+  const calls: string[] = [];
+  Object.assign(window.codeshell, {
+    getSessionWorkspaceAuthority: (sessionId: string) => {
+      calls.push(sessionId);
+      if (sessionId !== engineSessionId) return original(sessionId);
+      const result = deferred<SessionWorkspaceAuthority>();
+      held.push(result);
+      return result.promise;
+    },
+  });
+  return { held, calls, resolveOk: () => original(engineSessionId) };
+}
+async function selectAWhileLoading() {
+  await act(async () => {
+    sidebarProps?.onSelectSession("repoA", "session-a");
+    await settle();
+  });
+  expect(chatProps?.configurationTarget).toEqual({ sessionId: "engine-a" });
+  expect(chatProps?.conversationRootStatus).toBe("loading");
+}
+
+test("A→B→A: an image picked while A's workspace loads stages once into A when ready", async () => {
+  await selectB();
+  const authority = holdAuthorityFor("engine-a");
+  await selectAWhileLoading();
+  await pick("while-loading.png");
+  await act(async () => {
+    ControlledFileReader.reads[0].finish();
+    await settle();
+  });
+  expect(staged).toHaveLength(0);
+  expect(renderedText()).not.toContain("当前会话还没有可用的附件保存目录");
+  expect(authority.held).toHaveLength(1);
+  const ok = await authority.resolveOk();
+  await act(async () => {
+    authority.held[0].resolve(ok);
+    await settle();
+    await settle();
+  });
+  expect(chatProps?.conversationRootStatus).toBe("ok");
+  expect(staged).toHaveLength(1);
+  expect(staged[0].input).toMatchObject({ cwd: "/fixture/repo-a", sessionId: "engine-a" });
+  await act(async () => {
+    staged[0].result.resolve(imageMeta(staged[0].input));
+    await settle();
+  });
+  expect(chatProps?.attachments).toHaveLength(1);
+  expect(chatProps?.attachments[0].sessionId).toBe("engine-a");
+  expect(staged).toHaveLength(1);
+});
+
+test("leaving A while its image waits for A's workspace stages nothing anywhere", async () => {
+  await selectB();
+  const authority = holdAuthorityFor("engine-a");
+  await selectAWhileLoading();
+  await pick("left-behind.png");
+  await act(async () => {
+    ControlledFileReader.reads[0].finish();
+    await settle();
+  });
+  expect(staged).toHaveLength(0);
+  await selectB();
+  const ok = await authority.resolveOk();
+  await act(async () => {
+    authority.held[0].resolve(ok);
+    await settle();
+    await settle();
+  });
+  expect(staged).toHaveLength(0);
+  expect(chatProps?.attachments).toEqual([]);
+  expect(renderedText()).not.toContain("当前会话还没有可用的附件保存目录");
+  expect(renderedText()).not.toContain("尚未保存到当前会话");
+});
+
+test("an unreadable A workspace retries its lookup once and keeps the image retryable", async () => {
+  await selectB();
+  const authority = holdAuthorityFor("engine-a");
+  await selectAWhileLoading();
+  await act(async () => {
+    authority.held[0].reject(new Error("Desktop Host request timed out (-32011)"));
+    await settle();
+  });
+  expect(chatProps?.conversationRootStatus).toBe("unavailable");
+  await pick("unreadable.png");
+  await act(async () => {
+    ControlledFileReader.reads[0].finish();
+    await settle();
+  });
+  // The failed read is retried once on this prepare.
+  expect(authority.held).toHaveLength(2);
+  await act(async () => {
+    authority.held[1].reject(new Error("Desktop Host request timed out (-32011)"));
+    await settle();
+    await settle();
+  });
+  expect(staged).toHaveLength(0);
+  expect(renderedText()).toContain("当前会话还没有可用的附件保存目录");
+  expect(renderedText()).toContain("1 张图片尚未保存到当前会话");
+
+  // Retrying after the Host recovers stages the same image into A.
+  const retry = find((props) => props.children === "重试");
+  await act(async () => {
+    propsOf(retry).onClick();
+    await settle();
+  });
+  expect(ControlledFileReader.reads).toHaveLength(2);
+  await act(async () => {
+    ControlledFileReader.reads[1].finish();
+    await settle();
+  });
+  expect(authority.held).toHaveLength(3);
+  const ok = await authority.resolveOk();
+  await act(async () => {
+    authority.held[2].resolve(ok);
+    await settle();
+    await settle();
+  });
+  expect(staged).toHaveLength(1);
+  expect(staged[0].input).toMatchObject({ sessionId: "engine-a", name: "unreadable.png" });
+  expect(renderedText()).not.toContain("尚未保存到当前会话");
+});

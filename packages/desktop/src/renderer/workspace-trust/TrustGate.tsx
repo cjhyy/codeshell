@@ -12,6 +12,10 @@ import {
 import { useT } from "../i18n/I18nProvider";
 import { createDialogFocusLease, useDialogFocus } from "../ui/useDialogFocus";
 import { readWhenHostBusy } from "./readWhenHostBusy";
+import { failedReadCanStayQuiet, knownTrustLevel, rememberTrustLevel } from "./trustDecisionCache";
+
+/** Background re-reads after a failed read was answered from the known decision. */
+const QUIET_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
 
 interface Props {
   projectPath: string | null;
@@ -48,6 +52,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
   const scope = useRef<TrustScope | null>(null);
   const decision = useRef<object | null>(null);
   const readPending = useRef(false);
+  const quietRetries = useRef<{ root: string; attempts: number } | null>(null);
   const focusLease = useRef<ReturnType<typeof createDialogFocusLease> | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const viewOnlyButton = useRef<HTMLButtonElement>(null);
@@ -85,6 +90,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
     const request: TrustScope = { root: projectPath, controller };
     scope.current = request;
     const isCurrent = () => !request.controller.signal.aborted && scope.current === request;
+    let quietRetryTimer: ReturnType<typeof setTimeout> | undefined;
     readPending.current = true;
     setReading(true);
     // A retry keeps its error and button mounted until a real response arrives.
@@ -92,6 +98,8 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
     void readWhenHostBusy(() => window.codeshell.getTrust(request.root), controller.signal)
       .then((trust) => {
         if (!isCurrent()) return;
+        quietRetries.current = null;
+        rememberTrustLevel(request.root, trust);
         if (document.activeElement === retryButton.current) handoff.current = retryButton.current;
         const unknown = trust === "unknown" || (promptWhenUntrusted && trust === "untrusted");
         setView({ root: request.root, unknown, risks: null, readError: null, decisionError: null });
@@ -114,14 +122,38 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
         } else if (!retryButton.current) focusLease.current?.dispose();
       })
       .catch((error) => {
-        if (isCurrent())
-          setView({
-            root: request.root,
-            unknown: false,
-            risks: null,
-            readError: error instanceof Error ? error.message : String(error),
-            decisionError: null,
-          });
+        if (!isCurrent()) return;
+        // A slow or failed re-read of an already-decided project keeps that
+        // decision quietly and re-reads in the background. Without a known
+        // decision (or when it would prompt anyway) the user must re-read.
+        if (
+          !request.controller.signal.aborted &&
+          failedReadCanStayQuiet(knownTrustLevel(request.root), promptWhenUntrusted)
+        ) {
+          const retries =
+            quietRetries.current?.root === request.root
+              ? quietRetries.current
+              : { root: request.root, attempts: 0 };
+          quietRetries.current = retries;
+          setView((previous) =>
+            previous?.root === request.root && previous.readError ? null : previous,
+          );
+          const delay = QUIET_RETRY_DELAYS_MS[retries.attempts];
+          if (delay !== undefined) {
+            retries.attempts += 1;
+            quietRetryTimer = setTimeout(() => {
+              if (isCurrent()) setReload((value) => value + 1);
+            }, delay);
+          }
+          return;
+        }
+        setView({
+          root: request.root,
+          unknown: false,
+          risks: null,
+          readError: error instanceof Error ? error.message : String(error),
+          decisionError: null,
+        });
       })
       .finally(() => {
         if (isCurrent()) {
@@ -130,6 +162,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
         }
       });
     return () => {
+      if (quietRetryTimer !== undefined) clearTimeout(quietRetryTimer);
       scope.current = null;
       controller.abort();
     };
@@ -171,6 +204,7 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
     setView((previous) => previous && { ...previous, decisionError: null });
     try {
       await window.codeshell.setTrust(request.root, level);
+      rememberTrustLevel(request.root, level);
       if (!isCurrent()) return;
       onDecide(level);
       if (isCurrent()) {

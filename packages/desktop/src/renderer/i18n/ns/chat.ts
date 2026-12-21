@@ -390,6 +390,9 @@ export const chat = {
         wrongTypeSimple: "不支持的文件类型：{mime}",
         tooLargePath: "「{path}」超过 {mb} MB",
         stagingUnavailable: "当前会话还没有可用的附件保存目录，请稍后重试。",
+        stagingPending: "{count} 张图片尚未保存到当前会话",
+        stagingRetry: "重试",
+        stagingDiscard: "丢弃",
         stagingFailed: "附件保存失败：{message}",
         missingPath: "图片附件还没有保存到工作区，请移除后重新添加。",
         imagesTitle: "[图片 ×{count}]",
@@ -815,6 +818,9 @@ export const chat = {
         tooLargePath: "“{path}” exceeds {mb} MB",
         stagingUnavailable:
           "No attachment storage is available for this conversation yet. Try again.",
+        stagingPending: "{count} image(s) not yet saved to this conversation",
+        stagingRetry: "Retry",
+        stagingDiscard: "Discard",
         stagingFailed: "Attachment staging failed: {message}",
         missingPath:
           "An image attachment has not been saved to the workspace. Remove and add it again.",
