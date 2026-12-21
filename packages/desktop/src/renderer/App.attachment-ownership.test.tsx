@@ -1,5 +1,9 @@
 import { workbenchDirectory as view } from "./workbenchDirectory";
-import { mockDirectoryModel, directoryRow } from "./test-utils/directory.fixture";
+import {
+  mockDirectoryModel,
+  directoryRow,
+  republishDirectoryModel,
+} from "./test-utils/directory.fixture";
 import { spyOn } from "bun:test";
 let restoreModel: () => void, missing: boolean;
 import { directoryProject, seedDirectory } from "./test-utils/directory.fixture";
@@ -782,6 +786,8 @@ test("B's real Enter submit contains neither A's selected path nor its structure
 test("a PDF remains with B while its directory identity requires reselection", async () => {
   await dropPdf("/fixture/repo-a/selected-A.pdf");
   missing = true;
+  // The Host lists B without a model.
+  republishDirectoryModel("repoA", "session-b");
   await selectB();
   expect(chatProps?.sessionModelError).toMatch(/请重新选择模型|Select a model again/);
   const path = "/fixture/repo-a/selected-B.pdf";

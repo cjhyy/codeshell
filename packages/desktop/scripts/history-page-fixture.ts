@@ -31,6 +31,10 @@ export function historyBridge(options: {
   list?(request: SessionV3Params<"session-v2/sessions/list">): Promise<void | HistorySeed[]>;
   rename?(request: Meta): Promise<void>;
   read?(method: SessionV3Method, params: any): void | Promise<void>;
+  /** The settings the Host stores for an `updateSettings` write (default: the patch). */
+  updateSettings?(
+    request: SessionV3Params<"session-v2/sessions/updateSettings">,
+  ): SessionV3Result<"session-v2/sessions/updateSettings">["settings"] | void;
   message?: string;
 }) {
   let receive: ((event: DesktopSessionEvent) => void) | undefined;
@@ -106,6 +110,14 @@ export function historyBridge(options: {
         session: row(options.rows().find((s) => s.id === p.sessionId)!),
         directoryVersion: ++directoryVersion,
       };
+    },
+    "session-v2/sessions/updateSettings": (p) => {
+      const settings = options.updateSettings?.(p) ?? {
+        ...(p.permission && { permission: p.permission }),
+        ...(p.model && { model: p.model }),
+        ...(p.effort && { effort: p.effort }),
+      };
+      return { settings, effective: settings, directoryVersion: ++directoryVersion };
     },
     "session-v2/sessions/open": ({ sessionId }) => {
       const open = turns(sessionId);

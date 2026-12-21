@@ -209,11 +209,10 @@ describe("draftExecutionRoute effort", () => {
 });
 
 describe("boundExecutionRoute", () => {
-  const confirmation = {};
   const effortProfiles = [
     { name: "writer", active: true, runtime: { id: "codex", model: "gpt-5", effort: "high" } },
   ];
-  const bound = { key: "codex/gpt-5", confirmation };
+  const bound = { key: "codex/gpt-5" };
   const input = {
     bucket: "p::s",
     bound,
@@ -277,11 +276,8 @@ describe("boundExecutionRoute", () => {
         },
       }),
     ).toBe(bound);
-    expect(
-      boundExecutionRoute({ ...input, bound: { key: "claude-sonnet", confirmation } }),
-    ).toEqual({
+    expect(boundExecutionRoute({ ...input, bound: { key: "claude-sonnet" } })).toEqual({
       key: "claude-sonnet",
-      confirmation,
     });
   });
 });

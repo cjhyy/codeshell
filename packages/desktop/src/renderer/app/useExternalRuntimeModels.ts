@@ -38,6 +38,26 @@ function rememberLabels(entries: readonly ExternalRuntimeModelEntry[]): void {
   }
 }
 
+/** The last label the Host reported for a runtime model, from any revision. */
+export function cachedRuntimeModelLabel(key: string): string | undefined {
+  return readLabels().find((row) => row.key === key)?.label;
+}
+
+/**
+ * The composer's menu: the catalog plus the Session's current model when the
+ * catalog does not (or does not yet) list it, shown with its last known label
+ * rather than as unavailable. The extra row carries no provider, so it never
+ * stands in for Host-reported capabilities.
+ */
+export function withCurrentModelOption<T extends { key: string; label: string; provider: string }>(
+  options: T[],
+  currentKey: string | null,
+  extra: (key: string, label: string) => T,
+): T[] {
+  if (!currentKey || options.some((option) => option.key === currentKey)) return options;
+  return [...options, extra(currentKey, cachedRuntimeModelLabel(currentKey) ?? currentKey)];
+}
+
 export function useSelectedExternalRuntimeModel(
   key: string | null,
   catalog: readonly ExternalRuntimeModelEntry[],
@@ -46,15 +66,10 @@ export function useSelectedExternalRuntimeModel(
   target?: RendererConfigurationTarget,
 ): ExternalRuntimeModelEntry | undefined {
   const discovered = enabled ? catalog.find((row) => row.key === key) : undefined;
-  const [presentation, setPresentation] = useState<{
-    key: string;
-    revision: number;
-    target?: RendererConfigurationTarget;
-    row?: ExternalRuntimeModelEntry;
-  }>();
+  const [presentation, setPresentation] = useState<{ key: string; row?: ExternalRuntimeModelEntry }>();
   const [catalogRevision, setCatalogRevision] = useState(0);
+  // A catalog change re-reads the row but keeps the last answer until then.
   useEffect(() => window.codeshell.externalRuntime?.onCatalogChanged?.(() => {
-    setPresentation(undefined);
     setCatalogRevision((previous) => previous + 1);
   }), []);
   useEffect(() => {
@@ -69,14 +84,15 @@ export function useSelectedExternalRuntimeModel(
       const label = row?.presentationRevision && readLabels().find((cached) =>
         cached.key === key && cached.revision === row.presentationRevision
       )?.label;
-      setPresentation({ key, revision: settingsRevision, target, row: row && label ? { ...row, label } : row });
+      setPresentation({ key, row: row && label ? { ...row, label } : row });
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [key, discovered, settingsRevision, enabled, catalogRevision, target]);
+  // While a newer read for the same key is pending, its last answer stands
+  // (stale-while-revalidate): capabilities never flip to "unknown" because the
+  // catalog was refreshed or settings changed. The Host revalidates at launch.
   const selected = discovered ?? (
-    enabled && presentation && presentation.key === key &&
-    presentation.revision === settingsRevision && presentation.target === target
-      ? presentation.row : undefined
+    enabled && presentation && presentation.key === key ? presentation.row : undefined
   );
   const deadline = selected?.workspaceVersionExpiresAt;
   const [, expire] = useState(0);
@@ -99,6 +115,20 @@ export function useExternalRuntimeModels(
   return useExternalRuntimeModelCatalog(enabled, settingsRevision, open, refreshRevision, target).models;
 }
 
+function sameTarget(a?: RendererConfigurationTarget, b?: RendererConfigurationTarget): boolean {
+  return a === b || JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+/**
+ * Runtime model choices for the composer. Like the Codex client, the last list
+ * stays visible while a refresh is pending: a catalog change, a settings
+ * revision or a new target refetches (from Main's cache only, while the picker
+ * is closed) and replaces the list when the answer arrives, never blanking it
+ * first. A workspace-local runtime row is kept only for its own target. Picking
+ * a local row is revalidated by the Host (`modelInfo`), so a stale row cannot
+ * start a revoked runtime. A failed read keeps the last list and sets `failed`;
+ * `retry` asks again.
+ */
 export function useExternalRuntimeModelCatalog(
   enabled: boolean,
   settingsRevision: number,
@@ -111,11 +141,16 @@ export function useExternalRuntimeModelCatalog(
     settingsRevision: number;
     target?: RendererConfigurationTarget;
   }>();
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+  const [failed, setFailed] = useState(false);
   const inFlight = useRef<Promise<ExternalRuntimeModelEntry[]> | null>(null);
   const refreshed = useRef(refreshRevision);
   const catalogGeneration = useRef(0);
   const [passiveRevision, setPassiveRevision] = useState(0);
   const lastPassiveRefresh = useRef(passiveRevision);
+  const [retryRevision, setRetryRevision] = useState(0);
+  const lastRetry = useRef(retryRevision);
   const removeModel = useCallback((key: string) => {
     catalogGeneration.current++;
     setCatalog((previous) => previous && ({
@@ -123,26 +158,31 @@ export function useExternalRuntimeModelCatalog(
       models: previous.models.filter((row) => row.key !== key),
     }));
   }, []);
+  const retry = useCallback(() => setRetryRevision((value) => value + 1), []);
 
   useEffect(() => window.codeshell.externalRuntime?.onCatalogChanged?.(() => {
+    // Fence answers to queries made before the change; keep the list itself.
     catalogGeneration.current++;
-    setCatalog((current) => current && ({
-      ...current,
-      models: current.models.filter((row) => !parseExternalRuntimeModelKey(row.key)?.runtimeId),
-    }));
-    if (target && open) setPassiveRevision((value) => value + 1);
-  }), [target, open]);
+    setPassiveRevision((value) => value + 1);
+  }), []);
 
   useEffect(() => {
-    const explicitRefresh = refreshed.current !== refreshRevision;
+    const explicitRefresh = refreshed.current !== refreshRevision || lastRetry.current !== retryRevision;
     refreshed.current = refreshRevision;
+    lastRetry.current = retryRevision;
     const invalidated = lastPassiveRefresh.current !== passiveRevision;
     lastPassiveRefresh.current = passiveRevision;
     if (!enabled) {
       setCatalog(undefined);
+      setFailed(false);
       return;
     }
-    if (!open && !explicitRefresh) return;
+    const held = catalogRef.current;
+    const stale = !!held && (held.settingsRevision !== settingsRevision || !sameTarget(held.target, target));
+    // A closed picker never starts discovery. It only re-reads Main's cache
+    // (presentation only, which needs a target) so a shown list stays current.
+    const passiveOnly = !open && !explicitRefresh;
+    if (passiveOnly && (!target || (!invalidated && !stale))) return;
     let cancelled = false;
     let force = explicitRefresh;
     let refreshing: Promise<void> | null = null;
@@ -170,18 +210,26 @@ export function useExternalRuntimeModelCatalog(
             if (!cancelled && generation === catalogGeneration.current) {
               rememberLabels(entries);
               setCatalog({ models: entries, settingsRevision, target });
+              setFailed(false);
             }
           } finally {
             if (inFlight.current === request) inFlight.current = null;
           }
         } catch {
           // Preserve the last usable list if the bridge is temporarily unavailable.
+          if (!cancelled) setFailed(true);
         }
       })().finally(() => {
         refreshing = null;
       });
       return refreshing;
     };
+    if (passiveOnly) {
+      void refresh(true);
+      return () => {
+        cancelled = true;
+      };
+    }
     const refreshIfVisible = (): void => {
       if (!document.hidden) void refresh(!!target);
     };
@@ -208,17 +256,24 @@ export function useExternalRuntimeModelCatalog(
       window.removeEventListener("focus", refreshIfVisible);
       document.removeEventListener("visibilitychange", refreshIfVisible);
     };
-  }, [enabled, settingsRevision, open, refreshRevision, target, passiveRevision]);
+  }, [enabled, settingsRevision, open, refreshRevision, retryRevision, target, passiveRevision]);
 
-  const current = enabled && catalog?.settingsRevision === settingsRevision && catalog.target === target;
+  const current = enabled && !!catalog && catalog.settingsRevision === settingsRevision && sameTarget(catalog.target, target);
   const [, expire] = useState(0);
   const now = Date.now();
-  const models = current ? catalog.models.filter((row) => isRuntimeModelPresentationCurrent(row, now)) : [];
+  // While a newer read is pending, keep showing the last list. Rows that
+  // depend on a workspace stay with the workspace that reported them.
+  const shown = !enabled || !catalog
+    ? []
+    : current || sameTarget(catalog.target, target)
+      ? catalog.models
+      : catalog.models.filter((row) => !parseExternalRuntimeModelKey(row.key)?.runtimeId);
+  const models = shown.filter((row) => isRuntimeModelPresentationCurrent(row, now));
   const earliestExpiry = Math.min(...models.map((row) => row.workspaceVersionExpiresAt ?? Infinity));
   useEffect(() => {
     if (!Number.isFinite(earliestExpiry)) return;
     const timeout = setTimeout(() => expire((value) => value + 1), Math.max(0, earliestExpiry - Date.now()));
     return () => clearTimeout(timeout);
   }, [earliestExpiry]);
-  return { models, loaded: current, removeModel };
+  return { models, loaded: current, failed, retry, removeModel };
 }

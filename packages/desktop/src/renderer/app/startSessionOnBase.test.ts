@@ -1,7 +1,7 @@
 import { directoryProject } from "../test-utils/directory.fixture";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { startOnBaseFromApp, startSessionOnBase } from "./startSessionOnBase";
-import { hasDesktopModelChoice } from "./useSessionModelReconcile";
+import { hasDesktopModelChoice } from "./sessionModelRoute";
 
 class MemoryStorage {
   private data = new Map<string, string>();

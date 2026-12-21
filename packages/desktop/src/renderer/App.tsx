@@ -175,8 +175,13 @@ import { useProjectRegistrySync } from "./app/useProjectRegistrySync";
 import {
   useExternalRuntimeModelCatalog,
   useSelectedExternalRuntimeModel,
+  withCurrentModelOption,
 } from "./app/useExternalRuntimeModels";
-import { useSessionModelReconcile, type WorkbenchModelRoute } from "./app/useSessionModelReconcile";
+import {
+  existingSessionModelRoute,
+  sessionRowModel,
+  type WorkbenchModelRoute,
+} from "./app/sessionModelRoute";
 
 // Large, low-frequency pages stay off the chat startup path. Each route keeps
 // its own visible loading state through the Suspense boundaries below.
@@ -427,14 +432,18 @@ function App() {
   }, [attachmentAuthoritySignal, sessionUiAuthority]);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [starterBasesRevision, setStarterBasesRevision] = useState(0);
-  const { models: externalRuntimeModels, removeModel: removeExternalModel } =
-    useExternalRuntimeModelCatalog(
-      sessionUiAuthority.configurationAvailable,
-      settingsRevision,
-      modelPickerOpen,
-      starterBasesRevision,
-      sessionUiAuthority.configurationTarget,
-    );
+  const {
+    models: externalRuntimeModels,
+    removeModel: removeExternalModel,
+    failed: externalModelsFailed,
+    retry: retryExternalModels,
+  } = useExternalRuntimeModelCatalog(
+    sessionUiAuthority.configurationAvailable,
+    settingsRevision,
+    modelPickerOpen,
+    starterBasesRevision,
+    sessionUiAuthority.configurationTarget,
+  );
   // A sidebar click changes the transcript immediately. Give secondary toolbar
   // and repository reads a chance to disappear if the user keeps navigating.
   const [settledSession, setSettledSession] = useState(activeEngineSessionId);
@@ -524,15 +533,15 @@ function App() {
   useEffect(() => {
     if (modelPickerOpen && sessionProfilesFailedRef.current) retrySessionProfiles();
   }, [modelPickerOpen, retrySessionProfiles]);
-  const readWorkbenchModel = useSessionModelReconcile(
-    activeBucket,
-    activeEngineSessionId,
-    setModelOverrides,
-    pendingFirstRun || (Boolean(window.codeshell.sessionV3) && busyKeys.has(activeBucket)),
-    activeProjectId,
-  );
-  // A bound
-  // session needs a resolved identity or an explicit choice for its next turn.
+  // Same recovery for a failed runtime model read: the last list stays shown,
+  // and opening the picker asks again (once per opening).
+  const externalModelsFailedRef = useRef(false);
+  externalModelsFailedRef.current = externalModelsFailed;
+  useEffect(() => {
+    if (modelPickerOpen && externalModelsFailedRef.current) retryExternalModels();
+  }, [modelPickerOpen, retryExternalModels]);
+  // A bound Session's next-turn model is its Host directory row (with an
+  // unconfirmed local pick shown over it), read synchronously from the list.
   const currentWorkbenchModelRoute = (bucket: string): WorkbenchModelRoute => {
     const { projectBucketSegment, projectId, sessionId } = parsePanelBucket(bucket);
     const override = modelOverrides[bucket];
@@ -559,7 +568,7 @@ function App() {
     // The effort needs this bucket's proven list, never the display list.
     return boundExecutionRoute({
       bucket,
-      bound: readWorkbenchModel(bucket, summary?.engineSessionId ?? sessionId, override),
+      bound: existingSessionModelRoute(bucket, summary, override),
       override,
       modelSource: summary?.modelSource,
       choice: sessionProfileChoice(summary),
@@ -578,9 +587,8 @@ function App() {
     [],
   );
   const modelRoute = currentWorkbenchModelRoute(activeBucket);
-  const activeModelKey = sessionUiAuthority.configurationAvailable
-    ? (("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null)
-    : null;
+  const routeModelKey = ("key" in modelRoute ? modelRoute.key : modelRoute.held?.key) ?? null;
+  const activeModelKey = sessionUiAuthority.configurationAvailable ? routeModelKey : null;
   const pendingModelReconcile = "reason" in modelRoute && modelRoute.reason === "loading";
   const sessionModelError =
     "reason" in modelRoute
@@ -593,6 +601,15 @@ function App() {
     settingsRevision,
     sessionUiAuthority.configurationAvailable,
     sessionUiAuthority.configurationTarget,
+  );
+  const composerModelOptions = useMemo(
+    () =>
+      withCurrentModelOption(modelOptions, activeModelKey, (key, label) => ({
+        key,
+        label,
+        provider: "",
+      })),
+    [modelOptions, activeModelKey],
   );
   const goalEnabled = goalOverrides[activeBucket] ?? false;
   const busy = busyKeys.has(activeBucket);
@@ -614,13 +631,15 @@ function App() {
     forSession: quickChatImageComposer,
   } = useQuickChatImages(quickChatSessionsRef);
   useEffect(() => {
-    if (!activeSessionId || sessionModelError || isExternalRuntimeModelKey(activeModelKey)) return;
+    // The Session's own model decides, also while its configuration target
+    // is still resolving: an external runtime never takes the renderer bucket.
+    if (!activeSessionId || sessionModelError || isExternalRuntimeModelKey(routeModelKey)) return;
     window.codeshell.registerBrowserSessionBucket({
       sessionId: activeSessionId,
       bucket: activeBucket,
       partition: browserPartitionForBucket(activeBucket),
     });
-  }, [activeBucket, activeModelKey, activeSessionId, sessionModelError]);
+  }, [activeBucket, routeModelKey, activeSessionId, sessionModelError]);
   const composerDraftsRef = useRef(composerDrafts);
   composerDraftsRef.current = composerDrafts;
   const composerDraft = composerDrafts[activeBucket] ?? {
@@ -1927,14 +1946,15 @@ function App() {
       toast({ message: t("chat.model.permissionMismatch"), variant: "error" });
       return false;
     }
-    switchActiveModel({
+    void switchActiveModel({
       currentModelKey: activeModelKey,
       nextModelKey: opt.key,
       activeBucket,
       activeSessionId,
+      hostModelKey: sessionRowModel(activeSessionSummary?.directory),
       setModelOverrides,
+      save: saveChoice,
     });
-    void saveChoice({ model: opt.key, effort: null });
     runController.releaseModelBlockedQueue(activeBucket, opt.key);
     return true;
   };
@@ -3066,7 +3086,7 @@ function App() {
                     onUpdateGoal={handleUpdateGoal}
                     onGoalPausedChange={handleGoalPausedChange}
                     onDeleteGoal={handleDeleteGoal}
-                    modelOptions={modelOptions}
+                    modelOptions={composerModelOptions}
                     onModelPickerOpenChange={setModelPickerOpen}
                     activeModelKey={activeModelKey}
                     sessionModelError={sessionModelError}

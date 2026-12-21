@@ -2,6 +2,7 @@ import { useState, useSyncExternalStore } from "react";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { fromSettingsPermissionMode, type PermissionMode } from "../chat/PermissionPill";
 import type { SessionIndex } from "../transcripts";
+import { sessionRowModel } from "./sessionModelRoute";
 
 type Values<T> = Record<string, T>;
 function choices(indices: Record<string, SessionIndex>) {
@@ -15,7 +16,8 @@ function choices(indices: Record<string, SessionIndex>) {
       const key = project + "::" + row.id;
       registered.add(key);
       if (effective.permission) permission[key] = fromSettingsPermissionMode(effective.permission);
-      if (effective.model) model[key] = effective.model;
+      const hostModel = sessionRowModel(row.directory);
+      if (hostModel) model[key] = hostModel;
     }
   return { permission, model, registered };
 }
