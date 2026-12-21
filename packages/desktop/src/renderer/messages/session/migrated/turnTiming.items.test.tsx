@@ -71,7 +71,7 @@ const readDone = (timestamp?: number) =>
   at({ type: "tool_result", result: { id: "read", toolName: "Read", result: "ok" } }, timestamp);
 const request = (timestamp?: number) =>
   at({ type: "stream_request_start", turnNumber: 1 }, timestamp);
-const label = (f: Awaited<ReturnType<typeof mount>>) => content(f.find("data-process")[0]);
+const label = (f: Awaited<ReturnType<typeof mount>>) => content(f.find("data-process-time")[0]);
 // Deliver a later journal state through live notifications, as the Host would.
 async function deliver(f: Awaited<ReturnType<typeof mount>>, frames: Frame[]) {
   const { items, ...turn } = project(frames).open.turns[0]!;

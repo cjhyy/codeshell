@@ -31,6 +31,17 @@ function operation(item: SessionItem) {
       return item.scope === "tool" ? item : undefined;
   }
 }
+// Finished side records a collapsed process absorbs: recalled memories and
+// completed background work. Errors and still-running work stay in the stream.
+function aside(item: SessionItem) {
+  if (item.type === "notice") return item.level !== "error";
+  return item.type !== "fileChange" && item.type !== "subAgent" && background(item)
+    ? item.status !== "inProgress"
+    : false;
+}
+function tool(item: SessionItem) {
+  return !!operation(item) || (aside(item) && item.type !== "notice");
+}
 function elapsed(turn: SessionTurn, items: SessionItem[]) {
   if (turn.durationMs !== undefined) return duration(turn.durationMs);
   let start = Infinity,
@@ -93,7 +104,8 @@ export function Turn({
     !!operation(i) ||
     i.type === "reasoning" ||
     (i.type === "agentMessage" && i.itemId !== final) ||
-    (i.type === "subAgent" && !i.background && i.status === "completed");
+    (i.type === "subAgent" && !i.background && i.status === "completed") ||
+    aside(i);
   const foldable = turn.status === "completed" || live;
   const show = foldable && !!(last || items.some((i) => i.type === "subAgent" && process(i)));
   // Only group neighbouring operations. An injected user message or a
@@ -116,6 +128,22 @@ export function Turn({
     : time
       ? t("msg.process.elapsedLong", { time })
       : t("msg.process.elapsedUnknown");
+  const folded = parts.filter((p) => show && process(p[0]!)).flat();
+  const commands = folded.filter(tool);
+  const memories = folded.filter((i) => i.type === "notice" && i.notice === "memoryRecalled");
+  const failures = commands.filter(
+    (i) => i.status === "failed" && !("cancelled" in i && i.cancelled),
+  );
+  // Collapsed, the header summarizes what it hides.
+  const summary =
+    !live && !open
+      ? [
+          commands.length && t("sessionItems.processSummary.commands", { count: commands.length }),
+          memories.length && t("sessionItems.processSummary.memories", { count: memories.length }),
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "";
   const usage = turn.usage;
   return (
     <TurnPages.Provider value={routes}>
@@ -138,6 +166,9 @@ export function Turn({
           if (!show || !process(item))
             return <Item key={itemKey(item)} item={item} childRows={childRows} />;
           const header = controlled[0] === region(index);
+          // Collapsed, the single header stands for the whole process: later
+          // segments keep only their (hidden) region, never an empty frame.
+          if (!header && !open) return <div key={itemKey(item)} hidden id={region(index)} />;
           return (
             <div key={header ? "process" : itemKey(item)} className="cs-process min-w-0 px-4">
               <div className="cs-process-surface">
@@ -154,7 +185,21 @@ export function Turn({
                   >
                     <span className="cs-process-label">
                       {live && <LoaderCircle size={13} className="motion-safe:animate-spin" />}
-                      {label}
+                      <span data-process-time="">{label}</span>
+                      {summary && (
+                        <span className="min-w-0 truncate font-normal" data-process-summary="">
+                          {"· " + summary}
+                        </span>
+                      )}
+                      {!live && failures.length > 0 && (
+                        <span
+                          className="shrink-0 font-normal text-destructive"
+                          data-process-failed=""
+                        >
+                          {"· " +
+                            t("sessionItems.processSummary.failed", { count: failures.length })}
+                        </span>
+                      )}
                     </span>
                     {live && last && !last.withheld && (
                       <span className="min-w-0 truncate">

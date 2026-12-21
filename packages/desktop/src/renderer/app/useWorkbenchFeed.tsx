@@ -4,14 +4,17 @@ import { describeActivity } from "../topbar/liveActivity";
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
 
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useT } from "../i18n/I18nProvider";
 import { openAfterRecoveryStatus } from "./workbenchRecoveryStatus";
 import type { SessionState } from "@cjhyy/code-shell-session-client";
 
 export type WorkbenchContext = NonNullable<NonNullable<SessionState["status"]>["context"]>;
 import { openChild, type SubagentSelection } from "../subagents/SubagentNavigation";
 import { workbenchClient } from "../session-connection";
-import { SessionMessages, type SessionMessageActions } from "../messages/session/SessionMessages";
+import {
+  SessionLoading,
+  SessionMessages,
+  type SessionMessageActions,
+} from "../messages/session/SessionMessages";
 import { desktopBrowserActions } from "../messages/session/browserActions";
 import { removeQueuedInputById, type QueuedInputState } from "../queuedInput";
 import { playThemeSound } from "../theme-audio";
@@ -76,21 +79,6 @@ function acknowledgeSteers(c: Controls, state: SessionState) {
   }
 }
 
-// Before the first open of a Session on a connection, the same status read
-// the recovery controls make is still running. It has no messages to show yet.
-function AwaitingRecoveryStatus() {
-  const { t } = useT();
-  return (
-    <div
-      className="p-5 text-center text-sm text-muted-foreground"
-      data-phase="loading"
-      role="status"
-    >
-      {t("sessionItems.loading")}
-    </div>
-  );
-}
-
 // Only the selected workbench owns client.current. The history page may
 // inspect a different conversation without changing this selection.
 export function useWorkbenchFeed(controls: Controls) {
@@ -115,9 +103,11 @@ export function useWorkbenchFeed(controls: Controls) {
     if (!state?.session) return state?.phase === "failed" ? "failed" : "loading";
     return state.session.projectId === projectId ? state.phase : "failed";
   });
-  // A Session with no turn and no local input yet shows the welcome page.
+  // A Session with no turn and no local input yet shows the welcome page,
+  // including one registered without any published output yet.
   const empty = useSyncExternalStore(observe, () => {
-    if (!client || !sessionId || !projectId || phase !== "ready") return false;
+    if (!client || !sessionId || !projectId || (phase !== "ready" && phase !== "unpublished"))
+      return false;
     const state = client.current?.state;
     return !state?.turns.length && !client.localInputs(sessionId, projectId).length;
   });
@@ -309,6 +299,8 @@ export function useWorkbenchFeed(controls: Controls) {
       );
     };
   }, [client, sessionId, projectId, pending, hello]);
+  // Before the first open of a Session on a connection, the same status read
+  // the recovery controls make is still running: show the same loading view.
   const waiting =
     !!client &&
     !!sessionId &&
@@ -322,7 +314,7 @@ export function useWorkbenchFeed(controls: Controls) {
       ? (onRetry?: (id: string) => void, onViewSubagent?: (target: SubagentSelection) => void) =>
           (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) =>
             waiting ? (
-              <AwaitingRecoveryStatus key={bucket} />
+              <SessionLoading key={bucket} />
             ) : (
               <SessionMessages
                 client={client}

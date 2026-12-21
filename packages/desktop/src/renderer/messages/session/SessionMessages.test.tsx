@@ -316,7 +316,7 @@ test.each([
     { ...result("sample", "ok"), timestamp: 5000 },
     done("done", { durationMs: ms, completedAt: 90000000 }),
   ]);
-  expect(content(f.find("data-process")[0])).toEqual("已处理" + (label ? " " + label : ""));
+  expect(content(f.find("data-process-time")[0])).toEqual("已处理" + (label ? " " + label : ""));
 });
 test.each([
   [1000, 3000, 4000, 81000, "1m 20s"],
@@ -330,7 +330,7 @@ test.each([
     { ...result("sample", "ok"), timestamp: c },
     done("finished", { startedAt: a, completedAt: d }),
   ]);
-  expect(content(f.find("data-process")[0])).toEqual("已处理" + (label ? " " + label : ""));
+  expect(content(f.find("data-process-time")[0])).toEqual("已处理" + (label ? " " + label : ""));
 });
 
 test("no process for conversation, same ids in different turns survive and literal text is never parsed", async () => {
@@ -725,6 +725,57 @@ test("loading, unpublished, empty, failed retry and revoked have distinct views"
     f.send("session-v2/session/unsubscribed", { sessionId: "next", reason: "revoked" }),
   );
   expect(f.text()).toBe("");
+});
+
+test("every non-ready view fills the feed height; a switch shows loading, never the previous failure", async () => {
+  const wait = delayed();
+  const f = await mount([], {}, undefined, { sessionId: "next", projectId: "p" });
+  const phase = (name: string) => f.find("data-phase", name);
+  const fills = (node: any) =>
+    ["flex-1", "h-full", "min-h-0"].every((c) => props(node).className.split(" ").includes(c));
+  // The client still holds the previous Session: loading, not "无法加载消息".
+  expect(phase("loading")).toHaveLength(1);
+  expect(fills(phase("loading")[0])).toBe(true);
+  expect(f.text()).not.toContain("无法加载消息");
+  expect(props(phase("loading")[0]).role).toBe("status");
+  // The spinner is drawn only after a short delay.
+  expect(all(phase("loading")[0]).some((n) => n.nodeName?.toLowerCase() === "svg")).toBe(false);
+  await act(() => new Promise((r) => setTimeout(r, 250)));
+  expect(all(phase("loading")[0]).some((n) => n.nodeName?.toLowerCase() === "svg")).toBe(true);
+  f.handlers["session-v2/sessions/open"] = () => wait.promise;
+  let opening!: Promise<unknown>;
+  await act(async () => {
+    opening = f.client.open("next").catch(() => {});
+  });
+  expect(phase("loading")).toHaveLength(1);
+  expect(fills(phase("loading")[0])).toBe(true);
+  expect(f.text()).not.toContain("无法加载消息");
+  // Registered without published output: no internal wording.
+  await act(async () => {
+    wait.resolve(project([], "next").open);
+    await opening;
+  });
+  expect(phase("unpublished")).toHaveLength(1);
+  expect(f.text()).not.toContain("已登记");
+  expect(f.text()).not.toContain("尚无已发布");
+  expect(fills(f.find("data-session-feed")[0].parentNode)).toBe(true);
+});
+
+test("a failed open of the selected Session fills the feed with an inline retry", async () => {
+  const f = await mount([], {}, undefined, { sessionId: "next", projectId: "p" });
+  f.handlers["session-v2/sessions/open"] = () => {
+    throw Error("untrusted detail");
+  };
+  await act(async () => {
+    await f.client.open("next").catch(() => {});
+  });
+  const failed = f.find("data-phase", "failed");
+  expect(failed).toHaveLength(1);
+  expect(props(failed[0]).className.split(" ")).toContain("flex-1");
+  expect(props(failed[0]).role).toBe("alert");
+  expect(f.text()).toContain("无法加载消息");
+  expect(f.text()).toContain("重试");
+  expect(f.text()).not.toContain("untrusted detail");
 });
 
 test("nested question remains reachable without expanding history and a stale waiter cannot answer its replacement", async () => {
@@ -1165,7 +1216,7 @@ test("background agents expose live status by work id, then a UTF-8 bounded prev
   ).toBe(false);
 });
 
-test("a background launch remains visible outside a finished process and does not inflate the duration", async () => {
+test("a finished background launch folds into the process, flags its failure and does not inflate the duration", async () => {
   const f = await mount([
     { ...user("input"), timestamp: 1000 },
     { ...tool("cmd", "commandExecution", { command: "check" }), timestamp: 2000 },
@@ -1188,10 +1239,56 @@ test("a background launch remains visible outside a finished process and does no
       error: "failure",
     }),
   ]);
-  expect(content(f.find("data-process")[0])).toContain("7s");
+  expect(content(f.find("data-process-time")[0])).toBe("已处理 7s");
+  expect(f.find("data-item-id", "cmd")).toHaveLength(0);
+  expect(f.find("data-item-id", "other")).toHaveLength(0);
+  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令");
+  expect(content(f.find("data-process-failed")[0])).toBe("· 1 项失败");
+  await f.click("data-process");
   expect(f.find("data-item-id", "cmd")).toHaveLength(1);
   expect(f.text()).toContain("失败");
-  expect(f.find("data-item-id", "other")).toHaveLength(0);
+  expect(f.find("data-process-summary")).toHaveLength(0);
+});
+
+test("a collapsed process hides every segment, memory notice and finished tool behind one header", async () => {
+  const f = await mount([
+    user("检查"),
+    { type: "memory_recalled", name: "偏好" },
+    tool("one"),
+    result("one", "ok"),
+    { type: "steer_injected", text: "也看导出" },
+    { type: "memory_recalled", name: "约定" },
+    tool("two"),
+    result("two", "ok"),
+    done("完成", { durationMs: 5000 }),
+  ]);
+  const frames = () => all(f.el).filter((n) => props(n).className === "cs-process-surface");
+  const order = () =>
+    f
+      .find("data-item-type")
+      .map((n) => props(n)["data-item-type"])
+      .filter((type) => type !== "agentMessage");
+  // Collapsed: one frame, no notices or tools, the steer stays in place.
+  expect(frames()).toHaveLength(1);
+  expect(f.text()).not.toContain("已回忆");
+  expect(order()).toEqual(["userMessage", "userMessage"]);
+  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令 · 回忆 2 次");
+  expect(f.find("data-process-failed")).toHaveLength(0);
+  expect(f.text().split("也看导出")).toHaveLength(2);
+  // Expanded: the original order, notices inside the process frames.
+  await f.click("data-process");
+  expect(frames()).toHaveLength(2);
+  expect(order()).toEqual([
+    "userMessage",
+    "notice",
+    "toolCall",
+    "userMessage",
+    "notice",
+    "toolCall",
+  ]);
+  for (const notice of f.find("data-item-type", "notice"))
+    expect(frames().some((frame) => all(frame).includes(notice))).toBe(true);
+  expect(f.find("data-process-summary")).toHaveLength(0);
 });
 
 test("child tasks, thought, requests and fallback do not create top-level messages", async () => {

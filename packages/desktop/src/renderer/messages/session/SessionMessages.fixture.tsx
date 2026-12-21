@@ -23,6 +23,7 @@ async function mount(
   frames: Frame[],
   options: Parameters<typeof fixture>[1] = {},
   actions?: SessionMessageActions,
+  target?: { sessionId: string; projectId: string },
 ) {
   ensureMiniDom();
   const f = await fixture(frames, options);
@@ -33,7 +34,7 @@ async function mount(
     f.client.dispose();
   });
   await act(async () => {
-    root.render(<SessionMessages client={f.client} actions={actions} />);
+    root.render(<SessionMessages client={f.client} actions={actions} target={target} />);
     await f.client.open("s");
   });
   const find = (key: string, value?: string) =>

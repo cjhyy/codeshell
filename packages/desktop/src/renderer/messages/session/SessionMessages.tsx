@@ -1,5 +1,5 @@
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowDown, ChevronDown, ChevronUp } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowDown, ChevronDown, ChevronUp, LoaderCircle } from "lucide-react";
 import type { SessionClient, SessionState, SessionView } from "@cjhyy/code-shell-session-client";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { useT } from "../../i18n/I18nProvider";
@@ -51,6 +51,38 @@ function observe(client: SessionClient, inspection?: SessionView) {
   };
 }
 const none: SessionMessageActions = {};
+
+// Every non-ready view fills the same space as the ready Feed, so the composer
+// below never moves while a Session opens, fails or waits for its first output.
+const fill = "relative flex h-full min-h-0 min-w-0 flex-1 flex-col";
+
+// Announced at once; drawn only after a short delay so a fast open never flashes.
+function Loading({ phase = "loading", inline }: { phase?: string; inline?: boolean }) {
+  const { t } = useT();
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 200);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div
+      role="status"
+      data-phase={phase}
+      className={
+        inline
+          ? "flex justify-center py-10 text-muted-foreground"
+          : fill + " items-center justify-center text-muted-foreground"
+      }
+    >
+      <span className="sr-only">{t("sessionItems.loading")}</span>
+      {visible && <LoaderCircle size={18} aria-hidden className="motion-safe:animate-spin" />}
+    </div>
+  );
+}
+
+export function SessionLoading() {
+  return <Loading />;
+}
 export function SessionMessages({
   client,
   inspection,
@@ -92,6 +124,11 @@ export function SessionMessages({
     store.get,
     store.get,
   );
+  const offline = (
+    <div role="status" data-phase="offline" className={fill + " " + noticeClass}>
+      {t("sessionItems.offline")}
+    </div>
+  );
   if (target && !inspection) {
     const same =
       state?.session?.sessionId === target.sessionId &&
@@ -103,7 +140,7 @@ export function SessionMessages({
       const entries = client.localInputs(target.sessionId, target.projectId);
       if (entries.length)
         return (
-          <div className="flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto max-w-4xl py-4">
               {client.selectedSessionId === target.sessionId &&
                 state?.phase === "failed" &&
@@ -130,20 +167,54 @@ export function SessionMessages({
             </div>
           </div>
         );
-      if (!view || !state || state.session)
+      if (!view || !state || state.session) {
+        if (!hello) return offline;
+        // Until the client has switched, it still holds the previous Session:
+        // that is loading. Only this Session's own failure, a closed selection,
+        // or a record that cannot be shown here is a failure.
+        const selected = client.selectedSessionId === target.sessionId;
+        const failed =
+          state?.session?.sessionId === target.sessionId ||
+          (selected && (!view || state?.phase === "failed"));
+        if (!failed) return <Loading />;
         return (
-          <div role="status" className="flex-1 p-5 text-center">
-            {t(hello ? "sessionItems.failed" : "sessionItems.offline")}
+          <div role="alert" data-phase="failed" className={fill + " " + noticeClass}>
+            {t("sessionItems.failed")}
+            {selected && view && (
+              <button
+                type="button"
+                className={linkClass}
+                onClick={() => {
+                  if (!store.retired && client.current === view && client.hello === hello)
+                    void view.refresh().catch(() => {});
+                }}
+              >
+                {t("sessionItems.retry")}
+              </button>
+            )}
           </div>
         );
+      }
     }
   }
-  if (!view || !state) return null;
+  if (!view || !state) return <div className={fill} />;
   const session = state.session;
   const phase = state.phase;
+  // Without a published page there is nothing but a failure to report.
+  if (!session && phase !== "failed") return hello ? <Loading /> : offline;
+  // A Session registered without published output yet (usually just
+  // created): its local input, if any, is the transcript; otherwise loading.
+  const waiting =
+    phase === "unpublished" ? (
+      state.optimistic.length ? null : (
+        <Loading phase="unpublished" inline />
+      )
+    ) : undefined;
   const notice = (
     <div
-      className="p-5 text-center text-sm text-muted-foreground"
+      className={
+        session ? "p-5 text-center text-sm text-muted-foreground" : fill + " " + noticeClass
+      }
       data-phase={phase}
       role={phase === "failed" ? "alert" : "status"}
     >
@@ -201,12 +272,15 @@ export function SessionMessages({
             {t("sessionItems.offline")}
           </p>
         ) : (
-          phase !== "ready" && notice
+          phase !== "ready" && (waiting === undefined ? notice : waiting)
         )}
       </Feed>
     </SessionScope.Provider>
   );
 }
+
+const noticeClass =
+  "items-center justify-center gap-1 p-5 text-center text-sm text-muted-foreground";
 
 function firstVisible(el: HTMLElement, reverse = false) {
   const turns = Array.from(el.querySelectorAll<HTMLElement>("[data-turn-id]"));
