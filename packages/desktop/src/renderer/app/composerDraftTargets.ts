@@ -212,6 +212,8 @@ export function createComposerDraftTargets(
   function beginSelection(
     startBucket: string,
     prepareSession: () => AttachmentContext | null,
+    /** Existing Sessions only: wait for their own workspace lookup to settle. */
+    prepareSessionWhenReady?: (isCurrent: () => boolean) => Promise<AttachmentContext | null>,
   ): AttachmentSelection | null {
     let targetBucket = startBucket;
     const origin = parsePanelBucket(targetBucket);
@@ -225,24 +227,34 @@ export function createComposerDraftTargets(
       return !invalidated;
     };
     if (!isCurrent()) return null;
+    const prepare = (): AttachmentContext | null => {
+      if (!isCurrent()) return null;
+      const context = prepareSession();
+      if (!context) return null;
+      if (!origin.sessionId) {
+        // Only this synchronous prepare may move its own draft to a Session.
+        const materialized = parsePanelBucket(activeBucketRef.current);
+        if (
+          materialized.projectId !== origin.projectId ||
+          materialized.sessionId !== context.sessionId
+        ) {
+          invalidated = true;
+          return null;
+        }
+        targetBucket = activeBucketRef.current;
+      }
+      engineSessionId = context.sessionId;
+      return isCurrent() ? context : null;
+    };
     return {
       isCurrent,
-      prepare: () => {
+      prepare,
+      prepareWhenReady: async () => {
         if (!isCurrent()) return null;
-        const context = prepareSession();
-        if (!context) return null;
-        if (!origin.sessionId) {
-          // Only this synchronous prepare may move its own draft to a Session.
-          const materialized = parsePanelBucket(activeBucketRef.current);
-          if (
-            materialized.projectId !== origin.projectId ||
-            materialized.sessionId !== context.sessionId
-          ) {
-            invalidated = true;
-            return null;
-          }
-          targetBucket = activeBucketRef.current;
-        }
+        // A draft materializes synchronously in its own prepare.
+        if (!origin.sessionId || !prepareSessionWhenReady) return prepare();
+        const context = await prepareSessionWhenReady(isCurrent);
+        if (!context || !isCurrent()) return null;
         engineSessionId = context.sessionId;
         return isCurrent() ? context : null;
       },
