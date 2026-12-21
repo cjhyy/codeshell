@@ -50,7 +50,12 @@ export interface ExternalRuntimeLiveSession {
   ownerWebContentsId?: number;
   forwardEvent: (event: StreamEvent) => AbortSignal | true | void;
   flushOutput: () => void;
-  outputFailure: () => ExternalRuntimeTurnOutcome;
+  /** Fence output after a failure; see bindExternalRuntimeOutput for `afterTerminal`. */
+  outputFailure: (
+    site?: string,
+    error?: unknown,
+    options?: { afterTerminal?: "ignore" },
+  ) => ExternalRuntimeTurnOutcome;
   operations: { current?: ExternalRuntimeOperationRun };
   finalizeOperations: (reason: TerminalReason) => TerminalReason;
   toolTurnAbort?: AbortController;

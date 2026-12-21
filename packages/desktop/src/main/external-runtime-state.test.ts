@@ -31,6 +31,7 @@ import { captureExternalRuntimeUsage } from "./external-runtime-usage.js";
 import { EXTERNAL_TERMINAL_TEXT_MAX } from "../shared/external-terminal-text.js";
 import {
   ExternalRuntimeSessionRecorder,
+  bindExternalRuntimeOutput,
   readExternalRuntimeBinding,
   removeExternalRuntimeBinding,
   writeExternalRuntimeBinding,
@@ -1525,4 +1526,147 @@ describe("external runtime live deltas", () => {
       append.mockRestore();
     }
   });
+});
+
+describe("output failures after a committed terminal", () => {
+  const bind = (recorder: ExternalRuntimeSessionRecorder, sessionId: string) => {
+    const emitted: StreamEvent[] = [];
+    const lifecycle = { active: true, turnActive: true, goalRunActive: false } as any;
+    const output = bindExternalRuntimeOutput({
+      sessionId,
+      recorder,
+      lifecycle,
+      currentEntry: () => undefined,
+      emit: (event) => emitted.push(event),
+      finishOperations: () => {},
+      needsOperationFinalization: () => false,
+      finalizeOperations: (reason) => reason,
+      observeUsage: () => {},
+    });
+    return { ...output, emitted, lifecycle };
+  };
+
+  test("a late provider event after turn_complete is dropped even when the owner proof fails", () => {
+    const recorder = new ExternalRuntimeSessionRecorder(
+      "late-event",
+      "/tmp/project",
+      "fixture",
+      "codex",
+    );
+    recorder.beginTurn({ text: "hi" });
+    recorder.onEvent({ type: "text_delta", text: "answer" });
+    recorder.onEvent({ type: "turn_complete", reason: "completed" });
+    // The owner proof would now fail (a closed generation), yet a closed run
+    // publishes nothing and must not throw into the failure fence.
+    new SessionManager().incrementSessionGeneration("late-event");
+    expect(
+      recorder.onEvent({
+        type: "tool_result",
+        result: { id: "late-tool", toolName: "Read", result: "late" },
+      }),
+    ).toBeUndefined();
+    expect(recorder.onEvent({ type: "text_delta", text: "late" })).toBeUndefined();
+    expect(recorder.outputFailed).toBe(false);
+  });
+
+  test("a failure reported after the terminal is logged and dropped, not fenced", () => {
+    const recorder = new ExternalRuntimeSessionRecorder(
+      "late-failure",
+      "/tmp/project",
+      "fixture",
+      "codex",
+    );
+    const { forwardEvent, outputFailure, emitted } = bind(recorder, "late-failure");
+    recorder.beginTurn({ text: "hi" });
+    forwardEvent({ type: "text_delta", text: "answer" });
+    forwardEvent({ type: "turn_complete", reason: "completed" });
+    const completed = emitted.length;
+    const outcome = outputFailure("independent_output", new Error("title append failed"), {
+      afterTerminal: "ignore",
+    });
+    expect(outcome).toMatchObject({ ok: true, reason: "completed" });
+    expect(emitted).toHaveLength(completed);
+    expect(recorder.outputFailed).toBe(false);
+    const state = new SessionManager().readSessionState("late-failure")!;
+    expect(state.outputRecoveryIncomplete).not.toBe(true);
+    expect(state.status).toBe("completed");
+    const page = readOutputJournal(new SessionManager().getStorageDir(), "late-failure");
+    expect(page.status).toBe("ok");
+    expect(page.frames.at(-1)?.event).toMatchObject({ type: "turn_complete" });
+  });
+
+  test("a failure while the run is open still marks output recovery incomplete", () => {
+    const recorder = new ExternalRuntimeSessionRecorder(
+      "open-failure",
+      "/tmp/project",
+      "fixture",
+      "codex",
+    );
+    const { forwardEvent, outputFailure, emitted } = bind(recorder, "open-failure");
+    recorder.beginTurn({ text: "hi" });
+    forwardEvent({ type: "text_delta", text: "partial" });
+    const outcome = outputFailure("independent_output", new Error("append failed"), {
+      afterTerminal: "ignore",
+    });
+    expect(outcome).toMatchObject({ ok: false, reason: "model_error" });
+    expect(recorder.outputFailed).toBe(true);
+    expect(new SessionManager().readSessionState("open-failure")).toMatchObject({
+      status: "model_error",
+      outputRecoveryIncomplete: true,
+    });
+    expect(emitted.at(-1)).toMatchObject({
+      type: "turn_complete",
+      reason: "model_error",
+      outputRecovery: "incomplete",
+    });
+  });
+
+  test("a site without the late tolerance still fences after a previous terminal", () => {
+    const recorder = new ExternalRuntimeSessionRecorder(
+      "strict-site",
+      "/tmp/project",
+      "fixture",
+      "codex",
+    );
+    const { forwardEvent, outputFailure } = bind(recorder, "strict-site");
+    recorder.beginTurn({ text: "hi" });
+    forwardEvent({ type: "turn_complete", reason: "completed" });
+    outputFailure("turn_setup", new Error("next submission could not be recorded"));
+    expect(recorder.outputFailed).toBe(true);
+    expect(new SessionManager().readSessionState("strict-site")?.outputRecoveryIncomplete).toBe(
+      true,
+    );
+  });
+});
+
+test("a late failure over a damaged journal tail still fences the completed Session", () => {
+  const recorder = new ExternalRuntimeSessionRecorder(
+    "late-damage",
+    "/tmp/project",
+    "fixture",
+    "codex",
+  );
+  const emitted: StreamEvent[] = [];
+  const { forwardEvent, outputFailure } = bindExternalRuntimeOutput({
+    sessionId: "late-damage",
+    recorder,
+    lifecycle: { active: true, turnActive: true, goalRunActive: false } as any,
+    currentEntry: () => undefined,
+    emit: (event) => emitted.push(event),
+    finishOperations: () => {},
+    needsOperationFinalization: () => false,
+    finalizeOperations: (reason) => reason,
+    observeUsage: () => {},
+  });
+  recorder.beginTurn({ text: "hi" });
+  forwardEvent({ type: "turn_complete", reason: "completed" });
+  const manager = new SessionManager();
+  writeFileSync(
+    join(manager.getStorageDir(), "late-damage", "output-journal.jsonl"),
+    "invalid journal tail\n",
+    { flag: "a" },
+  );
+  outputFailure("independent_output", new Error("append failed"), { afterTerminal: "ignore" });
+  expect(recorder.outputFailed).toBe(true);
+  expect(manager.readSessionState("late-damage")?.outputRecoveryIncomplete).toBe(true);
 });

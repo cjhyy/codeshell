@@ -1,9 +1,19 @@
 import type { StreamEvent, TerminalReason } from "@cjhyy/code-shell-core";
+import { dlog } from "./desktop-logger.js";
 import type { ExternalRuntimeLiveSession } from "./external-runtime-live-session.js";
 import type {
   ExternalRuntimeSessionRecorder,
   ExternalRuntimeTurnOutcome,
 } from "./external-runtime-state.js";
+
+function failureLog(sessionId: string, site: string, error: unknown) {
+  return {
+    sessionId,
+    site,
+    error: String(error),
+    ...(error instanceof Error && error.stack ? { stack: error.stack } : {}),
+  };
+}
 
 export function bindExternalRuntimeOutput({
   sessionId,
@@ -34,7 +44,26 @@ export function bindExternalRuntimeOutput({
     for (const controller of questions.values()) controller.abort();
     questions.clear();
   };
-  const outputFailure = (): ExternalRuntimeTurnOutcome => {
+  /**
+   * `site` names the caller for the log. `afterTerminal: "ignore"` marks a site
+   * whose output may legitimately arrive after the run already committed its
+   * terminal (late provider events, delta timers, independent/background
+   * output): when the journal past that terminal still verifies, the failed
+   * event is dropped and logged instead of fencing a completed run. A damaged
+   * journal, every other site, and any failure while a run is open keep the
+   * fence.
+   */
+  const outputFailure = (
+    site = "unknown",
+    error?: unknown,
+    options?: { afterTerminal?: "ignore" },
+  ): ExternalRuntimeTurnOutcome => {
+    const settled = options?.afterTerminal === "ignore" ? recorder.settledOutcome : undefined;
+    if (settled && recorder.outputIntactAfterTerminal()) {
+      dlog("external-runtime", "output.late_failure_dropped", failureLog(sessionId, site, error));
+      return settled;
+    }
+    dlog("external-runtime", "output.failed", failureLog(sessionId, site, error));
     try {
       finishOperations();
     } catch {
@@ -44,7 +73,7 @@ export function bindExternalRuntimeOutput({
     lifecycle.turnActive = false;
     withdrawQuestion();
     const owned = recorder.isCurrentOutputOwner;
-    const outcome = recorder.failOutput();
+    const outcome = recorder.failOutput(error);
     if (owned && lifecycle.active && !outputFailureReported) {
       outputFailureReported = true;
       emit({
@@ -114,8 +143,8 @@ export function bindExternalRuntimeOutput({
       }
       if (normalized.type === "turn_complete") lifecycle.turnActive = false;
       if (normalized.type === "usage_update") observeUsage();
-    } catch {
-      outputFailure();
+    } catch (error) {
+      outputFailure("forward_event", error, { afterTerminal: "ignore" });
     }
   };
   // Live deltas reach windows at once; the recorder journals merged runs.
@@ -123,7 +152,7 @@ export function bindExternalRuntimeOutput({
     publish: (event) => {
       if (lifecycle.active) emit(event);
     },
-    failed: outputFailure,
+    failed: (error) => outputFailure("delta_journal", error, { afterTerminal: "ignore" }),
   });
   return { forwardEvent, outputFailure };
 }
