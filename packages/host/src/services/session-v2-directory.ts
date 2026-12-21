@@ -19,6 +19,7 @@ import {
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
+import { SessionOutputSelfHeal } from "./session-output-self-heal.js";
 import {
   creationMount,
   isQuickChatSessionId,
@@ -154,7 +155,16 @@ export class SessionV2Directory {
       return row?.incarnation === coverage ? this.current(row) : undefined;
     });
     if (!offline) this.archives.resume();
-    this.directory = new SessionDirectoryQuery(db, root, this.hostId, (row) => this.current(row), this.archives, now);
+    const selfHeal = offline ? undefined : new SessionOutputSelfHeal(root);
+    this.directory = new SessionDirectoryQuery(
+      db,
+      root,
+      this.hostId,
+      (row) => this.current(row),
+      this.archives,
+      now,
+      selfHeal && ((sessionId, incarnation) => selfHeal.heal(sessionId, incarnation)),
+    );
   }
 
   private closed = false;

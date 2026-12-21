@@ -112,7 +112,10 @@ export {
 // ─── Utils (shared primitives used by TUI) ───────────────────────
 
 export {
+  clearOutputRecoveryBarrier,
   readOutputJournal,
+  verifyOutputJournalForRecovery,
+  type OutputJournalRecoveryProof,
   readOutputJournalLegacyBase,
   SessionOutputJournal,
   SessionOutputPublisher,

@@ -23,6 +23,7 @@ import {
   readOutputJournal,
   readOutputJournalLegacyBase,
   SessionOutputJournal,
+  verifyOutputJournalForRecovery,
 } from "./output-journal.js";
 import { buildWrappedOnStream } from "../engine/run-stream.js";
 import type { StreamEvent } from "../types.js";
@@ -34,6 +35,7 @@ import {
   listTurns,
 } from "./item-fold/index.js";
 import { OutputDeltaJournal } from "./output-delta-journal.js";
+import { clearOutputRecoveryBarrier } from "./output-recovery-barrier.js";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -1174,5 +1176,55 @@ describe("OutputDeltaJournal", () => {
       outputCursor: "c1",
     });
     expect(journal.hasPending).toBe(false);
+  });
+});
+
+describe("output failure barrier recovery", () => {
+  const fenced = () => {
+    const f = fixture("barrier-session");
+    f.writer.append({ type: "text_delta", text: "answer" });
+    f.writer.append({ type: "turn_complete", reason: "completed" });
+    f.manager.updateSessionState(
+      f.id,
+      { status: "model_error", outputRecoveryIncomplete: true },
+      f.runId,
+    );
+    return f;
+  };
+
+  test("a complete journal proves itself past the barrier, and only the proof clears it", () => {
+    const f = fenced();
+    expect(readOutputJournal(f.root, f.id).status).toBe("incomplete");
+    const proof = verifyOutputJournalForRecovery(f.root, f.id);
+    expect(proof).toMatchObject({ ok: true, lastTerminal: "completed" });
+    // An ordinary field write can never lift the sticky barrier.
+    f.manager.updateSessionState(f.id, { outputRecoveryIncomplete: false });
+    expect(f.manager.readSessionState(f.id)?.outputRecoveryIncomplete).toBe(true);
+    const revision = f.manager.readSessionState(f.id)!.stateRevision!;
+    expect(clearOutputRecoveryBarrier(f.root, f.id, () => "completed")).toBe(true);
+    const state = f.manager.readSessionState(f.id)!;
+    expect(state.outputRecoveryIncomplete).toBeUndefined();
+    expect(state.status).toBe("completed");
+    expect(state.stateRevision).toBe(revision + 1);
+    expect(readOutputJournal(f.root, f.id).status).toBe("ok");
+    expect(clearOutputRecoveryBarrier(f.root, f.id, () => "completed")).toBe(false);
+  });
+
+  test("a damaged tail, a refused proof or a live run keep the barrier", () => {
+    const f = fenced();
+    fs.appendFileSync(f.file, "invalid journal tail\n");
+    expect(verifyOutputJournalForRecovery(f.root, f.id).ok).toBe(false);
+    expect(() =>
+      clearOutputRecoveryBarrier(f.root, f.id, () => {
+        throw new Error("refused");
+      }),
+    ).toThrow("refused");
+    expect(f.manager.readSessionState(f.id)).toMatchObject({
+      status: "model_error",
+      outputRecoveryIncomplete: true,
+    });
+    f.manager.updateSessionState(f.id, { status: "active" });
+    expect(clearOutputRecoveryBarrier(f.root, f.id, () => "completed")).toBe(false);
+    expect(f.manager.readSessionState(f.id)?.outputRecoveryIncomplete).toBe(true);
   });
 });
